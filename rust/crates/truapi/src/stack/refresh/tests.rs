@@ -394,6 +394,31 @@ fn a_newer_sequence_is_reported_and_starts_the_next_runtime() {
 	);
 }
 
+/// Pairing compares two hosts' stacks by the pointers they were read through,
+/// so a stack has to keep its pointer whether it came from the bundled copy or
+/// from a newer stored one.
+#[test]
+fn a_refreshed_stack_keeps_the_pointer_it_was_read_through() {
+	let records = Arc::<MemoryRecords>::default();
+	let started = start(
+		records.clone(),
+		vec![published(&published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE))],
+	);
+	let _at_start = started.next_status();
+	let _after_fetch = started.next_status();
+	let restarted = load(records, Arc::default(), manual_clock());
+	let stack_id_of = |stack: &crate::platform::Stack| stack.pointer().map(Pointer::stack_id);
+
+	assert_eq!(
+		(
+			stack_id_of(&started.refresh.stack()),
+			restarted.status().generation.as_str(),
+			stack_id_of(&restarted.stack()),
+		),
+		(Some(stack_id()), "second", Some(stack_id()))
+	);
+}
+
 /// A restart only helps once the new copy is on disk. While the store fails
 /// the host is not told to restart, and the next fetch stores the copy again.
 #[test]

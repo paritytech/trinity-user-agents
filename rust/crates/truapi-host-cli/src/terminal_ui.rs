@@ -20,7 +20,7 @@ use crossterm::{
 	terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use futures_util::StreamExt;
-use qrcode::{QrCode, render::unicode::Dense1x2};
+use qrcode::{EcLevel, QrCode, render::unicode::Dense1x2};
 use ratatui::{
 	Terminal,
 	backend::CrosstermBackend,
@@ -164,9 +164,11 @@ struct PairingQr {
 }
 
 /// `text` as a QR code drawn two modules per cell with Unicode half blocks, quiet zone included.
-/// Dark modules are drawn, so the rows need dark-on-light colours to scan.
+/// Dark modules are drawn, so the rows need dark-on-light colours to scan. The code has the
+/// lowest error correction, which keeps it small, since a screen does not damage it as print can.
 pub fn qr_rows(text: &str) -> qrcode::types::QrResult<Vec<String>> {
-	let drawn = QrCode::new(text.as_bytes())?.render::<Dense1x2>().quiet_zone(true).build();
+	let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)?;
+	let drawn = code.render::<Dense1x2>().quiet_zone(true).build();
 	Ok(drawn.lines().map(str::to_owned).collect())
 }
 

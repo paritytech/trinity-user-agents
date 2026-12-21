@@ -532,7 +532,7 @@ pub fn paseo_test_stack() -> crate::platform::Stack {
 }
 
 /// The key [`sign_test_descriptor`] signs with.
-const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+pub const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
 
 /// A descriptor for a stack on `tld` over a relay and these chains, ready for
 /// [`sign_test_descriptor`]. Its `network` is always `paseo`; none of the TLD
@@ -1305,8 +1305,14 @@ fn core_encryption_public_key_from_deeplink(deeplink: &str) -> [u8; 32] {
 
 /// Pairing device statement and encryption keys encoded in a deeplink.
 pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
-	let decoded = pairing::decode_pairing_deeplink(deeplink).expect("pairing deeplink decodes");
-	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded.proposal;
+	let encoded = deeplink
+		.split("handshake=")
+		.nth(1)
+		.expect("pairing deeplink should include handshake");
+	let handshake = hex::decode(encoded).expect("handshake should be hex");
+	let decoded = pairing::VersionedHandshakeProposal::decode(&mut handshake.as_slice())
+		.expect("handshake should decode");
+	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded;
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
 }
 

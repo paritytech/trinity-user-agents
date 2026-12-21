@@ -32,7 +32,6 @@ use futures::{
 };
 use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
-use trinity_stack::DEFAULT_LINK_BASE;
 
 use crate::{
 	host_internal::{
@@ -197,10 +196,6 @@ pub struct PairingProposal {
 	pub peer: PairedSsoPeer,
 	/// How the peer describes itself on the pairing prompt.
 	pub metadata: PairingProposalMetadata,
-	/// The link of the stack the peer runs, `None` when the deeplink names
-	/// none. Pairing refuses a stack other than this host's.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
-	pub stack: Option<String>,
 }
 
 /// Host notified when a device finishes pairing with this signing host.
@@ -226,21 +221,7 @@ struct EstablishedPairing {
 	replay_scope: SsoReplayScope,
 }
 
-impl From<&v2::Device> for PairedSsoPeer {
-	fn from(device: &v2::Device) -> Self {
-		Self {
-			statement_account_id: device.statement_account_id,
-			encryption_public_key: device.encryption_public_key,
-		}
-	}
-}
-
 impl PairedSsoPeer {
-	/// Extract the public peer material carried by a pairing deeplink.
-	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
-		Ok(PairingProposal::from_deeplink(deeplink)?.peer)
-	}
-
 	/// The replay ledger scope for this peer's requests to `root_public_key`.
 	fn replay_scope(self, root_public_key: [u8; 32]) -> SsoReplayScope {
 		SsoReplayScope {
@@ -258,8 +239,15 @@ impl PairingProposal {
 	/// Decode a pairing deeplink into the peer it advertises and the metadata
 	/// a host prompts with.
 	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
-		let decoded = decode_pairing_deeplink(deeplink)?;
-		let VersionedHandshakeProposal::V2(proposal) = decoded.proposal;
+		Ok(Self::from(decode_pairing_deeplink(deeplink)?))
+	}
+}
+
+impl From<VersionedHandshakeProposal> for PairingProposal {
+	/// The peer a decoded proposal advertises and the metadata a host prompts
+	/// with.
+	fn from(proposal: VersionedHandshakeProposal) -> Self {
+		let VersionedHandshakeProposal::V2(proposal) = proposal;
 		let mut metadata = PairingProposalMetadata::default();
 		for v2::MetadataEntry(key, value) in proposal.metadata {
 			let value = sanitize_pairing_metadata(value);
@@ -272,11 +260,13 @@ impl PairingProposal {
 				v2::MetadataKey::Custom(_) => {},
 			}
 		}
-		Ok(Self {
-			peer: PairedSsoPeer::from(&proposal.device),
+		Self {
+			peer: PairedSsoPeer {
+				statement_account_id: proposal.device.statement_account_id,
+				encryption_public_key: proposal.device.encryption_public_key,
+			},
 			metadata,
-			stack: decoded.stack.map(|pointer| pointer.to_link(DEFAULT_LINK_BASE)),
-		})
+		}
 	}
 }
 
@@ -382,13 +372,14 @@ impl SsoResponderService {
 			.ok_or_else(|| "signing host has no active local session".to_string())
 	}
 
-	/// The peer `deeplink` proposes, refused when it names another stack than
-	/// this host runs. Every call that publishes to the peer starts here.
+	/// The peer `deeplink` proposes, refused when
+	/// [`VersionedHandshakeProposal::require_stack`] refuses it on this host's
+	/// stack. The allowance notice and the answer, the two calls that
+	/// first reach a new peer, start here.
 	fn proposed_peer(&self, deeplink: &str) -> Result<PairedSsoPeer, String> {
-		let decoded = decode_pairing_deeplink(deeplink).map_err(|err| err.to_string())?;
-		decoded.require_stack(self.services.stack()).map_err(|err| err.to_string())?;
-		let VersionedHandshakeProposal::V2(proposal) = decoded.proposal;
-		Ok(PairedSsoPeer::from(&proposal.device))
+		let proposal = decode_pairing_deeplink(deeplink).map_err(|err| err.to_string())?;
+		proposal.require_stack(self.services.stack()).map_err(|err| err.to_string())?;
+		Ok(PairingProposal::from(proposal).peer)
 	}
 
 	/// Answer `deeplink` and serve the resulting SSO session until it ends.

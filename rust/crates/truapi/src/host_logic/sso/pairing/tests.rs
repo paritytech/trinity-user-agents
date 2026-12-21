@@ -1,8 +1,11 @@
+use trinity_stack::Pointer;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::*;
-use crate::host_logic::{
-	root_entropy::RootEntropy, statement_store::statement_public_key_from_secret,
+use crate::{
+	PairingProposal,
+	host_logic::{root_entropy::RootEntropy, statement_store::statement_public_key_from_secret},
+	test_support,
 };
 
 const SS_PUBLIC: [u8; 32] = [
@@ -59,8 +62,7 @@ fn pairing_deeplink_carries_raw_x25519_key() {
 	let deeplink = build_pairing_deeplink("polkadotapp", SS_PUBLIC, public, &runtime_config());
 	assert!(deeplink.starts_with("polkadotapp://pair?handshake=01"));
 
-	let VersionedHandshakeProposal::V2(proposal) =
-		decode_pairing_deeplink(&deeplink).unwrap().proposal;
+	let VersionedHandshakeProposal::V2(proposal) = decode_pairing_deeplink(&deeplink).unwrap();
 	assert_eq!(proposal.device.statement_account_id, SS_PUBLIC);
 	assert_eq!(proposal.device.encryption_public_key, public);
 	assert_eq!(proposal.device.encryption_public_key.len(), 32);
@@ -71,7 +73,7 @@ fn established_session_carries_the_account_the_deeplink_advertises() {
 	let identity = generate_pairing_device_identity().unwrap();
 	let bootstrap = create_pairing_bootstrap_from_identity(&runtime_config(), identity).unwrap();
 	let VersionedHandshakeProposal::V2(proposal) =
-		decode_pairing_deeplink(&bootstrap.deeplink).unwrap().proposal;
+		decode_pairing_deeplink(&bootstrap.deeplink).unwrap();
 
 	let session = establish_sso_session_info(&bootstrap, [0x77; 32], x25519_keypair(3).1).unwrap();
 
@@ -99,140 +101,166 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 	);
 }
 
-fn signed_pointer(url: &str) -> Pointer {
-	let key = crate::test_support::test_stack_pointer(Some(&[0x5e; 32])).key().copied();
-	Pointer::new(url, key.map(|key| format!("0x{}", hex::encode(key))).as_deref()).unwrap()
+fn signed_pointer(secret: &[u8; 32], url: &str) -> Pointer {
+	let key = format!("0x{}", hex::encode(trinity_stack::public_key(secret)));
+	Pointer::new(url, Some(&key)).unwrap()
 }
 
 fn unsigned_pointer(url: &str) -> Pointer {
 	Pointer::new(url, None).unwrap()
 }
 
+const STACK_URL: &str = "https://stack.test.invalid/stack.json";
+
 fn deeplink_on(stack: Stack) -> String {
-	let (_, public) = x25519_keypair(1);
-	let config = crate::test_support::pairing_config_on(stack);
-	build_pairing_deeplink("polkadotapp", SS_PUBLIC, public, &config)
+	let config = test_support::pairing_config_on(stack);
+	build_pairing_deeplink("polkadotapp", SS_PUBLIC, x25519_keypair(1).1, &config)
 }
 
-/// The proposal [`deeplink_on`] carries.
-fn proposal() -> VersionedHandshakeProposal {
-	let config = crate::test_support::pairing_config_on(crate::test_support::dot_test_stack());
+/// The proposal [`deeplink_on`] carries, naming `stacks` after the host's
+/// own metadata.
+fn proposal_naming(stacks: &[String]) -> VersionedHandshakeProposal {
+	let config = test_support::pairing_config_on(test_support::dot_test_stack());
+	let stack_entries = stacks.iter().map(|stack| {
+		v2::MetadataEntry(v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned()), stack.clone())
+	});
 	VersionedHandshakeProposal::V2(v2::Proposal {
 		device: v2::Device {
 			statement_account_id: SS_PUBLIC,
 			encryption_public_key: x25519_keypair(1).1,
 		},
-		metadata: handshake_metadata(&config),
+		metadata: handshake_metadata(&config).into_iter().chain(stack_entries).collect(),
 	})
 }
 
-/// Deployed apps read only the first query item, or `handshake` by name, so
-/// the stack has to come after it for them to keep pairing.
+/// The deeplink keeps the shape every deployed reader parses, hex after
+/// `?handshake=` and nothing after it, and names the stack inside the
+/// handshake.
 #[test]
-fn deeplink_names_the_pairing_host_stack_after_the_handshake() {
-	let pointer = signed_pointer("https://stack.test.invalid/stack.json");
-	let deeplink = deeplink_on(crate::test_support::test_stack_read_through(&pointer));
-	let handshake = hex::encode(proposal().encode());
-	let stack = form_urlencoded::byte_serialize(pointer.to_link(DEFAULT_LINK_BASE).as_bytes())
-		.collect::<String>();
+fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
+	let pointer = signed_pointer(&test_support::TEST_STACK_SECRET, STACK_URL);
+	let deeplink = deeplink_on(test_support::test_stack_read_through(&pointer));
+	let proposal = proposal_naming(&[pointer.stack_id()]);
 
-	assert_eq!(deeplink, format!("polkadotapp://pair?handshake={handshake}&stack={stack}"));
 	assert_eq!(
-		decode_pairing_deeplink(&deeplink).unwrap(),
-		PairingDeeplink { proposal: proposal(), stack: Some(pointer) }
+		deeplink,
+		format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+	);
+	assert_eq!(decode_pairing_deeplink(&deeplink).unwrap(), proposal);
+}
+
+/// A host prompts with the metadata it always showed: the stack entry is not
+/// part of it.
+#[test]
+fn the_stack_entry_leaves_the_prompt_metadata_unchanged() {
+	let pointer = signed_pointer(&test_support::TEST_STACK_SECRET, STACK_URL);
+	let named = deeplink_on(test_support::test_stack_read_through(&pointer));
+	let unnamed = deeplink_on(test_support::dot_test_stack());
+
+	assert_eq!(
+		PairingProposal::from_deeplink(&named).unwrap(),
+		PairingProposal::from_deeplink(&unnamed).unwrap()
 	);
 }
 
 #[test]
 fn deeplink_of_a_stack_without_a_link_names_no_stack() {
-	let deeplink = deeplink_on(crate::test_support::dot_test_stack());
-
 	assert_eq!(
-		deeplink,
-		format!("polkadotapp://pair?handshake={}", hex::encode(proposal().encode()))
-	);
-	assert_eq!(
-		decode_pairing_deeplink(&deeplink).unwrap(),
-		PairingDeeplink { proposal: proposal(), stack: None }
+		decode_pairing_deeplink(&deeplink_on(test_support::dot_test_stack())).unwrap(),
+		proposal_naming(&[])
 	);
 }
 
-/// A later host-spec may add items; a decoder that refused them would stop
-/// pairing with every newer host.
-#[test]
-fn deeplink_decoder_ignores_items_it_does_not_know() {
-	let handshake = hex::encode(proposal().encode());
-
-	assert_eq!(
-		decode_pairing_deeplink(&format!("polkadotapp://pair?v=9&handshake={handshake}&x=%3F"))
-			.unwrap(),
-		PairingDeeplink { proposal: proposal(), stack: None }
-	);
+fn signed_running_stack() -> Stack {
+	test_support::test_stack_read_through(&signed_pointer(
+		&test_support::TEST_STACK_SECRET,
+		STACK_URL,
+	))
 }
 
-#[test]
-fn deeplink_decoder_refuses_a_malformed_query() {
-	let handshake = hex::encode(proposal().encode());
-	let decode = |query: String| decode_pairing_deeplink(&format!("polkadotapp://pair?{query}"));
-
-	std::assert_matches!(
-		decode(format!("handshake={handshake}&handshake={handshake}")).unwrap_err(),
-		PairingDeeplinkDecodeError::RepeatedParameter { name } if name == "handshake"
-	);
-	std::assert_matches!(
-		decode("stack=x".to_string()).unwrap_err(),
-		PairingDeeplinkDecodeError::MissingHandshake
-	);
-	std::assert_matches!(
-		decode(format!("handshake={handshake}&stack=not-a-link")).unwrap_err(),
-		PairingDeeplinkDecodeError::InvalidStack(_)
-	);
-}
-
-fn named(stack: Option<Pointer>) -> PairingDeeplink {
-	PairingDeeplink { proposal: proposal(), stack }
-}
-
-fn mismatch(pointer: &Pointer) -> Result<(), PairingStackMismatch> {
-	Err(PairingStackMismatch { pairing_host_stack: pointer.to_link(DEFAULT_LINK_BASE) })
+fn refusal_from(running: &Stack) -> Result<(), PairingStackRefusal> {
+	Err(PairingStackRefusal::OtherStack {
+		name: "Test".to_owned(),
+		link: running.pointer().unwrap().to_link(DEFAULT_LINK_BASE),
+	})
 }
 
 #[test]
 fn a_signed_stack_matches_by_key_under_any_url() {
-	let running = crate::test_support::test_stack_read_through(&signed_pointer(
-		"https://stack.test.invalid/stack.json",
-	));
-	let moved = signed_pointer("https://mirror.test.invalid/stack.json");
+	let moved = signed_pointer(&test_support::TEST_STACK_SECRET, "https://mirror.test.invalid/s");
 
-	assert_eq!(named(Some(moved)).require_stack(&running), Ok(()));
+	assert_eq!(proposal_naming(&[moved.stack_id()]).require_stack(&signed_running_stack()), Ok(()));
 }
 
 #[test]
-fn an_unsigned_stack_matches_by_url() {
-	let url = "https://stack.test.invalid/stack.json";
-	let running = crate::test_support::test_stack_read_through(&unsigned_pointer(url));
-	let elsewhere = unsigned_pointer("https://other.test.invalid/stack.json");
-	let signed = signed_pointer(url);
-
-	assert_eq!(named(Some(unsigned_pointer(url))).require_stack(&running), Ok(()));
-	assert_eq!(named(Some(elsewhere.clone())).require_stack(&running), mismatch(&elsewhere));
-	assert_eq!(named(Some(signed.clone())).require_stack(&running), mismatch(&signed));
-}
-
-#[test]
-fn a_deeplink_naming_no_stack_pairs_on_any_stack() {
-	assert_eq!(named(None).require_stack(&crate::test_support::dot_test_stack()), Ok(()));
-}
-
-/// A host whose stack has no link cannot show it runs the stack the deeplink
-/// names, so it refuses rather than pair two hosts on different chains.
-#[test]
-fn a_host_without_a_stack_link_refuses_a_deeplink_that_names_one() {
-	let pointer = unsigned_pointer("https://stack.test.invalid/stack.json");
+fn signed_stacks_with_different_keys_do_not_match() {
+	let running = signed_running_stack();
+	let other = signed_pointer(&[0x77; 32], STACK_URL);
 
 	assert_eq!(
-		named(Some(pointer.clone())).require_stack(&crate::test_support::dot_test_stack()),
-		mismatch(&pointer)
+		proposal_naming(&[other.stack_id()]).require_stack(&running),
+		refusal_from(&running)
+	);
+}
+
+/// The stack id is compared raw: an unsigned stack's URL can be longer than
+/// the metadata a prompt renders, and would never match once cut.
+#[test]
+fn an_unsigned_stack_matches_by_its_normalised_url() {
+	let url = format!("https://stack.test.invalid/{}.json", "s".repeat(600));
+	let running = test_support::test_stack_read_through(&unsigned_pointer(&url));
+	let same = unsigned_pointer(&url.replace("https://stack", "HTTPS://STACK"));
+	let elsewhere = unsigned_pointer("https://other.test.invalid/stack.json");
+	let signed = signed_pointer(&test_support::TEST_STACK_SECRET, &url);
+	let check = |pointer: &Pointer| proposal_naming(&[pointer.stack_id()]).require_stack(&running);
+
+	assert_eq!(check(&same), Ok(()));
+	assert_eq!(check(&elsewhere), refusal_from(&running));
+	assert_eq!(check(&signed), refusal_from(&running));
+}
+
+#[test]
+fn a_handshake_naming_no_stack_pairs_on_any_stack() {
+	assert_eq!(proposal_naming(&[]).require_stack(&test_support::dot_test_stack()), Ok(()));
+	assert_eq!(proposal_naming(&[]).require_stack(&signed_running_stack()), Ok(()));
+}
+
+/// Other custom metadata is not a stack, so it cannot refuse a pairing.
+#[test]
+fn another_custom_entry_is_not_read_as_a_stack() {
+	let VersionedHandshakeProposal::V2(mut proposal) = proposal_naming(&[]);
+	proposal
+		.metadata
+		.push(v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_owned()), "3".to_owned()));
+
+	assert_eq!(
+		VersionedHandshakeProposal::V2(proposal).require_stack(&signed_running_stack()),
+		Ok(())
+	);
+}
+
+/// A host whose stack has no link cannot show it runs the stack the handshake
+/// names, so it refuses rather than pair two hosts on different chains.
+#[test]
+fn a_host_without_a_stack_link_refuses_a_handshake_that_names_one() {
+	let named = unsigned_pointer(STACK_URL).stack_id();
+
+	assert_eq!(
+		proposal_naming(&[named]).require_stack(&test_support::dot_test_stack()),
+		Err(PairingStackRefusal::NoLink)
+	);
+}
+
+/// Two readers could each take a different entry as the stack, so neither
+/// entry is taken.
+#[test]
+fn a_handshake_naming_its_stack_twice_is_refused() {
+	let running = signed_running_stack();
+	let own = running.pointer().unwrap().stack_id();
+
+	assert_eq!(
+		proposal_naming(&[own.clone(), own]).require_stack(&running),
+		Err(PairingStackRefusal::RepeatedStack)
 	);
 }
 

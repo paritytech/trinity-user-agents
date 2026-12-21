@@ -112,14 +112,15 @@ test(
       const client = createClient(createTransport(provider));
 
       const login = client.account.requestLogin({ reason: "node entry test" });
-      // The handshake comes first, since deployed apps read only the first
-      // item, and the stack is the one the build bundles.
+      // Nothing follows the hex, since older signing hosts decode everything
+      // after `?handshake=`. The handshake names the bundled stack by its key.
       const link = await deeplink;
-      assert.match(link, /^polkadotapp:\/\/pair\?handshake=[0-9a-f]+&stack=[^&]+$/);
+      assert.match(link, /^polkadotapp:\/\/pair\?handshake=[0-9a-f]+$/);
       const { link: stackLink } = JSON.parse(
         new TextDecoder().decode(hostConfig.stack.config),
       );
-      assert.equal(new URL(link).searchParams.get("stack"), stackLink);
+      const stackId = new URL(stackLink).searchParams.get("key");
+      assert.ok(link.includes(Buffer.from(stackId).toString("hex")));
       assert.deepEqual(storage.tagsWritten(), ["PairingDeviceIdentity"]);
       // Cancelling must end the product's login, not leave it waiting forever.
       runtime.cancelPairing();

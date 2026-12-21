@@ -660,17 +660,21 @@ request channel. The responder reads statements while it serves a request, so a
 a withdrawn request posts no response. See the
 [SSO request cancellation RFC](../../../docs/rfcs/sso-request-cancellation.md).
 
-The pairing deeplink names the pairing host's stack:
-`polkadotapp://pair?handshake=<hex>&stack=<link>`, where the link is the
-pointer its stack was read through, and a stack with no pointer, such as a
-test stack, writes no `stack`. The signing host refuses a deeplink that names
-another stack than its own, compared by key or by URL when unsigned, before it
-sends the pairing host anything; a native host hears
-`NativePairingError::StackMismatch`. The phone decides, so it is the pairing
-host that switches. A signing host whose own stack has no pointer refuses any
-deeplink that names a stack. See
-[`build_pairing_deeplink`](src/host_logic/sso/pairing.rs) and
-`PairingDeeplink::require_stack`.
+The pairing handshake names the pairing host's stack. Its metadata carries a
+custom `stack` entry holding the stack's id, the key in hex or the normalised
+URL of an unsigned stack, and the deeplink keeps its
+`polkadotapp://pair?handshake=<hex>` shape, so signing hosts that predate the
+entry decode it and ignore it. A stack with no pointer, such as one read from a
+local descriptor file, names nothing. The signing host compares the entry with
+its own stack before it sends the pairing host anything and refuses another
+stack, naming its own stack and link so the person knows what to switch the
+pairing host to. The phone decides which stack paired hosts run, so the pairing
+host is the one that switches. A signing host whose own stack has no pointer
+refuses any handshake that names a stack, and every signing host refuses one
+with two `stack` entries. A native host hears `NativePairingError::StackRefused`
+and can run the same check before prompting with
+`Stack::check_pairing_deeplink`.
+See [`VersionedHandshakeProposal::require_stack`](src/host_logic/sso/pairing.rs).
 
 When a device finishes pairing, the signing host reports it to the embedder's
 [`DevicePairingObserver`](src/runtime/sso_responder_service.rs), installed

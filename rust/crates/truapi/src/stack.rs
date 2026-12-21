@@ -253,8 +253,8 @@ impl ReservedValuesPolicy {
 /// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
-/// hands out also carries the checks of its chains, and a stack read through
-/// a pointer carries that pointer; equality ignores both.
+/// hands out also carries the checks of its chains, and a stack read through a
+/// pointer carries that pointer. Equality ignores both, and the display name.
 #[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Stack {
@@ -264,6 +264,8 @@ pub struct Stack {
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
 	hop_nodes: Vec<String>,
+	#[partial_eq(skip)]
+	name: String,
 	#[partial_eq(skip)]
 	pointer: Option<Pointer>,
 	#[debug(skip)]
@@ -549,6 +551,7 @@ impl Stack {
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
 			hop_nodes: hop_nodes_in(descriptor),
+			name: descriptor.name.clone(),
 			..stack
 		})
 	}
@@ -604,6 +607,7 @@ impl Stack {
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
 		Ok(Self {
+			name: identity.id.clone(),
 			identity,
 			network,
 			tld,
@@ -626,6 +630,12 @@ impl Stack {
 	/// The stack's identity. See [`StackIdentity::id`].
 	pub fn id(&self) -> &str {
 		&self.identity.id
+	}
+
+	/// The descriptor's display name, or the stack's id for a stack built from
+	/// genesis hashes, as with [`Self::new`].
+	pub fn name(&self) -> &str {
+		&self.name
 	}
 
 	/// The pointer the stack was read through, the link that names it to

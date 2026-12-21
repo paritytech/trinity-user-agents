@@ -18,9 +18,8 @@ use crate::platform::{PairingHostConfig, Stack};
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{ExpansionMode, MiniSecretKey, SignatureError};
 use thiserror::Error;
-use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
+use trinity_stack::DEFAULT_LINK_BASE;
 use truapi::latest::X25519PublicKey;
-use url::{Url, form_urlencoded};
 
 use crate::host_logic::{
 	keyed_hash,
@@ -82,21 +81,6 @@ pub enum PairingBootstrapError {
 /// Error while decoding a pairing deeplink or bare handshake payload.
 #[derive(Debug, Error)]
 pub enum PairingDeeplinkDecodeError {
-	/// The deeplink has a query but does not parse as a URL.
-	#[error("invalid pairing deeplink: {0}")]
-	InvalidLink(#[from] url::ParseError),
-	/// The deeplink has no `handshake` query item.
-	#[error("invalid pairing deeplink: no handshake parameter")]
-	MissingHandshake,
-	/// A query item the decoder reads appears more than once.
-	#[error("invalid pairing deeplink: {name} appears more than once")]
-	RepeatedParameter {
-		/// The repeated item's name.
-		name: &'static str,
-	},
-	/// The `stack` query item is not a stack link.
-	#[error("invalid pairing deeplink stack: {0}")]
-	InvalidStack(#[from] trinity_stack::Error),
 	/// The `handshake` payload is not valid hex.
 	#[error("invalid pairing deeplink hex: {0}")]
 	InvalidHex(#[from] hex::FromHexError),
@@ -163,90 +147,84 @@ pub enum SsoStatementData {
 	},
 }
 
-/// What a pairing deeplink carries.
-#[derive(Debug, PartialEq, Eq)]
-pub struct PairingDeeplink {
-	/// The handshake proposal from the `handshake` item.
-	pub proposal: VersionedHandshakeProposal,
-	/// The pairing host's stack, from the `stack` item. `None` when the
-	/// deeplink names no stack.
-	pub stack: Option<Pointer>,
-}
-
-/// The signing host runs another stack than the one a pairing deeplink names.
-///
-/// The phone decides which stack paired hosts run, so the pairing host is the
-/// one to switch: the person moves it to the signing host's stack and shows a
-/// new QR.
-#[derive(Debug, PartialEq, Eq, Error)]
-#[error(
-	"the pairing host runs another stack ({pairing_host_stack}); switch it to this host's stack \
-	 and scan its new code"
-)]
-#[must_use]
-pub struct PairingStackMismatch {
-	/// The link of the stack the pairing host runs.
-	pub pairing_host_stack: String,
-}
-
-impl PairingDeeplink {
-	/// Refuse a deeplink whose pairing host runs another stack than `running`,
-	/// the signing host's stack.
-	///
-	/// Stacks match by key, or by URL when unsigned. A deeplink that names no
-	/// stack passes. One that names a stack fails against a `running` stack
-	/// with no [`Stack::pointer`], since such a host cannot show which stack
-	/// it runs.
-	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackMismatch> {
-		let Some(named) = &self.stack else { return Ok(()) };
-		if running.pointer().is_some_and(|own| own.same_stack(named)) {
-			return Ok(());
-		}
-		Err(PairingStackMismatch { pairing_host_stack: named.to_link(DEFAULT_LINK_BASE) })
-	}
-}
-
-/// Decode a pairing deeplink, or its bare handshake hex, into what it carries.
-/// Inverse of [`build_pairing_deeplink`].
-///
-/// A deeplink's query items are read by name. `handshake` is required, `stack`
-/// is optional, each may appear once, and other items are ignored.
+/// Decode a pairing deeplink (or its bare handshake hex) into the advertised
+/// handshake proposal. Inverse of [`build_pairing_deeplink`].
 pub fn decode_pairing_deeplink(
 	deeplink: &str,
-) -> Result<PairingDeeplink, PairingDeeplinkDecodeError> {
-	let deeplink = deeplink.trim();
-	if !deeplink.contains('?') {
-		return Ok(PairingDeeplink { proposal: decode_handshake(deeplink)?, stack: None });
-	}
-	let url = Url::parse(deeplink)?;
-	let (mut handshake, mut stack) = (None, None);
-	for (name, value) in url.query_pairs() {
-		let (name, slot) = match name.as_ref() {
-			"handshake" => ("handshake", &mut handshake),
-			"stack" => ("stack", &mut stack),
-			_ => continue,
-		};
-		if slot.replace(value).is_some() {
-			return Err(PairingDeeplinkDecodeError::RepeatedParameter { name });
-		}
-	}
-	let handshake = handshake.ok_or(PairingDeeplinkDecodeError::MissingHandshake)?;
-	Ok(PairingDeeplink {
-		proposal: decode_handshake(handshake.trim())?,
-		stack: stack.map(|link| Pointer::from_link(&link)).transpose()?,
-	})
-}
-
-fn decode_handshake(
-	hex_payload: &str,
 ) -> Result<VersionedHandshakeProposal, PairingDeeplinkDecodeError> {
-	let encoded = hex::decode(hex_payload)?;
+	let hex_payload = match deeplink.split_once("?handshake=") {
+		Some((_, hex_payload)) => hex_payload,
+		None => deeplink,
+	};
+	let encoded = hex::decode(hex_payload.trim())?;
 	let mut input = encoded.as_slice();
 	let proposal = VersionedHandshakeProposal::decode(&mut input)?;
 	if !input.is_empty() {
 		return Err(PairingDeeplinkDecodeError::TrailingBytes);
 	}
 	Ok(proposal)
+}
+
+/// The custom handshake metadata key under which a pairing host names its
+/// stack, by the stack's id: [`trinity_stack::Pointer::stack_id`].
+///
+/// Host-spec section B.1.2.1, "Stack entry", defines the entry and when a
+/// signing host refuses it.
+pub const STACK_METADATA_KEY: &str = "stack";
+
+/// Why a signing host refuses a handshake over the stack it names.
+#[must_use]
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum PairingStackRefusal {
+	/// The handshake names a stack more than once.
+	#[error("the pairing handshake names its stack more than once")]
+	RepeatedStack,
+	/// The pairing host runs another stack than this host. The person
+	/// switches it to this host's stack and scans its new code.
+	#[error(
+		"the pairing host runs another stack; switch it to {name} ({link}) and scan its new code"
+	)]
+	OtherStack {
+		/// This host's stack's display name.
+		name: String,
+		/// This host's stack's link.
+		link: String,
+	},
+	/// The handshake names a stack, and this host runs one with no link to
+	/// compare it with, such as one read from a local descriptor file.
+	#[error(
+		"this host runs a stack with no link, so it cannot pair with a host that names its stack"
+	)]
+	NoLink,
+}
+
+impl VersionedHandshakeProposal {
+	/// Refuse a handshake whose pairing host runs another stack than `running`,
+	/// the signing host's stack.
+	///
+	/// A handshake that names no stack passes. One that names a stack passes
+	/// when `running` was read through a pointer with the same
+	/// [`trinity_stack::Pointer::stack_id`].
+	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackRefusal> {
+		let Self::V2(proposal) = self;
+		let mut stack_entries =
+			proposal.metadata.iter().filter_map(|v2::MetadataEntry(key, value)| {
+				matches!(key, v2::MetadataKey::Custom(key) if key == STACK_METADATA_KEY)
+					.then_some(value)
+			});
+		let Some(named) = stack_entries.next() else { return Ok(()) };
+		if stack_entries.next().is_some() {
+			return Err(PairingStackRefusal::RepeatedStack);
+		}
+		let own = running.pointer().ok_or(PairingStackRefusal::NoLink)?;
+		if own.stack_id() == *named {
+			return Ok(());
+		}
+		Err(PairingStackRefusal::OtherStack {
+			name: running.name().to_owned(),
+			link: own.to_link(DEFAULT_LINK_BASE),
+		})
+	}
 }
 
 /// Encrypt a v2 handshake response for the host that advertised
@@ -563,11 +541,10 @@ pub fn create_pairing_bootstrap_from_identity(
 	})
 }
 
-/// Build the wallet deeplink that carries the v2 handshake proposal, and the
-/// link of the host's stack when [`Stack::pointer`] has one.
+/// Build the wallet deeplink that carries the v2 handshake proposal.
 ///
-/// Host-spec L.3: `<scheme>://pair?handshake=<hex>&stack=<link>`, form
-/// urlencoded, with `handshake` first.
+/// The proposal names the host's stack under [`STACK_METADATA_KEY`] when
+/// [`Stack::pointer`] has one.
 pub fn build_pairing_deeplink(
 	scheme: &str,
 	statement_store_public_key: [u8; 32],
@@ -581,12 +558,7 @@ pub fn build_pairing_deeplink(
 		},
 		metadata: handshake_metadata(config),
 	});
-	let mut query = form_urlencoded::Serializer::new(String::new());
-	query.append_pair("handshake", &hex::encode(handshake.encode()));
-	if let Some(pointer) = config.stack.pointer() {
-		query.append_pair("stack", &pointer.to_link(DEFAULT_LINK_BASE));
-	}
-	format!("{scheme}://pair?{}", query.finish())
+	format!("{scheme}://pair?handshake={}", hex::encode(handshake.encode()))
 }
 
 fn handshake_metadata(config: &PairingHostConfig) -> Vec<v2::MetadataEntry> {
@@ -603,6 +575,12 @@ fn handshake_metadata(config: &PairingHostConfig) -> Vec<v2::MetadataEntry> {
 	}
 	if let Some(value) = &config.host.platform_info.version {
 		entries.push(v2::MetadataEntry(v2::MetadataKey::PlatformVersion, value.clone()));
+	}
+	if let Some(pointer) = config.stack.pointer() {
+		entries.push(v2::MetadataEntry(
+			v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned()),
+			pointer.stack_id(),
+		));
 	}
 	entries
 }

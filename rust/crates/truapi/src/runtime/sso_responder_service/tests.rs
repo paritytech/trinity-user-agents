@@ -11,14 +11,14 @@ use crate::{
 		attestation::{SigningContexts, build_lite_registration},
 		root_entropy::RootEntropy,
 		sso::pairing::{
-			ResponderIdentity, SsoStatementData, VersionedHandshakeResponse,
+			ResponderIdentity, STACK_METADATA_KEY, SsoStatementData, VersionedHandshakeResponse,
 			decode_app_handshake_data, decrypt_session_statement_data,
 			decrypt_v2_handshake_response, encrypt_v2_handshake_response,
 			establish_responder_session_info, generate_pairing_device_identity,
 		},
 		statement_store::build_signed_statement,
 	},
-	platform::ProductId,
+	platform::{ProductId, Stack},
 	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
 use parity_scale_codec::Encode;
@@ -85,6 +85,19 @@ const ENTROPY: [u8; 16] = [0xab; 16];
 const NETWORK_SUFFIX: &str = "paseo";
 
 fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
+	let stack = crate::test_support::test_stack(
+		NETWORK_SUFFIX,
+		[0; 32],
+		[0xbb; 32],
+		crate::test_support::UNSERVED_GENESIS,
+	);
+	signing_fixture_on(platform, stack)
+}
+
+fn signing_fixture_on(
+	platform: Arc<StubPlatform>,
+	stack: Stack,
+) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	let platform: Arc<dyn Platform> = platform;
 	let config = SigningHostConfig::new(
 		HostInfo {
@@ -94,12 +107,7 @@ fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<Si
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::test_stack(
-			NETWORK_SUFFIX,
-			[0; 32],
-			[0xbb; 32],
-			crate::test_support::UNSERVED_GENESIS,
-		),
+		stack,
 	)
 	.expect("signing host config is valid");
 	let services = RuntimeServices::new(
@@ -278,32 +286,87 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	assert_eq!(observer.paired(), Vec::new());
 }
 
+/// The handshake [`pairing_deeplink`] builds for `peer`, naming `stack_id`.
+fn pairing_deeplink_naming(peer: PairedSsoPeer, stack_id: String) -> String {
+	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
+		device: v2::Device {
+			statement_account_id: peer.statement_account_id,
+			encryption_public_key: peer.encryption_public_key,
+		},
+		metadata: vec![
+			v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned()), stack_id),
+		],
+	});
+	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+}
+
+fn signed_test_stack() -> Stack {
+	crate::test_support::test_stack_read_through(&crate::test_support::test_stack_pointer(Some(
+		&crate::test_support::TEST_STACK_SECRET,
+	)))
+}
+
 /// A signing host answering a pairing host on another stack would pair two
-/// hosts reading different chains, so it refuses before it answers.
+/// hosts reading different chains, so it refuses before anything reaches the
+/// pairing host: no notice, no answer, no device reported.
 #[test]
-fn a_pairing_host_on_another_stack_is_refused_before_any_answer() {
-	let peer = paired_peer();
-	let (services, signing_host) = pairing_fixture("new");
+fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
+	let running = signed_test_stack();
+	let other = pairing_deeplink_naming(paired_peer(), "0x00".to_owned());
+	let refusal = decode_pairing_deeplink(&other).unwrap().require_stack(&running).unwrap_err();
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("new", 2),
+		..Default::default()
+	});
+	let (services, signing_host) = signing_fixture_on(platform.clone(), running);
 	let observer = Arc::new(RecordingPairingObserver::default());
 	assert!(services.install_device_pairing_observer(observer.clone()));
-	let stack = crate::test_support::test_stack_link(None);
-	let deeplink = format!(
-		"{}&stack={}",
-		pairing_deeplink(peer),
-		url::form_urlencoded::byte_serialize(stack.as_bytes()).collect::<String>()
-	);
+	let responder = signing_host.sso_responder();
 
-	let failure =
-		futures::executor::block_on(signing_host.sso_responder().establish_pairing(&deeplink))
-			.expect_err("another stack is refused");
+	let announced =
+		futures::executor::block_on(responder.notify_pairing_allowance_allocation(&other));
+	let answered = futures::executor::block_on(responder.establish_pairing(&other));
 
 	assert_eq!(
-		(failure, observer.paired()),
 		(
-			crate::host_logic::sso::pairing::PairingStackMismatch { pairing_host_stack: stack }
-				.to_string(),
-			Vec::new()
-		)
+			announced.map(|_| ()),
+			answered,
+			observer.paired(),
+			recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)
+		),
+		(Err(refusal.to_string()), Err(refusal.to_string()), Vec::new(), 0)
+	);
+}
+
+/// The same fixture pairs once the handshake names this host's own stack, so
+/// the refusal above is the stack check and not the fixture.
+#[test]
+fn a_pairing_host_on_the_same_stack_is_answered() {
+	let running = signed_test_stack();
+	let own = running.pointer().unwrap().stack_id();
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("new", 1),
+		..Default::default()
+	});
+	let (services, signing_host) = signing_fixture_on(platform.clone(), running);
+	let observer = Arc::new(RecordingPairingObserver::default());
+	assert!(services.install_device_pairing_observer(observer.clone()));
+	let peer = paired_peer();
+
+	let answered = futures::executor::block_on(
+		signing_host
+			.sso_responder()
+			.establish_pairing(&pairing_deeplink_naming(peer, own)),
+	);
+
+	assert_eq!(
+		(
+			answered,
+			observer.paired(),
+			recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)
+		),
+		(Ok(()), vec![peer], 1)
 	);
 }
 
@@ -379,20 +442,6 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 			platform_type: None,
 			platform_version: None,
 		}
-	);
-}
-
-#[test]
-fn pairing_deeplink_exposes_the_public_material_needed_to_resume() {
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
-		metadata: vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
-	});
-	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
-
-	assert_eq!(
-		PairedSsoPeer::from_deeplink(&deeplink).unwrap(),
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] }
 	);
 }
 

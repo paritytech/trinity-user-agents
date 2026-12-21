@@ -1653,7 +1653,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// authors its own session statements under; read it from the deeplink
     /// with ``parsePairingDeeplink(deeplink:)``. A pairing that fails after
     /// that leaves the peer's target to untrack again, unless the device was
-    /// already paired and the target still carries a live pairing.
+    /// already paired and the target still carries a live pairing. That
+    /// includes `.stackRefused`, which reaches no peer: check the deeplink with
+    /// `Stack.checkPairingDeeplink(deeplink:)` before tracking to hear it
+    /// first.
     ///
     /// A device that pairs here reaches ``HostBridge/devicePaired(device:)``.
     /// Serving the session is ``resumePairing(peer:)``, called with the peer

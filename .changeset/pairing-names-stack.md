@@ -1,7 +1,22 @@
 ---
 "@parity/truapi-host": major
+"@parity/truapi": minor
 ---
 
-The pairing QR names the pairing host's stack. The deeplink is `polkadotapp://pair?handshake=<hex>&stack=<link>`, with the stack link form-urlencoded after the handshake, and a host whose stack has no link, such as a test stack, writes no `stack` item. The Polkadot apps read only the handshake, so they keep pairing. Older cores read everything after `?handshake=` as hex, so a signing host on an older core, such as an older `truapi-host` CLI, fails to decode the new QR and has to be updated.
+The pairing handshake names the pairing host's stack. Its metadata carries a custom `stack` entry with the stack's id:
+the key in hex, or the normalised URL of an unsigned stack. The deeplink keeps its
+`polkadotapp://pair?handshake=<hex>` shape, and signing hosts that don't read the entry, such as those on older cores
+and the released Polkadot apps, ignore it and pair as they did. A stack with no link, such as one read from a local
+descriptor file, adds no entry.
 
-A signing host on the core refuses a QR that names another stack than it runs, matched by key, or by URL when the stack is unsigned, before it sends the pairing host anything. The person then switches the pairing host to the signing host's stack and scans again. A signing host whose stack has no link refuses every QR that names a stack. Native hosts get `NativePairingError::StackMismatch`, which carries the pairing host's stack link, from `establish_pairing` and `notify_pairing_allowance_allocation`, and `PairingProposal.stack` exposes that link. A QR that names no stack pairs as before.
+A signing host on this core refuses a handshake that names another stack, names one while its own stack has no link, or
+names more than one. It does so before it sends the pairing host anything. For another stack, the error gives the
+signing host's stack and link, which the pairing host has to switch to. A handshake that names no stack pairs as before.
+
+Native hosts get `NativePairingError.StackRefused` from `establishPairing` and `notifyPairingAllowanceAllocation`, and
+`Stack.checkPairingDeeplink` runs the same check before the host prompts or tracks the peer. A host that matches
+`NativePairingError` exhaustively has to handle the new case.
+
+`truapi-host signing-host` run from a local descriptor file needs `--stack <link>` to pair with a host that names its
+stack. The CLI draws QR codes with less error correction, so a pairing code that names a signed stack fits an 80x40
+terminal. It also stops sending its own version as the platform version, so a phone shows `(cli)` for it.

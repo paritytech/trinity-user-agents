@@ -344,7 +344,15 @@ its renewal account; dropping the stored pairing alone leaves both running.
 Which undo a failure owes is the thrown case, not the message: `.rejected`
 means the peer may already have been reached and its target tracked, while
 `.undecodableDeeplink` is refused before either happens and leaves nothing to
-undo.
+undo. `.stackRefused` means the pairing host names another stack, names one
+while this host's stack has no link, or names more than one. It never reached
+the peer either, so no notice is owed, but a target tracked for the peer after
+`parsePairingDeeplink` is still tracked and needs untracking unless the device
+was already paired. Calling `checkPairingDeeplink(deeplink:)` on the bundled
+`Stack` before prompting or tracking hears the same refusal while there is
+nothing to undo. For another stack, the reason gives this host's stack and
+link, which the person switches the pairing host to before scanning its new
+code.
 
 The core prompts for nothing along the way, so asking the user is the host's
 too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that

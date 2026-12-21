@@ -868,12 +868,12 @@ pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
 	("polkadotapp://pair?handshake=ff", "invalid pairing handshake proposal"),
 ];
 
-/// Reads the reason out of either refusal, so a test names the failure it
+/// Reads the reason out of any refusal, so a test names the failure it
 /// expected rather than the enum shape.
 pub fn pairing_rejection(failure: NativePairingError) -> String {
 	match failure {
 		NativePairingError::UndecodableDeeplink { reason } |
-		NativePairingError::StackMismatch { reason, .. } |
+		NativePairingError::StackRefused { reason } |
 		NativePairingError::Rejected { reason } => reason,
 	}
 }
@@ -930,7 +930,6 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 				platform_type: Some("macOS".to_string()),
 				..PairingProposalMetadata::default()
 			},
-			stack: None,
 		}
 	);
 
@@ -977,6 +976,28 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 	}
 }
 
+/// A deeplink whose handshake names each of `stack_ids` as its stack.
+fn deeplink_naming(stack_ids: &[String]) -> String {
+	use crate::host_logic::sso::pairing::{
+		STACK_METADATA_KEY,
+		v2::{MetadataEntry, MetadataKey},
+	};
+
+	let peer =
+		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
+	let entries = stack_ids.iter().map(|stack_id| {
+		MetadataEntry(MetadataKey::Custom(STACK_METADATA_KEY.to_owned()), stack_id.clone())
+	});
+	proposal_deeplink(peer, entries.collect())
+}
+
+/// What a host on the native test runtime's stack hears for a pairing host
+/// on another stack: the stack to switch it to, by name and link.
+fn refused_for_the_test_stack() -> String {
+	let own = crate::test_support::test_stack_link(Some(&crate::test_support::TEST_STACK_SECRET));
+	format!("the pairing host runs another stack; switch it to Test ({own}) and scan its new code")
+}
+
 /// Answering a pairing host on another stack pairs two hosts that read
 /// different chains. The refusal is its own variant, so the host can tell the
 /// person to switch the other device, and it comes before anything reaches
@@ -984,42 +1005,61 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 #[test]
 fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 	let host = native_host_runtime_no_session();
-	let peer =
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-	let other_stack = crate::test_support::test_stack_link(None);
-	let deeplink = |stack: &str| {
-		let stack = url::form_urlencoded::byte_serialize(stack.as_bytes()).collect::<String>();
-		format!("{}&stack={stack}", proposal_deeplink(peer, Vec::new()))
-	};
+	let other = deeplink_naming(&[crate::test_support::test_stack_pointer(None).stack_id()]);
 
-	assert_eq!(
-		parse_pairing_deeplink(deeplink(&other_stack))
-			.expect("the deeplink decodes")
-			.stack,
-		Some(other_stack.clone())
-	);
-	let answered = futures::executor::block_on(host.establish_pairing(deeplink(&other_stack)))
+	let answered = futures::executor::block_on(host.establish_pairing(other.clone()))
 		.expect_err("another stack is refused");
-	let announced = futures::executor::block_on(
-		host.notify_pairing_allowance_allocation(deeplink(&other_stack)),
-	)
-	.err()
-	.expect("another stack is refused");
+	let announced = futures::executor::block_on(host.notify_pairing_allowance_allocation(other))
+		.err()
+		.expect("another stack is refused");
 	for failure in [answered, announced] {
 		std::assert_matches!(
 			failure,
-			NativePairingError::StackMismatch { pairing_host_stack, .. } if pairing_host_stack == other_stack
+			NativePairingError::StackRefused { reason } if reason == refused_for_the_test_stack()
 		);
 	}
 
 	// The host's own stack passes the check and fails later, on the missing
 	// session.
-	let descriptor =
-		crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	let (own_stack, _) = crate::test_support::sign_test_descriptor(&descriptor);
-	let answered = futures::executor::block_on(host.establish_pairing(deeplink(&own_stack)))
-		.expect_err("no session means no handshake to answer");
+	let own =
+		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
+	let answered =
+		futures::executor::block_on(host.establish_pairing(deeplink_naming(&[own.stack_id()])))
+			.expect_err("no session means no handshake to answer");
 	std::assert_matches!(answered, NativePairingError::Rejected { .. });
+}
+
+/// A host checks the deeplink against the stack it opened before it prompts
+/// the person or tracks the peer, so that check has to refuse what the
+/// runtime refuses.
+#[test]
+fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
+	let stack = crate::platform::Stack::open_bundled(native_bundled_stack(
+		&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+		serde_json::json!({ "allowed": true }),
+	))
+	.unwrap();
+	let own = stack.pointer().unwrap().stack_id();
+	let other = crate::test_support::test_stack_pointer(None).stack_id();
+	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
+
+	assert!(check(&[]).is_ok());
+	assert!(check(std::slice::from_ref(&own)).is_ok());
+	std::assert_matches!(
+		check(&[other]),
+		Err(NativePairingError::StackRefused { reason }) if reason == refused_for_the_test_stack()
+	);
+	std::assert_matches!(
+		check(&[own.clone(), own]),
+		Err(NativePairingError::StackRefused { reason })
+			if reason == crate::host_logic::sso::pairing::PairingStackRefusal::RepeatedStack.to_string()
+	);
+	for (deeplink, _) in UNDECODABLE_DEEPLINKS {
+		std::assert_matches!(
+			stack.check_pairing_deeplink(deeplink.to_string()),
+			Err(NativePairingError::UndecodableDeeplink { .. })
+		);
+	}
 }
 
 /// A deeplink that decodes and then fails is the opposite case: the peer

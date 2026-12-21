@@ -71,7 +71,7 @@ impl CopyRules {
 		app_ids: AppIds,
 	) -> Result<Self, StackError> {
 		let bundled = open(bundled, &pointer).map_err(StackError::Descriptor)?;
-		Stack::read_through(&pointer, &bundled.descriptor, &reserved_values)?;
+		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
 		Ok(Self {
 			bundled_services: Some(NamedServices::from(&bundled.descriptor)),
 			app_ids,

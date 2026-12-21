@@ -80,7 +80,7 @@ use truapi::{
 			MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN, is_lite_label, is_registrable_full_label,
 		},
 		root_entropy::RootEntropy,
-		sso::pairing::decode_pairing_deeplink,
+		sso::pairing::{PairingStackRefusal, decode_pairing_deeplink},
 	},
 	latest::GenericError,
 	platform::{
@@ -1210,10 +1210,17 @@ fn host_info(name: &str) -> HostInfo {
 }
 
 fn platform_info() -> PlatformInfo {
-	PlatformInfo {
-		kind: Some("cli".to_string()),
-		version: Some(env!("CARGO_PKG_VERSION").to_string()),
-	}
+	PlatformInfo { kind: Some("cli".to_string()), version: None }
+}
+
+fn pairing_host_config(stack: truapi::platform::Stack) -> Result<PairingHostConfig> {
+	PairingHostConfig::new(
+		host_info("Headless Pairing Host"),
+		platform_info(),
+		stack,
+		DEEPLINK_SCHEME.to_string(),
+	)
+	.context("invalid pairing host config")
 }
 
 /// A `--debugger` switch as clap resolved it: the URL in play, and the spelling
@@ -1331,13 +1338,7 @@ async fn run_pairing_host(
 	);
 	// SSO runs over the real People chain. Usernames resolve from the dotNS
 	// contracts on Asset Hub.
-	let config = PairingHostConfig::new(
-		host_info("Headless Pairing Host"),
-		platform_info(),
-		stack,
-		DEEPLINK_SCHEME.to_string(),
-	)
-	.context("invalid pairing host config")?;
+	let config = pairing_host_config(stack)?;
 	let storage_platform = platform.clone();
 	let chat_host = args.execution_kind.chat_host();
 	let pocket_host = args.execution_kind.pocket_host();
@@ -2034,21 +2035,15 @@ where
 	result
 }
 
-/// Refuse a deeplink whose pairing host runs another stack than `running`,
-/// before anything reaches that host.
-fn require_pairing_stack(running: &truapi::platform::Stack, deeplink: &str) -> Result<()> {
-	let decoded = decode_pairing_deeplink(deeplink)?;
-	decoded.require_stack(running).map_err(|mismatch| match running.pointer() {
-		Some(_) => anyhow!(mismatch),
-		None => anyhow!(
-			"{mismatch}. This host runs a stack with no link, such as a local descriptor file; \
-			 run it with --stack <link> to pair with a host that names its stack"
-		),
-	})
-}
-
-fn paired_host_from_deeplink(deeplink: &str) -> Result<PairedHost> {
-	let proposal = PairingProposal::from_deeplink(deeplink).map_err(anyhow::Error::msg)?;
+/// The host `deeplink` proposes, refused when its handshake names a stack
+/// that `running`, this host's stack, cannot pair with.
+fn proposed_paired_host(running: &truapi::platform::Stack, deeplink: &str) -> Result<PairedHost> {
+	let proposal = decode_pairing_deeplink(deeplink)?;
+	proposal.require_stack(running).map_err(|refusal| match refusal {
+		PairingStackRefusal::NoLink => anyhow!("{refusal}; run it with --stack <link>"),
+		refusal => anyhow!(refusal),
+	})?;
+	let proposal = PairingProposal::from(proposal);
 	Ok(PairedHost::new(
 		proposal.peer.statement_account_id,
 		proposal.peer.encryption_public_key,
@@ -2656,8 +2651,7 @@ async fn establish_paired_host(
 	session: &mut SigningHostSession,
 	deeplink: &str,
 ) -> Result<PairedHost> {
-	let candidate = paired_host_from_deeplink(deeplink)?;
-	require_pairing_stack(session.runtime.stack(), deeplink)?;
+	let candidate = proposed_paired_host(session.runtime.stack(), deeplink)?;
 	let existing = session
 		.profile
 		.as_ref()

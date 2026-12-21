@@ -184,6 +184,17 @@ impl Stack {
 	pub fn personhood_product_id(&self) -> ProductId {
 		crate::host_logic::product_account::personhood_product_id(self.tld())
 	}
+
+	/// Refuse a pairing deeplink a runtime on this stack would refuse before
+	/// answering it: [`NativePairingError::UndecodableDeeplink`] for one that
+	/// does not decode, and [`NativePairingError::StackRefused`] for one the
+	/// stack its handshake names rules out.
+	///
+	/// Hosts call it before prompting the person or tracking the peer, so a
+	/// refused pairing leaves nothing to undo.
+	pub fn check_pairing_deeplink(&self, deeplink: String) -> Result<(), NativePairingError> {
+		reject_unanswerable_deeplink(&deeplink, self)
+	}
 }
 
 /// The canonical app scheme used for deeplinks and native handoffs.
@@ -315,9 +326,8 @@ pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
 /// sanitized for rendering but unverified: nothing signs it, so it says what
 /// the peer calls itself and not who it is.
 ///
-/// [`PairingProposal::stack`] is the stack the peer runs. Pairing refuses one
-/// other than this host's with [`NativePairingError::StackMismatch`], which
-/// this call does not check.
+/// This call does not check the stack the peer names; [`Stack::check_pairing_deeplink`]
+/// does.
 ///
 /// Pure and stateless, and the same decoder the responder itself runs, so a
 /// deeplink this rejects is one no pairing call would have accepted either.
@@ -329,17 +339,14 @@ pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, Nativ
 
 /// Refuse a deeplink the core's responder would refuse before reaching the
 /// peer, so the caller hears [`NativePairingError::UndecodableDeeplink`] or
-/// [`NativePairingError::StackMismatch`] rather than the
+/// [`NativePairingError::StackRefused`] rather than the
 /// [`NativePairingError::Rejected`] every later failure shares.
 fn reject_unanswerable_deeplink(deeplink: &str, running: &Stack) -> Result<(), NativePairingError> {
-	let decoded = decode_pairing_deeplink(deeplink)
+	let proposal = decode_pairing_deeplink(deeplink)
 		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })?;
-	decoded
+	proposal
 		.require_stack(running)
-		.map_err(|mismatch| NativePairingError::StackMismatch {
-			reason: mismatch.to_string(),
-			pairing_host_stack: mismatch.pairing_host_stack,
-		})
+		.map_err(|refusal| NativePairingError::StackRefused { reason: refusal.to_string() })
 }
 
 /// Largest nesting a face may carry, counted as the core's decoder counts it:

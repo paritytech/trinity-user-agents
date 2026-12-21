@@ -312,8 +312,9 @@ impl Drop for NativeTrUApiHostRuntime {
 
 /// A refused pairing call on the signing host's responder side.
 ///
-/// The two variants differ in what the host still owes the peer, which is why
-/// they are told apart here rather than by reading `reason`.
+/// The variants differ in what the host still owes the peer and its renewal
+/// target, which is why they are told apart here rather than by reading
+/// `reason`.
 #[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
 pub enum NativePairingError {
 	/// The deeplink carries no pairing proposal.
@@ -325,17 +326,21 @@ pub enum NativePairingError {
 		/// Human-readable rejection reason.
 		reason: String,
 	},
-	/// The deeplink names another stack than this host runs, or names one
-	/// while this host runs a stack with no link.
+	/// The pairing host names another stack than this host runs, names one
+	/// while this host runs a stack with no link, or names more than one. For
+	/// another stack, `reason` gives this host's stack and its link, which the
+	/// person switches the pairing host to before scanning its new code.
 	///
-	/// Purely local, like [`Self::UndecodableDeeplink`]. The person switches
-	/// the pairing host to this host's stack and scans its new code.
+	/// Nothing reached the peer, so nobody is owed a notice. A renewal target
+	/// the host tracked for the peer after
+	/// [`crate::native::parse_pairing_deeplink`] is still tracked, and the host
+	/// untracks it unless the device was already paired. A host that calls
+	/// [`crate::platform::Stack::check_pairing_deeplink`] before tracking
+	/// hears the refusal while there is nothing to undo.
 	#[error("{reason}")]
-	StackMismatch {
+	StackRefused {
 		/// Human-readable rejection reason.
 		reason: String,
-		/// The link of the stack the pairing host runs.
-		pairing_host_stack: String,
 	},
 	/// The core refused a call it had already decoded the peer for.
 	///
@@ -826,7 +831,7 @@ impl NativeTrUApiHostRuntime {
 	/// [`Self::notify_pairing_failed`] if the pairing then fails: the peer has
 	/// dropped its QR and waits without a deadline of its own. No handle comes
 	/// back on [`NativePairingError::UndecodableDeeplink`] or
-	/// [`NativePairingError::StackMismatch`], which are refused before
+	/// [`NativePairingError::StackRefused`], which are refused before
 	/// anything reaches the peer.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
@@ -869,7 +874,7 @@ impl NativeTrUApiHostRuntime {
 	/// paired and the target still carries a live pairing. That is what
 	/// [`NativePairingError::Rejected`] means here;
 	/// [`NativePairingError::UndecodableDeeplink`] never reached the peer and
-	/// leaves nothing tracked. [`NativePairingError::StackMismatch`] never
+	/// leaves nothing tracked. [`NativePairingError::StackRefused`] never
 	/// reached the peer either, but a target the host tracked for it is still
 	/// tracked.
 	///
