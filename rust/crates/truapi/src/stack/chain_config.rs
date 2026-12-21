@@ -26,9 +26,12 @@ impl StackServices {
 	///
 	/// Entries under [`Self::chains`]' ids take `genesisHash`, `nodes`,
 	/// `externalApi.hop` and, when the relay has an entry under its id,
-	/// `parentId` from the stack. An entry under another id with the genesis
-	/// hash of one of those entries is dropped, and any `parentId` naming it
-	/// is changed to that entry's id. Other entries stay as they are.
+	/// `parentId` from the stack. They also take `nodeSelectionStrategy`
+	/// `uniform`, so each app starts at a random one of a chain's endpoints
+	/// and the apps on a stack spread over them. An entry under another id
+	/// with the genesis hash of one of those entries is dropped, and any
+	/// `parentId` naming it is changed to that entry's id. Other entries stay
+	/// as they are.
 	///
 	/// Fails with [`ChainConfigError::Malformed`] when `config` does not parse.
 	pub fn chain_config(&self, config: &str) -> Result<String, ChainConfigError> {
@@ -107,6 +110,7 @@ impl StackServices {
 		let nodes: Vec<Value> =
 			chain.rpc.iter().map(|url| json!({ "url": url, "name": url })).collect();
 		entry.insert("nodes".to_owned(), nodes.into());
+		entry.insert("nodeSelectionStrategy".to_owned(), "uniform".into());
 		let relay: &str = ChainIdentifier::Relay.into();
 		if chain.role == relay {
 			entry.remove("parentId");
