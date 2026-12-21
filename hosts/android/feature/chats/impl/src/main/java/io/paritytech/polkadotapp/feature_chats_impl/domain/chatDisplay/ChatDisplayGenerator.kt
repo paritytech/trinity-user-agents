@@ -35,7 +35,7 @@ class ChatDisplayGenerator @Inject constructor(
             ?.let { ChatAvatar.Url(it, placeholder = defaultDisplay.avatar.letter()) }
             ?: defaultDisplay.avatar
 
-        return ChatDisplay(name, avatar)
+        return ChatDisplay(name, avatar, description = roomMetadata.description ?: defaultDisplay.description)
     }
 
     private fun ChatAvatar.letter(): ChatAvatar.Account? = when (this) {

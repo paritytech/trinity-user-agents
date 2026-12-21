@@ -240,10 +240,12 @@ impl WorkerExecution {
 		let chat = self.chat.get().ok_or(ProductRuntimeError::Unsupported)?;
 		chat_access_for(
 			crate::platform::ExecutableKind::Worker,
-			chat.session.upgrade().is_some_and(|session| session.current().is_some()),
+			chat.session.upgrade().and_then(|session| session.lifetime()),
 			chat.supported.then_some(()),
-		)?;
-		self.actions.chat.publish(action)
+			&self.actions.chat,
+		)?
+		.streams
+		.publish(action)
 	}
 
 	/// Forward the host's room update to this execution's Chat subscribers.

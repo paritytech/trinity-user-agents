@@ -281,7 +281,23 @@ pub struct SessionState {
 #[derive(Default)]
 struct Inner {
 	current: Option<SessionInfo>,
+	lifetime: truapi::CancellationToken,
 	subscribers: Vec<mpsc::UnboundedSender<VersionedItem>>,
+}
+
+impl Inner {
+	fn replace(&mut self, info: SessionInfo) {
+		use crate::session_usernames::SessionUsernames;
+
+		if self.current.as_ref() == Some(&info) {
+			return;
+		}
+		if !self.current.as_ref().is_some_and(|old| old.is_same_session(&info)) {
+			core::mem::take(&mut self.lifetime).cancel();
+		}
+		self.current = Some(info);
+		broadcast(&mut self.subscribers, HostAccountConnectionStatusSubscribeItem::Connected);
+	}
 }
 
 impl SessionState {
@@ -294,12 +310,7 @@ impl SessionState {
 	/// every live subscriber if this is a transition from no-session or an
 	/// actual session replacement.
 	pub fn set_session(&self, info: SessionInfo) {
-		let mut inner = self.inner.lock().expect("session-state mutex poisoned");
-		let should_broadcast = inner.current.as_ref() != Some(&info);
-		inner.current = Some(info);
-		if should_broadcast {
-			broadcast(&mut inner.subscribers, HostAccountConnectionStatusSubscribeItem::Connected);
-		}
+		self.inner.lock().expect("session-state mutex poisoned").replace(info);
 	}
 
 	/// Replace the active session only when it still matches `expected`.
@@ -309,11 +320,7 @@ impl SessionState {
 			return false;
 		}
 
-		let should_broadcast = inner.current.as_ref() != Some(&info);
-		inner.current = Some(info);
-		if should_broadcast {
-			broadcast(&mut inner.subscribers, HostAccountConnectionStatusSubscribeItem::Connected);
-		}
+		inner.replace(info);
 		true
 	}
 
@@ -322,11 +329,18 @@ impl SessionState {
 	pub fn clear_session(&self) {
 		let mut inner = self.inner.lock().expect("session-state mutex poisoned");
 		if inner.current.take().is_some() {
+			core::mem::take(&mut inner.lifetime).cancel();
 			broadcast(
 				&mut inner.subscribers,
 				HostAccountConnectionStatusSubscribeItem::Disconnected,
 			);
 		}
+	}
+
+	/// Ends on logout or session replacement, but not on a username refresh.
+	pub fn lifetime(&self) -> Option<truapi::CancellationToken> {
+		let inner = self.inner.lock().expect("session-state mutex poisoned");
+		inner.current.as_ref().map(|_| inner.lifetime.clone())
 	}
 
 	/// Snapshot of the current session, or `None` when nothing is paired.

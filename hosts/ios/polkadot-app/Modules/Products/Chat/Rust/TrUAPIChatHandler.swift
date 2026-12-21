@@ -35,7 +35,6 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
     /// What this session holds of the product's worker request, so dispose
     /// gives back exactly what start asked for and never more.
     private var workerClaim: (any WorkerClaim)?
-    private var roomsForwardingTask: Task<Void, Never>?
     private let pendingMessages = AsyncStream<HostChatActionSubscribeItem>.makeStream()
     private var messageDeliveryTask: Task<Void, Never>?
     /// Renders still waiting for the worker or drawing, ended by dispose.
@@ -185,7 +184,6 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         // tasks below end is refused.
         disposed = true
 
-        roomsForwardingTask?.cancel()
         messageDeliveryTask?.cancel()
         let activeRenders = renders.values
         renders = [:]
@@ -206,8 +204,6 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         for render in activeRenders {
             await render.value
         }
-        await roomsForwardingTask?.value
-        roomsForwardingTask = nil
         await messageDeliveryTask?.value
         messageDeliveryTask = nil
 
@@ -228,7 +224,6 @@ private extension TrUAPIChatHandler {
         let host = try runtimeProvider.sharedRuntime()
         guard let claim = host.claimWorker(productId: productId) else { throw ProductRuntimeError.Unsupported }
         workerClaim = claim
-        startRoomsForwarding(host)
         startMessageDelivery(claim)
 
         logger.debug("Rust chat runtime started for: \(productId)")
@@ -277,22 +272,6 @@ private extension TrUAPIChatHandler {
             actionId: actionId,
             payload: payload.map { Data($0.utf8) } ?? Data()
         ))
-    }
-
-    func startRoomsForwarding(_ host: any ProductWorkerRuntime) {
-        roomsForwardingTask = Task { [productId, logger, chat = context.chat] in
-            await host.withRunningWorker(productId) { execution in
-                do {
-                    for try await rooms in try await chat.subscribeRooms() {
-                        try Task.checkCancellation()
-                        try execution.notifyChatRoomsChanged(rooms: rooms.map { $0.toChatRoom() })
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    logger.error("Rust chat runtime rooms forwarding ended: \(error)")
-                }
-            }
-        }
     }
 
     /// One loop for the session, so messages reach the worker in the order they

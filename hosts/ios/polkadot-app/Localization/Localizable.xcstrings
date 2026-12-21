@@ -804,6 +804,18 @@
         }
       }
     },
+    "chat.message.not.sent" : {
+      "comment" : "Alert after the chat store refused a message or an edit before keeping it",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your message was not sent. Try again."
+          }
+        }
+      }
+    },
     "Chat.peerLeft" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -811,6 +823,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$(username)@ left the chat"
+          }
+        }
+      }
+    },
+    "chat.quoted.message.unavailable" : {
+      "comment" : "Alert after a reply failed because the product deleted the quoted message; the text is back in the input",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The message you replied to is no longer available. Your message was not sent."
           }
         }
       }

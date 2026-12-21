@@ -1,48 +1,20 @@
 import Foundation
 import os
 import AsyncExtensions
+import TrUAPIHost
 
-/// The chat calls a product's bot can make. All the core's chat bridge needs:
-/// `ChatHostBridge`'s fourth callback, `registerBot`, is rejected outright.
+/// The chat calls a product's bot can make. Product-room writes belong to the
+/// Rust chat store; this binding serves the core's room list for bot-room checks.
 protocol ProductChatMessaging: Sendable {
-    func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String
-    func createRoom(roomId: String, name: String?, icon: String?) async throws -> Chat.RoomCreationStatus
-    func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws
     func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]>
 }
 
 /// Serves those calls from a chat binding.
 protocol BoundProductChatMessaging: ProductChatMessaging {
     var currentMessaging: ProductChatBinding? { get }
-
-    /// Pacing applied before the write.
-    var messageDeliveryDelay: MessageDeliveryDelay { get }
 }
 
 extension BoundProductChatMessaging {
-    func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String {
-        let (context, bot) = try requireMessaging()
-
-        let chatMessage = try await context.sendNewMessage(
-            from: bot,
-            roomId: roomId,
-            newContent: content,
-            messageDeliveryDelay: messageDeliveryDelay
-        )
-
-        return chatMessage.messageId
-    }
-
-    func createRoom(roomId: String, name: String?, icon: String?) async throws -> Chat.RoomCreationStatus {
-        let (context, bot) = try requireMessaging()
-        return try await context.createRoom(for: bot, roomId: roomId, name: name, icon: icon)
-    }
-
-    func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws {
-        let (context, bot) = try requireMessaging()
-        try await context.setRoomFooter(for: bot, roomId: roomId, footer: footer)
-    }
-
     func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]> {
         let (context, bot) = try requireMessaging()
         return await context.subscribeRooms(for: bot)
@@ -68,33 +40,48 @@ private extension BoundProductChatMessaging {
 /// names its owner, and only that owner can clear it, so a runtime dropped
 /// without ever starting cannot take the live one's chat down with it.
 final class ProductChatSurface: BoundProductChatMessaging, @unchecked Sendable {
-    /// No typing delay: the core's chat callbacks are synchronous and would hold a
-    /// core dispatch thread for the whole delay.
-    let messageDeliveryDelay: MessageDeliveryDelay = .immediate
-
     private struct Binding {
         let support: ProductChatBinding
         let owner: ObjectIdentifier
     }
 
-    private let bound = OSAllocatedUnfairLock<Binding?>(initialState: nil)
+    private struct State {
+        weak var execution: TrUAPIProductExecution?
+        var binding: Binding?
+
+        func updateAccess() {
+            execution?.setChatEnabled(binding?.support.context != nil && binding?.support.bot != nil)
+        }
+    }
+
+    private let bound = OSAllocatedUnfairLock<State>(initialState: State())
 
     var currentMessaging: ProductChatBinding? {
-        bound.withLock { $0?.support }
+        bound.withLock { $0.binding?.support }
+    }
+
+    func attach(_ execution: TrUAPIProductExecution) {
+        bound.withLock { state in
+            state.execution = execution
+            state.updateAccess()
+        }
     }
 
     func bind(_ support: ProductChatBinding, owner: AnyObject) {
-        bound.withLock { $0 = Binding(support: support, owner: ObjectIdentifier(owner)) }
+        bound.withLock { state in
+            state.binding = Binding(support: support, owner: ObjectIdentifier(owner))
+            state.updateAccess()
+        }
     }
 
     /// Clears the binding only while `owner` still holds it.
     func unbind(owner: AnyObject) {
         let owner = ObjectIdentifier(owner)
 
-        bound.withLock { binding in
-            guard binding?.owner == owner else { return }
-
-            binding = nil
+        bound.withLock { state in
+            guard state.binding?.owner == owner else { return }
+            state.binding = nil
+            state.updateAccess()
         }
     }
 }

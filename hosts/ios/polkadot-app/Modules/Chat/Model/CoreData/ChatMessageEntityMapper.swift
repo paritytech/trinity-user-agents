@@ -41,9 +41,7 @@ extension ChatMessageEntityMapper: CoreDataMapperProtocol {
             throw MapperError.missingChat
         }
 
-        guard
-            let rawId = chat.identifier,
-            let chatId = Chat.Id.fromRawRepresentation(rawId) else {
+        guard let chatId = chat.chatId else {
             throw MapperError.invalidChatId
         }
 

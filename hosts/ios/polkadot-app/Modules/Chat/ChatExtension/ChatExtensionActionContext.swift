@@ -8,15 +8,32 @@ protocol ChatExtensionActionContextProtocol {
 
 final class ChatExtensionActionContext {
     let messageRepository: AnyDataProviderRepository<Chat.LocalMessage>
+    let rustRoom: ProductRoomRef?
+    let roomStoreProvider: ProductChatStoreProvider
 
-    init(messageRepository: AnyDataProviderRepository<Chat.LocalMessage>) {
+    init(
+        messageRepository: AnyDataProviderRepository<Chat.LocalMessage>,
+        rustRoom: ProductRoomRef? = nil,
+        roomStoreProvider: ProductChatStoreProvider = .shared
+    ) {
         self.messageRepository = messageRepository
+        self.rustRoom = rustRoom
+        self.roomStoreProvider = roomStoreProvider
     }
 }
 
 extension ChatExtensionActionContext: ChatExtensionActionContextProtocol {
     func getMessage(messageId: Chat.MessageId) async throws -> Chat.LocalMessage? {
-        try await messageRepository.fetchOperation(
+        if let rustRoom {
+            let store = try roomStoreProvider.store()
+            return try await store.message(
+                productId: rustRoom.productId,
+                roomId: rustRoom.roomId,
+                messageId: messageId
+            )
+        }
+
+        return try await messageRepository.fetchOperation(
             by: { messageId },
             options: RepositoryFetchOptions()
         )

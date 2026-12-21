@@ -7,13 +7,15 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 
 class ChatDisplayUiModel(
     val username: String,
-    val avatarModel: AvatarUiModel
+    val avatarModel: AvatarUiModel,
+    val description: String? = null,
 )
 
 fun ChatDisplay.toUi(forceFresh: Boolean): ChatDisplayUiModel {
     return ChatDisplayUiModel(
         username = name,
-        avatarModel = avatar.toUi(forceFresh = forceFresh)
+        avatarModel = avatar.toUi(forceFresh = forceFresh),
+        description = description,
     )
 }
 

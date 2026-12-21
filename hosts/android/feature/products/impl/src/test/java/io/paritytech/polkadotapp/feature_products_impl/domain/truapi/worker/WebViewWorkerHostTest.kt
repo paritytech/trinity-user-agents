@@ -32,6 +32,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import uniffi.truapi.NativeChatStore
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 
@@ -51,6 +52,7 @@ class WebViewWorkerHostTest {
     private val workerScopes = mutableListOf<CoroutineScope>()
     private val policyScopes = mutableListOf<CoroutineScope>()
     private var includesChat = true
+    private var chatStoreAvailable = true
     private var attachFailure: Throwable? = null
 
     private var onModuleLoad: ((String) -> Unit) -> Unit = { complete -> complete("") }
@@ -163,6 +165,17 @@ class WebViewWorkerHostTest {
     }
 
     @Test
+    fun `a chat product gets no chat bridge when chat storage is unavailable`() = runTest {
+        chatStoreAvailable = false
+        val host = createHost()
+
+        host.start(attempt)
+        advanceUntilIdle()
+
+        assertEquals(listOf<ChatHostBridge?>(null), chatBridges)
+    }
+
+    @Test
     fun `a worker bootstrap does not install host WebView telemetry`() = runTest {
         val host = createHost()
 
@@ -203,6 +216,9 @@ class WebViewWorkerHostTest {
         },
         bootstrapInstaller = bootstrapInstaller,
         chatSurfaces = mockk(relaxed = true),
+        chatStoreAccess = mockk {
+            coEvery { awaitStore() } answers { if (chatStoreAvailable) mockk<NativeChatStore>() else null }
+        },
         navigation = mockk { every { policy(PRODUCT, capture(policyScopes)) } returns workerPolicy },
         dispatchers = testDispatchers(),
     )

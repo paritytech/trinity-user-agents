@@ -7,11 +7,13 @@ final class ChatOpenService {
     let chatRepository: AnyDataProviderRepository<Chat.LocalModel>
     private let moduleNavigator: ModuleNavigating
     private let remoteContactResolver: RemoteContactResolving
+    private let roomStoreProvider: ProductChatStoreProvider
 
     init(
         storageFacade: StorageFacadeProtocol,
         moduleNavigator: ModuleNavigating,
-        remoteContactResolver: RemoteContactResolving
+        remoteContactResolver: RemoteContactResolving,
+        roomStoreProvider: ProductChatStoreProvider = .shared
     ) {
         chatRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
@@ -20,6 +22,7 @@ final class ChatOpenService {
         )
         self.moduleNavigator = moduleNavigator
         self.remoteContactResolver = remoteContactResolver
+        self.roomStoreProvider = roomStoreProvider
     }
 }
 
@@ -42,6 +45,15 @@ extension ChatOpenService: URLHandlingServiceProtocol {
         Task { @MainActor in
             guard !shouldForce else {
                 moduleNavigator.openChat(chatId)
+                return
+            }
+
+            if roomStoreProvider.isRustRoom(chatId),
+               let productId = chatId.extensionId, let roomId = chatId.roomId {
+                let store = try roomStoreProvider.store()
+                if let room = try await store.roomModel(productId: productId, roomId: roomId) {
+                    moduleNavigator.openChat(room.chatId)
+                }
                 return
             }
 

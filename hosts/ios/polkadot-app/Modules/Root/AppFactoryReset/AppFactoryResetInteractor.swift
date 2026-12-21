@@ -17,8 +17,11 @@
             let presenter = presenter
 
             Task { [resetService] in
-                await resetService.resetAllData()
-                await presenter?.didCompleteReset()
+                if await resetService.resetAllData() {
+                    await presenter?.didCompleteReset()
+                } else {
+                    await presenter?.didFailReset()
+                }
             }
         }
     }

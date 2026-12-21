@@ -13,6 +13,7 @@ internal fun ChatUserInputState.toChatInputUiState(
     return when (this) {
         is ChatUserInputState.AcceptChatRequest -> ChatInputUiState.AcceptChatRequest(answerProgress)
         is ChatUserInputState.Nothing, ChatUserInputState.UserDeclinedChatRequest -> ChatInputUiState.Hidden
+        is ChatUserInputState.ReadOnlyHistory -> ChatInputUiState.ReadOnlyHistory
         is ChatUserInputState.PeerLeft -> ChatInputUiState.PeerLeft
         is ChatUserInputState.ChatRequestCancelled -> ChatInputUiState.ChatRequestCancelled
         is ChatUserInputState.ChatRemoved -> ChatInputUiState.Hidden

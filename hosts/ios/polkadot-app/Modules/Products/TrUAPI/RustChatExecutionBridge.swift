@@ -16,23 +16,8 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
         super.init(dependencies: dependencies)
     }
 
-    func createRoom(roomId: String, name: String, icon: String) async throws -> ChatRoomRegistrationStatus {
-        logger.debug("[truapi:chat-bridge] createRoom \(roomId)")
-        // Same validation `postMessage` applies: an empty id names no room, and
-        // the chat identifier built from it would be malformed.
-        guard let roomId = roomId.nilIfEmpty else {
-            throw HostRejection.Rejected(reason: "a chat room needs an id")
-        }
-
-        let status = try await chatMessaging.createRoom(
-            roomId: roomId,
-            name: name.nilIfEmpty,
-            icon: icon.nilIfEmpty
-        )
-        return switch status {
-        case .new: .new
-        case .exists: .exists
-        }
+    func createRoom(roomId _: String, name _: String, icon _: String) async throws -> ChatRoomRegistrationStatus {
+        throw HostRejection.Rejected(reason: "product room writes go through the chat store")
     }
 
     func registerBot(botId: String, name _: String, icon _: String) async throws -> ChatBotRegistrationStatus {
@@ -41,51 +26,12 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
         throw HostRejection.Rejected(reason: "bot registration is not supported by this host")
     }
 
-    func postMessage(roomId: String, content: ChatMessageContent, alt: String?) async throws -> String {
-        // Message bodies are user content and this logger has a file destination
-        // on testnet builds: log the variant, never the payload.
-        logger.debug("[truapi:chat-bridge] postMessage \(roomId) \(content.variantName)")
-        // This bridge validates product input whatever the core does upstream: a
-        // roomless body lands in the bot's default chat, which no `RenderContext`
-        // can name and so no renderer could ever draw.
-        guard let roomId = roomId.nilIfEmpty else {
-            throw HostRejection.Rejected(reason: "a chat message needs a room")
-        }
-
-        let message: Chat.LocalMessage.Content =
-            switch content {
-            case let .text(text):
-                .text(text)
-            case let .custom(custom):
-                .customRendered(Chat.LocalMessage.Content.CustomRenderedData(
-                    decoderId: MessageDecoderIdentifier.product.rawValue,
-                    data: custom.payload,
-                    identifier: custom.messageType,
-                    alt: alt
-                ))
-            case .richText,
-                 .actions,
-                 .file,
-                 .reaction,
-                 .reactionRemoved:
-                throw HostRejection.Rejected(reason: "this host renders text and custom messages only")
-            }
-        return try await chatMessaging.sendMessage(message, roomId: roomId)
+    func postMessage(roomId _: String, content _: ChatMessageContent, alt _: String?) async throws -> String {
+        throw HostRejection.Rejected(reason: "product room writes go through the chat store")
     }
 
-    func setRoomFooter(roomId: String, footer: ChatRoomFooter) async throws {
-        logger.debug("[truapi:chat-bridge] setRoomFooter \(roomId)")
-        guard let roomId = roomId.nilIfEmpty else {
-            throw HostRejection.Rejected(reason: "a chat room needs an id")
-        }
-
-        let roomFooter: Chat.RoomFooter =
-            switch footer {
-            case .textInput: .textInput
-            case .empty: .empty
-            case let .card(card): .card(messageType: card.messageType, payload: card.payload)
-            }
-        try await chatMessaging.setRoomFooter(roomId: roomId, footer: roomFooter)
+    func setRoomFooter(roomId _: String, footer _: ChatRoomFooter) async throws {
+        throw HostRejection.Rejected(reason: "product room writes go through the chat store")
     }
 
     func listRooms() async throws -> [ChatRoom] {
@@ -104,19 +50,5 @@ extension Chat.RoomMetadata {
     /// The host only lists rooms it hosts for the product, never ones the product joined as a bot.
     func toChatRoom() -> ChatRoom {
         ChatRoom(roomId: chatRelativeId, participatingAs: .roomHost)
-    }
-}
-
-private extension ChatMessageContent {
-    var variantName: String {
-        switch self {
-        case .text: "text"
-        case .richText: "richText"
-        case .custom: "custom"
-        case .actions: "actions"
-        case .file: "file"
-        case .reaction: "reaction"
-        case .reactionRemoved: "reactionRemoved"
-        }
     }
 }

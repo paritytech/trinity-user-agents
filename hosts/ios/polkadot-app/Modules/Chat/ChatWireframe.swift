@@ -135,9 +135,10 @@ final class ChatWireframe: ChatWireframeProtocol, ApplicationSettingsPresentable
 
     func showEditHistory(
         from view: ControllerBackedProtocol?,
-        messageId: String
+        messageId: String,
+        chatId: Chat.Id
     ) {
-        let editHistoryView = EditHistoryViewFactory.createView(messageId: messageId)
+        let editHistoryView = EditHistoryViewFactory.createView(messageId: messageId, chatId: chatId)
         view?.controller.present(editHistoryView, animated: true)
     }
 

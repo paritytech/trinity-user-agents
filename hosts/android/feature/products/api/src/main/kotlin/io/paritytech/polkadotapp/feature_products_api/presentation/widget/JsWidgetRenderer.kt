@@ -19,6 +19,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,13 +67,19 @@ import io.paritytech.polkadotapp.common.R as RCommon
  * @param widget The widget tree to render
  * @param eventDispatcher Handler for interactive events (onClick, onValueChange)
  */
+private val LocalJsWidgetEnabled = staticCompositionLocalOf { true }
+
 @Composable
 fun JsWidgetRenderer(
     widget: JsWidget,
     modifier: Modifier = Modifier,
     jsEventHandler: JsUiEventHandler,
+    enabled: Boolean = true,
 ) {
-    CompositionLocalProvider(LocalJsEventHandler provides jsEventHandler) {
+    CompositionLocalProvider(
+        LocalJsEventHandler provides jsEventHandler,
+        LocalJsWidgetEnabled provides enabled,
+    ) {
         JsWidgetContent(widget, modifier)
     }
 }
@@ -349,9 +356,12 @@ private fun JsButtonRenderer(
     modifier: Modifier = Modifier,
 ) {
     val eventDispatcher = LocalJsEventHandler.current
+    val interactive = LocalJsWidgetEnabled.current
     val onClick: () -> Unit = {
-        widget.onClick?.let { actionId ->
-            eventDispatcher(actionId, JsUiEvent.Type.ButtonClick)
+        if (interactive) {
+            widget.onClick?.let { actionId ->
+                eventDispatcher(actionId, JsUiEvent.Type.ButtonClick)
+            }
         }
         Unit
     }
@@ -374,7 +384,7 @@ private fun JsButtonRenderer(
         JsButtonVariant.PRIMARY -> {
             Button(
                 onClick = onClick,
-                enabled = widget.enabled && !widget.loading,
+                enabled = interactive && widget.enabled && !widget.loading,
                 modifier = buttonModifier,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PolkadotTheme.colors.fg.staticWhite,
@@ -388,7 +398,7 @@ private fun JsButtonRenderer(
         JsButtonVariant.SECONDARY -> {
             OutlinedButton(
                 onClick = onClick,
-                enabled = widget.enabled && !widget.loading,
+                enabled = interactive && widget.enabled && !widget.loading,
                 modifier = buttonModifier,
             ) {
                 buttonContent()
@@ -398,7 +408,7 @@ private fun JsButtonRenderer(
         JsButtonVariant.TEXT -> {
             TextButton(
                 onClick = onClick,
-                enabled = widget.enabled && !widget.loading,
+                enabled = interactive && widget.enabled && !widget.loading,
                 modifier = buttonModifier,
             ) {
                 buttonContent()
@@ -413,15 +423,18 @@ private fun JsTextFieldRenderer(
     modifier: Modifier = Modifier,
 ) {
     val eventDispatcher = LocalJsEventHandler.current
+    val interactive = LocalJsWidgetEnabled.current
 
     NovaTextField(
         value = widget.value,
         onValueChange = { newValue ->
-            widget.onValueChange?.let { actionId ->
-                eventDispatcher(actionId, JsUiEvent.Type.InputFieldValueChange(newValue))
+            if (interactive) {
+                widget.onValueChange?.let { actionId ->
+                    eventDispatcher(actionId, JsUiEvent.Type.InputFieldValueChange(newValue))
+                }
             }
         },
-        enabled = widget.enabled,
+        enabled = interactive && widget.enabled,
         label = widget.label?.let { { Text(it) } },
         placeholder = widget.placeholder?.let {
             {

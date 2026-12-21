@@ -9,7 +9,7 @@ class ChatViewController: UIViewController, ViewHolder {
     typealias RootViewType = ChatViewLayout
 
     var readTimer: Timer?
-    var lastVisibleItem: ChatViewLayout.ItemIdentifierType?
+    var lastVisibleItems: [ChatViewLayout.ItemIdentifierType] = []
 
     let presenter: ChatPresenterProtocol
     var timerCancellable: AnyCancellable?
@@ -108,6 +108,7 @@ class ChatViewController: UIViewController, ViewHolder {
 
 extension ChatViewController: ChatViewProtocol {
     func didReceive(viewModel: ChatViewLayout.ViewModel) {
+        lastVisibleItems = []
         rootView.bind(viewModel: viewModel)
         navigationBarController.update(headerConfiguration: rootView.contactHeaderConfiguration)
 
@@ -120,6 +121,14 @@ extension ChatViewController: ChatViewProtocol {
 
     func showEdit(messageId: String, currentText: String) {
         rootView.activateEdit(messageId: messageId, currentText: currentText)
+    }
+
+    func restoreUnsentText(_ text: String) {
+        rootView.restoreUnsentText(text)
+    }
+
+    var isInputClear: Bool {
+        rootView.isInputClear
     }
 
     func showReactionDetails(viewModel: ReactionDetailsViewModel) {
@@ -241,14 +250,9 @@ private extension ChatViewController {
 
     private func markVisibleMessagesAsRead() {
         let visibleItems = rootView.visibleIdentifiers()
-        guard
-            let last = visibleItems.last,
-            lastVisibleItem != last
-        else {
-            return
-        }
-        presenter.readTillMessage(identifier: last)
-        lastVisibleItem = last
+        guard !visibleItems.isEmpty, lastVisibleItems != visibleItems else { return }
+        presenter.readVisibleMessages(visibleItems)
+        lastVisibleItems = visibleItems
     }
 }
 

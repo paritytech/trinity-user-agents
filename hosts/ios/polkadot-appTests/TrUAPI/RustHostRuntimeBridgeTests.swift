@@ -14,7 +14,7 @@ private func makeHostDefaults() -> UserDefaults {
     UserDefaults(suiteName: "io.polkadotapp.tests.truapi-host-bridge") ?? .standard
 }
 
-private func makeHostBridge(
+func makeHostBridge(
     chainRegistry: ChainRegistryProtocol = MockChainRegistry(),
     confirmationPresenter: MockConfirmationPresenter = MockConfirmationPresenter()
 ) -> RustHostRuntimeBridge {
@@ -140,6 +140,48 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
+    @MainActor
+    @Test func unavailableChatStoreLeavesAppAndDeviceKeyUsableWithoutChatCallbacks() async throws {
+        let facade = UserDataStorageTestFacade()
+        let provider = ProductChatStoreProvider(
+            makeStore: { throw ProductRoomStoreError.failedToOpen },
+            importer: LegacyProductRoomImporter(databaseService: facade.databaseService)
+        )
+        await #expect(throws: ProductRoomStoreError.failedToOpen) { try await provider.prepare() }
+        let secret = Data(repeating: 7, count: 32)
+        let directory = try makeDatabaseDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
+            secret: secret, liteUsername: nil, databaseDirectory: directory,
+            deviceEncryptionKey: nil, materialsEnabled: false
+        )
+        let engine = RecordingWorkerEngine()
+        let runtime = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: engine)
+        defer { runtime.shutdownProductWorkers() }
+        #expect(!provider.install(on: runtime))
+        #expect(!provider.isInstalled)
+        try runtime.activateLocalSession(secret: secret)
+        #expect(try runtime.deviceEncryptionKey().count == 32)
+        let product = try ProductId("sample.testnet")
+        let dependencies = makeChatBridgeDependencies(productId: product)
+        let app = try runtime.openAppExecution(
+            bridge: ExecutionPurpose.app(runtime).makeBridges(dependencies: dependencies, chatInstalled: false).host,
+            productId: product
+        )
+        defer { app.close() }
+        let claim = try #require(runtime.claimWorker(productId: product))
+        defer { claim.release() }
+        var attempts = engine.attempts.stream.makeAsyncIterator()
+        let attempt = try #require(await attempts.next())
+        let bridges = ExecutionPurpose.worker(chatMessaging: ProductChatSurface(), attempt: attempt).makeBridges(
+            dependencies: dependencies, chatInstalled: provider.isInstalled
+        )
+        #expect(bridges.chat == nil)
+        let worker = try attempt.openExecution(bridge: bridges.host, chat: bridges.chat)
+        defer { worker.close() }
+        worker.setChatEnabled(true)
+    }
+
     @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
         let provider = makeUnopenedProvider()
 

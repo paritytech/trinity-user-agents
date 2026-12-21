@@ -59,7 +59,7 @@ enum ExecutionPurpose {
     case app(TrUAPIHostRuntime)
     case expandedCard(TrUAPIHostRuntime, card: any ExpandedCardCovering)
     /// The product's one worker, serving its chat bot and its Pocket cards.
-    case worker(chatMessaging: any ProductChatMessaging, attempt: WorkerAttempt)
+    case worker(chatMessaging: ProductChatSurface, attempt: WorkerAttempt)
 }
 
 /// The iOS services shared by app, widget and worker executions.
@@ -68,6 +68,7 @@ struct ProductExecutionServices {
     let gameReminders: ProductGameReminderScheduling?
     let logger: CoreEventLoggerProtocol
 
+    private let chatStore: ProductChatStoreProvider
     private let chainRegistry: ChainRegistryProtocol
     private let notificationScheduler: ProductNotificationScheduling
     private let ipfsFetcher: IpfsFetching
@@ -78,6 +79,7 @@ struct ProductExecutionServices {
         hostProvider: ProductHostProviding,
         gameReminders: ProductGameReminderScheduling?,
         logger: CoreEventLoggerProtocol,
+        chatStore: ProductChatStoreProvider = .shared,
         chainRegistry: ChainRegistryProtocol = ChainRegistryFacade.sharedRegistry,
         notificationScheduler: ProductNotificationScheduling = ProductNotificationScheduler.shared,
         ipfsFetcher: IpfsFetching = IpfsFetcher(ipfsBaseURL: AppConfig.KnownIPFS.main),
@@ -86,6 +88,7 @@ struct ProductExecutionServices {
         self.hostProvider = hostProvider
         self.gameReminders = gameReminders
         self.logger = logger
+        self.chatStore = chatStore
         self.chainRegistry = chainRegistry
         self.notificationScheduler = notificationScheduler
         self.ipfsFetcher = ipfsFetcher
@@ -111,7 +114,7 @@ struct ProductExecutionServices {
             osPermissionAsker: osPermissionAsker
         )
 
-        let bridges = purpose.makeBridges(dependencies: dependencies)
+        let bridges = purpose.makeBridges(dependencies: dependencies, chatInstalled: chatStore.isInstalled)
 
         let game = gameReminders == nil ? nil : bridges.host
         let execution: TrUAPIProductExecution =
@@ -135,6 +138,9 @@ struct ProductExecutionServices {
             }
 
         bridges.host.attach(execution)
+        if case let .worker(surface, _) = purpose, bridges.chat != nil {
+            surface.attach(execution)
+        }
 
         return RustRuntimeEnvironment.ExecutionModel(
             execution: execution,
@@ -180,10 +186,11 @@ struct ProductExecutionServices {
     }
 }
 
-private extension ExecutionPurpose {
+extension ExecutionPurpose {
     /// A worker's bridge also answers its chat callbacks, so it is handed back twice.
     func makeBridges(
-        dependencies: RustProductExecutionBridge.Dependencies
+        dependencies: RustProductExecutionBridge.Dependencies,
+        chatInstalled: Bool
     ) -> (host: RustProductExecutionBridge, chat: RustChatExecutionBridge?) {
         switch self {
         case .app:
@@ -191,6 +198,8 @@ private extension ExecutionPurpose {
         case let .expandedCard(_, card):
             return (RustProductExecutionBridge(dependencies: dependencies, card: card), nil)
         case let .worker(chatMessaging, _):
+            // A chat bridge without a store would enable the native storage callbacks.
+            guard chatInstalled else { return (RustProductExecutionBridge(dependencies: dependencies), nil) }
             let chat = RustChatExecutionBridge(dependencies: dependencies, chatMessaging: chatMessaging)
             return (chat, chat)
         }

@@ -74,7 +74,8 @@ internal fun ChatFeedToolbar(
     PolkadotTopBar(
         navigationAction = rememberTopBarAction(action = onBack, icon = NovaIcons.ArrowLeft),
         title = displayData?.username,
-        subtitle = null,
+        subtitle = displayData?.description,
+        subtitleMaxLines = 3,
         actions = resolvedActions,
         leadingContent = leadingAvatar,
         titleTrailingContent = privacyWarningContent(showPrivacyWarning, onPrivacyWarningClick),

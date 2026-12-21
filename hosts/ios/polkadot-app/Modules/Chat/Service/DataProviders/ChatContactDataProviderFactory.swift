@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Operation_iOS
 import OperationExt
 import CoreData
@@ -16,6 +17,7 @@ protocol ChatContactDataProviderMaking {
 
     func subscribeChatsSnapshot(
         for predicate: NSPredicate?,
+        mergesRustRooms: Bool,
         deliverOn queue: DispatchQueue,
         update: @escaping ([Chat.LocalModel]) -> Void,
         failure: @escaping (Error) -> Void
@@ -97,6 +99,7 @@ extension ChatContactDataProviderFactory: ChatContactDataProviderMaking {
 
     func subscribeChatsSnapshot(
         for predicate: NSPredicate?,
+        mergesRustRooms: Bool,
         deliverOn queue: DispatchQueue,
         update: @escaping ([Chat.LocalModel]) -> Void,
         failure: @escaping (Error) -> Void
@@ -127,6 +130,7 @@ extension ChatContactDataProviderFactory: ChatContactDataProviderMaking {
             )
         ]
 
+        let state = OSAllocatedUnfairLock(initialState: MergedChatsState())
         let mapper = ChatModelMapper()
         let subscriber = CoreDataSnapshotSubscriber<Chat.LocalModel, CDChat>(
             service: repositoryFactory.databaseService,
@@ -134,12 +138,104 @@ extension ChatContactDataProviderFactory: ChatContactDataProviderMaking {
             fetchRequest: request,
             callbackQueue: queue,
             logger: logger,
-            transform: { $0.sorted(by: ChatsComparator.lastMessageComparator) },
-            onUpdate: update,
+            transform: { chats in
+                let sorted = chats.sorted(by: ChatsComparator.lastMessageComparator)
+                return mergesRustRooms ? sorted : ChatListRows.apply(to: sorted)
+            },
+            onUpdate: { chats in
+                guard mergesRustRooms else {
+                    update(chats)
+                    return
+                }
+                if let rows = state.withLock({ $0.receiveNative(chats) }) { update(rows) }
+            },
             onError: failure
         )
 
         subscriber.start()
-        return subscriber
+
+        guard mergesRustRooms else {
+            return subscriber
+        }
+        return MergedChatsSubscription(
+            coreDataSubscriber: subscriber,
+            task: Task {
+                let store = try? ProductChatStoreProvider.shared.store()
+                var rooms = Self.productSnapshots(store: store).makeAsyncIterator()
+                while let (snapshot, models) = try? await rooms.next() {
+                    guard !Task.isCancelled else { return }
+                    queue.async {
+                        if let rows = state.withLock({ $0.receiveRust(snapshot, rooms: models) }) { update(rows) }
+                    }
+                }
+            }
+        )
+    }
+}
+
+struct MergedChatsState {
+    private var chats: [Chat.LocalModel]?
+    private var rustRooms: [Chat.LocalModel]?
+    private var snapshot: ChatStoreSnapshot = .empty
+
+    mutating func receiveNative(_ models: [Chat.LocalModel]) -> [Chat.LocalModel]? {
+        chats = models
+        return merged()
+    }
+
+    mutating func receiveRust(_ ownership: ChatStoreSnapshot, rooms: [Chat.LocalModel]) -> [Chat.LocalModel]? {
+        snapshot = ownership
+        rustRooms = rooms
+        return merged()
+    }
+
+    private func merged() -> [Chat.LocalModel]? {
+        guard let chats, let rustRooms else { return nil }
+        let rustIds = Set(rustRooms.map { $0.chatId.rawRepresentation })
+        let kept = chats.filter { chat in
+            !snapshot.excludesNativeChat(chat.chatId) && !rustIds.contains(chat.chatId.rawRepresentation)
+        }
+        return ChatListRows.apply(to: kept + rustRooms)
+    }
+}
+
+private final class MergedChatsSubscription {
+    let coreDataSubscriber: AnyObject
+    private let task: Task<Void, Never>
+
+    init(coreDataSubscriber: AnyObject, task: Task<Void, Never>) {
+        self.coreDataSubscriber = coreDataSubscriber
+        self.task = task
+    }
+
+    deinit {
+        task.cancel()
+    }
+}
+
+extension ChatContactDataProviderFactory {
+    static func productSnapshots(
+        store: (any ProductRoomStoring)?,
+        provider: @escaping () -> ChatStoreSnapshot = ChatStoreSnapshot.loadDefault
+    ) -> AsyncThrowingStream<(ChatStoreSnapshot, [Chat.LocalModel]), Error> {
+        guard let store else {
+            return AsyncThrowingStream { continuation in
+                continuation.yield((provider(), []))
+                continuation.finish()
+            }
+        }
+        return ChatStoreObservation.snapshots(
+            revisions: store.revisions,
+            fallback: { (provider(), []) },
+            read: {
+                let snapshot = provider()
+                guard snapshot.ready else { throw ProductRoomStoreError.failedToOpen }
+                var rooms: [Chat.LocalModel] = []
+                for productId in snapshot.productIds.sorted() {
+                    rooms += try await store.roomModels(productId: productId)
+                }
+                return (snapshot, rooms)
+            }
+        )
     }
 }

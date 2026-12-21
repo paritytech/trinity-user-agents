@@ -240,6 +240,26 @@ impl Db {
 		self.readers.conn_and_then(f).await
 	}
 
+	/// Runs `f` on a read-only connection, with the caller's error type, like
+	/// [`Self::read`]. A connection failure reaches the caller through
+	/// `E::from`.
+	pub async fn read_interactive<T, E, F>(&self, f: F) -> Result<T, E>
+	where
+		F: FnOnce(&rusqlite::Connection) -> Result<T, E> + Send + 'static,
+		T: Send + 'static,
+		E: From<DbError> + Send + 'static,
+	{
+		let outcome = self
+			.readers
+			.conn_and_then(move |conn| f(conn).map_err(ReadFailure::Caller))
+			.await;
+		match outcome {
+			Ok(value) => Ok(value),
+			Err(ReadFailure::Caller(error)) => Err(error),
+			Err(ReadFailure::Db(error)) => Err(E::from(error)),
+		}
+	}
+
 	/// Reports the SQLite version, schema version and file path.
 	pub async fn status(&self) -> Result<DbStatus, DbError> {
 		self.read(|conn| {
@@ -261,6 +281,30 @@ impl Db {
 		self.writer.close().await?;
 		self.invalidation.close();
 		Ok(())
+	}
+}
+
+/// A read that carries the caller's error through the connection pool.
+enum ReadFailure<E> {
+	Caller(E),
+	Db(DbError),
+}
+
+impl<E> From<DbError> for ReadFailure<E> {
+	fn from(error: DbError) -> Self {
+		Self::Db(error)
+	}
+}
+
+impl<E> From<rusqlite::Error> for ReadFailure<E> {
+	fn from(error: rusqlite::Error) -> Self {
+		Self::Db(DbError::from(error))
+	}
+}
+
+impl<E> From<async_sqlite::Error> for ReadFailure<E> {
+	fn from(error: async_sqlite::Error) -> Self {
+		Self::Db(DbError::from(error))
 	}
 }
 

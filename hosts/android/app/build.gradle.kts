@@ -237,6 +237,25 @@ apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))
 android.sourceSets.getByName("androidTest").assets.srcDir(
     project(":bindings:truapi-host").layout.buildDirectory.dir("generated/truapi-test-assets"),
 )
+
+val playgroundDir = rootProject.file("../../playground")
+val workerAssets = layout.buildDirectory.dir("generated/playground-worker")
+val installPlaygroundDeps by tasks.registering(Exec::class) {
+    dependsOn(":bindings:truapi-host:buildTrUAPIContainerSdk")
+    workingDir(playgroundDir)
+    commandLine("yarn", "install", "--frozen-lockfile")
+    inputs.files(playgroundDir.resolve("package.json"), playgroundDir.resolve("yarn.lock"))
+    outputs.dir(playgroundDir.resolve("node_modules"))
+}
+val buildPlaygroundWorker by tasks.registering(Exec::class) {
+    dependsOn(installPlaygroundDeps)
+    workingDir(playgroundDir)
+    commandLine("yarn", "vite", "build", "--config", "vite.config.worker.ts", "--outDir", workerAssets.get().asFile.absolutePath)
+    // Vite embeds the checkout revision, which can change without a source edit.
+    outputs.upToDateWhen { false }
+    outputs.file(workerAssets.map { it.file("index.js") })
+}
+android.sourceSets.getByName("androidTest").assets.srcDir(workerAssets)
 tasks.matching { it.name.endsWith("AndroidTestAssets") }.configureEach {
-    dependsOn(":bindings:truapi-host:copyTrUAPITestSdk")
+    dependsOn(":bindings:truapi-host:copyTrUAPITestSdk", buildPlaygroundWorker)
 }

@@ -29,9 +29,7 @@ extension ChatModelMapper: CoreDataMapperProtocol {
     }
 
     func transform(entity: CoreDataEntity) throws -> DataProviderModel {
-        guard
-            let rawId = entity.identifier,
-            let chatId = Chat.Id.fromRawRepresentation(rawId) else {
+        guard let chatId = entity.chatId else {
             throw CoreDataMapperError.missingRequiredData(
                 keyPath: #keyPath(CDChat.identifier)
             )
@@ -164,5 +162,20 @@ private extension ChatModelMapper {
 extension Chat.LocalModel: Identifiable {
     var identifier: String {
         chatId.rawRepresentation
+    }
+}
+
+extension CDChat {
+    /// The chat id of this row. The extension context column keeps a product id that contains a
+    /// colon, such as `localhost:3000`, whole.
+    var chatId: Chat.Id? {
+        if
+            chatType == Int16(Chat.Id.ChatType.chatExtension.rawValue),
+            let extensionId = chatTypeContext,
+            !extensionId.isEmpty {
+            return .chatExtension(extensionId, roomId: roomMetadata?.chatRelativeId)
+        }
+
+        return identifier.flatMap(Chat.Id.fromRawRepresentation)
     }
 }

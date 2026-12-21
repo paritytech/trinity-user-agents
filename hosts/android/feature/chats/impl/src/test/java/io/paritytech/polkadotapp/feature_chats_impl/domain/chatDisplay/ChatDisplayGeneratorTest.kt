@@ -53,4 +53,14 @@ class ChatDisplayGeneratorTest {
 
         assertEquals(remoteIcon, (display.avatar as ChatAvatar.Url).url)
     }
+
+    @Test
+    fun `a room description from its metadata reaches the display`() {
+        val display = generator.applyRoomMetadata(
+            RoomMetadata(name = null, icon = null, description = "A friendly room"),
+            manifestIconDisplay,
+        )
+
+        assertEquals("A friendly room", display.description)
+    }
 }

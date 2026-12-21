@@ -1,4 +1,5 @@
 import struct TrUAPIHost.ProductId
+import func TrUAPIHost.openChatStore
 import CoreData
 import Foundation
 import MessageExchangeKit
@@ -107,6 +108,29 @@ struct LeaveChatServiceTests {
         #expect(try await storedProduct() != nil)
     }
 
+    @Test func leavingNativeChatKeepsWorkerUntilLastImportedRoomLeaves() async throws {
+        try await saveProduct()
+        try await saveRoom(roomId)
+        let roomless = Chat.LocalModel.newChatWithExtension(extensionId)
+        try await chatRepository.saveOperation({ [roomless] }, { [] }).asyncExecute()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("chat.sqlite3").path
+        let provider = ProductChatStoreProvider(
+            makeStore: { try RustNativeProductRoomStore(handle: openChatStore(path: path)) },
+            importer: LegacyProductRoomImporter(databaseService: facade.databaseService)
+        )
+        let prepared = try await provider.prepare()
+        #expect(try await prepared.store.roomModels(productId: extensionId).count == 1)
+        let service = makeService(roomStoreProvider: provider)
+        try await service.leaveChat(roomless)
+        #expect(try await storedProduct() != nil)
+        try await service.leaveRustRoom(productId: extensionId, roomId: roomId)
+        #expect(try await storedProduct() == nil)
+        try await provider.closeForReset()
+    }
+
     /// A native product can post without a room, into a chat that has no room metadata. That chat
     /// still needs the product, or it would linger hidden once the product is gone.
     @Test func leavingTheLastRoomKeepsTheProductWhileItsRoomlessChatRemains() async throws {
@@ -131,7 +155,10 @@ private extension LeaveChatServiceTests {
         ChatSigningConsentStore(storageFacade: facade, dateProvider: MockDateProvider())
     }
 
-    func makeService(callCoordinator: CallCoordinating = SpyCallCoordinator()) -> LeaveChatService {
+    func makeService(
+        callCoordinator: CallCoordinating = SpyCallCoordinator(),
+        roomStoreProvider: ProductChatStoreProvider = .shared
+    ) -> LeaveChatService {
         LeaveChatService(
             outboxService: StubChatOutboxService(),
             removalCleanupService: ChatRemovalCleanupService(
@@ -141,7 +168,8 @@ private extension LeaveChatServiceTests {
                 storageFacade: facade
             ),
             callCoordinator: callCoordinator,
-            storageFacade: facade
+            storageFacade: facade,
+            roomStoreProvider: roomStoreProvider
         )
     }
 

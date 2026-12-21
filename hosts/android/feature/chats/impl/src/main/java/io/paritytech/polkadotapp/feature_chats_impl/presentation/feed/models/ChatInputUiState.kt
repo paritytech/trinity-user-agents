@@ -30,6 +30,8 @@ sealed class ChatInputUiState {
 
     object Hidden : ChatInputUiState()
 
+    object ReadOnlyHistory : ChatInputUiState()
+
     data class ExtensionCard(val renderer: CustomChatInputSlotRenderer) : ChatInputUiState()
 }
 

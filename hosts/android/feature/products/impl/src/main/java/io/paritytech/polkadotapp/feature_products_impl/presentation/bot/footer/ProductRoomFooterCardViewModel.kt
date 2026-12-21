@@ -7,6 +7,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
+import io.paritytech.polkadotapp.feature_chats_api.domain.isReadOnlyRoom
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import uniffi.truapi.ProductId
 
 /**
  * Renders the card a product docked in the input slot of one room.
@@ -26,9 +29,11 @@ import kotlinx.coroutines.flow.onEach
  */
 @HiltViewModel(assistedFactory = ProductRoomFooterCardViewModel.Factory::class)
 class ProductRoomFooterCardViewModel @AssistedInject constructor(
+    @Assisted("productId") private val productId: ProductId,
     // Dagger cannot take a value class here: Kotlin mangles the factory method name.
     @Assisted("roomId") roomId: String,
     @Assisted private val worker: ProductWorker,
+    private val chatStoreAccess: ProductChatStoreAccess,
 ) : BaseViewModel() {
     private val room = ProductChatIdParameter(roomId)
     private var shownCard: ProductRoomFooter.Card? = null
@@ -53,12 +58,17 @@ class ProductRoomFooterCardViewModel @AssistedInject constructor(
     }
 
     fun handleUiEvent(actionId: String, eventType: JsUiEvent.Type) {
+        if (chatStoreAccess.isReadOnlyRoom(productId, room.value)) return
         val card = shownCard ?: return
         worker.dispatchRoomFooterEvent(room, card.messageType, actionId, eventType)
     }
 
     @AssistedFactory
     interface Factory {
-        fun create(@Assisted("roomId") roomId: String, worker: ProductWorker): ProductRoomFooterCardViewModel
+        fun create(
+            @Assisted("productId") productId: ProductId,
+            @Assisted("roomId") roomId: String,
+            worker: ProductWorker,
+        ): ProductRoomFooterCardViewModel
     }
 }

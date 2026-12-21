@@ -15,6 +15,7 @@ public struct DSChatListItemConfiguration: HashableContentConfiguration {
     public let isMuted: Bool
     public let hasReaction: Bool
     public let unreadCount: Int
+    public let badgeImage: Data?
     public let accessibilityId: String?
 
     let dateFormatter: TimestampFormatting
@@ -31,6 +32,7 @@ public struct DSChatListItemConfiguration: HashableContentConfiguration {
         isMuted: Bool = false,
         hasReaction: Bool = false,
         unreadCount: Int = 0,
+        badgeImage: Data? = nil,
         accessibilityId: (any AccessibilityIdentifying)? = nil
     ) {
         self.dateFormatter = dateFormatter
@@ -44,6 +46,7 @@ public struct DSChatListItemConfiguration: HashableContentConfiguration {
         self.isMuted = isMuted
         self.hasReaction = hasReaction
         self.unreadCount = unreadCount
+        self.badgeImage = badgeImage
         self.accessibilityId = accessibilityId?.rawValue
     }
 
@@ -69,6 +72,7 @@ public struct DSChatListItemConfiguration: HashableContentConfiguration {
         hasher.combine(isMuted)
         hasher.combine(hasReaction)
         hasher.combine(unreadCount)
+        hasher.combine(badgeImage)
         hasher.combine(accessibilityId)
     }
 
@@ -83,6 +87,7 @@ public struct DSChatListItemConfiguration: HashableContentConfiguration {
             lhs.isMuted == rhs.isMuted &&
             lhs.hasReaction == rhs.hasReaction &&
             lhs.unreadCount == rhs.unreadCount &&
+            lhs.badgeImage == rhs.badgeImage &&
             lhs.accessibilityId == rhs.accessibilityId
     }
 
@@ -95,7 +100,8 @@ public struct DSChatListItemConfiguration: HashableContentConfiguration {
             messageContext: messageContext,
             isMuted: isMuted,
             hasReaction: hasReaction,
-            unreadCount: unreadCount
+            unreadCount: unreadCount,
+            badgeImage: badgeImage
         )
     }
 

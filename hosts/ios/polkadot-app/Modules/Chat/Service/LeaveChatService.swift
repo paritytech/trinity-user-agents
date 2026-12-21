@@ -3,9 +3,11 @@ import Foundation
 import MessageExchangeKit
 import Operation_iOS
 import SubstrateSdk
+import struct TrUAPIHost.ProductId
 
 protocol LeaveChatServicing {
     func leaveChat(_ chat: Chat.LocalModel) async throws
+    func leaveRustRoom(productId: String, roomId: String) async throws
 }
 
 final class LeaveChatService {
@@ -15,17 +17,20 @@ final class LeaveChatService {
     private let removalCleanupService: ChatRemovalCleanupServicing
     private let callCoordinator: CallCoordinating
     private let databaseService: CoreDataServiceProtocol
+    private let roomStoreProvider: ProductChatStoreProvider
 
     init(
         outboxService: ChatOutboxServicing,
         removalCleanupService: ChatRemovalCleanupServicing,
         callCoordinator: CallCoordinating,
-        storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared
+        storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
+        roomStoreProvider: ProductChatStoreProvider = .shared
     ) {
         self.outboxService = outboxService
         self.removalCleanupService = removalCleanupService
         self.callCoordinator = callCoordinator
         databaseService = storageFacade.databaseService
+        self.roomStoreProvider = roomStoreProvider
 
         chatRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
@@ -46,12 +51,19 @@ final class LeaveChatService {
 }
 
 extension LeaveChatService: LeaveChatServicing {
+    func leaveRustRoom(productId: String, roomId: String) async throws {
+        let store = try roomStoreProvider.store()
+        _ = try await store.deleteRoom(productId: productId, roomId: roomId)
+
+        try await removeChatAndUnusedProduct(extensionId: productId, nativeChatId: nil)
+    }
+
     func leaveChat(_ chat: Chat.LocalModel) async throws {
         switch chat.peer {
         case let .person(contact):
             try await leaveChat(chat, with: contact)
         case let .chatExtension(extensionId, _):
-            try await leaveRoom(chat, of: extensionId)
+            try await removeChatAndUnusedProduct(extensionId: extensionId, nativeChatId: chat.chatId.rawRepresentation)
         }
     }
 }
@@ -76,22 +88,24 @@ private extension LeaveChatService {
 
     /// A product learns of the removal from its room list, so nothing is sent. Its last chat takes
     /// the product with it, or the worker would boot again only to recreate the room; opening the
-    /// product's app installs it again. The chat and the product are deleted in one write, so a
-    /// failure cannot leave the product installed without chats.
-    func leaveRoom(_ chat: Chat.LocalModel, of extensionId: ChatExtension.Id) async throws {
-        let chatId = chat.chatId.rawRepresentation
+    /// product's app installs it again. Imported Core Data rows are not active chats.
+    func removeChatAndUnusedProduct(extensionId: ChatExtension.Id, nativeChatId: String?) async throws {
+        let store = (try? ProductId(extensionId)) == nil ? nil : try roomStoreProvider.storeForRemoval()
+        let hasRustRooms = try await store?.roomModels(productId: extensionId).isEmpty == false
 
         try await databaseService.performWrite { context in
-            if let room: CDChat = try context.first(for: .chat(for: chatId)) {
+            if let nativeChatId, let room: CDChat = try context.first(for: .chat(for: nativeChatId)) {
                 context.delete(room)
             }
+            guard !hasRustRooms else { return }
 
             let remainingChats = CDChat.fetchRequest()
             remainingChats.predicate = .chatsForExtension(extensionId)
-
-            guard try context.count(for: remainingChats) == 0 else {
-                return
+            let hasNativeChat = try context.fetch(remainingChats).contains { chat in
+                guard store != nil, let chatId = chat.chatId else { return true }
+                return !self.roomStoreProvider.isRustRoom(chatId)
             }
+            guard !hasNativeChat else { return }
 
             let productMatch = NSPredicate(format: "%K == %@", #keyPath(CDProduct.identifier), extensionId)
             if let product: CDProduct = try context.first(for: productMatch) {

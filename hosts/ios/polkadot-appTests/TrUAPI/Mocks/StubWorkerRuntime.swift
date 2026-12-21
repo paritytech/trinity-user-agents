@@ -53,6 +53,16 @@ final class NoWorkerEngine: WorkerEngine, WorkerLaunch, Sendable {
     func stop() {}
 }
 
+/// A worker engine that hands each start to the test, which opens and loads it.
+final class RecordingWorkerEngine: WorkerEngine, Sendable {
+    let attempts = AsyncStream<WorkerAttempt>.makeStream()
+
+    func start(attempt: WorkerAttempt) -> any WorkerLaunch {
+        attempts.continuation.yield(attempt)
+        return NoWorkerEngine()
+    }
+}
+
 /// Each observer advances its iterator in the same task that consumes the returned stream.
 private final class StateIterator<Iterator: AsyncIteratorProtocol>: @unchecked Sendable {
     private var iterator: Iterator

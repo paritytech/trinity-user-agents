@@ -11,6 +11,7 @@ public struct DSChatListItem<Avatar: View>: View {
         public let isMuted: Bool
         public let hasReaction: Bool
         public let unreadCount: Int
+        public let badgeImage: Foundation.Data?
 
         public init(
             sender: String,
@@ -20,7 +21,8 @@ public struct DSChatListItem<Avatar: View>: View {
             messageContext: DSChatMessage.Context = .single,
             isMuted: Bool = false,
             hasReaction: Bool = false,
-            unreadCount: Int = 0
+            unreadCount: Int = 0,
+            badgeImage: Foundation.Data? = nil
         ) {
             self.sender = sender
             self.timestamp = timestamp
@@ -30,6 +32,7 @@ public struct DSChatListItem<Avatar: View>: View {
             self.isMuted = isMuted
             self.hasReaction = hasReaction
             self.unreadCount = unreadCount
+            self.badgeImage = badgeImage
         }
     }
 
@@ -111,13 +114,16 @@ public struct DSChatListItem<Avatar: View>: View {
 
     @ViewBuilder
     private var badges: some View {
-        if data.hasReaction || data.unreadCount > 0 {
+        if data.hasReaction || data.unreadCount > 0 || data.badgeImage != nil {
             HStack(spacing: DSSpacings.small) {
                 if data.hasReaction {
                     DSChatListBadge(kind: .reaction, isMuted: data.isMuted)
                         .equatable()
                 }
-                if data.unreadCount > 0 {
+                if let image = data.badgeImage {
+                    DSChatListBadge(kind: .image(image), isMuted: data.isMuted)
+                        .equatable()
+                } else if data.unreadCount > 0 {
                     DSChatListBadge(kind: .counter(data.unreadCount), isMuted: data.isMuted)
                         .equatable()
                 }

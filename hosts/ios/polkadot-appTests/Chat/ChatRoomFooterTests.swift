@@ -51,69 +51,11 @@ struct ChatRoomFooterTests {
 
         #expect(room(footer: footer).peerMetadata(using: registry).input == bot.peerMetadata.input)
     }
-
-    @Test func anEmptyFooterIsStoredOnTheRoom() async throws {
-        let context = makeContext()
-        _ = try await context.createRoom(for: bot, roomId: "room", name: nil, icon: nil)
-
-        try await context.setRoomFooter(for: bot, roomId: "room", footer: .empty)
-
-        #expect(try await storedRoom()?.roomFooter == .empty)
-    }
-
-    @Test func aDockedCardIsStoredOnTheRoom() async throws {
-        let context = makeContext()
-        _ = try await context.createRoom(for: bot, roomId: "room", name: nil, icon: nil)
-
-        try await context.setRoomFooter(
-            for: bot,
-            roomId: "room",
-            footer: .card(messageType: "register", payload: Data([1]))
-        )
-
-        #expect(try await storedRoom()?.roomFooter == .card(messageType: "register", payload: Data([1])))
-    }
-
-    @Test func aFooterForARoomNeverCreatedIsRefused() async throws {
-        let context = makeContext()
-
-        await #expect(throws: RoomFooterError.self) {
-            try await context.setRoomFooter(for: bot, roomId: "room", footer: .empty)
-        }
-    }
-
-    /// A room shows the text input anyway, so asking for it writes nothing.
-    @Test func askingForTheTextInputLeavesAFreshRoomUntouched() async throws {
-        let context = makeContext()
-        _ = try await context.createRoom(for: bot, roomId: "room", name: nil, icon: nil)
-
-        try await context.setRoomFooter(for: bot, roomId: "room", footer: .textInput)
-
-        #expect(try await storedRoom()?.roomFooter == nil)
-    }
-}
-
-private extension ChatRoomFooterTests {
-    func makeContext() -> ChatExtensionDiscoverContext {
-        ChatExtensionDiscoverContext(
-            settings: InMemorySettingsManager(),
-            storageFacade: facade,
-            operationQueue: OperationQueue(),
-            logger: StubLogger()
-        )
-    }
-
-    func storedRoom() async throws -> Chat.LocalModel? {
-        let chatId = Chat.Id.chatExtension(bot.identifier, roomId: "room").rawRepresentation
-        return try await facade.makeRepo(mapper: ChatModelMapper())
-            .fetchOperation(by: { chatId }, options: RepositoryFetchOptions())
-            .asyncExecute()
-    }
 }
 
 extension InMemorySettingsManager: ChatExtensionBotSettings {}
 
-private struct SingleBotRegistry: ChatExtensionsRegistering {
+struct SingleBotRegistry: ChatExtensionsRegistering {
     let bot: ChatExtensionBotProtocol
 
     var onChangeStream: AnyAsyncSequence<ChatExtensionRegistryChange> {

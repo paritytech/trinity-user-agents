@@ -3,9 +3,9 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot.external
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductIntegrationRepository
-import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotFactory
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtension
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtensionOrigin
@@ -30,7 +30,7 @@ class ProductExternalExtensionProviderTest {
     private val hostPlacedProducts: HostPlacedProducts = mockk()
     private val provider = ProductExternalExtensionProvider(
         integrationRepository,
-        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }),
+        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductChatStoreAccess>(relaxed = true)),
         hostPlacedProducts,
     )
 
@@ -60,7 +60,7 @@ class ProductExternalExtensionProviderTest {
         }
         val provider = ProductExternalExtensionProvider(
             integrationRepository,
-            ProductBotFactory(context, mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }),
+            ProductBotFactory(context, mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductChatStoreAccess>(relaxed = true)),
             HostPlacedProducts(stack),
         )
         every { integrationRepository.observeProductsByType(IntegrationType.Chat) } returns flowOf(emptyList())

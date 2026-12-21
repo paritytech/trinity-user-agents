@@ -54,6 +54,7 @@ private final class FakeContactDataProviderFactory: ChatContactDataProviderMakin
 
     func subscribeChatsSnapshot(
         for _: NSPredicate?,
+        mergesRustRooms _: Bool,
         deliverOn _: DispatchQueue,
         update _: @escaping ([Chat.LocalModel]) -> Void,
         failure _: @escaping (Error) -> Void

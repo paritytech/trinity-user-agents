@@ -4,6 +4,7 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.flatten
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatSurfaces
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime.WebViewRuntime
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
@@ -36,6 +37,7 @@ class WebViewWorkerHost @Inject constructor(
     private val webViewProviderFactory: ChatWebViewProvider.Factory,
     private val bootstrapInstaller: TrUAPIBootstrapInstaller,
     private val chatSurfaces: ProductChatSurfaces,
+    private val chatStoreAccess: ProductChatStoreAccess,
     private val navigation: ChatWorkerNavigation,
     dispatchers: CoroutineDispatchers,
 ) : WorkerEngine {
@@ -84,15 +86,16 @@ class WebViewWorkerHost @Inject constructor(
         provider.addOnWebViewDestroyedListener {
             if (worker.scope.isActive) attempt.failed("WebView renderer exited")
         }
-        val chat = if (script.includesChat) ProductChatHostBridge(productId, chatSurfaces[productId]) else null
+        val messaging = if (script.includesChat && chatStoreAccess.awaitStore() != null) chatSurfaces[productId] else null
         val execution = hostBridgeFactory.create(worker.scope).attachWorker(
             attempt,
             productId,
             chainDirectory.resolve(),
             navigation.policy(productId, worker.scope),
-            chat,
+            messaging?.let { ProductChatHostBridge(productId, it) },
         ) { bootstrap -> provider.addWebViewSetup(installBootstrap(bootstrap)) }
             .getOrElse { return Result.failure(it) }
+        messaging?.attach(execution)
         provider.useTrUAPIPermissions(execution)
         webViewRuntime.loadInitialPage()
         webViewRuntime.waitForReady()

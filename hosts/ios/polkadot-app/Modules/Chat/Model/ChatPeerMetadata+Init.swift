@@ -46,7 +46,9 @@ extension Chat.LocalModel {
             chatId: chatId,
             peerMetadata: peerMetadata,
             state: .created,
-            peerSeenOrder: peerSeenOrder
+            peerSeenOrder: peerSeenOrder,
+            roomPlaceholder: roomDeclarations?.placeholder ?? roomMetadata?.placeholder,
+            roomDescription: roomMetadata?.description
         )
     }
 

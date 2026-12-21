@@ -27,3 +27,16 @@ public protocol ChatInputEditPresenting: AnyObject {
 public protocol ChatTextInputPresenting: AnyObject {
     func activateTextField()
 }
+
+public protocol ChatInputDraftPresenting: AnyObject {
+    var isTextEmpty: Bool { get }
+
+    /// Puts back the text of a send that failed. Text typed since then stays whole, after it.
+    /// Does nothing while a reply or an edit is shown, so the text never joins another message.
+    func restoreUnsentText(_ text: String)
+}
+
+public extension ChatInputDraftPresenting {
+    /// An input that cannot tell reads as holding text, so nothing is restored into it with a reply or edit.
+    var isTextEmpty: Bool { false }
+}

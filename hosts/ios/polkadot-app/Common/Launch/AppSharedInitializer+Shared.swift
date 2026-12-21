@@ -10,7 +10,8 @@ extension AppSharedInitializer {
             migrator: makeLaunchMigrator(),
             chainRegistryClosure: { ChainRegistryFacade.sharedRegistry },
             remoteConfigManager: FirebaseFacade.shared,
-            chainRegistryConfigurator: FirebaseFacade.shared
+            chainRegistryConfigurator: FirebaseFacade.shared,
+            prepareChatStore: { try await ProductChatStoreProvider.shared.prepare() }
         ),
         logger: Logger.shared
     )

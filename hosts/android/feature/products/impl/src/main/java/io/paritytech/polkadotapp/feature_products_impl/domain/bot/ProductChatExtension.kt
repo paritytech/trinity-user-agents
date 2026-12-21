@@ -1,17 +1,18 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import android.content.Context
+import io.parity.truapi.revisions
+import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.invokeOnCompletion
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.feature_chats_api.domain.ProductChatStoreAccess
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.DefaultRoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.NewMessagesRoomFilter
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
+import io.paritytech.polkadotapp.feature_chats_api.domain.isReadOnlyRoom
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMenuRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMessageRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatPreviewDelegate
@@ -24,9 +25,6 @@ import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParamet
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_api.model.productRoomId
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
-import io.paritytech.polkadotapp.feature_products_api.model.toChatId
-import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
-import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageRenderer
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
@@ -37,21 +35,26 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolvePro
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.flow.onEmpty
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
+import uniffi.truapi.ChatRoomFooter
+import uniffi.truapi.ChatStoreException
 
 /**
  * Products extension that drives a product's shared worker. Supports multiple rooms — JS scripts can
@@ -72,8 +75,8 @@ class ProductChatExtension(
     private val chatSurface: BindableProductsBotApi,
     imageResolver: ProductImageResolver,
     resolveProduct: ResolveProductUseCase,
-    private val roomFooterStorage: ProductRoomFooterStorage,
     val origin: ProductChatExtensionOrigin = ProductChatExtensionOrigin.InstalledByUser,
+    private val chatStoreAccess: ProductChatStoreAccess,
 ) : ExternalExtension() {
     override val id = product.id.toChatExtensionId()
 
@@ -82,27 +85,77 @@ class ProductChatExtension(
     override val defaultRoomMetadata: DefaultRoomMetadata = DefaultRoomMetadata(product.name, icon = product.id.productIconUri())
 
     private val runningWorker = DeferredProductWorker()
-    private val messageRenderer = ProductsMessageRenderer(appContext, product, runningWorker, imageResolver, resolveProduct)
+    private val messageRenderer = ProductsMessageRenderer(
+        appContext,
+        product,
+        runningWorker,
+        imageResolver,
+        resolveProduct,
+        chatStoreAccess,
+    )
 
     private class Disposed : Exception("the product's chat extension was disposed")
 
     private var botScope: CoroutineScope? = null
 
-    // Absent means the text input, the default.
-    private val roomFooters = MutableStateFlow(roomFooterStorage.read(product.id))
-    private val roomFootersLock = Mutex()
-
     override fun observeInputSlot(chatId: ChatId): Flow<ChatExtensionInputSlot> {
         val room = chatId.productRoomId(id) ?: return flowOf(ChatExtensionInputSlot.TextInput)
-        return roomFooters.map { footers ->
-            when (val footer = footers[room] ?: ProductRoomFooter.TextInput) {
-                ProductRoomFooter.TextInput -> ChatExtensionInputSlot.TextInput
-                ProductRoomFooter.Empty -> ChatExtensionInputSlot.Hidden
-                is ProductRoomFooter.Card -> ChatExtensionInputSlot.Card(
-                    ProductRoomFooterCardRenderer(room, footer, runningWorker, messageRenderer.imageResolver)
-                )
-            }
-        }.distinctUntilChanged()
+        return storeInputSlots(room)
+    }
+
+    private fun storeInputSlots(room: ProductChatIdParameter): Flow<ChatExtensionInputSlot> = flow {
+        val store = chatStoreAccess.awaitStore()
+        if (store == null) {
+            emit(ChatExtensionInputSlot.Hidden)
+            return@flow
+        }
+        if (chatStoreAccess.isReadOnlyRoom(product.id, room.value)) {
+            emit(ChatExtensionInputSlot.ReadOnly)
+            return@flow
+        }
+        var failures = 0
+        emitAll(
+            store.revisions()
+                .map { store.room(product.id, room.value)?.footer?.toInputSlot(room) ?: ChatExtensionInputSlot.Hidden }
+                .retryWhen { error, _ ->
+                    if (error !is ChatStoreException.Database || failures >= 3) return@retryWhen false
+                    delay(100L shl failures++)
+                    true
+                }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Timber.w(error, "Product footer observation failed")
+                    emit(ChatExtensionInputSlot.Hidden)
+                }
+                .onEmpty { emit(ChatExtensionInputSlot.Hidden) }
+        )
+    }.distinctUntilChanged()
+
+    private fun ProductRoomFooter.toInputSlot(room: ProductChatIdParameter): ChatExtensionInputSlot = when (this) {
+        ProductRoomFooter.TextInput -> ChatExtensionInputSlot.TextInput
+        ProductRoomFooter.Empty -> ChatExtensionInputSlot.Hidden
+        is ProductRoomFooter.Card -> ChatExtensionInputSlot.Card(
+            ProductRoomFooterCardRenderer(
+                productId = product.id,
+                room = room,
+                card = this,
+                worker = runningWorker,
+                imageResolver = messageRenderer.imageResolver,
+                chatStoreAccess = chatStoreAccess,
+            )
+        )
+    }
+
+    private fun ChatRoomFooter.toInputSlot(room: ProductChatIdParameter): ChatExtensionInputSlot = when (this) {
+        ChatRoomFooter.TextInput -> ChatExtensionInputSlot.TextInput
+        ChatRoomFooter.Empty -> ChatExtensionInputSlot.Hidden
+        is ChatRoomFooter.Card -> toProductRoomFooter().toInputSlot(room)
+    }
+
+    private fun ChatRoomFooter.toProductRoomFooter(): ProductRoomFooter = when (this) {
+        ChatRoomFooter.TextInput -> ProductRoomFooter.TextInput
+        ChatRoomFooter.Empty -> ProductRoomFooter.Empty
+        is ChatRoomFooter.Card -> ProductRoomFooter.Card(v1.messageType, v1.payload.toDataByteArray())
     }
 
     override fun customMessageRenderers(): List<CustomChatMessageRenderer<*>> {
@@ -123,9 +176,9 @@ class ProductChatExtension(
 
         // The worker can send a welcome message as soon as the claim starts it.
         val messaging = ChatMessagingBinding(chatExtensionContext)
-        chatSurface.chatSlot.set(messaging)
+        chatSurface.bind(messaging)
         scope.invokeOnCompletion {
-            chatSurface.chatSlot.clear(messaging)
+            chatSurface.unbind(messaging)
             runningWorker.fail(Disposed())
         }
 
@@ -167,49 +220,20 @@ class ProductChatExtension(
     private inner class ChatMessagingBinding(
         private val extensionContext: ChatExtensionContext,
     ) : ProductChatMessaging {
-        override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> {
-            val chatId = request.chatIdParameter.toChatId(id)
-            val roomRequest = CreateRoomRequest(chatId, request.name, request.icon?.value)
-            val response = extensionContext.createRoom(roomRequest)
-            // A product registers its room on every start, and a later version may rename it or change its icon.
-            if (response.status == CreateRoomStatus.Exists) {
-                extensionContext.updateRoomMetadata(chatId, RoomMetadata(request.name, request.icon?.value))
-            }
-            return Result.success(CreateProductRoomResult(response.status))
-        }
+        override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> =
+            Result.failure(IllegalStateException("Product room writes go through the Rust chat store"))
 
-        override suspend fun sendMessage(chatIdParameter: ProductChatIdParameter, message: ProductBotMessage): Result<ChatMessageId> {
-            val chatId = chatIdParameter.toChatId(id)
-            val chatMessage = extensionContext.sendMessage(chatId, message.toChatMessageContent())
-            return Result.success(chatMessage.id)
-        }
+        override suspend fun sendMessage(chatIdParameter: ProductChatIdParameter, message: ProductBotMessage): Result<ChatMessageId> =
+            Result.failure(IllegalStateException("Product room writes go through the Rust chat store"))
 
-        override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit> {
-            roomFootersLock.withLock {
-                val footers = roomFooters.updateAndGet { rooms ->
-                    if (footer == ProductRoomFooter.TextInput) rooms - chatIdParameter else rooms + (chatIdParameter to footer)
-                }
-                roomFooterStorage.write(product.id, footers)
-            }
-            return Result.success(Unit)
-        }
+        override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit> =
+            Result.failure(IllegalStateException("Product room writes go through the Rust chat store"))
 
         override fun subscribeChatRooms(): Flow<List<ProductChatRoom>> {
             return extensionContext.subscribeOwnRooms().map { chatIds ->
                 chatIds.mapNotNull { chatId ->
                     chatId.productRoomId(id)?.let { ProductChatRoom(roomId = it.value, participatingAs = RoomParticipation.ROOM_HOST) }
                 }
-            }
-        }
-
-        private fun ProductBotMessage.toChatMessageContent(): ChatMessage.Content = when (this) {
-            is ProductBotMessage.Text -> ChatMessage.Content.Text(text)
-            is ProductBotMessage.Custom -> {
-                val messageContent = ProductsMessageContent(messageType, data, alt)
-                ChatMessage.Content.Custom(
-                    rendererId = messageRenderer.id,
-                    content = Result.success(messageContent)
-                )
             }
         }
     }

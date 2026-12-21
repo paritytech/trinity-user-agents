@@ -21,7 +21,7 @@ protocol ContactsListPresenterProtocol: AnyObject {
 }
 
 protocol ContactsListInteractorInputProtocol: AnyObject {
-    func setup()
+    @MainActor func setup()
     func notifyViewAppeared()
     func notifyViewDisappeared()
     func entryRoute(for model: ChatOpenModel) async throws -> ChatExtensionEntryRoute

@@ -106,7 +106,7 @@ private fun ChatListSearchResult.Message.toRow(
     val excerpt = buildSearchExcerpt(snippet, query)
 
     return ChatSearchRowUiModel.Message(
-        key = "message_$id",
+        key = "message_${chatId.uniqueKey()}_$id",
         title = title,
         avatarModel = chat?.avatarModel() ?: title.toFallbackAvatarModel(),
         status = chat.toRowStatus(),
@@ -136,6 +136,8 @@ private fun ChatSummaryBadge.toBadgeUi(): ChatListUiState.Badge {
         is ChatSummaryBadge.None -> ChatListUiState.Badge.None
 
         is ChatSummaryBadge.Unread -> ChatListUiState.Badge.Unread(count)
+        is ChatSummaryBadge.DeclaredCount -> ChatListUiState.Badge.Unread(count)
+        is ChatSummaryBadge.Image -> ChatListUiState.Badge.Image(icon)
     }
 }
 

@@ -25,4 +25,5 @@ dependencies {
     api(project(":common"))
     api(project(":design"))
     api(project(":chains"))
+    api(project(":bindings:truapi-host"))
 }

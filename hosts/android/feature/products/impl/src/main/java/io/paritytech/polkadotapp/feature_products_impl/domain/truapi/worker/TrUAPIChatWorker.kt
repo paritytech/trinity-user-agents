@@ -50,6 +50,7 @@ class TrUAPIChatWorker(
 ) : ProductWorker {
     init {
         scope.launch {
+            if (runtime.hasChatStore) return@launch
             runtime.workerExecutionState(productId).collectLatest { state ->
                 if (state is WorkerState.Running) {
                     TrUAPIChatRoomForwarding(productId, state.execution, chatMessaging).forward()

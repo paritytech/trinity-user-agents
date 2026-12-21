@@ -51,7 +51,11 @@ extension BackgroundTaskBootstrapper: BackgroundTaskBootstrapping, @unchecked Se
                 await dependencies.chainRegistryClosure().asyncWaitChainsSetup(for: Self.durabilityChainIds)
             }
 
-            return evaluateReadiness()
+            let readiness = evaluateReadiness()
+            if readiness == .dashboard {
+                await dependencies.initializer.prepareChatStore()
+            }
+            return readiness
         } catch {
             logger.warning("Background task readiness wait ended: \(error)")
             return dependencies.appliedConfigReader()?.isValid == true ? .timedOut : .configUnavailable
