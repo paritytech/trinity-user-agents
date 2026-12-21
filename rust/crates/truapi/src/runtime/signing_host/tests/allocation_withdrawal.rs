@@ -27,7 +27,8 @@ use crate::{
 		allowances::AllowanceResource,
 		authority::AccountGrantOutcome,
 		signing_host::wallet_account_holder::{UndeliveredGrant, UndeliveredGrantKind},
-		statement_allowance::{BulletinAuthorization, proof, slot},
+		membership::RingVrfSigner,
+		statement_allowance::{BulletinAuthorization, signer_with_entropy, slot},
 	},
 	test_support::{MemoryCoreStorage, RpcResponder},
 };
@@ -56,6 +57,11 @@ const SUBMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Wallet [`ENTROPY`]'s lite-person ring-VRF entropy on the test network.
 fn lite_entropy() -> [u8; 32] {
 	RootEntropy::new(ENTROPY).derive_lite_person_ring_vrf_entropy(TEST_NETWORK_SUFFIX)
+}
+
+/// The lite-person ring key of [`lite_entropy`].
+fn lite_member_key() -> [u8; 32] {
+	signer_with_entropy(lite_entropy()).member_key().expect("a member key").0
 }
 
 /// The product's statement-store allowance keypair.
@@ -183,7 +189,7 @@ impl PeopleChain {
 		node.metadata = PEOPLE_METADATA;
 		Self {
 			node,
-			member: proof::member_key_now(lite_entropy()),
+			member: lite_member_key(),
 			long_term_storage_claims_view: long_term_storage_claims_view_id(),
 			slots: slot_entries(allowance_target()),
 			registered: 0,
@@ -238,7 +244,11 @@ impl PeopleChain {
 					.iter()
 					.map(|key| json!([key, self.storage(key.as_str().expect("a storage key"))]))
 					.collect();
-				vec![response(json!([{"block": INCLUSION_BLOCK, "changes": changes}]))]
+				// A read at a named block answers for that block, which the
+				// membership reader decodes as a hash.
+				let block = params.get(1).filter(|at| at.is_string()).cloned();
+				let block = block.unwrap_or_else(|| json!(INCLUSION_BLOCK));
+				vec![response(json!([{"block": block, "changes": changes}]))]
 			},
 			"author_submitAndWatchExtrinsic" => {
 				let extrinsic = params[0].as_str().expect("an extrinsic").to_string();
@@ -281,9 +291,19 @@ impl PeopleChain {
 		if bytes.starts_with(&prefix(b"Members", b"Collections")) {
 			return json!(LIVE_LITE_COLLECTION);
 		}
-		// Ring 0's first page holds the lite member; later pages, the ring
-		// index, the status and the root are absent, so the ring is that one
-		// member at revision 0.
+		// Ring 0 of every collection holds the lite member alone, at
+		// revision 0, and every key reads as placed in it.
+		if bytes.starts_with(&prefix(b"Members", b"Members")) {
+			let (included, ring_index, ring_page, ring_position) = (1u8, 0u32, 0u32, 0u32);
+			return hex_value((included, ring_index, ring_page, ring_position).encode());
+		}
+		if bytes.starts_with(&prefix(b"Members", b"RingKeysStatus")) {
+			let (total, included, no_immutable_since) = (1u32, 1u32, 0u8);
+			return hex_value((total, included, no_immutable_since).encode());
+		}
+		if bytes.starts_with(&prefix(b"Members", b"Root")) {
+			return hex_value(([0u8; 288], 0u32, [0u8; 848]).encode());
+		}
 		if bytes.starts_with(&prefix(b"Members", b"RingKeys")) &&
 			bytes.ends_with(&0u32.to_le_bytes())
 		{

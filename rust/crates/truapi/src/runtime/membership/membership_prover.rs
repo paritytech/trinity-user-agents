@@ -11,9 +11,11 @@ use super::{
 	RingVrfPublicKey, RingVrfSigner, RingVrfSignerError,
 };
 use crate::{
+	Spawner,
 	chain::{ChainHeads, StorageWatchError},
-	chain_runtime::{ChainRuntime, RuntimeFailure},
+	chain_runtime::{ChainRuntime, HostChainProvider, RuntimeFailure},
 	host_internal::sso_messages::RingVrfError,
+	platform::ChainProvider,
 	runtime::AuthorityError,
 };
 
@@ -105,6 +107,12 @@ impl MembershipProver {
 	pub fn over_chain(chain: &ChainRuntime) -> Self {
 		let members = MembersStorage::new(Arc::new(chain.clone()));
 		Self::new(members, Arc::new(chain.clone()))
+	}
+
+	/// A prover that reads chains through a host's `provider`.
+	pub fn from_provider(provider: Arc<dyn ChainProvider>, spawner: Spawner) -> Self {
+		let chain = ChainRuntime::new(Arc::new(HostChainProvider::new(provider)), spawner);
+		Self::over_chain(&chain)
 	}
 
 	/// The members pallet's index in the runtime of `chain`, which a product

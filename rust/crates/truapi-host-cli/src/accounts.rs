@@ -2,12 +2,14 @@ use std::{
 	collections::BTreeSet,
 	fs::{self, OpenOptions},
 	path::{Path, PathBuf},
+	sync::Arc,
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
 use bip39::Mnemonic;
 use serde::{Deserialize, Serialize};
+use subxt::utils::H256;
 use tracing::{debug, warn};
 use truapi::host_logic::{
 	product_account::{ProductAccountError, product_public_key_to_address},
@@ -19,7 +21,10 @@ use crate::{
 	file_access::{self, FileAccess},
 	network::Stack,
 };
-use truapi::{statement_allowance as alloc, statement_allowance::collection::PersonhoodCollection};
+use truapi::{
+	membership::MembershipProver, statement_allowance as alloc,
+	statement_allowance::collection::PersonhoodCollection,
+};
 use zeroize::ZeroizeOnDrop;
 
 const ACCOUNT_STORE_FILE: &str = "accounts.json";
@@ -683,90 +688,68 @@ pub fn collection_candidates(
 	]
 }
 
+/// The personhood prover for `candidates` on `network`'s People chain.
+pub async fn personhood_prover(
+	network: &Stack,
+	candidates: Vec<alloc::CollectionCandidate>,
+) -> Result<alloc::PersonhoodProver<'static>> {
+	let keys = alloc::FixedPersonhoodKeys::load(candidates).await?;
+	let provider = Arc::new(crate::chain::CliChainProvider::new(network));
+	let spawner = truapi::Spawner::new(tokio::runtime::Handle::current());
+	let rings = MembershipProver::from_provider(provider, spawner);
+	Ok(alloc::PersonhoodProver::new(rings, H256(network.genesis().people), Box::new(keys)))
+}
+
 async fn wait_for_ring_membership(network: &Stack, entropy: &RootEntropy) -> Result<()> {
 	const MAX_ATTEMPTS: usize = 30;
 	const SLEEP: Duration = Duration::from_secs(4);
 
-	let chains = crate::chain::CliChainProvider::new(network);
 	let candidates = collection_candidates(entropy, network.tld());
-	let signer = alloc::FixedPersonhoodSigner::new(&candidates).await?;
-	let mut metadata = None;
+	let personhood = personhood_prover(network, candidates).await?;
 	for attempt in 1..=MAX_ATTEMPTS {
-		crate::terminal_ui::update_activity(
-			"signer",
-			"Setting up signer",
-			Some(format!(
-				"Waiting for personhood ring membership · attempt {attempt}/{MAX_ATTEMPTS}"
-			)),
-			crate::terminal_ui::ActivityState::Running,
-		);
-		let rpc = match chains.rpc_client(network.genesis().people).await {
-			Ok(rpc) => alloc::rpc::RpcClient::new(rpc),
-			Err(err) => {
-				warn!(
-					attempt,
-					max_attempts = MAX_ATTEMPTS,
-					location = chains.location(network.genesis().people),
-					error = %err,
-					"could not connect while checking personhood ring membership"
-				);
-				sleep_ring_poll(attempt, MAX_ATTEMPTS, SLEEP).await;
-				continue;
-			},
-		};
-		if metadata.is_none() {
-			match alloc::fetch_metadata(&rpc).await {
-				Ok(fetched) => metadata = Some(fetched),
-				Err(err) => {
-					warn!(
-						attempt,
-						max_attempts = MAX_ATTEMPTS,
-						error = %err,
-						"could not fetch metadata while checking personhood ring membership"
-					);
-					sleep_ring_poll(attempt, MAX_ATTEMPTS, SLEEP).await;
-					continue;
-				},
-			}
-		}
-		let metadata_ref = metadata.as_ref().expect("metadata is initialized");
-		// Every ring back to index 0: the signer may sit in an older one.
-		match alloc::find_including_rings(
-			&rpc,
-			metadata_ref,
-			&signer,
-			&PersonhoodCollection::ALL,
-			u32::MAX,
-		)
-		.await
-		{
-			Ok(memberships) if !memberships.is_empty() => {
-				let held = memberships
-					.iter()
-					.map(|membership| membership.collection.to_string())
-					.collect::<Vec<_>>()
-					.join(", ");
-				crate::terminal_ui::update_activity(
-					"signer",
-					"Setting up signer",
-					Some(format!("personhood ring membership ready ({held})")),
-					crate::terminal_ui::ActivityState::Running,
-				);
-				return Ok(());
-			},
-			Ok(_) => {},
-			Err(err) => {
-				warn!(
-					attempt,
-					max_attempts = MAX_ATTEMPTS,
-					error = %err,
-					"could not scan personhood rings"
-				);
-			},
+		show_ring_wait(format!(
+			"Waiting for personhood ring membership · attempt {attempt}/{MAX_ATTEMPTS}"
+		));
+		if let Some(held) = held_collections(&personhood, attempt).await {
+			show_ring_wait(format!("personhood ring membership ready ({held})"));
+			return Ok(());
 		}
 		sleep_ring_poll(attempt, MAX_ATTEMPTS, SLEEP).await;
 	}
 	bail!("signer account did not appear in any personhood ring");
+}
+
+/// The collections the person holds a membership in, comma separated, or
+/// `None` while they hold none or the rings cannot be read.
+async fn held_collections(
+	personhood: &alloc::PersonhoodProver<'_>,
+	attempt: usize,
+) -> Option<String> {
+	match personhood.memberships(&PersonhoodCollection::ALL).await {
+		Ok(memberships) if !memberships.is_empty() => Some(held(&memberships)),
+		Ok(_) => None,
+		Err(err) => {
+			warn!(attempt, error = %err, "could not read personhood rings");
+			None
+		},
+	}
+}
+
+/// Shows `detail` as the progress of setting up the signer.
+fn show_ring_wait(detail: String) {
+	crate::terminal_ui::update_activity(
+		"signer",
+		"Setting up signer",
+		Some(detail),
+		crate::terminal_ui::ActivityState::Running,
+	);
+}
+
+/// The collections of `memberships`, comma separated.
+fn held(memberships: &[alloc::PersonhoodMembership<'_>]) -> String {
+	let collections: Vec<String> =
+		memberships.iter().map(|membership| membership.collection.to_string()).collect();
+	collections.join(", ")
 }
 
 async fn sleep_ring_poll(attempt: usize, max_attempts: usize, sleep: Duration) {

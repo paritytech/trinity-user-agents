@@ -144,6 +144,16 @@ impl SigningHost {
 		self.wallet.resource_controls().set_withheld_resources(tags);
 	}
 
+	/// A host over `services` whose ring proofs go through `membership`.
+	#[cfg(test)]
+	pub fn with_membership(
+		services: Arc<RuntimeServices>,
+		membership: MembershipProver,
+	) -> Arc<Self> {
+		let chain_storage = Arc::new(services.chain.clone());
+		Self::with_chain_readers(services, membership, chain_storage)
+	}
+
 	/// A host on the test stack whose ring proofs go through `membership`.
 	#[cfg(test)]
 	fn new_with_membership(platform: Arc<dyn Platform>, membership: MembershipProver) -> Arc<Self> {
@@ -158,8 +168,7 @@ impl SigningHost {
 			crate::test_support::test_stack(TEST_NETWORK_SUFFIX, [0; 32], [0xbb; 32], [0xcc; 32]),
 			crate::Spawner::for_test(),
 		);
-		let chain_storage = Arc::new(services.chain.clone());
-		Self::with_chain_readers(services, membership, chain_storage)
+		Self::with_membership(services, membership)
 	}
 
 	/// Incoming SSO for this host's wallet, answered by its runtime.

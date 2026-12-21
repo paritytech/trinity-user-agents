@@ -15,7 +15,8 @@ mod ring_vrf_signer;
 mod testing;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use testing::{
-	BEST_BLOCK, COLLECTION, GENESIS, MembersChain, RING_REVISION, included_member, ring,
+	BEST_BLOCK, COLLECTION, GENESIS, MembersChain, RING_REVISION, RawEntry, entropy_signer,
+	included_member, included_member_in, ring, ring_in,
 };
 
 pub use members_storage::{MembersReadError, MembersStorage};

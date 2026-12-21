@@ -15,8 +15,7 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		FixedPersonhoodSigner, proof,
-		ring::RingParams,
+		fixed_prover, membership_of,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -39,13 +38,7 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	let entropy = [0x11; 32];
 	// One collection, so this stays a test of cross-target protection rather
 	// than of pooling; pooling has its own tests.
-	let memberships = [RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	}];
+	let memberships = [membership_of(PersonhoodCollection::LitePeople, entropy)];
 	let targets = [target_with("first", [0xa1; 32]), target_with("second", [0xa2; 32])];
 
 	// Every target's slot table is scanned before registration begins. Each
@@ -56,12 +49,10 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	}
 	owned.extend((0..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)));
 	owned.push(clock());
-	owned.push("null".to_string());
 	owned.push(entry(targets[0].account_id, NOW));
 	owned.push(entry(targets[0].account_id, NOW));
 	owned.extend((1..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)));
 	owned.push(clock());
-	owned.push("null".to_string());
 	owned.push(entry(targets[1].account_id, NOW));
 	let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
 	let scripted = ScriptedRpc::new(responses);
@@ -69,14 +60,13 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	scripted.script_subscription([r#"{"inBlock":"0xb10d"}"#]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted));
 
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let personhood = fixed_prover(&lite_people(entropy));
 	let context = RenewalChainContext {
 		rpc: &rpc,
 		metadata,
 		target_chain,
 		network_suffix: b"paseo",
-		signer: &signer,
+		personhood: &personhood,
 		collections: &[PersonhoodCollection::LitePeople],
 		memberships: &memberships,
 	};
@@ -106,8 +96,7 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		FixedPersonhoodSigner, proof,
-		ring::RingParams,
+		fixed_prover, membership_of,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -125,36 +114,27 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 	let extrinsics = super::super::test_fixtures::people_extrinsics();
 	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
 	let entropy = [0x11; 32];
-	let memberships = [RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	}];
+	let memberships = [membership_of(PersonhoodCollection::LitePeople, entropy)];
 	let targets = [target_with("first", [0xa1; 32]), target_with("second", [0xa2; 32])];
 
 	let mut responses = vec!["null".to_string(); 20];
 	responses.extend(vec!["null".to_string(); 10]);
-	responses.push("null".to_string());
 	responses.push(entry(targets[0].account_id));
 	responses.push(entry(targets[0].account_id));
 	responses.extend(vec!["null".to_string(); 9]);
-	responses.push("null".to_string());
 	responses.push(entry(targets[1].account_id));
 	let scripted = ScriptedRpc::new(responses.iter().map(String::as_str).collect::<Vec<_>>());
 	scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
 	scripted.script_subscription([r#"{"inBlock":"0xb10d"}"#]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted));
 
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let personhood = fixed_prover(&lite_people(entropy));
 	let context = RenewalChainContext {
 		rpc: &rpc,
 		metadata,
 		target_chain,
 		network_suffix: b"paseo",
-		signer: &signer,
+		personhood: &personhood,
 		collections: &[PersonhoodCollection::LitePeople],
 		memberships: &memberships,
 	};
@@ -192,8 +172,7 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 	use subxt_rpcs::RpcClient as HostRpcClient;
 
 	use crate::runtime::statement_allowance::{
-		FixedPersonhoodSigner, proof,
-		ring::RingParams,
+		fixed_prover, membership_of,
 		rpc::{RpcClient, testing::ScriptedRpc},
 		slot::{StatementStoreAllowanceEntry, testing::lite_people},
 		test_fixtures,
@@ -213,13 +192,7 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 	let extrinsics = super::super::test_fixtures::people_extrinsics();
 	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
 	let entropy = [0x11; 32];
-	let memberships = [RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	}];
+	let memberships = [membership_of(PersonhoodCollection::LitePeople, entropy)];
 	let new_target = target_with("new", [0xa1; 32]);
 	let existing_target = target_with("existing", [0xa2; 32]);
 	let targets = [new_target.clone(), existing_target.clone()];
@@ -229,21 +202,19 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 	table.extend((1..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)));
 	let mut owned = [table.clone(), table.clone(), table].concat();
 	owned.push(clock());
-	owned.push("null".to_string());
 	owned.push(entry(new_target.account_id, NOW));
 	let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
 	let scripted = ScriptedRpc::new(responses);
 	scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted));
 
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let personhood = fixed_prover(&lite_people(entropy));
 	let context = RenewalChainContext {
 		rpc: &rpc,
 		metadata,
 		target_chain,
 		network_suffix: b"paseo",
-		signer: &signer,
+		personhood: &personhood,
 		collections: &[PersonhoodCollection::LitePeople],
 		memberships: &memberships,
 	};

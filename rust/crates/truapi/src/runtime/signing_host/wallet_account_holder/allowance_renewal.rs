@@ -27,7 +27,7 @@ use super::{PersonhoodCollection, WalletKeys};
 use crate::runtime::{
 	allowances::current_unix_secs,
 	statement_allowance::{
-		self, fetch_metadata, find_including_rings,
+		self, fetch_metadata,
 		renewal::{
 			RenewalChainContext, ResolvedRenewalTarget, StatementRenewalReport, renew_targets,
 		},
@@ -342,7 +342,7 @@ impl WalletAccountHolder {
 			});
 		}
 
-		let signer = self.personhood_signer(&session).await?;
+		let personhood = self.personhood_prover(&session).await?;
 		// The pooled client, so the extrinsic's birth block and its submission
 		// reach the same node.
 		let client = self
@@ -353,11 +353,7 @@ impl WalletAccountHolder {
 		let rpc = client.rpc();
 		let metadata = fetch_metadata(rpc).await?;
 		let network_suffix = self.services.people_network_suffix(&client).await?;
-		// Every ring back to index 0, because a membership that stopped being
-		// re-included still proves against the ring that holds it.
-		let memberships =
-			find_including_rings(rpc, &metadata, &signer, &PersonhoodCollection::ALL, u32::MAX)
-				.await?;
+		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
 		if memberships.is_empty() {
 			return Err(StatementRenewalError::MissingPersonhoodMembership);
 		}
@@ -366,7 +362,7 @@ impl WalletAccountHolder {
 			metadata: &metadata,
 			target_chain: client.extrinsic_target(&self.services.extrinsics),
 			network_suffix: &network_suffix,
-			signer: &signer,
+			personhood: &personhood,
 			collections: &PersonhoodCollection::ALL,
 			memberships: &memberships,
 		};

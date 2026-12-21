@@ -107,10 +107,9 @@ impl RingVrfSigner for EntropyRingVrfSigner {
 		context: &[u8; 32],
 		message: &[u8],
 	) -> Result<RingVrfProof, RingVrfSignerError> {
-		let (member, members) = (self.member_key()?, raw_keys(ring));
-		let domain = exponent.domain_size();
+		let (member, domain) = (self.member_key()?, exponent.domain_size());
 		let (proof, alias) =
-			self.vrf.prove(&self.entropy, domain, &member.0, &members, context, message)?;
+			self.vrf.prove(&self.entropy, domain, &member.0, ring, context, message)?;
 		Ok(RingVrfProof { proof, alias })
 	}
 
@@ -121,23 +120,17 @@ impl RingVrfSigner for EntropyRingVrfSigner {
 		contexts: &[[u8; 32]],
 		message: &[u8],
 	) -> Result<RingVrfMultiContextProof, RingVrfSignerError> {
-		let (member, members) = (self.member_key()?, raw_keys(ring));
-		let domain = exponent.domain_size();
+		let (member, domain) = (self.member_key()?, exponent.domain_size());
 		let (proof, aliases) = self.vrf.prove_multi_context(
 			&self.entropy,
 			domain,
 			&member.0,
-			&members,
+			ring,
 			contexts,
 			message,
 		)?;
 		Ok(RingVrfMultiContextProof { proof, aliases })
 	}
-}
-
-/// The ring's keys as `Vrf` takes them.
-fn raw_keys(ring: &[RingVrfPublicKey]) -> Vec<[u8; 32]> {
-	ring.iter().map(|key| key.0).collect()
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

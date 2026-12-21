@@ -1,4 +1,5 @@
-//! [`WalletRingVrfSigner`]: proves with a ring-VRF key of the active wallet.
+//! [`WalletRingVrfSigner`]: proves with a ring-VRF key of the active wallet,
+//! and [`WalletPersonhoodKeys`] hands one out for each personhood collection.
 
 use zeroize::Zeroizing;
 
@@ -11,6 +12,7 @@ use crate::{
 			EntropyRingVrfSigner, RingExponent, RingVrfMultiContextProof, RingVrfProof,
 			RingVrfPublicKey, RingVrfSigner, RingVrfSignerError,
 		},
+		statement_allowance::{PersonhoodKeys, collection::PersonhoodCollection},
 		vrf::Vrf,
 	},
 };
@@ -18,6 +20,8 @@ use truapi::latest::ProductAccountId;
 
 /// Which of the wallet's ring-VRF keys a [`WalletRingVrfSigner`] proves with.
 pub enum WalletRingVrfKey {
+	/// The reserved `peopl.<suffix>` key of a personhood collection.
+	Personhood(PersonhoodCollection),
 	/// A product's RFC-0024 key.
 	Product(ProductAccountId),
 }
@@ -25,8 +29,35 @@ pub enum WalletRingVrfKey {
 impl WalletRingVrfKey {
 	fn entropy(&self, keys: &WalletKeys) -> Result<Zeroizing<[u8; 32]>, RingVrfError> {
 		match self {
+			Self::Personhood(collection) => Ok(keys.personhood_entropy(*collection)),
 			Self::Product(handle) => keys.ring_vrf_entropy(handle),
 		}
+	}
+}
+
+/// The personhood keys of the wallet a call began under.
+///
+/// Both collections' keys are always offered; which ones the person belongs
+/// to is settled on chain, not by local state, so the two hosts never
+/// disagree.
+pub struct WalletPersonhoodKeys<'a> {
+	wallet: &'a WalletAccountHolder,
+	session: &'a AuthoritySession,
+	vrf: Vrf,
+}
+
+impl<'a> WalletPersonhoodKeys<'a> {
+	/// The personhood keys of the wallet `session` holds, proving through
+	/// `vrf`.
+	pub fn new(wallet: &'a WalletAccountHolder, session: &'a AuthoritySession, vrf: Vrf) -> Self {
+		Self { wallet, session, vrf }
+	}
+}
+
+impl PersonhoodKeys for WalletPersonhoodKeys<'_> {
+	fn signer(&self, collection: PersonhoodCollection) -> Option<Box<dyn RingVrfSigner + '_>> {
+		let key = WalletRingVrfKey::Personhood(collection);
+		Some(Box::new(WalletRingVrfSigner::new(self.wallet, self.session, self.vrf, key)))
 	}
 }
 

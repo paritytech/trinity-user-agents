@@ -33,8 +33,8 @@ use futures::lock::Mutex;
 use tracing::{debug, info, warn};
 
 use super::{
-	CollectionScanParams, PersonhoodSigner, PooledRegistrationParams, RegistrationOutcome,
-	StatementAllowanceError, allocated_in,
+	CollectionScanParams, PersonhoodMembership, PersonhoodProver, PooledRegistrationParams,
+	RegistrationOutcome, StatementAllowanceError, allocated_in,
 	collection::PersonhoodCollection,
 	extension::Metadata,
 	register_statement_account_pooled,
@@ -159,12 +159,12 @@ pub struct RenewalChainContext<'a> {
 	/// Every collection the host can derive aliases for, so an allowance already
 	/// held in a collection whose ring cannot currently be proved is still seen.
 	pub collections: &'a [PersonhoodCollection],
-	/// Authorizes each synchronous alias and proof in this pass.
-	pub signer: &'a dyn PersonhoodSigner,
+	/// Derives the person's aliases in each of `collections`.
+	pub personhood: &'a PersonhoodProver<'a>,
 	/// Every collection the host can prove membership in, widest budget first.
 	/// Renewal pools slots across all of them, so a device with full personhood
 	/// renews against the combined budget rather than one collection's share.
-	pub memberships: &'a [super::ring::RingParams],
+	pub memberships: &'a [PersonhoodMembership<'a>],
 }
 
 /// Register every target for `period`, continuing past per-target failures
@@ -195,7 +195,7 @@ pub async fn renew_targets(
 			scan_collections(
 				context.rpc,
 				context.metadata,
-				context.signer,
+				context.personhood,
 				context.collections,
 				CollectionScanParams {
 					network_suffix: context.network_suffix,
@@ -236,7 +236,7 @@ pub async fn renew_targets(
 				scan_collections(
 					context.rpc,
 					context.metadata,
-					context.signer,
+					context.personhood,
 					context.collections,
 					CollectionScanParams {
 						network_suffix: context.network_suffix,
@@ -254,7 +254,6 @@ pub async fn renew_targets(
 						context.rpc,
 						context.metadata,
 						context.target_chain,
-						context.signer,
 						&scans,
 						context.memberships,
 						PooledRegistrationParams {

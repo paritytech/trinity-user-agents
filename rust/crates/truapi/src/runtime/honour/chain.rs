@@ -12,8 +12,8 @@ use truapi::latest::HonourDirection;
 use crate::{
 	chain::{ExtensionError, InheritedImplication, TransactionExtension},
 	runtime::statement_allowance::{
-		ChainStateError, PersonhoodSigner, StatementAllowanceError, extension::Metadata,
-		ring::RingParams, rpc::RpcClient, slot,
+		ChainStateError, PersonhoodMembership, StatementAllowanceError, extension::Metadata,
+		rpc::RpcClient, slot,
 	},
 };
 
@@ -318,17 +318,13 @@ pub struct VoterAuthData {
 	revision: u32,
 }
 
-/// The `HonourAuth` extension: one proof that the user is in `ring`, over
-/// `contexts` and the extrinsic's implication. A vote proves over its
-/// subject and point contexts, in that order, and a clear over its point
-/// context.
+/// The `HonourAuth` extension: one proof of the user's full-personhood
+/// `membership`, over `contexts` and the extrinsic's implication. A vote
+/// proves over its subject and point contexts, in that order, and a clear
+/// over its point context.
 pub struct HonourAuthExtension<'a> {
-	/// Signs with the personhood keys.
-	pub signer: &'a dyn PersonhoodSigner,
-	/// The full-personhood ring the proof is built in.
-	pub ring: &'a RingParams,
-	/// The ring root revision the proof is built against.
-	pub revision: u32,
+	/// The full-personhood ring the proof is built in and the key that proves.
+	pub membership: &'a PersonhoodMembership<'a>,
 	/// The contexts the pallet derives the call's aliases in.
 	pub contexts: &'a [[u8; 32]],
 }
@@ -348,10 +344,11 @@ impl TransactionExtension for HonourAuthExtension<'_> {
 		implication: &InheritedImplication,
 	) -> Result<Option<VoterAuthData>, ExtensionError> {
 		let proof = self
-			.signer
-			.prove_multi_context(self.ring, self.contexts, &implication.hash())
+			.membership
+			.create_multi_context_proof(self.contexts, &implication.hash())
 			.map_err(ExtensionError::new)?;
-		Ok(Some(VoterAuthData { proof, ring_index: self.ring.ring_index, revision: self.revision }))
+		let ring = &self.membership.ring;
+		Ok(Some(VoterAuthData { proof, ring_index: ring.ring_index, revision: ring.revision }))
 	}
 }
 

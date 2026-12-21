@@ -1125,8 +1125,8 @@ and `alloc-check --submit` may replace, and then take the globally oldest
 replaceable slot across all collections. Allocation on behalf of a connecting
 product may not: it reports the period as exhausted, because every entry in the
 table is one of this wallet's own products and reclaiming space belongs to the
-renewal pass. `alloc-check` prints both collections' member keys, ring indices and
-slot tables. Auto-managed accounts are stored in each session's `accounts.json`
+renewal pass. `alloc-check` prints both collections' member keys, the ring that
+holds each key, and the slot tables. Auto-managed accounts are stored in each session's `accounts.json`
 under its stack's directory in `<base-path>/v2`, the default session's in
 `<network>/signing-host`; mnemonics are plaintext local test secrets and the
 file is written with `0600` permissions on Unix. `alloc-check` verifies
@@ -1153,7 +1153,7 @@ truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 HOST_CLI_SIGNER_MNEMONIC="spin battle …" truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 
 # Inspect on-chain statement-store allowance for a mnemonic:
-truapi-host alloc-check --mnemonic "spin battle …" --lookback 100
+truapi-host alloc-check --mnemonic "spin battle …"
 ```
 
 Every command takes the global `--network`: `paseo-next-v2` (default), `previewnet`, or

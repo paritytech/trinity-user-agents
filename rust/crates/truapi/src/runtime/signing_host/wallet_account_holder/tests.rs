@@ -4,7 +4,8 @@ use crate::{
 	platform::{HostInfo, ProductContext},
 	runtime::{
 		authority::{AccountCaller, AccountInvocation},
-		membership::MembershipProver,
+		membership::{MembershipProver, RingVrfSigner},
+		statement_allowance::signer_with_entropy,
 	},
 	test_support::{StubPlatform, ring_location_fixture, test_stack},
 };
@@ -52,9 +53,9 @@ fn reserved_identities_follow_the_network_and_collection_order() {
 	for suffix in ["dot", "paseo"] {
 		let wallet = wallet(suffix);
 		let session = wallet.current_session().unwrap();
-		let signer = futures::executor::block_on(wallet.personhood_signer(&session)).unwrap();
-		let members = PersonhoodCollection::ALL
-			.map(|collection| (collection, signer.member(collection).unwrap()));
+		let personhood = futures::executor::block_on(wallet.personhood_prover(&session)).unwrap();
+		let member_key = |collection| personhood.signer(collection).unwrap().member_key().unwrap();
+		let members = PersonhoodCollection::ALL.map(|collection| (collection, member_key(collection)));
 		let root_entropy = RootEntropy::new([7; 32]);
 		let expected = [(PersonhoodCollection::People, 0), (PersonhoodCollection::LitePeople, 1)]
 			.map(|(collection, index)| {
@@ -64,7 +65,7 @@ fn reserved_identities_follow_the_network_and_collection_order() {
 						&DerivationIndex::Index(index),
 					)
 					.unwrap();
-				(collection, signer.vrf.member(&entropy).unwrap())
+				(collection, signer_with_entropy(entropy).member_key().unwrap())
 			});
 		assert_eq!(members, expected);
 		let identity = root_entropy.derive_identity_keypair(suffix).unwrap();

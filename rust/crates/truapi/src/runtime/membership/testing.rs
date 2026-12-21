@@ -81,55 +81,88 @@ impl MembersChain {
 
 /// The `Members.Members` entry placing `member` in ring `ring_index`.
 pub fn included_member(member: RingVrfPublicKey, ring_index: u32) -> RawEntry {
+	included_member_in(COLLECTION, member, ring_index)
+}
+
+/// The `Members.Members` entry placing `member` in ring `ring_index` of
+/// `collection`.
+pub fn included_member_in(
+	collection: RingCollectionId,
+	member: RingVrfPublicKey,
+	ring_index: u32,
+) -> RawEntry {
 	let (ring_page, ring_position) = (0u32, 0u32);
-	(member_key(member), (1u8, ring_index, ring_page, ring_position).encode())
+	(member_key(collection, member), (1u8, ring_index, ring_page, ring_position).encode())
 }
 
 /// The `Members.Members` entry of `member` while it onboards.
 pub fn onboarding_member(member: RingVrfPublicKey) -> RawEntry {
 	let (queue_page, queued_at) = (0u32, 0u64);
-	(member_key(member), (0u8, queue_page, queued_at).encode())
+	(member_key(COLLECTION, member), (0u8, queue_page, queued_at).encode())
 }
 
 /// The `Members.Members` entry of a suspended `member`.
 pub fn suspended_member(member: RingVrfPublicKey) -> RawEntry {
-	(member_key(member), 2u8.encode())
+	(member_key(COLLECTION, member), 2u8.encode())
 }
 
 /// Every entry of ring `ring_index` holding `keys` on pages of
 /// [`PAGE_SIZE`], whose root commits to the first `included` of them.
 pub fn ring(ring_index: u32, keys: &[RingVrfPublicKey], included: u32) -> Vec<RawEntry> {
-	let header = ring_header(ring_index, keys.len(), included);
+	ring_in(COLLECTION, ring_index, keys, included)
+}
+
+/// Like [`ring`], for ring `ring_index` of `collection`.
+pub fn ring_in(
+	collection: RingCollectionId,
+	ring_index: u32,
+	keys: &[RingVrfPublicKey],
+	included: u32,
+) -> Vec<RawEntry> {
+	let ring = RingKey { collection, ring_index };
+	let header = ring_header_in(ring, keys.len(), included);
 	let pages = keys.chunks(PAGE_SIZE).zip(0u32..);
-	let page_entries = pages.map(|(page_keys, page)| ring_page(ring_index, page, page_keys));
+	let page_entries = pages.map(|(page_keys, page)| ring_page_in(ring, page, page_keys));
 	header.into_iter().chain(page_entries).collect()
 }
 
 /// The collection, status and root entries of ring `ring_index`, without
 /// its pages.
 pub fn ring_header(ring_index: u32, total: usize, included: u32) -> Vec<RawEntry> {
-	let total = u32::try_from(total).expect("a test ring fits in u32");
-	vec![collection_with_exponent(9), ring_status(ring_index, total, included), ring_root(ring_index)]
+	ring_header_in(RingKey { collection: COLLECTION, ring_index }, total, included)
 }
 
-/// The `Members.Collections` entry of [`COLLECTION`], with rings of size
-/// class `2^exponent`.
-pub fn collection_with_exponent(exponent: u8) -> RawEntry {
+/// One ring of one collection, as the entries of the tests key it.
+#[derive(Clone, Copy)]
+struct RingKey {
+	collection: RingCollectionId,
+	ring_index: u32,
+}
+
+fn ring_header_in(ring: RingKey, total: usize, included: u32) -> Vec<RawEntry> {
+	let total = u32::try_from(total).expect("a test ring fits in u32");
+	let collection = collection_with_exponent(ring.collection, 9);
+	vec![collection, ring_status(ring, total, included), ring_root(ring)]
+}
+
+/// The `Members.Collections` entry of `collection`, with rings of size class
+/// `2^exponent`.
+fn collection_with_exponent(collection: RingCollectionId, exponent: u8) -> RawEntry {
 	let (local_owner, owner_account, flexible_mode, no_delay) = (1u8, [0u8; 32], 1u8, 0u8);
 	let value = (local_owner, owner_account, flexible_mode, exponent, no_delay).encode();
-	(map_key("Collections", COLLECTION.0.to_vec()), value)
+	(map_key("Collections", collection.0.to_vec()), value)
 }
 
-/// The `Members.RingKeysStatus` entry of ring `ring_index`.
-fn ring_status(ring_index: u32, total: u32, included: u32) -> RawEntry {
+/// The `Members.RingKeysStatus` entry of `ring`.
+fn ring_status(ring: RingKey, total: u32, included: u32) -> RawEntry {
 	let no_immutable_since = 0u8;
-	(ring_map_key("RingKeysStatus", ring_index), (total, included, no_immutable_since).encode())
+	(ring_map_key("RingKeysStatus", ring), (total, included, no_immutable_since).encode())
 }
 
-/// The `Members.Root` entry of ring `ring_index`, at [`RING_REVISION`].
-fn ring_root(ring_index: u32) -> RawEntry {
+/// The `Members.Root` entry of `ring`, at [`RING_REVISION`].
+fn ring_root(ring: RingKey) -> RawEntry {
 	let value = ([0u8; 288], RING_REVISION, [0u8; 848]);
-	(ring_map_key("Root", ring_index), value.encode())
+	(ring_map_key("Root", ring), value.encode())
 }
 
 /// The revision every ring root in these tests is at.
@@ -137,8 +170,12 @@ pub const RING_REVISION: u32 = 7;
 
 /// The `Members.RingKeys` entry of `page` of ring `ring_index`.
 pub fn ring_page(ring_index: u32, page: u32, keys: &[RingVrfPublicKey]) -> RawEntry {
+	ring_page_in(RingKey { collection: COLLECTION, ring_index }, page, keys)
+}
+
+fn ring_page_in(ring: RingKey, page: u32, keys: &[RingVrfPublicKey]) -> RawEntry {
 	let raw_keys: Vec<[u8; 32]> = keys.iter().map(|key| key.0).collect();
-	let hashed = [ring_hashed_key(ring_index), twox_64_concat(&page.encode())].concat();
+	let hashed = [ring_hashed_key(ring), twox_64_concat(&page.encode())].concat();
 	(map_key("RingKeys", hashed), raw_keys.encode())
 }
 
@@ -154,18 +191,18 @@ fn distinct_key(index: usize) -> RingVrfPublicKey {
 	RingVrfPublicKey(key)
 }
 
-fn member_key(member: RingVrfPublicKey) -> Vec<u8> {
-	map_key("Members", [COLLECTION.0.as_slice(), &blake2_128_concat(&member.0)].concat())
+fn member_key(collection: RingCollectionId, member: RingVrfPublicKey) -> Vec<u8> {
+	map_key("Members", [collection.0.as_slice(), &blake2_128_concat(&member.0)].concat())
 }
 
-fn ring_map_key(entry: &str, ring_index: u32) -> Vec<u8> {
-	map_key(entry, ring_hashed_key(ring_index))
+fn ring_map_key(entry: &str, ring: RingKey) -> Vec<u8> {
+	map_key(entry, ring_hashed_key(ring))
 }
 
 /// The collection, under `Identity`, then the ring index under
 /// `Blake2_128Concat`.
-fn ring_hashed_key(ring_index: u32) -> Vec<u8> {
-	[COLLECTION.0.as_slice(), &blake2_128_concat(&ring_index.encode())].concat()
+fn ring_hashed_key(ring: RingKey) -> Vec<u8> {
+	[ring.collection.0.as_slice(), &blake2_128_concat(&ring.ring_index.encode())].concat()
 }
 
 fn map_key(entry: &str, hashed_key: Vec<u8>) -> Vec<u8> {

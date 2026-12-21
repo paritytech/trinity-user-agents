@@ -22,8 +22,7 @@ use crate::{
 			RegisterError, UserPoints, point_context, subject_context, subject_id,
 		},
 		statement_allowance::{
-			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
-			find_including_rings, ring, rpc::RpcError,
+			StatementAllowanceError, collection::PersonhoodCollection, rpc::RpcError,
 		},
 	},
 };
@@ -95,8 +94,11 @@ impl WalletAccountHolder {
 		if operation.action == HonourAction::Clear && runtime == HonourRuntime::WithoutClear {
 			return Err(HonourError::Unsupported);
 		}
-		let signer = self.personhood_signer(invocation.session).await?;
-		let alias = |context: [u8; 32]| signer.alias(PersonhoodCollection::People, &context);
+		let personhood = self.personhood_prover(invocation.session).await?;
+		let people_signer = personhood.signer(PersonhoodCollection::People)?;
+		let alias = |context: [u8; 32]| {
+			people_signer.alias(&context).map_err(StatementAllowanceError::from)
+		};
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
 		// A call cancelled while queued behind another one's sheet stops here,
@@ -129,22 +131,10 @@ impl WalletAccountHolder {
 			Err(HonourError::from(reason))
 		};
 
-		let people_only = [PersonhoodCollection::People];
-		let rings =
-			find_including_rings(people.rpc(), &metadata, &signer, &people_only, u32::MAX).await?;
-		let Some(ring) = rings.into_iter().next() else {
+		let memberships = personhood.memberships(&[PersonhoodCollection::People]).await?;
+		let Some(membership) = memberships.first() else {
 			return notify(HonourNotice::NotEligible).await;
 		};
-		// Read at the ring's block before the sheet: a node prunes that block's
-		// state sooner than a user may take to confirm.
-		let revision = ring::read_ring_revision(
-			people.rpc(),
-			&metadata,
-			PersonhoodCollection::People,
-			ring.ring_index,
-			&ring.block_hash,
-		)
-		.await?;
 		let point_aliases = (0..=u8::MAX)
 			.map(|point| alias(point_context(point)))
 			.collect::<Result<Vec<_>, _>>()?;
@@ -186,8 +176,7 @@ impl WalletAccountHolder {
 					(call, vec![point_context(point)])
 				},
 			};
-			let extension =
-				HonourAuthExtension { signer: &signer, ring: &ring, revision, contexts: &contexts };
+			let extension = HonourAuthExtension { membership, contexts: &contexts };
 			let extrinsic = builder
 				.with_extension(extension)
 				.build()
@@ -227,9 +216,11 @@ impl WalletAccountHolder {
 		let (_, subject_id) = self.serve_subject(subject)?;
 		let product = honour_caller(&invocation)?;
 		let ledger = self.honour_ledger()?;
-		let signer = self.personhood_signer(invocation.session).await?;
-		let subject_alias =
-			signer.alias(PersonhoodCollection::People, &subject_context(&subject_id))?;
+		let personhood = self.personhood_prover(invocation.session).await?;
+		let people_signer = personhood.signer(PersonhoodCollection::People)?;
+		let subject_alias = people_signer
+			.alias(&subject_context(&subject_id))
+			.map_err(StatementAllowanceError::from)?;
 		let _registration = self.honour_registrations.lock().await;
 		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
 	}

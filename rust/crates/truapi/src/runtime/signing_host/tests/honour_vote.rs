@@ -25,14 +25,16 @@ use crate::{
 	platform::{HonourNotice, HonourSheet, HonourVoteRemoval},
 	runtime::{
 		honour::{HonourRuntime, point_context, subject_context, subject_id},
+		membership::{
+			BEST_BLOCK, EntropyRingVrfSigner, MembersChain, RingVrfPublicKey, RingVrfSigner,
+			included_member_in, ring_in,
+		},
 		statement_allowance::{
-			CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
-			collection::PersonhoodCollection, extension::Metadata,
+			collection::PersonhoodCollection, extension::Metadata, signer_with_entropy,
 		},
 	},
 	test_support::{
-		LIVE_COLLECTION, PEOPLE_METADATA, PEOPLE_METADATA_WITH_CLEAR,
-		PEOPLE_METADATA_WITHOUT_HONOUR, people_chain, people_chain_with_empty_ring,
+		PEOPLE_METADATA, PEOPLE_METADATA_WITH_CLEAR, PEOPLE_METADATA_WITHOUT_HONOUR, people_chain,
 		recorded_rpc_method_count, wait_until,
 	},
 };
@@ -86,20 +88,16 @@ fn hex_value(bytes: impl AsRef<[u8]>) -> String {
 	format!(r#""0x{}""#, hex::encode(bytes))
 }
 
-/// `use_signer`'s result over the signed-in user's full-person ring keys.
-fn with_user_signer<T>(use_signer: impl FnOnce(&FixedPersonhoodSigner<'_>) -> T) -> T {
-	let entropy =
-		RootEntropy::new(ENTROPY).derive_full_person_ring_vrf_entropy(TEST_NETWORK_SUFFIX);
-	let candidates = [CollectionCandidate { collection: PersonhoodCollection::People, entropy }];
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates))
-		.expect("the ring VRF prover failed to load");
-	use_signer(&signer)
+/// The signer of the signed-in user's full-person ring key.
+fn user_signer() -> EntropyRingVrfSigner {
+	signer_with_entropy(
+		RootEntropy::new(ENTROPY).derive_full_person_ring_vrf_entropy(TEST_NETWORK_SUFFIX),
+	)
 }
 
 /// The signed-in user's full-person ring key.
 fn user_member_key() -> [u8; 32] {
-	with_user_signer(|signer| signer.member(PersonhoodCollection::People))
-		.expect("the member key failed to derive")
+	user_signer().member_key().expect("the member key failed to derive").0
 }
 
 /// A `state_queryStorageAt` result in which the user's point 0 contains an Up
@@ -107,13 +105,9 @@ fn user_member_key() -> [u8; 32] {
 /// stores it.
 fn up_vote_on_chess(runtime: HonourRuntime) -> String {
 	let subject = subject_id(&chess()).expect("chess.dot is not a subject");
-	let [point, subject_alias] = with_user_signer(|signer| {
-		[point_context(0), subject_context(&subject)].map(|context| {
-			signer
-				.alias(PersonhoodCollection::People, &context)
-				.expect("the alias failed to derive")
-		})
-	});
+	let signer = user_signer();
+	let [point, subject_alias] = [point_context(0), subject_context(&subject)]
+		.map(|context| signer.alias(&context).expect("the alias failed to derive"));
 	let key = [twox_128(b"Honour").as_slice(), &twox_128(b"Points"), &blake2_128(&point), &point]
 		.concat();
 	// The pallet's vote struct, whose direction 0 is `Honourable`. A runtime
@@ -129,24 +123,25 @@ fn up_vote_on_chess(runtime: HonourRuntime) -> String {
 	serde_json::json!([{ "block": "0x01", "changes": changes }]).to_string()
 }
 
-/// The People chain's answers to the reads of a vote up to its sheet: the
-/// only People ring contains the user's key, and the user's points are
-/// `points`, a `state_queryStorageAt` result.
+/// The People chain's answers to the reads of a vote up to its sheet, after
+/// the ring the user's key is in: the user's points are `points`, a
+/// `state_queryStorageAt` result, and the chain's time.
 fn reads_until_sheet(points: &str) -> Vec<(&'static str, String)> {
 	vec![
-		("chain_getFinalizedHead", hex_value([1; 32])),
-		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has one page with the user's key
-		// and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
-		("state_getStorage", hex_value(vec![user_member_key()].encode())),
-		("state_getStorage", "null".to_string()),
-		("state_getStorage", "null".to_string()),
-		// Ring 0 has no root, so its revision is 0.
-		("state_getStorage", "null".to_string()),
 		("state_queryStorageAt", points.to_string()),
 		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
 	]
+}
+
+/// A People ring whose only key is the user's full-person key.
+fn people_ring_with_user() -> MembersChain {
+	let chain = MembersChain::empty();
+	let collection = PersonhoodCollection::People.ring_collection();
+	let member = RingVrfPublicKey(user_member_key());
+	let mut entries = ring_in(collection, 0, &[member], 1);
+	entries.push(included_member_in(collection, member, 0));
+	chain.store(BEST_BLOCK, entries);
+	chain
 }
 
 /// The People chain's answers to the reads of a confirmed vote up to its
@@ -209,8 +204,9 @@ fn host_with_user_in_ring() -> StubPlatform {
 	host_on(reads_until_sheet(NO_POINTS).into_iter().chain(reads_until_registration(PEOPLE_METADATA)))
 }
 
-/// A signing host with a signed-in user and a durable engine serving Honour,
-/// which the returned directory contains, and a product runtime on it.
+/// A signing host with a signed-in user, whose full-person key is in a People
+/// ring, and a durable engine serving Honour, which the returned directory
+/// contains, and a product runtime on it.
 fn active_host(
 	platform: Arc<StubPlatform>,
 ) -> (tempfile::TempDir, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
@@ -222,7 +218,18 @@ fn active_host_on(
 	platform: Arc<StubPlatform>,
 	chain: &Arc<FakeChain>,
 ) -> (tempfile::TempDir, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
-	let (services, authority) = signing_runtime_with_platform(platform);
+	active_host_with_people(platform, chain, &people_ring_with_user())
+}
+
+/// [`active_host_on`] whose People rings are those of `people`.
+fn active_host_with_people(
+	platform: Arc<StubPlatform>,
+	chain: &Arc<FakeChain>,
+	people: &MembersChain,
+) -> (tempfile::TempDir, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
+	let services =
+		crate::runtime::tests::services_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
+	let authority = SigningHost::with_membership(services.clone(), people.prover());
 	let people = services.stack().chains().people.into();
 	let registry = crate::runtime::with_honour(crate::durable::DurableRegistry::new(), people);
 	let (dir, engine, _timer) = crate::durable::engine_with(chain, registry);
@@ -237,6 +244,15 @@ fn active_runtime(
 	platform: Arc<StubPlatform>,
 ) -> (tempfile::TempDir, ProductRuntimeHost<WalletAccountHolder>) {
 	let (dir, _, runtime) = active_host(platform);
+	(dir, runtime)
+}
+
+/// A product runtime of a user whose key no People ring holds.
+fn active_runtime_without_personhood(
+	platform: Arc<StubPlatform>,
+) -> (tempfile::TempDir, ProductRuntimeHost<WalletAccountHolder>) {
+	let chain = FakeChain::new(130, 140);
+	let (dir, _, runtime) = active_host_with_people(platform, &chain, &MembersChain::empty());
 	(dir, runtime)
 }
 
@@ -404,10 +420,10 @@ fn status_subscription_without_session_denial() {
 #[test]
 fn not_eligible_after_notice_sheet() {
 	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: people_chain_with_empty_ring(),
+		rpc_method_responses: people_chain(PEOPLE_METADATA),
 		..Default::default()
 	});
-	let (_dir, runtime) = active_runtime(platform.clone());
+	let (_dir, runtime) = active_runtime_without_personhood(platform.clone());
 
 	let vote_result = vote(&runtime);
 
@@ -426,11 +442,11 @@ fn not_eligible_after_notice_sheet() {
 #[test]
 fn notice_decline_without_reason() {
 	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: people_chain_with_empty_ring(),
+		rpc_method_responses: people_chain(PEOPLE_METADATA),
 		honour_declined: true,
 		..Default::default()
 	});
-	let (_dir, runtime) = active_runtime(platform.clone());
+	let (_dir, runtime) = active_runtime_without_personhood(platform.clone());
 
 	let vote_result = vote(&runtime);
 

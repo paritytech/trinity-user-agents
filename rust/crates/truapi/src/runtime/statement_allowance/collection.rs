@@ -10,6 +10,7 @@
 use subxt::ext::scale_encode::EncodeAsType;
 
 use super::{StatementAllowanceError, extension::Metadata, rpc::RpcClient, view};
+use crate::runtime::membership::RingCollectionId;
 
 /// A personhood ring collection in the People chain's `Members` pallet. It
 /// encodes by variant name as the runtime's `MembershipCollection` and
@@ -41,6 +42,11 @@ impl PersonhoodCollection {
 			Self::People => PEOPLE_IDENTIFIER,
 			Self::LitePeople => LITE_PEOPLE_IDENTIFIER,
 		}
+	}
+
+	/// The collection as the members pallet names it.
+	pub fn ring_collection(self) -> RingCollectionId {
+		RingCollectionId(*self.identifier())
 	}
 
 	/// The `Resources` view function returning StatementStore slots per period

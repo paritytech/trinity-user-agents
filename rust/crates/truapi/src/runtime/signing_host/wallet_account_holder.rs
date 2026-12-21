@@ -23,8 +23,11 @@ pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget
 pub use undelivered_grants::{UndeliveredGrant, UndeliveredGrantKind};
 
 use std::sync::{Arc, Mutex, Weak};
+use subxt::utils::H256;
 use truapi::latest::ProductAccountId;
 use zeroize::Zeroizing;
+
+use ring_vrf_signer::WalletPersonhoodKeys;
 
 use crate::{
 	host_internal::{extrinsic::Sr25519Signer, sso_messages::RingVrfError},
@@ -42,15 +45,14 @@ use crate::{
 			AccountHolder, AuthorityError, AuthoritySession, authority_session_validation_id,
 		},
 		contacts::ContactHandleKey,
-		membership::MembershipProver,
+		membership::{MembershipProver, RingVrfSignerError},
 		product_consent::ProductConsent,
 		ring_vrf_registry::RingVrfRegistryStore,
 		served::{NamesProducts, Served, serve},
 		statement_allowance::{
-			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection, proof,
-			ring::RingParams,
+			PersonhoodProver, StatementAllowanceError, collection::PersonhoodCollection,
 		},
-		vrf::{self, Vrf},
+		vrf,
 	},
 	stack::Stack,
 };
@@ -129,93 +131,6 @@ impl WalletState {
 			return Err(AuthorityError::Disconnected);
 		}
 		Ok(current)
-	}
-}
-
-/// Proves personhood with the reserved `peopl.<suffix>` keys of the wallet a
-/// call began under.
-///
-/// Both collections' keys are always offered; which ones the person belongs to
-/// is settled on chain, not by local state, so the two hosts never disagree.
-struct WalletPersonhoodSigner<'a> {
-	wallet: &'a WalletAccountHolder,
-	session: &'a AuthoritySession,
-	vrf: Vrf,
-}
-
-impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
-	fn member(
-		&self,
-		collection: PersonhoodCollection,
-	) -> Result<[u8; 32], StatementAllowanceError> {
-		self.wallet.with_keys(self.session, |keys| {
-			Ok(self
-				.vrf
-				.member(&keys.personhood_entropy(collection))
-				.map_err(proof::vrf_error)?)
-		})
-	}
-
-	fn alias(
-		&self,
-		collection: PersonhoodCollection,
-		context: &[u8],
-	) -> Result<[u8; 32], StatementAllowanceError> {
-		self.wallet.with_keys(self.session, |keys| {
-			Ok(self
-				.vrf
-				.alias(&keys.personhood_entropy(collection), context)
-				.map_err(proof::vrf_error)?)
-		})
-	}
-
-	fn prove(
-		&self,
-		ring: &RingParams,
-		context: &[u8],
-		message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		self.prove_with_entropy(ring, |domain, entropy| {
-			proof::ring_vrf_proof(&self.vrf, domain, entropy, &ring.members, context, message)
-		})
-	}
-
-	fn prove_multi_context(
-		&self,
-		ring: &RingParams,
-		contexts: &[[u8; 32]],
-		message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		self.prove_with_entropy(ring, |domain, entropy| {
-			proof::ring_vrf_multi_context_proof(
-				&self.vrf,
-				domain,
-				entropy,
-				&ring.members,
-				contexts,
-				message,
-			)
-		})
-	}
-}
-
-impl WalletPersonhoodSigner<'_> {
-	/// The proof `prove` builds from the personhood entropy of `ring`'s
-	/// collection and the ring's domain. Fails when the session ends during
-	/// the proof.
-	fn prove_with_entropy(
-		&self,
-		ring: &RingParams,
-		prove: impl FnOnce(u32, &[u8; 32]) -> Result<Vec<u8>, StatementAllowanceError>,
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		// The proof takes long enough that holding the wallet lock through it
-		// would stall every signing call, lock and wallet switch.
-		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
-			Ok(keys.personhood_entropy(ring.collection))
-		})?;
-		let proof = prove(proof::domain_for_ring_exponent(ring.exponent)?, &entropy)?;
-		self.wallet.require_current_session(self.session)?;
-		Ok(proof)
 	}
 }
 
@@ -309,13 +224,16 @@ impl WalletAccountHolder {
 		use_keys(state.keys.as_ref().ok_or(AuthorityError::Disconnected)?)
 	}
 
-	async fn personhood_signer<'a>(
+	/// The personhood prover for the wallet `session` holds, for one call.
+	async fn personhood_prover<'a>(
 		&'a self,
 		session: &'a AuthoritySession,
-	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
-		let vrf = vrf::load().await.map_err(proof::vrf_error)?;
+	) -> Result<PersonhoodProver<'a>, StatementAllowanceError> {
+		let vrf = vrf::load().await.map_err(RingVrfSignerError::Vrf)?;
 		self.require_current_session(session)?;
-		Ok(WalletPersonhoodSigner { wallet: self, session, vrf })
+		let keys = WalletPersonhoodKeys::new(self, session, vrf);
+		let people = H256(self.services.stack().chains().people);
+		Ok(PersonhoodProver::new(self.membership.clone(), people, Box::new(keys)))
 	}
 
 	/// Shared synthetic controls for the wallet and its native host.

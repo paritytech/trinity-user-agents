@@ -295,8 +295,7 @@ impl WalletAccountHolder {
 		use super::allowance_renewal::StatementRenewalTarget;
 		use crate::runtime::statement_allowance::{
 			self, CollectionScanParams, PooledRegistrationParams, allocated_in,
-			collection::PersonhoodCollection, find_including_rings,
-			register_statement_account_pooled, scan_collections,
+			collection::PersonhoodCollection, register_statement_account_pooled, scan_collections,
 		};
 
 		// Test signatures use real keys without claiming on-chain registration.
@@ -316,11 +315,11 @@ impl WalletAccountHolder {
 		let _registration = self.renewal.registration_lock().lock().await;
 
 		// Existing allocations need no proof or costly ring snapshot.
-		let signer = self.personhood_signer(session).await?;
+		let personhood = self.personhood_prover(session).await?;
 		let scans = scan_collections(
 			rpc,
 			&chain.metadata,
-			&signer,
+			&personhood,
 			&PersonhoodCollection::ALL,
 			CollectionScanParams {
 				network_suffix: &network_suffix,
@@ -341,16 +340,7 @@ impl WalletAccountHolder {
 			return Ok(period);
 		}
 
-		// Every ring back to index 0, because a membership that stopped being
-		// re-included still proves against the ring that holds it.
-		let memberships = find_including_rings(
-			rpc,
-			&chain.metadata,
-			&signer,
-			&PersonhoodCollection::ALL,
-			u32::MAX,
-		)
-		.await?;
+		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
 		if memberships.is_empty() {
 			return Err(AllowanceAllocationError::MissingPersonhoodMembership {
 				resource: "statement-store",
@@ -362,7 +352,6 @@ impl WalletAccountHolder {
 			rpc,
 			&chain.metadata,
 			client.extrinsic_target(&self.services.extrinsics),
-			&signer,
 			&scans,
 			&memberships,
 			PooledRegistrationParams {
@@ -435,7 +424,7 @@ impl WalletAccountHolder {
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
 		use crate::runtime::statement_allowance::{
 			self, claim_long_term_storage, collection::PersonhoodCollection,
-			fetch_bulletin_allowance, find_including_rings, wait_bulletin_authorization,
+			fetch_bulletin_allowance, wait_bulletin_authorization,
 		};
 
 		#[cfg(feature = "test-host")]
@@ -466,16 +455,9 @@ impl WalletAccountHolder {
 		let people_rpc = people_client.rpc();
 		let chain = self.services.chain_context.get(&people_client).await?;
 		let network_suffix = self.services.people_network_suffix(&people_client).await?;
-		let signer = self.personhood_signer(session).await?;
+		let personhood = self.personhood_prover(session).await?;
 		// Prefer light membership so switching collections cannot reset the person's budget.
-		let memberships = find_including_rings(
-			people_rpc,
-			&chain.metadata,
-			&signer,
-			&PersonhoodCollection::ALL,
-			u32::MAX,
-		)
-		.await?;
+		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
 		let membership = memberships
 			.iter()
 			.find(|membership| membership.collection == PersonhoodCollection::LitePeople)
@@ -495,11 +477,10 @@ impl WalletAccountHolder {
 			rpc: people_rpc,
 			metadata: &chain.metadata,
 			target_chain: people_client.extrinsic_target(&self.services.extrinsics),
-			signer: &signer,
 			network_suffix: &network_suffix,
 			target: &target,
 			period,
-			ring: membership,
+			membership,
 		})
 		.await?;
 		let statement_allowance::LongTermStorageOutcome::Claimed {
@@ -575,7 +556,7 @@ impl WalletAccountHolder {
 		commitment: &Commitment,
 	) -> Result<(), AllowanceAllocationError> {
 		use crate::runtime::statement_allowance::{
-			self, ChainClient, collection::PersonhoodCollection, find_including_rings, pgas,
+			self, ChainClient, collection::PersonhoodCollection, pgas,
 		};
 
 		// PGAS credits the product account the caller named.
@@ -614,24 +595,12 @@ impl WalletAccountHolder {
 		let network_suffix =
 			statement_allowance::slot::read_network_suffix(asset_hub_client.rpc()).await?;
 
-		let people_client =
-			self.services.statement_store.chain_client("PGAS allowance ring").await?;
-		let people_rpc = people_client.rpc();
-		let people = self.services.chain_context.get(&people_client).await?;
-
-		let signer = self.personhood_signer(session).await?;
+		let personhood = self.personhood_prover(session).await?;
 		// A PGAS claim uses the strongest available membership.
-		let membership = find_including_rings(
-			people_rpc,
-			&people.metadata,
-			&signer,
-			&PersonhoodCollection::ALL,
-			u32::MAX,
-		)
-		.await?
-		.into_iter()
-		.next()
-		.ok_or(AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" })?;
+		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
+		let membership = memberships
+			.first()
+			.ok_or(AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" })?;
 
 		self.require_current_session(session)?;
 		require_waiting(call)?;
@@ -639,12 +608,9 @@ impl WalletAccountHolder {
 			asset_hub_rpc: asset_hub_client.rpc(),
 			asset_hub_metadata: &asset_hub.metadata,
 			asset_hub_target: asset_hub_client.extrinsic_target(&self.services.extrinsics),
-			people_rpc,
-			people_metadata: &people.metadata,
-			signer: &signer,
 			network_suffix: &network_suffix,
 			target: &target,
-			ring: &membership,
+			membership,
 		})
 		.await?;
 		debug!(

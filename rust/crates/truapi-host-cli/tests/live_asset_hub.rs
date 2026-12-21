@@ -77,35 +77,6 @@ async fn live_asset_hub_declares_both_pgas_claim_budgets() {
 	assert!(people >= lite, "People={people} LitePeople={lite}");
 }
 
-/// Asset Hub learns People's rings through `MembersSubscriber`. A claim can only
-/// be authorized against a revision it has imported, so decode that storage for
-/// real: the record projection is the part no offline fixture covers.
-#[tokio::test]
-#[ignore = "needs network access to a live Asset Hub and People chain"]
-async fn live_asset_hub_has_imported_the_current_people_ring_revision() {
-	let (asset_hub_rpc, asset_hub_metadata) = asset_hub().await;
-	let people_rpc = alloc::rpc::RpcClient::connect(&live::paseo_next_v2_rpc("People"))
-		.await
-		.expect("connect to the People chain");
-	let people_metadata = alloc::fetch_metadata(&people_rpc).await.expect("People metadata");
-	let at = people_rpc.finalized_head().await.expect("finalized head");
-	let revision =
-		alloc::ring::read_ring_revision(&people_rpc, &people_metadata, COLLECTION, RING_INDEX, &at)
-			.await
-			.expect("People reports a ring revision");
-	println!("People ring {RING_INDEX} is at revision {revision}");
-
-	pgas::await_ring_revision(
-		&asset_hub_rpc,
-		&asset_hub_metadata,
-		COLLECTION,
-		RING_INDEX,
-		revision,
-	)
-	.await
-	.expect("Asset Hub has imported the current revision");
-}
-
 /// A revision Asset Hub has moved past can never be verified, and has to be told
 /// apart from one that simply has not arrived: the first means rebuild the proof,
 /// the second means wait.

@@ -7,7 +7,7 @@
 
 use parity_scale_codec::{Decode, DecodeAll};
 
-use crate::host_internal::sso_messages::RingVrfError;
+use crate::{host_internal::sso_messages::RingVrfError, runtime::membership::RingVrfPublicKey};
 
 #[cfg(not(target_arch = "wasm32"))]
 use truapi_verifiable as module;
@@ -67,11 +67,12 @@ impl Vrf {
 		entropy: &[u8; 32],
 		domain: u32,
 		member: &[u8; 32],
-		members: &[[u8; 32]],
+		members: &[RingVrfPublicKey],
 		context: &[u8],
 		message: &[u8],
 	) -> Result<(Vec<u8>, [u8; 32]), RingVrfError> {
-		answer(&module::prove(entropy, domain, member, &members.concat(), context, message))
+		let members = concatenated_keys(members);
+		answer(&module::prove(entropy, domain, member, &members, context, message))
 	}
 
 	/// Like [`Self::prove`], but one proof covers every context of
@@ -82,19 +83,25 @@ impl Vrf {
 		entropy: &[u8; 32],
 		domain: u32,
 		member: &[u8; 32],
-		members: &[[u8; 32]],
+		members: &[RingVrfPublicKey],
 		contexts: &[[u8; 32]],
 		message: &[u8],
 	) -> Result<(Vec<u8>, Vec<[u8; 32]>), RingVrfError> {
+		let members = concatenated_keys(members);
 		answer(&module::prove_multi_context(
 			entropy,
 			domain,
 			member,
-			&members.concat(),
+			&members,
 			&contexts.concat(),
 			message,
 		))
 	}
+}
+
+/// The keys of a ring, one after another, as `truapi-verifiable` takes them.
+fn concatenated_keys(members: &[RingVrfPublicKey]) -> Vec<u8> {
+	members.iter().flat_map(|key| key.0).collect()
 }
 
 /// A `truapi-verifiable` answer: `Result<T, String>`, SCALE-encoded.

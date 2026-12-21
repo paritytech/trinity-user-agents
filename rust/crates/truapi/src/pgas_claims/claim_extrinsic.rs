@@ -9,7 +9,6 @@ use crate::{
 	runtime::statement_allowance::{
 		StatementAllowanceError,
 		pgas::{PgasClaim, await_ring_revision, build_pgas_claim_extrinsic},
-		ring::read_ring_revision,
 		slot::{current_period, read_chain_now_seconds, scan_pgas_slot_excluding},
 	},
 };
@@ -46,35 +45,23 @@ pub async fn build_claim_in_free_slot(
 	// its own clock.
 	let chain_now = read_chain_now_seconds(params.asset_hub_rpc).await?;
 	let day = current_period(chain_now);
-	let revision = imported_ring_revision(params).await?;
+	wait_until_ring_revision_imported(params).await?;
 	let excluded_today = slot_indices_on_day(excluded, day);
 	let slot_index = free_slot_index(params, day, &excluded_today).await?;
-	let extrinsic = build_pgas_claim_extrinsic(params, day, slot_index, revision).await?;
+	let extrinsic = build_pgas_claim_extrinsic(params, day, slot_index).await?;
 	Ok(BuiltClaim { extrinsic, slot: ClaimSlot { day, slot_index } })
 }
 
-/// The revision of the claim's ring on People, once Asset Hub has imported
-/// it.
-async fn imported_ring_revision(params: &PgasClaim<'_>) -> Result<u32, StatementAllowanceError> {
-	let PgasClaim { asset_hub_rpc, asset_hub_metadata, people_rpc, people_metadata, ring, .. } =
-		*params;
-	let revision = read_ring_revision(
-		people_rpc,
-		people_metadata,
-		ring.collection,
-		ring.ring_index,
-		&ring.block_hash,
-	)
-	.await?;
-	await_ring_revision(
-		asset_hub_rpc,
-		asset_hub_metadata,
-		ring.collection,
-		ring.ring_index,
-		revision,
-	)
-	.await?;
-	Ok(revision)
+/// Waits until Asset Hub has imported the revision of the claim's People
+/// ring.
+async fn wait_until_ring_revision_imported(
+	params: &PgasClaim<'_>,
+) -> Result<(), StatementAllowanceError> {
+	let PgasClaim { asset_hub_rpc, asset_hub_metadata, membership, .. } = *params;
+	let ring = &membership.ring;
+	let collection = membership.collection;
+	await_ring_revision(asset_hub_rpc, asset_hub_metadata, collection, ring.ring_index, ring.revision)
+		.await
 }
 
 /// The first unclaimed slot index of `day` that `excluded` does not list.
@@ -83,12 +70,12 @@ async fn free_slot_index(
 	day: u32,
 	excluded: &[u32],
 ) -> Result<u32, StatementAllowanceError> {
-	let PgasClaim { asset_hub_rpc, asset_hub_metadata, signer, network_suffix, ring, .. } = *params;
+	let PgasClaim { asset_hub_rpc, asset_hub_metadata, network_suffix, membership, .. } = *params;
 	scan_pgas_slot_excluding(
 		asset_hub_rpc,
 		asset_hub_metadata,
-		ring.collection,
-		signer,
+		membership.collection,
+		membership.signer.as_ref(),
 		network_suffix,
 		day,
 		excluded,

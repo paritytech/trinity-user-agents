@@ -18,7 +18,10 @@ use crate::{
 		},
 	},
 	host_rpc_client::HostRpcClient,
-	runtime::statement_allowance::{self as alloc, collection::PersonhoodCollection},
+	runtime::{
+		membership::MembershipProver,
+		statement_allowance::{self as alloc, collection::PersonhoodCollection},
+	},
 };
 
 const LITE_PEOPLE: PersonhoodCollection = PersonhoodCollection::LitePeople;
@@ -83,15 +86,13 @@ impl LivePeopleStatements {
 		let rpc = alloc::rpc::RpcClient::new(self.rpc_client());
 		let metadata = alloc::fetch_metadata(&rpc).await.unwrap();
 		let person = LitePerson::from_entropy(&rpc, entropy).await;
-		let signer = person.ring_signer().await;
+		let rings = MembershipProver::from_provider(self.provider.clone(), tokio_spawner());
+		let personhood = person.personhood_prover(rings, H256(self.genesis)).await;
 		let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
 		let slot = SlotRequest { period: alloc::slot::current_period(now.as_secs()), target };
-		let memberships =
-			alloc::find_including_rings(&rpc, &metadata, &signer, &[LITE_PEOPLE], u32::MAX)
-				.await
-				.unwrap();
+		let memberships = personhood.memberships(&[LITE_PEOPLE]).await.unwrap();
 		let scan = slot.scan_params(&person.network_suffix);
-		let scans = alloc::scan_collections(&rpc, &metadata, &signer, &[LITE_PEOPLE], scan)
+		let scans = alloc::scan_collections(&rpc, &metadata, &personhood, &[LITE_PEOPLE], scan)
 			.await
 			.unwrap();
 		let versions = Arc::new(FixedExtensionVersions::one_chain(H256(self.genesis), 1));
@@ -104,7 +105,6 @@ impl LivePeopleStatements {
 			&rpc,
 			&metadata,
 			target_chain,
-			&signer,
 			&scans,
 			&memberships,
 			registration,
@@ -131,9 +131,15 @@ impl LitePerson {
 		Self { candidates, network_suffix }
 	}
 
-	/// Proves the person's ring membership.
-	async fn ring_signer(&self) -> alloc::FixedPersonhoodSigner<'_> {
-		alloc::FixedPersonhoodSigner::new(&self.candidates).await.unwrap()
+	/// Finds the person's ring through `rings`, on the People chain with
+	/// genesis `people`.
+	async fn personhood_prover(
+		&self,
+		rings: MembershipProver,
+		people: H256,
+	) -> alloc::PersonhoodProver<'static> {
+		let keys = alloc::FixedPersonhoodKeys::load(self.candidates.to_vec()).await.unwrap();
+		alloc::PersonhoodProver::new(rings, people, Box::new(keys))
 	}
 }
 
