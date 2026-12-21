@@ -6,7 +6,7 @@
 use core::cell::RefCell;
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestLimits, StartError};
+use truapi_worker_guest::{Guest, GuestLimits, HttpFailure, StartError};
 
 use crate::{abi, imports::Imports};
 
@@ -79,7 +79,7 @@ pub extern "C" fn guest_fire_timer(id: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn guest_complete_request(id: u32, outcome: *mut u8, len: usize) {
 	let outcome = abi::http::decode_outcome(&owned(outcome, len))
-		.unwrap_or_else(|| Err("the host's answer could not be read".to_string()));
+		.unwrap_or_else(|| Err(HttpFailure("the host's answer could not be read".to_string())));
 	with_guest(|guest| guest.complete_request(id, outcome));
 }
 

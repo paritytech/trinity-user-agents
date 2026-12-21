@@ -14,7 +14,7 @@ pub enum LogLevel {
 }
 
 /// A request a script made with `fetch`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct HttpRequest {
 	/// The method, such as `GET`.
 	pub method: String,
@@ -27,7 +27,7 @@ pub struct HttpRequest {
 }
 
 /// The answer to an [`HttpRequest`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct HttpResponse {
 	/// The status code.
 	pub status: u16,
@@ -40,6 +40,10 @@ pub struct HttpResponse {
 	/// The address that answered, which differs from the request's after a redirect.
 	pub url: String,
 }
+
+/// Why an [`HttpRequest`] got no response, in words the script's `fetch` rejects with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HttpFailure(pub String);
 
 /// Everything a guest uses outside its own JavaScript state.
 ///
@@ -75,11 +79,8 @@ pub trait GuestHost {
 	/// Make `request` for the script, which knows it as `id`.
 	///
 	/// The host answers later with `Guest::complete_request`, and never from inside
-	/// this call.
+	/// this call. It answers every request, including one the script stopped waiting for.
 	fn start_request(&self, id: u32, request: HttpRequest);
-
-	/// The script no longer waits for request `id`, whose answer the host may drop.
-	fn cancel_request(&self, id: u32);
 
 	/// Whether the script must stop running now.
 	///

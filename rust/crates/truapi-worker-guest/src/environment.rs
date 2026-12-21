@@ -95,11 +95,6 @@ pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs:
 			},
 		)?,
 	)?;
-	let cancel_host = host.clone();
-	bindings.set(
-		"requestCancel",
-		Function::new(ctx.clone(), move |id: u32| cancel_host.cancel_request(id))?,
-	)?;
 	url_bindings::install(ctx, &bindings)?;
 
 	ctx.globals().set("__host", bindings)?;

@@ -27,7 +27,6 @@ mod sandbox;
 mod script_worker;
 mod session;
 
-pub use script_worker::{
-	RequestAnswer, ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
-};
-pub use truapi_worker_guest::{HttpRequest, HttpResponse, LogLevel, StartError};
+pub use script_worker::{ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
+pub use session::RequestAnswer;
+pub use truapi_worker_guest::{HttpFailure, HttpRequest, HttpResponse, LogLevel, StartError};

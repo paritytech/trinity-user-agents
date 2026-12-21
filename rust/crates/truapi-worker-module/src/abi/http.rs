@@ -1,9 +1,9 @@
 //! How a request and its outcome cross between the module and its host, as bytes.
 //!
-//! Every length is a little-endian `u32`, a string is its length and its UTF-8 bytes,
+//! Every length is a little-endian `u64`, a string is its length and its UTF-8 bytes,
 //! and a body is whatever follows the fields before it.
 
-use truapi_worker_guest::{HttpRequest, HttpResponse};
+use truapi_worker_guest::{HttpFailure, HttpRequest, HttpResponse};
 
 /// The first byte of an outcome that is a failure, followed by its reason.
 const FAILED: u8 = 0;
@@ -30,10 +30,10 @@ pub fn decode_request(bytes: &[u8]) -> Option<HttpRequest> {
 }
 
 /// `outcome` as the host passes it to the export `guest_complete_request`.
-pub fn encode_outcome(outcome: &Result<HttpResponse, String>) -> Vec<u8> {
+pub fn encode_outcome(outcome: &Result<HttpResponse, HttpFailure>) -> Vec<u8> {
 	let mut bytes = Vec::new();
 	match outcome {
-		Err(reason) => {
+		Err(HttpFailure(reason)) => {
 			bytes.push(FAILED);
 			bytes.extend_from_slice(reason.as_bytes());
 		},
@@ -50,10 +50,10 @@ pub fn encode_outcome(outcome: &Result<HttpResponse, String>) -> Vec<u8> {
 }
 
 /// The outcome in `bytes`, or `None` when they are not one.
-pub fn decode_outcome(bytes: &[u8]) -> Option<Result<HttpResponse, String>> {
+pub fn decode_outcome(bytes: &[u8]) -> Option<Result<HttpResponse, HttpFailure>> {
 	let (tag, mut rest) = bytes.split_first()?;
 	match *tag {
-		FAILED => Some(Err(String::from_utf8(rest.to_vec()).ok()?)),
+		FAILED => Some(Err(HttpFailure(String::from_utf8(rest.to_vec()).ok()?))),
 		ANSWERED => {
 			let status = u16::from_le_bytes(take(&mut rest, 2)?.try_into().ok()?);
 			let status_text = take_text(&mut rest)?;
@@ -65,10 +65,10 @@ pub fn decode_outcome(bytes: &[u8]) -> Option<Result<HttpResponse, String>> {
 	}
 }
 
-/// A length too large for the format is written as the largest one, which the reader
-/// then finds no bytes for and refuses.
+/// Lengths are 64 bits wide so that the host, whose lengths may be, can write any of
+/// them. The module refuses one its 32-bit memory cannot hold.
 fn put_len(bytes: &mut Vec<u8>, len: usize) {
-	bytes.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
+	bytes.extend_from_slice(&u64::try_from(len).unwrap_or(u64::MAX).to_le_bytes());
 }
 
 fn put_text(bytes: &mut Vec<u8>, text: &str) {
@@ -91,7 +91,7 @@ fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
 }
 
 fn take_len(rest: &mut &[u8]) -> Option<usize> {
-	let len = u32::from_le_bytes(take(rest, 4)?.try_into().ok()?);
+	let len = u64::from_le_bytes(take(rest, 8)?.try_into().ok()?);
 	usize::try_from(len).ok()
 }
 
@@ -103,7 +103,7 @@ fn take_text(rest: &mut &[u8]) -> Option<String> {
 fn take_headers(rest: &mut &[u8]) -> Option<Vec<(String, String)>> {
 	let count = take_len(rest)?;
 	// Each header takes at least its two lengths, which bounds what a count may claim.
-	if count > rest.len() / 8 {
+	if count > rest.len() / 16 {
 		return None;
 	}
 	(0..count).map(|_| Some((take_text(rest)?, take_text(rest)?))).collect()

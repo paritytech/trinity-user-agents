@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use truapi_worker_guest::{Guest, GuestHost, GuestLimits, HttpResponse};
+use truapi_worker_guest::{Guest, GuestHost, GuestLimits, HttpFailure, HttpResponse};
 
 use crate::{Trap, WorkerStop, session::GuestEngine};
 
@@ -26,7 +26,11 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
 		Ok(())
 	}
 
-	fn complete_request(&self, id: u32, outcome: Result<HttpResponse, String>) -> Result<(), Trap> {
+	fn complete_request(
+		&self,
+		id: u32,
+		outcome: Result<HttpResponse, HttpFailure>,
+	) -> Result<(), Trap> {
 		Guest::complete_request(self, id, outcome);
 		Ok(())
 	}

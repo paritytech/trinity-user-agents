@@ -19,8 +19,8 @@ use std::{
 };
 
 use truapi_worker::{
-	HttpRequest, LogLevel, RequestAnswer, ScriptWorker, WorkerHost, WorkerLimits, WorkerScript,
-	WorkerStop,
+	HttpFailure, HttpRequest, LogLevel, RequestAnswer, ScriptWorker, WorkerHost, WorkerLimits,
+	WorkerScript, WorkerStop,
 };
 
 pub use self::requests::{
@@ -37,6 +37,10 @@ const DEFAULT_LIMITS: WorkerLimits = WorkerLimits {
 	turn_budget: Duration::from_secs(10),
 	queued_frames: 1024,
 };
+
+/// Most bytes the body of a script's request or of its response may have. A response is
+/// copied into the script's heap, which must have room for it beside the script itself.
+const MAX_REQUEST_BODY_BYTES: usize = DEFAULT_LIMITS.heap_bytes / 4;
 
 /// Most frames of one worker the core may be handling at once. They are kept outside
 /// the script's heap limit, so a script that sends faster than this ends its worker.
@@ -291,8 +295,9 @@ impl WorkerHost for ScriptHost {
 		let http_client = self.http_client.clone();
 		self.execution.spawn(async move {
 			let allowed = |host| may_reach(&execution, host);
-			let outcome = requests::fetch(allowed, &*http_client, request).await;
-			answer.complete(outcome.map_err(|error| error.to_string()));
+			let outcome =
+				requests::fetch(allowed, &*http_client, request, MAX_REQUEST_BODY_BYTES).await;
+			answer.complete(outcome.map_err(|error| HttpFailure(error.to_string())));
 		});
 	}
 
@@ -313,10 +318,14 @@ impl WorkerHost for ScriptHost {
 
 /// Whether the product `execution` serves may reach `host`, by the permission a request
 /// from its web view is held to.
-async fn may_reach(execution: &NativeProductExecution, host: String) -> bool {
+async fn may_reach(
+	execution: &NativeProductExecution,
+	host: String,
+) -> Result<bool, requests::RequestError> {
 	let permission = latest::RemotePermission::Remote { domains: vec![host] };
 	let request = latest::RemotePermissionRequest { permission };
-	execution.authorize_remote_permission(request).await.unwrap_or(false)
+	let authorized = execution.authorize_remote_permission(request).await;
+	authorized.map_err(|error| requests::RequestError::PermissionUnread(error.to_string()))
 }
 
 #[cfg(test)]

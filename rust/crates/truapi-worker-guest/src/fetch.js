@@ -1,5 +1,6 @@
 // `fetch` with `Headers`, `Request` and `Response`. A request leaves through the host
-// bindings, and the guest completes it with `__truapi_complete_request`.
+// bindings, and the guest completes it with `__truapi_complete_request`. What this
+// script checks about a request is for the script's own benefit: the core checks again.
 (() => {
   const host = globalThis.__host;
   const encoder = new TextEncoder();
@@ -82,6 +83,7 @@
 
   // What `Request` and `Response` share: a body that is read once.
   let copyBody;
+  let adoptBody;
   class Body {
     #bytes;
     #used = false;
@@ -116,6 +118,10 @@
       copyBody = (body) => {
         if (body.#used) throw new TypeError("the body was already read");
         return body.#bytes === null ? null : body.#bytes.slice();
+      };
+      // Gives a body the bytes the host delivered, which no one else holds.
+      adoptBody = (body, bytes) => {
+        body.#bytes = bytes;
       };
     }
   }
@@ -205,13 +211,19 @@
     #redirected = false;
     #type = "default";
     static {
-      // The response to a request the host made, which carries where it came from.
+      // The response to a request the host made. A server may send a status or a
+      // header that a script could not construct a response with.
       received = (response, requested) => {
-        const made = new Response(response.status === 204 || response.status === 304 ? null : response.body, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        });
+        const made = new Response(null, { statusText: response.statusText });
+        made.#status = response.status;
+        for (const [name, value] of response.headers) {
+          try {
+            made.#headers.append(name, value);
+          } catch {
+            // A header the script could not have read is left out.
+          }
+        }
+        if (response.body.byteLength > 0) adoptBody(made, response.body);
         made.#url = response.url;
         made.#redirected = response.url !== requested;
         made.#type = "basic";
@@ -281,12 +293,14 @@
   globalThis.fetch = (input, init) =>
     new Promise((resolve, reject) => {
       const request = new Request(input, init);
+      if (request.redirect !== "follow") {
+        throw new TypeError(`redirect: "${request.redirect}" is not supported, a redirect is always followed`);
+      }
       const { signal } = request;
       if (signal.aborted) return reject(signal.reason);
       const id = nextRequestId++;
       const aborted = () => {
         pending.delete(id);
-        host.requestCancel(id);
         reject(signal.reason);
       };
       signal.addEventListener("abort", aborted, { once: true });
@@ -299,8 +313,12 @@
     if (!request) return;
     pending.delete(id);
     request.settle();
-    if (response) request.resolve(received(response, request.url));
-    else request.reject(new TypeError(`fetch failed: ${failure}`));
+    if (!response) return request.reject(new TypeError(`fetch failed: ${failure}`));
+    try {
+      request.resolve(received(response, request.url));
+    } catch (error) {
+      request.reject(new TypeError(`fetch failed: ${error}`));
+    }
   };
 
   Object.assign(globalThis, { Headers, Request, Response });

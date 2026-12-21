@@ -13,7 +13,7 @@ use std::{
 
 use rquickjs::{Context, Runtime};
 use truapi_worker_guest::{
-	Guest, GuestHost, GuestLimits, HttpRequest, HttpResponse, LogLevel, StartError,
+	Guest, GuestHost, GuestLimits, HttpFailure, HttpRequest, HttpResponse, LogLevel, StartError,
 };
 
 /// How long a test waits for a guest that should return. Only a hang runs into it.
@@ -27,7 +27,6 @@ struct MemoryHost {
 	logs: RefCell<Vec<(LogLevel, String)>>,
 	timers_due_ms: RefCell<BTreeMap<u32, f64>>,
 	requests: RefCell<Vec<(u32, HttpRequest)>>,
-	cancelled_requests: RefCell<Vec<u32>>,
 	now_ms: Cell<f64>,
 	interrupt_after_polls: Cell<Option<u32>>,
 }
@@ -95,10 +94,6 @@ impl GuestHost for MemoryHost {
 
 	fn start_request(&self, id: u32, request: HttpRequest) {
 		self.requests.borrow_mut().push((id, request));
-	}
-
-	fn cancel_request(&self, id: u32) {
-		self.cancelled_requests.borrow_mut().push(id);
 	}
 
 	fn should_interrupt(&self) -> bool {
@@ -1177,7 +1172,7 @@ fn a_failed_request_rejects_and_an_error_status_resolves() {
 	]);
 
 	guest.complete_request(2, Ok(response(403, "", "https://denied.example/")));
-	guest.complete_request(1, Err("the host is unreachable".to_string()));
+	guest.complete_request(1, Err(HttpFailure("the host is unreachable".to_string())));
 	guest.complete_request(1, Ok(response(200, "", "https://down.example/")));
 
 	assert_eq!(
@@ -1186,11 +1181,49 @@ fn a_failed_request_rejects_and_an_error_status_resolves() {
 	);
 }
 
-/// Aborting is how a product gives up on a request. The script stops waiting at once,
-/// the host learns it may drop the work, and an answer that still arrives changes
-/// nothing. A signal aborted beforehand makes no request at all.
+/// A server answers with what it likes: a status no script could construct a response
+/// with, a header name that is not one, no body. The script must still get a response,
+/// because a `fetch` that never settles stalls whatever awaits it.
 #[test]
-fn aborting_a_request_rejects_it_and_tells_the_host() {
+fn a_response_no_script_could_construct_still_resolves() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const answer = await fetch("https://odd.example/");
+			report(JSON.stringify({
+				status: answer.status,
+				ok: answer.ok,
+				headers: [...answer.headers],
+				text: await answer.text(),
+			}));
+			"#,
+		),
+	]);
+
+	let odd = HttpResponse {
+		status: 999,
+		headers: vec![
+			("bad name".to_string(), "1".to_string()),
+			("x-kept".to_string(), "2".to_string()),
+		],
+		..response(200, "", "https://odd.example/")
+	};
+	guest.complete_request(1, Ok(odd));
+
+	assert_eq!(
+		host.take_reports(),
+		[r#"{"status":999,"ok":false,"headers":[["x-kept","2"]],"text":""}"#]
+	);
+}
+
+/// Aborting is how a product gives up on a request. The script stops waiting at once,
+/// and the answer that still arrives changes nothing. A signal aborted beforehand
+/// makes no request at all.
+#[test]
+fn aborting_a_request_rejects_it_and_its_late_answer_changes_nothing() {
 	let (host, guest) = start(&[
 		REPORT,
 		(
@@ -1217,12 +1250,12 @@ fn aborting_a_request_rejects_it_and_tells_the_host() {
 	guest.complete_request(1, Ok(response(200, "", "https://slow.example/")));
 
 	assert_eq!(host.take_reports(), ["during: AbortError"]);
-	assert_eq!(host.cancelled_requests.take(), [1]);
 }
 
-/// What a script may put in a request is checked before anything leaves the worker: a
-/// header that could smuggle a second one, a body on a method that carries none, and an
-/// address that is not absolute, since a worker has no page to resolve it against.
+/// A script learns of a request it cannot make where it made it, as on the web: a header
+/// that could start a second one, a body on a method that carries none, a redirect mode
+/// the worker does not honour, and an address that is not absolute, since a worker has
+/// no page to resolve it against.
 #[test]
 fn a_request_that_cannot_be_sent_is_refused_in_the_script() {
 	let (host, _guest) = start(&[
@@ -1248,6 +1281,7 @@ fn a_request_that_cannot_be_sent_is_refused_in_the_script() {
 				badName: await outcome(() => new Headers({ "bad name": "1" })),
 				bodyOnGet: await outcome(() => fetch("https://example.com", { body: "x" })),
 				relative: await outcome(() => fetch("/path")),
+				manualRedirect: await outcome(() => fetch("https://example.com", { redirect: "manual" })),
 				headers: [...headers],
 				cookies: headers.getSetCookie(),
 				copied: [copied.method, copied.url, [...copied.headers], [...new Uint8Array(await copied.arrayBuffer())]],
@@ -1263,7 +1297,7 @@ fn a_request_that_cannot_be_sent_is_refused_in_the_script() {
 	assert_eq!(
 		host.take_reports(),
 		[concat!(
-			r#"{"splitHeader":"TypeError","badName":"TypeError","bodyOnGet":"TypeError","relative":"TypeError","#,
+			r#"{"splitHeader":"TypeError","badName":"TypeError","bodyOnGet":"TypeError","relative":"TypeError","manualRedirect":"TypeError","#,
 			r#""headers":[["set-cookie","a=1, b=2"],["x-a","1, again"],["x-b","2"]],"cookies":["a=1","b=2"],"#,
 			r#""copied":["PUT","https://example.com/a",[["x-extra","1"]],[1,2,3]],"original":[1,2,3],"#,
 			r#""readTwice":"TypeError","status":"RangeError","made":"{\"a\":1}"}"#

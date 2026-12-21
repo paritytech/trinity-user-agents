@@ -33,5 +33,5 @@ mod url_bindings;
 
 #[cfg(feature = "quickjs")]
 pub use guest::Guest;
-pub use guest_host::{GuestHost, HttpRequest, HttpResponse, LogLevel};
+pub use guest_host::{GuestHost, HttpFailure, HttpRequest, HttpResponse, LogLevel};
 pub use start::{GuestLimits, StartError};

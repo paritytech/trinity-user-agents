@@ -7,15 +7,38 @@
 use truapi_worker::{HttpRequest, HttpResponse};
 use url::Url;
 
-/// Most bytes a request's body or a response's body may have. The script's heap, which
-/// both pass through, is twice this.
-const MAX_BODY_BYTES: usize = 16 << 20;
-
 /// Most redirects one request follows, the number browsers stop at.
 const MAX_REDIRECTS: usize = 20;
 
+/// Headers a script may not set, because they describe the connection or name another
+/// origin than the address the product was allowed to reach. A name that starts with
+/// `proxy-` or `sec-` is refused as well. This is the list of the Fetch standard.
+const FORBIDDEN_HEADERS: [&str; 21] = [
+	"accept-charset",
+	"accept-encoding",
+	"access-control-request-headers",
+	"access-control-request-method",
+	"connection",
+	"content-length",
+	"cookie",
+	"cookie2",
+	"date",
+	"dnt",
+	"expect",
+	"host",
+	"keep-alive",
+	"origin",
+	"referer",
+	"set-cookie",
+	"te",
+	"trailer",
+	"transfer-encoding",
+	"upgrade",
+	"via",
+];
+
 /// One header of a request or a response.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, uniffi::Record)]
 pub struct WorkerHttpHeader {
 	/// The header's name, in any case.
 	pub name: String,
@@ -24,7 +47,7 @@ pub struct WorkerHttpHeader {
 }
 
 /// One request for the host to make.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, uniffi::Record)]
 pub struct WorkerHttpRequest {
 	/// The method, such as `GET`.
 	pub method: String,
@@ -40,7 +63,7 @@ pub struct WorkerHttpRequest {
 }
 
 /// The answer to a [`WorkerHttpRequest`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, uniffi::Record)]
 pub struct WorkerHttpResponse {
 	/// The status code.
 	pub status: u16,
@@ -51,7 +74,8 @@ pub struct WorkerHttpResponse {
 }
 
 /// Why a host could not make a request.
-#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
+#[must_use]
+#[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum WorkerHttpError {
 	/// No response arrived.
 	#[error("{reason}")]
@@ -65,7 +89,8 @@ pub enum WorkerHttpError {
 ///
 /// An implementation sends no cookies and no stored credentials, keeps no cache, and
 /// does not follow a redirect: it returns the redirecting response, and the core decides
-/// whether the product may reach the next address.
+/// whether the product may reach the next address. It gives every request an outcome in
+/// the end, by a timeout if need be, because a worker may have only so many unanswered.
 #[uniffi::export(foreign)]
 #[async_trait::async_trait]
 pub trait WorkerHttpClient: Send + Sync {
@@ -74,16 +99,23 @@ pub trait WorkerHttpClient: Send + Sync {
 }
 
 /// Why a script's request got no response.
+#[must_use]
 #[derive(Debug, derive_more::Display, PartialEq, Eq)]
-pub(super) enum RequestError {
+pub enum RequestError {
 	#[display("{_0} is not an http or https address")]
 	NotAnAddress(String),
+	#[display("{_0} is not a method a worker may use")]
+	Method(String),
+	#[display("the header {_0} cannot be sent")]
+	Header(String),
 	#[display("network access to {_0} is not allowed")]
 	Denied(String),
-	#[display("the request body is larger than {MAX_BODY_BYTES} bytes")]
-	RequestTooLarge,
-	#[display("the response body is larger than {MAX_BODY_BYTES} bytes")]
-	ResponseTooLarge,
+	#[display("the product's permission could not be read: {_0}")]
+	PermissionUnread(String),
+	#[display("the request body is larger than {_0} bytes")]
+	RequestTooLarge(usize),
+	#[display("the response body is larger than {_0} bytes")]
+	ResponseTooLarge(usize),
 	#[display("the request was redirected more than {MAX_REDIRECTS} times")]
 	TooManyRedirects,
 	#[display("{_0}")]
@@ -93,24 +125,34 @@ pub(super) enum RequestError {
 /// Make `request` for a product that `allowed` answers for, following its redirects.
 ///
 /// `allowed` says whether the product may reach a host. It is asked about the address
-/// of the request and about every address a redirect leads to.
-pub(super) async fn fetch<A>(
+/// of the request and about every address a redirect leads to. Neither body may be
+/// larger than `max_body_bytes`.
+///
+/// The request comes from a script, and through an engine that may be at fault, so
+/// nothing about it is taken as checked.
+pub async fn fetch<A>(
 	allowed: impl Fn(String) -> A,
 	client: &dyn WorkerHttpClient,
 	request: HttpRequest,
+	max_body_bytes: usize,
 ) -> Result<HttpResponse, RequestError>
 where
-	A: Future<Output = bool>,
+	A: Future<Output = Result<bool, RequestError>>,
 {
-	if request.body.len() > MAX_BODY_BYTES {
-		return Err(RequestError::RequestTooLarge);
+	let HttpRequest { mut method, url, headers, mut body } = request;
+	if body.len() > max_body_bytes {
+		return Err(RequestError::RequestTooLarge(max_body_bytes));
 	}
-	let HttpRequest { mut method, url, mut headers, mut body } = request;
+	if !is_token(&method) || ["CONNECT", "TRACE", "TRACK"].contains(&method.to_ascii_uppercase().as_str()) {
+		return Err(RequestError::Method(method));
+	}
+	let mut headers = sendable_headers(headers)?;
 	let mut address = Url::parse(&url).map_err(|_| RequestError::NotAnAddress(url))?;
+	let max_response_bytes = u64::try_from(max_body_bytes).unwrap_or(u64::MAX);
 
 	for _ in 0..=MAX_REDIRECTS {
 		let host = remote_host(&address)?;
-		if !allowed(host.clone()).await {
+		if !allowed(host.clone()).await? {
 			return Err(RequestError::Denied(host));
 		}
 		let response = client
@@ -122,12 +164,12 @@ where
 					.map(|(name, value)| WorkerHttpHeader { name: name.clone(), value: value.clone() })
 					.collect(),
 				body: body.clone(),
-				max_response_bytes: MAX_BODY_BYTES as u64,
+				max_response_bytes,
 			})
 			.await
 			.map_err(|WorkerHttpError::Failed { reason }| RequestError::Failed(reason))?;
-		if response.body.len() > MAX_BODY_BYTES {
-			return Err(RequestError::ResponseTooLarge);
+		if response.body.len() > max_body_bytes {
+			return Err(RequestError::ResponseTooLarge(max_body_bytes));
 		}
 
 		let Some(next) = redirect_target(&address, &response) else {
@@ -150,6 +192,31 @@ where
 		address = next;
 	}
 	Err(RequestError::TooManyRedirects)
+}
+
+/// Whether `text` is a token of HTTP, which a method and a header name are.
+fn is_token(text: &str) -> bool {
+	!text.is_empty() &&
+		text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+/// `headers` without those a script may not set. A header that is not one, or whose
+/// value could start a second header, fails the request.
+fn sendable_headers(headers: Vec<(String, String)>) -> Result<Vec<(String, String)>, RequestError> {
+	let mut sendable = Vec::with_capacity(headers.len());
+	for (name, value) in headers {
+		if !is_token(&name) || value.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n')) {
+			return Err(RequestError::Header(name));
+		}
+		let lower = name.to_ascii_lowercase();
+		let forbidden = FORBIDDEN_HEADERS.contains(&lower.as_str()) ||
+			lower.starts_with("proxy-") ||
+			lower.starts_with("sec-");
+		if !forbidden {
+			sendable.push((name, value));
+		}
+	}
+	Ok(sendable)
 }
 
 /// The host of `address` as the permission for it names it.

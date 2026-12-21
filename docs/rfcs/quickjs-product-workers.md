@@ -62,8 +62,11 @@ own, like a frame or a timer. The core holds a request to the product's `RemoteP
 request from its web view is held to, and refuses one to any other host before anything is sent. It follows redirects
 itself and asks the same question about every address on the way. The host makes each single request through
 `WorkerHttpClient`, with `URLSession` on iOS: without cookies, stored credentials or a cache, and without following
-redirects. A request body and a response body may each be 16 MiB, and a worker may have 64 requests unanswered. A
-response is delivered whole, so `Response.body` is `null` and there are no streams.
+redirects. The core does not rely on what the script checked: it refuses a method or a header that is not well formed,
+and leaves out the headers the Fetch standard forbids a script to set, such as `Host` and `Cookie`. A request body and
+a response body may each be a quarter of the script's heap, 8 MiB, and a worker may have 16 requests unanswered,
+counting those it aborted. A response is delivered whole, so `Response.body` is `null` and there are no streams, and
+only `redirect: "follow"` is supported.
 
 ### Transport
 

@@ -10,7 +10,9 @@
 use core::{cell::RefCell, ffi::c_void, ptr::NonNull, slice};
 use std::{rc::Rc, sync::Once};
 
-use truapi_worker_guest::{GuestHost, GuestLimits, HttpResponse, LogLevel, StartError};
+use truapi_worker_guest::{
+	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError,
+};
 use truapi_worker_module::abi;
 
 use crate::{Trap, WorkerStop, session::GuestEngine};
@@ -137,7 +139,11 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 		Trap::from_code(trap).map_or(Ok(()), Err)
 	}
 
-	fn complete_request(&self, id: u32, outcome: Result<HttpResponse, String>) -> Result<(), Trap> {
+	fn complete_request(
+		&self,
+		id: u32,
+		outcome: Result<HttpResponse, HttpFailure>,
+	) -> Result<(), Trap> {
 		let outcome = abi::http::encode_outcome(&outcome);
 		// An outcome the guest's address space cannot hold cannot be delivered.
 		let len = u32::try_from(outcome.len()).map_err(|_| Trap::OutOfBounds)?;
@@ -333,11 +339,4 @@ extern "C" fn truapi_worker_sandbox_start_request(
 	if let Some(request) = abi::http::decode_request(request) {
 		host.host.start_request(id, request);
 	}
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn truapi_worker_sandbox_cancel_request(host: *const c_void, id: u32) {
-	// SAFETY: `shim.c` passes the context of the live sandbox that made this call.
-	let host = unsafe { context(host) };
-	host.host.cancel_request(id);
 }

@@ -8,7 +8,7 @@ use rquickjs::{
 };
 
 use crate::{
-	GuestHost, GuestLimits, HttpResponse, LogLevel, StartError, environment,
+	GuestHost, GuestLimits, HttpFailure, HttpResponse, LogLevel, StartError, environment,
 	modules::{self, HostLoader, ModuleResolver},
 	rejections::UnhandledRejections,
 };
@@ -72,27 +72,19 @@ impl<H: GuestHost + 'static> Guest<H> {
 
 	/// Give the script the outcome of request `id`, then run the promise jobs it queued.
 	///
-	/// A failure rejects the script's `fetch` with `reason` in its message.
-	pub fn complete_request(&self, id: u32, outcome: Result<HttpResponse, String>) {
+	/// A failure rejects the script's `fetch`, and so does a response the script's heap
+	/// has no room for.
+	pub fn complete_request(&self, id: u32, outcome: Result<HttpResponse, HttpFailure>) {
 		self.call(|ctx| {
 			let complete: Function = ctx.globals().get("__truapi_complete_request")?;
-			match outcome {
-				Ok(response) => {
-					let answer = Object::new(ctx.clone())?;
-					answer.set("status", response.status)?;
-					answer.set("statusText", response.status_text)?;
-					let headers: Vec<Vec<String>> = response
-						.headers
-						.into_iter()
-						.map(|(name, value)| vec![name, value])
-						.collect();
-					answer.set("headers", headers)?;
-					// The copy lives in QuickJS's heap, so the memory limit counts it.
-					answer.set("body", TypedArray::<u8>::new_copy(ctx.clone(), response.body)?)?;
-					answer.set("url", response.url)?;
-					complete.call((id, answer))
-				},
-				Err(reason) => complete.call((id, Null, reason)),
+			let answer = outcome.and_then(|response| {
+				answer_object(ctx, response).catch(ctx).map_err(|error| {
+					HttpFailure(format!("the response could not be read: {error}"))
+				})
+			});
+			match answer {
+				Ok(answer) => complete.call((id, answer)),
+				Err(HttpFailure(reason)) => complete.call((id, Null, reason)),
 			}
 		});
 	}
@@ -106,6 +98,20 @@ impl<H: GuestHost + 'static> Guest<H> {
 			self.rejections.report(&ctx, &*self.host);
 		});
 	}
+}
+
+/// `response` as `fetch.js` takes it.
+fn answer_object<'js>(ctx: &Ctx<'js>, response: HttpResponse) -> rquickjs::Result<Object<'js>> {
+	let answer = Object::new(ctx.clone())?;
+	answer.set("status", response.status)?;
+	answer.set("statusText", response.status_text)?;
+	let headers: Vec<Vec<String>> =
+		response.headers.into_iter().map(|(name, value)| vec![name, value]).collect();
+	answer.set("headers", headers)?;
+	// The copy lives in QuickJS's heap, so the memory limit counts it.
+	answer.set("body", TypedArray::<u8>::new_copy(ctx.clone(), response.body)?)?;
+	answer.set("url", response.url)?;
+	Ok(answer)
 }
 
 fn evaluate_entry<H: GuestHost + 'static>(

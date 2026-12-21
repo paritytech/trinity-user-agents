@@ -11,8 +11,8 @@ use std::{
 
 use tempfile::TempDir;
 use truapi_worker::{
-	HttpRequest, HttpResponse, LogLevel, RequestAnswer, ScriptWorker, StartError, WorkerHost,
-	WorkerLimits, WorkerScript, WorkerStop,
+	HttpFailure, HttpRequest, HttpResponse, LogLevel, RequestAnswer, ScriptWorker, StartError,
+	WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
 };
 
 /// How long a test waits for a worker that should report. Only a hang runs into it.
@@ -362,7 +362,7 @@ fn a_request_is_answered_from_another_thread_in_a_later_turn() {
 	};
 	assert_eq!((first, second.url.as_str()), (sent, "https://api.example/down"));
 
-	second_answer.complete(Err("unreachable".to_string()));
+	second_answer.complete(Err(HttpFailure("unreachable".to_string())));
 	assert_eq!(running.next_report(), "fetch failed: unreachable");
 	first_answer.complete(Ok(answer(200, "done")));
 	assert_eq!(running.next_report(), "200 https://api.example/answered done");
@@ -391,10 +391,11 @@ fn a_request_its_owner_drops_fails_in_the_script() {
 	assert_eq!(running.next_report(), "fetch failed: the request was abandoned");
 }
 
-/// The outcome of a request the script gave up on is dropped, and it must not reach a
-/// later request that happens to be waiting.
+/// Outcomes are held outside the script's heap limit, so a script may have only so many
+/// requests unanswered. Giving up on a request does not free its place, because its
+/// owner is still working on it. The place is free once the owner answers.
 #[test]
-fn the_outcome_of_an_aborted_request_reaches_no_one() {
+fn a_worker_may_have_only_so_many_requests_unanswered() {
 	let running = run(
 		&[
 			("report.js", REPORT),
@@ -402,41 +403,15 @@ fn the_outcome_of_an_aborted_request_reaches_no_one() {
 				"worker.js",
 				r#"
 				import { report } from "./report.js";
+				const attempt = (name) => fetch(`https://api.example/${name}`)
+					.then((answer) => report(`${name}: ${answer.status}`), (error) => report(`${name}: ${error.message}`));
 				const controller = new AbortController();
-				fetch("https://api.example/first", { signal: controller.signal })
-					.then(() => report("first resolved"), (error) => report(`first ${error.name}`));
-				controller.abort();
-				fetch("https://api.example/second").then(async (answer) => report(`second ${await answer.text()}`));
-				"#,
-			),
-		],
-		limits(),
-	);
-
-	let (_, first_answer) = running.next_request();
-	let (_, second_answer) = running.next_request();
-	assert_eq!(running.next_report(), "first AbortError");
-
-	first_answer.complete(Ok(answer(200, "late")));
-	second_answer.complete(Ok(answer(200, "mine")));
-
-	assert_eq!(running.next_report(), "second mine");
-}
-
-/// Outcomes wait outside the script's heap limit, so a script may not hold an unbounded
-/// number of requests open. One past the most it may have fails without reaching the owner.
-#[test]
-fn requests_past_the_most_a_worker_may_have_fail_at_once() {
-	let running = run(
-		&[
-			("report.js", REPORT),
-			(
-				"worker.js",
-				r#"
-				import { report } from "./report.js";
-				for (let index = 0; index < 65; index++) {
-					fetch(`https://api.example/${index}`).catch((error) => report(`${index}: ${error.message}`));
+				for (let index = 0; index < 16; index++) {
+					fetch(`https://api.example/${index}`, { signal: controller.signal }).catch(() => {});
 				}
+				controller.abort();
+				attempt("over");
+				globalThis.__HOST_API_TRANSPORT__.subscribe(() => attempt("after"));
 				"#,
 			),
 		],
@@ -445,11 +420,15 @@ fn requests_past_the_most_a_worker_may_have_fail_at_once() {
 
 	assert_eq!(
 		running.next_report(),
-		"64: fetch failed: 64 requests are unanswered, the most a worker may have"
+		"over: fetch failed: 16 requests are unanswered, the most a worker may have"
 	);
-	let reached: Vec<String> =
-		running.requests.try_iter().map(|(request, _)| request.url).collect();
-	assert_eq!(reached.len(), 64);
+	let (first, first_answer) = running.next_request();
+	first_answer.complete(Ok(answer(200, "late")));
+	running.worker.deliver(vec![0]);
+	let reached: Vec<String> = (1..=16).map(|_| running.next_request().0.url).collect();
+	drop(first);
+
+	assert_eq!(reached.last().map(String::as_str), Some("https://api.example/after"));
 }
 
 /// A worker whose app is suspended in the middle of a turn, or whose host is slow to take

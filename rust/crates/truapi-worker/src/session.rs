@@ -6,16 +6,18 @@ use core::{
 	time::Duration,
 };
 use std::{
-	collections::{BTreeMap, BTreeSet},
+	collections::BTreeMap,
 	rc::Rc,
 	sync::{Arc, mpsc},
 	time::Instant,
 };
 
-use truapi_worker_guest::{GuestHost, GuestLimits, HttpRequest, HttpResponse, LogLevel};
+use truapi_worker_guest::{
+	GuestHost, GuestLimits, HttpFailure, HttpRequest, HttpResponse, LogLevel,
+};
 
 use crate::{
-	RequestAnswer, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,
+	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,
 	cpu_time::thread_cpu_time, script_worker::Signals,
 };
 
@@ -26,9 +28,10 @@ const SCRIPT_STACK_BYTES: usize = 1 << 20;
 /// limit, and no worker needs more.
 const MAX_PENDING_TIMERS: usize = 10_000;
 
-/// Most requests a script may have unanswered. Their outcomes arrive outside the script's
-/// heap limit, and one past this fails at once.
-const MAX_PENDING_REQUESTS: usize = 64;
+/// Most requests a script may have unanswered, counting those it stopped waiting for.
+/// Their outcomes are held outside the script's heap limit until it takes them, so one
+/// past this fails at once. The owner bounds the size of each.
+const MAX_PENDING_REQUESTS: usize = 16;
 
 /// Where a log line is cut. The host receives at most this many bytes of it, then `…`.
 const MAX_LOG_LINE_BYTES: usize = 64 << 10;
@@ -38,7 +41,7 @@ pub enum Command {
 	/// Deliver one frame to the script.
 	Frame(Vec<u8>),
 	/// Give the script the outcome of the request it knows by this id.
-	RequestOutcome(u32, Result<HttpResponse, String>),
+	RequestOutcome(u32, Result<HttpResponse, HttpFailure>),
 	/// End the worker.
 	Stop,
 }
@@ -61,7 +64,45 @@ pub trait GuestEngine<G: GuestHost>: Sized {
 
 	/// Give the script the outcome of request `id` and run the promise jobs that follow.
 	/// After a trap the guest must not be called again.
-	fn complete_request(&self, id: u32, outcome: Result<HttpResponse, String>) -> Result<(), Trap>;
+	fn complete_request(
+		&self,
+		id: u32,
+		outcome: Result<HttpResponse, HttpFailure>,
+	) -> Result<(), Trap>;
+}
+
+/// Where the outcome of one request goes. Dropping it fails the request.
+pub struct RequestAnswer {
+	id: u32,
+	/// `None` once the outcome is sent.
+	worker: Option<(mpsc::SyncSender<Command>, Arc<Signals>)>,
+}
+
+impl RequestAnswer {
+	/// Give the script the outcome, without waiting for it.
+	///
+	/// A worker that has ended drops the outcome. An outcome that finds
+	/// [`WorkerLimits::queued_frames`] already waiting ends the worker with
+	/// [`WorkerStop::QueueFull`].
+	pub fn complete(mut self, outcome: Result<HttpResponse, HttpFailure>) {
+		self.send(outcome);
+	}
+
+	fn send(&mut self, outcome: Result<HttpResponse, HttpFailure>) {
+		let Some((commands, signals)) = self.worker.take() else {
+			return;
+		};
+		let outcome = Command::RequestOutcome(self.id, outcome);
+		if let Err(mpsc::TrySendError::Full(_)) = commands.try_send(outcome) {
+			signals.queue_full.store(true, Ordering::Relaxed);
+		}
+	}
+}
+
+impl Drop for RequestAnswer {
+	fn drop(&mut self) {
+		self.send(Err(HttpFailure("the request was abandoned".to_string())));
+	}
 }
 
 /// Run `script` on the engine `E` until it ends, then tell `host` why.
@@ -83,7 +124,7 @@ pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 		archive,
 		started: Instant::now(),
 		timers: RefCell::new(BTreeMap::new()),
-		pending_requests: RefCell::new(BTreeSet::new()),
+		pending_requests: Cell::new(0),
 		answers,
 		budget: limits.turn_budget,
 		cpu_deadline: Cell::new(None),
@@ -100,8 +141,8 @@ pub struct Session<H> {
 	archive: Archive,
 	started: Instant,
 	timers: RefCell<BTreeMap<u32, Instant>>,
-	/// The requests the script still waits for.
-	pending_requests: RefCell<BTreeSet<u32>>,
+	/// How many requests have no outcome yet.
+	pending_requests: Cell<usize>,
 	/// The queue this worker's thread reads, where a request's outcome arrives.
 	answers: mpsc::SyncSender<Command>,
 	budget: Duration,
@@ -134,28 +175,20 @@ impl<H: WorkerHost> Session<H> {
 			if let Err(reason) = self.fire_due_timers(&guest) {
 				return reason;
 			}
+			// The session holds a sender for request outcomes, so the queue never
+			// disconnects, and an owner that goes away stops the worker through `Signals`.
 			let command = match self.next_timer() {
 				Some(due) => {
-					match commands.recv_timeout(due.saturating_duration_since(Instant::now())) {
-						Ok(command) => Some(command),
-						Err(mpsc::RecvTimeoutError::Timeout) => None,
-						Err(mpsc::RecvTimeoutError::Disconnected) => return WorkerStop::Stopped,
-					}
+					commands.recv_timeout(due.saturating_duration_since(Instant::now())).ok()
 				},
-				None => match commands.recv() {
-					Ok(command) => Some(command),
-					Err(mpsc::RecvError) => return WorkerStop::Stopped,
-				},
+				None => commands.recv().ok(),
 			};
 			let served = match command {
 				Some(Command::Stop) => return WorkerStop::Stopped,
 				Some(Command::Frame(frame)) => self.turn(|| guest.deliver_frame(frame)),
 				Some(Command::RequestOutcome(id, outcome)) => {
-					if self.pending_requests.borrow_mut().remove(&id) {
-						self.turn(|| guest.complete_request(id, outcome))
-					} else {
-						self.end_turn()
-					}
+					self.pending_requests.set(self.pending_requests.get().saturating_sub(1));
+					self.turn(|| guest.complete_request(id, outcome))
 				},
 				None => Ok(()),
 			};
@@ -266,22 +299,17 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 	}
 
 	fn start_request(&self, id: u32, request: HttpRequest) {
-		let answer = RequestAnswer::new(id, self.answers.clone(), self.signals.clone());
-		let mut pending = self.pending_requests.borrow_mut();
-		if pending.len() >= MAX_PENDING_REQUESTS {
-			pending.insert(id);
+		let worker = Some((self.answers.clone(), self.signals.clone()));
+		let answer = RequestAnswer { id, worker };
+		let pending = self.pending_requests.get();
+		self.pending_requests.set(pending + 1);
+		if pending >= MAX_PENDING_REQUESTS {
 			let refusal = format!(
 				"{MAX_PENDING_REQUESTS} requests are unanswered, the most a worker may have"
 			);
-			return answer.complete(Err(refusal));
+			return answer.complete(Err(HttpFailure(refusal)));
 		}
-		pending.insert(id);
-		drop(pending);
 		self.host.start_request(request, answer);
-	}
-
-	fn cancel_request(&self, id: u32) {
-		self.pending_requests.borrow_mut().remove(&id);
 	}
 
 	fn should_interrupt(&self) -> bool {

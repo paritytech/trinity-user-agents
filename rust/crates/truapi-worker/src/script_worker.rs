@@ -13,9 +13,9 @@ use std::{
 
 use derive_more::Display;
 
-use truapi_worker_guest::{HttpRequest, HttpResponse, LogLevel, StartError};
+use truapi_worker_guest::{HttpRequest, LogLevel, StartError};
 
-use crate::session::{self, Command, GuestEngine, Session};
+use crate::session::{self, Command, GuestEngine, RequestAnswer, Session};
 
 /// What to run.
 pub struct WorkerScript {
@@ -106,50 +106,13 @@ pub trait WorkerHost: Send + 'static {
 	fn log(&self, level: LogLevel, message: &str);
 
 	/// Make the request the script asked for with `fetch`, and give its outcome to
-	/// `answer`. This must return without waiting for the outcome.
+	/// `answer`. This must return without waiting for the outcome. Every request needs
+	/// its outcome in the end, also one whose host never responds, because a script
+	/// may have only so many unanswered.
 	fn start_request(&self, request: HttpRequest, answer: RequestAnswer);
 
 	/// The worker ended. The worker calls this once and calls nothing after it.
 	fn stopped(&self, reason: WorkerStop);
-}
-
-/// Where the outcome of one request goes. Dropping it fails the request.
-pub struct RequestAnswer {
-	id: u32,
-	/// `None` once the outcome is sent.
-	worker: Option<(mpsc::SyncSender<Command>, Arc<Signals>)>,
-}
-
-impl RequestAnswer {
-	pub(crate) fn new(id: u32, commands: mpsc::SyncSender<Command>, signals: Arc<Signals>) -> Self {
-		Self { id, worker: Some((commands, signals)) }
-	}
-
-	/// Give the script the outcome, without waiting for it. A failure rejects the
-	/// script's `fetch` with `reason` in its message.
-	///
-	/// A worker that has ended drops the outcome, and so does a script that stopped
-	/// waiting for it. An outcome that finds [`WorkerLimits::queued_frames`] already
-	/// waiting ends the worker with [`WorkerStop::QueueFull`].
-	pub fn complete(mut self, outcome: Result<HttpResponse, String>) {
-		self.send(outcome);
-	}
-
-	fn send(&mut self, outcome: Result<HttpResponse, String>) {
-		let Some((commands, signals)) = self.worker.take() else {
-			return;
-		};
-		let outcome = Command::RequestOutcome(self.id, outcome);
-		if let Err(mpsc::TrySendError::Full(_)) = commands.try_send(outcome) {
-			signals.queue_full.store(true, Ordering::Relaxed);
-		}
-	}
-}
-
-impl Drop for RequestAnswer {
-	fn drop(&mut self) {
-		self.send(Err("the request was abandoned".to_string()));
-	}
 }
 
 /// A running worker. Dropping it stops the worker.
