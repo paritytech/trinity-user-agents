@@ -69,8 +69,8 @@ pub enum CoreRemoteConfig {
 	IpfsGatewayUrl,
 	/// The coinage instance the apps use.
 	///
-	/// Text, since every number names an instance and none can stand for not
-	/// configured.
+	/// Zero is a valid instance ID, so the core uses text and defaults to
+	/// an empty string when no ID is configured.
 	CoinageInstanceId,
 	/// The dotNS contracts the apps resolve names through.
 	DotNsConfig,
