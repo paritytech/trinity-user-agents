@@ -150,7 +150,7 @@ Rules:
 The core resolves the `Materials` nodes of a message tree and writes their Metal shaders. `Packages/Materials` compiles and draws them, as it does for Pocket card faces.
 
 - Each message card gets a `MaterialsFace` with its first tree, made by `MaterialsFaceFactory` for `RenderContext.chatMessage` with `ChatMaterialsResolver`, which resolves through the product's running execution.
-- `Materials` nodes are numbered depth first, a parent before its children, including those inside text and button children, which is the order of `ResolvedMaterials.nodes`. `Touch` nodes are numbered the same way among themselves.
+- `Materials` nodes are numbered depth first, a parent before its children, including those inside text and button children, which is the order of `ResolvedMaterials.nodes`. `Touch` nodes are numbered the same way among themselves. The numbering lives in `MaterialsNumbering` in `Packages/Materials`, and every caller uses it.
 - Only message cards draw them. The room footer card gets no face and draws the nodes Plain.
 - `materials_enabled` in Remote Config switches them at launch, for chat and Pocket alike. `TrUAPIHostRuntimeProvider.materialsEnabled` holds the value the core was built with, and faces read it there, so a refresh during a launch changes neither. With it off, `Touch` nodes take no finger and draw their children alone.
 - A message whose trees hold no `Materials` and no `Touch` node gets no face.

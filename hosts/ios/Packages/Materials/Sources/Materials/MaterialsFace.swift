@@ -33,7 +33,7 @@ public final class MaterialsFace {
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
-    @ObservationIgnored private var touchLayout = MaterialsTouchLayout()
+    @ObservationIgnored private var numbering = MaterialsNumbering()
     @ObservationIgnored private var touchAreas: [Int: MaterialsTouchArea] = [:]
     /// Moves once a touch area is made, after the view update that asked for it, so the Materials nodes inside it
     /// pick it up.
@@ -114,7 +114,7 @@ public final class MaterialsFace {
     /// The state of `Touch` node `index` at `size` in points. The same node with the same props at the same size gets
     /// the same area back, across trees, so its trail and fired triggers stay. Nil for a node that takes no touch.
     public func touchArea(at index: Int, size: CGSize) -> MaterialsTouchArea? {
-        let props = touchLayout.touchProps
+        let props = numbering.touchProps
         guard props.indices.contains(index), let nodeProps = props[index], size.width > 0, size.height > 0 else {
             return nil
         }
@@ -128,7 +128,7 @@ public final class MaterialsFace {
     /// The touch area Materials node `index` reads, once the `Touch` node around it has been laid out.
     func touchArea(forNode index: Int) -> MaterialsTouchArea? {
         _ = touchAreasRevision
-        return touchLayout.enclosingTouch[index].flatMap { touchAreas[$0] }
+        return numbering.enclosingTouch[index].flatMap { touchAreas[$0] }
     }
 
     func record(_ stats: GPUFrameStats, at index: Int) {
@@ -163,8 +163,8 @@ private extension MaterialsFace {
     /// Keeps the touch area of each `Touch` node whose props stay, and drops the rest. A face that takes no touch lets
     /// every `Touch` node draw its children alone.
     func followTouch(of tree: RendererNode) {
-        touchLayout = MaterialsTouchLayout(tree: tree, takesTouch: takesTouch ? rendererTouchNodes(tree: tree) : [])
-        let props = touchLayout.touchProps
+        numbering = takesTouch ? MaterialsNumbering(tree: tree) : MaterialsNumbering(tree: tree, takesTouch: [])
+        let props = numbering.touchProps
         touchAreas = touchAreas.filter { index, area in
             props.indices.contains(index) && props[index] == area.props
         }

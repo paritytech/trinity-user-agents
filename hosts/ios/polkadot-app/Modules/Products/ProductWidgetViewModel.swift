@@ -178,25 +178,3 @@ private extension ProductWidgetViewModel {
         return .ended(drew: drew)
     }
 }
-
-private extension RendererNode {
-    var holdsMaterialsOrTouch: Bool {
-        switch self {
-        case .materials,
-             .touch:
-            true
-        case let .box(_, _, children),
-             let .column(_, _, children),
-             let .row(_, _, children),
-             let .text(_, _, children),
-             let .button(_, _, children):
-            children.contains { $0.holdsMaterialsOrTouch }
-        case .nil,
-             .string,
-             .image,
-             .spacer,
-             .textField:
-            false
-        }
-    }
-}

@@ -1,25 +1,25 @@
 import DesignSystem
+import Materials
 import TrUAPIHost
 import PolkadotUI
 import SwiftUI
 
 extension RendererNode {
     func toWidgetNode() -> CustomMessageWidgetNode? {
-        var materialsCounter = MaterialsNodeCounter(takesTouch: rendererTouchNodes(tree: self))
+        var materialsCounter = MaterialsNodeCounter(numbering: MaterialsNumbering(tree: self))
         return toWidgetNode(materialsCounter: &materialsCounter)
     }
 }
 
-/// Numbers Materials nodes as the core does: depth first, each node before its children, children in order, and
-/// counting the ones inside a Text or a Button that the face does not draw. Touch nodes are numbered the same way
-/// among themselves.
+/// Hands out the indices of `MaterialsNumbering` as the mapping meets each node, and steps over the children of a
+/// Text or a Button that the face does not draw.
 private struct MaterialsNodeCounter {
     private var next = 0
-    private var nextTouch: UInt32 = 0
-    private let takesTouch: [Bool]
+    private var nextTouch = 0
+    private let numbering: MaterialsNumbering
 
-    init(takesTouch: [Bool]) {
-        self.takesTouch = takesTouch
+    init(numbering: MaterialsNumbering) {
+        self.numbering = numbering
     }
 
     mutating func take() -> Int {
@@ -30,32 +30,14 @@ private struct MaterialsNodeCounter {
     /// The next Touch node, and whether the core lets it take touch.
     mutating func takeTouch() -> (index: UInt32, takesTouch: Bool) {
         defer { nextTouch += 1 }
-        return (nextTouch, takesTouch[safe: Int(nextTouch)] ?? false)
+        let takesTouch = (numbering.touchProps[safe: nextTouch] ?? nil) != nil
+        return (UInt32(nextTouch), takesTouch)
     }
 
     mutating func skip(_ nodes: [RendererNode]) {
-        for node in nodes {
-            switch node {
-            case let .materials(_, children):
-                next += 1
-                skip(children)
-            case let .touch(_, children):
-                nextTouch += 1
-                skip(children)
-            case let .box(_, _, children),
-                 let .column(_, _, children),
-                 let .row(_, _, children),
-                 let .text(_, _, children),
-                 let .button(_, _, children):
-                skip(children)
-            case .nil,
-                 .string,
-                 .image,
-                 .spacer,
-                 .textField:
-                continue
-            }
-        }
+        let counts = MaterialsNumbering.counts(in: nodes)
+        next += counts.materials
+        nextTouch += counts.touch
     }
 }
 

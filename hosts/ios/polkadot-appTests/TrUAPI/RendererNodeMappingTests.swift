@@ -475,6 +475,106 @@ struct RendererNodeMappingTests {
         #expect(nested == WidgetTouchNode(index: 2, drag: .any, takesTouch: false))
         #expect(materialsIndex == 0)
     }
+
+    /// The face reads each node's state by these indices, so a widget node numbered otherwise than the face draws
+    /// another node's layers or another node's finger.
+    @Test(arguments: MappingNumberingCase.all)
+    func eachWidgetNodeCarriesTheIndicesTheFaceUses(_ numberingCase: MappingNumberingCase) throws {
+        // When
+        let node = try #require(numberingCase.tree.toWidgetNode())
+
+        // Then
+        #expect(numberedNodes(in: node) == numberingCase.expected)
+    }
+}
+
+extension RendererNodeMappingTests {
+    enum NumberedNode: Equatable, Sendable {
+        case materials(index: Int)
+        case touch(index: UInt32, takesTouch: Bool)
+    }
+
+    struct MappingNumberingCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let tree: RendererNode
+        let expected: [NumberedNode]
+
+        static let all = [
+            MappingNumberingCase(
+                testDescription: "nested Touch nodes",
+                tree: touch([materials([]), touch([materials([])])]),
+                expected: [
+                    .touch(index: 0, takesTouch: true),
+                    .materials(index: 0),
+                    .touch(index: 1, takesTouch: false),
+                    .materials(index: 1)
+                ]
+            ),
+            MappingNumberingCase(
+                testDescription: "a Touch node over the limit",
+                tree: box([touch([materials([])]), touch([]), touch([]), touch([]), touch([materials([])])]),
+                expected: [
+                    .touch(index: 0, takesTouch: true),
+                    .materials(index: 0),
+                    .touch(index: 1, takesTouch: true),
+                    .touch(index: 2, takesTouch: true),
+                    .touch(index: 3, takesTouch: true),
+                    .touch(index: 4, takesTouch: false),
+                    .materials(index: 1)
+                ]
+            ),
+            MappingNumberingCase(
+                testDescription: "Materials nodes inside Text and Button children",
+                tree: box([text([materials([])]), button([materials([])]), touch([materials([])])]),
+                expected: [.touch(index: 0, takesTouch: true), .materials(index: 2)]
+            ),
+            MappingNumberingCase(
+                testDescription: "no Touch node",
+                tree: box([materials([]), materials([])]),
+                expected: [.materials(index: 0), .materials(index: 1)]
+            )
+        ]
+    }
+}
+
+private func touch(_ children: [RendererNode]) -> RendererNode {
+    .touch(props: TouchProps(drag: .any, trail: nil, triggers: [], replay: nil), children: children)
+}
+
+private func box(_ children: [RendererNode]) -> RendererNode {
+    .box(modifiers: [], props: BoxProps(contentAlignment: nil), children: children)
+}
+
+private func text(_ children: [RendererNode]) -> RendererNode {
+    .text(modifiers: [], props: TextProps(style: nil, color: nil), children: children)
+}
+
+private func button(_ children: [RendererNode]) -> RendererNode {
+    .button(
+        modifiers: [],
+        props: ButtonProps(text: "Stamp", variant: nil, enabled: nil, loading: nil, clickAction: nil),
+        children: children
+    )
+}
+
+/// The Materials and Touch nodes a widget tree draws, depth first.
+private func numberedNodes(in node: CustomMessageWidgetNode) -> [RendererNodeMappingTests.NumberedNode] {
+    switch node.content {
+    case let .materials(index, _, children):
+        [.materials(index: index)] + children.flatMap(numberedNodes(in:))
+    case let .touch(touchNode, children):
+        [.touch(index: touchNode.index, takesTouch: touchNode.takesTouch)] + children.flatMap(numberedNodes(in:))
+    case let .box(_, children),
+         let .column(_, children),
+         let .row(_, children):
+        children.flatMap(numberedNodes(in:))
+    case .spacer,
+         .text,
+         .button,
+         .textField,
+         .image:
+        []
+    }
 }
 
 private func materials(_ children: [RendererNode]) -> RendererNode {

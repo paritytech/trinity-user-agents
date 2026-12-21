@@ -66,11 +66,11 @@ struct MaterialsTouchAreaTests {
         )
 
         // When
-        let layout = MaterialsTouchLayout(tree: tree, takesTouch: rendererTouchNodes(tree: tree))
+        let numbering = MaterialsNumbering(tree: tree)
 
         // Then
-        #expect(layout.enclosingTouch == [1: 0, 2: 0])
-        #expect(layout.touchProps == [scratch, nil])
+        #expect(numbering.enclosingTouch == [1: 0, 2: 0])
+        #expect(numbering.touchProps == [scratch, nil])
     }
 
     /// A nested Touch node takes no touch and lays out its children like a Box, so the Materials node inside draws
@@ -92,6 +92,26 @@ struct MaterialsTouchAreaTests {
         // Then
         #expect(face.touchArea(at: 1, size: CGSize(width: 100, height: 50)) == nil)
         #expect(face.touchArea(forNode: 0) === outer)
+    }
+
+    /// The core numbers both kinds depth first, counting the Materials nodes inside Text and Button children, and
+    /// lets an outer Touch node within the tree's limit take touch. A Materials node that reads another node's area
+    /// draws another node's finger.
+    @Test(arguments: NumberingCase.all)
+    func eachMaterialsNodeReadsTheTouchNodeTheCoreDecides(_ numberingCase: NumberingCase) throws {
+        // Given
+        let face = try makeFace()
+        let size = CGSize(width: 100, height: 50)
+        face.show(numberingCase.tree)
+
+        // When
+        let areas = numberingCase.expected.takesTouch.indices.map { face.touchArea(at: $0, size: size) }
+        let readTouch = numberingCase.expected.readTouch.indices.map { node in
+            face.touchArea(forNode: node).flatMap { read in areas.firstIndex { $0 === read } }
+        }
+
+        // Then
+        #expect(FaceNumbering(takesTouch: areas.map { $0 != nil }, readTouch: readTouch) == numberingCase.expected)
     }
 
     @Test func aSampleMovesTheRevision() {
@@ -191,6 +211,66 @@ private func touch(_ props: TouchProps, _ children: [RendererNode]) -> RendererN
 
 private func materials() -> RendererNode {
     .materials(props: MaterialsProps(layers: [], bleed: 0), children: [])
+}
+
+extension MaterialsTouchAreaTests {
+    struct FaceNumbering: Equatable, Sendable {
+        /// By Touch index, whether the node hands out an area.
+        let takesTouch: [Bool]
+        /// By Materials index, the Touch node whose area the node reads.
+        let readTouch: [Int?]
+    }
+
+    struct NumberingCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let tree: RendererNode
+        let expected: FaceNumbering
+
+        static let all = [
+            NumberingCase(
+                testDescription: "nested Touch nodes",
+                tree: touch(scratch, [materials(), touch(scratch, [materials()])]),
+                expected: FaceNumbering(takesTouch: [true, false], readTouch: [0, 0])
+            ),
+            NumberingCase(
+                testDescription: "a Touch node over the limit",
+                tree: box([
+                    touch(scratch, [materials()]),
+                    touch(scratch, []),
+                    touch(scratch, []),
+                    touch(scratch, []),
+                    touch(scratch, [materials()])
+                ]),
+                expected: FaceNumbering(takesTouch: [true, true, true, true, false], readTouch: [0, nil])
+            ),
+            NumberingCase(
+                testDescription: "Materials nodes inside Text and Button children",
+                tree: box([text([materials()]), button([materials()]), touch(scratch, [materials()])]),
+                expected: FaceNumbering(takesTouch: [true], readTouch: [nil, nil, 0])
+            ),
+            NumberingCase(
+                testDescription: "no Touch node",
+                tree: box([materials(), materials()]),
+                expected: FaceNumbering(takesTouch: [], readTouch: [nil, nil])
+            )
+        ]
+    }
+}
+
+private func box(_ children: [RendererNode]) -> RendererNode {
+    .box(modifiers: [], props: BoxProps(contentAlignment: nil), children: children)
+}
+
+private func text(_ children: [RendererNode]) -> RendererNode {
+    .text(modifiers: [], props: TextProps(style: nil, color: nil), children: children)
+}
+
+private func button(_ children: [RendererNode]) -> RendererNode {
+    .button(
+        modifiers: [],
+        props: ButtonProps(text: "Stamp", variant: nil, enabled: nil, loading: nil, clickAction: nil),
+        children: children
+    )
 }
 
 @MainActor
