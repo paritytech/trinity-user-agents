@@ -12,7 +12,7 @@ The iOS and Android apps ask testers to install a newer nightly, and can stop th
 
 `<platform>` is `android` or `ios`, and each app reads only its own three keys. Build numbers and tester links differ per platform, and the project's conditions tell nightly builds from store builds, not iOS from Android, so the key names are what keeps the platforms apart.
 
-The build is `versionCode` on Android and `CFBundleVersion` on iOS. A missing value, a value that is not a whole number, or a fetch that fails counts as no threshold, so the app never blocks by mistake. The default values stay `0` and the values are set only under the condition that matches the builds meant to prompt, so any other build, such as a debug build or a store build, never prompts.
+The build is `versionCode` on Android and `CFBundleVersion` on iOS. A missing value, a value that is not a whole number, or a fetch that fails counts as no threshold, so the app never blocks by mistake. The default values stay `0` and the values are set only under the condition that matches the builds meant to prompt, so any other build, such as a debug build or a store build, never prompts. iOS simulator builds from the `build_app_simulator` lane never prompt, even on the Nightly configuration: a simulator cannot install the build the prompt links to, so the lane's `E2E_TEST` flag leaves the prompt out.
 
 ## How a nightly sets them
 
