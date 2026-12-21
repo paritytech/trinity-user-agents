@@ -30,6 +30,8 @@ mod host_accounts;
 mod host_grants;
 mod host_session;
 mod identity;
+/// Members-pallet rings and ring-VRF proofs of membership.
+pub mod membership;
 pub mod login_failure;
 mod pairing_host;
 mod payment_id;

@@ -1,0 +1,62 @@
+//! One ring of a collection as its root commits to it.
+
+use subxt::{ext::scale_decode::DecodeAsType, utils::H256};
+
+use super::RingVrfPublicKey;
+use crate::runtime::vrf;
+
+/// A collection of the members pallet, by its 32-byte identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RingCollectionId(pub [u8; 32]);
+
+/// The size class of a collection's rings, as `Members.Collections` stores it.
+///
+/// These are the only sizes `verifiable` proves in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DecodeAsType)]
+pub enum RingExponent {
+	/// Rings of up to 255 keys.
+	R2e9,
+	/// Rings of up to 767 keys.
+	R2e10,
+	/// Rings of up to 16,127 keys.
+	R2e14,
+}
+
+impl RingExponent {
+	/// The proof domain size `verifiable` takes for rings of this size.
+	pub fn domain_size(self) -> u32 {
+		match self {
+			Self::R2e9 => vrf::DOMAIN_2E11,
+			Self::R2e10 => vrf::DOMAIN_2E12,
+			Self::R2e14 => vrf::DOMAIN_2E16,
+		}
+	}
+
+	/// How many keys a ring of this size holds: `2^e - 257`, as the pallet's
+	/// `RingExponent::ring_capacity` computes it.
+	pub fn ring_capacity(self) -> u32 {
+		let exponent = match self {
+			Self::R2e9 => 9,
+			Self::R2e10 => 10,
+			Self::R2e14 => 14,
+		};
+		(1 << exponent) - 257
+	}
+}
+
+/// One ring as its current root commits to it, read at one block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RingSnapshot {
+	/// The collection the ring belongs to.
+	pub collection: RingCollectionId,
+	/// The ring's index within its collection.
+	pub ring_index: u32,
+	/// The revision of the ring's root, which a proof names.
+	pub revision: u32,
+	/// The size class of the collection's rings.
+	pub exponent: RingExponent,
+	/// The keys the root commits to, in ring order.
+	pub members: Vec<RingVrfPublicKey>,
+	/// The block the ring was read at.
+	pub at: H256,
+}

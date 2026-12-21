@@ -1,0 +1,125 @@
+use futures::executor::block_on;
+
+use super::*;
+use crate::{
+	chain::{Node, serve},
+	runtime::membership::{
+		RingExponent,
+		testing::{
+		BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, distinct_keys,
+			included_member, onboarding_member, ring, ring_header, ring_page, suspended_member,
+		},
+	},
+};
+
+const RING_INDEX: u32 = 3;
+
+fn ring_at_best(chain: &MembersChain) -> Result<RingSnapshot, MembersReadError> {
+	let at = chain.block_hash(BEST_BLOCK);
+	block_on(chain.storage().ring_at(GENESIS, at, COLLECTION, RING_INDEX))
+}
+
+/// A proof must commit to exactly the keys the root holds, in ring order. A
+/// ring larger than one page spreads them over several pages, and keys past
+/// `included` are not in the root yet.
+#[test]
+fn reads_every_page_in_order_and_cuts_the_ring_to_its_included_keys() {
+	let chain = MembersChain::new();
+	let keys = distinct_keys(PAGE_SIZE + 45);
+	let included = u32::try_from(PAGE_SIZE + 35).unwrap();
+	chain.store(BEST_BLOCK, ring(RING_INDEX, &keys, included));
+
+	let snapshot = ring_at_best(&chain).unwrap();
+
+	let expected = RingSnapshot {
+		collection: COLLECTION,
+		ring_index: RING_INDEX,
+		revision: RING_REVISION,
+		exponent: RingExponent::R2e9,
+		members: keys[..PAGE_SIZE + 35].to_vec(),
+		at: chain.block_hash(BEST_BLOCK),
+	};
+	assert_eq!(snapshot, expected);
+}
+
+/// A page the node does not hold must fail the read rather than shrink the
+/// ring, or a member on that page would read as no member at all.
+#[test]
+fn a_missing_page_is_an_incomplete_ring() {
+	let chain = MembersChain::new();
+	let keys = distinct_keys(PAGE_SIZE + 10);
+	let included = u32::try_from(keys.len()).unwrap();
+	let mut entries = ring_header(RING_INDEX, keys.len(), included);
+	entries.push(ring_page(RING_INDEX, 1, &keys[PAGE_SIZE..]));
+	chain.store(BEST_BLOCK, entries);
+
+	let error = ring_at_best(&chain).unwrap_err();
+
+	assert!(
+		matches!(error, MembersReadError::IncompleteRing { included: 265, found: 10, .. }),
+		"{error}"
+	);
+}
+
+/// Without a root there is nothing to prove against.
+#[test]
+fn a_ring_without_a_root_is_not_found() {
+	let chain = MembersChain::new();
+
+	let error = ring_at_best(&chain).unwrap_err();
+
+	assert!(
+		matches!(error, MembersReadError::RingNotFound { collection: COLLECTION, ring_index: 3 }),
+		"{error}"
+	);
+}
+
+/// Only a key placed in a ring has a ring to prove in. A suspended key keeps
+/// its place in the root until the pallet's cleanup, but no longer proves
+/// membership.
+#[test]
+fn only_an_included_key_has_a_ring_index() {
+	let chain = MembersChain::new();
+	let [included, onboarding, suspended, absent] = distinct_keys(4).try_into().unwrap();
+	chain.store(
+		BEST_BLOCK,
+		vec![
+			included_member(included, RING_INDEX),
+			onboarding_member(onboarding),
+			suspended_member(suspended),
+		],
+	);
+	let storage = chain.storage();
+	let at = chain.block_hash(BEST_BLOCK);
+	let ring_index_of = |member| block_on(storage.ring_index_of(GENESIS, at, COLLECTION, member));
+
+	let indices: Vec<Option<u32>> =
+		[included, onboarding, suspended, absent].map(|member| ring_index_of(member).unwrap()).into();
+
+	assert_eq!(indices, vec![Some(RING_INDEX), None, None, None]);
+}
+
+/// A product names the members pallet by its index, which comes from the
+/// chain's runtime.
+#[test]
+fn reads_the_members_pallet_index_from_the_runtime() {
+	let chain = MembersChain::new();
+
+	let index = block_on(chain.storage().members_pallet_index(GENESIS)).unwrap();
+
+	assert_eq!(index, 67);
+}
+
+/// A chain that runs no members pallet has no rings to prove in.
+#[test]
+fn a_runtime_without_the_members_pallet_has_no_index() {
+	let (_node, _provider, chain) = serve(Node::new(3, BEST_BLOCK));
+	let storage = MembersStorage::new(std::sync::Arc::new(chain));
+
+	let error = block_on(storage.members_pallet_index(GENESIS)).unwrap_err();
+
+	let MembersReadError::PalletMissing { chain } = error else {
+		panic!("expected a missing pallet, got {error}");
+	};
+	assert_eq!(chain, GENESIS);
+}

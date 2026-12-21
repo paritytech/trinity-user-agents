@@ -1,0 +1,165 @@
+//! A scripted People chain that serves members-pallet storage, for tests of
+//! the membership reader and of the code built on it.
+
+use std::sync::{Arc, Mutex};
+
+use parity_scale_codec::Encode;
+use sp_crypto_hashing::{blake2_128, twox_64, twox_128};
+use subxt::utils::H256;
+
+use super::{MembersStorage, RingCollectionId, RingVrfPublicKey};
+use crate::{
+	chain::{Node, serve},
+	chain_runtime::ChainRuntime,
+	test_support::PEOPLE_METADATA_WITH_CLEAR,
+};
+
+/// The scripted chain's genesis.
+pub const GENESIS: H256 = H256([0xab; 32]);
+
+/// The scripted chain's best block, where reads without a block go.
+pub const BEST_BLOCK: u64 = 5;
+
+/// A collection the tests store rings in.
+pub const COLLECTION: RingCollectionId = RingCollectionId([0xc0; 32]);
+
+/// How many keys a `RingKeys` page holds on the scripted chain, whose
+/// `MaxFlexibleRingExponent` is `R2e9`.
+pub const PAGE_SIZE: usize = 255;
+
+/// A raw storage entry: its full key and its SCALE value.
+pub type RawEntry = (Vec<u8>, Vec<u8>);
+
+/// A People chain at block 5, block 3 finalized, serving the storage the
+/// tests store.
+pub struct MembersChain {
+	node: Arc<Mutex<Node>>,
+	chain: ChainRuntime,
+}
+
+impl MembersChain {
+	/// A chain that stores nothing yet.
+	pub fn new() -> Self {
+		let mut node = Node::new(3, BEST_BLOCK);
+		node.metadata = PEOPLE_METADATA_WITH_CLEAR;
+		let (node, _provider, chain) = serve(node);
+		Self { node, chain }
+	}
+
+	/// The reader over this chain.
+	pub fn storage(&self) -> MembersStorage {
+		MembersStorage::new(Arc::new(self.chain.clone()))
+	}
+
+	/// The hash of block `number`.
+	pub fn block_hash(&self, number: u64) -> H256 {
+		self.node.lock().expect("the scripted node is not poisoned").block_hash(number)
+	}
+
+	/// Stores `entries` at block `number`.
+	pub fn store(&self, number: u64, entries: Vec<RawEntry>) {
+		let mut node = self.node.lock().expect("the scripted node is not poisoned");
+		node.store_at_block(number, entries);
+	}
+}
+
+/// The `Members.Members` entry placing `member` in ring `ring_index`.
+pub fn included_member(member: RingVrfPublicKey, ring_index: u32) -> RawEntry {
+	let (ring_page, ring_position) = (0u32, 0u32);
+	(member_key(member), (1u8, ring_index, ring_page, ring_position).encode())
+}
+
+/// The `Members.Members` entry of `member` while it onboards.
+pub fn onboarding_member(member: RingVrfPublicKey) -> RawEntry {
+	let (queue_page, queued_at) = (0u32, 0u64);
+	(member_key(member), (0u8, queue_page, queued_at).encode())
+}
+
+/// The `Members.Members` entry of a suspended `member`.
+pub fn suspended_member(member: RingVrfPublicKey) -> RawEntry {
+	(member_key(member), 2u8.encode())
+}
+
+/// Every entry of ring `ring_index` holding `keys` on pages of
+/// [`PAGE_SIZE`], whose root commits to the first `included` of them.
+pub fn ring(ring_index: u32, keys: &[RingVrfPublicKey], included: u32) -> Vec<RawEntry> {
+	let header = ring_header(ring_index, keys.len(), included);
+	let pages = keys.chunks(PAGE_SIZE).zip(0u32..);
+	let page_entries = pages.map(|(page_keys, page)| ring_page(ring_index, page, page_keys));
+	header.into_iter().chain(page_entries).collect()
+}
+
+/// The collection, status and root entries of ring `ring_index`, without
+/// its pages.
+pub fn ring_header(ring_index: u32, total: usize, included: u32) -> Vec<RawEntry> {
+	let total = u32::try_from(total).expect("a test ring fits in u32");
+	vec![collection_with_exponent(9), ring_status(ring_index, total, included), ring_root(ring_index)]
+}
+
+/// The `Members.Collections` entry of [`COLLECTION`], with rings of size
+/// class `2^exponent`.
+pub fn collection_with_exponent(exponent: u8) -> RawEntry {
+	let (local_owner, owner_account, flexible_mode, no_delay) = (1u8, [0u8; 32], 1u8, 0u8);
+	let value = (local_owner, owner_account, flexible_mode, exponent, no_delay).encode();
+	(map_key("Collections", COLLECTION.0.to_vec()), value)
+}
+
+/// The `Members.RingKeysStatus` entry of ring `ring_index`.
+fn ring_status(ring_index: u32, total: u32, included: u32) -> RawEntry {
+	let no_immutable_since = 0u8;
+	(ring_map_key("RingKeysStatus", ring_index), (total, included, no_immutable_since).encode())
+}
+
+/// The `Members.Root` entry of ring `ring_index`, at [`RING_REVISION`].
+fn ring_root(ring_index: u32) -> RawEntry {
+	let value = ([0u8; 288], RING_REVISION, [0u8; 848]);
+	(ring_map_key("Root", ring_index), value.encode())
+}
+
+/// The revision every ring root in these tests is at.
+pub const RING_REVISION: u32 = 7;
+
+/// The `Members.RingKeys` entry of `page` of ring `ring_index`.
+pub fn ring_page(ring_index: u32, page: u32, keys: &[RingVrfPublicKey]) -> RawEntry {
+	let raw_keys: Vec<[u8; 32]> = keys.iter().map(|key| key.0).collect();
+	let hashed = [ring_hashed_key(ring_index), twox_64_concat(&page.encode())].concat();
+	(map_key("RingKeys", hashed), raw_keys.encode())
+}
+
+/// `count` distinct keys, the first one `0x01..`.
+pub fn distinct_keys(count: usize) -> Vec<RingVrfPublicKey> {
+	(0..count).map(distinct_key).collect()
+}
+
+fn distinct_key(index: usize) -> RingVrfPublicKey {
+	let seed = u64::try_from(index + 1).expect("a test key index fits in u64");
+	let mut key = [0u8; 32];
+	key[..8].copy_from_slice(&seed.to_le_bytes());
+	RingVrfPublicKey(key)
+}
+
+fn member_key(member: RingVrfPublicKey) -> Vec<u8> {
+	map_key("Members", [COLLECTION.0.as_slice(), &blake2_128_concat(&member.0)].concat())
+}
+
+fn ring_map_key(entry: &str, ring_index: u32) -> Vec<u8> {
+	map_key(entry, ring_hashed_key(ring_index))
+}
+
+/// The collection, under `Identity`, then the ring index under
+/// `Blake2_128Concat`.
+fn ring_hashed_key(ring_index: u32) -> Vec<u8> {
+	[COLLECTION.0.as_slice(), &blake2_128_concat(&ring_index.encode())].concat()
+}
+
+fn map_key(entry: &str, hashed_key: Vec<u8>) -> Vec<u8> {
+	[twox_128(b"Members").to_vec(), twox_128(entry.as_bytes()).to_vec(), hashed_key].concat()
+}
+
+fn blake2_128_concat(key: &[u8]) -> Vec<u8> {
+	[blake2_128(key).as_slice(), key].concat()
+}
+
+fn twox_64_concat(key: &[u8]) -> Vec<u8> {
+	[twox_64(key).as_slice(), key].concat()
+}
