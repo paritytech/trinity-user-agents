@@ -88,9 +88,14 @@ extension MaterialsFace {
 extension MaterialsFace {
     /// Hands the widget view the state of each Touch node this face reads.
     var touchAreas: WidgetTouchAreas {
-        WidgetTouchAreas { [weak self] index, size in
-            self?.touchArea(at: Int(index), size: size).map(WidgetTouchTracker.init)
-        }
+        WidgetTouchAreas(
+            lookUp: { [weak self] index, size in
+                self?.touchArea(at: Int(index), size: size).map(WidgetTouchTracker.init)
+            },
+            make: { [weak self] index, size in
+                self?.makeTouchArea(at: Int(index), size: size).map(WidgetTouchTracker.init)
+            }
+        )
     }
 }
 

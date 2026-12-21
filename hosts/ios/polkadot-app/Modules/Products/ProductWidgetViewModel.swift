@@ -114,9 +114,14 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     /// The state of this message's Touch nodes, or nil where they draw their children alone.
     var touchAreas: WidgetTouchAreas? {
         guard makeMaterialsFace != nil else { return nil }
-        return WidgetTouchAreas { [weak self] index, size in
-            self?.materialsFace?.touchAreas(index, size: size)
-        }
+        return WidgetTouchAreas(
+            lookUp: { [weak self] index, size in
+                self?.materialsFace?.touchAreas.area(index, size: size)
+            },
+            make: { [weak self] index, size in
+                self?.materialsFace?.touchAreas.makeArea(index, size: size)
+            }
+        )
     }
 }
 

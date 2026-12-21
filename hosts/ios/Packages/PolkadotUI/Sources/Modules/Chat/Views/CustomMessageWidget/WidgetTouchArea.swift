@@ -80,18 +80,26 @@ public protocol WidgetTouchTracking: AnyObject {
 
 /// Hands each `Touch` node of a card its state, by the node's index and its size in points. The same node at the same
 /// size gets the same state back, so its trail and fired triggers stay while the card redraws. Nil draws the node's
-/// children alone.
+/// children alone. `area` only looks the state up and has no side effects, so a view body may call it. `makeArea` makes
+/// the state, and is called outside view updates.
 public struct WidgetTouchAreas: Sendable {
-    public typealias Make = @MainActor @Sendable (_ index: UInt32, _ size: CGSize) -> (any WidgetTouchTracking)?
+    public typealias AreaForNode = @MainActor @Sendable (_ index: UInt32, _ size: CGSize) -> (any WidgetTouchTracking)?
 
-    private let make: Make
+    private let lookUp: AreaForNode
+    private let make: AreaForNode
 
-    public init(_ make: @escaping Make) {
+    public init(lookUp: @escaping AreaForNode, make: @escaping AreaForNode) {
+        self.lookUp = lookUp
         self.make = make
     }
 
     @MainActor
-    public func callAsFunction(_ index: UInt32, size: CGSize) -> (any WidgetTouchTracking)? {
+    public func area(_ index: UInt32, size: CGSize) -> (any WidgetTouchTracking)? {
+        lookUp(index, size)
+    }
+
+    @MainActor
+    public func makeArea(_ index: UInt32, size: CGSize) -> (any WidgetTouchTracking)? {
         make(index, size)
     }
 }

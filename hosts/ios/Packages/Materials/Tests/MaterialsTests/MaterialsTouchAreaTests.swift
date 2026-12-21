@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import GPURendering
+import Observation
 import Testing
 import TrUAPIHost
 @testable import Materials
@@ -15,29 +16,57 @@ struct MaterialsTouchAreaTests {
         let face = try makeFace()
         let size = CGSize(width: 100, height: 50)
         face.show(touch(scratch, [materials()]))
-        let kept = try #require(face.touchArea(at: 0, size: size))
+        let kept = try #require(face.makeTouchArea(at: 0, size: size))
 
         // When
         face.show(.box(modifiers: [], props: BoxProps(contentAlignment: nil), children: [touch(scratch, [])]))
 
         // Then
         #expect(face.touchArea(at: 0, size: size) === kept)
+        #expect(face.makeTouchArea(at: 0, size: size) === kept)
     }
 
+    /// A view body looks an area up on every update, so a lookup that made one would make state during a view update.
+    @Test func lookingAnAreaUpMakesNone() throws {
+        // Given
+        var nativeAreasMade = 0
+        let face = try makeFace { nativeAreasMade += 1 }
+        let size = CGSize(width: 100, height: 50)
+        face.show(touch(scratch, [materials()]))
+
+        // When
+        let lookedUpBefore = face.touchArea(at: 0, size: size)
+        let made = face.makeTouchArea(at: 0, size: size)
+        let lookedUpAfter = face.touchArea(at: 0, size: size)
+
+        // Then
+        #expect(lookedUpBefore == nil)
+        #expect(made != nil)
+        #expect(lookedUpAfter === made)
+        #expect(nativeAreasMade == 1)
+    }
+
+    /// The Touch node view makes an area again when its lookup comes back empty, so a new size or new props must
+    /// empty it.
     @Test func aTouchNodeWithNewPropsOrANewSizeStartsAgain() throws {
         // Given
         let face = try makeFace()
         let size = CGSize(width: 100, height: 50)
+        let newSize = CGSize(width: 120, height: 50)
         face.show(touch(scratch, []))
-        let first = try #require(face.touchArea(at: 0, size: size))
+        let first = try #require(face.makeTouchArea(at: 0, size: size))
 
         // When
-        let resized = face.touchArea(at: 0, size: CGSize(width: 120, height: 50))
+        let lookedUpResized = face.touchArea(at: 0, size: newSize)
+        let resized = face.makeTouchArea(at: 0, size: newSize)
         face.show(touch(drag, []))
-        let restyled = face.touchArea(at: 0, size: CGSize(width: 120, height: 50))
+        let lookedUpRestyled = face.touchArea(at: 0, size: newSize)
+        let restyled = face.makeTouchArea(at: 0, size: newSize)
 
         // Then
+        #expect(lookedUpResized == nil)
         #expect(resized !== first)
+        #expect(lookedUpRestyled == nil)
         #expect(restyled !== resized)
     }
 
@@ -46,7 +75,7 @@ struct MaterialsTouchAreaTests {
         // Given
         let face = try makeFace()
         face.show(touch(scratch, [materials()]))
-        let first = try #require(face.touchArea(at: 0, size: CGSize(width: 100, height: 50)))
+        let first = try #require(face.makeTouchArea(at: 0, size: CGSize(width: 100, height: 50)))
         let readBefore = face.touchArea(forNode: 0)
 
         // When
@@ -55,6 +84,51 @@ struct MaterialsTouchAreaTests {
         // Then
         #expect(readBefore === first)
         #expect(face.touchArea(forNode: 0) == nil)
+    }
+
+    /// The Touch node view makes the area outside the view update, and the Materials nodes inside it read the area
+    /// through observation alone.
+    @Test func aMaterialsNodeIsToldWhenItsTouchAreaIsMade() async throws {
+        // Given
+        let face = try makeFace()
+        face.show(touch(scratch, [materials()]))
+        let (changes, signal) = AsyncStream.makeStream(of: Void.self)
+        withObservationTracking { _ = face.touchArea(forNode: 0) } onChange: { signal.yield() }
+
+        // When
+        let made = face.makeTouchArea(at: 0, size: CGSize(width: 100, height: 50))
+        signal.finish()
+
+        // Then
+        var told = false
+        for await _ in changes {
+            told = true
+        }
+        #expect(told)
+        #expect(face.touchArea(forNode: 0) === made)
+    }
+
+    /// Every Touch node and Materials node view of the face reads the areas, so a tree that keeps them all must not
+    /// update those views.
+    @Test func aMaterialsNodeIsNotToldWhenANewTreeKeepsItsTouchArea() async throws {
+        // Given
+        let face = try makeFace()
+        face.show(touch(scratch, [materials()]))
+        let made = try #require(face.makeTouchArea(at: 0, size: CGSize(width: 100, height: 50)))
+        let (changes, signal) = AsyncStream.makeStream(of: Void.self)
+        withObservationTracking { _ = face.touchArea(forNode: 0) } onChange: { signal.yield() }
+
+        // When
+        face.show(touch(scratch, [materials(), materials()]))
+        signal.finish()
+
+        // Then
+        var told = false
+        for await _ in changes {
+            told = true
+        }
+        #expect(!told)
+        #expect(face.touchArea(forNode: 0) === made)
     }
 
     @Test func aMaterialsNodeFindsTheTouchNodeAroundIt() {
@@ -87,10 +161,10 @@ struct MaterialsTouchAreaTests {
         face.show(touch(trail, [column]))
 
         // When
-        let outer = try #require(face.touchArea(at: 0, size: CGSize(width: 100, height: 50)))
+        let outer = try #require(face.makeTouchArea(at: 0, size: CGSize(width: 100, height: 50)))
 
         // Then
-        #expect(face.touchArea(at: 1, size: CGSize(width: 100, height: 50)) == nil)
+        #expect(face.makeTouchArea(at: 1, size: CGSize(width: 100, height: 50)) == nil)
         #expect(face.touchArea(forNode: 0) === outer)
     }
 
@@ -105,7 +179,7 @@ struct MaterialsTouchAreaTests {
         face.show(numberingCase.tree)
 
         // When
-        let areas = numberingCase.expected.takesTouch.indices.map { face.touchArea(at: $0, size: size) }
+        let areas = numberingCase.expected.takesTouch.indices.map { face.makeTouchArea(at: $0, size: size) }
         let readTouch = numberingCase.expected.readTouch.indices.map { node in
             face.touchArea(forNode: node).flatMap { read in areas.firstIndex { $0 === read } }
         }
@@ -133,13 +207,15 @@ struct MaterialsTouchAreaTests {
     /// chat either.
     @Test func aFaceThatTakesNoTouchHandsOutNoArea() throws {
         // Given
-        let face = try makeFace(takesTouch: false)
+        var nativeAreasMade = 0
+        let face = try makeFace(takesTouch: false) { nativeAreasMade += 1 }
 
         // When
         face.show(touch(scratch, [materials()]))
 
         // Then
-        #expect(face.touchArea(at: 0, size: CGSize(width: 100, height: 50)) == nil)
+        #expect(face.makeTouchArea(at: 0, size: CGSize(width: 100, height: 50)) == nil)
+        #expect(nativeAreasMade == 0)
     }
 
     /// The core fires a drag once and a tap every time, so VoiceOver offers a drag until it played it, keeps the tap,
@@ -303,7 +379,10 @@ private func button(_ children: [RendererNode]) -> RendererNode {
 }
 
 @MainActor
-private func makeFace(takesTouch: Bool = true) throws -> MaterialsFace {
+private func makeFace(
+    takesTouch: Bool = true,
+    onNativeAreaMade: @escaping @MainActor () -> Void = {}
+) throws -> MaterialsFace {
     let gpu = try #require(GPUContext.shared)
     return MaterialsFace(
         context: .pocketCard(cardId: "card"),
@@ -317,6 +396,9 @@ private func makeFace(takesTouch: Bool = true) throws -> MaterialsFace {
         logger: SilentLogger(),
         baseScheduler: .shared,
         takesTouch: takesTouch,
-        makeNativeTouchArea: { _, _ in StubNativeTouchArea() }
+        makeNativeTouchArea: { _, _ in
+            onNativeAreaMade()
+            return StubNativeTouchArea()
+        }
     )
 }

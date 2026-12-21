@@ -15,6 +15,8 @@ struct TouchNodeView<Children: View>: View {
         let area = touchArea
         children()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .onChange(of: size, initial: true) { makeArea() }
+            .onChange(of: area == nil, initial: true) { makeArea() }
             .overlay {
                 if let area {
                     TouchCaptureView(area: area, drag: node.drag) { actions in
@@ -31,9 +33,18 @@ struct TouchNodeView<Children: View>: View {
             }
     }
 
+    private var takesTouchAtSize: Bool {
+        node.takesTouch && size.width > 0 && size.height > 0
+    }
+
     private var touchArea: (any WidgetTouchTracking)? {
-        guard node.takesTouch, size.width > 0, size.height > 0 else { return nil }
-        return touchAreas?(node.index, size: size)
+        guard takesTouchAtSize else { return nil }
+        return touchAreas?.area(node.index, size: size)
+    }
+
+    private func makeArea() {
+        guard takesTouchAtSize else { return }
+        _ = touchAreas?.makeArea(node.index, size: size)
     }
 }
 

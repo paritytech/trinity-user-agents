@@ -34,10 +34,7 @@ public final class MaterialsFace {
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
     @ObservationIgnored private var numbering = MaterialsNumbering()
-    @ObservationIgnored private var touchAreas: [Int: MaterialsTouchArea] = [:]
-    /// Moves once a touch area is made, after the view update that asked for it, so the Materials nodes inside it
-    /// pick it up.
-    private var touchAreasRevision = 0
+    private var touchAreas: [Int: MaterialsTouchArea] = [:]
     private let takesTouch: Bool
     private let makeNativeTouchArea: @MainActor (TouchProps, CGSize) -> any NativeTouchAreaProtocol
 
@@ -111,24 +108,28 @@ public final class MaterialsFace {
         return prepared[index]?.renderer
     }
 
-    /// The state of `Touch` node `index` at `size` in points. The same node with the same props at the same size gets
-    /// the same area back, across trees, so its trail and fired triggers stay. Nil for a node that takes no touch.
+    /// The state of `Touch` node `index` at `size` in points, once `makeTouchArea(at:size:)` made it. Reads only, so a
+    /// view body may ask.
     public func touchArea(at index: Int, size: CGSize) -> MaterialsTouchArea? {
-        let props = numbering.touchProps
-        guard props.indices.contains(index), let nodeProps = props[index], size.width > 0, size.height > 0 else {
-            return nil
-        }
-        if let kept = touchAreas[index], kept.props == nodeProps, kept.size == size { return kept }
+        guard let nodeProps = touchProps(at: index, size: size),
+              let kept = touchAreas[index], kept.props == nodeProps, kept.size == size
+        else { return nil }
+        return kept
+    }
+
+    /// Makes the state of `Touch` node `index` at `size` in points. The same node with the same props at the same size
+    /// gets the same area back, across trees, so its trail and fired triggers stay. Nil for a node that takes no touch.
+    public func makeTouchArea(at index: Int, size: CGSize) -> MaterialsTouchArea? {
+        if let kept = touchArea(at: index, size: size) { return kept }
+        guard let nodeProps = touchProps(at: index, size: size) else { return nil }
         let area = MaterialsTouchArea(native: makeNativeTouchArea(nodeProps, size), props: nodeProps, size: size)
         touchAreas[index] = area
-        Task { [weak self] in self?.touchAreasRevision += 1 }
         return area
     }
 
     /// The touch area Materials node `index` reads, once the `Touch` node around it has been laid out.
     func touchArea(forNode index: Int) -> MaterialsTouchArea? {
-        _ = touchAreasRevision
-        return numbering.enclosingTouch[index].flatMap { touchAreas[$0] }
+        numbering.enclosingTouch[index].flatMap { touchAreas[$0] }
     }
 
     func record(_ stats: GPUFrameStats, at index: Int) {
@@ -160,14 +161,22 @@ private struct PreparedNode {
 }
 
 private extension MaterialsFace {
+    func touchProps(at index: Int, size: CGSize) -> TouchProps? {
+        let props = numbering.touchProps
+        guard props.indices.contains(index), size.width > 0, size.height > 0 else { return nil }
+        return props[index]
+    }
+
     /// Keeps the touch area of each `Touch` node whose props stay, and drops the rest. A face that takes no touch lets
     /// every `Touch` node draw its children alone.
     func followTouch(of tree: RendererNode) {
         numbering = takesTouch ? MaterialsNumbering(tree: tree) : MaterialsNumbering(tree: tree, takesTouch: [])
         let props = numbering.touchProps
-        touchAreas = touchAreas.filter { index, area in
+        let kept = touchAreas.filter { index, area in
             props.indices.contains(index) && props[index] == area.props
         }
+        guard kept.count != touchAreas.count else { return }
+        touchAreas = kept
     }
 
     func follow(_ resolution: any MaterialsResolutionProtocol) {
