@@ -135,6 +135,32 @@ struct W3sPayDeeplinkServiceTests {
         let expectedTopic = try (Data("pay-w3s:".utf8) + Data("abc123".utf8)).blake2b32()
         #expect(captured.topic == expectedTopic)
     }
+
+    @Test("Uses the name parameter, form-encoded as Terminal sends it, as the recipient label")
+    func usesNameAsRecipientLabel() async throws {
+        // Encoded as Terminal's URLSearchParams writes them: a space is "+".
+        let cases: [(encoded: String, label: String)] = [
+            ("Corner+Kiosk", "Corner Kiosk"),
+            ("Corner%20Kiosk", "Corner Kiosk"),
+            ("50%25+Off+Shop", "50% Off Shop"),
+            ("Caf%C3%A9+%26+Bar", "Café & Bar"),
+            ("1%2B1", "1+1"),
+            // Blank falls back to the id.
+            ("", "abc123"),
+            ("+", "abc123")
+        ]
+        for (encoded, label) in cases {
+            let (service, launcher) = await makeService()
+            let url = URL(
+                string: "polkadotapp://pay/cheque?id=abc123&amount=9.5&key=\(Self.validKeyParam)&name=\(encoded)"
+            )!
+            #expect(service.handle(url: url) == true, "name: \(encoded)")
+            await wait()
+
+            let captured = try #require(await launcher.lastLaunch, "name: \(encoded)")
+            #expect(captured.recipientLabel == label, "name: \(encoded)")
+        }
+    }
 }
 
 // MARK: - Test doubles
