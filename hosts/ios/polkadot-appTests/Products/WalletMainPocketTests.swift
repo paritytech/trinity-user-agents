@@ -3,7 +3,6 @@ import class TrUAPIHost.Stack
 import struct TrUAPIHost.ProductId
 import ChainRegistry
 import Foundation
-import os
 import PolkadotUI
 import Products
 import StructuredConcurrency
@@ -62,30 +61,16 @@ struct WalletMainPocketTests {
     }
 
     /// The remote switch pulls the card from every installed app without a
-    /// release. A switched-off app must not read the chain for the suffix either.
+    /// release.
     @Test
-    func theRemoteSwitchPullsTheCollectiblesCardWithoutReadingTheChain() throws {
-        let tld = LateTld()
-        let screen = try CollectiblesScreen(stack: TestStacks.paseoNextV2(), tld: tld, collectiblesEnabled: false)
+    func theRemoteSwitchPullsTheCollectiblesCard() async throws {
+        let screen = try CollectiblesScreen(stack: TestStacks.paseoNextV2(), collectiblesEnabled: false)
 
         screen.presenter.setup()
 
-        #expect(!screen.view.showsCollectibles)
-        #expect(tld.reads == 0)
-    }
-
-    /// On a first launch no suffix is stored yet and the tab asks once, so
-    /// giving up then would hide the card until the app restarts.
-    @Test
-    func showsTheCollectiblesCardOnceALateNetworkSuffixArrives() async throws {
-        let tld = LateTld()
-        let screen = try CollectiblesScreen(stack: TestStacks.paseoNextV2(), tld: tld)
-
-        screen.presenter.setup()
-        try await screen.view.waitForCollectibles()
-
-        #expect(screen.view.showsCollectibles)
-        #expect(tld.reads > 0)
+        await #expect(throws: TimeoutError.self) {
+            try await screen.view.waitForCollectibles(within: .milliseconds(200))
+        }
     }
 }
 
@@ -102,16 +87,16 @@ private func makeInteractor(
     collection: InMemoryPocketCardStore = InMemoryPocketCardStore(),
     presenter: RecordingPresenter? = nil,
     stack: Stack? = nil,
-    tld: DotNsTldProviding = StubDotNsTldProvider(tld: "paseo"),
     collectiblesEnabled: Bool = false
 ) throws -> WalletMainInteractor {
+    let hostStack = try stack ?? TestStacks.paseoNextV2()
     let coreRemoteConfig = CoreRemoteConfigStore.open(storage: nil)
     coreRemoteConfig.forwardRemoteValues { $0 == "collectibles_enabled" ? String(collectiblesEnabled) : nil }
 
     let interactor = WalletMainInteractor(
         pocket: ProductPocketService(collection: collection),
         stack: stack,
-        hostProvider: ProductHostFactory(tldProvider: tld),
+        hostProvider: ProductHostFactory(stack: hostStack),
         coreRemoteConfig: coreRemoteConfig
     )
     interactor.presenter = presenter
@@ -157,10 +142,9 @@ private struct CollectiblesScreen {
 
     init(
         stack: Stack?,
-        tld: DotNsTldProviding = StubDotNsTldProvider(tld: "paseo"),
         collectiblesEnabled: Bool = true
     ) throws {
-        let interactor = try makeInteractor(stack: stack, tld: tld, collectiblesEnabled: collectiblesEnabled)
+        let interactor = try makeInteractor(stack: stack, collectiblesEnabled: collectiblesEnabled)
         presenter = WalletMainPresenter(
             interactor: interactor,
             wireframe: wireframe
@@ -222,34 +206,4 @@ private final class RecordingWireframe: WalletMainWireframeProtocol {
 
     func showPocketCard(_: PocketCardViewModel) {}
     func confirmPocketCardRemoval(_: PocketCardViewModel, onConfirm _: @escaping () -> Void) {}
-}
-
-/// A first launch: no suffix stored by an earlier run, so only a chain read answers.
-private final class LateTld: DotNsTldProviding {
-    private let readCount = OSAllocatedUnfairLock(initialState: 0)
-
-    var reads: Int {
-        readCount.withLock { $0 }
-    }
-
-    func currentTld() -> String? {
-        readCount.withLock { $0 += 1 }
-        return nil
-    }
-
-    func resolveTld() async throws -> String {
-        readCount.withLock { $0 += 1 }
-        return "paseo"
-    }
-
-    func refresh() {}
-    func reset() {}
-
-    func currentTldElseResolve() async throws -> String {
-        if let tld = currentTld() {
-            return tld
-        }
-
-        return try await resolveTld()
-    }
 }

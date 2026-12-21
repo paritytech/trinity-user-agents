@@ -10,9 +10,8 @@
     import TrUAPIHost
 
     /// The scene restart that follows keeps the process, so in-memory state derived from the wiped data
-    /// (the cached TLD, the applied remote config) is torn down here alongside the storage.
+    /// (the applied remote config) is torn down here alongside the storage.
     final class AppFactoryResetService {
-        private let tldProvider: DotNsTldProviding
         private let remoteConfig: AppliedConfigDiscarding
         private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
         private let chainSync: ChainSyncService
@@ -22,7 +21,6 @@
         private let logger: LoggerProtocol
 
         init(
-            tldProvider: DotNsTldProviding,
             remoteConfig: AppliedConfigDiscarding,
             coreRemoteConfig: CoreRemoteConfigStoreProtocol,
             chainSync: ChainSyncService,
@@ -31,7 +29,6 @@
             notificationCenter: UNUserNotificationCenter = .current(),
             logger: LoggerProtocol
         ) {
-            self.tldProvider = tldProvider
             self.remoteConfig = remoteConfig
             self.coreRemoteConfig = coreRemoteConfig
             self.chainSync = chainSync
@@ -50,7 +47,6 @@
             }
             deleteAllKeychainItems()
             eraseAllUserDefaults()
-            tldProvider.reset()
             await remoteConfig.discardAppliedConfig()
             await chainSync.waitForPendingWrites()
             do {

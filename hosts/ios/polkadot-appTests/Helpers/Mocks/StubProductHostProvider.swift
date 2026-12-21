@@ -1,20 +1,14 @@
 import Foundation
 import Products
 
-/// Scripted `ProductHostProviding`: a sync answer for `host(label:)` and an async answer for `resolveHost(label:)`.
+/// Scripted `ProductHostProviding`: a fixed answer for `host(label:)`.
 final class StubProductHostProvider: ProductHostProviding, @unchecked Sendable {
-    let syncHostResult: ProductHost?
-    let asyncHostResult: Result<ProductHost?, Error>
+    let labelHost: ProductHost?
 
-    private(set) var resolveHostCallCount = 0
     private(set) var lastLabel: String?
 
-    init(
-        syncHostResult: ProductHost?,
-        asyncHostResult: Result<ProductHost?, Error>
-    ) {
-        self.syncHostResult = syncHostResult
-        self.asyncHostResult = asyncHostResult
+    init(labelHost: ProductHost?) {
+        self.labelHost = labelHost
     }
 
     func host(rawString _: String) -> ProductHost? {
@@ -39,16 +33,6 @@ final class StubProductHostProvider: ProductHostProviding, @unchecked Sendable {
 
     func host(label: String) -> ProductHost? {
         lastLabel = label
-        return syncHostResult
-    }
-
-    func resolveHost(label: String) async throws -> ProductHost? {
-        resolveHostCallCount += 1
-        lastLabel = label
-        return try asyncHostResult.get()
-    }
-
-    func resolveHost(rawString _: String) async throws -> ProductHost? {
-        nil
+        return labelHost
     }
 }
