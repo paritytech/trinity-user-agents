@@ -17,6 +17,7 @@ import type {
   StackCallbacks,
   StackFetchAnswer,
   StackFetchRequest,
+  StackImportError,
   StackStatus,
 } from "../runtime.js";
 import { bundledTestStack } from "../test-support.js";
@@ -523,10 +524,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
 
     try {
       expect([beforeTheImport, outcomes, fetched.length]).toEqual([
-        "runtimeConfig.stack: the imported stack has no stored copy; import it first",
+        "runtimeConfig.stack: the imported stack has no stored copy the core can run; import it first",
         [
           { kind: "bundled" },
-          "runtimeConfig.stack.imported: this build does not accept imported stacks",
+          "Error: importStack: this build does not accept imported stacks",
           {
             kind: "imported",
             prompt: {
@@ -545,6 +546,97 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     } finally {
       runtime.free();
     }
+  });
+
+  it("rejects each refused import with the kind of refusal", async () => {
+    // A host tells the person what to do from why the import failed: fix the
+    // link, try later, or pick another stack. It reads that from `kind`, never
+    // from the message.
+    const { initSync, importStack } = await import(glueUrl.href);
+    const { createWasmRawCallbacks } =
+      await import("../generated/host-callbacks-adapter.js");
+    initSync({ module: readFileSync(wasmUrl) });
+    const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
+    const stacks = new URL("../../../../../stacks/", import.meta.url);
+    const paseoLink = readFileSync(new URL("paseo-next-v2.link", stacks))
+      .toString("utf8")
+      .trim();
+    const signed = JSON.parse(
+      readFileSync(new URL("paseo-next-v2.json", stacks)).toString("utf8"),
+    );
+    const runnable = JSON.parse(
+      Buffer.from(signed.payload, "base64").toString("utf8"),
+    );
+    const expired = { ...runnable, expiresAt: 1 };
+    const runnableUrl = "https://unsigned.test.invalid/runnable.json";
+    const unsignedLink = (url: string) => {
+      const link = new URL(paseoLink);
+      link.searchParams.delete("key");
+      link.searchParams.set("url", url);
+      return link.href;
+    };
+    const served: Record<string, unknown> = {
+      [runnableUrl]: runnable,
+      "https://unsigned.test.invalid/expired.json": expired,
+      "https://unsigned.test.invalid/broken.json": {},
+    };
+    const callbacks = {
+      ...createWasmRawCallbacks(createMockHost().callbacks),
+      startWorker: () => ({ stop() {} }),
+      fetchStackDescriptor: async (asked: StackFetchRequest) => {
+        const descriptor = served[asked.url];
+        if (descriptor === undefined) throw new Error("connection refused");
+        const body = new TextEncoder().encode(JSON.stringify(descriptor));
+        return { status: 200, body };
+      },
+    };
+    const kindOf = (stack: BundledStack, storage = {}) =>
+      importStack({ ...callbacks, ...storage }, stack).then(
+        () => "imported",
+        (error: StackImportError) => [error.kind, error.message.split(":")[0]],
+      );
+    const failing = async () => {
+      throw new Error("storage failed");
+    };
+    const importing = (imported: string) => ({
+      ...hostConfig.stack,
+      imported,
+    });
+    const release = withConfig(importing(paseoLink), (config) => {
+      delete config.imports;
+    });
+
+    expect(
+      await Promise.all([
+        kindOf({ ...importing(paseoLink), descriptor: new Uint8Array() }),
+        kindOf(importing("not a link")),
+        kindOf(release),
+        kindOf(
+          importing(unsignedLink("https://unsigned.test.invalid/down.json")),
+        ),
+        kindOf(
+          importing(unsignedLink("https://unsigned.test.invalid/broken.json")),
+        ),
+        kindOf(
+          importing(unsignedLink("https://unsigned.test.invalid/expired.json")),
+        ),
+        kindOf(importing(unsignedLink(runnableUrl)), {
+          writeCoreStorage: failing,
+        }),
+        kindOf(importing(unsignedLink(runnableUrl)), {
+          readCoreStorage: failing,
+        }),
+      ]),
+    ).toEqual([
+      ["invalid", "importStack"],
+      ["invalidLink", "importStack"],
+      ["importsNotAccepted", "importStack"],
+      ["unreachable", "importStack"],
+      ["refused", "importStack"],
+      ["expired", "importStack"],
+      ["notStored", "importStack"],
+      ["storageUnavailable", "importStack"],
+    ]);
   });
 
   it("refreshes the stack through the host's fetch and reports each change", async () => {

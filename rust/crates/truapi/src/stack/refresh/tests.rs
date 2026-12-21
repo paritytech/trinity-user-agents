@@ -86,6 +86,8 @@ struct MemoryRecords {
 	stuck: AtomicBool,
 	/// Whether a read never finishes.
 	read_stuck: AtomicBool,
+	/// Whether a read fails, as a corrupt database makes it.
+	read_fails: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -93,6 +95,9 @@ impl StackRecords for Arc<MemoryRecords> {
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
 		if self.read_stuck.load(Ordering::SeqCst) {
 			return core::future::pending().await;
+		}
+		if self.read_fails.load(Ordering::SeqCst) {
+			return Err("database is corrupt".to_string().into());
 		}
 		Ok(self.records.lock().expect("records mutex poisoned").get(stack_id).cloned())
 	}
@@ -1414,22 +1419,11 @@ fn import(
 	records: Arc<MemoryRecords>,
 	host: &QueuedHost,
 ) -> Result<StackRefresh, StackError> {
-	import_judged(link, records, host, &|_| Ok(()))
-}
-
-/// [`import`], with `accept` judging the stack before anything is stored.
-fn import_judged(
-	link: &str,
-	records: Arc<MemoryRecords>,
-	host: &QueuedHost,
-	accept: &(dyn Fn(&StackRefresh) -> Result<(), StackError> + Sync),
-) -> Result<StackRefresh, StackError> {
 	futures::executor::block_on(StackRefresh::import(
-		Pointer::from_link(link).expect("test link is a stack link"),
+		link,
 		ReservedValuesPolicy::default(),
 		Box::new(records),
 		host,
-		accept,
 		Arc::new(ManualTimer::default()),
 		Box::new(manual_clock()),
 	))
@@ -1451,42 +1445,46 @@ fn an_imported_stack_with_no_stored_copy_is_fetched_first_and_stored() {
 	);
 }
 
-/// A host refuses a stack it could not run before the person ever runs it.
-/// A fetched copy it refused must not be stored, or the next import of the
-/// same link would start from it and never fetch the publisher's fix.
-#[test]
-fn an_imported_copy_the_host_refuses_is_not_stored() {
-	let records = Arc::<MemoryRecords>::default();
-	let (host, _) = fetching_host(vec![published(&bundled())]);
-	let (link, _) = sign_test_descriptor(&bundled());
-	let missing = || StackError::MissingService { service: "dub service" };
-
-	let refused = import_judged(&link, records.clone(), &host, &|_| Err(missing())).err();
-
-	assert_eq!((refused, stored(&records)), (Some(missing()), None));
-}
-
 /// Later starts open the copy the import stored, without a fetch, so a
 /// stack whose server is down still runs. With no copy stored they fail
-/// rather than run a stack the person never confirmed.
+/// rather than run a stack the person never confirmed. A record that cannot
+/// be read, or is not read in time, says nothing about whether the person
+/// imported the stack, so it fails on its own error, and the host does not
+/// ask them to import it again.
 #[test]
 fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
+	let timer = Arc::new(ManualTimer::default());
 	let open = |records: Arc<MemoryRecords>| {
 		let (link, _) = sign_test_descriptor(&bundled());
-		futures::executor::block_on(StackRefresh::open_imported(
+		let mut open = Box::pin(StackRefresh::open_imported(
 			Pointer::from_link(&link).expect("test link is a stack link"),
 			ReservedValuesPolicy::default(),
 			Box::new(records),
-			Arc::new(ManualTimer::default()),
+			timer.clone(),
 			Box::new(manual_clock()),
-		))
-		.map(|refresh| refresh.status())
+		));
+		if let Some(opened) = open.as_mut().now_or_never() {
+			return opened.map(|refresh| refresh.status());
+		}
+		timer.advance(RECORD_READ_TIMEOUT);
+		open.now_or_never()
+			.expect("the open ends once the wait is over")
+			.map(|refresh| refresh.status())
 	};
 	let stored_copy = stored_test_record(&published_test_descriptor_at(2), START as i64);
+	let unreadable = holding(stored_copy.clone());
+	unreadable.read_fails.store(true, Ordering::SeqCst);
+	let stuck = holding(stored_copy.clone());
+	stuck.read_stuck.store(true, Ordering::SeqCst);
 
 	assert_eq!(
-		[open(holding(stored_copy)), open(Arc::default())],
-		[Ok(stack_status(&published_test_descriptor_at(2), None)), Err(StackError::NotImported)]
+		[open(holding(stored_copy)), open(Arc::default()), open(unreadable), open(stuck)],
+		[
+			Ok(stack_status(&published_test_descriptor_at(2), None)),
+			Err(StackError::NotImported),
+			Err(StackError::RecordUnreadable { reason: "database is corrupt".to_owned() }),
+			Err(StackError::RecordUnreadable { reason: "no answer within 5s".to_owned() }),
+		]
 	);
 }
 
@@ -1593,11 +1591,10 @@ fn an_imported_stack_whose_record_read_never_finishes_is_fetched() {
 	let (host, fetches) = fetching_host(vec![published(&bundled())]);
 	let (link, _) = sign_test_descriptor(&bundled());
 	let mut import = Box::pin(StackRefresh::import(
-		Pointer::from_link(&link).expect("test link is a stack link"),
+		&link,
 		ReservedValuesPolicy::default(),
 		Box::new(records),
 		&host,
-		&|_| Ok(()),
 		timer.clone(),
 		Box::new(manual_clock()),
 	));

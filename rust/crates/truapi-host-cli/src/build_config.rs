@@ -73,8 +73,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 		bail!("{field} names the role {role}, but {copy_name} has no chain with it");
 	}
 	if !app_ids.payment_asset().is_empty() {
-		let chains =
-			HostChain::of_stack(&config.pointer().stack_id(), &descriptor, app_ids.chains());
+		let chains = HostChain::of_stack(&config.pointer().stack_id(), &descriptor, app_ids);
 		let kept = descriptor.coinage.as_ref().and_then(|coinage| {
 			PaymentAsset::of_stack(&descriptor, &chains, &coinage.chain, app_ids.payment_asset())
 		});

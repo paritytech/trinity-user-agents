@@ -163,7 +163,7 @@ fn parse_reads_the_policy_and_names_the_copy() {
 	let read = BuildConfig::parse(written.to_string().as_bytes()).expect("config reads");
 
 	let ReservedValuesPolicy { allowed, extra_genesis_hashes, extra_tlds } = read.reserved_values();
-	let AppIds { chains, payment_asset } = read.app_ids();
+	let AppIds { chains, payment_asset, .. } = read.app_ids();
 	assert_eq!(
 		(
 			read.descriptor_file_name(),
@@ -199,7 +199,8 @@ fn parse_reads_imports_as_false_unless_set() {
 		}
 		BuildConfig::parse(written.to_string().as_bytes())
 			.expect("config reads")
-			.accepts_imports()
+			.imported_pointer(Some(&test_stack_link(Some(&[0x22; 32]))))
+			.is_ok()
 	};
 
 	assert_eq!([accepts(None), accepts(Some(false)), accepts(Some(true))], [false, false, true]);
@@ -225,21 +226,40 @@ fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 	.expect("test pointer is valid")
 	.to_link(trinity_stack::DEFAULT_LINK_BASE);
 	let other = test_stack_link(Some(&[0x22; 32]));
+	let unsigned_elsewhere = Pointer::new("https://mirror.test.invalid/stack.json", None)
+		.expect("test pointer is valid")
+		.to_link(trinity_stack::DEFAULT_LINK_BASE);
 	let stack_id = |imported: Result<Option<Pointer>, StackError>| {
 		imported.map(|pointer| pointer.map(|pointer| pointer.stack_id()))
 	};
 
 	assert_eq!(
 		[
-			stack_id(build(test_stack_link(Some(&key)), false).imported_pointer(&signed_elsewhere)),
-			stack_id(build(test_stack_link(None), false).imported_pointer(&test_stack_link(None))),
-			stack_id(build(test_stack_link(Some(&key)), false).imported_pointer(&other)),
-			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer(&other)),
-			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer("not a link")),
+			stack_id(
+				build(test_stack_link(Some(&key)), false).imported_pointer(Some(&signed_elsewhere))
+			),
+			stack_id(
+				build(test_stack_link(None), false).imported_pointer(Some(&test_stack_link(None)))
+			),
+			stack_id(
+				build(test_stack_link(None), false).imported_pointer(Some(&unsigned_elsewhere))
+			),
+			stack_id(
+				build(test_stack_link(None), true).imported_pointer(Some(&unsigned_elsewhere))
+			),
+			stack_id(build(test_stack_link(Some(&key)), false).imported_pointer(Some(&other))),
+			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer(Some(&other))),
+			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer(Some("not a link"))),
 		],
 		[
 			Ok(None),
 			Ok(None),
+			Err(StackError::ImportsNotAccepted),
+			Ok(Some(
+				Pointer::from_link(&unsigned_elsewhere)
+					.expect("test link is a stack link")
+					.stack_id()
+			)),
 			Err(StackError::ImportsNotAccepted),
 			Ok(Some(Pointer::from_link(&other).expect("test link is a stack link").stack_id())),
 			Err(StackError::Pointer(trinity_stack::Error::InvalidLink(

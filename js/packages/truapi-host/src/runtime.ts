@@ -113,13 +113,19 @@ export interface BundledStack {
 
 /** What a host shows a person before it first runs a stack they imported. */
 export interface StackImportPrompt {
-  /** The descriptor's `name`, whatever the stack calls itself. */
+  /**
+   * The descriptor's `name`, whatever the stack calls itself, without control
+   * characters or bidirectional overrides and cut to 128 characters. Empty when
+   * nothing remains.
+   */
   name: string;
   /** The link carries no key, so whoever serves the descriptor decides it. */
   unsigned: boolean;
   /**
-   * The descriptor's URL is `http`, which a link allows only for a private IP
-   * address, or a chain of the descriptor lists a `ws` RPC endpoint.
+   * The link or a URL the descriptor names, such as a chain RPC endpoint, a spec
+   * file or a service, is `http` or `ws`, so it is reached without TLS. Someone
+   * on the same network can then change what it serves, and for an unsigned
+   * stack that includes the descriptor itself.
    */
   localUnencrypted: boolean;
   /**
@@ -131,11 +137,32 @@ export interface StackImportPrompt {
 
 /**
  * What `importStack` comes to: the build's own stack, which runs with no
- * prompt and without the link, or an imported stack whose first copy is
+ * prompt, or an imported stack whose first copy is
  * stored and which runs once the person confirms `prompt`.
  */
 export type StackImport =
   { kind: "bundled" } | { kind: "imported"; prompt: StackImportPrompt };
+
+/**
+ * Why `importStack` rejected: what the host passed is refused, the link is not
+ * a stack link, the build does not accept imports, the descriptor could not be
+ * fetched, the stack cannot run, it is past its `expiresAt`, its first copy was
+ * not stored, or core storage could not be read.
+ */
+export type StackImportErrorKind =
+  | "invalid"
+  | "invalidLink"
+  | "importsNotAccepted"
+  | "unreachable"
+  | "refused"
+  | "expired"
+  | "notStored"
+  | "storageUnavailable";
+
+/** The `Error` `importStack` rejects with, its message starting `importStack:`. */
+export interface StackImportError extends Error {
+  kind: StackImportErrorKind;
+}
 
 /** What the host fetches: the stack's descriptor or its DUB's attester. */
 export interface StackFetchRequest {

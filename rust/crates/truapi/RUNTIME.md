@@ -357,21 +357,33 @@ runs it: `import_stack` on native, `importStack` in the browser bundle. The
 import fetches the descriptor through the host's fetch, checks it, stores the
 first copy in that stack's own storage and returns the facts the confirmation
 prompt shows. It refuses a stack in a build that does not accept imports, one
-that names a reserved value, and on native one the app could not launch on,
-and a refused import stores nothing. Later starts open the stored copy and
-never fetch before they start. The refresh then keeps it current under the
-rules every stack follows. An imported stack never uses reserved values, and it
-keeps its chains under ids that name its own pointer's stack id, since the
-build config's `chainIds` and `paymentAssetIds` describe the bundled stack.
-[stack/import.rs](src/stack/import.rs) holds the rules both hosts share.
+that names a reserved value, one past its `expiresAt`, and on native one the
+app could not launch on. A refused import stores no record. The import also
+fails when the stack's storage cannot be read, since it may hold the copy that
+pinned the stack, and when the first copy is not stored, since no later start
+could open it. `StackImportError` names each case, and the browser's `kind`
+follows it. When the person declines the prompt, the host deletes the stack's
+storage, in which a native import has already created a core database.
+
+Later starts open the stored copy and never fetch before they start. A stack
+past its `expiresAt` still opens, so the person can finish or switch. A record
+that cannot be read fails the start with its own error, so the host does not
+ask for the import again. The refresh then keeps the copy current under the
+rules every stack follows. An imported stack never uses reserved values. Its
+chains are kept under `stack_storage_name` of `<stack id>/<role>`, which is
+safe in a file name, since the build config's `chainIds` and
+`paymentAssetIds` describe the bundled stack and an unsigned stack's id is its
+URL. [stack/import.rs](src/stack/import.rs) holds these rules.
 
 #### Descriptor refresh
 
 The core starts from the bundled descriptor or the last one it verified,
 whichever has the higher `sequence`. The bundled descriptor has to be one the
 core can run under the build's policy even when the stored one is newer, so a
-build that refuses its own bundle fails on every device, not only on fresh
-installs. It never waits on the network to start,
+build that refuses its own bundle fails to start its bundled stack on every
+device, not only on fresh installs, and refuses every import. Starting a stack
+the person already imported does not read the bundled copy. The core never
+waits on the network to start,
 and waits a few seconds at most for the stored copy before it starts from the
 bundled one.
 

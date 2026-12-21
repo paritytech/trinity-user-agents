@@ -170,9 +170,9 @@ export interface WasmModuleShape {
   /**
    * Import the stack `stack.imported` links to, before a runtime first runs
    * it. `callbacks` are the callbacks a runtime takes: their core storage
-   * keeps the first copy and their `fetchStackDescriptor` fetches it. Rejects,
-   * storing nothing, when the build does not accept imports or the stack is
-   * unreachable or refused. Optional because a bundle built before it lacks it.
+   * keeps the first copy and their `fetchStackDescriptor` fetches it. Rejects
+   * with a `StackImportError`, storing no record. Optional because a bundle
+   * built before it lacks it.
    */
   importStack?: (
     callbacks: unknown,

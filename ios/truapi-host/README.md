@@ -94,8 +94,9 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 `Package.resolved`; update it with File > Packages > Update in Xcode or
 `xcodebuild -resolvePackageDependencies` after the tag is published.
 
-`HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack` of two byte arrays, each a file the build ships as is:
+`HostRuntimeConfig.stack` is required. It is the Trinity stack the app runs,
+as a `BundledStack` of two byte arrays, each a file the build ships as is, and
+an optional link:
 
 - `config` is the build config, a `*.build.json` file. It names the stack's
   link, the build's policy on reserved values and the ids the app keeps the
@@ -107,12 +108,22 @@ as a `BundledStack` of two byte arrays, each a file the build ships as is:
   served. When the config's link carries a key, the core verifies the copy
   under it. Only a config that does not allow reserved values may name an
   unsigned stack.
+- `imported` is the link of a stack the person imported, or `nil` to run the
+  bundled stack. Only a build whose config sets `imports` runs another stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
+
+Before an imported stack first runs, `importStack(stack:databaseDirectory:fetcher:)`
+fetches its descriptor through a `NativeStackFetcher`, stores the first copy in
+that stack's database directory and returns what the confirmation prompt shows.
+`BundledStack.storageName()` names the directory, and the app deletes it when
+the person declines. A refusal is a `StackImportError` that says why.
+[RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import
+rules.
 
 Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
 descriptor the stack's operator publishes. The runtime fetches the descriptor

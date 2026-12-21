@@ -41,15 +41,31 @@ core storage, which answers asynchronously.
 - `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
   core checks the copy against it.
 - `imported`: optional, the link of a stack the person imported. The runtime opens the copy `importStack` stored for it
-  in core storage and fails without one. A link to the build's own stack runs the bundled stack, and another stack's
-  link is refused unless the config sets `imports`.
+  in core storage. `create` rejects when no copy is stored, and when the record cannot be read within a few seconds,
+  instead of starting from the bundled copy. A link to the build's own stack runs the bundled stack, and another
+  stack's link is refused unless the config sets `imports`.
 
 The raw glue's `importStack(callbacks, stack)` imports a stack before a runtime first runs it. It takes the callbacks a
 runtime takes and a `stack` with `imported` set, fetches the descriptor through `fetchStackDescriptor`, stores the first
 copy in core storage and resolves to `{ kind: "imported", prompt }`. `prompt` holds the descriptor's `name` and whether
-the stack is unsigned, local and unencrypted, or on the bundled stack's TLD, which the host shows before the person
-confirms. A link to the build's own stack resolves to `{ kind: "bundled" }`. A refused import rejects. Neither stores
-anything. The `/web` entry does not expose it yet.
+the stack is unsigned, whether the link or any URL the descriptor names is reached without TLS, and whether the stack is
+on the bundled stack's TLD, which the host shows before the person confirms. A link to the build's own stack, or no
+link, resolves to `{ kind: "bundled" }` and stores nothing. The `/web` entry does not expose it yet.
+
+A refused import stores no record and rejects with a `StackImportError`, an `Error` whose message starts `importStack:`
+and whose `kind` says why:
+
+- `invalid`: the build config, the bundled copy, the `stack` value or the callbacks are refused.
+- `invalidLink`: `imported` is not a stack link.
+- `importsNotAccepted`: the link names another stack and the config does not set `imports`.
+- `unreachable`: the descriptor could not be fetched. Trying again later may work.
+- `refused`: the core cannot run the stack, for example because its descriptor breaks a rule, does not verify under the
+  link's key or names a reserved value.
+- `expired`: the descriptor is past its `expiresAt`.
+- `notStored`: the first copy could not be stored, so no later start could open it.
+- `storageUnavailable`: core storage could not be read, so it may already hold a copy of the stack.
+
+When the person declines the prompt, the host deletes that stack's storage.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
 It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
@@ -119,7 +135,7 @@ serve a lower `sequence`, it also starts from that copy when the server served i
 the same bundled copy or one with a higher `sequence`. A stored copy the core would refuse, such as one that names a
 value the build config reserves or changes a field the bundled descriptor pins, the TLD among them, is ignored, and the
 core starts from the bundled copy. `create` waits a few seconds at most for that read, then starts from the bundled
-copy.
+copy. That fallback holds for the bundled stack only.
 
 Without `fetchStackDescriptor` the core stays on the copy it started from. The `/web` and `/node` hosts run the core in
 a worker, `worker-runtime`, that does not pass these callbacks yet and exposes no `stackStatus()` to the host, so a host
@@ -127,10 +143,9 @@ on them sees a refused chain only as failing calls.
 
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
 one stack keeps the bundled stack's storage where it is and keeps `coreStorage` and `productStorage` apart for each
-other stack, for example under a prefix made from
-`stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the build config's, so a session, a permission
-or a product's data stored on one
-stack is not read on another.
+other stack, for example under a prefix made from `stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link`
+is that stack's own `imported` link, so a session, a permission or a product's data stored on one stack is not read on
+another.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and a `generation`, the network, the TLD and
 each chain's genesis hash, and optionally `hopNodes`, the HOP node URLs that chat media may name. Without `hopNodes` the

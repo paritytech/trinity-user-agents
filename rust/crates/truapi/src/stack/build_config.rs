@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
 
-use super::{ReservedValuesPolicy, StackError};
+use super::{ReservedValuesPolicy, StackError, stack_storage_name};
 
 /// The format version this core reads.
 const VERSION: u32 = 1;
@@ -39,6 +39,9 @@ pub struct BuildConfig {
 pub struct AppIds {
 	chains: BTreeMap<String, String>,
 	payment_asset: BTreeMap<String, u32>,
+	/// Whether the stack is one a person imported, whose chains
+	/// [`Self::chain_id`] keeps under names safe in a file name.
+	imported: bool,
 }
 
 impl AppIds {
@@ -69,12 +72,31 @@ impl AppIds {
 		if let Some((role, _)) = native {
 			return Err(BuildConfigError::NativeAssetId { role: role.clone() });
 		}
-		Ok(Self { chains, payment_asset })
+		Ok(Self { chains, payment_asset, imported: false })
+	}
+
+	/// The ids of a stack a person imported: no chain or payment asset listed,
+	/// and every chain's id safe as a file name, since an unsigned stack's id
+	/// is its URL. The apps put chain ids into file names.
+	pub fn for_imports() -> Self {
+		Self { imported: true, ..Self::default() }
+	}
+
+	/// The id the chain in `role` of the stack `stack_id` is kept under: the
+	/// one [`Self::chains`] gives the role, or else `<stack id>/<role>`, which
+	/// becomes its [`stack_storage_name`] for a stack a person imported. No
+	/// two roles or stacks share one.
+	pub fn chain_id(&self, stack_id: &str, role: &str) -> String {
+		if let Some(listed) = self.chains.get(role) {
+			return listed.clone();
+		}
+		let stack_and_role = format!("{stack_id}/{role}");
+		if self.imported { stack_storage_name(&stack_and_role) } else { stack_and_role }
 	}
 
 	/// Chain ids, from the config's `chainIds`, no two of them the same. A
 	/// chain whose role is not listed gets an id of its own, as
-	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
+	/// [`Self::chain_id`] says.
 	pub fn chains(&self) -> &BTreeMap<String, String> {
 		&self.chains
 	}
@@ -227,31 +249,33 @@ impl BuildConfig {
 		&self.reserved_values
 	}
 
-	/// Whether the build runs stacks a person imports from a link, from the
-	/// config's `imports`, false when absent.
-	pub fn accepts_imports(&self) -> bool {
-		self.accepts_imports
-	}
-
-	/// The pointer of the stack `link` names, when the build runs it as an
-	/// imported stack.
+	/// The pointer of the imported stack a host runs when `link` is the one it
+	/// was given.
 	///
-	/// `None` when `link` names the build's own stack, by its key or, for an
-	/// unsigned stack, by its URL. That stack opens as the bundled one in
-	/// every build, whether or not it accepts imports.
+	/// `None` when it runs the build's own stack: with no `link`, or with one
+	/// that names that stack by its key or, for an unsigned stack, by its URL.
+	/// Such a link opens the bundled stack in every build, whether or not it
+	/// accepts imports.
 	///
 	/// Fails with [`StackError::Pointer`] when `link` is not a stack link, and
 	/// with [`StackError::ImportsNotAccepted`] when it names another stack and
 	/// the build does not accept imports.
-	pub fn imported_pointer(&self, link: &str) -> Result<Option<Pointer>, StackError> {
-		let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
-		if pointer.same_stack(&self.pointer) {
-			return Ok(None);
-		}
-		if !self.accepts_imports {
+	pub fn imported_pointer(&self, link: Option<&str>) -> Result<Option<Pointer>, StackError> {
+		let pointer = self.other_stack_pointer(link)?;
+		if pointer.is_some() && !self.accepts_imports {
 			return Err(StackError::ImportsNotAccepted);
 		}
-		Ok(Some(pointer))
+		Ok(pointer)
+	}
+
+	/// [`Self::imported_pointer`], whether or not the build accepts imports,
+	/// for a host that looks for the data it kept for the stack.
+	///
+	/// Fails with [`StackError::Pointer`] when `link` is not a stack link.
+	pub fn other_stack_pointer(&self, link: Option<&str>) -> Result<Option<Pointer>, StackError> {
+		let Some(link) = link else { return Ok(None) };
+		let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
+		Ok((!pointer.same_stack(&self.pointer)).then_some(pointer))
 	}
 
 	/// The ids the build's apps keep the stack's chains and payment asset

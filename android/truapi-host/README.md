@@ -36,8 +36,9 @@ The package is public, so any authenticated GitHub identity can read it. In GitH
 
 The consuming app must declare `android.permission.INTERNET` — the localhost WebSocket bridge binds a `127.0.0.1` TCP socket, which requires it even for loopback.
 
-`HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack` of two byte arrays, read from the files the build ships:
+`HostRuntimeConfig.stack` is required. It is the Trinity stack the app runs,
+as a `BundledStack` of two byte arrays, read from the files the build ships,
+and an optional link:
 
 - `config` is the build config, a `*.build.json` file. The core reads the
   stack's link, the build's policy on reserved values and the ids the app
@@ -48,12 +49,22 @@ as a `BundledStack` of two byte arrays, read from the files the build ships:
   served. When the config's link carries a key, the core verifies the copy
   under it. Only a config that does not allow reserved values may name an
   unsigned stack.
+- `imported` is the link of a stack the person imported, or `null` to run the
+  bundled stack. Only a build whose config sets `imports` runs another stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. A config the core cannot
 read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
 constructor throw `NativeRuntimeConfigException.Invalid`.
+
+Before an imported stack first runs, `importStack(stack, databaseDirectory, fetcher)`
+fetches its descriptor through a `NativeStackFetcher`, stores the first copy in
+that stack's database directory and returns what the confirmation prompt shows.
+`BundledStack.storageName()` names the directory, and the app deletes it when
+the person declines. A refusal is a `StackImportException` that says why.
+[RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import
+rules.
 
 Before building the runtime, read the services and contracts the app's own
 features use, such as the DUB and the dotNS contracts, with

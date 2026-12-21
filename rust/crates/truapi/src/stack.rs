@@ -4,18 +4,17 @@
 //! [`StackRefresh::load`] starts a stack its build bundles, checked against the
 //! key in its link, when the link carries one, and the build's
 //! [`ReservedValuesPolicy`].
-//! [`StackRefresh::import`] starts one the build ships no copy of, and
-//! [`BuildConfig::import`] is the import a host makes when a person picks a
-//! stack from a link, which [`BuildConfig::open_imported`] opens on later
-//! starts. Either keeps
-//! the descriptor current while the core runs, and refuses a copy that changes
-//! a field the first copy pins: the TLD on every stack, and more on a stack
-//! the policy allows reserved values. A runtime built on the resulting
-//! [`Stack`] checks the genesis hash of each chain it connects to and, on a
-//! signing host, People's `NetworkSuffix`. The refresh can also check that the
-//! DUB's attester holds attestations on People, and a native host runs that
-//! check before a username claim. The refresh reports what differs from the
-//! descriptor.
+//! [`StackRefresh::import`] starts one the build ships no copy of, for a tool.
+//! For a stack a person picks from a link, a host calls
+//! [`BuildConfig::import`] once and [`BuildConfig::open_imported`] on each
+//! start. Each start keeps the descriptor current while the core runs, and
+//! refuses a copy that changes a field the first copy pins: the TLD on every
+//! stack, and more on a stack the policy allows reserved values. A runtime
+//! built on the resulting [`Stack`] checks the genesis hash of each chain it
+//! connects to and, on a signing host, People's `NetworkSuffix`. The refresh
+//! can also check that the DUB's attester holds attestations on People, and a
+//! native host runs that check before a username claim. The refresh reports
+//! what differs from the descriptor.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod address_prefix;
@@ -65,7 +64,7 @@ pub use claim_check::{DubCheckError, check_dub_for_claim};
 pub use dub_attester::PeopleStorage;
 pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
-pub use import::{StackImport, StackImportPrompt};
+pub use import::{StackImport, StackImportError, StackImportPrompt};
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use payment_asset_reads::AssetLocation;
@@ -183,9 +182,9 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// TLD whose names already mean something else. It refuses the policy before
 /// it reads the stack.
 ///
-/// The pins hold for a stack the core resolves with [`StackRefresh::load`] or
-/// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
-/// and fetches newer copies itself has to refuse such a copy itself.
+/// The pins hold for a stack the core resolves with [`StackRefresh::load`],
+/// [`StackRefresh::import`] or [`StackRefresh::open_imported`]. A host that builds its stack with
+/// [`Stack::new`] and fetches newer copies itself has to refuse such a copy itself.
 #[derive(Clone, Default)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
@@ -206,7 +205,9 @@ impl ReservedValuesPolicy {
 
 	/// The policy a stack a person imports runs under in a build with this
 	/// one: never allowed reserved values, and held to the build's extra
-	/// ones.
+	/// ones. If it ever returns a policy that allows reserved values, the host
+	/// import path must also refuse unsigned pointers, as
+	/// [`StackRefresh::load`] does.
 	#[must_use]
 	pub fn for_imports(&self) -> Self {
 		Self { allowed: false, ..self.clone() }
@@ -479,8 +480,16 @@ pub enum StackError {
 	ImportsNotAccepted,
 	/// An imported stack has no stored copy the core can run. A host imports
 	/// the stack before it first runs it.
-	#[display("the imported stack has no stored copy; import it first")]
+	#[display("the imported stack has no stored copy the core can run; import it first")]
 	NotImported,
+	/// The record of an imported stack could not be read, or was not read
+	/// within a few seconds, so the core cannot tell whether the stack was
+	/// imported.
+	#[display("the imported stack's stored copy could not be read: {reason}")]
+	RecordUnreadable {
+		/// The store's error, or the wait that passed.
+		reason: String,
+	},
 	/// Neither the starting copy nor the bundled copy names a service or
 	/// contract the host needs.
 	#[display("stack descriptor names no {service}")]

@@ -76,7 +76,7 @@ pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use parity_scale_codec::{DecodeLimit, Encode};
 use serde::Deserialize;
@@ -89,12 +89,13 @@ use crate::{
 	stack::{BuildConfig, Stack},
 };
 
-/// The stack a host build bundles, opened before the runtime starts.
+/// The stack a host runs, the bundled one or the one the person imported,
+/// opened before the runtime starts.
 ///
 /// A host opens it from the same [`BundledStack`] it passes in
 /// [`HostRuntimeConfig`], so its link and trust checks judge product ids by
-/// the build's stack even before the runtime is built. The runtime starts
-/// from that copy or from a newer one it stored, which
+/// that stack even before the runtime is built. The runtime starts from the
+/// copy it opens or from a newer one it stored, which
 /// [`StackStatus`](crate::platform::StackStatus) reports.
 #[uniffi::export]
 impl Stack {
@@ -106,12 +107,16 @@ impl Stack {
 	/// [`import_stack`](config::import_stack) stored in the core database in
 	/// `database_directory`, the stack's own.
 	///
-	/// Fails `Invalid` when the config is not a build config, when it allows
-	/// reserved values but its link carries no key, when the descriptor does
-	/// not verify under the link's key or breaks the build's reserved-value
-	/// rule, when the imported link is refused, when an imported stack is
-	/// opened without `database_directory`, or when it has no stored copy
-	/// there. Fails `DatabaseUnavailable` when that database does not open.
+	/// Fails `Invalid` when the config is not a build config. For the bundled
+	/// stack it also fails `Invalid` when the config allows reserved values
+	/// but its link carries no key, or when the bundled copy does not verify
+	/// under the link's key or breaks the build's reserved-value rule. An
+	/// imported stack never reads the bundled copy. It fails `Invalid` when
+	/// the imported link is refused, when it is opened without
+	/// `database_directory` or when no copy is stored there, and
+	/// `DatabaseUnavailable` when that database does not open or its record
+	/// cannot be read.
+	///
 	/// Blocks while it reads the database.
 	#[uniffi::constructor(default(database_directory = None))]
 	pub fn open_bundled(
@@ -119,14 +124,12 @@ impl Stack {
 		database_directory: Option<String>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&stack.config)?;
-		let Some(pointer) = stack.imported_pointer(&config)? else {
+		let Some(pointer) = config.imported_pointer(stack.imported.as_deref())? else {
 			let bundled =
 				Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?;
 			return Ok(Arc::new(bundled));
 		};
-		let directory = config::imported_stack_directory(database_directory)?;
-		let records = Box::new(config::open_core_db(Path::new(&directory))?);
-		let opened = futures::executor::block_on(config.open_imported(pointer, records))?;
+		let opened = config::open_imported(&config, pointer, database_directory)?;
 		Ok(Arc::new(opened.stack_alone()))
 	}
 

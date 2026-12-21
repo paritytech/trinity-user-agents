@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use send_wrapper::SendWrapper;
-use trinity_stack::Pointer;
 use truapi::latest::GenericError;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -28,8 +27,8 @@ use crate::{
 	Spawner,
 	chain_runtime::encode_hex,
 	platform::{
-		BuildConfig, CoreStorage, CoreStorageRecords, PeopleStorage, Stack, StackError,
-		StackFetchAnswer, StackFetchRequest, StackFetcher, StackHost, StackImportPrompt,
+		BuildConfig, CoreStorage, CoreStorageRecords, PeopleStorage, Stack, StackFetchAnswer,
+		StackFetchRequest, StackFetcher, StackHost, StackImportError, StackImportPrompt,
 		StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
@@ -59,7 +58,9 @@ pub async fn stack_from_js(
 	}
 	let stack = get_required_object(runtime_config, "stack", "runtimeConfig.stack")?;
 	let RuntimeStack { config, descriptor, imported } = runtime_stack_from_js(&stack)?;
-	let imported = imported_pointer(&config, imported.as_deref())?;
+	let imported = config
+		.imported_pointer(imported.as_deref())
+		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack.imported: {error}")))?;
 	let records = Box::new(CoreStorageRecords::new(storage));
 	let refresh = match imported {
 		Some(pointer) => config.open_imported(pointer, records).await,
@@ -80,36 +81,62 @@ pub async fn stack_from_js(
 	Ok((refresh.stack(), Some(refresh)))
 }
 
-/// Imports the stack `stack.imported` links to, before a host first runs it,
-/// as the native `import_stack` does: `stack` is `runtimeConfig.stack`, and
-/// the host's `fetchStackDescriptor` and core storage callbacks, the ones its
-/// runtime takes, fetch the descriptor and store it. Resolves to
-/// `{ kind: "bundled" }` for a link to the build's own stack, which stores
-/// nothing, and otherwise to `{ kind: "imported", prompt }`, where `prompt`
-/// is what [`prompt_to_js`] gives. A refused import stores nothing.
+/// Imports the stack `stack.imported` links to, before a host first runs it.
+/// `stack` is `runtimeConfig.stack`. The host's `fetchStackDescriptor` fetches
+/// the descriptor and its core storage, the one its runtime takes, keeps it.
+///
+/// Resolves to `{ kind: "bundled" }` for a link to the build's own stack or no
+/// link, storing nothing, and otherwise to `{ kind: "imported", prompt }`, with
+/// `prompt` from [`prompt_to_js`]. When the person declines the prompt, the
+/// host deletes the stack's storage. Refuses what [`BuildConfig::import`]
+/// refuses in a browser, stores no record then, and rejects with what
+/// [`import_error`] gives.
 pub async fn import_stack_from_js(
 	storage: Arc<dyn CoreStorage>,
 	callbacks: &JsValue,
 	stack: &JsValue,
 ) -> Result<JsValue, JsValue> {
-	let refused = |error: StackError| JsValue::from_str(&format!("importStack: {error}"));
-	let RuntimeStack { config, descriptor, imported } = runtime_stack_from_js(stack)?;
-	let Some(link) = imported else {
-		return Err(JsValue::from_str("importStack: the stack names no imported link"));
-	};
-	let Some(pointer) = imported_pointer(&config, Some(&link))? else {
+	let invalid =
+		|error: JsValue| import_error(&StackImportError::Invalid { reason: js_to_string(error) });
+	let RuntimeStack { config, descriptor, imported } =
+		runtime_stack_from_js(stack).map_err(invalid)?;
+	let pointer = config
+		.imported_pointer(imported.as_deref())
+		.map_err(|error| import_error(&error.into()))?;
+	let Some(pointer) = pointer else {
 		return Ok(object(&[("kind", JsValue::from_str("bundled"))]));
 	};
-	let fetch = get_optional_function(callbacks, "fetchStackDescriptor")?.ok_or_else(|| {
-		JsValue::from_str("importStack: an import fetches through fetchStackDescriptor")
-	})?;
+	let fetch = get_optional_function(callbacks, "fetchStackDescriptor")
+		.map_err(invalid)?
+		.ok_or_else(|| {
+			invalid(JsValue::from_str("an import fetches through fetchStackDescriptor"))
+		})?;
 	let fetcher = JsStackHost { fetch: SendWrapper::new(fetch), changed: None };
-	let records = Box::new(CoreStorageRecords::new(storage));
 	let prompt = config
-		.import(&descriptor, pointer, records, &fetcher, &|_| Ok(()))
+		.import(&descriptor, pointer, &CoreStorageRecords::new(storage), &fetcher)
 		.await
-		.map_err(refused)?;
+		.map_err(|error| import_error(&error))?;
 	Ok(object(&[("kind", JsValue::from_str("imported")), ("prompt", prompt_to_js(&prompt))]))
+}
+
+/// What `importStack` rejects with: an `Error` whose message is
+/// `importStack: <reason>` and whose `kind` is the case of `error` in
+/// camelCase, such as `importsNotAccepted`.
+pub fn import_error(error: &StackImportError) -> JsValue {
+	let kind = match error {
+		StackImportError::Invalid { .. } => "invalid",
+		StackImportError::InvalidLink { .. } => "invalidLink",
+		StackImportError::ImportsNotAccepted => "importsNotAccepted",
+		StackImportError::Unreachable { .. } => "unreachable",
+		StackImportError::Refused { .. } => "refused",
+		StackImportError::Expired => "expired",
+		StackImportError::NotStored { .. } => "notStored",
+		StackImportError::StorageUnavailable { .. } => "storageUnavailable",
+	};
+	let error = js_sys::Error::new(&format!("importStack: {error}"));
+	// Setting a property on a fresh Error cannot fail.
+	let _ = Reflect::set(&error, &JsValue::from_str("kind"), &JsValue::from_str(kind));
+	error.into()
 }
 
 /// `runtimeConfig.stack`, read: the build config, the bundled descriptor
@@ -131,16 +158,6 @@ fn runtime_stack_from_js(stack: &JsValue) -> Result<RuntimeStack, JsValue> {
 		.ok_or_else(|| JsValue::from_str("runtimeConfig.stack.descriptor must be a Uint8Array"))?;
 	let imported = get_optional_string_at(stack, "imported", "runtimeConfig.stack.imported")?;
 	Ok(RuntimeStack { config, descriptor, imported })
-}
-
-/// The pointer of the imported stack `link` names in the build `config`
-/// describes, or `None` for the bundled stack, as
-/// [`BuildConfig::imported_pointer`] decides.
-fn imported_pointer(config: &BuildConfig, link: Option<&str>) -> Result<Option<Pointer>, JsValue> {
-	let Some(link) = link else { return Ok(None) };
-	config
-		.imported_pointer(link)
-		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack.imported: {error}")))
 }
 
 /// `{ name, unsigned, localUnencrypted, sharesBundledTld }`, the fields of a

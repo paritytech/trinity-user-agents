@@ -34,12 +34,12 @@ fn a_chain_keeps_the_id_its_build_config_gives_and_any_other_gets_its_own() {
 		("Relay".to_owned(), "release-relay".to_owned()),
 		("People".to_owned(), "release-people".to_owned()),
 	]);
-	let ids_on = |stack_id: &str, chain_ids: &BTreeMap<String, String>| {
-		ids(HostChain::of_stack(stack_id, &descriptor, chain_ids))
-	};
+	let release_ids = AppIds::try_new(release_ids, BTreeMap::new()).expect("ids are distinct");
+	let ids_on =
+		|stack_id: &str, app_ids: &AppIds| ids(HostChain::of_stack(stack_id, &descriptor, app_ids));
 
 	assert_eq!(
-		[ids_on("0xabcd", &release_ids), ids_on("0xf04c", &BTreeMap::new())],
+		[ids_on("0xabcd", &release_ids), ids_on("0xf04c", &AppIds::default())],
 		[
 			pairs([
 				("Relay", "release-relay"),
@@ -68,7 +68,7 @@ fn a_chain_keeps_the_id_its_build_config_gives_and_any_other_gets_its_own() {
 #[test]
 fn the_cache_key_moves_with_the_chain_and_the_stack_not_with_its_endpoints() {
 	let cache_keys = |stack_id: &str, descriptor: &Descriptor| -> Vec<String> {
-		let chains = HostChain::of_stack(stack_id, descriptor, &BTreeMap::new());
+		let chains = HostChain::of_stack(stack_id, descriptor, &AppIds::default());
 		chains.into_iter().map(|chain| chain.cache_key).collect()
 	};
 	let stack_id = "0xabcd";

@@ -1,7 +1,22 @@
+use std::sync::Mutex;
+
+use futures::FutureExt;
 use trinity_stack::Pointer;
+use truapi::latest::GenericError;
 
 use super::*;
-use crate::test_support::{test_descriptor, test_descriptor_chain, test_stack_pointer};
+use crate::{
+	stack::{
+		AppIds, POLKADOT_PEOPLE_GENESIS, ReplaceCheck, ReservedValuesPolicy, StackFetchAnswer,
+		StackFetchRequest,
+	},
+	test_support::{
+		published_test_descriptor, reserved_test_descriptor, sign_test_descriptor,
+		test_build_config, test_descriptor, test_descriptor_chain, test_stack_pointer,
+		with_host_services,
+	},
+	time::ManualTimer,
+};
 
 /// A descriptor on `tld` whose People chain lists `people_rpc`.
 fn descriptor_with(tld: &str, people_rpc: &str) -> Descriptor {
@@ -14,14 +29,31 @@ fn descriptor_with(tld: &str, people_rpc: &str) -> Descriptor {
 
 /// The prompt is the person's only warning before a stack they cannot
 /// judge runs, so each fact it states must follow from the one thing that
-/// makes it true: no key in the link, a descriptor or chain reached without
-/// TLS, or the TLD the build's own stack derives accounts under.
+/// makes it true: no key in the link, any URL the link or descriptor names
+/// reached without TLS, or the TLD the build's own stack derives accounts
+/// under.
 #[test]
 fn the_prompt_states_each_risk_the_stack_carries() {
 	let signed = test_stack_pointer(Some(&[0x11; 32]));
 	let over_http =
 		Pointer::new("http://192.168.1.5/stack.json", None).expect("a private address may be http");
 	let tls = descriptor_with("testnet", "wss://people.test.invalid");
+	let mut http_service = tls.clone();
+	http_service.services.push(trinity_stack::Service {
+		kind: "ipfs-gateway".to_owned(),
+		urls: vec!["HTTP://10.0.0.2/ipfs/".to_owned()],
+		chain_id: None,
+	});
+	let mut http_spec = tls.clone();
+	http_spec.chains[0].full_spec = Some(trinity_stack::SpecFile {
+		url: "http://10.0.0.2/relay.json".to_owned(),
+		sha256: "00".repeat(32),
+	});
+	let mut http_fork = tls.clone();
+	http_fork.fork = Some(trinity_stack::Fork {
+		of: trinity_stack::ForkSource { url: "http://10.0.0.2/stack.json".to_owned(), key: None },
+		at: 1,
+	});
 	let prompt = |pointer: &Pointer, descriptor: &Descriptor| {
 		let StackImportPrompt { unsigned, local_unencrypted, shares_bundled_tld, .. } =
 			StackImportPrompt::new(pointer, descriptor, "paseo");
@@ -34,6 +66,9 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 			prompt(&test_stack_pointer(None), &tls),
 			prompt(&over_http, &tls),
 			prompt(&signed, &descriptor_with("testnet", "WS://10.0.0.2:9944")),
+			prompt(&signed, &http_service),
+			prompt(&signed, &http_spec),
+			prompt(&signed, &http_fork),
 			prompt(&signed, &descriptor_with("paseo", "wss://people.test.invalid")),
 		],
 		[
@@ -41,7 +76,263 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 			(true, false, false),
 			(true, true, false),
 			(false, true, false),
+			(false, true, false),
+			(false, true, false),
+			(false, true, false),
 			(false, false, true),
 		]
+	);
+}
+
+/// The name is whatever the descriptor's publisher wrote, and the host shows
+/// it beside its own words, so line breaks and bidirectional overrides drop
+/// out and a long name is cut.
+#[test]
+fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
+	let named = |name: String| {
+		let mut descriptor = descriptor_with("testnet", "wss://people.test.invalid");
+		descriptor.name = name;
+		StackImportPrompt::new(&test_stack_pointer(None), &descriptor, "paseo").name
+	};
+
+	assert_eq!(
+		[
+			named(" My\nStack\u{2028}\u{202e}kcats ".to_owned()),
+			named("n".repeat(200)),
+			named("\u{202e} \u{202e}".to_owned())
+		],
+		["MyStackkcats".to_owned(), "n".repeat(MAX_PROMPT_NAME_CHARS), String::new()]
+	);
+}
+
+/// How a store answers.
+#[derive(Clone, Copy)]
+enum Store {
+	Works,
+	WriteFails,
+	WriteHangs,
+	ReadFails,
+	ReadHangs,
+}
+
+/// A core database holding at most one record, which answers as `store` says.
+struct TestRecords {
+	record: Mutex<Option<Vec<u8>>>,
+	store: Store,
+}
+
+impl TestRecords {
+	fn new(store: Store) -> Self {
+		Self { record: Mutex::new(None), store }
+	}
+
+	fn holds_a_record(&self) -> bool {
+		self.record.lock().expect("record mutex poisoned").is_some()
+	}
+}
+
+#[async_trait::async_trait]
+impl StackRecords for TestRecords {
+	async fn read_stack_record(&self, _stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
+		match self.store {
+			Store::ReadFails => Err("database is corrupt".to_owned().into()),
+			Store::ReadHangs => core::future::pending().await,
+			_ => Ok(self.record.lock().expect("record mutex poisoned").clone()),
+		}
+	}
+
+	async fn write_stack_record(
+		&self,
+		_stack_id: &str,
+		record: Vec<u8>,
+		_check: ReplaceCheck,
+	) -> Result<(), GenericError> {
+		match self.store {
+			Store::WriteFails => Err("disk full".to_owned().into()),
+			Store::WriteHangs => core::future::pending().await,
+			_ => {
+				*self.record.lock().expect("record mutex poisoned") = Some(record);
+				Ok(())
+			},
+		}
+	}
+}
+
+/// A stack server that serves `body` for every fetch.
+struct Serving {
+	body: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl StackFetcher for Serving {
+	async fn fetch_stack_descriptor(
+		&self,
+		_request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, GenericError> {
+		Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: self.body.clone() })
+	}
+}
+
+/// The secret of the stack a person imports, another than the bundled one.
+const IMPORTED_SECRET: [u8; 32] = [0x77; 32];
+
+/// Longer than the core waits on a store before it gives up.
+const STORE_WAIT: core::time::Duration = core::time::Duration::from_secs(30);
+
+/// The pointer of the stack a person imports, and its server serving
+/// `descriptor` signed by its publisher.
+fn imported_stack(descriptor: &serde_json::Value) -> (Pointer, Serving) {
+	let bytes = serde_json::to_vec(descriptor).expect("a JSON value serialises");
+	let body = trinity_stack::sign(&bytes, &IMPORTED_SECRET).expect("test descriptor is valid");
+	(test_stack_pointer(Some(&IMPORTED_SECRET)), Serving { body })
+}
+
+/// The descriptor of a stack an app can launch on, whose People chain has the
+/// genesis hash `people`.
+fn launchable(people: [u8; 32]) -> serde_json::Value {
+	with_host_services(published_test_descriptor(1, "first", people), "https://dub.test.invalid/")
+}
+
+/// A build of the signed test stack under `reserved_values` that accepts
+/// imports, and its bundled copy.
+fn build(reserved_values: serde_json::Value) -> (BuildConfig, Vec<u8>) {
+	let (link, bundled) = sign_test_descriptor(&published_test_descriptor(1, "first", [0xa1; 32]));
+	let config = test_build_config(&link, reserved_values, &AppIds::default());
+	let mut config: serde_json::Value =
+		serde_json::from_slice(&config).expect("the test config is JSON");
+	config["imports"] = true.into();
+	let config = BuildConfig::parse(config.to_string().as_bytes()).expect("the test config reads");
+	(config, bundled)
+}
+
+/// Imports the stack serving `descriptor` into `records` in a build under
+/// `reserved_values`. Moves the clock on by [`STORE_WAIT`] if the import is
+/// still out.
+fn import_into(
+	reserved_values: serde_json::Value,
+	descriptor: &serde_json::Value,
+	records: &TestRecords,
+) -> Result<StackImportPrompt, StackImportError> {
+	let (config, bundled) = build(reserved_values);
+	let (pointer, fetcher) = imported_stack(descriptor);
+	let timer = ManualTimer::default();
+	let mut import = Box::pin(config.import_on(&bundled, pointer, records, &fetcher, &timer));
+	if let Some(imported) = import.as_mut().now_or_never() {
+		return imported;
+	}
+	timer.advance(STORE_WAIT);
+	import.now_or_never().expect("the import ends once the wait is over")
+}
+
+/// The person confirms the prompt, and every later start opens the copy the
+/// import stored, so an import that did not store one fails with no prompt.
+/// A store that cannot be read may hold the copy that pinned the stack, so
+/// the import fails there too, and stores no other copy.
+#[test]
+fn a_host_import_fails_with_no_prompt_when_its_store_does() {
+	let descriptor = launchable([0xa1; 32]);
+	let import = |store: Store| {
+		let records = TestRecords::new(store);
+		let imported = import_into(serde_json::json!({ "allowed": false }), &descriptor, &records);
+		(imported.map(|prompt| prompt.name), records.holds_a_record())
+	};
+	let not_stored = |reason: &str| StackImportError::NotStored { reason: reason.to_owned() };
+	let unreadable = |reason: &str| StackImportError::StorageUnavailable {
+		reason: format!("the imported stack's stored copy could not be read: {reason}"),
+	};
+
+	assert_eq!(
+		[
+			import(Store::Works),
+			import(Store::WriteFails),
+			import(Store::WriteHangs),
+			import(Store::ReadFails),
+			import(Store::ReadHangs),
+		],
+		[
+			(Ok("Test".to_owned()), true),
+			(Err(not_stored("disk full")), false),
+			(Err(not_stored("not stored within 30s")), false),
+			(Err(unreadable("database is corrupt")), false),
+			(Err(unreadable("no answer within 5s")), false),
+		]
+	);
+}
+
+/// Opens the imported stack whose stored copy is `descriptor`, in a build under
+/// `reserved_values`, and gives whether it is past its `expiresAt`.
+fn open_stored(
+	reserved_values: serde_json::Value,
+	descriptor: &serde_json::Value,
+) -> Result<bool, StackError> {
+	let (config, _) = build(reserved_values);
+	let (pointer, _) = imported_stack(descriptor);
+	let opened = config.open_imported(pointer, Box::new(holding(descriptor)));
+	futures::executor::block_on(opened).map(|refresh| refresh.status().expired)
+}
+
+/// A store that holds the copy a server serving `descriptor` gives.
+fn holding(descriptor: &serde_json::Value) -> TestRecords {
+	let (pointer, server) = imported_stack(descriptor);
+	let (_, record) = futures::executor::block_on(refresh::fetch_first_copy(
+		pointer,
+		ReservedValuesPolicy::ALLOWED,
+		&server,
+		&ManualTimer::default(),
+		&SystemClock,
+	))
+	.expect("the server serves the stack");
+	TestRecords { record: Mutex::new(Some(record)), store: Store::Works }
+}
+
+/// RFC 3: after `expiresAt` a host stops offering the stack. A fetched copy
+/// past it is refused and stores no record, and so is one already stored,
+/// which the person can still open to finish or switch.
+#[test]
+fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
+	let testnet_build = || serde_json::json!({ "allowed": false });
+	let mut expired = launchable([0xa1; 32]);
+	expired["expiresAt"] = 1.into();
+	let records = TestRecords::new(Store::Works);
+
+	assert_eq!(
+		(
+			import_into(testnet_build(), &expired, &records),
+			records.holds_a_record(),
+			import_into(testnet_build(), &expired, &holding(&expired)),
+			open_stored(testnet_build(), &expired),
+		),
+		(Err(StackImportError::Expired), false, Err(StackImportError::Expired), Ok(true))
+	);
+}
+
+/// A build that allows its own stack reserved values still never runs an
+/// imported stack on them, since it does not know that stack's publisher: a
+/// stack naming the `dot` TLD or one of Polkadot's genesis hashes is refused
+/// when it is imported and when a stored copy names one.
+#[test]
+fn a_build_allowed_reserved_values_runs_no_imported_stack_that_names_one() {
+	let release_build = || serde_json::json!({ "allowed": true });
+	let import = |descriptor: &serde_json::Value| {
+		import_into(release_build(), descriptor, &TestRecords::new(Store::Works))
+			.map(|prompt| prompt.name)
+	};
+	let refused = |error: StackError| Err(StackImportError::Refused { reason: error.to_string() });
+	let reserved_tld = || StackError::ReservedTld { tld: "dot".to_owned() };
+	let on_dot = with_host_services(reserved_test_descriptor(1), "https://dub.test.invalid/");
+
+	assert_eq!(
+		(
+			import(&on_dot),
+			import(&launchable(POLKADOT_PEOPLE_GENESIS)),
+			import(&launchable([0xa1; 32])),
+			open_stored(release_build(), &on_dot),
+		),
+		(
+			refused(reserved_tld()),
+			refused(StackError::ReservedGenesis { genesis_hash: POLKADOT_PEOPLE_GENESIS }),
+			Ok("Test".to_owned()),
+			Err(reserved_tld()),
+		)
 	);
 }

@@ -422,6 +422,7 @@ cfg_select! {
 		pub mod chain;
 		mod chain_runtime;
 		mod dispatcher;
+		mod display_text;
 		mod dotns_views;
 		mod dynamic_vrf;
 		mod evm_contract;

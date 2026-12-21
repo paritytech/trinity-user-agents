@@ -818,8 +818,8 @@ fn a_stack_without_its_relay_names_none() {
 
 /// An imported stack never uses reserved values, whatever the build allows
 /// its own stack, so a link cannot make a host treat someone's chains as
-/// Polkadot. It is held to the build's extra values too, which reserve them
-/// for the build's own stack.
+/// Polkadot. It is held to the build's extra values too, which no stack in
+/// that build may name.
 #[test]
 fn an_imported_stack_never_runs_on_reserved_values() {
 	let tld_refused = |descriptor: serde_json::Value, build: &ReservedValuesPolicy| {
@@ -859,7 +859,7 @@ fn an_imported_stack_never_runs_on_reserved_values() {
 #[test]
 fn a_stacks_storage_name_is_a_fixed_file_name_for_any_id() {
 	assert_eq!(
-		[stack_storage_name("https://stack.test.invalid/stack.json"), stack_storage_name("abc"),],
+		[stack_storage_name("https://stack.test.invalid/stack.json"), stack_storage_name("abc")],
 		[
 			"stack-f3c80d5bebf0a4095681a31ceee4947e".to_string(),
 			"stack-ba7816bf8f01cfea414140de5dae2223".to_string(),

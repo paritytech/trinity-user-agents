@@ -27,7 +27,7 @@ use crate::platform::SigningHostConfig;
 use crate::platform::{
 	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
 	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
-	RuntimeConfigValidationError, Stack, StackRefresh,
+	RuntimeConfigValidationError, Stack, StackImportError, StackRefresh,
 };
 use futures::{
 	channel::mpsc,
@@ -970,7 +970,9 @@ impl WasmPairingHostRuntime {
 
 	/// Build a shared runtime from host-level platform callbacks and host
 	/// config. Resolves once the core has read its stack record from the
-	/// host's core storage, or after a few seconds without it.
+	/// host's core storage, or after a few seconds without it. For an imported
+	/// stack it rejects when no record is stored or it cannot be read in
+	/// those seconds.
 	pub async fn create(
 		callbacks: JsValue,
 		host_config: JsValue,
@@ -1228,17 +1230,15 @@ fn has_trusted_remote_permissions<Role>(runtime: &HostRuntime<Role>, raw_product
 /// Import the stack `stack.imported` links to, before a runtime first runs
 /// it. `callbacks` are the host callbacks a runtime takes: their core storage
 /// keeps the stack's first copy, and their `fetchStackDescriptor` fetches it.
-/// `stack` is `runtimeConfig.stack`. Resolves to `{ kind: "bundled" }` for a
-/// link to the build's own stack, and otherwise to `{ kind: "imported",
-/// prompt: { name, unsigned, localUnencrypted, sharesBundledTld } }`, what the
-/// host shows before the person confirms. Rejects when the build does not
-/// accept imports, or when the stack is unreachable or refused, and then
-/// stores nothing.
+/// `stack` is `runtimeConfig.stack`. `import_stack_from_js` in `wasm/stack.rs`
+/// says what it resolves to and rejects with.
 #[wasm_bindgen(js_name = importStack)]
 pub async fn import_stack(callbacks: JsValue, stack: JsValue) -> Result<JsValue, JsValue> {
 	console_error_panic_hook::set_once();
 	crate::logging::init();
-	let platform = WasmPlatform::from_callbacks(&callbacks)?;
+	let platform = WasmPlatform::from_callbacks(&callbacks).map_err(|error| {
+		stack::import_error(&StackImportError::Invalid { reason: js_to_string(error) })
+	})?;
 	import_stack_from_js(platform, &callbacks, &stack).await
 }
 
@@ -1341,7 +1341,9 @@ impl WasmSigningHostRuntime {
 
 	/// Build a shared signing runtime from host callbacks and host config.
 	/// Resolves once the core has read its stack record from the host's core
-	/// storage, or after a few seconds without it.
+	/// storage, or after a few seconds without it. For an imported stack it
+	/// rejects when no record is stored or it cannot be read in those
+	/// seconds.
 	pub async fn create(
 		callbacks: JsValue,
 		host_config: JsValue,
@@ -1654,10 +1656,11 @@ impl WasmProductRuntime {
 	/// every host capability the [`crate::platform::Platform`] trait set
 	/// requires (camelCase property names; see the source for the full
 	/// list). Resolves once the core has read its stack record from the host's
-	/// core storage, or after a few seconds without it. A product runtime
-	/// built on its own starts from that record but does not refresh the
-	/// descriptor: it has no `stackStatus` or `refreshStack`, and a host
-	/// runtime is what keeps the stack current.
+	/// core storage, or after a few seconds without it. For an imported stack
+	/// it rejects when no record is stored or it cannot be read in those
+	/// seconds. A product runtime built on its own starts from that record but
+	/// does not refresh the descriptor: it has no `stackStatus` or
+	/// `refreshStack`, and a host runtime is what keeps the stack current.
 	pub async fn create(
 		callbacks: JsValue,
 		runtime_config: JsValue,

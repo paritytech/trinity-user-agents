@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use trinity_stack::Descriptor;
 
+use super::AppIds;
 use crate::chain_runtime::encode_hex;
 
 /// A chain of the stack a host runs, as the host's own features keep it.
@@ -13,9 +14,11 @@ use crate::chain_runtime::encode_hex;
 pub struct HostChain {
 	/// The chain's role in the descriptor, such as `People`.
 	pub role: String,
-	/// The id the host and its chain config keep the chain under. It is the id
-	/// the build config's `chainIds` gives the chain's role, such as
-	/// `release-people`, or else `<stack id>/<role>`.
+	/// The id the host and its chain config keep the chain under, as
+	/// [`AppIds::chain_id`] gives it: the id the build config's `chainIds`
+	/// gives the chain's role, such as `release-people`, or else
+	/// `<stack id>/<role>`, or for a stack a person imported a file-safe
+	/// `stack-<hex>` name made from that.
 	pub chain_id: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],
@@ -30,12 +33,8 @@ pub struct HostChain {
 
 impl HostChain {
 	/// The chains `descriptor` names, in its order, for the stack `stack_id`,
-	/// with the ids `chain_ids` gives by role.
-	pub fn of_stack(
-		stack_id: &str,
-		descriptor: &Descriptor,
-		chain_ids: &BTreeMap<String, String>,
-	) -> Vec<Self> {
+	/// with the ids `app_ids` gives by role.
+	pub fn of_stack(stack_id: &str, descriptor: &Descriptor, app_ids: &AppIds) -> Vec<Self> {
 		descriptor
 			.chains
 			.iter()
@@ -43,7 +42,7 @@ impl HostChain {
 				let genesis_hash = chain.genesis();
 				Self {
 					role: chain.role.clone(),
-					chain_id: Self::chain_id_of(stack_id, &chain.role, chain_ids),
+					chain_id: app_ids.chain_id(stack_id, &chain.role),
 					genesis_hash,
 					rpc: chain.rpc.clone(),
 					cache_key: format!(
@@ -54,12 +53,6 @@ impl HostChain {
 				}
 			})
 			.collect()
-	}
-
-	/// The id the chain in `role` of the stack `stack_id` is kept under, with
-	/// the ids `chain_ids` gives by role, as [`Self::chain_id`] says.
-	pub fn chain_id_of(stack_id: &str, role: &str, chain_ids: &BTreeMap<String, String>) -> String {
-		chain_ids.get(role).cloned().unwrap_or_else(|| format!("{stack_id}/{role}"))
 	}
 }
 

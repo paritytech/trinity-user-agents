@@ -396,7 +396,7 @@ impl StackSource {
 				Err(error)
 			},
 			Err(error) => {
-				tracing::warn!("fetching the stack descriptor again: {error}");
+				tracing::warn!("the stored stack descriptor cannot run: {error}");
 				Ok(None)
 			},
 		}

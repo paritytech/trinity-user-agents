@@ -105,8 +105,10 @@ The design has five parts:
   refuses them together with `allowed: true`.
 - `imports` is optional, false when absent, and says whether the build runs a stack a person imports from a link, as
   [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. An imported stack never uses reserved
-  values and gets none of the config's `chainIds` or `paymentAssetIds`, which describe the build's own stack. A link to
-  the build's own stack opens that stack in every build, whatever `imports` says.
+  values and gets none of the config's `chainIds` or `paymentAssetIds`, which describe the build's own stack. Its
+  chains are kept under `stack_storage_name` of the stack's id and the role joined by `/`, a `stack-` name that is safe
+  in a file name, since an unsigned stack's id is its URL. A link to the build's own stack opens that stack in every
+  build, whatever `imports` says.
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
   their chain config and stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
@@ -157,7 +159,7 @@ includes the configs and every copy the core pins a stack to, such as `polkadot.
 The mainnet-fork build is Safetynet ([#2424](https://github.com/paritytech/trinity-user-agents/issues/2424)). Its stack,
 polkadot-test, is a Polkadot fork that the PreviewNet Engine publishes at `polkadot-test.substrate.dev`. We add its
 config once [#2442](https://github.com/paritytech/trinity-user-agents/pull/2442) adds polkadot-test to
-`known-stacks.json`, and until then Safetynet uses the nightly config.
+`known-stacks.json`, and until then Safetynet uses the nightly config, so it accepts imported stacks.
 
 The setting and its default config in each build system:
 
@@ -184,8 +186,8 @@ refresh goes through a review is up to PCF.
 ## What each host does
 
 The core takes the config and the descriptor as byte arrays in `BundledStack`, which a host passes in its runtime config
-and to `Stack.openBundled`. Once a person imports a stack, the same value also carries that stack's link. It reads the config with `BuildConfig` in `truapi`
-([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
+and to `Stack.openBundled`. Once a person imports a stack, the same value also carries that stack's link. It reads the
+config with `BuildConfig` in `truapi` ([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
