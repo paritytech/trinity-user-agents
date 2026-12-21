@@ -146,28 +146,31 @@ pub fn light_client_chains(descriptor: &Descriptor) -> impl Iterator<Item = &Cha
 
 /// Whether `stack` and `other` agree in every field the CLI or the core reads
 /// apart from the light specs: `id`, which is the product namespace, the TLD,
-/// `generation`, the `dub`, `turn` and `ipfs-gateway` services,
-/// `dotns.popController`, `contracts`, and the genesis hash and full `rpc`
-/// list of People, Asset Hub and Bulletin. The full lists are compared because
-/// the Polkadot fork check contacts every node the reference lists for a
-/// chain. A light spec is left out because a relay's
+/// `generation`, the `dub`, `turn`, `ipfs-gateway` and `hop` services,
+/// `dotns.popController`, `contracts`, and the role, genesis hash and full
+/// `rpc` list of every chain, in the descriptor's order. The full lists are
+/// compared because the Polkadot fork check contacts every node the reference
+/// lists for a chain. A light spec is left out because a relay's
 /// rotates with every fresh checkpoint and the light client fetches the one
 /// the descriptor names itself. So are the other fields the core pins for a
 /// stack its build allows reserved values, such as `assets` and `coinage`,
 /// which [`bundles_same`] compares.
 pub fn reads_same(stack: &Descriptor, other: &Descriptor) -> bool {
-	fn role_chain<'a>(descriptor: &'a Descriptor, role: &str) -> Option<([u8; 32], &'a [String])> {
-		descriptor.chain(role).map(|chain| (chain.genesis(), chain.rpc.as_slice()))
+	fn chains(descriptor: &Descriptor) -> impl Iterator<Item = (&str, [u8; 32], &[String])> {
+		descriptor
+			.chains
+			.iter()
+			.map(|chain| (chain.role.as_str(), chain.genesis(), chain.rpc.as_slice()))
 	}
 	stack.id == other.id &&
 		stack.tld == other.tld &&
 		stack.generation == other.generation &&
-		["dub", "turn", "ipfs-gateway"]
+		["dub", "turn", "ipfs-gateway", "hop"]
 			.into_iter()
 			.all(|kind| stack.service(kind) == other.service(kind)) &&
 		stack.dotns_address("popController") == other.dotns_address("popController") &&
 		stack.contracts == other.contracts &&
-		ROLE_NAMES.iter().all(|role| role_chain(stack, role) == role_chain(other, role))
+		chains(stack).eq(chains(other))
 }
 
 /// Whether a bundled copy of `stack` can stay in place of `other`: they
