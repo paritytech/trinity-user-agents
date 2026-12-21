@@ -8,7 +8,7 @@ import Keystore_iOS
 import Foundation_iOS
 import TrUAPIHost
 
-protocol ChatEngineProtocol {
+protocol ChatEngineProtocol: ChatOutboxActions {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<ChatFeed>
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
     func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
@@ -69,6 +69,17 @@ final class ChatEngine {
     let logger: LoggerProtocol
     let roomStoreProvider: ProductChatStoreProvider
     let productKeptScreen = ProductKeptScreen()
+
+    var rustRoomRef: ProductRoomRef? {
+        guard
+            roomStoreProvider.isRustRoom(chatId),
+            let productId = chatId.extensionId,
+            let roomId = chatId.roomId
+        else {
+            return nil
+        }
+        return ProductRoomRef(productId: productId, roomId: roomId)
+    }
 
     init(
         chatId: Chat.Id,
@@ -407,17 +418,6 @@ private extension ChatEngine {
             processingHistoryRepository: historyRepository,
             logger: logger
         )
-    }
-
-    var rustRoomRef: ProductRoomRef? {
-        guard
-            roomStoreProvider.isRustRoom(chatId),
-            let productId = chatId.extensionId,
-            let roomId = chatId.roomId
-        else {
-            return nil
-        }
-        return ProductRoomRef(productId: productId, roomId: roomId)
     }
 
     func sendUserMessage(_ content: Chat.LocalMessage.Content, to ref: ProductRoomRef) async throws {

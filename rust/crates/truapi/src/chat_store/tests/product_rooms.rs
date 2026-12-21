@@ -2,6 +2,7 @@
 //! database, its open screen shows what the product gives, and the user's
 //! actions go to the product only while the room keeps its messages there.
 
+mod outbox;
 mod ownership;
 mod recovery;
 mod worker;
@@ -31,6 +32,7 @@ use crate::{
 	chat_store::product_rooms::{
 		ProductRoomEvent, WindowCacheEntry, WindowLimits, open_product_room,
 	},
+	host_logic::chat_rooms::{ChatOutboxFailure, ChatOutboxStatus, ChatOutboxStep},
 	platform::HostInfo,
 	runtime::{ChatUserActionLink, ChatUserActions, RuntimeServices, WorkerHold},
 	test_support::{self, wait_until},
@@ -72,5 +74,6 @@ mod routing;
 mod window;
 
 use self::fixtures::{
-	contact, finish, kept_room, key, open, page, room_services, wait_for_page_and_action,
+	contact, finish, kept_room, key, open, page, room_services, shown_outbox,
+	wait_for_page_and_action,
 };

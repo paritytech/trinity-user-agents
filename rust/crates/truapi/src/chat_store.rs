@@ -1,9 +1,10 @@
 //! Dedicated Rust-owned chat storage over SQLite.
 //!
-//! The store owns product-room lifecycle, declarations, messages, reactions
-//! and the feed update transaction. It uses its own SQLite file with its own
-//! migrations, opened by the app and supplied by path through the native host
-//! configuration. The core database (`core.sqlite3`) keeps no chat tables.
+//! The store owns product-room lifecycle, declarations, messages, reactions,
+//! the feed update transaction and the outbox of the user's sends. It uses its
+//! own SQLite file with its own migrations, opened by the app and supplied by
+//! path through the native host configuration. The core database
+//! (`core.sqlite3`) keeps no chat tables.
 //!
 //! Product rooms are keyed by `(product_id, room_id)`. A chat key is stored on
 //! each room and namespaces product-pushed message ids; a `ChatExtension:`
@@ -25,13 +26,25 @@ mod feed;
 mod import;
 mod migration;
 mod native;
+mod outbox;
 mod product_rooms;
 mod queries;
 mod registration;
 mod rooms;
 mod user_actions;
 
+use std::{
+	collections::{BTreeSet, HashMap},
+	sync::{Arc, Mutex, Weak},
+};
+
+use error::OperationError;
+use futures::channel::mpsc;
 pub use migration::CHAT_SCHEMA_VERSION;
+pub use outbox::{
+	ChatOutboxNext, ChatOutboxRoom, ChatOutboxSession, FailureAction, OutboxDispatch, OutboxSender,
+};
+use parity_scale_codec::Encode;
 pub use product_rooms::{
 	NativeProductRoom, NativeProductRoomActionOutcome, NativeProductRoomEdge,
 	NativeProductRoomMessage, NativeProductRoomObserver, NativeProductRoomPage,
@@ -39,13 +52,7 @@ pub use product_rooms::{
 	ProductRoomActionAnswer, ProductRoomHub, ProductRoomLink, ProductRoomPageAnswer,
 	ProductRoomReactionsAnswer, ProductRoomRoutes,
 };
-
-use std::{
-	collections::HashMap,
-	sync::{Arc, Mutex, Weak},
-};
-
-use futures::channel::mpsc;
+use product_rooms::{ProductRoomEvent, ProductRoomKey};
 use rusqlite::Connection;
 use tokio::sync::watch;
 use truapi::latest::{
@@ -56,13 +63,11 @@ use truapi::latest::{
 use crate::{
 	CancellationToken, NativeSubscription, ProductId,
 	host_logic::{
-		chat_rooms::{ChatHostRoomSupport, ChatMessageAuthor},
+		chat_rooms::{ChatHostRoomSupport, ChatMessageAuthor, ChatOutboxStatus},
 		session::SessionState,
 	},
 	store::Db,
 };
-use error::OperationError;
-use product_rooms::{ProductRoomEvent, ProductRoomKey};
 
 /// A user action the core sends to the product of a room registered for user
 /// actions, with what the store undoes when the product refuses it.
@@ -87,12 +92,13 @@ struct UserActionOrigin {
 	owner: i64,
 	session: Option<CancellationToken>,
 	worker: Option<watch::Receiver<Option<u64>>>,
+	outbox: Option<Weak<ChatOutboxSession>>,
 }
 
 #[derive(Debug)]
 enum PendingUndo {
 	Direct(ChatActionUndo),
-	Tracked(Arc<()>),
+	Tracked(Arc<UserActionOrigin>),
 }
 
 /// What refusing a user action undoes in the store.
@@ -125,7 +131,7 @@ struct ActedMessage {
 }
 
 /// The body, edit mark and earlier revision of a message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, parity_scale_codec::Decode)]
 struct StoredRevision {
 	body: Vec<u8>,
 	edited_at: Option<u64>,
@@ -137,7 +143,7 @@ struct StoredRevision {
 /// runtime another one replaced. Dropping the action expires its ticket.
 #[derive(Default)]
 struct PendingUndos {
-	reactions: Vec<(Weak<()>, ChatActionUndo)>,
+	reactions: Vec<(Weak<UserActionOrigin>, ChatActionUndo)>,
 	edits: Vec<PendingEdits>,
 }
 
@@ -154,7 +160,7 @@ struct PendingEdits {
 
 /// One edit of the user and what the product said about it.
 struct PendingEdit {
-	ticket: Weak<()>,
+	ticket: Weak<UserActionOrigin>,
 	body: Vec<u8>,
 	edited_at: u64,
 	verdict: EditVerdict,
@@ -320,6 +326,11 @@ pub struct NativeChatMessage {
 	pub reactions: Vec<ChatReactionSummary>,
 	/// The single earlier revision kept for an edited message.
 	pub revision: Option<NativeChatRevision>,
+	/// What the outbox of the signed-in account says of a message of the user
+	/// the product does not have yet: on its way, or failed and what the user
+	/// can do about it. `None` for every other message.
+	#[uniffi(default)]
+	pub outbox: Option<ChatOutboxStatus>,
 }
 
 /// One product room as native readers draw it.
@@ -564,9 +575,10 @@ pub struct NativeChatStore {
 /// Open or create the chat database at `path`, applying its migrations. The
 /// app calls this once for its own process; light readers never migrate.
 ///
-/// A message of the user still `Preparing` was on its way to the product when
-/// the app last stopped, and nothing sends it any more, so the store marks it
-/// `Failed` here.
+/// A message of the user still `Preparing` that the outbox does not hold was
+/// on its way to the product when the app last stopped, and nothing sends it
+/// any more, so the store marks it `Failed` here. A message the outbox holds
+/// goes again.
 #[uniffi::export]
 pub fn open_chat_store(path: String) -> Result<Arc<NativeChatStore>, ChatStoreError> {
 	native::open_chat_store(path)
@@ -863,6 +875,56 @@ impl NativeChatStore {
 			.remove_user_reaction(&product_id, &room_id, &message_id, &emoji)
 			.await
 	}
+
+	/// Send a failed message of the user again under its id, when its
+	/// outbox status says it is `retryable`. Answers whether it goes again.
+	/// It shows `Preparing` until the product has it.
+	///
+	/// Only the signed-in account's messages go again: with no account signed
+	/// in, it answers `false`.
+	pub async fn retry_outbox_message(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store
+			.act_on_failure(product_id, room_id, message_id, outbox::FailureAction::Retry)
+			.await
+	}
+
+	/// Send stale text as a new message on the current room's terms.
+	///
+	/// Uses the latest text, without a quote. The new message replaces the
+	/// failed one atomically. Returns false for another account, a message
+	/// that is no longer stale or a body other than text.
+	pub async fn resend_stale_text(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store
+			.act_on_failure(product_id, room_id, message_id, outbox::FailureAction::SendAsNew)
+			.await
+	}
+
+	/// Drop a failed message of the user: the user gave it up. Answers
+	/// whether it was dropped. A message on its way stays. A product can still
+	/// deliver a discarded message if its answer was lost.
+	///
+	/// Only the signed-in account's messages go: with no account signed in,
+	/// it answers `false`.
+	pub async fn discard_outbox_message(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		message_id: String,
+	) -> Result<bool, ChatStoreError> {
+		self.store
+			.act_on_failure(product_id, room_id, message_id, outbox::FailureAction::Discard)
+			.await
+	}
 }
 
 struct RevisionWatch {
@@ -891,6 +953,8 @@ struct Shared {
 	/// installed itself last, until it stops. Without one, no room takes the
 	/// user-action route.
 	routes: Mutex<ChatRoutes>,
+	/// Claimed changes that have not reached a Worker call in this process.
+	undispatched: Mutex<BTreeSet<i64>>,
 	/// Who hears the refusals of each room while the user has it open.
 	refusals: Mutex<Vec<RefusalSubscription>>,
 }
@@ -900,6 +964,7 @@ struct Shared {
 #[derive(Default)]
 struct ChatRoutes {
 	owner: Option<UserActionOwner>,
+	outbox_session: Option<Weak<ChatOutboxSession>>,
 	declarations: HashMap<ProductRoomKey, Weak<CancellationToken>>,
 	/// The rooms whose product keeps their messages, in memory only.
 	product_rooms: ProductRoomRoutes,
@@ -1014,13 +1079,7 @@ impl SqliteChatStore {
 	}
 
 	fn action_origin(&self, product: &ProductId, room: &str) -> Option<UserActionOrigin> {
-		let routes = self.lock_routes();
-		let owner = routes.owner.as_ref()?;
-		Some(UserActionOrigin {
-			owner: owner.id,
-			session: owner.session.lifetime(),
-			worker: owner.worker(product, room),
-		})
+		UserActionOrigin::capture(self, Some((product, room)))
 	}
 
 	async fn read<T, F>(&self, f: F) -> Result<T, ChatStoreError>

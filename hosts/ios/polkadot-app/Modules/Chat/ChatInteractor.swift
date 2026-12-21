@@ -145,6 +145,7 @@ private extension ChatInteractor {
                     guard let model = await self?.state.onMessagesUpdate(
                         feed.messages,
                         paging: feed.paging,
+                        failedSends: feed.failedSends,
                         replyPreviews: feed.replyPreviews,
                         keptByProduct: feed.keptByProduct,
                         isReady: feed.isReady,

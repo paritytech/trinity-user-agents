@@ -12,10 +12,13 @@ impl ChatUserActionLink for ScriptedWorker {
 	fn user_action(
 		&self,
 		request: latest::ProductChatUserActionRequest,
-		_session: CancellationToken,
+		session: CancellationToken,
 	) -> BoxFuture<'static, Answer> {
 		let worker = self.clone();
 		Box::pin(async move {
+			if session.is_cancelled() {
+				return Err(CallError::Denied);
+			}
 			let (answer, answered) = oneshot::channel();
 			// The answer slot exists before the test can see the request.
 			worker.answers.lock().unwrap().push(answer);

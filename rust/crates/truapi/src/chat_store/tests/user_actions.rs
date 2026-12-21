@@ -29,8 +29,7 @@ fn registered_room()
 			ROOM,
 			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
-			Some(1),
-			|| true
+			RegisteringWorker { connection: Some(1), connected: || true, registered: || {} },
 		)),
 		Ok(REGISTERED)
 	);
@@ -288,6 +287,47 @@ fn refused_edits_return_to_the_last_body_the_product_took() {
 		(&shown.body, shown.edited_at, &shown.revision),
 		(&ChatMessageBody::Text { text: "text of m1".into() }, None, &None)
 	);
+}
+
+#[test]
+fn a_new_owner_sees_only_settled_rows_in_history_search_and_room_previews() {
+	let (_dir, store, ctx, mut actions) = registered_room();
+	for id in ["visible", "first", "second"] {
+		send(&store, &ctx, id);
+	}
+	for action in handed(&mut actions) {
+		block_on(store.settle_user_action(action, ChatUserActionVerdict::Accepted)).unwrap();
+	}
+	for id in ["first", "second"] {
+		block_on(store.edit_user_message(
+			&ctx.product_id,
+			ROOM,
+			id,
+			ChatMessageBody::Text { text: "private draft".into() },
+			Some(10),
+		))
+		.unwrap();
+	}
+	let edits = handed(&mut actions);
+	assert_eq!(edits.len(), 2);
+	let assert_visible = |count, drafts, last: &str| {
+		let history = messages(&store, &ctx, ROOM);
+		let found = block_on(store.search_messages(&ctx.product_id, "private", 10)).unwrap();
+		let preview = room(&store, &ctx, ROOM).unwrap().last_message.unwrap();
+		let rooms = block_on(store.list_rooms(&ctx.product_id)).unwrap();
+		assert_eq!(
+			(history.len(), found.len(), preview.message_id.as_str()),
+			(count, drafts, last)
+		);
+		assert_eq!(rooms[0].last_message.as_ref(), Some(&preview));
+	};
+	assert_visible(3, 2, "second");
+	store.install_user_actions(Box::new(Some), signed_in(), ProductRoomRoutes::default());
+	assert_visible(1, 0, "visible");
+	for edit in edits {
+		block_on(store.settle_user_action(edit, refused())).unwrap();
+	}
+	assert_visible(3, 0, "second");
 }
 
 #[test]
@@ -781,14 +821,18 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	let owner = store.user_action_owner().unwrap();
 	let (started, release) = pause_next_commit(&store);
+	let (wake, notified) = sync::mpsc::channel();
 	block_on(async {
 		let mut registration = Box::pin(store.register_worker(
 			&ctx.product_id,
 			ROOM,
 			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
-			Some(9),
-			|| true,
+			RegisteringWorker {
+				connection: Some(9),
+				connected: || true,
+				registered: move || wake.send(()).unwrap(),
+			},
 		));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration waits for COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("registration reached COMMIT");
@@ -804,6 +848,9 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 		drop(registration);
 		release.send(()).unwrap();
 		assert_eq!(send.await.unwrap().route, NativeChatSendRoute::UserAction);
+		notified
+			.try_recv()
+			.expect("the durable sender wakes even if the registrar dropped");
 		let action = handed(&mut actions).pop().unwrap();
 		let answer = store.start_user_action(&action, |id| Some(Box::pin(future::ready(id)))).await;
 		assert_eq!(answer.expect("the committed registration selects a Worker").await, 9);
@@ -835,8 +882,11 @@ fn a_worker_that_disconnects_during_commit_keeps_the_last_registration_or_none()
 				ROOM,
 				store.registration_scope(&ctx.product_id, ROOM),
 				owner,
-				Some(2),
-				move || !linked.is_cancelled(),
+				RegisteringWorker {
+					connection: Some(2),
+					connected: move || !linked.is_cancelled(),
+					registered: || panic!("a disconnected Worker cannot wake the outbox"),
+				},
 			));
 			assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
 			started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
@@ -878,8 +928,11 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 			ROOM,
 			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
-			Some(2),
-			move || !linked.is_cancelled(),
+			RegisteringWorker {
+				connection: Some(2),
+				connected: move || !linked.is_cancelled(),
+				registered: || panic!("a disconnected Worker cannot wake the outbox"),
+			},
 		));
 		assert!(futures::poll!(&mut registration).is_pending(), "registration awaits COMMIT");
 		started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
@@ -931,8 +984,11 @@ fn a_registration_whose_restore_fails_does_not_route_the_room() {
 		ROOM,
 		store.registration_scope(&ctx.product_id, ROOM),
 		owner,
-		Some(8),
-		move || connected.swap(false, Ordering::SeqCst),
+		RegisteringWorker {
+			connection: Some(8),
+			connected: move || connected.swap(false, Ordering::SeqCst),
+			registered: || panic!("a failed registration cannot wake the outbox"),
+		},
 	));
 	assert!(matches!(registration, Err(ChatStoreError::Database { .. })), "{registration:?}");
 
@@ -1095,8 +1151,11 @@ fn a_registration_waiting_behind_a_redeclaration_cannot_register_the_new_room() 
 			ROOM,
 			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
-			Some(2),
-			|| true
+			RegisteringWorker {
+				connection: Some(2),
+				connected: || true,
+				registered: || panic!("a stale registration cannot wake the outbox"),
+			},
 		));
 		assert!(
 			futures::poll!(&mut registration).is_pending(),
@@ -1112,6 +1171,55 @@ fn a_registration_waiting_behind_a_redeclaration_cannot_register_the_new_room() 
 		"the product registers the new declaration itself"
 	);
 	assert!(handed(&mut actions).is_empty(), "no action reaches the Worker");
+}
+
+#[test]
+fn cancelling_a_receipt_at_commit_still_confirms_the_product_window() {
+	use crate::test_support;
+
+	let (_dir, _path, store) = open_store();
+	let ctx = product_ctx(PRODUCT);
+	let config = ChatRoomConfig { product_source: true, reaction_details: false };
+	create_room(&store, &ctx, ROOM, config).unwrap();
+	let login = signed_in();
+	let account = login.current().unwrap().public_key;
+	let before = block_on(store.commit_revision()).unwrap();
+	let _binding = store.bind_outbox(login, &Spawner::for_test());
+	test_support::wait_until(
+		|| block_on(store.commit_revision()).unwrap() > before,
+		"the initial account refresh completed",
+	);
+	let entry = block_on(store.enqueue_product_message(
+		&account,
+		&ctx.product_id,
+		ROOM,
+		ChatMessageBody::Text { text: "pending".into() },
+		None,
+	))
+	.unwrap();
+	let key = ProductRoomKey { product_id: ctx.product_id.clone(), room_id: ROOM.into() };
+	let mut events = store.product_rooms().open(key, Arc::default());
+	let (started, release) = pause_next_commit(&store);
+	let update = ChatFeedUpdate::StatusChanged {
+		message_id: entry.message_id.clone(),
+		status: ChatMessageStatus::Delivered,
+	};
+	block_on(async {
+		let request = HostChatUpdateFeedRequest { room_id: ROOM.into(), update };
+		let mut receipt = Box::pin(store.update_feed_atomic(&ctx, request));
+		assert!(futures::poll!(&mut receipt).is_pending(), "the receipt awaits COMMIT");
+		started.recv_timeout(COMMIT_TIMEOUT).expect("the receipt reached COMMIT");
+		drop(receipt);
+		release.send(()).unwrap();
+		drop(store.user_action_order.lock().await);
+	});
+	let mut confirmed = entry.pending_message();
+	confirmed.status = ChatMessageStatus::Delivered;
+	assert_eq!(
+		events.try_recv(),
+		Ok(ProductRoomEvent::Feed(Box::new(ChatFeedUpdate::New(confirmed))))
+	);
+	assert!(block_on(store.outbox_rooms(&account)).unwrap().is_empty(), "no replay after receipt");
 }
 
 #[test]

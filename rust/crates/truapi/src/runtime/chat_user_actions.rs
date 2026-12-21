@@ -23,11 +23,11 @@
 //! action never reaches a Worker of the runtime it replaced. The replaced
 //! runtime settles the actions it already sent and refuses those it has not.
 //!
-//! Nothing here keeps an action across a restart or sends it a second time. A
-//! new message whose answer is lost is marked `Failed`, which a later receipt
-//! still moves on; an edit or a reaction whose answer is lost stays. The log
-//! names the outcome, never what the user wrote.
+//! The signed-in session's outbox keeps sends and changes to pending messages
+//! across restarts. Only a new message retries an ambiguous result. Other
+//! actions use the one-shot queue.
 
+mod outbox;
 mod product_rooms;
 mod queue;
 mod workers;
@@ -49,8 +49,9 @@ use truapi::{CallError, CancellationToken, ProductId, latest};
 
 use crate::{
 	Spawner,
-	chat_store::{PendingChatUserAction, ProductRoomActionAnswer, SqliteChatStore},
+	chat_store::{ChatOutboxRoom, PendingChatUserAction, ProductRoomActionAnswer, SqliteChatStore},
 	host_internal::chat_store::ProductRequestOrigin,
+	host_logic::session::SessionState,
 	platform::ChatFieldError,
 	runtime::{RuntimeServices, WorkerHold},
 	time::Timer,
@@ -62,7 +63,6 @@ use crate::{
 const WORKER_READY_LIMIT: Duration = Duration::from_secs(30);
 
 const SEND_LIMIT: Duration = Duration::from_secs(30);
-
 const ACTION_LIMIT: Duration = Duration::from_secs(10);
 
 /// Sends user actions to one product Worker.
@@ -115,12 +115,14 @@ pub struct ChatUserActions {
 	/// The actions of each product not yet sent, in the order the user made
 	/// them. A product has an entry while a task sends its actions.
 	queues: Mutex<HashMap<ProductId, VecDeque<QueuedAction>>>,
+	room_gates: Mutex<HashMap<ChatOutboxRoom, Weak<async_lock::Mutex<()>>>>,
 }
 
 /// The store whose user actions this runtime sends, and its ownership of
 /// them.
 struct Installed {
 	store: Arc<SqliteChatStore>,
+	session: Arc<SessionState>,
 	owner: i64,
 	retired: CancellationToken,
 }

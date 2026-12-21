@@ -17,8 +17,11 @@ use truapi::latest::{
 use super::{dao::product_chat_key, error::store_error, *};
 use crate::{
 	ProductId, Spawner,
-	host_internal::chat_store::UserActionStore,
-	host_logic::chat_rooms::{ChatMessageAuthor, chat_stored_message_id, encode_chat_room_preview},
+	host_internal::chat_store::{RegisteringWorker, UserActionStore},
+	host_logic::{
+		chat_rooms::{ChatMessageAuthor, chat_stored_message_id, encode_chat_room_preview},
+		session::SessionInfo,
+	},
 	platform::{
 		ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, ProductContext,
 	},
@@ -26,6 +29,7 @@ use crate::{
 
 const ROOM: &str = "lobby";
 
+mod outbox;
 mod product_rooms;
 mod user_actions;
 
@@ -37,6 +41,6 @@ mod rooms;
 
 use fixtures::{
 	create_room, deleted, edited, imported_message, imported_room, message, messages, new_message,
-	new_reply, open_store, placed, product_ctx, removed, replaced, room, room_preview,
-	room_request, signed_in, stored_id, update,
+	new_reply, open_store, outbox_session, placed, product_ctx, removed, replaced, room,
+	room_preview, room_request, signed_in, stored_id, update,
 };

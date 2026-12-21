@@ -12,12 +12,16 @@ import type {
   VersionedProductChatQueryError,
 } from "@parity/truapi";
 import { err, ok, type Result } from "neverthrow";
+import { RecentIds, type SentStorage } from "./sent-ids";
 import {
   PEER,
   USER_ACTIONS_ROOM_SOURCE,
   feedUpdate,
   peerEvent,
   refuse,
+  tooLong,
+  tooLongForPeer,
+  unreachable,
   type PeerEvent,
   type PeerLink,
   type UserActionAnswer,
@@ -32,6 +36,10 @@ import {
 // unread badge itself.
 export const PRODUCT_KEPT_ROOM_SOURCE = `${USER_ACTIONS_ROOM_SOURCE}-product`;
 const ROOM_NAME = "TrUAPI Playground · product conversation";
+// Product-scoped local storage key for the ids of the messages of the user
+// the worker handed to the other device in this room.
+export const PRODUCT_SENT_STORAGE_KEY =
+  "truapi-playground.product-conversation.sent";
 // A message of the user that moves the messages of the room, to test how a
 // host follows the move while the room is open: `!source host` or
 // `!source product`.
@@ -70,6 +78,17 @@ interface Kept {
   message: ChatMessage;
 }
 
+/**
+ * The worker of one device in a conversation whose product keeps the
+ * messages.
+ *
+ * The history lives in memory for the worker's life, so a worker that starts
+ * again begins with an empty one. It remembers recent sends and deletions
+ * in product storage, subject to the limits of `RecentIds`. Its answer is the
+ * message the product keeps; a message the restart took from the history is
+ * kept again from the repeat, under its id and time, rather than acknowledged
+ * as if the product still had it.
+ */
 export class ProductKeptRoom {
   readonly #chat: ProductKeptChat;
   readonly #peer: PeerLink;
@@ -79,10 +98,24 @@ export class ProductKeptRoom {
   #keepsMessages = true;
   readonly #history: Kept[] = [];
   #nextSeq = 1;
+  readonly #sent: RecentIds;
+  readonly #deleted: RecentIds;
 
-  constructor(options: { chat: ProductKeptChat; peer: PeerLink }) {
+  constructor(options: {
+    chat: ProductKeptChat;
+    peer: PeerLink;
+    storage?: SentStorage;
+  }) {
     this.#chat = options.chat;
     this.#peer = options.peer;
+    this.#sent = new RecentIds({
+      storage: options.storage,
+      key: PRODUCT_SENT_STORAGE_KEY,
+    });
+    this.#deleted = new RecentIds({
+      storage: options.storage,
+      key: "truapi-playground.product-conversation.deleted",
+    });
   }
 
   /**
@@ -100,6 +133,8 @@ export class ProductKeptRoom {
       );
     }
     this.#roomId = created.value.roomId;
+    await this.#sent.recall(this.#roomId);
+    await this.#deleted.recall(this.#roomId);
     this.#chat.onMessagesQuery((request) => this.page(request));
     this.#chat.onUserAction((request) => this.answer(request));
     this.#peer.onEvent((event) => void this.#receive(event));
@@ -150,8 +185,8 @@ export class ProductKeptRoom {
       return refuse({ tag: "NotAvailable" });
     }
     if (event.kind === "status") return this.#seen(target);
-    if (!(await this.#hand(event))) return unreachable();
-    this.#apply(event, USER);
+    if (!(await this.#hand(event))) return unreachable(event);
+    await this.#apply(event, USER);
     await this.#showPreview();
     return ok({ tag: "Acknowledged" });
   }
@@ -220,11 +255,24 @@ export class ProductKeptRoom {
     // The host asked again for a message the product keeps already.
     if (kept)
       return ok({ tag: "MessageCreated", value: this.#quoting(kept.message) });
+    if (this.#deleted.has(event.messageId)) {
+      return ok({ tag: "Acknowledged" });
+    }
+    // An earlier worker handed it on, and its history went with it: keep it
+    // again, so the user's message does not vanish, without handing it on.
+    if (this.#sent.has(event.messageId)) {
+      return this.#created(this.#keep(event, USER, "Sent"));
+    }
     if (event.replyTo && !this.#find(event.replyTo)) {
       return refuse({ tag: "UnknownMessage" });
     }
-    if (!(await this.#hand(event))) return unreachable();
-    const message = this.#keep(event, USER, "Sent");
+    if (tooLongForPeer(event.text)) return tooLong();
+    if (!(await this.#hand(event))) return unreachable(event);
+    await this.#sent.record(event.messageId);
+    return this.#created(this.#keep(event, USER, "Sent"));
+  }
+
+  async #created(message: ChatMessage): Promise<UserActionAnswer> {
     await this.#showPreview();
     return ok({ tag: "MessageCreated", value: this.#quoting(message) });
   }
@@ -245,7 +293,7 @@ export class ProductKeptRoom {
         messageId: message.messageId,
         status: "Read",
       };
-      if (!(await this.#hand(receipt))) return unreachable();
+      if (!(await this.#hand(receipt))) return unreachable(receipt);
       message.status = "Read";
     }
     for (const kept of upTo) {
@@ -278,7 +326,12 @@ export class ProductKeptRoom {
     if (!roomId) return;
     let update = feedUpdate(event);
     if (event.kind === "message") {
-      if (this.#find(event.messageId)) return;
+      if (this.#deleted.has(event.messageId)) return;
+      // The other device sent it again, so its receipt may not have arrived.
+      if (this.#find(event.messageId)) {
+        await this.#delivered(event.messageId);
+        return;
+      }
       update = {
         tag: "New",
         value: this.#quoting(this.#keep(event, PEER, "Delivered")),
@@ -295,7 +348,7 @@ export class ProductKeptRoom {
         );
         return;
       }
-      this.#apply(event, PEER);
+      await this.#apply(event, PEER);
     }
     if (this.#keepsMessages) {
       const shown = await this.#chat.updateFeed({ roomId, update });
@@ -307,20 +360,18 @@ export class ProductKeptRoom {
       }
       await this.#showPreview();
     }
-    if (event.kind === "message") {
-      await this.#peer
-        .send({
-          kind: "status",
-          messageId: event.messageId,
-          status: "Delivered",
-        })
-        .catch((error: unknown) =>
-          console.error(
-            "product conversation room: delivery receipt not sent",
-            error,
-          ),
-        );
-    }
+    if (event.kind === "message") await this.#delivered(event.messageId);
+  }
+
+  async #delivered(messageId: string): Promise<void> {
+    await this.#peer
+      .send({ kind: "status", messageId, status: "Delivered" })
+      .catch((error: unknown) =>
+        console.error(
+          "product conversation room: delivery receipt not sent",
+          error,
+        ),
+      );
   }
 
   /**
@@ -379,10 +430,10 @@ export class ProductKeptRoom {
   }
 
   /** Change a kept message as `event`, made by `participant`, says. */
-  #apply(
+  async #apply(
     event: Exclude<PeerEvent, { kind: "message" }>,
     participant: string,
-  ): void {
+  ): Promise<void> {
     const kept = this.#find(event.messageId);
     if (!kept) return;
     const { message } = kept;
@@ -406,7 +457,7 @@ export class ProductKeptRoom {
         return;
       case "delete":
         this.#history.splice(this.#history.indexOf(kept), 1);
-        return;
+        return this.#deleted.record(event.messageId);
     }
   }
 
@@ -529,11 +580,4 @@ function refusesConfig(
   return (
     error.tag === "Domain" && error.value.value.tag === "UnsupportedConfig"
   );
-}
-
-function unreachable(): UserActionAnswer {
-  return refuse({
-    tag: "Rejected",
-    value: { reason: "The other device is not reachable." },
-  });
 }

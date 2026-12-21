@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::{future, future::Either};
 use tokio::sync::Notify;
-use truapi::{CallError, ProductId, latest};
+use truapi::{CallError, CancellationToken, ProductId, latest};
 
 use super::{
 	ChatUserActionLink, ChatUserActions, Installed, ProductRoomRoute, QueuedAction, WorkerLink,
@@ -14,7 +14,9 @@ use super::{
 use crate::{
 	Spawner,
 	chat_store::{ProductRoomRoutes, SqliteChatStore, UserActionRegistration, UserActionSink},
-	host_internal::chat_store::{ProductRequestOrigin, RegistrationScope, UserActionStore},
+	host_internal::chat_store::{
+		ProductRequestOrigin, RegisteringWorker, RegistrationScope, UserActionStore,
+	},
 	host_logic::session::SessionState,
 	runtime::RuntimeServices,
 	time::Timer,
@@ -32,10 +34,12 @@ impl WorkerLink {
 }
 
 impl Installed {
+	/// Whether this runtime still owns the store.
 	pub fn current(&self) -> bool {
 		self.store.owns_user_actions(self.owner)
 	}
 
+	/// Discard the answer if the runtime loses ownership.
 	pub async fn while_current<T>(&self, request: impl Future<Output = T>) -> Option<T> {
 		if !self.current() {
 			return None;
@@ -46,6 +50,20 @@ impl Installed {
 		}
 	}
 
+	/// Stop waiting when the signing session or runtime ends.
+	pub async fn while_signed_in<T>(
+		&self,
+		session: &CancellationToken,
+		request: impl Future<Output = T>,
+	) -> Option<T> {
+		let current = self.while_current(request);
+		match future::select(session.cancelled(), pin!(current)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => answer.filter(|_| !session.is_cancelled()),
+		}
+	}
+
+	/// Stop waiting when the room, signing session or runtime expires.
 	pub async fn while_query<T>(
 		&self,
 		origin: &ProductRequestOrigin,
@@ -73,6 +91,7 @@ impl ChatUserActions {
 			links: Mutex::default(),
 			link_changes: Notify::new(),
 			queues: Mutex::default(),
+			room_gates: Mutex::default(),
 		}
 	}
 
@@ -105,8 +124,8 @@ impl ChatUserActions {
 				}),
 			);
 			let retired = rooms.retired().clone();
-			let owner = store.install_user_actions(sink, session, rooms);
-			Installed { store, owner, retired }
+			let owner = store.install_user_actions(sink, session.clone(), rooms);
+			Installed { store, session, owner, retired }
 		});
 		installed_now
 	}
@@ -161,6 +180,7 @@ impl ChatUserActions {
 		};
 		let actions = self.clone();
 		let product = product_id.clone();
+		let notify = self.clone();
 		match installed
 			.store
 			.register_worker(
@@ -168,8 +188,11 @@ impl ChatUserActions {
 				room_id,
 				scope,
 				installed.owner,
-				Some(connection),
-				move || actions.is_linked(&product, connection),
+				RegisteringWorker {
+					connection: Some(connection),
+					connected: move || actions.is_linked(&product, connection),
+					registered: move || notify.link_changes.notify_waiters(),
+				},
 			)
 			.await
 		{
@@ -187,6 +210,7 @@ impl ChatUserActions {
 	pub fn link(&self, product_id: &ProductId, connection: u64, link: Arc<dyn ChatUserActionLink>) {
 		let worker = WorkerLink { connection, link, product_rooms_ready: false };
 		self.lock_links().entry(product_id.clone()).or_default().push(worker);
+		self.link_changes.notify_waiters();
 	}
 
 	/// Allow product-room calls after the Worker is ready. A report arriving
@@ -217,6 +241,8 @@ impl ChatUserActions {
 				links.remove(product_id);
 			}
 		}
+		drop(links);
+		self.link_changes.notify_waiters();
 	}
 }
 

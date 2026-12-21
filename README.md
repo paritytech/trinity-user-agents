@@ -165,8 +165,14 @@ The store checks the message source again when it writes a post or a
 preview that names the user.
 An opening socket cannot take over the room until it handshakes and its
 Worker has started. Product rooms retry transient page failures and read
-receipts, never sends, edits, deletions or reactions. Deletions also clear
-the cached message when the window has scrolled past it.
+receipts. Deletions clear cached messages even outside the visible window.
+The signed-in account's outbox retries a new message under the same id and
+timestamp after a lost answer or restart. A receipt settles the send even
+if the answer never arrives. A new declaration with the same configuration
+expires one-shot actions but preserves queued sends. A host-stored room
+must register again. The store checks the route and starts the Worker call
+before allowing another room write, without waiting for the answer.
+The core never repeats an edit or reaction the product might have applied.
 Pending edits and reactions appear only on the open screen. A refusal
 discards that operation without reverting receipts or other changes.
 The core waits between failed pages. Cancelling a page releases its end
@@ -174,7 +180,19 @@ of the window so another screen can load it.
 On iOS and Android, `createRoom` accepts `productSource: true` and refuses
 `reactionDetails: true`. The empty state and initial unread marker wait for
 the first page. On iOS an unseen reaction targets its message in the room.
-A reply whose quote disappeared keeps its draft.
+If the quote is known to be missing before the reply enters the outbox,
+the composer keeps the draft.
+Outbox entries for the signed-in account distinguish a
+pending message from a failed one. The user can discard failures, retry a
+send the core gave up on under its original id, or send stale text as a new
+message after the room changes. A retry is not proof of delivery.
+Room previews, messages and search results hide another account's pending
+changes, even after the original message was accepted. Queued one-shot actions
+expire with the session that made them. A known refusal undoes an optimistic
+change, even one whose room changes its configuration before the answer is
+written; a lost answer does not prove the product refused it.
+The [Playground conversation](playground/README.md) keeps bounded lists of
+recent sends and deletions in product storage to limit repeats after a restart.
 When another runtime takes the same store, the previous runtime's workers
 can no longer write to it. A runtime or signing session change closes product
 windows, isolates their cache and refuses unsent actions. Signing out does

@@ -3,7 +3,7 @@
 use core::{pin::pin, time::Duration};
 use std::{
 	collections::{HashMap, VecDeque, hash_map::Entry},
-	sync::Arc,
+	sync::{Arc, Weak},
 };
 
 use futures::{future, future::Either};
@@ -14,9 +14,9 @@ use super::{
 	ACTION_LIMIT, ChatUserActions, QueuedAction, SEND_LIMIT, WORKER_READY_LIMIT, product_rooms,
 };
 use crate::{
-	chat_store::PendingChatUserAction,
+	chat_store::{ChatOutboxRoom, PendingChatUserAction},
 	host_internal::chat_store::UserActionStore,
-	host_logic::{chat_rooms, chat_rooms::ChatUserActionVerdict},
+	host_logic::chat_rooms::{self, ChatUserActionVerdict},
 };
 
 /// How long the Worker has to answer after dispatch.
@@ -27,6 +27,20 @@ pub fn action_limit(action: &ChatUserAction) -> Duration {
 		ChatUserAction::NewMessage { .. } | ChatUserAction::SendPayment => SEND_LIMIT,
 		_ => ACTION_LIMIT,
 	}
+}
+
+/// Serialize ordinary actions and durable sends in the same room.
+///
+/// Both senders hold the same gate while waiting for the Worker's answer.
+pub fn room_gate(actions: &ChatUserActions, room: ChatOutboxRoom) -> Arc<async_lock::Mutex<()>> {
+	let mut gates = actions.room_gates.lock().expect("chat room gates mutex poisoned");
+	if let Some(gate) = gates.get(&room).and_then(Weak::upgrade) {
+		return gate;
+	}
+	gates.retain(|_, gate| gate.strong_count() != 0);
+	let gate = Arc::new(async_lock::Mutex::new(()));
+	gates.insert(room, Arc::downgrade(&gate));
+	gate
 }
 
 impl ChatUserActions {
@@ -50,6 +64,28 @@ impl ChatUserActions {
 						return;
 					},
 				}
+			};
+			let room_id = match &action {
+				QueuedAction::Stored(action) => action.request.room_id.clone(),
+				QueuedAction::ProductRoom(action) => action.request.room_id.clone(),
+			};
+			let gate = room_gate(self, ChatOutboxRoom { product_id: product_id.clone(), room_id });
+			let installed = self.installed();
+			let _turn = match &action {
+				QueuedAction::Stored(action) => match action.session() {
+					Some(session) => {
+						let ended = installed.store.declaration_ended(action);
+						let turn = installed.while_signed_in(session, gate.lock());
+						match future::select(pin!(ended), pin!(turn)).await {
+							Either::Left(_) => None,
+							Either::Right((turn, _)) => turn,
+						}
+					},
+					None => None,
+				},
+				QueuedAction::ProductRoom(action) => {
+					installed.while_query(&action.origin, gate.lock()).await
+				},
 			};
 			match action {
 				QueuedAction::Stored(action) => self.send_stored(action).await,

@@ -5,16 +5,16 @@ use truapi::latest::{
 	ChatFeedUpdate, ChatMessage, GenericError, HostChatUpdateFeedError, HostChatUpdateFeedRequest,
 };
 
-use super::{ChatStoreError, ProductRoomKey, RoomRow, SqliteChatStore, dao, database, error};
+use super::{
+	ChatStoreError, OutboxSender, ProductRoomKey, RoomRow, SqliteChatStore, dao, database, error,
+	outbox,
+};
 use crate::{
 	ProductId,
 	host_internal::chat_store::{PreparedChatFeedUpdateExt, UserActionStore},
-	host_logic::{
-		chat_rooms,
-		chat_rooms::{
-			ChatFeedDecision, ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
-			ChatMessageAuthor, ChatStoredMessage,
-		},
+	host_logic::chat_rooms::{
+		self, ChatFeedDecision, ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
+		ChatMessageAuthor, ChatStoredMessage,
 	},
 	platform::{ChatFeedOutcome, ProductContext},
 };
@@ -28,20 +28,23 @@ impl SqliteChatStore {
 	) -> Result<ChatFeedOutcome, GenericError> {
 		let product_id = product.product_id.clone();
 		let HostChatUpdateFeedRequest { room_id, update } = request;
+		let sender = OutboxSender::capture(self);
 		let rooms = self.product_rooms();
 		let declaration = self.product_declaration(&product_id, &room_id);
-		let _order = self.user_action_order.lock().await;
+		let order = self.user_action_order.lock_arc().await;
 		if declaration.is_cancelled() || rooms.ended() {
 			return Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::UnknownRoom });
 		}
 		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
-		let (outcome, product_kept) = self
-			.write(move |conn| {
+		let store = self.clone();
+		database::complete_write(async move {
+			let _order = order;
+			let write = move |conn: &Connection| {
 				let prepared = chat_rooms::prepare_chat_feed_update(update);
 				let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
 				// The product keeps the messages of this room: the update goes
 				// to its open screens, never to the database.
-				let product_kept = snapshot
+				let mut product_kept = snapshot
 					.as_ref()
 					.is_some_and(|room| !room.persist)
 					.then(|| prepared.update().clone());
@@ -65,14 +68,23 @@ impl SqliteChatStore {
 						ChatFeedOutcome::Applied
 					},
 				};
+				if matches!(outcome, ChatFeedOutcome::Applied) &&
+					matches!(prepared.update(), ChatFeedUpdate::StatusChanged { .. }) &&
+					let Some(room) = dao::load_room(conn, &product_id, &room_id)? &&
+					let Some(created) = outbox::receipt(conn, &room, &sender, prepared.update())?
+				{
+					product_kept = Some(created);
+				}
 				Ok((outcome, product_kept))
-			})
-			.await
-			.map_err(error::store_error)?;
-		if let (ChatFeedOutcome::Applied, Some(update)) = (&outcome, product_kept) {
-			rooms.publish_feed(&key, update);
-		}
-		Ok(outcome)
+			};
+			let (outcome, product_kept) = store.write(write).await?;
+			if let (ChatFeedOutcome::Applied, Some(update)) = (&outcome, product_kept) {
+				rooms.publish_feed(&key, update);
+			}
+			Ok(outcome)
+		})
+		.await
+		.map_err(error::store_error)
 	}
 }
 

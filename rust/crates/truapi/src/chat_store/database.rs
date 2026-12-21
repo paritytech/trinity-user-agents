@@ -49,7 +49,12 @@ impl SqliteChatStore {
 		let db = Db::open(config).await?;
 		db.read_interactive(validate_room_schema).await?;
 		Ok(Self {
-			shared: Arc::new(Shared { db, routes: Mutex::default(), refusals: Mutex::default() }),
+			shared: Arc::new(Shared {
+				db,
+				routes: Mutex::default(),
+				undispatched: Mutex::default(),
+				refusals: Mutex::default(),
+			}),
 			worker_owner: None,
 			user_action_order: Arc::default(),
 			room_support: CHAT_HOST_SUPPORT,

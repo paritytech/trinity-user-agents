@@ -9,14 +9,13 @@ use truapi::latest::{
 use super::{ChatStoreError, MessageRow, RoomRow, import};
 use crate::{
 	ProductId,
-	host_logic::{chat_rooms, chat_rooms::ChatMessageAuthor},
+	host_logic::chat_rooms::{self, ChatMessageAuthor},
 };
 
 /// Room projection in the order expected by the row decoder.
 pub const ROOM_COLUMNS: &str = r#"product_id, room_id, chat_key, name, icon, description,
 	placeholder, footer, config, config_generation, preview, badge_kind, badge_count,
 	created_at, updated_at, user_actions"#;
-
 /// Message projection in the order expected by the row decoder.
 pub const MESSAGE_COLUMNS: &str = r#"stored_id, chat_key, room_id, author, origin_participant_id,
 	timestamp, body, body_kind, searchable_content, status, reply_to, edited_at, request,

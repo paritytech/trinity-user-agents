@@ -2,8 +2,8 @@
 
 use super::{
 	AnsweringWorker, Arc, BoxFuture, CallError, CancellationToken, ChatMessage, ChatMessageStatus,
-	ChatReactionDetail, ChatRoomRegistrationStatus, ChatUserActionLink, HostInfo, HostPlatform,
-	NativeProductRoom, NativeProductRoomObserver, NativeProductRoomReadiness,
+	ChatOutboxStatus, ChatReactionDetail, ChatRoomRegistrationStatus, ChatUserActionLink, HostInfo,
+	HostPlatform, NativeProductRoom, NativeProductRoomObserver, NativeProductRoomReadiness,
 	NativeProductRoomWindow, Ordering, PRODUCT_SOURCE, ProductChatMessagesQueryRequest,
 	ProductChatMessagesQueryResponse, ProductChatQueryError, ProductChatReactionsQueryRequest,
 	ProductChatReactionsQueryResponse, ProductChatUserActionRequest, ProductChatUserActionResponse,
@@ -135,6 +135,15 @@ pub fn open(
 	let room =
 		block_on(open_product_room(store, key(ctx), screen.clone())).expect("the room opens");
 	(room, screen)
+}
+
+/// The id, status and outbox status of each message the screen shows last.
+pub fn shown_outbox(screen: &Screen) -> Vec<(String, ChatMessageStatus, Option<ChatOutboxStatus>)> {
+	let messages = screen.last().map(|window| window.messages).unwrap_or_default();
+	messages
+		.into_iter()
+		.map(|shown| (shown.message.message_id, shown.message.status, shown.outbox))
+		.collect()
 }
 
 impl ChatUserActionLink for AnsweringWorker {

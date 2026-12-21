@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentE
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageOutcomeUnknownError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageRefusedError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
@@ -195,6 +196,28 @@ class RustProductChatReader @Inject constructor(
             stored = { flowOf(ChatPagingState.COMPLETE) },
         )
 
+    /**
+     * The messages of the user that cannot reach the product, by id, with what the user can do about each. The core
+     * keeps them in the outbox of the signed-in account, whoever stores the room's messages.
+     */
+    fun failedSendsFlow(roomRef: ProductRoomRef): Flow<Map<ChatMessageId, ChatFailedSend>> =
+        whereMessagesAre(
+            roomRef,
+            keptByProduct = { window -> window.toFailedSends() },
+            stored = { observe(emptyMap()) { store -> allMessages(store, roomRef).toFailedSends() } },
+        )
+
+    /** Sends a message of the user that failed again under its id. False when its failure does not allow it. */
+    suspend fun retryFailedSend(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        attempt("retry") { requireStore().retryOutboxMessage(roomRef.productId, roomRef.roomId, messageId) } ?: false
+
+    suspend fun sendFailedTextAgain(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        attempt("send as new") { requireStore().resendStaleText(roomRef.productId, roomRef.roomId, messageId) } ?: false
+
+    /** Drops a message of the user that failed. False when no failed message of the signed-in account is the one. */
+    suspend fun discardFailedSend(roomRef: ProductRoomRef, messageId: ChatMessageId): Boolean =
+        attempt("discard") { requireStore().discardOutboxMessage(roomRef.productId, roomRef.roomId, messageId) } ?: false
+
     /** What the replies of a room whose product keeps its messages quote outside the window; a room the store keeps has none. */
     fun replyQuotesFlow(chatId: ChatId, roomRef: ProductRoomRef): Flow<ReplyQuotes> =
         whereMessagesAre(
@@ -232,10 +255,11 @@ class RustProductChatReader @Inject constructor(
     )
 
     /**
-     * Sends a text in a room whose product keeps its messages: true once the product took it, false for a room whose
-     * messages the store keeps. A room no screen has open refuses the text. Throws [MessageRefusedError] when the
-     * product did not take the text or never received it, [QuotedMessageUnavailableError] when the quote is gone,
-     * and [MessageOutcomeUnknownError] when the host cannot tell.
+     * Sends a text in a room whose product keeps its messages: true once the outbox kept it or the product took it,
+     * false for a room whose messages the store keeps. A room no screen has open refuses the text. Throws
+     * [MessageRefusedError] when the product did not take the text or never received it,
+     * [QuotedMessageUnavailableError] when the quote is gone, and [MessageOutcomeUnknownError] when the host cannot
+     * tell.
      */
     suspend fun sendToProductKeptRoom(roomRef: ProductRoomRef, text: String, replyTo: ChatMessageId?): Boolean {
         val outcome = productKept.send(roomRef, text, replyTo)

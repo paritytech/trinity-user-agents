@@ -6,9 +6,14 @@ use super::{
 	ChatRoomFooter, ChatRoomPreview, ChatRoomRegistrationStatus, GenericError,
 	HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatUpdateFeedRequest,
 	ImportedChatMessage, ImportedProductRoom, NativeChatMessage, NativeChatRoom, PathBuf,
-	ProductContext, ProductId, ROOM, SessionState, SqliteChatStore, block_on,
+	ProductContext, ProductId, ROOM, SessionInfo, SessionState, SqliteChatStore, block_on,
 	chat_stored_message_id, product_chat_key,
 };
+
+/// Use the test session with the given outbox account.
+pub fn outbox_session(account: [u8; 32]) -> SessionInfo {
+	SessionInfo { public_key: account, ..crate::test_support::session_info() }
+}
 
 /// Start an independent signed-in session for a store owner.
 pub fn signed_in() -> Arc<SessionState> {

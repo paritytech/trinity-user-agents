@@ -23,8 +23,10 @@ pub enum OperationError {
 	/// The runtime that submitted the operation no longer owns the store.
 	#[error("chat store owner changed")]
 	OwnerChanged,
-	/// The signing session or the room declaration the action began in
-	/// ended.
+	/// The original signed-in session is no longer active.
+	#[error("chat session ended")]
+	SessionEnded,
+	/// The original declaration or open screen can no longer take the action.
 	#[error("chat room route expired")]
 	RouteExpired,
 }
@@ -35,7 +37,9 @@ impl From<OperationError> for ChatStoreError {
 			OperationError::Executor(_) | OperationError::WriteInterrupted => {
 				Self::Database { reason: error.to_string() }
 			},
-			OperationError::OwnerChanged | OperationError::RouteExpired => Self::NotConfigured,
+			OperationError::OwnerChanged |
+			OperationError::SessionEnded |
+			OperationError::RouteExpired => Self::NotConfigured,
 		}
 	}
 }

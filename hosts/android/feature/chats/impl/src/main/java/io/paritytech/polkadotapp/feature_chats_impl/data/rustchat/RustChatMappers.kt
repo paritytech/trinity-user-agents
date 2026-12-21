@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigi
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.MessageRevision
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessagePage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ReplyQuotes
@@ -16,6 +17,8 @@ import uniffi.truapi.ChatMediaItem
 import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
+import uniffi.truapi.ChatOutboxFailure
+import uniffi.truapi.ChatOutboxStatus
 import uniffi.truapi.ChatPreviewMessage
 import uniffi.truapi.ChatReplyPreview
 import uniffi.truapi.NativeChatMessage
@@ -132,6 +135,28 @@ internal fun NativeProductRoomWindow.toRevisions(chatId: ChatId, extensionId: Ch
 
 internal fun NativeProductRoomWindow.toPaging(): ChatPagingState =
     ChatPagingState(older = older.toEdge(), newer = newer.toEdge())
+
+/** The messages of the user in the window that cannot reach the product, with what the user can do about each. */
+internal fun NativeProductRoomWindow.toFailedSends(): Map<ChatMessageId, ChatFailedSend> =
+    messages
+        .filter { it.message.origin.participantId == USER_PARTICIPANT && it.message.status == ChatMessageStatus.FAILED }
+        .mapNotNull { shown -> shown.outbox?.toFailedSend(shown.message.body)?.let { shown.message.messageId to it } }
+        .toMap()
+
+/** The messages of the user among these that cannot reach the product, with what the user can do about each. */
+internal fun List<NativeChatMessage>.toFailedSends(): Map<ChatMessageId, ChatFailedSend> =
+    filter { it.author == ChatMessageAuthor.USER && it.status == ChatMessageStatus.FAILED }
+        .mapNotNull { message -> message.outbox?.toFailedSend(message.body)?.let { message.messageId to it } }
+        .toMap()
+
+/** Null for a message on its way: the core sends it again by itself. */
+private fun ChatOutboxStatus.toFailedSend(body: ChatMessageBody): ChatFailedSend? = when (this) {
+    is ChatOutboxStatus.Sending -> null
+    is ChatOutboxStatus.Failed -> ChatFailedSend(
+        canRetry = retryable,
+        canSendAgain = failure is ChatOutboxFailure.Stale && body is ChatMessageBody.Text,
+    )
+}
 
 /** What the window's replies quote outside it: the quote the product gave, or that it no longer has the message. */
 internal fun NativeProductRoomWindow.toReplyQuotes(chatId: ChatId, extensionId: ChatExtensionId): ReplyQuotes {

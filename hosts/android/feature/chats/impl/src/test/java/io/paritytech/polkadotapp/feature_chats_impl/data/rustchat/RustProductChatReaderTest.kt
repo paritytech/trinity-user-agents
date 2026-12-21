@@ -64,6 +64,25 @@ class RustProductChatReaderTest {
     private val chatId = ChatId.forExtensionRoom(extensionId, roomId)
 
     @Test
+    fun `a store without a signed in account exposes no failed send actions`() = runBlocking<Unit> {
+        val store = openStore("outbox.sqlite3")
+        store.importProductRoom(room(messages = emptyList()))
+        val reader = RustProductChatReader(FakeAccess(store))
+        val ref = checkNotNull(reader.ref(chatId))
+
+        assertTrue(reader.failedSendsFlow(ref).first().isEmpty())
+        assertEquals(
+            listOf(false, false, false),
+            listOf(
+                reader.retryFailedSend(ref, "one"),
+                reader.sendFailedTextAgain(ref, "one"),
+                reader.discardFailedSend(ref, "one"),
+            ),
+        )
+        store.closeDatabase()
+    }
+
+    @Test
     fun `ordinary conversation flow reads the store, replies, marks seen and searches`() = runTest {
         val store = openStore("conversation.sqlite3")
         store.importProductRoom(

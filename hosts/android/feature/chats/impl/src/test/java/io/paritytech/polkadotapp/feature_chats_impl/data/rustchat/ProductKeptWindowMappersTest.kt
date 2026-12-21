@@ -5,6 +5,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.isUser
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatFailedSend
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPagingState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatPageEdgeUiState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
@@ -12,6 +13,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
+import uniffi.truapi.ChatOutboxFailure
+import uniffi.truapi.ChatOutboxStatus
 import uniffi.truapi.ChatReactionSummary
 import uniffi.truapi.ChatReply
 import uniffi.truapi.ChatReplyPreview
@@ -83,6 +86,55 @@ class ProductKeptWindowMappersTest {
         assertEquals(listOf(ChatPageEdgeUiState.MORE, ChatPageEdgeUiState.LOADING), listOf(paging.older.toUi(), paging.newer.toUi()))
     }
 
+    /**
+     * A message on its way and one that failed must look different, and a failed one must say what the user can do:
+     * only a message that gave up can go again under its id, and only a stale one as a new message.
+     */
+    @Test
+    fun `the outbox shows a message on its way apart from one that failed`() {
+        val window = window(
+            shown(message("sending", from = "user", ChatMessageStatus.PREPARING), ChatOutboxStatus.Sending),
+            shown(
+                message("gave-up", from = "user", ChatMessageStatus.FAILED),
+                ChatOutboxStatus.Failed(ChatOutboxFailure.GaveUp, retryable = true),
+            ),
+            shown(
+                message("stale", from = "user", ChatMessageStatus.FAILED),
+                ChatOutboxStatus.Failed(ChatOutboxFailure.Stale, retryable = false),
+            ),
+            shown(
+                message("refused", from = "user", ChatMessageStatus.FAILED),
+                ChatOutboxStatus.Failed(ChatOutboxFailure.Refused(productReason = null), retryable = false),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                ChatMessage.Status.DELIVERY_FAILED,
+                ChatMessage.Status.DELIVERY_FAILED,
+                ChatMessage.Status.DELIVERY_FAILED,
+                ChatMessage.Status.PROCESSING,
+            ),
+            window.toChatMessages(chatId, extensionId).map { it.status },
+        )
+        assertEquals(
+            mapOf(
+                "gave-up" to ChatFailedSend(canRetry = true, canSendAgain = false),
+                "stale" to ChatFailedSend(canRetry = false, canSendAgain = true),
+                "refused" to ChatFailedSend(canRetry = false, canSendAgain = false),
+            ),
+            window.toFailedSends(),
+        )
+    }
+
+    @Test
+    fun `a message from the other participant never offers outbox actions`() {
+        val peer = message("peer", from = "peer", ChatMessageStatus.FAILED)
+        val failure = ChatOutboxStatus.Failed(ChatOutboxFailure.GaveUp, retryable = true)
+
+        assertEquals(emptyMap<String, ChatFailedSend>(), window(shown(peer, failure)).toFailedSends())
+    }
+
     @Test
     fun `a reply whose message is outside the window quotes what the product gave, or that the message is gone`() {
         val window = window(
@@ -133,7 +185,10 @@ class ProductKeptWindowMappersTest {
         readiness = NativeProductRoomReadiness.READY,
     )
 
-    private fun shown(message: CoreChatMessage, unread: Boolean) = NativeProductRoomMessage(message = message, unread = unread)
+    private fun shown(message: CoreChatMessage, unread: Boolean) = NativeProductRoomMessage(message = message, unread = unread, outbox = null)
+
+    private fun shown(message: CoreChatMessage, outbox: ChatOutboxStatus) =
+        NativeProductRoomMessage(message = message, unread = false, outbox = outbox)
 
     /** A quote's text and the participant that wrote the quoted message. */
     private infix fun String.by(participantId: String) = ChatReplyPreview(

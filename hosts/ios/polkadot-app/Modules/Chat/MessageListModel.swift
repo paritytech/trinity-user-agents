@@ -15,6 +15,8 @@ struct MessageListModel {
     let newMessageCount: Int
     /// The state of each end of the window that holds `allMessages`.
     var paging: ChatPagingState = .complete
+    /// The messages of the user that cannot reach the product, with what the user can do about each.
+    var failedSends: [Chat.MessageId: ChatFailedSend] = [:]
     /// The messages that replies quote and the window does not hold, by their ids. Only a room that pages has them.
     var replyPreviews: [Chat.MessageId: Chat.LocalMessage] = [:]
     /// The product of the room keeps its messages, so the window shows part of them.

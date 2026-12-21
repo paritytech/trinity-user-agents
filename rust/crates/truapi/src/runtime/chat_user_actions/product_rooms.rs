@@ -25,7 +25,6 @@ use crate::{
 };
 
 const PAGE_LIMIT: Duration = Duration::from_secs(10);
-
 const REACTION_LOOKUP_LIMIT: Duration = Duration::from_secs(5);
 
 impl ChatUserActions {

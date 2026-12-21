@@ -13,7 +13,7 @@ use super::{
 	NativeChatRefusal, NativeChatRefusedAction, NativeChatSeenOutcome, NativeChatSendRoute,
 	NativeChatSentMessage, OperationError, PendingChatUserAction, PendingEdit, PendingEdits,
 	PendingUndo, PendingUndos, RefusalSubscription, RoomRow, Shared, SqliteChatStore,
-	StoredRevision, UserActionOrigin, dao, database, feed, queries,
+	StoredRevision, UserActionOrigin, dao, database, feed, outbox, queries,
 };
 use crate::{
 	CancellationToken, ProductId,
@@ -58,7 +58,7 @@ impl ChatActionUndo {
 	/// What the action changes: the body of a message for an edit, one emoji
 	/// of the user on a message for a reaction. A later action with the same
 	/// target decides the state an undo of this one returns to.
-	fn target(&self) -> Option<(&ActedMessage, Option<&str>)> {
+	pub fn target(&self) -> Option<(&ActedMessage, Option<&str>)> {
 		match self {
 			ChatActionUndo::RevertEdit { message, .. } |
 			ChatActionUndo::RewriteEdits { message, .. } => Some((message, None)),
@@ -162,7 +162,7 @@ impl PendingUndos {
 		}
 		self.reactions.retain(|(ticket, _)| ticket.strong_count() != 0);
 		self.edits.retain(PendingEdits::waiting);
-		if action.origin.is_none() {
+		let Some(origin) = &action.origin else {
 			// A local edit is final, but a pending verdict can still change its revision.
 			if let ChatActionUndo::RevertEdit { message, edited_at, body, previous } = undo {
 				if let Some(edits) = self.continuing_edits(&message, &previous) {
@@ -180,8 +180,8 @@ impl PendingUndos {
 			}
 			self.reactions.retain(|(_, prior)| prior.target() != undo.target());
 			return None;
-		}
-		let ticket = Arc::new(());
+		};
+		let ticket = Arc::new(origin.clone());
 		match undo {
 			ChatActionUndo::RevertEdit { message, edited_at, body, previous } => {
 				let edit = PendingEdit {
@@ -247,7 +247,11 @@ impl PendingUndos {
 	/// to write while the message still shows what it showed before. A
 	/// refused edit thus never stays as the revision under a later edit, and
 	/// an edit the product took stays, whatever order the verdicts take.
-	fn settle_edit(&mut self, ticket: &Weak<()>, refused: bool) -> Option<ChatActionUndo> {
+	fn settle_edit(
+		&mut self,
+		ticket: &Weak<UserActionOrigin>,
+		refused: bool,
+	) -> Option<ChatActionUndo> {
 		let (index, position) = self.edits.iter().enumerate().find_map(|(index, edits)| {
 			Some((index, edits.edits.iter().position(|edit| edit.ticket.ptr_eq(ticket))?))
 		})?;
@@ -341,42 +345,33 @@ impl SqliteChatStore {
 		}
 	}
 
-	/// What a user action in `room_id` of `product` captures before it waits
-	/// for the order lock.
-	fn action_route(&self, product: &ProductId, room_id: &str) -> ActionRoute {
-		ActionRoute {
-			product: product.clone(),
-			room_id: room_id.to_owned(),
-			origin: self.action_origin(product, room_id),
-			declaration: self.product_declaration(product, room_id),
-		}
-	}
-
 	/// Capture the session and declaration before any wait, but decide routing
-	/// against the owner in the transaction. A write that waited behind a
-	/// declaration or deletion of the room writes nothing, even to a room
-	/// that no Worker registered.
+	/// against the owner in the transaction.
 	async fn write_user_action<T, F>(
 		&self,
-		route: ActionRoute,
+		product: &ProductId,
+		room_id: &str,
 		write: F,
 	) -> Result<T, ChatStoreError>
 	where
 		F: FnOnce(
 				&Connection,
 				Option<UserActionOrigin>,
+				ProductId,
+				RoomRow,
 			) -> Result<(T, Vec<PendingChatUserAction>), ChatStoreError>
 			+ Send
 			+ 'static,
 		T: Send + 'static,
 	{
-		let ActionRoute { product, room_id, mut origin, declaration } = route;
+		let mut origin = self.action_origin(product, room_id);
+		let declaration = self.product_declaration(product, room_id);
 		let mut order = self.user_action_order.lock_arc().await;
 		if declaration.is_cancelled() {
 			return Err(OperationError::RouteExpired.into());
 		}
-		// A first registration may have committed while the write waited.
-		// Never renew a captured registration: its end expires the write.
+		// Only a first registration can be picked up while waiting. Never
+		// renew a captured declaration after it expires.
 		if let Some(origin) = &mut origin &&
 			origin.worker.is_none()
 		{
@@ -384,20 +379,24 @@ impl SqliteChatStore {
 				.lock_routes()
 				.owner
 				.as_ref()
-				.and_then(|owner| owner.worker(&product, &room_id));
+				.and_then(|owner| owner.worker(product, room_id));
 		}
+		let product = product.clone();
+		let room_id = room_id.to_owned();
 		let store = self.clone();
 		database::complete_write(async move {
 			let owner = store.clone();
 			let (value, actions) = store
 				.write(move |conn| {
 					let current = owner.user_action_owner();
-					if current != origin.as_ref().map(|origin| origin.owner) ||
-						origin.as_ref().is_some_and(UserActionOrigin::expired)
-					{
+					if current != origin.as_ref().map(|origin| origin.owner) {
+						return Err(OperationError::OwnerChanged.into());
+					}
+					if origin.as_ref().is_some_and(UserActionOrigin::expired) {
 						return Err(OperationError::RouteExpired.into());
 					}
-					write(conn, origin)
+					let room = dao::host_stored_room(conn, &product, &room_id)?;
+					write(conn, origin, product, room)
 				})
 				.await?;
 			store.submit(&mut order, actions).await;
@@ -415,12 +414,8 @@ impl SqliteChatStore {
 		body: ChatMessageBody,
 		edited_at: Option<u64>,
 	) -> Result<NativeChatMessage, ChatStoreError> {
-		let route = self.action_route(product_id, room_id);
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
-		self.write_user_action(route, move |conn, origin| {
-			let room = dao::host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let current = dao::load_message_row(conn, &room.chat_key, &stored_id)?
 				.ok_or(ChatStoreError::UnknownMessage)?;
@@ -470,6 +465,9 @@ impl SqliteChatStore {
 					revision_edited_at: current.revision_edited_at,
 				},
 			};
+			if outbox::change(origin.as_ref(), conn, &room, &action, &undo)? {
+				return Ok((queries::native_message_from_row(conn, &row)?, Vec::new()));
+			}
 			let actions = pending_actions(origin, &product, &room, action, undo);
 			Ok((queries::native_message_from_row(conn, &row)?, actions))
 		})
@@ -487,13 +485,9 @@ impl SqliteChatStore {
 		if emoji.is_empty() {
 			return Err(ChatStoreError::InvalidData { reason: "emoji must not be empty".into() });
 		}
-		let route = self.action_route(product_id, room_id);
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		self.write_user_action(route, move |conn, origin| {
-			let room = dao::host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let inserted = conn.execute(INSERT_REACTION, params![stored_id, emoji])?;
 			if inserted == 0 {
@@ -506,6 +500,9 @@ impl SqliteChatStore {
 			};
 			let message = acted_message(conn, stored_id)?;
 			let undo = ChatActionUndo::RemoveReaction { message, emoji };
+			if outbox::change(origin.as_ref(), conn, &room, &action, &undo)? {
+				return Ok(((), Vec::new()));
+			}
 			Ok(((), pending_actions(origin, &product, &room, action, undo)))
 		})
 		.await
@@ -519,13 +516,9 @@ impl SqliteChatStore {
 		message_id: &str,
 		emoji: &str,
 	) -> Result<(), ChatStoreError> {
-		let route = self.action_route(product_id, room_id);
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
-		self.write_user_action(route, move |conn, origin| {
-			let room = dao::host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let deleted = conn.execute(DELETE_REACTION, params![stored_id, emoji])?;
 			if deleted == 0 {
@@ -538,6 +531,9 @@ impl SqliteChatStore {
 			};
 			let message = acted_message(conn, stored_id)?;
 			let undo = ChatActionUndo::RestoreReaction { message, emoji };
+			if outbox::change(origin.as_ref(), conn, &room, &action, &undo)? {
+				return Ok(((), Vec::new()));
+			}
 			Ok(((), pending_actions(origin, &product, &room, action, undo)))
 		})
 		.await
@@ -555,11 +551,7 @@ impl SqliteChatStore {
 		reply_to: Option<String>,
 		timestamp: Option<u64>,
 	) -> Result<NativeChatSentMessage, ChatStoreError> {
-		let route = self.action_route(product_id, room_id);
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
-		self.write_user_action(route, move |conn, origin| {
-			let room = dao::host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let stored_id = match message_id {
 				Some(id) if !id.is_empty() => id,
 				Some(_) => {
@@ -594,44 +586,39 @@ impl SqliteChatStore {
 				NativeChatSendRoute::UserAction => ChatMessageStatus::Preparing,
 				NativeChatSendRoute::MessagePosted => ChatMessageStatus::Sent,
 			};
-			let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&body);
-			let order = dao::next_order(conn)?;
 			let timestamp = timestamp.unwrap_or_else(unix_time::current_unix_millis);
-			conn.execute(
-				r#"INSERT INTO chat_messages (
-					       stored_id, chat_key, room_id, author, origin_participant_id, timestamp,
-					       body, body_kind, searchable_content, status, reply_to, edited_at,
-					       request, unread, order_seq, revision_body, revision_edited_at
-					   )
-					   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 0, 0, ?12, NULL, NULL)"#,
-				params![
-					stored_id,
-					room.chat_key,
-					room.room_id,
-					dao::author_code(ChatMessageAuthor::User),
-					"user",
-					dao::to_i64(timestamp),
-					body_bytes,
-					body_kind,
-					searchable,
-					dao::status_code(status),
-					reply_to,
-					order,
-				],
+			let order = insert_user_message(
+				conn,
+				&room,
+				&stored_id,
+				timestamp,
+				&body,
+				status,
+				reply_to.as_deref(),
 			)?;
 			database::bump_revision(conn)?;
 			let row = dao::load_message_row(conn, &room.chat_key, &stored_id)?
 				.ok_or(ChatStoreError::UnknownMessage)?;
+			let mut message = queries::native_message_from_row(conn, &row)?;
+			let reply_to =
+				reply_to.map(|id| chat_rooms::chat_product_message_id(&room.chat_key, &id));
+			if route == NativeChatSendRoute::UserAction &&
+				let Some(account) = outbox::account(origin.as_ref())?
+			{
+				let stored = ActedMessage { stored_id, order };
+				let entry = outbox::host_message(&room, &stored, timestamp, body, reply_to);
+				outbox::insert_entry(conn, &account, &room.chat_key, &entry, Some(&stored))?;
+				message.outbox = entry.status();
+				return Ok((NativeChatSentMessage { message, route }, Vec::new()));
+			}
 			let action = ChatUserAction::NewMessage {
 				body,
-				reply_to: reply_to
-					.map(|id| chat_rooms::chat_product_message_id(&room.chat_key, &id)),
+				reply_to,
 				message_id: Some(stored_id.clone()),
 				timestamp: Some(timestamp),
 			};
 			let undo = ChatActionUndo::FailMessage { message: ActedMessage { stored_id, order } };
 			let actions = pending_actions(origin, &product, &room, action, undo);
-			let message = queries::native_message_from_row(conn, &row)?;
 			Ok((NativeChatSentMessage { message, route }, actions))
 		})
 		.await
@@ -644,11 +631,7 @@ impl SqliteChatStore {
 		room_id: &str,
 		through_order: Option<i64>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		let route = self.action_route(product_id, room_id);
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
-		self.write_user_action(route, move |conn, origin| {
-			let room = dao::host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let seen = unread_from_others(conn, &room.chat_key, through_order)?;
 			let messages = conn.execute(
 				r#"UPDATE chat_messages
@@ -690,11 +673,7 @@ impl SqliteChatStore {
 		message_ids: Vec<String>,
 		reaction_message_ids: Vec<String>,
 	) -> Result<NativeChatSeenOutcome, ChatStoreError> {
-		let route = self.action_route(product_id, room_id);
-		let product = product_id.clone();
-		let room_id = room_id.to_owned();
-		self.write_user_action(route, move |conn, origin| {
-			let room = dao::host_stored_room(conn, &product, &room_id)?;
+		self.write_user_action(product_id, room_id, move |conn, origin, product, room| {
 			let resolve = |ids: Vec<String>| -> Result<Vec<String>, ChatStoreError> {
 				let mut stored = Vec::new();
 				for id in ids {
@@ -772,8 +751,10 @@ impl SqliteChatStore {
 		action: PendingChatUserAction,
 		verdict: ChatUserActionVerdict,
 	) -> Result<(), ChatStoreError> {
+		let reveal = matches!(action.undo, PendingUndo::Tracked(_)) &&
+			action.origin.as_ref().is_some_and(|origin| !origin.is_current(self));
 		let undo = pending.settle(action.undo, &verdict);
-		if matches!(undo, ChatActionUndo::Nothing) {
+		if !reveal && matches!(undo, ChatActionUndo::Nothing) {
 			return Ok(());
 		}
 		let product_id = action.product_id.clone();
@@ -808,14 +789,14 @@ impl SqliteChatStore {
 					) => false,
 					(ChatUserActionVerdict::Refused { .. }, undo) => {
 						return undo_user_action(conn, undo).and_then(|undone| {
-							if undone {
+							if undone || reveal {
 								database::bump_revision(conn)?;
 							}
 							Ok(undone)
 						});
 					},
 				};
-				if changed {
+				if changed || reveal {
 					database::bump_revision(conn)?;
 				}
 				Ok(false)
@@ -831,27 +812,31 @@ impl SqliteChatStore {
 		// change, or a message the room keeps again under the same id, makes it
 		// stale.
 		if let Some(refusal) = refusal.filter(|_| undone) &&
-			action
-				.origin
-				.as_ref()
-				.and_then(|origin| origin.session.as_ref())
-				.is_some_and(|session| !session.is_cancelled())
+			action.origin.as_ref().is_some_and(|origin| origin.is_current(self))
 		{
 			self.shared.publish_refusal(&product_id, &room_id, refusal);
 		}
 		Ok(())
 	}
 
-	/// Mark `Failed` every message of the user still `Preparing`. Only the
-	/// process that opened the store, before it sends anything, calls this:
-	/// such a message was on its way when an earlier process stopped. Answers
+	/// Mark `Failed` every message of the user still `Preparing` that the
+	/// outbox does not hold. Only the process that opened the store, before it
+	/// sends anything, calls this: such a message was on its way when an
+	/// earlier process stopped. A message the outbox holds goes again. Answers
 	/// how many it marked.
 	pub async fn fail_interrupted_sends(&self) -> Result<usize, ChatStoreError> {
 		self.write(|conn| {
 			let failed = conn.execute(
-				r#"UPDATE chat_messages
-				   SET status = ?1
-				   WHERE author = ?2 AND status = ?3"#,
+				r#"
+					UPDATE chat_messages
+					SET status = ?1
+					WHERE author = ?2 AND status = ?3 AND NOT EXISTS (
+						SELECT 1
+						FROM chat_outbox o
+						WHERE o.stored_id = chat_messages.stored_id
+							AND o.stored_order = chat_messages.order_seq
+					)
+				"#,
 				params![
 					dao::status_code(ChatMessageStatus::Failed),
 					dao::author_code(ChatMessageAuthor::User),
@@ -872,15 +857,6 @@ impl SqliteChatStore {
 /// failed can leave it naming the runtime with no Worker registered.
 fn routing_owner(origin: Option<UserActionOrigin>, room: &RoomRow) -> Option<UserActionOrigin> {
 	origin.filter(|origin| origin.worker.is_some() && room.user_actions_owner == origin.owner)
-}
-
-/// A user action's room and what it captured before it waits for the order
-/// lock.
-struct ActionRoute {
-	product: ProductId,
-	room_id: String,
-	origin: Option<UserActionOrigin>,
-	declaration: Arc<CancellationToken>,
 }
 
 /// A routed user action or a local change that supersedes pending undos.
@@ -1022,7 +998,7 @@ pub fn undo_user_action(conn: &Connection, undo: ChatActionUndo) -> Result<bool,
 			message: ActedMessage { stored_id, .. },
 			edited_at,
 			previous,
-			..
+			body,
 		} => {
 			let (body_kind, searchable) = {
 				let (_, kind, searchable) =
@@ -1036,7 +1012,7 @@ pub fn undo_user_action(conn: &Connection, undo: ChatActionUndo) -> Result<bool,
 					UPDATE chat_messages
 					SET body = ?1, body_kind = ?2, searchable_content = ?3, edited_at = ?4,
 						revision_body = ?5, revision_edited_at = ?6
-					WHERE stored_id = ?7 AND edited_at = ?8
+					WHERE stored_id = ?7 AND edited_at = ?8 AND body = ?9
 				"#,
 				params![
 					previous.body,
@@ -1047,6 +1023,7 @@ pub fn undo_user_action(conn: &Connection, undo: ChatActionUndo) -> Result<bool,
 					previous.revision_edited_at.map(dao::to_i64),
 					stored_id,
 					dao::to_i64(edited_at),
+					body,
 				],
 			)?;
 			Ok(reverted > 0)
@@ -1126,4 +1103,42 @@ pub fn advance_acted_status(
 		return Ok(false);
 	}
 	dao::advance_status(conn, &message.stored_id, status)
+}
+
+/// Insert a message from the user and return its order in the store.
+pub fn insert_user_message(
+	conn: &Connection,
+	room: &RoomRow,
+	stored_id: &str,
+	timestamp: u64,
+	body: &ChatMessageBody,
+	status: ChatMessageStatus,
+	reply_to: Option<&str>,
+) -> Result<i64, ChatStoreError> {
+	let (body_bytes, body_kind, searchable) = dao::encode_body_parts(body);
+	let order = dao::next_order(conn)?;
+	conn.execute(
+		r#"
+			INSERT INTO chat_messages (
+				stored_id, chat_key, room_id, author, origin_participant_id, timestamp, body,
+				body_kind, searchable_content, status, reply_to, edited_at, request, unread,
+				order_seq, revision_body, revision_edited_at
+			)
+			VALUES (?1, ?2, ?3, ?4, 'user', ?5, ?6, ?7, ?8, ?9, ?10, NULL, 0, 0, ?11, NULL, NULL)
+		"#,
+		params![
+			stored_id,
+			room.chat_key,
+			room.room_id,
+			dao::author_code(ChatMessageAuthor::User),
+			dao::to_i64(timestamp),
+			body_bytes,
+			body_kind,
+			searchable,
+			dao::status_code(status),
+			reply_to,
+			order,
+		],
+	)?;
+	Ok(order)
 }

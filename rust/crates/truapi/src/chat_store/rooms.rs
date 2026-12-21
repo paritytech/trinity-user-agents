@@ -15,14 +15,12 @@ use truapi::latest::{
 };
 
 use super::{
-	ChatStoreError, ProductRoomEvent, ProductRoomKey, SqliteChatStore, dao, database, error, import,
+	ChatStoreError, ProductRoomEvent, ProductRoomKey, SqliteChatStore, dao, database, error,
+	import, outbox,
 };
 use crate::{
 	ProductId,
-	host_logic::{
-		chat_rooms,
-		chat_rooms::{ChatMessageAuthor, ChatRoomConfigDecision},
-	},
+	host_logic::chat_rooms::{self, ChatMessageAuthor, ChatRoomConfigDecision},
 	platform::{
 		ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, ProductContext,
 	},
@@ -142,6 +140,7 @@ impl ChatPlatform for SqliteChatStore {
 		let product_id = product.product_id.clone();
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
 		let support = self.room_support;
+		let store = self.clone();
 		let result = self
 			.write_room_declaration(product_id.clone(), room_id.clone(), move |conn| {
 				if import::legacy_room_blocked(conn, &product_id, &room_id)? {
@@ -194,7 +193,8 @@ impl ChatPlatform for SqliteChatStore {
 						conn.execute(
 							r#"UPDATE chat_rooms
 							   SET name = ?1, icon = ?2, config = ?3, config_generation = ?4,
-							       preview = ?5, badge_kind = ?6, badge_count = ?7, updated_at = ?8, user_actions = 0
+							       preview = ?5, badge_kind = ?6, badge_count = ?7,
+							       updated_at = ?8, user_actions = 0
 							   WHERE product_id = ?9 AND room_id = ?10"#,
 							params![
 								name,
@@ -209,6 +209,11 @@ impl ChatPlatform for SqliteChatStore {
 								room_id,
 							],
 						)?;
+						if config_generation != existing.config_generation {
+							let room = dao::load_room(conn, &product_id, &room_id)?
+								.ok_or(ChatStoreError::UnknownRoom)?;
+							outbox::retire_generation(&store, conn, &room)?;
+						}
 						database::bump_revision(conn)?;
 					}
 					ChatRoomRegistrationStatus::Exists

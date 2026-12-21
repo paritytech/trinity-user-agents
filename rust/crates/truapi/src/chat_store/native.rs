@@ -6,16 +6,15 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use futures::stream::StreamExt;
-use rusqlite::{Connection, OpenFlags};
-use tokio::sync::watch;
-
 use super::{
 	CHAT_SCHEMA_VERSION, ChatBadgeProjection, ChatStoreError, ChatStoreStatus, NativeChatRefusal,
 	NativeChatRefusalObserver, NativeChatRevisionObserver, NativeChatStore, OperationError,
 	RevisionWatch, SqliteChatStore, database, queries,
 };
 use crate::{NativeSubscription, ProductId, Spawner, store::DbError};
+use futures::stream::StreamExt;
+use rusqlite::{Connection, OpenFlags};
+use tokio::sync::watch;
 
 const BUSY_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
 

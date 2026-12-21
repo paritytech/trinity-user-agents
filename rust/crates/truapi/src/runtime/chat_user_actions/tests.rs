@@ -1,3 +1,5 @@
+mod outbox;
+
 use std::sync::Mutex;
 
 use futures::{channel::oneshot, executor::block_on};
@@ -6,7 +8,6 @@ use truapi::latest::{ChatMessageBody, ChatMessageStatus, ChatRoomConfig, ChatUse
 use super::*;
 use crate::{
 	chat_store::{NativeChatSendRoute, UserActionRegistration},
-	host_logic::session::SessionState,
 	platform::{ChatPlatform, ProductContext},
 	test_support::wait_until,
 	time::ManualTimer,
