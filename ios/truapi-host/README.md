@@ -341,10 +341,10 @@ device was already paired. `disconnectPairedHost` submits the notice and nothing
 a pairing also means cancelling that peer's `resumePairing` task and untracking
 its renewal account; dropping the stored pairing alone leaves both running.
 
-Which undo a failure owes is the thrown case, not the message: `.rejected`
+Which undo a failure owes is the thrown case, not the message: `.Rejected`
 means the peer may already have been reached and its target tracked, while
-`.undecodableDeeplink` is refused before either happens and leaves nothing to
-undo. `.stackRefused` means the pairing host names another stack, names one
+`.UndecodableDeeplink` is refused before either happens and leaves nothing to
+undo. `.StackRefused` means the pairing host names another stack, names one
 while this host's stack has no link, or names more than one. It never reached
 the peer either, so no notice is owed, but a target tracked for the peer after
 `parsePairingDeeplink` is still tracked and needs untracking unless the device

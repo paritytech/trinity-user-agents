@@ -1654,7 +1654,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// with ``parsePairingDeeplink(deeplink:)``. A pairing that fails after
     /// that leaves the peer's target to untrack again, unless the device was
     /// already paired and the target still carries a live pairing. That
-    /// includes `.stackRefused`, which reaches no peer: check the deeplink with
+    /// includes `.StackRefused`, which reaches no peer: check the deeplink with
     /// `Stack.checkPairingDeeplink(deeplink:)` before tracking to hear it
     /// first.
     ///
