@@ -5,7 +5,6 @@ import ChainRegistry
 protocol RemoteConfigManaging: AnyObject {
     func fetchRemoteConfigValues()
     func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]>
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T>
 
     /// Per-chain transaction-extension version, keyed by chain id, from the standalone
     /// `transaction_extension_versions` remote-config key.

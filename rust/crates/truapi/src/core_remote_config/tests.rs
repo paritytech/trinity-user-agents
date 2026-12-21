@@ -72,7 +72,6 @@ fn every_key_reads_its_fallback_under_its_remote_config_name() {
 		("coinage_privacy_config", text("")),
 		("chains_v2", text("")),
 		("chains", text("")),
-		("w3s_merchants", text("")),
 		("app_sharing_url", text("")),
 		("latest_ios_version", text("")),
 		("cross_chain_transfers", text("")),

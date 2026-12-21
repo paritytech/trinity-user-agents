@@ -83,10 +83,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         asyncWaitForRemoteConfigValues(for: .chainsV2)
     }
 
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
-        asyncWaitForRemoteConfigValues(for: .w3sMerchants)
-    }
-
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
         guard let json = jsonObject(for: .transactionExtensionVersions) else {
             return [:]

@@ -114,6 +114,14 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:remoteConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
+Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
+descriptor the stack's operator publishes. The runtime fetches the descriptor
+again on the core's schedule and whenever the app returns to the foreground.
+It passes the bridge a `StackStatus` when the bridge is installed and each time
+the status changes. Without a bridge, the runtime keeps the copy it started
+from. `StackStatus` in
+[source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
 `remoteConfig` is the `CoreRemoteConfigStore` the app opens at launch, before
 any runtime exists, with `CoreRemoteConfigStore.open(databaseDirectory:overrides:)`.
 The directory holds the core database: it must exist, be writable and be kept
@@ -127,9 +135,9 @@ every Remote Config key `CoreRemoteConfig` declares, each named in Remote
 Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
 `.bool`, `.number` or `.text`.
 
-- `value(key:)` answers what a key reads, from any thread, without waiting:
+- `value(key:)` answers what a key reads, from any thread:
   its override, else the value Firebase holds, else its fallback (off, 0 or
-  empty text). The value is always of the key's type.
+  empty text). Reads wait while the store saves an override.
 - `setRemoteValues(values:)` takes the string Remote Config holds for each key
   `states()` lists, at each launch and after each activation. It replaces what
   the store held. Leave out a key Firebase lacks. A string that is not of its

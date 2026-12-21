@@ -9,7 +9,7 @@ use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost,
+	StackFetchAnswer, StackFetchRequest, StackRefreshOutcome, StackStatus, ThemeHost,
 	UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
@@ -2530,8 +2530,13 @@ impl NativeStackCallbacks for PublishedStack {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
-		Ok(StackFetchResponse::Document { bytes: self.document.clone(), etag: None })
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Ok(StackFetchAnswer {
+			status: 200,
+			etag: None,
+			location: None,
+			body: self.document.clone(),
+		})
 	}
 
 	fn stack_changed(&self, status: StackStatus) {

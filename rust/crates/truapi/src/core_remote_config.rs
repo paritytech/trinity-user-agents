@@ -55,8 +55,6 @@ pub enum CoreRemoteConfig {
 	ChainsV2,
 	/// The chains the Android production build connects to.
 	Chains,
-	/// The merchants a W3S Pay receipt is checked against.
-	W3sMerchants,
 	/// The link the iOS app shares itself by.
 	AppSharingUrl,
 	/// The latest version of the iOS app.
@@ -109,7 +107,6 @@ impl CoreRemoteConfig {
 			Self::CoinagePrivacyConfig |
 			Self::ChainsV2 |
 			Self::Chains |
-			Self::W3sMerchants |
 			Self::AppSharingUrl |
 			Self::LatestIosVersion |
 			Self::CrossChainTransfers |

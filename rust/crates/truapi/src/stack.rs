@@ -13,6 +13,7 @@
 //! differs from the descriptor.
 
 mod build_config;
+mod fetcher;
 mod held;
 mod pinned;
 mod records;
@@ -28,11 +29,13 @@ use truapi::latest::{
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
 pub use build_config::{BuildConfig, BuildConfigError};
+pub use fetcher::StackFetcher;
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use source::{
-	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,
+	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
+	StackRefreshOutcome, StackStatus,
 };
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
