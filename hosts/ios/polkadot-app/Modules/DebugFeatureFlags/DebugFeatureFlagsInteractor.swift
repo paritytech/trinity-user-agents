@@ -1,36 +1,40 @@
 import Foundation
+import TrUAPIHost
 
 final class DebugFeatureFlagsInteractor {
     weak var presenter: DebugFeatureFlagsInteractorOutputProtocol?
 
-    private let flagsManager: RemoteConfigFlagsManaging
+    private let coreFlags: CoreFlagStoreProtocol
+    private let installationInfo: FirebaseInstallationInfoProviding
     private let logger: LoggerProtocol
 
     private var setupTask: Task<Void, Never>?
-    private var refreshTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
 
     init(
-        flagsManager: RemoteConfigFlagsManaging,
+        coreFlags: CoreFlagStoreProtocol,
+        installationInfo: FirebaseInstallationInfoProviding,
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.flagsManager = flagsManager
+        self.coreFlags = coreFlags
+        self.installationInfo = installationInfo
         self.logger = logger
     }
 
     deinit {
         setupTask?.cancel()
-        refreshTask?.cancel()
+        saveTask?.cancel()
     }
 }
 
 extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol {
     func setup() {
-        setupTask = Task { [weak self, flagsManager, logger] in
-            await self?.presenter?.didReceive(environment: flagsManager.environment)
-            await self?.presenter?.didReceive(flags: flagsManager.flags())
+        setupTask = Task { [weak self, coreFlags, installationInfo, logger] in
+            await self?.presenter?.didReceive(environment: installationInfo.environment)
+            await self?.presenter?.didReceive(flags: coreFlags.flags())
 
             do {
-                let firebaseInstallationId = try await flagsManager.firebaseInstallationId()
+                let firebaseInstallationId = try await installationInfo.firebaseInstallationId()
                 await self?.presenter?.didReceive(firebaseInstallationId: firebaseInstallationId)
             } catch {
                 logger.error("Firebase installation ID unavailable: \(error)")
@@ -38,15 +42,16 @@ extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol 
         }
     }
 
-    func save(value: Bool, for flag: RemoteConfigFlag) {
-        flagsManager.save(value: value, for: flag)
+    func save(value: Bool, for flag: CoreFlag) {
+        saveTask = Task { [weak self, coreFlags, logger, earlierSave = saveTask] in
+            await earlierSave?.value
+            do {
+                try coreFlags.setFlagOverride(flag: flag, enabled: value)
+            } catch {
+                logger.error("Feature flag override not set: \(error)")
+            }
 
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self, flagsManager] in
-            let flags = flagsManager.flags()
-            guard !Task.isCancelled else { return }
-
-            await self?.presenter?.didReceive(flags: flags)
+            await self?.presenter?.didReceive(flags: coreFlags.flags())
         }
     }
 }

@@ -8,6 +8,7 @@ import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_products_api.model.PrivilegedProducts
 import io.paritytech.polkadotapp.feature_products_api.model.toUri
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
+import uniffi.truapi.CoreFlag
 import uniffi.truapi.Stack
 import javax.inject.Inject
 
@@ -23,12 +24,8 @@ class CollectiblesUrlResolver @Inject constructor(
     private suspend fun isEnabled(): Boolean {
         if (FeatureOption.COLLECTIBLES.isDisabled) return false
 
-        return remoteConfigService.getSyncedBoolean(ENABLED_KEY)
-            .logFailure("Reading remote config flag $ENABLED_KEY failed")
+        return remoteConfigService.getSyncedFlag(CoreFlag.COLLECTIBLES_ENABLED)
+            .logFailure("Reading the Collectibles flag failed")
             .getOrDefault(false)
-    }
-
-    private companion object {
-        const val ENABLED_KEY = "collectibles_enabled"
     }
 }

@@ -18,7 +18,7 @@ use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	PairedSsoPeer, PairingProposal,
+	CoreFlag, PairedSsoPeer, PairingProposal, RemoteFlag,
 	host_internal::bulletin::preimage_key,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
@@ -32,6 +32,7 @@ use super::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig, native_host_platform,
 	},
+	core_flag_store::{CoreFlagStore, FlagOverrides},
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
@@ -103,12 +104,14 @@ pub fn text_chat_action(text: &str) -> v01::HostChatActionSubscribeItem {
 /// Claim a product's worker and take the attempt its engine was asked to start.
 pub fn claimed_attempt(
 	config: HostRuntimeConfig,
+	flags: Arc<CoreFlagStore>,
 	product: &str,
 ) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<WorkerAttempt>) {
 	let (starts, attempts) = mpsc::channel();
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		config,
+		flags,
 		Arc::new(starts),
 	)
 	.unwrap();
@@ -119,11 +122,12 @@ pub fn claimed_attempt(
 /// Open a worker through the attempt for its claim, with the product's own callbacks.
 pub fn claimed_worker(
 	config: HostRuntimeConfig,
+	flags: Arc<CoreFlagStore>,
 	product: &str,
 	callbacks: Arc<EventCallbacks>,
 	chat: Option<Arc<dyn NativeChatCallbacks>>,
 ) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
-	let (host, claim, attempt) = claimed_attempt(config, product);
+	let (host, claim, attempt) = claimed_attempt(config, flags, product);
 	let worker = attempt
 		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None })
 		.unwrap();
@@ -769,10 +773,6 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 			&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
 			serde_json::json!({ "allowed": true }),
 		),
-		// Every runtime opens its own database; the directory is left for the
-		// OS to clean so the fixture can stay a plain value.
-		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
-		materials_enabled: false,
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
@@ -799,12 +799,42 @@ pub fn native_bundled_stack(
 	crate::native::BundledStack { config, descriptor }
 }
 
-/// A host runtime on `config` that reports to `callbacks` and starts no worker.
+/// A flag store over a core database of its own, with every flag off.
+///
+/// The directory is left for the OS to clean so the fixture can stay a plain
+/// value.
+pub fn native_flag_store() -> Arc<CoreFlagStore> {
+	native_flag_store_in(&tempfile::tempdir().unwrap().keep())
+}
+
+/// A flag store over the core database in `directory`.
+pub fn native_flag_store_in(directory: &std::path::Path) -> Arc<CoreFlagStore> {
+	CoreFlagStore::open(directory.to_string_lossy().into_owned(), FlagOverrides::Accepted)
+		.expect("the core database opens")
+}
+
+/// A flag store whose host draws materials, as Firebase turns them on.
+pub fn materials_flag_store() -> Arc<CoreFlagStore> {
+	let flags = native_flag_store();
+	flags.set_remote_flags(vec![RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
+	flags
+}
+
+/// A host runtime as [`native_host_runtime_on`] builds it, on a flag store of its own.
 pub fn native_host_runtime(
 	callbacks: Arc<dyn HostCallbacks>,
 	config: HostRuntimeConfig,
 ) -> Arc<NativeTrUApiHostRuntime> {
-	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config, no_workers())
+	native_host_runtime_on(callbacks, config, native_flag_store())
+}
+
+/// A host runtime on `config` and `flags` that reports to `callbacks` and starts no worker.
+pub fn native_host_runtime_on(
+	callbacks: Arc<dyn HostCallbacks>,
+	config: HostRuntimeConfig,
+	flags: Arc<CoreFlagStore>,
+) -> Arc<NativeTrUApiHostRuntime> {
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config, flags, no_workers())
 		.expect("host runtime config should be valid")
 }
 
@@ -1110,7 +1140,7 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 #[test]
 fn publishing_chat_actions_requires_a_chat_adapter() {
 	let (_host, _claim, attempt) =
-		claimed_attempt(native_host_runtime_config(), "chat-product.dot");
+		claimed_attempt(native_host_runtime_config(), native_flag_store(), "chat-product.dot");
 	let _owner = attempt
 		.open_execution(ExecutionCallbacks {
 			host: Arc::new(EventCallbacks::new()),
@@ -2536,7 +2566,9 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 			.clone()
 	};
 
-	let first = native_host_runtime(Arc::new(EventCallbacks::new()), config.clone());
+	let flags = native_flag_store();
+	let first =
+		native_host_runtime_on(Arc::new(EventCallbacks::new()), config.clone(), flags.clone());
 	assert!(
 		first.set_stack_callbacks(Arc::new(published)),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
@@ -2544,7 +2576,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let at_start = next_status();
 	let after_fetch = next_status();
 	drop(first);
-	let rebuilt = native_host_runtime(Arc::new(EventCallbacks::new()), config);
+	let rebuilt = native_host_runtime_on(Arc::new(EventCallbacks::new()), config, flags);
 
 	let rebuilt_status = rebuilt.stack_status();
 	assert_eq!(
@@ -2576,17 +2608,17 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 		document: crate::test_support::sign_test_descriptor(&wiped).1,
 		statuses: told,
 	};
-	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
-	rusqlite::Connection::open(
-		std::path::Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
-	)
-	.and_then(|db| {
-		db.execute_batch(
-			"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
+	let flags = native_flag_store();
+	let database = flags.database_directory.join(crate::store::CORE_DB_FILE);
+	let runtime = build_runtime(config, flags).expect("host runtime config should be valid");
+	rusqlite::Connection::open(database)
+		.and_then(|db| {
+			db.execute_batch(
+				"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
 			 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
-		)
-	})
-	.expect("the test can make the database refuse a record");
+			)
+		})
+		.expect("the test can make the database refuse a record");
 
 	assert!(
 		runtime.set_stack_callbacks(Arc::new(published)),
@@ -2618,6 +2650,7 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 /// session, so building it touches only the stack and the database.
 fn build_runtime(
 	config: HostRuntimeConfig,
+	flags: Arc<CoreFlagStore>,
 ) -> Result<Arc<NativeTrUApiHostRuntime>, NativeRuntimeConfigError> {
 	NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
@@ -2626,6 +2659,7 @@ fn build_runtime(
 			local_session_lite_username: None,
 			..config
 		},
+		flags,
 		no_workers(),
 	)
 }
@@ -2638,16 +2672,19 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let unsigned = |reserved_values| {
-		build_runtime(HostRuntimeConfig {
-			stack: crate::native::BundledStack {
-				config: crate::test_support::test_build_config(
-					&crate::test_support::test_stack_link(None),
-					reserved_values,
-				),
-				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+		build_runtime(
+			HostRuntimeConfig {
+				stack: crate::native::BundledStack {
+					config: crate::test_support::test_build_config(
+						&crate::test_support::test_stack_link(None),
+						reserved_values,
+					),
+					descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+				},
+				..native_host_runtime_config()
 			},
-			..native_host_runtime_config()
-		})
+			native_flag_store(),
+		)
 	};
 	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
 		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)
@@ -2675,10 +2712,13 @@ fn runtime_config_passes_the_reserved_values_through() {
 	let on_dot = |reserved_values| {
 		let descriptor =
 			crate::test_support::test_descriptor("dot", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-		build_runtime(HostRuntimeConfig {
-			stack: native_bundled_stack(&descriptor, reserved_values),
-			..native_host_runtime_config()
-		})
+		build_runtime(
+			HostRuntimeConfig {
+				stack: native_bundled_stack(&descriptor, reserved_values),
+				..native_host_runtime_config()
+			},
+			native_flag_store(),
+		)
 	};
 	let refused = on_dot(serde_json::json!({ "allowed": false }));
 	let allowed = on_dot(serde_json::json!({ "allowed": true }));
@@ -2706,10 +2746,13 @@ fn runtime_config_holds_the_stack_to_the_builds_extra_reserved_values() {
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let reserving = |reserved_values| {
-		build_runtime(HostRuntimeConfig {
-			stack: native_bundled_stack(&descriptor, reserved_values),
-			..native_host_runtime_config()
-		})
+		build_runtime(
+			HostRuntimeConfig {
+				stack: native_bundled_stack(&descriptor, reserved_values),
+				..native_host_runtime_config()
+			},
+			native_flag_store(),
+		)
 		.err()
 	};
 	let refused = |reason: &str| {
@@ -3325,10 +3368,11 @@ fn a_failed_host_start_leaves_the_running_host_logging() {
 	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	let mut doomed = native_host_runtime_config();
-	doomed.database_directory = "/truapi-probe-that-cannot-be-opened".to_string();
+	doomed.stack.config = b"not a build config".to_vec();
 	let failed = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		doomed,
+		native_flag_store(),
 		no_workers(),
 	);
 	assert!(failed.is_err(), "the probe config was supposed to fail");
@@ -3415,6 +3459,7 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 	let chat_host = Arc::new(EventCallbacks::new());
 	let (host, _claim, chat) = claimed_worker(
 		native_host_runtime_config(),
+		native_flag_store(),
 		"shared.dot",
 		chat_host.clone(),
 		Some(chat_host),
@@ -3679,8 +3724,13 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 	] {
 		let callbacks =
 			Arc::new(EventCallbacks { remote_permission_result: answer, ..EventCallbacks::new() });
-		let (_host, _claim, execution) =
-			claimed_worker(native_host_runtime_config(), "fetch.dot", callbacks.clone(), None);
+		let (_host, _claim, execution) = claimed_worker(
+			native_host_runtime_config(),
+			native_flag_store(),
+			"fetch.dot",
+			callbacks.clone(),
+			None,
+		);
 		let request = truapi::latest::RemotePermissionRequest {
 			permission: truapi::latest::RemotePermission::Remote {
 				domains: vec!["api.example.com".to_string()],
@@ -4162,9 +4212,13 @@ impl super::callbacks::NativeFundingCallbacks for RecordingNativeFunding {
 #[test]
 fn the_host_reads_back_what_the_core_says_changed() {
 	use super::funding_feed::FundingChangeKind;
-	let config = native_host_runtime_config();
-	let database_directory = config.database_directory.clone();
-	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
+	let flags = native_flag_store();
+	let database_directory = flags.database_directory.to_string_lossy().into_owned();
+	let host = native_host_runtime_on(
+		Arc::new(EventCallbacks::new()),
+		native_host_runtime_config(),
+		flags,
+	);
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(funding.host.set(Arc::downgrade(&host)).is_ok());
 	assert!(host.set_funding_callbacks(funding.clone()));
@@ -4335,7 +4389,7 @@ fn worker_bridge() -> WorkerBridge {
 		local_session_lite_username: None,
 		..native_host_runtime_config()
 	};
-	let (host, claim, attempt) = claimed_attempt(config, "draw.dot");
+	let (host, claim, attempt) = claimed_attempt(config, native_flag_store(), "draw.dot");
 	let execution = attempt
 		.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
 		.expect("open worker execution");

@@ -73,10 +73,6 @@ class FirebaseRemoteConfigDataSource @Inject constructor(
         return remoteConfig.getString(key)
     }
 
-    override suspend fun getBoolean(key: String): Boolean {
-        return remoteConfig.getBoolean(key)
-    }
-
     override suspend fun getLong(key: String): Long {
         return remoteConfig.getLong(key)
     }

@@ -122,8 +122,6 @@ pub struct SigningHostConfig {
 	/// `NetworkSuffix.NetworkSuffix`. For a stack a [`StackRefresh`] handed out
 	/// the core reports a difference in [`StackStatus::mismatches`].
 	pub stack: Stack,
-	/// Whether the host draws materials. Off by default: `new` leaves it off.
-	pub materials_enabled: bool,
 }
 
 /// Product identity attached to one product-facing TrUAPI connection.
@@ -219,11 +217,7 @@ impl SigningHostConfig {
 		platform_info: PlatformInfo,
 		stack: Stack,
 	) -> Result<Self, RuntimeConfigValidationError> {
-		Ok(Self {
-			host: HostIdentity::new(host_info, platform_info)?,
-			stack,
-			materials_enabled: false,
-		})
+		Ok(Self { host: HostIdentity::new(host_info, platform_info)?, stack })
 	}
 }
 

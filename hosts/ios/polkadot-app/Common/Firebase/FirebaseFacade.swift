@@ -44,7 +44,7 @@ final class FirebaseFacade {
         firebaseService.delegate = self
 
         startForegroundRefresh()
-        firebaseService.listenForAppUpdateChanges { [weak self] in
+        firebaseService.listenForAppUpdateAndFlagChanges { [weak self] in
             Task { @MainActor in self?.scheduleRemoteFetch() }
         }
     }
@@ -76,10 +76,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         firebaseService.asyncWaitW3sMerchants()
-    }
-
-    func syncedCollectiblesEnabled() -> Bool {
-        firebaseService.syncedCollectiblesEnabled()
     }
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {

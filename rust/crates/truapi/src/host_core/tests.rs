@@ -1925,6 +1925,15 @@ fn test_signing_runtime() -> (HostRuntime<SigningHost>, Arc<StubPlatform>) {
 	(HostRuntime::<SigningHost>::new(platform.clone(), config, Spawner::for_test()), platform)
 }
 
+/// Gives `runtime` flags that turn materials on, as Firebase does for a host
+/// that draws them.
+#[cfg(not(target_arch = "wasm32"))]
+fn draw_materials(runtime: &HostRuntime<SigningHost>) {
+	let flags = CoreFlags::default();
+	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
+	assert!(runtime.set_flags(Arc::new(flags)), "a runtime takes its flags once");
+}
+
 /// Every durable consumer shares one core database: a second installer
 /// must not swap it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2023,16 +2032,65 @@ fn the_durable_engine_starts_without_an_installation_provider() {
 	assert!(runtime.services.durable_engine().is_some());
 }
 
-/// Products ask the materials question as they connect, which can be before
-/// the core database opens. The answer follows the host's configuration, so a
-/// product never keeps a no the host did not mean.
+/// A product told yes sends trees the host then draws plain, so the answer has
+/// to follow the flag: no without it, and yes as soon as it turns on, since a
+/// Firebase value can arrive after the runtime started. Products ask as they
+/// connect, which can be before the core database opens, so the answer does
+/// not wait for it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_materials_answer_does_not_wait_for_the_core_database() {
+fn the_materials_answer_follows_the_flag() {
 	let (runtime, _platform) = test_signing_runtime();
-	runtime.services.enable_materials();
+	let without_flags = runtime.services.draws_materials(1, &[]);
+	let flags = Arc::new(CoreFlags::default());
+	assert!(runtime.set_flags(flags.clone()), "a runtime takes its flags once");
+	let flag_off = runtime.services.draws_materials(1, &[]);
 
-	assert!(runtime.services.draws_materials(1, &[]));
+	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
+
+	assert_eq!(
+		(without_flags, flag_off, runtime.services.draws_materials(1, &[])),
+		(false, false, true)
+	);
+}
+
+/// A face a product already sent must not draw on a host whose flag is off,
+/// so the resolve reads the flag itself: plain while off, loading once on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_face_resolves_only_while_the_materials_flag_is_on() {
+	use truapi::latest::{
+		MaterialFailure, MaterialInstance, MaterialsProps, RenderContext, RendererNode,
+	};
+	let (runtime, _platform) = test_signing_runtime();
+	runtime.set_core_db(crate::store::open_memory_core_db());
+	runtime.start_core_services();
+	let flags = Arc::new(CoreFlags::default());
+	assert!(runtime.set_flags(flags.clone()), "a runtime takes its flags once");
+	let face = RendererNode::Materials {
+		props: MaterialsProps {
+			layers: vec![MaterialInstance { material: [7; 32], args: Vec::new() }],
+		},
+		children: Vec::new(),
+	};
+	let card = RenderContext::PocketCard { card_id: "card".to_string() };
+	let first_update = || {
+		let language = crate::ShaderLanguage::GlslEs;
+		let mut resolution =
+			runtime.resolve_materials(&face, &card, language, true, Box::new(|_| {}));
+		crate::test_support::next(&mut resolution).expect("an update").nodes
+	};
+
+	let flag_off = first_update();
+	flags.set_remote_flags(&[crate::RemoteFlag::new(crate::CoreFlag::MaterialsEnabled, true)]);
+
+	assert_eq!(
+		(flag_off, first_update()),
+		(
+			vec![crate::NodeMaterials::Plain { reason: MaterialFailure::Unsupported }],
+			vec![crate::NodeMaterials::Loading]
+		)
+	);
 }
 
 /// The CLI resolves faces from material files, so a material kept by hand
@@ -2051,7 +2109,7 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 		kept => Ok(kept.expect("the database saves it")),
 	};
 	let (without_database, _platform) = test_signing_runtime();
-	without_database.services.enable_materials();
+	draw_materials(&without_database);
 	assert_eq!(keep(&without_database, text), Err(MaterialFailure::Unsupported));
 
 	let (runtime, _platform) = test_signing_runtime();
@@ -2062,7 +2120,7 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 		Err(MaterialFailure::Unsupported),
 		"a host that draws no materials keeps none"
 	);
-	runtime.services.enable_materials();
+	draw_materials(&runtime);
 	let id = keep(&runtime, text).expect("a material is kept");
 	assert_eq!(id, crate::host_internal::bulletin::preimage_key(text));
 	assert_eq!(keep(&runtime, no_entry_point), Err(MaterialFailure::InvalidMaterial));
@@ -2097,7 +2155,7 @@ fn a_resolved_body_reports_its_fallbacks_to_the_connection_that_rendered_it() {
 	let (signing, _platform) = test_signing_runtime();
 	signing.set_core_db(crate::store::open_memory_core_db());
 	signing.start_core_services();
-	signing.services.enable_materials();
+	draw_materials(&signing);
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("cards.dot"),
 		crate::platform::ExecutableKind::Worker,
@@ -2148,7 +2206,7 @@ fn a_material_the_database_does_not_save_is_not_reported_kept() {
 	let db = crate::store::open_memory_core_db();
 	runtime.set_core_db(db.clone());
 	runtime.start_core_services();
-	runtime.services.enable_materials();
+	draw_materials(&runtime);
 	futures::executor::block_on(db.write(|tx| {
 		Ok(tx.execute_batch(
 			"CREATE TRIGGER fail BEFORE INSERT ON material

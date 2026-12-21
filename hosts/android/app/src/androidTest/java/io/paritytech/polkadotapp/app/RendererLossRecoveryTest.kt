@@ -32,6 +32,8 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreFlagStore
+import uniffi.truapi.FlagOverrides
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductId
 import java.util.concurrent.LinkedBlockingQueue
@@ -52,7 +54,8 @@ class RendererLossRecoveryTest : BaseIntegrationTest() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val reports = Reports()
         val bridge = mockk<HostBridge>(relaxed = true) { coEvery { coreStorage.read(any()) } returns null }
-        TrUAPIHostRuntime(bridge, CONFIG, NoWorkers).use { runtime ->
+        val flags = CoreFlagStore.open(createTempDirectory("truapi").toString(), FlagOverrides.IGNORED)
+        TrUAPIHostRuntime(bridge, CONFIG, flags, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, PRODUCT).use { execution ->
                 val endpoint = execution.startWsBridge()
                 val provider = PageProvider(context, scope)
@@ -127,7 +130,6 @@ class RendererLossRecoveryTest : BaseIntegrationTest() {
         private val CONFIG = HostRuntimeConfig(
             hostName = "Renderer loss test",
             stack = TrUAPIStack.bundled(InstrumentationRegistry.getInstrumentation().targetContext),
-            databaseDirectory = createTempDirectory("truapi").toString(),
         )
 
         // Subscribing to frames is what dials the host, so each fresh page reports its own connection.

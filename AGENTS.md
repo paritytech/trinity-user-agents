@@ -10,6 +10,10 @@ rust/crates/
                          (canonical), plus the runtime hosts implement (default `runtime`
                          feature); ships as WASM (browser/node); its `platform` module
                          holds the host syscall traits (storage, navigation, consent, ...),
+                         its `core_flags` module declares the feature flags of the core and the
+                         apps (`CoreFlag`) and decides each from its Firebase value and its
+                         debug-menu override, which native hosts read through the
+                         `CoreFlagStore` they open at launch,
                          its `privileged_product` module names the products every host trusts
                          (Humanity, Jollity, Collectibles) and what a host uses each for
                          (placed chat, pinned Pocket card, Collectibles slot),

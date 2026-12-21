@@ -669,6 +669,16 @@ avatar metadata with `/profile [username]`. `/profile upload <image>` publishes 
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
 allocation and preimage methods directly.
 
+### Feature flags
+
+The core declares every on/off switch of the core and the apps once, as
+`CoreFlag`, each under a Remote Config key that is its variant name in snake
+case. The iOS and Android apps open a `CoreFlagStore` at launch, forward the
+on/off values Remote Config holds, and read every flag from it. Their debug
+menus list the flags from the core and store overrides in the core database.
+A flag reads on when its override says so, else when Firebase says so, else
+off. See [RUNTIME.md](rust/crates/truapi/RUNTIME.md#feature-flags).
+
 ### Trinity stack descriptors
 
 A stack descriptor describes one deployment of chains and services, as

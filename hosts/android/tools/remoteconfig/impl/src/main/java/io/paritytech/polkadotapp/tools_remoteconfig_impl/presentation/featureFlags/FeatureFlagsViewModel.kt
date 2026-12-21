@@ -2,20 +2,22 @@ package io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFl
 
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.clipboard.ClipboardService
+import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
+import io.paritytech.polkadotapp.common.presentation.loading.map
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresentationError
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
+import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.RemoteConfigRouter
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlag
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlagsInteractor
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import uniffi.truapi.CoreFlag
 import javax.inject.Inject
 
 @HiltViewModel
@@ -33,12 +35,12 @@ class FeatureFlagsViewModel @Inject constructor(
 
     override val state: StateFlow<FeatureFlagsState> = combine(
         firebaseInstallationId,
-        interactor.flags()
+        interactor.flags().withLoading()
     ) { firebaseInstallationId, flags ->
         FeatureFlagsState(
             firebaseInstallationId = firebaseInstallationId,
             environment = interactor.environment,
-            flags = flags.toImmutableList(),
+            flags = flags.map { declared -> declared.toImmutableList() },
         )
     }.stateIn(
         this,
@@ -46,7 +48,7 @@ class FeatureFlagsViewModel @Inject constructor(
         FeatureFlagsState(
             firebaseInstallationId = "",
             environment = interactor.environment,
-            flags = persistentListOf(),
+            flags = LoadingState.Loading,
         )
     )
 
@@ -58,7 +60,8 @@ class FeatureFlagsViewModel @Inject constructor(
         clipboardService.setPrimaryClip(state.value.firebaseInstallationId)
     }
 
-    override fun onFlagToggled(flag: FeatureFlag, value: Boolean) = launchUnit {
+    override fun onFlagToggled(flag: CoreFlag, value: Boolean) = launchUnit {
         interactor.setValue(flag, value)
+            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
     }
 }

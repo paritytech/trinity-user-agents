@@ -120,6 +120,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.Execu
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealExecuteTopUpUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealTopUpService
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpService
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.RealCoreFeatureFlags
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
@@ -142,6 +143,7 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.S
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.TrUAPISpaHost
 import io.paritytech.polkadotapp.feature_scan_api.domain.ScanContentParser
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
+import io.paritytech.polkadotapp.tools_remoteconfig_api.CoreFeatureFlags
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import uniffi.truapi.Stack
@@ -347,6 +349,9 @@ internal interface ProductsModule {
 
     @Binds
     fun bindPairedHostCore(impl: TrUAPIPairedHostCore): PairedHostCore
+
+    @Binds
+    fun bindCoreFeatureFlags(impl: RealCoreFeatureFlags): CoreFeatureFlags
 
     @Binds
     fun bindFundingSessionScreens(impl: FundingSessionPresenter): FundingSessionScreens

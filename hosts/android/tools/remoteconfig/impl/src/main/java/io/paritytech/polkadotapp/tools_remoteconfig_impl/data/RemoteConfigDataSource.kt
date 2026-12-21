@@ -11,8 +11,6 @@ interface RemoteConfigDataSource {
 
     suspend fun getString(key: String): String
 
-    suspend fun getBoolean(key: String): Boolean
-
     suspend fun getLong(key: String): Long
 
     suspend fun keys(): Set<String>

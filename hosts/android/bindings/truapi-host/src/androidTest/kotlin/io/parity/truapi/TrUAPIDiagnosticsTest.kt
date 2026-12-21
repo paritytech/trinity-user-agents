@@ -10,6 +10,8 @@ import androidx.webkit.WebViewFeature
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreFlagStore
+import uniffi.truapi.FlagOverrides
 import uniffi.truapi.AuthState
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostDevicePermissionRequest
@@ -106,14 +108,14 @@ class TrUAPIDiagnosticsTest {
             hostName = "Polkadot Android (diagnostics)",
             hostIcon = "https://dot.li/dotli.png",
             stack = bundledStack(),
-            databaseDirectory = createTempDirectory("truapi").toString(),
             // 32 bytes of BIP-39 entropy → a deterministic local signing session
             // (no SSO pairing, fully offline).
             localSessionSecret = ByteArray(32) { (it + 1).toByte() },
             localSessionLiteUsername = "android-diag",
         )
 
-        val runtime = TrUAPIHostRuntime(bridge, config, NoWorkers)
+        val flags = CoreFlagStore.open(createTempDirectory("truapi").toString(), FlagOverrides.IGNORED)
+        val runtime = TrUAPIHostRuntime(bridge, config, flags, NoWorkers)
         val execution = runtime.openAppExecution(
             bridge = bridge,
             productId = ProductId.parse("dotli.testnet").getOrThrow(),

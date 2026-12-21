@@ -11,6 +11,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreFlagStore
+import uniffi.truapi.FlagOverrides
 import uniffi.truapi.PublicProfile
 import uniffi.truapi.PublicProfileException
 import uniffi.truapi.PublicProfileResolutionOptions
@@ -28,7 +30,8 @@ class PublicProfileStreamTest {
     @Test
     fun anInvalidUsernameEndsTheStreamWithATypedErrorBeforeAnyProfile() {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+        val flags = CoreFlagStore.open(directory.absolutePath, FlagOverrides.IGNORED)
+        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), flags, NoWorkers)
         val profiles = mutableListOf<PublicProfile>()
 
         runtime.use {

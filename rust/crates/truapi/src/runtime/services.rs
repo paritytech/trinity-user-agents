@@ -15,7 +15,7 @@ use crate::durable::{DurableTxEngine, DurableWorkObserver};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{Db, DbError};
 use crate::{
-	Spawner,
+	CoreFlag, CoreFlags, Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::statement_store::statement_expiry_elapsed,
@@ -149,8 +149,9 @@ pub struct RuntimeServices {
 	/// The materials on the device, over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	materials: OnceLock<Materials>,
-	/// Whether the host draws materials, from its configuration.
-	materials_enabled: AtomicBool,
+	/// The core's feature flags, installed once at startup by a host that
+	/// has any. Unset reads every flag off.
+	flags: OnceLock<Arc<CoreFlags>>,
 	/// The secret that opens `Static` NFT cheques, installed with the ledger.
 	#[cfg(not(target_arch = "wasm32"))]
 	static_receive_secret: OnceLock<Arc<dyn StaticReceiveSecret>>,
@@ -274,7 +275,7 @@ impl RuntimeServices {
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			materials: OnceLock::new(),
-			materials_enabled: AtomicBool::new(false),
+			flags: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			static_receive_secret: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -576,14 +577,19 @@ impl RuntimeServices {
 		self.materials.get().cloned()
 	}
 
-	/// Let the host draw materials, as its configuration asks.
-	pub fn enable_materials(&self) {
-		self.materials_enabled.store(true, Ordering::Relaxed);
+	/// Install the core's feature flags.
+	///
+	/// Set-once, so every reader follows the table the host fills. Returns
+	/// whether this call installed them.
+	pub fn install_flags(&self, flags: Arc<CoreFlags>) -> bool {
+		self.flags.set(flags).is_ok()
 	}
 
-	/// Whether the host draws materials at all.
-	pub fn materials_enabled(&self) -> bool {
-		self.materials_enabled.load(Ordering::Relaxed)
+	/// Whether `flag` is on, as [`CoreFlags::is_enabled`] answers.
+	///
+	/// Off until [`Self::install_flags`] has run.
+	pub fn flag(&self, flag: CoreFlag) -> bool {
+		self.flags.get().is_some_and(|flags| flags.is_enabled(flag))
 	}
 
 	/// Whether the host draws materials of format `version` requiring
@@ -591,7 +597,7 @@ impl RuntimeServices {
 	pub fn draws_materials(&self, version: u32, features: &[String]) -> bool {
 		#[cfg(not(target_arch = "wasm32"))]
 		{
-			crate::materials::draws(self.materials_enabled(), version, features)
+			crate::materials::draws(self.flag(CoreFlag::MaterialsEnabled), version, features)
 		}
 		#[cfg(target_arch = "wasm32")]
 		{
@@ -617,7 +623,7 @@ impl RuntimeServices {
 			tracing::warn!("no core database, so every material node draws plain");
 			return crate::MaterialsResolution::plain(tree, context, failures);
 		};
-		let enabled = self.materials_enabled();
+		let enabled = self.flag(CoreFlag::MaterialsEnabled);
 		let settings = crate::materials::ResolveSettings { enabled, language, float_filterable };
 		materials.resolve(tree, context, settings, failures)
 	}

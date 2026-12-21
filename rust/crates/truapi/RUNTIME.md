@@ -407,12 +407,13 @@ may have it from elsewhere.
 
 Native signing hosts (iOS, Android, the CLI) give the core a directory for its
 own SQLite database (`store` module, bundled SQLite through `rusqlite` and
-`async-sqlite`). The runtime opens `core.sqlite3` there at startup, so a
-missing or unwritable directory stops it from starting. Keep the directory out
-of device backups: it holds durable-transaction state that must not be restored
-onto another device. The required `HostRuntimeConfig.database_directory` sets
-it on iOS and Android, and `HostRuntime::<SigningHost>::set_core_db` on any other
-embedder. Such an embedder also sets the `InstallationIdProvider` whose id NFT
+`async-sqlite`). On iOS and Android the app names the directory when it opens
+its `CoreFlagStore` at launch (see [Feature flags](#feature-flags)). The store
+opens `core.sqlite3` there, so a missing or unwritable directory fails the
+open, and the runtime the app builds from the store works on that database.
+Any other embedder calls `HostRuntime::<SigningHost>::set_core_db`. Keep the
+directory out of device backups: it holds durable-transaction state that must
+not be restored onto another device. Such an embedder also sets the `InstallationIdProvider` whose id NFT
 purse item keys are derived under with `set_installation_provider`, and the
 `EncryptedStorage` that keeps NFT receive key and deposited item secrets with
 `set_encrypted_storage`, then calls `start_core_services` once, which starts the durable engine and NFT purses over
@@ -449,7 +450,8 @@ text the core builds the shaders an app compiles: the GLSL ES 3.00 that
 Shaderlab's own compile step writes, for OpenGL ES, and naga's Metal
 translation of it, with where each uniform and texture goes.
 
-A host that draws materials (`materials_enabled` in its startup config) asks
+A host that draws materials (the `materials_enabled`
+[feature flag](#feature-flags)) asks
 the core to resolve a tree's materials: for each `Materials` node, depth first,
 whether it is loading, ready with its built layers, or drawn plain and why.
 The resolution follows the shared fetch, checks the tree's limits and each layer's
@@ -468,6 +470,51 @@ keeps its public rows in the database and stores each secret under a key
 derived from its row. Native hosts install it from their callbacks; any other
 embedder calls `HostRuntime::<SigningHost>::set_encrypted_storage`. Web hosts do not
 compile it.
+
+### Feature flags
+
+The core declares every on/off switch of the core and the apps once, as a
+variant of `CoreFlag` (`core_flags` module). A flag's Remote Config key is its
+variant name in snake case: `CoreFlag::MaterialsEnabled` is `materials_enabled`.
+To add a flag, add a variant and create the Remote Config key. The apps list it
+in their debug menus without further code.
+
+A flag reads on when its override says so, else when Firebase says so, else
+off:
+
+```
+override set in a debug menu  >  value Firebase holds  >  off
+```
+
+The core fetches nothing itself. An app forwards every on/off value Remote
+Config holds, by key, with `set_remote_flags`, at each launch and whenever
+Remote Config changes. The call replaces all the values the core held: a flag
+whose key is missing has no Firebase value, and a key the core does not declare
+is ignored. The values live in memory only.
+
+On iOS and Android the app opens a `CoreFlagStore` at launch, before any
+runtime exists, from the core database directory. The store answers
+`flag(CoreFlag)` from memory, so the app reads flags from its first
+screen on, from any thread. `flags()` lists each flag with its Firebase value,
+its override and what it reads, which is what a debug menu draws. The app hands
+the store to the runtime it builds, and that runtime reads the same flags.
+
+`set_flag_override` stores an override in the core database
+(`core_flag_override` table), so it holds across launches whatever Firebase
+says. A toggle back to the value the flag has without an override removes it.
+A build without a debug menu opens the store with `FlagOverrides::Ignored`:
+stored overrides do not apply and none is accepted, so an override left by a
+debug build cannot reach a release build over the same database.
+
+A read sees a change at once. What already acted on an earlier answer keeps
+it: a product that asked whether the host draws materials keeps the answer it
+got when it connected, and the fetch of what saved Pocket faces draw runs when
+the core services start.
+
+Any other embedder fills a `CoreFlags` table itself and installs it with
+`HostRuntime::set_flags` before `start_core_services`, as the CLI does to
+resolve materials. A runtime with no table reads every flag as off. Web hosts
+compile the table and install none.
 
 ### Durable transactions
 
@@ -818,7 +865,7 @@ for raw bytes signed inside the `<Bytes>` watermark.
   one versioned row per session: a row that does not decode or is of an older
   format is skipped and left in place, and one in a newer format is left
   untouched while funding answers a host failure. Funding
-  needs the core database: natively the configured `database_directory`,
+  needs the core database: natively the one the host's `CoreFlagStore` opened,
   otherwise `set_core_db`. Products see a session in flight as
   `InProgress`.
   The host lists its providers by their published names with

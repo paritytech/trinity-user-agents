@@ -112,11 +112,21 @@ per product connection, and the Android side mirrors that split:
 
 - `TrUAPIHostRuntimeProvider` (`@Singleton`) builds the runtime lazily on first
   use from `HostRuntimeConfig` (host identity, the Trinity stack the build
-  bundles, the local session) and keeps it for the process. Its runtime-level
+  bundles, the local session) and the core's flag store, and keeps it for the
+  process. Its runtime-level
   `HostBridge` serves only what the signing runtime asks for — core storage,
   auth state, signing-side chain access, and the confirmations SSO raises.
   Product-scoped calls have no product there and fail closed, as on iOS. It
   re-activates the local session when the wallet account changes.
+- `RealCoreFeatureFlags` (`@Singleton`, bound as `CoreFeatureFlags` of
+  `tools/remoteconfig/api`) owns the process's one `CoreFlagStore`, opened on
+  first use in the core database's directory. `RealRemoteConfigService`
+  forwards Remote Config's on/off values to it, when `docs/DEPLOYMENT.md` §4.1
+  says, and answers `getSyncedFlag` from it. The debug menu's Feature flags
+  screen lists its flags and sets their overrides. App code names a flag by
+  the core's `CoreFlag` and keeps no key or flag type of its own. A store that
+  failed to open reads every flag off and fails the runtime's start with the
+  same error.
 - `ProductTrUAPIHostBridge` (`feature/products/impl/.../domain/truapi/`) opens
   one execution per product WebView with a product-scoped `HostBridge` and
   delegates every wired callback to `HostApiInteractor`. Do not reimplement
@@ -289,9 +299,9 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
 - The face vocabulary is the renderer's: the core's `parseRendererNodeJson` reads a `{ tag, value }` preview into its
   `RendererNode`, with the same 64-level bound the render stream carries, `RendererNodeMapping` turns that (or a
   streamed tree) into `JsWidget`, `JsWidgetRenderer` (`api/presentation/widget`) draws it.
-- Materials: each face with a `Materials` node carries a `MaterialsResolution` in `PocketFace`. The Remote Config
-  switch `materials_enabled` (`RemoteConfigMaterialsSwitch`, passed as `HostRuntimeConfig.materialsEnabled` when the
-  runtime starts) decides whether its nodes can draw; with it off the core settles every node `Unsupported`. A face
+- Materials: each face with a `Materials` node carries a `MaterialsResolution` in `PocketFace`. The core flag
+  `materials_enabled`, which the core reads from the flag store its runtime is built on (see Runtime and executions),
+  decides whether its nodes can draw; with it off the core settles every node `Unsupported`. A face
   the product drew resolves on the execution that drew it, so the product hears of its fallbacks; a kept face resolves
   on the runtime and reports to no product, and it shows plain until the runtime answers. `RealPocketFaceSource`
   closes a resolution when the next face replaces it. The layers draw on OpenGL ES 3.0 through `MaterialsSurface`

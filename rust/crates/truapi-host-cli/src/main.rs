@@ -71,9 +71,9 @@ use clap::{
 use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, DebugSink, HostRuntime, PairedSsoPeer, PairingHost, PairingHostConfig,
-	PairingProposal, ResponderExit, ResumePairingError, SigningHost, SigningHostConfig, Spawner,
-	StatementRenewalTarget, WsDebugSink,
+	AnnouncedPairing, CoreFlag, CoreFlags, DebugSink, HostRuntime, PairedSsoPeer, PairingHost,
+	PairingHostConfig, PairingProposal, RemoteFlag, ResponderExit, ResumePairingError, SigningHost,
+	SigningHostConfig, Spawner, StatementRenewalTarget, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -1199,6 +1199,13 @@ fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 	)
 }
 
+/// The flags of a host that resolves materials and has no Remote Config to say so.
+fn materials_flags() -> Arc<CoreFlags> {
+	let flags = CoreFlags::default();
+	flags.set_remote_flags(&[RemoteFlag::new(CoreFlag::MaterialsEnabled, true)]);
+	Arc::new(flags)
+}
+
 fn host_info(name: &str) -> HostInfo {
 	HostInfo {
 		name: name.to_string(),
@@ -1894,15 +1901,12 @@ fn build_signing_runtime(
 		approval,
 		ui,
 	);
-	let mut config = SigningHostConfig::new(
+	let config = SigningHostConfig::new(
 		host_info("Headless Signing Host"),
 		platform_info(),
 		network.core_stack(),
 	)
 	.context("invalid signing host config")?;
-	// It draws nothing, but with a Pocket host it resolves the materials of every face its Worker
-	// renders, as a phone does.
-	config.materials_enabled = pocket.is_some();
 	let status_host = platform.clone() as Arc<dyn PermissionStatusHost>;
 	let runtime = Arc::new(HostRuntime::<SigningHost>::with_chat_platform(
 		platform.clone(),
@@ -1912,6 +1916,9 @@ fn build_signing_runtime(
 	));
 	runtime.set_permission_status_host(status_host);
 	if let Some(pocket) = pocket {
+		// It draws nothing, but with a Pocket host it resolves the materials of every face its
+		// Worker renders, as a phone does.
+		runtime.set_flags(materials_flags());
 		runtime.set_pocket_platform(pocket);
 	}
 	#[cfg(feature = "test-host")]

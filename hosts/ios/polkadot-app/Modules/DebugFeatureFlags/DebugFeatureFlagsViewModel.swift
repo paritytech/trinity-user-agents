@@ -1,17 +1,18 @@
 import PolkadotUI
 import SwiftUI
+import TrUAPIHost
 
 enum DebugFeatureFlagsViewModel {
     struct Content {
         var environment = ""
         var firebaseInstallationId: String?
-        var flags: [RemoteConfigFlag] = []
+        var flags: [CoreFlagState] = []
     }
 
     static func makeSections(
         content: Content,
         onCopyFirebaseInstallationId: @escaping () -> Void,
-        onToggle: @escaping (RemoteConfigFlag, Bool) -> Void
+        onToggle: @escaping (CoreFlag, Bool) -> Void
     ) -> [SettingsViewLayout.Section] {
         [
             SettingsViewLayout.Section(
@@ -33,19 +34,30 @@ enum DebugFeatureFlagsViewModel {
             ),
             SettingsViewLayout.Section(
                 id: "flags",
-                header: content.flags.isEmpty ? "No on/off values in Remote Config" : "Restart the app after a change",
+                header: content.flags.isEmpty
+                    ? "The core flag store did not open"
+                    : "Restart the app if a change does not show",
                 items: content.flags.map { flag in
                     DSMenuListItem(
                         id: flag.key,
                         title: flag.key,
-                        description: flag.override.map { _ in "Firebase value: \(flag.remoteValue)" },
+                        description: firebaseValue(under: flag),
                         rightSlot: .toggle(Binding(
-                            get: { flag.value },
-                            set: { onToggle(flag, $0) }
+                            get: { flag.enabled },
+                            set: { onToggle(flag.flag, $0) }
                         ))
                     )
                 }
             )
         ]
+    }
+}
+
+private extension DebugFeatureFlagsViewModel {
+    /// What Firebase holds for a flag whose override hides it.
+    static func firebaseValue(under flag: CoreFlagState) -> String? {
+        guard flag.overrideEnabled != nil else { return nil }
+
+        return flag.remoteEnabled.map { "Firebase value: \($0)" } ?? "Not in Firebase"
     }
 }

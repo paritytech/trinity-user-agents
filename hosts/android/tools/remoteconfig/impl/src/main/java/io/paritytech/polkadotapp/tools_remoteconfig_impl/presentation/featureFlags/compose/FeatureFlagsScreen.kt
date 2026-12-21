@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.design.components.compound.NovaSwitch
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
@@ -25,10 +26,11 @@ import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
 import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
 import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlag
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsContract
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsState
 import kotlinx.collections.immutable.persistentListOf
+import uniffi.truapi.CoreFlag
+import uniffi.truapi.CoreFlagState
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
@@ -48,7 +50,7 @@ private fun FeatureFlagsScreenInternal(
     state: FeatureFlagsState,
     onBackClick: () -> Unit,
     onFirebaseInstallationIdClick: () -> Unit,
-    onFlagToggled: (flag: FeatureFlag, value: Boolean) -> Unit,
+    onFlagToggled: (flag: CoreFlag, value: Boolean) -> Unit,
 ) {
     PolkadotSurface {
         Column(
@@ -83,24 +85,28 @@ private fun FeatureFlagsScreenInternal(
 
             VerticalSpacer { large }
 
-            if (state.flags.isEmpty()) {
-                SecondaryText(
+            when (val flags = state.flags) {
+                is LoadingState.Loading -> Unit
+
+                is LoadingState.Error -> SecondaryText(
                     modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
-                    text = stringResource(RCommon.string.feature_flags_empty)
+                    text = stringResource(RCommon.string.feature_flags_unavailable)
                 )
-            } else {
-                PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
-                    state.flags.forEach { flag ->
-                        FlagItem(flag = flag, onToggled = { value -> onFlagToggled(flag, value) })
+
+                is LoadingState.Loaded -> {
+                    PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
+                        flags.data.forEach { flag ->
+                            FlagItem(flag = flag, onToggled = { value -> onFlagToggled(flag.flag, value) })
+                        }
                     }
+
+                    VerticalSpacer { large }
+
+                    SecondaryText(
+                        modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
+                        text = stringResource(RCommon.string.feature_flags_restart_hint)
+                    )
                 }
-
-                VerticalSpacer { large }
-
-                SecondaryText(
-                    modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
-                    text = stringResource(RCommon.string.feature_flags_restart_hint)
-                )
             }
         }
     }
@@ -108,11 +114,17 @@ private fun FeatureFlagsScreenInternal(
 
 @Composable
 private fun PolkadotMenuListScope.FlagItem(
-    flag: FeatureFlag,
+    flag: CoreFlagState,
     onToggled: (Boolean) -> Unit,
 ) {
-    val remoteValueNote: (@Composable () -> Unit)? = if (flag.override != null) {
-        { NovaText(text = stringResource(RCommon.string.feature_flags_remote_value, flag.remoteValue.toString())) }
+    val remoteValueNote: (@Composable () -> Unit)? = if (flag.overrideEnabled != null) {
+        {
+            NovaText(
+                text = flag.remoteEnabled
+                    ?.let { remoteValue -> stringResource(RCommon.string.feature_flags_remote_value, remoteValue.toString()) }
+                    ?: stringResource(RCommon.string.feature_flags_not_in_firebase)
+            )
+        }
     } else {
         null
     }
@@ -120,8 +132,8 @@ private fun PolkadotMenuListScope.FlagItem(
     PolkadotMenuListItem(
         title = { NovaText(text = flag.key) },
         description = remoteValueNote,
-        trailing = { NovaSwitch(checked = flag.value, onCheckedChange = onToggled) },
-        onClick = { onToggled(!flag.value) }
+        trailing = { NovaSwitch(checked = flag.enabled, onCheckedChange = onToggled) },
+        onClick = { onToggled(!flag.enabled) }
     )
 }
 
@@ -146,9 +158,12 @@ private fun FeatureFlagsScreenPreview() {
             state = FeatureFlagsState(
                 firebaseInstallationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
                 environment = "nightly",
-                flags = persistentListOf(
-                    FeatureFlag(key = "collectibles_enabled", remoteValue = true, override = null),
-                    FeatureFlag(key = "materials_enabled", remoteValue = false, override = true),
+                flags = LoadingState.Loaded(
+                    persistentListOf(
+                        CoreFlagState(CoreFlag.MATERIALS_ENABLED, "materials_enabled", remoteEnabled = false, overrideEnabled = true, enabled = true),
+                        CoreFlagState(CoreFlag.QUICKJS_ENABLED, "quickjs_enabled", remoteEnabled = null, overrideEnabled = true, enabled = true),
+                        CoreFlagState(CoreFlag.COLLECTIBLES_ENABLED, "collectibles_enabled", remoteEnabled = true, overrideEnabled = null, enabled = true),
+                    )
                 ),
             ),
             onBackClick = {},
