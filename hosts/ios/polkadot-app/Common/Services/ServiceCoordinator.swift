@@ -233,7 +233,8 @@ extension ServiceCoordinator {
             dotNsResolver: spaFlowState.dotNsResolver,
             productFileProvider: productFileProvider,
             contexts: contexts,
-            services: workerServices
+            services: workerServices,
+            appConfig: AppConfigProvider.shared
         )
         let fundingService = FundingService(logger: logger)
         // The root locator lets the SPA factory and product updates reach
@@ -247,7 +248,7 @@ extension ServiceCoordinator {
             settingsManager: SettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
-            workerEngine: WebViewWorkerHost(builder: workerBuilder),
+            workerEngine: ProductWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
             logger: logger

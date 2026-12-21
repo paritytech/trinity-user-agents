@@ -54,6 +54,11 @@ The HostApi allows web products to:
 
 Every product runs on the TrUAPI core: it serves product requests over a localhost
 ws-bridge, in every build configuration. There is no runtime flag and no second runtime.
+A product's worker runs in one of two runtimes, both in `TrUAPI/Worker/`.
+`WebViewWorkerRuntime` runs it in a headless web view over that ws-bridge.
+`CoreWorkerRuntime` asks the core to run its entry module as a script, with no web
+view and no ws-bridge. `TrUAPIWorkerBuilder` builds the script one when the
+`script_workers_enabled` remote switch is on, and reads the switch each time a worker starts.
 
 Layout under `polkadot-app/Modules/Products/`: `ProductRuntimeProtocol.swift` at the root
 defines the runtime protocols (+ the SPA factory protocol); `Chat/Rust/` and `SPA/Rust/`

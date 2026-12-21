@@ -1894,6 +1894,7 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func notifyChainResponse(connectionId: UInt32, json: String)
     func notifyChainClosed(connectionId: UInt32)
     func sessionChatIdentityKey() throws -> Data?
+    func runProductWorker(folder: String, entry: String) -> any WorkerLaunch
 }
 
 /// One App, Widget, or Worker executable connected to a shared host runtime.
@@ -1992,6 +1993,14 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
 
     public func sessionChatIdentityKey() throws -> Data? {
         try inner.sessionChatIdentityKey()
+    }
+
+    /// Run this Worker execution's entry module as a script inside the core, for a
+    /// worker engine to return from its `start` in place of building a web view.
+    /// `entry` is a path relative to `folder`, the only place modules load from.
+    /// The core reports the module start and any failure on the attempt itself.
+    public func runProductWorker(folder: String, entry: String) -> any WorkerLaunch {
+        runWorkerScript(execution: inner, folder: folder, entry: entry)
     }
 }
 

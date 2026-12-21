@@ -542,7 +542,8 @@ cargo test --workspace
 
 `--all-features` turns on truapi-worker's `sandbox`, which compiles the output of
 `make worker-module`, and so does a build of the core with `script-workers` for iOS
-or Android. It translates with WABT at
+or Android. `make xcframework` builds the iOS core that way and runs that target
+first. It translates with WABT at
 the version the Makefile pins as `WABT_VERSION`: the installed one when it is that
 version, and otherwise a download that `scripts/install-wabt.sh` checks against its
 pinned checksums. Rerun it after changing `truapi-worker-guest` or

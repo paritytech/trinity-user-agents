@@ -106,6 +106,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             coinagePrivacyConfig: coinagePrivacyConfigData(),
             fundingProviders: fundingProviders(),
             materialsEnabled: materialsEnabled(),
+            scriptWorkersEnabled: flagValue(for: .scriptWorkersEnabled),
             appUpdate: AppUpdateBuilds(
                 minimumBuild: remoteConfig[.appUpdateMinimumBuild].stringValue,
                 latestBuild: remoteConfig[.appUpdateLatestBuild].stringValue,
@@ -347,6 +348,7 @@ private extension String {
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
     static let materialsEnabled = "materials_enabled"
+    static let scriptWorkersEnabled = "script_workers_enabled"
     static let appUpdateMinimumBuild = "app_update_minimum_build_ios"
     static let appUpdateLatestBuild = "app_update_latest_build_ios"
     static let appUpdateUrl = "app_update_url_ios"

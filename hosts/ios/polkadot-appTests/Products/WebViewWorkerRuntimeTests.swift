@@ -6,7 +6,7 @@ import TrUAPIHost
 
 /// One headless worker runtime serves every modality, so a worker script is
 /// given the same engine whichever surface asked for it.
-struct TrUAPIWorkerRuntimeTests {
+struct WebViewWorkerRuntimeTests {
     /// The handler is what turns a `getUserMedia` call into the host's own
     /// permission prompt. Without it the engine denies the request outright, so
     /// the same worker script would be prompted under chat and refused here.
@@ -135,8 +135,8 @@ private func makeRuntime(
     execution: MockProductExecution = MockProductExecution(),
     chainConnections: MockChainConnections = MockChainConnections(),
     logger: LoggerProtocol = Logger.shared
-) -> TrUAPIWorkerRuntime {
-    TrUAPIWorkerRuntime(
+) -> WebViewWorkerRuntime {
+    WebViewWorkerRuntime(
         productUrl: URL(string: "https://product.invalid/worker.js")!,
         executionModel: RustRuntimeEnvironment.ExecutionModel(
             execution: execution,

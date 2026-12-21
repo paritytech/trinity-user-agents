@@ -1,5 +1,6 @@
 import Foundation
 import TrUAPIHost
+@testable import polkadot_app
 
 /// Test double for one product execution. Records ws-bridge lifecycle and
 /// chain notify-backs; unused notify surfaces are inert.
@@ -39,12 +40,20 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
     /// does.
     var keepsRenderStreamOpen = false
 
+    private(set) var scriptRuns: [ProductWorkerScript] = []
+    let scriptLaunch = RecordingWorkerLaunch()
+
     private let renderSignal: AsyncStream<Void>.Continuation
     private var renderSignals: AsyncStream<Void>.AsyncIterator
     private let themeSignal: AsyncStream<Void>.Continuation
     private var themeSignals: AsyncStream<Void>.AsyncIterator
+    private let scriptSignal: AsyncStream<Void>.Continuation
+    private var scriptSignals: AsyncStream<Void>.AsyncIterator
 
     init() {
+        let (scripts, scriptContinuation) = AsyncStream.makeStream(of: Void.self)
+        scriptSignal = scriptContinuation
+        scriptSignals = scripts.makeAsyncIterator()
         let (renders, renderContinuation) = AsyncStream.makeStream(of: Void.self)
         let (themes, themeContinuation) = AsyncStream.makeStream(of: Void.self)
         renderSignal = renderContinuation
@@ -64,6 +73,17 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
     /// Returns once a theme notification has happened that no earlier call to this method consumed.
     func awaitThemeChange() async {
         _ = await themeSignals.next()
+    }
+
+    /// Returns once a `runProductWorker` call has happened that no earlier call to this method consumed.
+    func awaitScriptRun() async {
+        _ = await scriptSignals.next()
+    }
+
+    func runProductWorker(folder: String, entry: String) -> any WorkerLaunch {
+        scriptRuns.append(ProductWorkerScript(folder: URL(fileURLWithPath: folder), entry: entry))
+        scriptSignal.yield()
+        return scriptLaunch
     }
 
     func startWsBridge(bindPort _: UInt16) throws -> WsBridgeEndpoint {
@@ -152,4 +172,12 @@ private final class RenderSubscription: NativeSubscription, @unchecked Sendable 
     let cancellation = AsyncStream<Void>.makeStream()
 
     override func cancel() { cancellation.continuation.yield() }
+}
+
+final class RecordingWorkerLaunch: WorkerLaunch, @unchecked Sendable {
+    private(set) var stopCallCount = 0
+
+    func stop() {
+        stopCallCount += 1
+    }
 }

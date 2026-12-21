@@ -15,7 +15,7 @@ import TrUAPIHost
 ///
 /// A stop can interrupt startup at any suspension, including a navigation
 /// that never returns.
-actor TrUAPIWorkerRuntime {
+actor WebViewWorkerRuntime {
     private let productUrl: URL
     private let executionModel: RustRuntimeEnvironment.ExecutionModel
     private let engineFactory: @Sendable () -> JSEngineProtocol
@@ -114,5 +114,12 @@ actor TrUAPIWorkerRuntime {
 
     private func checkNotDisposed() throws {
         guard !disposed else { throw CancellationError() }
+    }
+}
+
+extension WebViewWorkerRuntime: TrUAPIWorkerRunning {
+    func start(attempt: WorkerAttempt) async throws {
+        try await start { _ = attempt.failed(reason: "WebView process terminated") }
+        _ = attempt.moduleStarted()
     }
 }

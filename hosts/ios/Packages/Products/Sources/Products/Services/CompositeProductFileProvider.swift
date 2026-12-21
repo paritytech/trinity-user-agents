@@ -5,6 +5,9 @@ public protocol ChatProductFileProviding: ProductFileProviding {
     /// Entry module of a script installed by hand through debug settings, or nil when there is
     /// none. Published workers declare their entrypoint in the manifest instead.
     func manualScriptEntryPath(productId: ProductId) -> String?
+
+    /// The folder that entry module is relative to, or nil when there is no such script.
+    func manualScriptFolder(productId: ProductId) -> URL?
 }
 
 public final class CompositeProductFileProvider: ChatProductFileProviding {
@@ -36,6 +39,12 @@ public final class CompositeProductFileProvider: ChatProductFileProviding {
         guard chatScriptStorage.scriptExists(productId: productId) else { return nil }
 
         return chatScriptStorage.chatEntrypointRelativePath()
+    }
+
+    public func manualScriptFolder(productId: ProductId) -> URL? {
+        guard chatScriptStorage.scriptExists(productId: productId) else { return nil }
+
+        return chatScriptStorage.scriptFolder(productId: productId)
     }
 
     // MARK: - Private

@@ -8,6 +8,8 @@ public protocol ChatScriptStorageProtocol: ProductFileProviding {
     func scriptExists(productId: ProductId) -> Bool
     func loadData(productId: ProductId, relativePath: String) -> Data?
     func chatEntrypointRelativePath() -> String
+    /// The folder `chatEntrypointRelativePath()` is relative to.
+    func scriptFolder(productId: ProductId) -> URL
 }
 
 public extension ChatScriptStorageProtocol {
@@ -58,6 +60,10 @@ public final class FileChatScriptStorage: ChatScriptStorageProtocol {
 
     public func chatEntrypointRelativePath() -> String {
         "ChatExtension/index.js"
+    }
+
+    public func scriptFolder(productId: ProductId) -> URL {
+        baseDirectory.appendingPathComponent(productId.rawValue)
     }
 
     // MARK: - Private

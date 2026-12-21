@@ -4,6 +4,7 @@ import Foundation
 //   identity_backend_url, ipfs_gateway_url, dot_ns_config, coinage_instance_id, coinage_privacy_config,
 //   account_data_store_config { contractAddress }, payment_asset_config {
 //   symbol, iconSquareUrl, iconWideUrl }, app_sharing_url, funding_config { providers }, materials_enabled,
+//   script_workers_enabled,
 //   app_update_minimum_build_ios, app_update_latest_build_ios, app_update_url_ios
 // Each field nil (or empty) if the corresponding key is missing or empty.
 struct RemoteAppConfig {
@@ -29,6 +30,8 @@ struct RemoteAppConfig {
     var fundingProviders: [String] = []
     /// The `materials_enabled` remote switch. A missing key turns Materials off.
     var materialsEnabled = false
+    /// The `script_workers_enabled` remote switch. A missing key keeps workers in web views.
+    var scriptWorkersEnabled = false
     /// The builds the update prompt compares this app with, see docs/app-update-prompt.md.
     var appUpdate = AppUpdateBuilds()
 }

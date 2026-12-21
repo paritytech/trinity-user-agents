@@ -6,4 +6,5 @@ import TrUAPIHost
 struct NoChatProductFiles: ChatProductFileProviding {
     func load(for _: ProductId, relativePath _: String) -> Data? { nil }
     func manualScriptEntryPath(productId _: ProductId) -> String? { nil }
+    func manualScriptFolder(productId _: ProductId) -> URL? { nil }
 }

@@ -168,10 +168,14 @@ UNIFFI_SWIFT_TMP := target/uniffi-swift-out
 # built with the same features.
 TRUAPI_FEATURES ?=
 TRUAPI_FEATURE_FLAGS := $(if $(TRUAPI_FEATURES),--features $(TRUAPI_FEATURES),)
+# The iOS core runs product workers as scripts. The bindings are generated from a build
+# for this machine, which links QuickJS, and the framework runs it in the wasm sandbox,
+# so only the framework needs `worker-module`.
+IOS_FEATURE_FLAGS := --features script-workers $(TRUAPI_FEATURE_FLAGS)
 PROVIDER_SWIFT_TMP := target/uniffi-provider-swift-out
 
 uniffi: check-generated ## Generate Swift bindings from the truapi cdylib into target/uniffi-swift-out (consumed by ios/truapi-host/scripts/rebuild.sh).
-	$(CARGO) build -p truapi --profile codegen $(TRUAPI_FEATURE_FLAGS)
+	$(CARGO) build -p truapi --profile codegen $(IOS_FEATURE_FLAGS)
 	$(PRUNE_CODEGEN_INCREMENTAL)
 	rm -rf $(UNIFFI_SWIFT_TMP)
 	mkdir -p $(UNIFFI_SWIFT_TMP)
@@ -559,10 +563,10 @@ XCFRAMEWORK_CARGO_FLAGS := $(if $(filter release,$(XCFRAMEWORK_PROFILE)),--relea
 # One cargo invocation carrying every slice, so the target graphs are scheduled
 # together: the release profile's single codegen unit and fat LTO leave a long
 # serial tail per slice, which the other slice fills.
-xcframework: uniffi ## Build truapi_server.xcframework for iOS device + simulator (SIM_ONLY=1 for simulator only).
+xcframework: uniffi worker-module ## Build truapi_server.xcframework for iOS device + simulator (SIM_ONLY=1 for simulator only).
 	rustup target add $(XCFRAMEWORK_TARGETS)
 	IPHONEOS_DEPLOYMENT_TARGET=$(IOS_DEPLOYMENT_TARGET) $(CARGO) build -p truapi \
-		$(XCFRAMEWORK_CARGO_FLAGS) $(TRUAPI_FEATURE_FLAGS) \
+		$(XCFRAMEWORK_CARGO_FLAGS) $(IOS_FEATURE_FLAGS) \
 		$(XCFRAMEWORK_TARGETS:%=--target %)
 	rm -rf $(XCFRAMEWORK_OUT) $(XCFRAMEWORK_HEADERS)
 	mkdir -p $(XCFRAMEWORK_HEADERS)

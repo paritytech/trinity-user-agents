@@ -6,15 +6,15 @@ import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-struct WebViewWorkerHostTests {
+struct ProductWorkerHostTests {
     @Test
     func stoppingAnEarlierBootDisposesOnlyItsWebView() async throws {
         let slow = WebViewFixture()
         let replacement = WebViewFixture()
         let entered = AsyncStream<Void>.makeStream()
         let gate = AsyncStream<Void>.makeStream()
-        let first = Attempt(noHandle: .init())
-        let second = Attempt(noHandle: .init())
+        let first = RecordingWorkerAttempt(noHandle: .init())
+        let second = RecordingWorkerAttempt(noHandle: .init())
         let builder = StubWorkerBuilder { attempt in
             if attempt === first {
                 entered.continuation.finish()
@@ -26,7 +26,7 @@ struct WebViewWorkerHostTests {
             return replacement.runtime()
         }
 
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let firstLaunch = host.start(attempt: first)
         try await withTimeout(.hangGuard) { for await _ in entered.stream {} }
         firstLaunch.stop()
@@ -47,9 +47,9 @@ struct WebViewWorkerHostTests {
     @Test
     func aLostWebProcessReportsItsOwnAttempt() async throws {
         let view = WebViewFixture()
-        let attempt = Attempt(noHandle: .init())
+        let attempt = RecordingWorkerAttempt(noHandle: .init())
         let builder = StubWorkerBuilder { _ in view.runtime() }
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
         #expect(try await attempt.nextEvent() == .started)
 
@@ -64,9 +64,9 @@ struct WebViewWorkerHostTests {
     func reportsAModuleLoadErrorBeforeAcknowledgingStartup() async throws {
         let view = WebViewFixture()
         view.engine.moduleLoadFails = true
-        let attempt = Attempt(noHandle: .init())
+        let attempt = RecordingWorkerAttempt(noHandle: .init())
         let builder = StubWorkerBuilder { _ in view.runtime() }
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
 
         #expect(try await attempt.nextEvent() == .failed(String(describing: JSEngineError.moduleLoadFailed)))
@@ -79,9 +79,9 @@ struct WebViewWorkerHostTests {
     func reportsABuildFailureSoTheCoreCanRetryWhileClaimed() async throws {
         struct MissingWorker: Error {}
 
-        let attempt = Attempt(noHandle: .init())
+        let attempt = RecordingWorkerAttempt(noHandle: .init())
         let builder = StubWorkerBuilder { _ in throw MissingWorker() }
-        let host = WebViewWorkerHost(builder: builder)
+        let host = ProductWorkerHost(builder: builder)
         let launch = host.start(attempt: attempt)
         #expect(try await attempt.nextEvent() == .failed(String(describing: MissingWorker())))
         launch.stop()
@@ -99,11 +99,11 @@ struct WebViewWorkerHostTests {
             for await _ in fetch.stream {}
             throw CancellationError()
         }
-        let events: AsyncStream<Attempt.Event>
+        let events: AsyncStream<RecordingWorkerAttempt.Event>
         do {
-            let attempt = Attempt(noHandle: .init())
+            let attempt = RecordingWorkerAttempt(noHandle: .init())
             events = attempt.events.stream
-            let host = WebViewWorkerHost(builder: builder)
+            let host = ProductWorkerHost(builder: builder)
             let launch = host.start(attempt: attempt)
             try await withTimeout(.hangGuard) { for await _ in building.stream {} }
             launch.stop()
@@ -113,40 +113,59 @@ struct WebViewWorkerHostTests {
         let reported = try await withTimeout(.hangGuard) { await events.first { _ in true } }
         #expect(reported == nil)
     }
+
+    /// The core loads modules only from the folder it is given, so the worker's own
+    /// archive and entry are what has to reach it, and the launch the core returned
+    /// is the only handle that stops the script.
+    @Test
+    func runsAScriptWorkerInTheCoreUntilTheLaunchStops() async throws {
+        let worker = CoreWorkerFixture()
+        let attempt = RecordingWorkerAttempt(noHandle: .init())
+        let host = ProductWorkerHost(builder: StubWorkerBuilder { _ in worker.runtime() })
+
+        let launch = host.start(attempt: attempt)
+        try await withTimeout(.hangGuard) { await worker.execution.awaitScriptRun() }
+        #expect(worker.execution.scriptRuns == [worker.script])
+        #expect(worker.execution.scriptLaunch.stopCallCount == 0)
+
+        launch.stop()
+        try await withTimeout(.hangGuard) { await worker.chainConnections.awaitClose() }
+        #expect(worker.execution.scriptLaunch.stopCallCount == 1)
+    }
+
+    /// A worker the core stopped while its archive was still being fetched must not
+    /// start afterwards, because nothing would ever stop that script.
+    @Test
+    func aScriptWorkerTheCoreStoppedDuringItsFetchNeverRuns() async throws {
+        let worker = CoreWorkerFixture()
+        let entered = AsyncStream<Void>.makeStream()
+        let gate = AsyncStream<Void>.makeStream()
+        let attempt = RecordingWorkerAttempt(noHandle: .init())
+        let host = ProductWorkerHost(builder: StubWorkerBuilder { _ in
+            entered.continuation.finish()
+            // Waiting on another task models a fetch that ignores its caller's cancellation.
+            let fetch = Task { for await _ in gate.stream {} }
+            await fetch.value
+            return worker.runtime()
+        })
+
+        let launch = host.start(attempt: attempt)
+        try await withTimeout(.hangGuard) { for await _ in entered.stream {} }
+        launch.stop()
+        gate.continuation.finish()
+        try await withTimeout(.hangGuard) { await worker.chainConnections.awaitClose() }
+
+        #expect(worker.execution.scriptRuns.isEmpty)
+        attempt.events.continuation.finish()
+        #expect(try await attempt.nextEvent() == nil)
+    }
 }
 
 private struct StubWorkerBuilder: TrUAPIWorkerBuilding {
-    let build: @Sendable (WorkerAttempt) async throws -> TrUAPIWorkerRuntime
+    let build: @Sendable (WorkerAttempt) async throws -> any TrUAPIWorkerRunning
 
-    func makeRuntime(attempt: WorkerAttempt) async throws -> TrUAPIWorkerRuntime {
+    func makeRuntime(attempt: WorkerAttempt) async throws -> any TrUAPIWorkerRunning {
         try await build(attempt)
-    }
-}
-
-private final class Attempt: WorkerAttempt, @unchecked Sendable {
-    enum Event: Equatable, Sendable {
-        case started
-        case failed(String)
-    }
-
-    let events = AsyncStream<Event>.makeStream()
-    deinit { events.continuation.finish() }
-
-    override func moduleStarted() -> Bool {
-        events.continuation.yield(.started)
-        return true
-    }
-
-    override func failed(reason: String) -> Bool {
-        events.continuation.yield(.failed(reason))
-        return true
-    }
-
-    func nextEvent() async throws -> Event? {
-        try await withTimeout(.hangGuard) { [events] in
-            var iterator = events.stream.makeAsyncIterator()
-            return await iterator.next()
-        }
     }
 }
 
@@ -154,8 +173,8 @@ private struct WebViewFixture: Sendable {
     let chainConnections = MockChainConnections()
     let engine = MockJSEngine()
 
-    func runtime() -> TrUAPIWorkerRuntime {
-        TrUAPIWorkerRuntime(
+    func runtime() -> WebViewWorkerRuntime {
+        WebViewWorkerRuntime(
             productUrl: URL(string: "https://product.invalid/worker.js")!,
             executionModel: .init(
                 execution: MockProductExecution(),
@@ -163,6 +182,23 @@ private struct WebViewFixture: Sendable {
                 osPermissionAsker: OSPermissionAsker()
             ),
             engineFactory: { engine }
+        )
+    }
+}
+
+private struct CoreWorkerFixture: Sendable {
+    let script = ProductWorkerScript(folder: URL(fileURLWithPath: "/tmp/worker-archive"), entry: "worker.js")
+    let execution = MockProductExecution()
+    let chainConnections = MockChainConnections()
+
+    func runtime() -> CoreWorkerRuntime {
+        CoreWorkerRuntime(
+            script: script,
+            executionModel: .init(
+                execution: execution,
+                chainConnections: chainConnections,
+                osPermissionAsker: OSPermissionAsker()
+            )
         )
     }
 }
