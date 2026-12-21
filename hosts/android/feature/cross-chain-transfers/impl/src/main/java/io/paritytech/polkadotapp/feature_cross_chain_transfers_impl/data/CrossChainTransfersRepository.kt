@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.feature_cross_chain_transfers_impl.domain.confi
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 internal interface CrossChainTransfersRepository {
@@ -19,13 +20,9 @@ internal class RealCrossChainTransfersRepository @Inject constructor(
     private val gson: Gson,
     private val remoteConfig: RemoteConfigService,
 ) : CrossChainTransfersRepository {
-    companion object {
-        private const val REMOTE_CONFIG_KEY = "cross_chain_transfers"
-    }
-
     override suspend fun getDirectionsConfiguration(): Result<CrossChainTransfersDirectionsConfiguration> {
         return withContext(Dispatchers.Default) {
-            remoteConfig.getSyncedString(REMOTE_CONFIG_KEY)
+            remoteConfig.getSyncedString(CoreRemoteConfig.CROSS_CHAIN_TRANSFERS)
                 .flatMap(::parseDirections)
         }
     }

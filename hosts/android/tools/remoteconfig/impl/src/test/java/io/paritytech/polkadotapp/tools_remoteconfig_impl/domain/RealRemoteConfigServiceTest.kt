@@ -7,22 +7,30 @@ import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
+import io.paritytech.polkadotapp.test_shared.assertFailureOf
 import io.paritytech.polkadotapp.test_shared.testDispatchers
-import io.paritytech.polkadotapp.tools_remoteconfig_api.CoreFeatureFlags
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.RemoteConfigDataSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import uniffi.truapi.CoreFlag
-import uniffi.truapi.RemoteFlag
+import uniffi.truapi.CoreRemoteConfig
+import uniffi.truapi.CoreRemoteConfigRawValue
+import uniffi.truapi.CoreRemoteConfigState
+import uniffi.truapi.CoreRemoteConfigStore
+import uniffi.truapi.CoreRemoteConfigValue
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealRemoteConfigServiceTest {
@@ -35,27 +43,40 @@ class RealRemoteConfigServiceTest {
         every { configUpdates() } returns configUpdates
     }
 
-    private val forwarded = mutableListOf<List<RemoteFlag>>()
-    private val coreFeatureFlags = mockk<CoreFeatureFlags> {
+    private val forwarded = mutableListOf<List<CoreRemoteConfigRawValue>>()
+    private val store = mockk<CoreRemoteConfigStore> {
+        every { states() } returns listOf(
+            declared(CoreRemoteConfig.MATERIALS_ENABLED, "materials_enabled"),
+            declared(CoreRemoteConfig.COLLECTIBLES_ENABLED, "collectibles_enabled"),
+            declared(CoreRemoteConfig.APP_UPDATE_MINIMUM_BUILD_ANDROID, "app_update_minimum_build_android"),
+            declared(CoreRemoteConfig.FUNDING_CONFIG, "funding_config"),
+            declared(CoreRemoteConfig.IDENTITY_BACKEND_URL, "identity_backend_url"),
+        )
         every { setRemoteValues(capture(forwarded)) } just runs
     }
 
-    // The core keeps Firebase values in memory only, so a launch that waited for a fetch would read every flag off
-    // until the network answered. A build number or a URL is not an on/off value, however a lenient parse reads it.
+    // The core keeps Firebase values in memory only, so a launch that waited for a fetch would read every key as not
+    // configured until the network answered. The core parses a string by its key's type, so each goes as Remote
+    // Config holds it, and a key Firebase lacks is left out for the core to read as not configured.
     @Test
-    fun `forwards the on off values already on the device at start, without waiting for a sync`() = runTest {
+    fun `forwards what the device already holds for the keys the core declares at start, without waiting for a sync`() = runTest {
         activatedValues += mapOf(
-            "materials_enabled" to "true",
-            "collectibles_enabled" to "false",
             "identity_backend_url" to "https://example.invalid",
-            "app_update_minimum_build_android" to "1",
-            "quickjs_enabled" to "TRUE",
+            "materials_enabled" to "TRUE",
+            "app_update_minimum_build_android" to " 1120 ",
+            "not_a_core_key" to "true",
         )
 
         startForwarding(service())
 
         assertEquals(
-            listOf(listOf(RemoteFlag("materials_enabled", true), RemoteFlag("collectibles_enabled", false))),
+            listOf(
+                listOf(
+                    CoreRemoteConfigRawValue("materials_enabled", "TRUE"),
+                    CoreRemoteConfigRawValue("app_update_minimum_build_android", " 1120 "),
+                    CoreRemoteConfigRawValue("identity_backend_url", "https://example.invalid"),
+                )
+            ),
             forwarded
         )
     }
@@ -72,40 +93,54 @@ class RealRemoteConfigServiceTest {
         runCurrent()
 
         assertEquals(
-            emptyList<List<RemoteFlag>>() to listOf(listOf(RemoteFlag("materials_enabled", true))),
+            emptyList<List<CoreRemoteConfigRawValue>>() to listOf(listOf(CoreRemoteConfigRawValue("materials_enabled", "true"))),
             forwardedWhereStarted to forwarded
         )
     }
 
-    // A synced reader is promised the fetched value, so the core has to hold it before the sync is announced.
+    // A reader that does not wait for the sync runs as early as the app's first screen, where an answer of not
+    // configured would replace the value an earlier launch left on the device.
     @Test
-    fun `a synced flag read answers from the values the sync fetched`() = runTest {
-        activatedValues["collectibles_enabled"] = "false"
-        every { coreFeatureFlags.isEnabled(CoreFlag.COLLECTIBLES_ENABLED) } answers {
-            forwarded.last().single { value -> value.key == "collectibles_enabled" }.enabled
-        }
+    fun `a plain read made before the forward at start has landed still answers what the device holds`() = runTest {
+        activatedValues["identity_backend_url"] = "https://stale.invalid"
+        every { store.value(CoreRemoteConfig.IDENTITY_BACKEND_URL) } answers { lastForwarded("identity_backend_url") }
+        forwardsTakeTime()
+        val service = service()
+        with(ComputationalScope(backgroundScope)) { service.initialize() }
+
+        assertEquals(Result.success("https://stale.invalid"), service.getString(CoreRemoteConfig.IDENTITY_BACKEND_URL))
+    }
+
+    // A synced reader is promised the fetched value, so the core has to hold it before the sync is announced. A plain
+    // reader is promised an answer at once, from what an earlier launch left on the device.
+    @Test
+    fun `a synced read answers from the values the sync fetched, and a plain read does not wait for them`() = runTest {
+        activatedValues["identity_backend_url"] = "https://stale.invalid"
+        every { store.value(CoreRemoteConfig.IDENTITY_BACKEND_URL) } answers { lastForwarded("identity_backend_url") }
         coEvery { dataSource.sync() } coAnswers {
-            activatedValues["collectibles_enabled"] = "true"
+            activatedValues["identity_backend_url"] = "https://fetched.invalid"
             Result.success(Unit)
         }
-        coEvery { dataSource.keys() } coAnswers {
-            yield()
-            activatedValues.keys.toSet()
-        }
+        forwardsTakeTime()
         val service = service()
-        val read = async { service.getSyncedFlag(CoreFlag.COLLECTIBLES_ENABLED) }
-        runCurrent()
-        val answeredBeforeSync = read.isCompleted
+        startForwarding(service)
+        val plainRead = service.getString(CoreRemoteConfig.IDENTITY_BACKEND_URL)
+        val syncedRead = async { service.getSyncedString(CoreRemoteConfig.IDENTITY_BACKEND_URL) }
+        letForwardsLand()
+        val answeredBeforeSync = syncedRead.isCompleted
 
         service.sync()
 
-        assertEquals(false to Result.success(true), answeredBeforeSync to read.await())
+        assertEquals(
+            Triple(Result.success("https://stale.invalid"), false, Result.success("https://fetched.invalid")),
+            Triple(plainRead, answeredBeforeSync, syncedRead.await())
+        )
     }
 
     // The forward replaces everything the core holds, so one that carried only the changed keys would take the
-    // Firebase value away from every other flag.
+    // Firebase value away from every other key.
     @Test
-    fun `forwards every on off value again when Remote Config reports changed keys`() = runTest {
+    fun `forwards every value again when Remote Config reports changed keys`() = runTest {
         activatedValues += mapOf("materials_enabled" to "false", "collectibles_enabled" to "true")
         val service = service()
         startForwarding(service)
@@ -117,7 +152,10 @@ class RealRemoteConfigServiceTest {
         runCurrent()
 
         assertEquals(
-            listOf(RemoteFlag("materials_enabled", true), RemoteFlag("collectibles_enabled", true)),
+            listOf(
+                CoreRemoteConfigRawValue("materials_enabled", "true"),
+                CoreRemoteConfigRawValue("collectibles_enabled", "true"),
+            ),
             forwarded.last()
         )
     }
@@ -136,37 +174,117 @@ class RealRemoteConfigServiceTest {
         verify(exactly = 1) { dataSource.configUpdates() }
     }
 
+    // Remote Config announces a change before the forward that hands it to the core, so a read made at the
+    // announcement would answer the old value and nothing would correct it.
+    @Test
+    fun `an observing read emits after the sync, again when its key changes and not when another key does`() = runTest {
+        activatedValues += mapOf("funding_config" to "first", "identity_backend_url" to "https://example.invalid")
+        every { store.value(CoreRemoteConfig.FUNDING_CONFIG) } answers { lastForwarded("funding_config") }
+        forwardsTakeTime()
+        val service = service()
+        startForwarding(service)
+        val emitted = mutableListOf<String>()
+        backgroundScope.launch { service.observeString(CoreRemoteConfig.FUNDING_CONFIG).toList(emitted) }
+        letForwardsLand()
+        val emittedBeforeSync = emitted.toList()
+
+        service.sync()
+        letForwardsLand()
+        activatedValues["identity_backend_url"] = "https://changed.invalid"
+        configUpdates.emit(setOf("identity_backend_url"))
+        letForwardsLand()
+        activatedValues["funding_config"] = "second"
+        configUpdates.emit(setOf("funding_config"))
+        letForwardsLand()
+
+        assertEquals(emptyList<String>() to listOf("first", "second"), emittedBeforeSync to emitted)
+    }
+
     // The core applies the debug menu's override over the Firebase value, which a read of Firebase would miss.
     @Test
-    fun `a synced flag read answers from the core's flags, not from Firebase`() = runTest {
+    fun `a synced read answers from the core's store, not from Firebase`() = runTest {
         activatedValues["materials_enabled"] = "false"
-        every { coreFeatureFlags.isEnabled(CoreFlag.MATERIALS_ENABLED) } returns true
+        every { store.value(CoreRemoteConfig.MATERIALS_ENABLED) } returns CoreRemoteConfigValue.Bool(true)
         val service = service()
         service.sync()
 
-        assertEquals(Result.success(true), service.getSyncedFlag(CoreFlag.MATERIALS_ENABLED))
+        assertEquals(Result.success(true), service.getSyncedBoolean(CoreRemoteConfig.MATERIALS_ENABLED))
     }
 
-    // Every synced read in the app waits on the sync, so flags the core refuses must not hold the rest back.
+    // A reader gets the Kotlin type it asked for, so a key of another type has to fail at the read and not at the
+    // reader's first use of the value.
+    @Test
+    fun `a key read as another type than the core declares fails the read`() = runTest {
+        every { store.value(CoreRemoteConfig.MATERIALS_ENABLED) } returns CoreRemoteConfigValue.Bool(true)
+
+        assertFailureOf<ClassCastException>(service().getString(CoreRemoteConfig.MATERIALS_ENABLED))
+    }
+
+    // Every synced read in the app waits on the sync, so values the core refuses must not hold the rest back.
     @Test
     fun `a forward the core refuses neither fails the sync nor stops the start`() = runTest {
         activatedValues["identity_backend_url"] = "https://example.invalid"
-        every { coreFeatureFlags.setRemoteValues(any()) } throws IllegalStateException("core unavailable")
+        every { store.setRemoteValues(any()) } throws IllegalStateException("core unavailable")
+        every { store.value(CoreRemoteConfig.IDENTITY_BACKEND_URL) } returns CoreRemoteConfigValue.Text("")
         val service = service()
         startForwarding(service)
 
         val synced = service.sync()
 
         assertEquals(
-            Result.success(Unit) to Result.success("https://example.invalid"),
-            synced to service.getSyncedString("identity_backend_url")
+            Result.success(Unit) to Result.success(""),
+            synced to service.getSyncedString(CoreRemoteConfig.IDENTITY_BACKEND_URL)
         )
     }
 
-    private fun TestScope.service() = RealRemoteConfigService(dataSource, testDispatchers(), mockk(), coreFeatureFlags)
+    // The debug screen draws this list, so a change it misses leaves a row showing a value no reader gets.
+    @Test
+    fun `the list of keys is sent again after each forward and each override`() = runTest {
+        every { store.setOverride(any(), any()) } just runs
+        val service = service()
+        val lists = mutableListOf<List<CoreRemoteConfigState>>()
+        backgroundScope.launch { service.observeStates().toList(lists) }
+        runCurrent()
+        val sentAtOpen = lists.size
+
+        service.sync()
+        runCurrent()
+        val sentAfterForward = lists.size
+        service.setOverride(CoreRemoteConfig.MATERIALS_ENABLED, CoreRemoteConfigValue.Bool(true))
+        runCurrent()
+
+        assertEquals(Triple(1, 2, 3), Triple(sentAtOpen, sentAfterForward, lists.size))
+    }
+
+    private fun TestScope.service() = RealRemoteConfigService(dataSource, testDispatchers(), mockk()) { store }
 
     private fun TestScope.startForwarding(service: RealRemoteConfigService) {
         with(ComputationalScope(backgroundScope)) { service.initialize() }
+        letForwardsLand()
+    }
+
+    // A forward that takes time lets whatever should wait for it finish first, if it does not wait.
+    private fun forwardsTakeTime() {
+        coEvery { dataSource.keys() } coAnswers {
+            delay(1.seconds)
+            activatedValues.keys.toSet()
+        }
+    }
+
+    private fun TestScope.letForwardsLand() {
+        advanceTimeBy(1.minutes)
         runCurrent()
     }
+
+    private fun lastForwarded(name: String) =
+        CoreRemoteConfigValue.Text(forwarded.last().single { value -> value.name == name }.raw)
+
+    private fun declared(key: CoreRemoteConfig, name: String) = CoreRemoteConfigState(
+        key = key,
+        name = name,
+        remote = null,
+        overridden = null,
+        sensitive = false,
+        value = CoreRemoteConfigValue.Text(""),
+    )
 }

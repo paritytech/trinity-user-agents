@@ -73,10 +73,6 @@ class FirebaseRemoteConfigDataSource @Inject constructor(
         return remoteConfig.getString(key)
     }
 
-    override suspend fun getLong(key: String): Long {
-        return remoteConfig.getLong(key)
-    }
-
     override suspend fun keys(): Set<String> {
         return remoteConfig.all.keys
     }

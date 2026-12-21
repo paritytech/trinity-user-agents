@@ -32,8 +32,8 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.CoreFlagStore
-import uniffi.truapi.FlagOverrides
+import uniffi.truapi.CoreRemoteConfigOverrides
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductId
 import java.util.concurrent.LinkedBlockingQueue
@@ -54,8 +54,8 @@ class RendererLossRecoveryTest : BaseIntegrationTest() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val reports = Reports()
         val bridge = mockk<HostBridge>(relaxed = true) { coEvery { coreStorage.read(any()) } returns null }
-        val flags = CoreFlagStore.open(createTempDirectory("truapi").toString(), FlagOverrides.IGNORED)
-        TrUAPIHostRuntime(bridge, CONFIG, flags, NoWorkers).use { runtime ->
+        val remoteConfig = CoreRemoteConfigStore.open(createTempDirectory("truapi").toString(), CoreRemoteConfigOverrides.IGNORED)
+        TrUAPIHostRuntime(bridge, CONFIG, remoteConfig, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, PRODUCT).use { execution ->
                 val endpoint = execution.startWsBridge()
                 val provider = PageProvider(context, scope)

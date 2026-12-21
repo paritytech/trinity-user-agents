@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.chains.multiNetwork.getRuntime
 import io.paritytech.polkadotapp.feature_transactions.api.data.TransactionExtensionVersions
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import io.paritytech.polkadotapp.tools_remoteconfig_api.getSyncedJsonObject
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 interface DefaultExtrinsicVersionProvider {
@@ -21,7 +22,6 @@ class RealDefaultExtrinsicVersionProvider @Inject constructor(
     private val chainRegistry: ChainRegistry,
 ) : DefaultExtrinsicVersionProvider, TransactionExtensionVersions {
     private companion object {
-        const val TX_EXTENSION_VERSIONS_KEY = "transaction_extension_versions"
         const val TX_EXTENSION_VERSION_DEFAULT = 0
     }
 
@@ -56,7 +56,7 @@ class RealDefaultExtrinsicVersionProvider @Inject constructor(
 
     // Gson receives only the raw Class, so map values arrive as Double regardless of the declared type
     private suspend fun getTransactionExtensionVersions(): Result<Map<String, Number>> {
-        return remoteConfigService.getSyncedJsonObject<Map<String, Number>>(TX_EXTENSION_VERSIONS_KEY)
+        return remoteConfigService.getSyncedJsonObject<Map<String, Number>>(CoreRemoteConfig.TRANSACTION_EXTENSION_VERSIONS)
     }
 
     private fun Map<String, Number>.versionOf(chainId: ChainId): Byte {

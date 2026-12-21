@@ -1,13 +1,26 @@
 package io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags
 
 import androidx.compose.runtime.Immutable
-import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
+import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.kotlinValue
 import kotlinx.collections.immutable.ImmutableList
-import uniffi.truapi.CoreFlagState
+import uniffi.truapi.CoreRemoteConfigState
+import uniffi.truapi.CoreRemoteConfigValue
 
 @Immutable
 data class FeatureFlagsState(
     val firebaseInstallationId: String,
     val environment: String,
-    val flags: LoadingState<ImmutableList<CoreFlagState>>,
+    val flags: ImmutableList<CoreRemoteConfigState>,
 )
+
+// A value can be tens of kilobytes of JSON, which a list row must not lay out.
+private const val ROW_TEXT_LENGTH = 120
+private const val HIDDEN_VALUE = "••••••"
+
+internal fun CoreRemoteConfigState.rowText(value: CoreRemoteConfigValue): String {
+    val text = value.kotlinValue.toString()
+
+    return if (sensitive && text.isNotEmpty()) HIDDEN_VALUE else text.take(ROW_TEXT_LENGTH)
+}
+
+internal fun CoreRemoteConfigState.editorText(): String = if (sensitive) "" else value.kotlinValue.toString()

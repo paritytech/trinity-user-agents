@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import android.content.Context
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
@@ -13,13 +14,13 @@ import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.Encry
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WebViewWorkerHost
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
+import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -38,6 +39,7 @@ import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
@@ -49,6 +51,7 @@ import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.UserConfirmationReview
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
@@ -79,7 +82,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val extensionVersions: TrUAPIExtensionVersions,
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
-    private val coreFeatureFlags: RealCoreFeatureFlags,
+    private val remoteConfigStore: Lazy<CoreRemoteConfigStore>,
+    private val remoteConfigService: RemoteConfigService,
     private val webViewWorkerHost: Provider<WebViewWorkerHost>,
     private val workerCrashes: WorkerCrashes,
     dispatchers: CoroutineDispatchers,
@@ -107,8 +111,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
      * Boots in the provider's own scope, not the caller's: a product closing
      * mid-boot must not abandon a half-built runtime, which would leak the
      * native handle and let the next product boot a second one. A failed boot
-     * is forgotten so the next caller retries, except that a flag store that
-     * did not open stays failed for the life of the process.
+     * is forgotten so the next caller retries.
      */
     suspend fun runtime(): Result<TrUAPIHostRuntime> {
         val pending = bootMutex.withLock {
@@ -124,11 +127,13 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     fun currentRuntime(): TrUAPIHostRuntime? =
         boot?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()?.getOrNull()
 
-    private suspend fun build(): Result<TrUAPIHostRuntime> = coreFeatureFlags.store.mapCancellableCatching { flags ->
+    private suspend fun build(): Result<TrUAPIHostRuntime> = runCatching {
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        TrUAPIHostRuntime(HostRuntimeBridge(), config, flags, webViewWorkerHost.get()).also {
+        // The core reads Remote Config from the store from its first call on.
+        remoteConfigService.awaitActivatedValues()
+        TrUAPIHostRuntime(HostRuntimeBridge(), config, remoteConfigStore.get(), webViewWorkerHost.get()).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
         }
     }
@@ -302,6 +307,12 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         const val HOST_NAME = "Polkadot"
     }
 }
+
+/**
+ * Where the core keeps its database, and the funding resume marker with it: under `noBackupFilesDir`, as a
+ * durable-transaction ledger restored onto another device would act on transactions that already settled.
+ */
+internal fun truapiDatabaseDirectory(context: Context): File = context.noBackupFilesDir.resolve("truapi")
 
 private object HostLevelStorage : HostStorage {
     override suspend fun read(key: String): ByteArray? = null

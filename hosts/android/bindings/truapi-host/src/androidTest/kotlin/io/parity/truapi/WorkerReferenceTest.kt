@@ -28,8 +28,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.CoreFlagStore
-import uniffi.truapi.FlagOverrides
+import uniffi.truapi.CoreRemoteConfigOverrides
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostRendererActionSubscribeItem
 import uniffi.truapi.NoHandle
 import uniffi.truapi.WorkerExecution
@@ -55,8 +55,8 @@ class WorkerReferenceTest {
     @Test
     fun afterCloseStateCollectionCompletesAndWorkerCommandsAreRejected() = runBlocking {
         directory.mkdirs()
-        val flags = CoreFlagStore.open(directory.absolutePath, FlagOverrides.IGNORED)
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), flags, NoWorkers)
+        val remoteConfig = CoreRemoteConfigStore.open(directory.absolutePath, CoreRemoteConfigOverrides.IGNORED)
+        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), remoteConfig, NoWorkers)
         val product = ProductId.parse("worker.testnet").getOrThrow()
         val states = runtime.workerExecutionState(product)
         val card = RenderContext.PocketCard("loyalty")
@@ -75,8 +75,8 @@ class WorkerReferenceTest {
         directory.mkdirs()
         val workers = InstrumentedWorkerHost()
         val product = ProductId.parse("worker.testnet").getOrThrow()
-        val flags = CoreFlagStore.open(directory.absolutePath, FlagOverrides.IGNORED)
-        TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), flags, workers).use { runtime ->
+        val remoteConfig = CoreRemoteConfigStore.open(directory.absolutePath, CoreRemoteConfigOverrides.IGNORED)
+        TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(), remoteConfig, workers).use { runtime ->
             requireNotNull(runtime.claimWorker(product)).use {
                 val checked = workers.stopped.thenRun {
                     CompletableFuture.runAsync { assertClosed { runtime.reloadWorker(product) } }.get(5, TimeUnit.SECONDS)
@@ -97,8 +97,8 @@ class WorkerReferenceTest {
         directory.mkdirs()
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
-        val flags = CoreFlagStore.open(directory.absolutePath, FlagOverrides.IGNORED)
-        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(), flags, workers).use { runtime ->
+        val remoteConfig = CoreRemoteConfigStore.open(directory.absolutePath, CoreRemoteConfigOverrides.IGNORED)
+        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(), remoteConfig, workers).use { runtime ->
             assertNull(runtime.claimWorker(ProductId.parse("worker.dot").getOrThrow()))
             val product = ProductId.parse("worker.testnet").getOrThrow()
             val chat = requireNotNull(runtime.claimWorker(product))
@@ -124,8 +124,8 @@ class WorkerReferenceTest {
         val product = ProductId.parse("worker.testnet").getOrThrow()
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
-        val flags = CoreFlagStore.open(directory.absolutePath, FlagOverrides.IGNORED)
-        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(), flags, workers).use { runtime ->
+        val remoteConfig = CoreRemoteConfigStore.open(directory.absolutePath, CoreRemoteConfigOverrides.IGNORED)
+        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(), remoteConfig, workers).use { runtime ->
             val chat = requireNotNull(runtime.claimWorker(product))
             val pocket = requireNotNull(runtime.claimWorker(product))
             val attempt = workers.awaitStart()

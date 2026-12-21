@@ -10,9 +10,9 @@ import androidx.webkit.WebViewFeature
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.CoreFlagStore
-import uniffi.truapi.FlagOverrides
 import uniffi.truapi.AuthState
+import uniffi.truapi.CoreRemoteConfigOverrides
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.RemotePermission
@@ -114,8 +114,8 @@ class TrUAPIDiagnosticsTest {
             localSessionLiteUsername = "android-diag",
         )
 
-        val flags = CoreFlagStore.open(createTempDirectory("truapi").toString(), FlagOverrides.IGNORED)
-        val runtime = TrUAPIHostRuntime(bridge, config, flags, NoWorkers)
+        val remoteConfig = CoreRemoteConfigStore.open(createTempDirectory("truapi").toString(), CoreRemoteConfigOverrides.IGNORED)
+        val runtime = TrUAPIHostRuntime(bridge, config, remoteConfig, NoWorkers)
         val execution = runtime.openAppExecution(
             bridge = bridge,
             productId = ProductId.parse("dotli.testnet").getOrThrow(),

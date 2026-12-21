@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import android.content.Context
 import android.content.pm.PackageInfo
 import io.mockk.coEvery
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -14,6 +15,7 @@ import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import io.paritytech.polkadotapp.test_shared.testDispatchers
+import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
@@ -25,11 +27,9 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
-import uniffi.truapi.CoreFlagStore
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeTrUApiHostRuntime
@@ -39,19 +39,16 @@ import java.io.File
 import java.util.Base64
 
 class TrUAPIHostRuntimeProviderTest {
-    @get:Rule
-    val tempFolder = TemporaryFolder()
-
     private val callbacks = slot<HostCallbacks>()
     private val runtimeConfig = slot<HostRuntimeConfig>()
-    private val flagStore = slot<CoreFlagStore>()
+    private val remoteConfigStore = slot<CoreRemoteConfigStore>()
     private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
 
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
         every {
-            NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig), capture(flagStore), any())
+            NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig), capture(remoteConfigStore), any())
         } returns nativeRuntime
     }
 
@@ -92,25 +89,28 @@ class TrUAPIHostRuntimeProviderTest {
     }
 
     // Remote Config and the debug menu write to the store the app opened at launch. A runtime given another one
-    // would read flags that nothing sets.
+    // would read values that nothing sets.
     @Test
-    fun `hands the runtime the flag store the rest of the app reads and writes`() = runTest {
-        val coreFeatureFlags = coreFeatureFlagsUnder(tempFolder.root)
+    fun `hands the runtime the Remote Config store the rest of the app reads and writes`() = runTest {
+        val appStore = mockk<CoreRemoteConfigStore>()
 
-        provider(coreFeatureFlags = coreFeatureFlags).runtime().getOrThrow()
+        provider(remoteConfigStore = appStore).runtime().getOrThrow()
 
-        assertSame(coreFeatureFlags.store.getOrThrow(), flagStore.captured)
+        assertSame(appStore, remoteConfigStore.captured)
     }
 
-    // The runtime works on the database the flag store opened, so without that store it has nothing to start on.
+    // The core reads Remote Config from the store from its first call on. Started on a store the app has not filled
+    // yet, it would draw the first Pocket card without materials, whatever the device holds.
     @Test
-    fun `fails to start for the reason the flag store could not be opened`() = runTest {
-        val coreFeatureFlags = coreFeatureFlagsUnder(noBackupFilesDir = tempFolder.newFile())
-        val openFailure = requireNotNull(coreFeatureFlags.store.exceptionOrNull())
+    fun `starts the runtime only once the store holds the values the device has`() = runTest {
+        val remoteConfigService = mockk<RemoteConfigService>(relaxUnitFun = true)
 
-        val started = provider(coreFeatureFlags = coreFeatureFlags).runtime()
+        provider(remoteConfigService = remoteConfigService).runtime().getOrThrow()
 
-        assertSame(openFailure, started.exceptionOrNull())
+        coVerifyOrder {
+            remoteConfigService.awaitActivatedValues()
+            NativeTrUApiHostRuntime.withRuntimeConfig(any(), any(), any(), any())
+        }
     }
 
     /** The runtime's sheet must agree with a product's: see `ProductTrUAPIHostBridgeTest`. */
@@ -134,7 +134,8 @@ class TrUAPIHostRuntimeProviderTest {
 
     private fun TestScope.provider(
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
-        coreFeatureFlags: RealCoreFeatureFlags = coreFeatureFlagsUnder(tempFolder.root),
+        remoteConfigStore: CoreRemoteConfigStore = mockk(),
+        remoteConfigService: RemoteConfigService = mockk(relaxUnitFun = true),
     ) = TrUAPIHostRuntimeProvider(
         context = context(),
         chainDirectory = mockk(relaxed = true),
@@ -154,7 +155,8 @@ class TrUAPIHostRuntimeProviderTest {
         extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
-        coreFeatureFlags = coreFeatureFlags,
+        remoteConfigStore = { remoteConfigStore },
+        remoteConfigService = remoteConfigService,
         webViewWorkerHost = { mockk(relaxed = true) },
         workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),
@@ -166,7 +168,6 @@ class TrUAPIHostRuntimeProviderTest {
         return mockk {
             every { packageName } returns "io.parity.polkadotapp"
             every { packageManager.getPackageInfo("io.parity.polkadotapp", 0) } returns packageInfo
-            every { noBackupFilesDir } returns tempFolder.root
             // The stack assets this build type ships, so a stack missing from them fails here rather than at launch.
             every { assets.open(any()) } answers {
                 File(System.getProperty("truapi.stackAssets"), firstArg<String>()).inputStream()

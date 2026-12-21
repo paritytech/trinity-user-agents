@@ -1,8 +1,14 @@
 package io.paritytech.polkadotapp.tools_remoteconfig_api
 
 import kotlinx.coroutines.flow.Flow
-import uniffi.truapi.CoreFlag
+import uniffi.truapi.CoreRemoteConfig
 
+/**
+ * Reads the Remote Config values the core declares.
+ *
+ * A read answers the debug menu's override when one is set, else the value Firebase holds, else off, 0 or an empty
+ * string. Reading a key as another type than the one the core declares for it fails.
+ */
 interface RemoteConfigService {
     /**
      * This method has to be called once
@@ -11,38 +17,38 @@ interface RemoteConfigService {
 
     suspend fun sync(): Result<Unit>
 
-    suspend fun getSyncedString(key: String): Result<String>
-
-    suspend fun getString(key: String): Result<String>
-
     /**
-     * Whether [flag] is on, as [CoreFeatureFlags.isEnabled] answers it once the sync has forwarded the fetched
-     * values.
+     * Suspends until reads answer the values an earlier launch left on the device, which is as much as a read that
+     * does not wait for [sync] promises.
      */
-    suspend fun getSyncedFlag(flag: CoreFlag): Result<Boolean>
+    suspend fun awaitActivatedValues()
 
-    suspend fun getSyncedLong(key: String): Result<Long>
+    suspend fun getSyncedString(key: CoreRemoteConfig): Result<String>
 
-    suspend fun getLong(key: String): Result<Long>
+    suspend fun getString(key: CoreRemoteConfig): Result<String>
 
-    fun observeString(key: String): Flow<String>
+    suspend fun getSyncedBoolean(key: CoreRemoteConfig): Result<Boolean>
+
+    fun observeString(key: CoreRemoteConfig): Flow<String>
+
+    fun observeLong(key: CoreRemoteConfig): Flow<Long>
 
     /**
      * Parses [T] from JSON value. [T] should not be a generic type
      */
-    suspend fun <T> getSyncedJsonObject(key: String, clazz: Class<T>): Result<T>
+    suspend fun <T> getSyncedJsonObject(key: CoreRemoteConfig, clazz: Class<T>): Result<T>
 
     /**
      * Parses [T] from the last activated JSON value without waiting for a sync, so it can be stale or absent.
      * [T] should not be a generic type
      */
-    suspend fun <T> getJsonObject(key: String, clazz: Class<T>): Result<T>
+    suspend fun <T> getJsonObject(key: CoreRemoteConfig, clazz: Class<T>): Result<T>
 }
 
-suspend inline fun <reified T> RemoteConfigService.getSyncedJsonObject(key: String): Result<T> {
+suspend inline fun <reified T> RemoteConfigService.getSyncedJsonObject(key: CoreRemoteConfig): Result<T> {
     return getSyncedJsonObject(key, T::class.java)
 }
 
-suspend inline fun <reified T> RemoteConfigService.getJsonObject(key: String): Result<T> {
+suspend inline fun <reified T> RemoteConfigService.getJsonObject(key: CoreRemoteConfig): Result<T> {
     return getJsonObject(key, T::class.java)
 }

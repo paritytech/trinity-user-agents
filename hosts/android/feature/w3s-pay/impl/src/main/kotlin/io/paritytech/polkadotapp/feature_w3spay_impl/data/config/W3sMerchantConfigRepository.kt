@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.common.utils.decodeFormBase64UrlSafe
 import io.paritytech.polkadotapp.common.utils.fromJson
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 /**
@@ -31,7 +32,6 @@ interface W3sMerchantConfigRepository {
     suspend fun merchantFor(serialNumber: String): Result<W3sMerchant?>
 }
 
-private const val REMOTE_CONFIG_KEY = "w3s_merchants"
 private const val TOPIC_SIZE = 32
 
 class RealW3sMerchantConfigRepository @Inject constructor(
@@ -39,7 +39,7 @@ class RealW3sMerchantConfigRepository @Inject constructor(
     private val remoteConfig: RemoteConfigService,
 ) : W3sMerchantConfigRepository {
     override suspend fun merchantFor(serialNumber: String): Result<W3sMerchant?> {
-        return remoteConfig.getSyncedString(REMOTE_CONFIG_KEY)
+        return remoteConfig.getSyncedString(CoreRemoteConfig.W3S_MERCHANTS)
             .mapCatching { raw -> gson.fromJson<Map<String, W3sMerchantRemote>>(raw)[serialNumber]?.toDomain() }
     }
 

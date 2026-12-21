@@ -18,18 +18,15 @@ import io.paritytech.polkadotapp.feature_xcm_impl.config.api.response.ChainXcmCo
 import io.paritytech.polkadotapp.feature_xcm_impl.config.api.response.GeneralXcmConfigRemote
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.Flow
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 class RealXcmConfigRepository @Inject constructor(
     private val gson: Gson,
     private val remoteConfig: RemoteConfigService
 ) : XcmConfigRepository {
-    companion object {
-        private const val REMOTE_CONFIG_NAME = "xcm_general_config"
-    }
-
     override suspend fun awaitXcmConfig(): GeneralXcmConfig {
-        return remoteConfig.getString(REMOTE_CONFIG_NAME)
+        return remoteConfig.getString(CoreRemoteConfig.XCM_GENERAL_CONFIG)
             .flatMap(::parseXcmConfig)
             .getOrThrow()
     }

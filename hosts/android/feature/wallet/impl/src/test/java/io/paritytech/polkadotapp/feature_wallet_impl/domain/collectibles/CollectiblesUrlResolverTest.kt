@@ -16,7 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Test
-import uniffi.truapi.CoreFlag
+import uniffi.truapi.CoreRemoteConfig
 import uniffi.truapi.PrivilegedProductEntry
 import uniffi.truapi.PrivilegedProductUsage
 import uniffi.truapi.ProductId
@@ -24,7 +24,7 @@ import uniffi.truapi.Stack
 
 class CollectiblesUrlResolverTest {
     private val remoteConfigService: RemoteConfigService = mockk {
-        coEvery { getSyncedFlag(CoreFlag.COLLECTIBLES_ENABLED) } returns Result.success(true)
+        coEvery { getSyncedBoolean(CoreRemoteConfig.COLLECTIBLES_ENABLED) } returns Result.success(true)
     }
 
     @Before
@@ -54,7 +54,7 @@ class CollectiblesUrlResolverTest {
     // The remote switch is how the card is pulled from every installed app without a release.
     @Test
     fun `no page when the remote switch is off`() = runTest {
-        coEvery { remoteConfigService.getSyncedFlag(CoreFlag.COLLECTIBLES_ENABLED) } returns Result.success(false)
+        coEvery { remoteConfigService.getSyncedBoolean(CoreRemoteConfig.COLLECTIBLES_ENABLED) } returns Result.success(false)
 
         assertNull(resolverOn(stackNaming("stash.paseo")).resolveUrl().getOrThrow())
     }

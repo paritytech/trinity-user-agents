@@ -24,5 +24,5 @@ interface RemoteConfigModule {
 
     @Binds
     @IntoSet
-    fun bindRemoteFlagsForwarding(impl: RealRemoteConfigService): AppInitializer
+    fun bindRemoteValuesForwarding(impl: RealRemoteConfigService): AppInitializer
 }

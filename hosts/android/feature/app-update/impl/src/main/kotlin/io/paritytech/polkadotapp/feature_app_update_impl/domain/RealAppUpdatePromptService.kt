@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,16 +24,15 @@ class RealAppUpdatePromptService @Inject constructor(
     private val dismissedLatestBuild = MutableStateFlow<Long?>(null)
 
     override fun observe(): Flow<AppUpdatePrompt> = combine(
-        remoteConfigService.observeString(MINIMUM_BUILD_KEY),
-        remoteConfigService.observeString(LATEST_BUILD_KEY),
-        remoteConfigService.observeString(UPDATE_URL_KEY),
+        remoteConfigService.observeLong(CoreRemoteConfig.APP_UPDATE_MINIMUM_BUILD_ANDROID),
+        remoteConfigService.observeLong(CoreRemoteConfig.APP_UPDATE_LATEST_BUILD_ANDROID),
+        remoteConfigService.observeString(CoreRemoteConfig.APP_UPDATE_URL_ANDROID),
         dismissedLatestBuild,
     ) { minimumBuild, latestBuild, updateUrl, dismissedBuild ->
-        val latest = latestBuild.asBuildNumber()
         val webLink = updateUrl.trim().takeIf(Urls::isAbsoluteWebUrl)
         when {
-            installedBuild < minimumBuild.asBuildNumber() -> AppUpdatePrompt.Required(webLink)
-            installedBuild < latest && latest != dismissedBuild -> AppUpdatePrompt.Recommended(latest, webLink)
+            installedBuild < minimumBuild -> AppUpdatePrompt.Required(webLink)
+            installedBuild < latestBuild && latestBuild != dismissedBuild -> AppUpdatePrompt.Recommended(latestBuild, webLink)
             else -> AppUpdatePrompt.None
         }
     }
@@ -40,14 +40,4 @@ class RealAppUpdatePromptService @Inject constructor(
     override fun dismissRecommended(latestBuild: Long) {
         dismissedLatestBuild.value = latestBuild
     }
-
-    private companion object {
-        const val MINIMUM_BUILD_KEY = "app_update_minimum_build_android"
-        const val LATEST_BUILD_KEY = "app_update_latest_build_android"
-        const val UPDATE_URL_KEY = "app_update_url_android"
-    }
 }
-
-private val WholeNumber = Regex("\\d+")
-
-private fun String.asBuildNumber(): Long = trim().takeIf(WholeNumber::matches)?.toLongOrNull() ?: 0

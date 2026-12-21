@@ -120,12 +120,12 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.Execu
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealExecuteTopUpUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealTopUpService
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpService
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.RealCoreFeatureFlags
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHostCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.truapiDatabaseDirectory
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
@@ -143,9 +143,10 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.S
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.TrUAPISpaHost
 import io.paritytech.polkadotapp.feature_scan_api.domain.ScanContentParser
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
-import io.paritytech.polkadotapp.tools_remoteconfig_api.CoreFeatureFlags
 import okhttp3.Call
 import okhttp3.OkHttpClient
+import uniffi.truapi.CoreRemoteConfigOverrides
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.Stack
 import javax.inject.Singleton
 
@@ -351,9 +352,6 @@ internal interface ProductsModule {
     fun bindPairedHostCore(impl: TrUAPIPairedHostCore): PairedHostCore
 
     @Binds
-    fun bindCoreFeatureFlags(impl: RealCoreFeatureFlags): CoreFeatureFlags
-
-    @Binds
     fun bindFundingSessionScreens(impl: FundingSessionPresenter): FundingSessionScreens
 
     @Binds
@@ -400,6 +398,16 @@ internal interface ProductsModule {
         @Provides
         @Singleton
         fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
+
+        // Opening reads the core's database, so the store is injected as a Lazy and first asked for off the main
+        // thread.
+        @Provides
+        @Singleton
+        fun provideCoreRemoteConfigStore(@ApplicationContext context: Context): CoreRemoteConfigStore =
+            CoreRemoteConfigStore.open(
+                truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
+                if (FeatureOption.DEBUG_MENU.isEnabled) CoreRemoteConfigOverrides.ACCEPTED else CoreRemoteConfigOverrides.IGNORED,
+            )
 
         @Provides
         @SpaBrowserFragmentClass

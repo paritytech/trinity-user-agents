@@ -22,8 +22,8 @@ import io.paritytech.polkadotapp.feature_sso_impl.data.encryption.SsoDerivationD
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.CoreFlagStore
-import uniffi.truapi.FlagOverrides
+import uniffi.truapi.CoreRemoteConfigOverrides
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
@@ -72,7 +72,7 @@ class SsoTransportIdentityTest {
                 stack = TrUAPIStack.bundled(context),
                 localSessionSecret = mnemonic.entropy,
             ),
-            CoreFlagStore.open(createTempDirectory(context.cacheDir.toPath(), "truapi").toString(), FlagOverrides.IGNORED),
+            CoreRemoteConfigStore.open(createTempDirectory(context.cacheDir.toPath(), "truapi").toString(), CoreRemoteConfigOverrides.IGNORED),
             NoWorkers,
         )
     }
