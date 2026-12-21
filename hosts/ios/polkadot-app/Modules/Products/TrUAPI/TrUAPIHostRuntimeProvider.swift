@@ -44,6 +44,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
     private let stackServices: StackServicesStoreProtocol
     private let stackNotices: StackStatusReceiving
+    private let eventCenter: EventCenterProtocol
     private let logger: CoreEventLoggerProtocol
 
     private let lock = NSLock()
@@ -69,6 +70,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
         stackServices: StackServicesStoreProtocol,
         stackNotices: StackStatusReceiving,
+        eventCenter: EventCenterProtocol,
         logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
@@ -83,6 +85,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.deviceEncryptionKeys = deviceEncryptionKeys
         self.stackServices = stackServices
         self.stackNotices = stackNotices
+        self.eventCenter = eventCenter
         self.logger = logger
     }
 
@@ -203,7 +206,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)
         ))
-        runtime.setStack(AppStackHostBridge(notices: stackNotices, eventCenter: EventCenter.shared))
+        runtime.setStack(AppStackHostBridge(notices: stackNotices, eventCenter: eventCenter))
         paymentsBridge?.install(on: runtime)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the

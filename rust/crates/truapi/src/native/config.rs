@@ -57,9 +57,9 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
-	/// The chains, services and contracts the host's own features run with,
-	/// from [`BundledStack::launch_services`]. While the copy the next start
-	/// reads gives others,
+	/// The chains, payment asset, services and contracts the host's own
+	/// features run with, from [`BundledStack::launch_services`]. While the
+	/// copy the next start reads gives others,
 	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
 	/// is set. `None` for a host that reads none.
 	#[uniffi(default)]
@@ -69,7 +69,7 @@ pub struct HostRuntimeConfig {
 /// The stack a host build ships: the bytes of its build config and of the
 /// descriptor copy the config names, as the build ships them. The core reads
 /// the stack's link, the build's policy on reserved values and the ids its
-/// apps keep the stack's chains under from the config, as
+/// apps keep the stack's chains and payment asset under from the config, as
 /// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {

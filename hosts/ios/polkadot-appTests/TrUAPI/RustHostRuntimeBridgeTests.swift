@@ -174,6 +174,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
                 issues: RecordingIssueReporter()
             ),
             stackNotices: makeStackNoticeInteractor(),
+            eventCenter: MockEventCenter(),
             logger: Logger.shared
         )
     }

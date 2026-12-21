@@ -79,7 +79,11 @@ impl PaymentAssetReadError {
 	pub fn is_permanent(&self) -> bool {
 		match self {
 			Self::Chain(StorageWatchError::Chain(_)) => false,
-			Self::Chain(_) => true,
+			Self::Chain(
+				StorageWatchError::Incompatible { .. } |
+				StorageWatchError::KeyEncoding { .. } |
+				StorageWatchError::Decode { .. },
+			) |
 			Self::NoPallet { .. } |
 			Self::NotIssued { .. } |
 			Self::Symbol |
