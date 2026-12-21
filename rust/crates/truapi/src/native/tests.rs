@@ -2616,7 +2616,7 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 	};
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let launched = stack
-		.launch_services(directory.path().to_string_lossy().into_owned())
+		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
 		.expect("the bundled stack gives launch services")
 		.chains;
 
@@ -2638,10 +2638,10 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 /// will run. After a wipe the runtime starts from the stored copy, so the app
 /// must too, or it would call the old DUB while the core runs the new chains.
 /// Gaps still come from the bundled copy, and a database that does not open
-/// gives the bundled services so the app can start. A second runtime in the
-/// same process that starts from a copy with other services asks for a restart.
-/// Every copy keeps the build config's chain ids, or the app would be told to
-/// restart on every launch.
+/// or a host without a database directory gets the bundled services so the
+/// app can start. A second runtime in the same process that starts from a copy
+/// with other services asks for a restart. Every copy keeps the build config's
+/// chain ids, or the app would be told to restart on every launch.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2688,13 +2688,13 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		statuses: told,
 	};
 	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
-	let launch_services = |directory: &str| {
+	let launch_services = |directory: Option<&str>| {
 		config
 			.stack
-			.launch_services(directory.to_owned())
+			.launch_services(directory.map(str::to_owned))
 			.expect("the bundled stack opens")
 	};
-	let before_any_runtime = launch_services(&config.database_directory);
+	let before_any_runtime = launch_services(Some(&config.database_directory));
 	let first = build_runtime(config.clone()).expect("host runtime config should be valid");
 	assert!(
 		first.set_stack_callbacks(Arc::new(published)),
@@ -2709,8 +2709,9 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	.expect("the fetched copy waits for the next start");
 	drop(first);
 
-	let after_the_fetch = launch_services(&config.database_directory);
-	let without_a_database = launch_services(&not_a_directory.path().to_string_lossy());
+	let after_the_fetch = launch_services(Some(&config.database_directory));
+	let without_a_database = launch_services(Some(&not_a_directory.path().to_string_lossy()));
+	let without_a_directory = launch_services(None);
 	let next_runtime_keeping = |launch_services: &StackServices| {
 		let runtime = build_runtime(HostRuntimeConfig {
 			launch_services: Some(launch_services.clone()),
@@ -2747,6 +2748,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 			before_any_runtime,
 			after_the_fetch,
 			without_a_database,
+			without_a_directory,
 			keeping_the_services_from_before,
 			keeping_the_services_read_again,
 		),
@@ -2758,6 +2760,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 				turn: "https://turn.wiped.invalid/".to_owned(),
 				..bundled_services.clone()
 			},
+			bundled_services.clone(),
 			bundled_services,
 			("second".to_owned(), true),
 			("second".to_owned(), false),
@@ -2925,7 +2928,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	};
 	let services = config
 		.stack
-		.launch_services(config.database_directory.clone())
+		.launch_services(Some(config.database_directory.clone()))
 		.expect("the bundled stack opens");
 	let asset = services.payment_asset.clone().expect("the stack pays in an asset");
 	let chain = |chain_id: &str| {
