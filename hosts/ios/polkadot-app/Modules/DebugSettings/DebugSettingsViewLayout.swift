@@ -55,7 +55,7 @@ final class DebugSettingsViewLayout: UIView {
 
     let featureFlagsButton: RoundedButton = .create { button in
         button.applyMainStyle()
-        button.imageWithTitleView?.title = "Feature Flags"
+        button.imageWithTitleView?.title = "Remote Config"
     }
 
     let resetTipsButton: RoundedButton = .create { button in

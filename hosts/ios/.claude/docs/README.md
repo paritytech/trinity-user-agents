@@ -20,7 +20,7 @@
 | SSO, sign-in host, dApp authentication         | architecture/sso.md                                        |
 | Products, WebView, JS bridge, HostApi          | architecture/host-api-products.md                          |
 | Product loading, archive cache, refresh, update notice, worker reload | architecture/product-loading.md |
-| Remote on/off flags, core flag store, debug Feature Flags screen | architecture/host-api-products.md (rule 9) |
+| Remote Config values, core Remote Config store, debug Remote Config screen | architecture/host-api-products.md (rule 9) |
 | Pocket transitions, Opened card push and pop, pull-down close, back-swipe scrub, Collectibles book | architecture/pocket-transitions.md |
 | Extrinsics, transfers, signing                 | architecture/transactions.md                               |
 | Storage queries, runtime calls, SCALE          | architecture/chain-integration.md                          |

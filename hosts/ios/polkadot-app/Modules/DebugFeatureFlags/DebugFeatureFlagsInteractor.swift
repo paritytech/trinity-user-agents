@@ -4,7 +4,7 @@ import TrUAPIHost
 final class DebugFeatureFlagsInteractor {
     weak var presenter: DebugFeatureFlagsInteractorOutputProtocol?
 
-    private let coreFlags: CoreFlagStoreProtocol
+    private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
     private let installationInfo: FirebaseInstallationInfoProviding
     private let logger: LoggerProtocol
 
@@ -12,11 +12,11 @@ final class DebugFeatureFlagsInteractor {
     private var saveTask: Task<Void, Never>?
 
     init(
-        coreFlags: CoreFlagStoreProtocol,
+        coreRemoteConfig: CoreRemoteConfigStoreProtocol,
         installationInfo: FirebaseInstallationInfoProviding,
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.coreFlags = coreFlags
+        self.coreRemoteConfig = coreRemoteConfig
         self.installationInfo = installationInfo
         self.logger = logger
     }
@@ -29,9 +29,9 @@ final class DebugFeatureFlagsInteractor {
 
 extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol {
     func setup() {
-        setupTask = Task { [weak self, coreFlags, installationInfo, logger] in
+        setupTask = Task { [weak self, coreRemoteConfig, installationInfo, logger] in
             await self?.presenter?.didReceive(environment: installationInfo.environment)
-            await self?.presenter?.didReceive(flags: coreFlags.flags())
+            await self?.presenter?.didReceive(states: coreRemoteConfig.states())
 
             do {
                 let firebaseInstallationId = try await installationInfo.firebaseInstallationId()
@@ -42,16 +42,16 @@ extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol 
         }
     }
 
-    func save(value: Bool, for flag: CoreFlag) {
-        saveTask = Task { [weak self, coreFlags, logger, earlierSave = saveTask] in
+    func save(value: CoreRemoteConfigValue, for key: CoreRemoteConfig) {
+        saveTask = Task { [weak self, coreRemoteConfig, logger, earlierSave = saveTask] in
             await earlierSave?.value
             do {
-                try coreFlags.setFlagOverride(flag: flag, enabled: value)
+                try coreRemoteConfig.setOverride(key: key, value: value)
             } catch {
-                logger.error("Feature flag override not set: \(error)")
+                logger.error("Remote Config override not set: \(error)")
             }
 
-            await self?.presenter?.didReceive(flags: coreFlags.flags())
+            await self?.presenter?.didReceive(states: coreRemoteConfig.states())
         }
     }
 }

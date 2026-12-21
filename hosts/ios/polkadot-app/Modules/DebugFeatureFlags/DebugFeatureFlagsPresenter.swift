@@ -36,8 +36,8 @@ extension DebugFeatureFlagsPresenter: DebugFeatureFlagsInteractorOutputProtocol 
         provideContent()
     }
 
-    func didReceive(flags: [CoreFlagState]) {
-        content.flags = flags
+    func didReceive(states: [CoreRemoteConfigState]) {
+        content.states = states
         provideContent()
     }
 }
@@ -47,7 +47,10 @@ extension DebugFeatureFlagsPresenter {
         let sections = DebugFeatureFlagsViewModel.makeSections(
             content: content,
             onCopyFirebaseInstallationId: { [weak self] in self?.copyFirebaseInstallationId() },
-            onToggle: { [weak self] flag, value in self?.interactor.save(value: value, for: flag) }
+            onSave: { [weak self] key, value in self?.interactor.save(value: value, for: key) },
+            onEdit: { [weak self] edit, onSave in
+                self?.wireframe.showValueEditor(edit, from: self?.view, onSave: onSave)
+            }
         )
 
         view?.applyContent(sections)

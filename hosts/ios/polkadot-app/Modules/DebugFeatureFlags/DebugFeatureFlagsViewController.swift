@@ -19,7 +19,7 @@ final class DebugFeatureFlagsViewController: UIHostingController<SettingsViewLay
         super.viewDidLoad()
 
         view.backgroundColor = .bgSurfaceMain
-        title = "Feature Flags"
+        title = "Remote Config"
 
         presenter.setup()
     }

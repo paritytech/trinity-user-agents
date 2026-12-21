@@ -171,21 +171,33 @@ Optional — an absent key disables or degrades the feature it drives:
 | `cross_chain_transfers`, `xcm_general_config` | JSON | XCM transfer routes for the deposit flow (`XcmTransfersSyncService`). Deposits via XCM stay unavailable without them. |
 | `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
 | `coinage_privacy_config` | JSON object | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable (`CoinagePrivacyConfigStore`). `ringFillPercent` (0–100) releases it once the ring holds that share of its capacity; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so 8 unclaimed members wait 10 min and 16 wait 5 min under the Balanced defaults. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts. Every field is optional: a missing or out-of-range field takes its own default, while a value of the wrong type (`7.5`, `"abc"`) drops the whole key to the defaults. A newly activated value applies at the next readiness evaluation, without a restart. Minimum privacy is not configurable. |
-| `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. The app forwards it to the core, which answers the Wallet screen, and only a value written exactly as `true` reads as on. |
-| `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. The app forwards it to the core, which reads it each time it resolves Materials. `false` draws every Materials node Plain, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
-| `quickjs_enabled` | bool | Declared by the core, so the Feature Flags screen lists it. Nothing reads it yet. |
+| `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
+| `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. The core reads it each time it resolves Materials. `false` draws every Materials node Plain, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
 | `payment_asset_config` | JSON object | `{"symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg"}` — the payment asset's symbol and logos: a square mark for amounts and payment messages, a wide mark-plus-wordmark for the balance card, as absolute web URLs (SVG or PNG; an SVG must not set `fill="none"` on its root element, which the iOS renderer cannot draw). Each field is optional; anything missing or failing to load falls back to the bundled brand (`BRAND_CASH_SYMBOL` and the built-in mark). Logos are fetched as soon as the config is applied and kept cached by URL, so a change shows on the next config refresh without an app update; publish a changed logo under a new URL. Test assets live in `docs/assets/payment-asset/`. |
 | `app_sharing_url` | string | Download link included in the message the ID card's Share button composes ("Download it at {link} and add me – my username is {username}."). Without it the message is shared without the link sentence. |
 | `app_update_minimum_build_ios`, `app_update_latest_build_ios`, `app_update_url_ios` | number, number, string | The update prompt. A build whose `CFBundleVersion` is below the minimum has to update before it can be used, and one below the latest is offered the update. "Update" opens the link, and without a web link the prompt has no "Update" button. Absent or `0` shows no prompt. Android reads keys of its own, so the values can differ per platform under one condition. |
 | `funding_config` | JSON object | `{"providers": ["ramp.dot", …]}` — `providers` are the dotNS names of the funding providers the overlay offers; the host lists only these, and the core reads each one's manifest and Worker from dotNS. Names that are not product ids are skipped and logged; repeats count once. A config refresh relists them without a restart. Without it no published provider is offered (test builds still offer the providers they bundle). |
 
-**Feature flags on a device.** Debug, DevCI, nightly and safetynet builds have a
-Feature Flags screen in the debug menu, which a shake opens. It lists every
-flag the core declares by its Remote Config key. A flag switched there is saved
-on the device and read in place of the Firebase value until it is switched
-back. A screen that read a flag before the switch keeps that value until the
-app restarts. The screen also shows the Firebase installation ID and the environment
-signal the build sends, which Remote Config conditions match on.
+**How a value is read.** The Rust core declares every key in these tables
+(`CoreRemoteConfig`) with one type: on/off, whole number or text. A JSON value
+and a URL are text. `FirebaseApplicationService` hands the core the string
+Firebase holds for each declared key when it starts and after each activation,
+and the app reads every value back from the core. An on/off value counts only
+when it is written exactly as `true` or `false`, and a number only when it is a
+whole number. A value of the wrong type reads like an absent key: off, `0` or
+empty text.
+
+**Remote Config on a device.** Debug, DevCI, nightly and safetynet builds have a
+Remote Config screen in the debug menu, which a shake opens. It lists every key
+the core declares, including the ones only Android reads, with the value in
+effect. An on/off key has a switch, and a number or text key opens an editor.
+A value set there is saved on the device and read in place of the Firebase
+value until it is set back to that value. While it is in place the row also
+shows what Firebase holds, and the editor can put that value back.
+`issue_proxy_api_key` shows as dots and its editor starts empty. A screen that
+read a value before the change keeps it until the app restarts. The screen also
+shows the Firebase installation ID and the environment signal the build sends,
+which Remote Config conditions match on.
 
 **Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
 hardcodes the `chainId` strings the app looks up in `chains_v2`, and

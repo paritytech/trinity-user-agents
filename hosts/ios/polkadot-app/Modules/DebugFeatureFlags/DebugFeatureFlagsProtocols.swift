@@ -13,15 +13,21 @@ protocol DebugFeatureFlagsPresenterProtocol: AnyObject {
 
 protocol DebugFeatureFlagsInteractorInputProtocol: AnyObject {
     func setup()
-    func save(value: Bool, for flag: CoreFlag)
+    func save(value: CoreRemoteConfigValue, for key: CoreRemoteConfig)
 }
 
 @MainActor
 protocol DebugFeatureFlagsInteractorOutputProtocol: AnyObject {
     func didReceive(environment: String)
     func didReceive(firebaseInstallationId: String)
-    func didReceive(flags: [CoreFlagState])
+    func didReceive(states: [CoreRemoteConfigState])
 }
 
 @MainActor
-protocol DebugFeatureFlagsWireframeProtocol: AnyObject, CommonCopyPresentable {}
+protocol DebugFeatureFlagsWireframeProtocol: AnyObject, CommonCopyPresentable {
+    func showValueEditor(
+        _ edit: DebugFeatureFlagsValueEdit,
+        from view: ControllerBackedProtocol?,
+        onSave: @escaping (CoreRemoteConfigValue) -> Void
+    )
+}

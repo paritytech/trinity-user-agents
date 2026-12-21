@@ -4,7 +4,7 @@ import Foundation
 enum DebugFeatureFlagsViewFactory {
     static func createView() -> DebugFeatureFlagsViewProtocol {
         let interactor = DebugFeatureFlagsInteractor(
-            coreFlags: AppCoreFlagStore.shared,
+            coreRemoteConfig: AppCoreRemoteConfig.shared.store,
             installationInfo: FirebaseApplicationService.shared
         )
 

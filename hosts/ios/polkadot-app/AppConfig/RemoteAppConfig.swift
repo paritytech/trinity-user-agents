@@ -39,14 +39,10 @@ struct AppUpdateBuilds: Equatable {
 }
 
 extension AppUpdateBuilds {
-    init(minimumBuild: String, latestBuild: String, updateUrl: String) {
-        self.minimumBuild = Self.buildNumber(minimumBuild)
-        self.latestBuild = Self.buildNumber(latestBuild)
+    init(minimumBuild: Int64, latestBuild: Int64, updateUrl: String) {
+        self.minimumBuild = UInt64(clamping: minimumBuild)
+        self.latestBuild = UInt64(clamping: latestBuild)
         self.updateUrl = Self.webLink(updateUrl)
-    }
-
-    private static func buildNumber(_ text: String) -> UInt64 {
-        UInt64(text.trimmingCharacters(in: .whitespaces)) ?? 0
     }
 
     private static func webLink(_ text: String) -> URL? {

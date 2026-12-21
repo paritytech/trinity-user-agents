@@ -1,4 +1,3 @@
-import class TrUAPIHost.CoreFlagStore
 import class TrUAPIHost.Stack
 import struct TrUAPIHost.ProductId
 import ChainRegistry
@@ -105,14 +104,14 @@ private func makeInteractor(
     tld: DotNsTldProviding = StubDotNsTldProvider(tld: "paseo"),
     collectiblesEnabled: Bool = false
 ) throws -> WalletMainInteractor {
-    let coreFlags = try CoreFlagStore.open(databaseDirectory: makeCoreDatabaseDirectory(), overrides: .accepted)
-    try coreFlags.setFlagOverride(flag: .collectiblesEnabled, enabled: collectiblesEnabled)
+    let coreRemoteConfig = makeCoreRemoteConfig(overrides: .accepted).store
+    try coreRemoteConfig.setOverride(key: .collectiblesEnabled, value: .bool(collectiblesEnabled))
 
     let interactor = WalletMainInteractor(
         pocket: ProductPocketService(collection: collection),
         stack: stack,
         hostProvider: ProductHostFactory(tldProvider: tld),
-        coreFlags: coreFlags
+        coreRemoteConfig: coreRemoteConfig
     )
     interactor.presenter = presenter
     return interactor

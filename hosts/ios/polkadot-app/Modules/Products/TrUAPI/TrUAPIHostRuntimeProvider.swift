@@ -38,7 +38,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let workerEngine: any WorkerEngine
     private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let fundingHandler: FundingCoreEventHandling
-    private let flagStore: CoreFlagStoreProviding
+    private let coreRemoteConfig: CoreRemoteConfigStoreProviding
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
@@ -62,7 +62,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
         workerEngine: any WorkerEngine,
         fundingHandler: FundingCoreEventHandling,
-        flagStore: CoreFlagStoreProviding,
+        coreRemoteConfig: CoreRemoteConfigStoreProviding,
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
@@ -75,7 +75,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.confirmationRouterFacade = confirmationRouterFacade
         self.workerEngine = workerEngine
         self.fundingHandler = fundingHandler
-        self.flagStore = flagStore
+        self.coreRemoteConfig = coreRemoteConfig
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
@@ -175,7 +175,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: runtimeConfig,
-            flags: flagStore.openedStore(),
+            remoteConfig: coreRemoteConfig.runtimeStore(),
             workerEngine: workerEngine
         )
         // A runtime built after the session ended still serves its other

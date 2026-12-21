@@ -6,13 +6,25 @@ enum DebugFeatureFlagsViewModel {
     struct Content {
         var environment = ""
         var firebaseInstallationId: String?
-        var flags: [CoreFlagState] = []
+        var states: [CoreRemoteConfigState] = []
+    }
+
+    /// What a key's row says under its name, and the control that changes the key's value.
+    struct Row: Equatable {
+        enum Control: Equatable {
+            case toggle(isOn: Bool)
+            case editor(DebugFeatureFlagsValueEdit)
+        }
+
+        let description: String?
+        let control: Control
     }
 
     static func makeSections(
         content: Content,
         onCopyFirebaseInstallationId: @escaping () -> Void,
-        onToggle: @escaping (CoreFlag, Bool) -> Void
+        onSave: @escaping (CoreRemoteConfig, CoreRemoteConfigValue) -> Void,
+        onEdit: @escaping (DebugFeatureFlagsValueEdit, @escaping (CoreRemoteConfigValue) -> Void) -> Void
     ) -> [SettingsViewLayout.Section] {
         [
             SettingsViewLayout.Section(
@@ -33,31 +45,91 @@ enum DebugFeatureFlagsViewModel {
                 ]
             ),
             SettingsViewLayout.Section(
-                id: "flags",
-                header: content.flags.isEmpty
-                    ? "The core flag store did not open"
-                    : "Restart the app if a change does not show",
-                items: content.flags.map { flag in
-                    DSMenuListItem(
-                        id: flag.key,
-                        title: flag.key,
-                        description: firebaseValue(under: flag),
-                        rightSlot: .toggle(Binding(
-                            get: { flag.enabled },
-                            set: { onToggle(flag.flag, $0) }
-                        ))
-                    )
+                id: "values",
+                header: "Restart the app if a change does not show",
+                items: content.states.map { state in
+                    item(for: state, onSave: { onSave(state.key, $0) }, onEdit: onEdit)
                 }
             )
         ]
     }
+
+    static func row(for state: CoreRemoteConfigState) -> Row {
+        switch state.value {
+        case let .bool(isOn): Row(description: firebaseValue(under: state), control: .toggle(isOn: isOn))
+        case .number: editorRow(for: state, field: .number)
+        case .text: editorRow(for: state, field: .text)
+        }
+    }
 }
 
 private extension DebugFeatureFlagsViewModel {
-    /// What Firebase holds for a flag whose override hides it.
-    static func firebaseValue(under flag: CoreFlagState) -> String? {
-        guard flag.overrideEnabled != nil else { return nil }
+    static let previewLength = 32
 
-        return flag.remoteEnabled.map { "Firebase value: \($0)" } ?? "Not in Firebase"
+    static func item(
+        for state: CoreRemoteConfigState,
+        onSave: @escaping (CoreRemoteConfigValue) -> Void,
+        onEdit: @escaping (DebugFeatureFlagsValueEdit, @escaping (CoreRemoteConfigValue) -> Void) -> Void
+    ) -> DSMenuListItem {
+        let row = Self.row(for: state)
+
+        switch row.control {
+        case let .toggle(isOn):
+            return DSMenuListItem(
+                id: state.name,
+                title: state.name,
+                description: row.description,
+                rightSlot: .toggle(Binding(get: { isOn }, set: { onSave(.bool($0)) }))
+            )
+        case let .editor(edit):
+            return DSMenuListItem(
+                id: state.name,
+                title: state.name,
+                description: row.description,
+                rightSlot: .chevron,
+                action: { onEdit(edit, onSave) }
+            )
+        }
+    }
+
+    static func editorRow(for state: CoreRemoteConfigState, field: DebugFeatureFlagsValueEdit.Field) -> Row {
+        let edit = DebugFeatureFlagsValueEdit(
+            name: state.name,
+            field: field,
+            text: state.sensitive ? "" : text(of: state.value),
+            firebaseValue: state.overridden == nil ? nil : state.remote
+        )
+        let description = [preview(of: state.value, sensitive: state.sensitive), firebaseValue(under: state)]
+            .compactMap(\.self)
+            .joined(separator: "\n")
+
+        return Row(description: description, control: .editor(edit))
+    }
+
+    /// What Firebase holds for a key whose override hides it.
+    static func firebaseValue(under state: CoreRemoteConfigState) -> String? {
+        guard state.overridden != nil else { return nil }
+
+        return state.remote.map { "Firebase value: \(preview(of: $0, sensitive: state.sensitive))" }
+            ?? "Not in Firebase"
+    }
+
+    /// One short line: a sensitive value as dots, and only the start of a long one.
+    static func preview(of value: CoreRemoteConfigValue, sensitive: Bool) -> String {
+        let text = text(of: value)
+        guard !text.isEmpty else { return "Empty" }
+        guard !sensitive else { return String(repeating: "•", count: 8) }
+
+        let start = text.prefix(previewLength)
+        let line = String(start.map { $0.isNewline ? " " : $0 })
+        return start.endIndex == text.endIndex ? line : line + "…"
+    }
+
+    static func text(of value: CoreRemoteConfigValue) -> String {
+        switch value {
+        case let .bool(isOn): String(isOn)
+        case let .number(number): String(number)
+        case let .text(text): text
+        }
     }
 }

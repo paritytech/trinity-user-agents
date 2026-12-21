@@ -161,11 +161,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
-            flagStore: AppCoreFlagStore(
-                databaseDirectory: Result { try makeCoreDatabaseDirectory() },
-                overrides: .ignored,
-                logger: MockLogger()
-            ),
+            coreRemoteConfig: makeCoreRemoteConfig(),
             logger: Logger.shared
         )
     }
@@ -179,12 +175,11 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             liteUsername: nil,
             deviceEncryptionKey: nil
         )
-        let flags = try CoreFlagStore.open(databaseDirectory: makeCoreDatabaseDirectory(), overrides: .ignored)
 
         _ = try TrUAPIHostRuntime(
             bridge: makeHostBridge(),
             runtimeConfig: config,
-            flags: flags,
+            remoteConfig: makeCoreRemoteConfig().runtimeStore(),
             workerEngine: NoWorkerEngine()
         )
     }
