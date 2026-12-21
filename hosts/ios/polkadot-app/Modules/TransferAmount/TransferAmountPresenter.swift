@@ -219,9 +219,7 @@ private extension TransferAmountPresenter {
     }
 
     func createBaseValidations(for amountDecimal: Decimal?) -> [DataValidating] {
-        // Receiver-only validators read recipient.accountId, which is a per-
-        // payment placeholder when recipientIsPlaceholder — skip to avoid noise.
-        let receiverChecks: [DataValidating] = config.recipientIsPlaceholder ? [] : [
+        [
             dataValidationFactory.receiverDiffers(
                 recepient: interactor.recipient.accountId,
                 sender: interactor.senderAddress,
@@ -230,10 +228,7 @@ private extension TransferAmountPresenter {
             dataValidationFactory.accountIsNotSystem(
                 for: interactor.recipient.accountId,
                 locale: .current
-            )
-        ]
-
-        return receiverChecks + [
+            ),
             dataValidationFactory.hasAmount(
                 balance: amountDecimal,
                 locale: .current
@@ -326,9 +321,7 @@ private extension TransferAmountPresenter {
             guard let self else { return }
             do {
                 try await interactor.confirmTransfer(validation: validation)
-                if !config.recipientIsPlaceholder {
-                    interactor.saveRecentContact()
-                }
+                interactor.saveRecentContact()
 
                 observeLifecycle()
             } catch {
@@ -342,8 +335,7 @@ private extension TransferAmountPresenter {
     /// without a `.failed` status means the transfer succeeded. Flows without
     /// tracking finish immediately, completing right after submission.
     ///
-    /// Runs in a separate task that holds `self` weakly per iteration, so a long
-    /// claim wait never retains the presenter after the screen is dismissed.
+    /// A pending payment must not retain the presenter after the screen is dismissed.
     func observeLifecycle() {
         let statusStream = interactor.lifecycleStream()
 
@@ -355,7 +347,7 @@ private extension TransferAmountPresenter {
                     if state.status == .failed {
                         failed = true
                     }
-                    self?.apply(transferState: state)
+                    self?.view?.didReceive(transferState: state)
                 }
             } catch {
                 failed = true
@@ -367,13 +359,6 @@ private extension TransferAmountPresenter {
                 return
             }
             self?.completeTransfer()
-        }
-    }
-
-    func apply(transferState: OutgoingTransferState) {
-        view?.didReceive(transferState: transferState)
-        if transferState.status == .sent {
-            view?.didUnlockNavigation()
         }
     }
 

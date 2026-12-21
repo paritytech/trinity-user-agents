@@ -19,7 +19,6 @@ extension ServiceCoordinator {
         /// The one durable transaction engine every domain shares; the coordinator starts and stops it.
         let durableTransactionEngine: DurableTxServices
         let transferMonitor: CoinageTransferMonitoring
-        let w3sPaymentTracking: W3sPaymentTracking
         let backupSyncService: CoinageBackupSyncServicing
     }
 
@@ -71,22 +70,7 @@ extension ServiceCoordinator {
             coinageService: coinageService,
             durableTransactionEngine: durableEngine,
             transferMonitor: transferMonitor,
-            w3sPaymentTracking: createW3sPaymentTracking(coinageService: coinageService),
             backupSyncService: backupSyncService
-        )
-    }
-
-    private static func createW3sPaymentTracking(coinageService: CoinageServicing) -> W3sPaymentTracking {
-        W3sPaymentTrackingService(
-            historyStore: W3sPaymentHistoryCoreDataStore(
-                storageFacade: UserDataStorageFacade.shared
-            ),
-            sendVerifier: coinageService.ongoingTransferService,
-            blockInfoProvider: BlockInfoProvider(
-                chainRegistry: ChainRegistryFacade.sharedRegistry,
-                operationQueue: OperationManagerFacade.sharedDefaultQueue,
-                chainId: AppConfig.Assets.mainAsset.chainId
-            )
         )
     }
 }

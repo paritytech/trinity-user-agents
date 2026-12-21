@@ -1,21 +1,14 @@
 import UIKit
 import UIKitExt
 
-// Shared WalletQRScanDelegate implementation: dismisses the scanner, then routes
-// scanned URLs into the deeplink pipeline and DSFiNVK receipts into W3s pay.
 final class WalletQRScanResultHandler {
     weak var view: ControllerBackedProtocol?
     /// Closes a scanner that is embedded rather than presented, such as the tab bar's scan panel.
     var closeEmbeddedScanner: (() -> Void)?
 
-    private let dsfinvkRouter: W3sDsfinvkRouting
     private let schemeNormalizer: DeeplinkSchemeNormalizing
 
-    init(
-        dsfinvkRouter: W3sDsfinvkRouting,
-        schemeNormalizer: DeeplinkSchemeNormalizing = DeeplinkSchemeNormalizer()
-    ) {
-        self.dsfinvkRouter = dsfinvkRouter
+    init(schemeNormalizer: DeeplinkSchemeNormalizing = DeeplinkSchemeNormalizer()) {
         self.schemeNormalizer = schemeNormalizer
     }
 }
@@ -26,14 +19,6 @@ extension WalletQRScanResultHandler: WalletQRScanDelegate {
         // Dismiss the scanner first; otherwise the launcher modal stacks on top of it.
         dismissPresented {
             UIApplication.shared.open(normalizedUrl)
-        }
-    }
-
-    func walletQRScanDidReceiveDsfinvkReceipt(_ receipt: W3sDsfinvkReceipt) {
-        dismissPresented { [dsfinvkRouter] in
-            Task { @MainActor in
-                await dsfinvkRouter.route(receipt)
-            }
         }
     }
 }

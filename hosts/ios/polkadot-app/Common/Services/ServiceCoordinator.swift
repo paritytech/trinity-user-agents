@@ -56,7 +56,6 @@ final class ServiceCoordinator {
     let attachmentDownloadService: AttachmentDownloadingServicing
     let coinageTransferMonitor: CoinageTransferMonitoring
     let durableTransactionEngine: DurableTxServices
-    let w3sPaymentTracking: W3sPaymentTracking
     let audioSessionManager: AudioSessionManaging
     let coinageBackupSyncService: CoinageBackupSyncServicing
     let messageExpansionService: CompactedMessageExpansionServicing
@@ -103,7 +102,6 @@ final class ServiceCoordinator {
         attachmentDownloadService: AttachmentDownloadingServicing,
         coinageTransferMonitor: CoinageTransferMonitoring,
         durableTransactionEngine: DurableTxServices,
-        w3sPaymentTracking: W3sPaymentTracking,
         audioSessionManager: AudioSessionManaging,
         coinageBackupSyncService: CoinageBackupSyncServicing,
         messageExpansionService: CompactedMessageExpansionServicing,
@@ -137,7 +135,6 @@ final class ServiceCoordinator {
         self.attachmentDownloadService = attachmentDownloadService
         self.coinageTransferMonitor = coinageTransferMonitor
         self.durableTransactionEngine = durableTransactionEngine
-        self.w3sPaymentTracking = w3sPaymentTracking
         self.audioSessionManager = audioSessionManager
         self.coinageBackupSyncService = coinageBackupSyncService
         self.messageExpansionService = messageExpansionService
@@ -415,7 +412,6 @@ extension ServiceCoordinator {
             attachmentDownloadService: attachmentDownloadService,
             coinageTransferMonitor: coinageServices.transferMonitor,
             durableTransactionEngine: coinageServices.durableTransactionEngine,
-            w3sPaymentTracking: coinageServices.w3sPaymentTracking,
             audioSessionManager: audioSessionManager,
             coinageBackupSyncService: coinageServices.backupSyncService,
             messageExpansionService: messageExpansionService,

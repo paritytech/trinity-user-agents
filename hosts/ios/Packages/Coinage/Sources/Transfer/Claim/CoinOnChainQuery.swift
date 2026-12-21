@@ -8,11 +8,6 @@ import SubstrateStorageSubscription
 import SubstrateSdkExt
 import Individuality
 
-enum CoinOnChainQueryError: Error {
-    case timeout
-    case subscriptionTerminated
-}
-
 /// What the chain shows for the coins a claim waits on: the ones of the app's Coinage instance it can
 /// claim, and the foreign coins it must refuse, with their Coinage instance.
 struct CoinInfosSnapshot: Equatable {
@@ -25,20 +20,6 @@ protocol CoinOnChainQuerying: Sendable {
     /// Reads `CoinsByOwner` for multiple public keys at a specific block hash, judged against the app's
     /// Coinage instance. Returns one read per key, in input order.
     func fetchCoinReads(for publicKeys: [Data], atBlockHash: Data?) async throws -> [OnChainCoinRead]
-
-    /// Waits until all coins for the given public keys appear on-chain, or throws when the subscription terminates.
-    func awaitAllCoinsOnChain(for publicKeys: [Data]) async throws
-
-    /// Waits until all coins for the given public keys are absent/spent on-chain, or throws when the subscription
-    /// terminates.
-    func awaitAllCoinsOffChain(for publicKeys: [Data]) async throws
-
-    /// Waits until every key has been observed on-chain at least once during the subscription
-    /// (present now, or present earlier then spent — i.e. claimed). Returns `true` if at least one
-    /// key is still present at resolution (awaiting claim), `false` if all observed keys are now
-    /// spent (already claimed). Throws when the subscription terminates first. Callers race against
-    /// a block timeout.
-    func awaitAllCoinsSentOrClaimed(for publicKeys: [Data]) async throws -> Bool
 
     /// Subscribes to on-chain coin state for `publicKeys`, yielding on every block where any of them
     /// change: the claimable coins with their value exponent, and the foreign coins. A key that goes absent
@@ -57,13 +38,6 @@ extension CoinOnChainQuerying {
     /// Returns an array of optionals in the same order as the input keys.
     func fetchCoins(for publicKeys: [Data]) async throws -> [CoinSyncResult.OnChainCoin?] {
         try await fetchCoins(for: publicKeys, atBlockHash: nil)
-    }
-
-    /// Default: presence is the only confirmation (legacy semantics). Conformers that can observe
-    /// the spent transition override this to also treat a claimed coin as proof of send.
-    func awaitAllCoinsSentOrClaimed(for publicKeys: [Data]) async throws -> Bool {
-        try await awaitAllCoinsOnChain(for: publicKeys)
-        return true
     }
 }
 
@@ -105,101 +79,6 @@ final class CoinOnChainQueryService: CoinOnChainQuerying, @unchecked Sendable {
         return responses.map { $0.value.read(in: instanceId) }
     }
 
-    /// Subscribes to on-chain coin storage and resolves when all requested keys have a non-nil coin.
-    ///
-    /// Each emission may be a partial update (only keys changed in that block), so state is
-    /// accumulated across emissions. Throws `subscriptionTerminated` if the stream ends before
-    /// all keys are satisfied. Callers are responsible for racing this against a block-based timeout.
-    func awaitAllCoinsOnChain(for publicKeys: [Data]) async throws {
-        guard !publicKeys.isEmpty else { return }
-
-        let mappingKeys = Set(publicKeys.map { $0.toHex() })
-
-        let accumulatedStream = subscribeCoins(for: publicKeys)
-            .scan([String: CoinSyncResult.OnChainCoin]()) { accumulated, updates in
-                var next = accumulated
-                for (key, coin) in updates where coin != nil {
-                    next[key] = coin
-                }
-                return next
-            }
-
-        for try await accumulated in accumulatedStream {
-            guard mappingKeys.allSatisfy({ accumulated[$0] != nil }) else {
-                continue
-            }
-            return
-        }
-
-        // Stream ended without satisfying all keys (e.g. websocket disconnect)
-        throw CoinOnChainQueryError.subscriptionTerminated
-    }
-
-    /// Subscribes to on-chain coin storage and resolves when all requested keys have a nil coin (spent/absent).
-    ///
-    /// Accumulates state across partial emissions. Throws `subscriptionTerminated` if the stream
-    /// ends before all keys are spent. Callers are responsible for racing against a block timeout.
-    func awaitAllCoinsOffChain(for publicKeys: [Data]) async throws {
-        guard !publicKeys.isEmpty else { return }
-
-        let mappingKeys = Set(publicKeys.map { $0.toHex() })
-
-        let accumulatedStream = subscribeCoins(for: publicKeys)
-            .scan([String: CoinSyncResult.OnChainCoin]()) { accumulated, updates in
-                var next = accumulated
-                for (key, coin) in updates {
-                    if coin != nil {
-                        next[key] = coin
-                    } else {
-                        next.removeValue(forKey: key)
-                    }
-                }
-                return next
-            }
-
-        for try await accumulated in accumulatedStream {
-            guard mappingKeys.allSatisfy({ accumulated[$0] == nil }) else {
-                continue
-            }
-            return
-        }
-
-        throw CoinOnChainQueryError.subscriptionTerminated
-    }
-
-    /// Subscribes to on-chain coin storage and resolves once every key has been seen present at
-    /// least once (present now, or present then spent). A never-landed coin is never observed, so
-    /// the caller's block timeout must bound the wait. Returns whether any key is still present.
-    func awaitAllCoinsSentOrClaimed(for publicKeys: [Data]) async throws -> Bool {
-        guard !publicKeys.isEmpty else { return true }
-
-        let mappingKeys = Set(publicKeys.map { $0.toHex() })
-
-        let accumulatedStream = subscribeCoins(for: publicKeys)
-            .scan((seen: Set<String>(), present: Set<String>())) { state, updates in
-                var seen = state.seen
-                var present = state.present
-                for (key, coin) in updates {
-                    if coin != nil {
-                        seen.insert(key)
-                        present.insert(key)
-                    } else {
-                        present.remove(key)
-                    }
-                }
-                return (seen: seen, present: present)
-            }
-
-        for try await state in accumulatedStream {
-            guard mappingKeys.allSatisfy({ state.seen.contains($0) }) else {
-                continue
-            }
-            return !state.present.isEmpty
-        }
-
-        throw CoinOnChainQueryError.subscriptionTerminated
-    }
-
     func subscribeCoinInfos(for publicKeys: [Data]) -> AnyAsyncSequence<CoinInfosSnapshot> {
         guard !publicKeys.isEmpty else {
             return AsyncStream<CoinInfosSnapshot> { $0.finish() }.eraseToAnyAsyncSequence()
@@ -226,13 +105,6 @@ final class CoinOnChainQueryService: CoinOnChainQuerying, @unchecked Sendable {
                 }
                 return snapshot
             }
-            .eraseToAnyAsyncSequence()
-    }
-
-    /// `subscribeCoinReads` with a foreign coin read as absent.
-    private func subscribeCoins(for publicKeys: [Data]) -> AnyAsyncSequence<[String: CoinSyncResult.OnChainCoin?]> {
-        subscribeCoinReads(for: publicKeys)
-            .map { $0.mapValues(\.coin) }
             .eraseToAnyAsyncSequence()
     }
 

@@ -1,6 +1,8 @@
+import struct TrUAPIHost.ProductId
 import AsyncExtensions
 import Coinage
 import Foundation
+import SubstrateSdk
 @preconcurrency import SDKLogger
 
 /// Projects the coinage external-payment status stream into ``OutgoingTransferState``
@@ -23,12 +25,7 @@ final class ExternalPaymentLifecycleReporter: TransferLifecycleReporting {
         subject.eraseToAnyAsyncSequence()
     }
 
-    func start(with context: TransferTrackingContext) {
-        guard case let .externalPayment(productId, paymentId, amountInPlanks) = context else {
-            subject.send(Termination<Never>.finished)
-            return
-        }
-
+    func start(productId: ProductId?, paymentId: String, amountInPlanks: Balance) {
         Task { [coinageService, subject, logger] in
             do {
                 let statuses = coinageService.subscribeExternalPaymentStatus(

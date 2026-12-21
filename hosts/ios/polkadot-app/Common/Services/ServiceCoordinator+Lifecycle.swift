@@ -52,7 +52,6 @@ extension ServiceCoordinator {
 
             // Recovering backup 1st
             await coinageTransferMonitor.setup()
-            await w3sPaymentTracking.setup()
         }
     }
 
@@ -112,7 +111,6 @@ private extension ServiceCoordinator {
         await deviceTransferRequestListener.throttle()
         await activeInstallationService.throttle()
         await coinageTransferMonitor.throttle()
-        await w3sPaymentTracking.throttle()
         await signInHostCoordinator.throttle()
     }
 

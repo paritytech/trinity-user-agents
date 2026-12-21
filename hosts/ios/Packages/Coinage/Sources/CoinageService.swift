@@ -11,9 +11,6 @@ import StateMachine
 
 /// Protocol defining the coinage facade operations.
 public protocol CoinageServicing: Actor {
-    /// The underlying recipient service for direct use.
-    nonisolated var ongoingTransferService: any OngoingTransferServicing { get }
-
     nonisolated var txService: any CoinageTxServicing { get }
 
     /// Claims coins a peer handed us, driven off the durability group `groupId = messageId`.
@@ -111,15 +108,9 @@ public protocol CoinageServicing: Actor {
     /// The current installation once its on-chain registration has completed, as allocations get it.
     nonisolated var backedUpInstallationProvider: any CoinageBackedUpInstallationProviding { get }
 
-    /// See `TransferClaimServicing.transferCoinsFromSecretKeys`.
-    func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool
-    ) async throws -> BigUInt
-
     /// Recover spent coins by re-sweeping them back into the user's balance.
     /// Enumerates locally spent coins and delegates to
-    /// `OngoingTransferServicing.recoverSpentCoins(spentCoins:context:)`, which transfers
+    /// `TransferClaimServicing.recoverSpentCoins(spentCoins:context:)`, which transfers
     /// younger on-chain coins and restores max-age ones to `.available` locally.
     /// - Returns: Total planks recovered (transferred + restored).
     /// - Throws: Errors from coin enumeration, key derivation, or transfer execution.
@@ -135,7 +126,7 @@ public actor CoinageService {
 
     // Transfers
     private let senderService: TransferSenderServicing
-    public nonisolated let ongoingTransferService: any OngoingTransferServicing
+    private let ongoingTransferService: any TransferClaimServicing
     public nonisolated let txService: any CoinageTxServicing
     public nonisolated let claimCoinsService: any ClaimCoinsServicing
     public nonisolated let reclaimCoinsService: any ReclaimCoinsServicing
@@ -192,7 +183,7 @@ public actor CoinageService {
         voucherService: VoucherServiceProtocol,
         coinKeypairFactory: any CoinKeyDeriving,
         senderService: TransferSenderServicing,
-        ongoingTransferService: any OngoingTransferServicing,
+        ongoingTransferService: any TransferClaimServicing,
         txService: any CoinageTxServicing,
         claimCoinsService: any ClaimCoinsServicing,
         reclaimCoinsService: any ReclaimCoinsServicing,
@@ -348,18 +339,6 @@ extension CoinageService: CoinageServicing {
     }
 
     // MARK: Coinage Transfers
-
-    public func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool
-    ) async throws -> BigUInt {
-        let context = try await requireContext()
-        return try await ongoingTransferService.transferCoinsFromSecretKeys(
-            secretKeys: secretKeys,
-            transferCoins: transferCoins,
-            context: context
-        )
-    }
 
     public func previewTransfer(for amount: BigUInt) async throws -> TransferPreview {
         guard let denominationContext = breakdownContext else {

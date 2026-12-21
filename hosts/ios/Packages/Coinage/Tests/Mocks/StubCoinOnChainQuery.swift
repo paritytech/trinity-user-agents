@@ -61,14 +61,6 @@ final class StubCoinOnChainQuery: CoinOnChainQuerying, @unchecked Sendable {
         }
     }
 
-    func awaitAllCoinsOnChain(for _: [Data]) async throws {
-        throw StubCoinOnChainQueryError.unsupported("awaitAllCoinsOnChain")
-    }
-
-    func awaitAllCoinsOffChain(for _: [Data]) async throws {
-        throw StubCoinOnChainQueryError.unsupported("awaitAllCoinsOffChain")
-    }
-
     /// One snapshot of the keys present at the best head, then finishes.
     func subscribeCoinInfos(for publicKeys: [Data]) -> AnyAsyncSequence<CoinInfosSnapshot> {
         let present = state.withLock { $0.presence[nil] ?? [:] }

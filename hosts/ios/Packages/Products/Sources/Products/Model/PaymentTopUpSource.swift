@@ -4,7 +4,7 @@ import SubstrateSdk
 public enum PaymentTopUpSource: Equatable, Hashable {
     case productAccount(derivationIndex: ProductAccountSelector)
     case privateKey(Data)
-    /// Bearer coins identified by their sr25519 secret keys (W3S receive path).
+    /// Bearer coins identified by their sr25519 secret keys.
     case coins(secretKeys: [Data])
 }
 

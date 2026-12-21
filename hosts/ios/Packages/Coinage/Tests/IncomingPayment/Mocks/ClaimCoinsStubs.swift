@@ -86,14 +86,6 @@ final class ScriptedCoinInfoQuery: CoinOnChainQuerying, @unchecked Sendable {
     func fetchCoinReads(for _: [Data], atBlockHash _: Data?) async throws -> [OnChainCoinRead] {
         throw Unsupported()
     }
-
-    func awaitAllCoinsOnChain(for _: [Data]) async throws {
-        throw Unsupported()
-    }
-
-    func awaitAllCoinsOffChain(for _: [Data]) async throws {
-        throw Unsupported()
-    }
 }
 
 /// Records every claim registration; registers nothing, so the claim group stays empty.

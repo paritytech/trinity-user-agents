@@ -27,7 +27,6 @@ protocol TransferAmountViewProtocol: ControllerBackedProtocol, ValidationResultP
     func didStopLoading()
 
     func didReceive(transferState: OutgoingTransferState)
-    func didUnlockNavigation()
 
     #if TESTNET_FEATURE
         func didReceive(strategyDebugInfo: TransferStrategyDebugInfo?)

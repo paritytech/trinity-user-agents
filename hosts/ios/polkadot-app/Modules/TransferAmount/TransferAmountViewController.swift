@@ -250,10 +250,6 @@ extension TransferAmountViewController: TransferAmountViewProtocol {
         rootView.bind(transferStatus: transferState.status.sendingStatusTitle)
     }
 
-    func didUnlockNavigation() {
-        unlockScreenNavigation()
-    }
-
     #if TESTNET_FEATURE
         func didReceive(strategyDebugInfo: TransferStrategyDebugInfo?) {
             rootView.bind(strategyDebugInfo: strategyDebugInfo)

@@ -187,7 +187,6 @@ private extension TransferAmountInteractor {
 
             throw error
         }
-        lifecycleReporter.start(with: .coinageMemo(prepared.memo))
     }
 }
 
@@ -208,9 +207,7 @@ private extension TransferAmountInteractor {
 
         // Completion and failure are observed by the presenter through the
         // lifecycle stream — initiation success is enough to return here.
-        lifecycleReporter.start(
-            with: .externalPayment(productId: productId, paymentId: paymentId, amountInPlanks: amount)
-        )
+        lifecycleReporter.start(productId: productId, paymentId: paymentId, amountInPlanks: amount)
     }
 }
 

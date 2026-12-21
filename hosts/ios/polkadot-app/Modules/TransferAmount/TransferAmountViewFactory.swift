@@ -50,8 +50,7 @@ enum TransferAmountViewFactory {
         let config = TransferAmountConfig(
             prefilledAmountInPlanks: amountInPlanks,
             isAmountLocked: lockAmount,
-            requiresExactAmount: true,
-            recipientIsPlaceholder: false
+            requiresExactAmount: true
         )
 
         return createView(
@@ -63,36 +62,6 @@ enum TransferAmountViewFactory {
             chatSubmitter: NoChatSubmitter(),
             config: config,
             lifecycleReporter: ExternalPaymentLifecycleReporter(coinageService: coinageService)
-        )
-    }
-
-    /// TransferAmount with a locked amount and a caller-supplied submitter
-    /// (W3S Statement Store delivery instead of an in-chat memo).
-    static func createCoinsViaStatementStore(
-        for chainAsset: ChainAsset,
-        recipient: RecipientModel,
-        coinageService: CoinageServicing,
-        chatSubmitter: TransferSubmitting,
-        amountInPlanks: BigUInt,
-        lifecycleReporter: TransferLifecycleReporting = NoOpTransferLifecycleReporter()
-    ) -> TransferAmountViewProtocol? {
-        let wireframe = SuccessPaymentWireframe()
-        let config = TransferAmountConfig(
-            prefilledAmountInPlanks: amountInPlanks,
-            isAmountLocked: true,
-            requiresExactAmount: true,
-            recipientIsPlaceholder: true
-        )
-
-        return createView(
-            for: chainAsset,
-            recipient: recipient,
-            wireframe: wireframe,
-            transferMethod: .coinage,
-            coinageService: coinageService,
-            chatSubmitter: chatSubmitter,
-            config: config,
-            lifecycleReporter: lifecycleReporter
         )
     }
 

@@ -58,9 +58,7 @@ enum MainTabBarViewFactory {
             productGamePills: RootDependencyLocator.getDependency()
         )
 
-        let qrHandler = WalletQRScanResultHandler(
-            dsfinvkRouter: W3sDsfinvkRouter.createDefault(coinageService: serviceCoordinator.coinageService)
-        )
+        let qrHandler = WalletQRScanResultHandler()
 
         let chipViewModelFactory = SPATabChipViewModelFactory(
             flowStateProvider: flowStateProvider
@@ -189,26 +187,11 @@ enum MainTabBarViewFactory {
             )
         ]
 
-        let historyStorage = W3sPaymentHistoryCoreDataStore(storageFacade: UserDataStorageFacade.shared)
-
-        let w3sPayLauncher = W3sPayLauncher(
-            coinageService: serviceCoordinator.coinageService,
-            moduleNavigator: moduleNavigator,
-            historyStore: historyStorage,
-            logger: Logger.shared
-        )
-        let w3sPayDeeplink = W3sPayDeeplinkService(
-            launcher: w3sPayLauncher,
-            logger: Logger.shared
-        )
-
         return URLHandlingService(children: signInHandler + [
             chatService
         ] + dimHandlers + [
             payDeeplink
-        ] + productHandlers + [
-            w3sPayDeeplink
-        ])
+        ] + productHandlers)
     }
 
     @MainActor

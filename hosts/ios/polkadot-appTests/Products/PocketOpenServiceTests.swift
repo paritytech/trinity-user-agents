@@ -36,14 +36,12 @@ struct PocketOpenServiceTests {
         #expect(!service.handle(url: URL(string: "polkadot://game.dot/some/page")!))
     }
 
-    /// The Pocket handler sits ahead of other app links in the chain, such as a
-    /// cheque, which must still reach their own handlers.
     @Test
     func doesNotClaimAnotherAppLink() {
         let service = PocketOpenService(present: { _ in })
-        let cheque = "\(DeeplinkTestSchemes.active)://pay/cheque?id=abc"
+        let payment = "\(DeeplinkTestSchemes.active)://pay?address=5GrwvaEF&amount=100"
 
-        #expect(!service.handle(url: URL(string: cheque)!))
+        #expect(!service.handle(url: URL(string: payment)!))
     }
 
     /// A Pocket link belongs to the host, so a card id the core would refuse is
