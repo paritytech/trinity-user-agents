@@ -4,9 +4,12 @@ use std::rc::Rc;
 
 use rquickjs::{Ctx, Exception, Function, Object, TypedArray};
 
-use crate::{GuestHost, LogLevel};
+use crate::{GuestHost, LogLevel, url_bindings};
 
-const ENVIRONMENT: &str = include_str!("environment.js");
+/// The scripts that define the globals, in the order they run. A later one may use what
+/// an earlier one defined.
+const SCRIPTS: [&str; 3] =
+	[include_str!("environment.js"), include_str!("events.js"), include_str!("url.js")];
 
 /// Most random bytes one call may ask for, the quota `crypto.getRandomValues` has on the
 /// web. The bytes are produced outside the script's heap limit.
@@ -68,15 +71,25 @@ pub fn install<H: GuestHost + 'static>(ctx: &Ctx<'_>, host: &Rc<H>) -> rquickjs:
 	}
 
 	bindings.set("utf8Encode", Function::new(ctx.clone(), utf8_encode)?)?;
-	bindings.set(
-		"utf8Decode",
-		Function::new(ctx.clone(), |bytes: TypedArray<'_, u8>| {
-			String::from_utf8_lossy(&copied_bytes(&bytes)).into_owned()
-		})?,
-	)?;
+	bindings.set("utf8Decode", Function::new(ctx.clone(), utf8_decode)?)?;
+	url_bindings::install(ctx, &bindings)?;
 
 	ctx.globals().set("__host", bindings)?;
-	ctx.eval(ENVIRONMENT)
+	for script in SCRIPTS {
+		ctx.eval::<(), _>(script)?;
+	}
+	ctx.globals().remove("__host")
+}
+
+/// The text `bytes` encode. Bytes that are not UTF-8 become U+FFFD, or fail the call when
+/// the decoder is `fatal`.
+fn utf8_decode(ctx: Ctx<'_>, bytes: TypedArray<'_, u8>, fatal: bool) -> rquickjs::Result<String> {
+	let bytes = copied_bytes(&bytes);
+	if !fatal {
+		return Ok(String::from_utf8_lossy(&bytes).into_owned());
+	}
+	String::from_utf8(bytes)
+		.map_err(|_| Exception::throw_type(&ctx, "The encoded data was not valid UTF-8"))
 }
 
 /// Copies the bytes into QuickJS's heap, where the script's memory limit counts them.

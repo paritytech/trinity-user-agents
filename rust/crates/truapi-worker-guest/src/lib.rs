@@ -7,10 +7,11 @@
 //! reads no clock itself.
 //!
 //! The script finds timers, `queueMicrotask`, `console`, `performance.now`,
-//! `crypto.getRandomValues`, `TextEncoder`, `TextDecoder` and the frame channel as
-//! `__HOST_API_TRANSPORT__`. `window` is the global object, so `getClientSync()` in
-//! `@parity/truapi` finds the channel on `window`, where it looks.
-//! The DOM, storage and `WebAssembly` are undefined. `fetch`, `WebSocket`,
+//! `crypto.getRandomValues`, `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`,
+//! `Event`, `EventTarget`, `AbortController`, `AbortSignal` and the frame channel as
+//! `__HOST_API_TRANSPORT__`. `URL` parses with the `url` crate, inside the guest. `window` is the
+//! global object, so `getClientSync()` in `@parity/truapi` finds the channel on `window`, where it
+//! looks. The DOM, storage and `WebAssembly` are undefined. `fetch`, `WebSocket`,
 //! `XMLHttpRequest` and `EventSource` are defined and throw `ApiUnavailableError` when
 //! called.
 //!
@@ -27,6 +28,8 @@ mod modules;
 #[cfg(feature = "quickjs")]
 mod rejections;
 mod start;
+#[cfg(feature = "quickjs")]
+mod url_bindings;
 
 #[cfg(feature = "quickjs")]
 pub use guest::Guest;

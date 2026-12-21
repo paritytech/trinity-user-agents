@@ -1,9 +1,8 @@
-// What a product worker's code finds on the global object. This script captures
-// the raw host bindings in its closure and removes them from the global object
-// before any worker code runs.
+// What a product worker's code finds on the global object. A script that needs the
+// raw host bindings captures them in its closure, and the guest removes them from the
+// global object before any worker code runs.
 (() => {
   const host = globalThis.__host;
-  delete globalThis.__host;
 
   const asBytes = (input) =>
     input instanceof Uint8Array
@@ -75,12 +74,30 @@
       return host.utf8Encode(String(text));
     }
   };
+  const UTF8_LABELS = ["utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8"];
   globalThis.TextDecoder = class TextDecoder {
+    #fatal;
+    #ignoreBOM;
+    constructor(label = "utf-8", options = {}) {
+      if (!UTF8_LABELS.includes(String(label).trim().toLowerCase())) {
+        throw new RangeError(`TextDecoder decodes UTF-8, not ${label}`);
+      }
+      this.#fatal = Boolean(options?.fatal);
+      this.#ignoreBOM = Boolean(options?.ignoreBOM);
+    }
     get encoding() {
       return "utf-8";
     }
+    get fatal() {
+      return this.#fatal;
+    }
+    get ignoreBOM() {
+      return this.#ignoreBOM;
+    }
     decode(input) {
-      return input === undefined ? "" : host.utf8Decode(asBytes(input));
+      if (input === undefined) return "";
+      const text = host.utf8Decode(asBytes(input), this.#fatal);
+      return !this.#ignoreBOM && text.startsWith("\uFEFF") ? text.slice(1) : text;
     }
   };
 

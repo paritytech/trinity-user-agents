@@ -10,10 +10,11 @@ publish = false
 default = ["quickjs"]
 # QuickJS and the worker environment. Without it the crate is the `GuestHost` interface
 # alone.
-quickjs = ["dep:rquickjs"]
+quickjs = ["dep:rquickjs", "dep:url"]
 
 [dependencies]
 rquickjs = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 
 [lints]
 workspace = true

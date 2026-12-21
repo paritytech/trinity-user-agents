@@ -595,10 +595,16 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 	assert_eq!(
 		added,
 		[
+			"AbortController",
+			"AbortSignal",
 			"ApiUnavailableError",
+			"Event",
 			"EventSource",
+			"EventTarget",
 			"TextDecoder",
 			"TextEncoder",
+			"URL",
+			"URLSearchParams",
 			"WebSocket",
 			"XMLHttpRequest",
 			"__HOST_API_TRANSPORT__",
@@ -736,6 +742,333 @@ fn text_round_trips_through_the_encoder_and_decoder() {
 	assert_eq!(
 		host.take_reports(),
 		[r#"{"bytes":10,"whole":"héllo €","view":"héllo €","buffer":"héllo €","nothing":""}"#]
+	);
+}
+
+/// A decoder made `fatal` is how a product tells text from other bytes, so bytes that
+/// are not UTF-8 must throw there and only there. A label the decoder cannot honour must
+/// not decode as UTF-8 in silence.
+#[test]
+fn a_fatal_decoder_rejects_bytes_that_are_not_utf8() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const outcome = (work) => {
+				try {
+					return work();
+				} catch (error) {
+					return error.name;
+				}
+			};
+			const broken = new Uint8Array([0x68, 0xff, 0x69]);
+			const marked = new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0x69]);
+			report(JSON.stringify({
+				lossy: new TextDecoder().decode(broken),
+				fatal: outcome(() => new TextDecoder("utf-8", { fatal: true }).decode(broken)),
+				fatalValid: new TextDecoder("UTF8", { fatal: true }).decode(marked),
+				keptMark: new TextDecoder("utf-8", { ignoreBOM: true }).decode(marked).length,
+				otherLabel: new TextDecoder(" x-unicode20utf8 ").decode(marked),
+				latin1: outcome(() => new TextDecoder("latin1")),
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[
+			r#"{"lossy":"h�i","fatal":"TypeError","fatalValid":"hi","keptMark":3,"otherLabel":"hi","latin1":"RangeError"}"#
+		]
+	);
+}
+
+/// Products check and take apart the addresses they are configured with, and a parser
+/// that reads a host differently from the standard would send them to another one.
+#[test]
+fn a_url_has_the_parts_the_url_standard_gives_it() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const outcome = (work) => {
+				try {
+					return work();
+				} catch (error) {
+					return error.name;
+				}
+			};
+			const url = new URL("HTTPS://user:pw@Example.COM:443/a/./b/../c d?q=1 2#top");
+			const parts = ["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
+			report(JSON.stringify({
+				parts: parts.map((part) => url[part]),
+				json: JSON.stringify({ url }),
+				relative: new URL("../x?y", "wss://node.example:9944/rpc/v1").href,
+				socketOrigin: new URL("wss://node.example:9944/rpc").origin,
+				trickyHost: new URL("https://good.example\\@evil.example/").hostname,
+				noBase: outcome(() => new URL("/path")),
+				canParse: [URL.canParse("/path"), URL.canParse("/path", "https://example.com")],
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r##"{"parts":["https://user:pw@example.com/a/c%20d?q=1%202#top","https://example.com","https:","user","pw","##,
+			r##""example.com","example.com","","/a/c%20d","?q=1%202","#top"],"##,
+			r##""json":"{\"url\":\"https://user:pw@example.com/a/c%20d?q=1%202#top\"}","##,
+			r#""relative":"wss://node.example:9944/x?y","socketOrigin":"wss://node.example:9944","#,
+			r#""trickyHost":"good.example","noBase":"TypeError","canParse":[false,true]}"#
+		)]
+	);
+}
+
+/// A URL and its `searchParams` are two views of one query. A change through either must
+/// show in the other, or a product sends a request to the address it had before.
+#[test]
+fn a_url_and_its_search_params_stay_in_step() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const url = new URL("https://example.com/path?a=1&b=2");
+			const params = url.searchParams;
+			params.set("a", "x y");
+			params.append("c", "é&=");
+			const afterParams = url.href;
+			url.search = "?z=9";
+			const afterSearch = [...params];
+			url.port = "8443";
+			url.port = "not a port";
+			url.hash = "frag";
+			params.delete("z");
+			report(JSON.stringify({ afterParams, afterSearch, final: url.href, same: url.searchParams === params }));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"{"afterParams":"https://example.com/path?a=x+y&b=2&c=%C3%A9%26%3D","afterSearch":[["z","9"]],"#,
+			r##""final":"https://example.com:8443/path#frag","same":true}"##
+		)]
+	);
+}
+
+/// Query strings are built from a record, a string or pairs, and read back by name. The
+/// encoding is the form encoding servers expect, with a space as `+`.
+#[test]
+fn search_params_read_and_write_form_encoded_queries() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const fromRecord = new URLSearchParams({ sentry_version: "7", client: "a b/1.0" });
+			const fromText = new URLSearchParams("?tag=one&tag=two&empty=&plus=a+b%26c");
+			const fromPairs = new URLSearchParams([["b", "2"], ["a", "1"], ["b", "3"]]);
+			fromPairs.set("b", "only");
+			fromPairs.sort();
+			const seen = [];
+			fromText.forEach((value, name) => seen.push(`${name}=${value}`));
+			report(JSON.stringify({
+				record: fromRecord.toString(),
+				tags: fromText.getAll("tag"),
+				first: fromText.get("tag"),
+				missing: fromText.get("absent"),
+				has: [fromText.has("empty"), fromText.has("tag", "three")],
+				seen,
+				size: fromText.size,
+				pairs: [...fromPairs],
+				keys: [...fromPairs.keys()],
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"{"record":"sentry_version=7&client=a+b%2F1.0","tags":["one","two"],"first":"one","missing":null,"#,
+			r#""has":[true,false],"seen":["tag=one","tag=two","empty=","plus=a b&c"],"size":4,"#,
+			r#""pairs":[["a","1"],["b","only"]],"keys":["a","b"]}"#
+		)]
+	);
+}
+
+/// Cancelling is how a product stops work it no longer needs. A signal aborts once, tells
+/// every listener, and carries the reason a caller rethrows.
+#[test]
+fn an_abort_controller_aborts_its_signal_once_with_a_reason() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const controller = new AbortController();
+			const { signal } = controller;
+			const heard = [];
+			let kept;
+			signal.onabort = (event) => {
+				kept = event;
+				heard.push(`onabort on signal: ${event.target === signal && event.currentTarget === signal}`);
+				throw new Error("handler failed");
+			};
+			signal.addEventListener("abort", (event) => heard.push(`${event.type} on signal: ${event.target === signal}`));
+			const before = signal.aborted;
+			controller.abort();
+			controller.abort(new Error("again"));
+			let thrown;
+			try {
+				signal.throwIfAborted();
+			} catch (error) {
+				thrown = [error instanceof DOMException, error instanceof Error, error.name, error.code];
+			}
+			const preset = AbortSignal.abort("stop");
+			const either = AbortSignal.any([new AbortController().signal, preset]);
+			const later = new AbortController();
+			const followsLater = AbortSignal.any([new AbortController().signal, later.signal]);
+			const pending = followsLater.aborted;
+			later.abort("late");
+			report(JSON.stringify({
+				before,
+				after: signal.aborted,
+				heard,
+				afterDispatch: kept.currentTarget,
+				thrown,
+				preset: preset.reason,
+				either: either.reason,
+				followsLater: [pending, followsLater.reason],
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"{"before":false,"after":true,"heard":["onabort on signal: true","abort on signal: true"],"afterDispatch":null,"#,
+			r#""thrown":[true,true,"AbortError",20],"preset":"stop","either":"stop","followsLater":[false,"late"]}"#
+		)]
+	);
+}
+
+/// A timeout signal is a deadline on the worker's own timers, so it aborts when the host
+/// fires the timer and not before.
+#[test]
+fn a_timeout_signal_aborts_when_its_timer_fires() {
+	let (host, guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const signal = AbortSignal.timeout(500);
+			signal.addEventListener("abort", () => report(`aborted: ${signal.reason.name}`));
+			report(`pending: ${signal.aborted}`);
+			"#,
+		),
+	]);
+
+	host.advance(&guest, 499.0);
+	assert_eq!(host.take_reports(), ["pending: false"]);
+	host.advance(&guest, 1.0);
+	assert_eq!(host.take_reports(), ["aborted: TimeoutError"]);
+}
+
+/// Listeners are how libraries in one worker share an event source. One that throws, or
+/// one that was removed or asked for a single event, must not change what the others hear.
+#[test]
+fn an_event_reaches_each_listener_that_is_still_registered() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const target = new EventTarget();
+			const heard = [];
+			const removed = () => heard.push("removed");
+			const guard = new AbortController();
+			target.addEventListener("tick", () => heard.push("always"));
+			target.addEventListener("tick", () => heard.push("once"), { once: true });
+			target.addEventListener("tick", removed);
+			target.addEventListener("tick", () => heard.push("until aborted"), { signal: guard.signal });
+			target.addEventListener("tick", () => { throw new Error("listener failed"); });
+			target.addEventListener("tick", { handleEvent: () => heard.push("object") });
+			target.addEventListener("tick", () => heard.push("already aborted"), { signal: AbortSignal.abort() });
+			target.removeEventListener("tick", removed);
+			target.dispatchEvent(new Event("tick"));
+			guard.abort();
+			target.dispatchEvent(new Event("tick"));
+			target.dispatchEvent(new Event("other"));
+			const cancelable = new Event("tick", { cancelable: true });
+			target.addEventListener("tick", (event) => {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+			});
+			target.addEventListener("tick", () => heard.push("after the stop"));
+			report(JSON.stringify({ heard, notCanceled: target.dispatchEvent(cancelable) }));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[
+			r#"{"heard":["always","once","until aborted","object","always","object","always","object"],"notCanceled":false}"#
+		]
+	);
+	let logged: Vec<LogLevel> = host.logs.take().into_iter().map(|(level, _)| level).collect();
+	assert_eq!(logged, [LogLevel::Error, LogLevel::Error, LogLevel::Error]);
+}
+
+/// Base64 carries keys and payloads between a product and its services, where one wrong
+/// byte or an accepted malformed string is a corrupted value.
+#[test]
+fn base64_round_trips_every_byte_and_refuses_what_is_malformed() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			const outcome = (work) => {
+				try {
+					return work();
+				} catch (error) {
+					return error.name;
+				}
+			};
+			const everyByte = String.fromCharCode(...Array.from({ length: 256 }, (_, byte) => byte));
+			report(JSON.stringify({
+				lengths: ["", "f", "fo", "foo", "foob"].map(btoa),
+				roundTrip: atob(btoa(everyByte)) === everyByte,
+				decoded: [atob("Zm9vYg=="), atob("Zm9vYg"), atob(" Zm9v\nYg== ")],
+				wide: outcome(() => btoa("€")),
+				malformed: ["Zm9vY", "Zm9v*g==", "Zg==="].map((text) => outcome(() => atob(text))),
+			}));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		host.take_reports(),
+		[concat!(
+			r#"{"lengths":["","Zg==","Zm8=","Zm9v","Zm9vYg=="],"roundTrip":true,"decoded":["foob","foob","foob"],"#,
+			r#""wide":"InvalidCharacterError","malformed":["InvalidCharacterError","InvalidCharacterError","InvalidCharacterError"]}"#
+		)]
 	);
 }
 
