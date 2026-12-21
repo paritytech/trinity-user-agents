@@ -11,7 +11,7 @@ import Products
 /// handler is decided by the collection and the product manifests alone, and by
 /// nothing else the session holds.
 final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
-    private let workers: any TrUAPIWorkerManaging
+    private let runtimeProvider: any ProductWorkerRuntimeProviding
     private let published: any PublishedPocketCardsResolving
     private let logger: LoggerProtocol
 
@@ -27,11 +27,11 @@ final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
     }
 
     init(
-        workers: any TrUAPIWorkerManaging,
+        runtimeProvider: any ProductWorkerRuntimeProviding,
         published: any PublishedPocketCardsResolving,
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.workers = workers
+        self.runtimeProvider = runtimeProvider
         self.published = published
         self.logger = logger
     }
@@ -57,24 +57,20 @@ final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
     /// did not land must not leave a card static until the collection next
     /// moves, which may be never.
     func settle(_ cards: [PocketCardEntry]) {
-        let task = Task { [weak self] in
-            var attempt = 0
-            while !Task.isCancelled {
-                guard let self, await !reconcile(cards) else { return }
-
-                try? await Task.sleep(for: Self.retryDelay(after: attempt))
-                attempt += 1
-            }
-        }
-
-        let stopped = running.withLock { running -> Bool in
-            guard !running.stopped else { return true }
+        running.withLock { running in
+            guard !running.stopped else { return }
 
             running.settling?.cancel()
-            running.settling = task
-            return false
+            running.settling = Task { [weak self] in
+                var attempt = 0
+                while !Task.isCancelled {
+                    guard let self, await !reconcile(cards) else { return }
+
+                    try? await Task.sleep(for: reopenDelay(after: attempt))
+                    attempt += 1
+                }
+            }
         }
-        if stopped { task.cancel() }
     }
 
     /// Gives back every worker request these handlers took. Nothing else holds
@@ -91,6 +87,7 @@ final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
         }
 
         announced.send([:])
+        announced.send(.finished)
 
         for handler in held {
             handler.dispose()
@@ -115,73 +112,48 @@ final class PocketHandlers: PocketFaceStreamsResolving, @unchecked Sendable {
             }
         }
 
-        // The lock runs its closure as concurrently executing code, which may
-        // read only values that can no longer change.
-        let wanted = offered
-        let unanswered = unread
+        let missing = running.withLock { [offered] running in
+            running.stopped ? [] : offered.subtracting(running.handlers.keys)
+        }
+        // Claim outside the lock. The engine can call back before a claim returns.
+        let additions = missing.compactMap { productId -> TrUAPIPocketHandler? in
+            guard !Task.isCancelled else { return nil }
 
-        let (started, stopped) = running.withLock { running -> ([TrUAPIPocketHandler], [TrUAPIPocketHandler]) in
-            guard !running.stopped else { return ([], []) }
-
-            // A read that did not land is not the product saying its card is
-            // gone, so a handler already drawing one keeps running rather than
-            // being stopped and booted again by the retry.
-            let stopped = running.handlers.filter {
-                !wanted.contains($0.key) && !unanswered.contains($0.key)
+            do {
+                let runtime = try runtimeProvider.sharedRuntime()
+                return try TrUAPIPocketHandler(productId: productId, runtime: runtime, logger: logger)
+            } catch {
+                logger.error("[pocket] \(productId)'s cards have no worker to draw them: \(error)")
+                return nil
             }
+        }
+
+        // A failed lookup must leave an existing worker drawing until the retry.
+        let keep = offered.union(unread)
+        let stopped = running.withLock { running -> [TrUAPIPocketHandler] in
+            guard !running.stopped, !Task.isCancelled else { return additions }
+
+            let stopped = running.handlers.filter { !keep.contains($0.key) }
             for productId in stopped.keys {
                 running.handlers[productId] = nil
             }
-
-            let started = wanted.compactMap { productId -> TrUAPIPocketHandler? in
-                guard running.handlers[productId] == nil else { return nil }
-
-                let handler = TrUAPIPocketHandler(productId: productId, workers: workers, logger: logger)
-                running.handlers[productId] = handler
-                return handler
+            for handler in additions {
+                running.handlers[handler.productId] = handler
             }
 
             announced.send(running.handlers)
-            return (started, Array(stopped.values))
+            return Array(stopped.values)
         }
 
         for handler in stopped {
             handler.dispose()
         }
 
-        for handler in started {
-            await start(handler)
-        }
-
-        return unanswered.isEmpty
+        return unread.isEmpty
     }
 }
 
 private extension PocketHandlers {
-    /// Doubling from a second up to half a minute, so a chain that is simply
-    /// slow is picked up at once and one that is down is not asked on a loop.
-    static func retryDelay(after attempt: Int) -> Duration {
-        .seconds(min(1 << min(attempt, 5), 30))
-    }
-
-    func start(_ handler: TrUAPIPocketHandler) async {
-        do {
-            try await handler.start()
-        } catch {
-            let productId = handler.productId
-            let removed = running.withLock { running in
-                guard running.handlers[productId] === handler else { return false }
-
-                running.handlers.removeValue(forKey: productId)
-                announced.send(running.handlers)
-                return true
-            }
-            if removed {
-                logger.error("[pocket] \(productId)'s cards have no worker to draw them: \(error)")
-            }
-        }
-    }
-
     enum Offer {
         case offered
         case notOffered

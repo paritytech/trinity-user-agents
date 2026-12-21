@@ -222,7 +222,7 @@ namespaced per product. Don't bypass them. The `Prefs*` pair in the binding's
 ## JsRuntime — abstraction over the JS engine
 
 `feature/products/impl/.../jsRuntime/JsRuntime.kt` runs a product's worker in the hidden WebView that
-`TrUAPIWorkerSupervisor` drives. Today there's `WebViewRuntime` (Android WebView). **Code consuming a
+`WebViewWorkerHost` launches. Today there's `WebViewRuntime` (Android WebView). **Code consuming a
 `JsRuntime` must not assume WebView semantics.**
 
 ### WebView ownership
@@ -306,14 +306,11 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
   served the product's `widget` executable, or its app when the product publishes no widget.
 
 Core side (`feature/products/impl/.../domain/truapi/`):
-- `TrUAPIWorkerSupervisor` starts a product's worker on the core's `Start` transition (runtime bridge
-  `requestWorkerTransition`): hidden `ChatWebViewProvider` WebView, `openProductExecution(WORKER)` through
-  `ProductTrUAPIHostBridge.attach(kind = WORKER)`, bootstrap at document start, entry module by URL. `Stop` tears it
-  down.
-- `TrUAPIPocketFaceStreams` takes one `claimWorker` claim per collected face, opens `render` on
-  `RenderContext.PocketCard`, retries the first `render` while the worker's client is still connecting, and publishes
-  renderer actions. The core serves a product's Pocket calls from its own collection, so the worker's execution takes
-  no Pocket callback.
+- Rust calls `WebViewWorkerHost.start(attempt)`. The host returns a launch while its coroutine builds
+  the hidden WebView, opens the execution through the attempt and starts the entry module. Chat and Pocket can
+  share that worker. Rust calls `stop()` on the returned launch to cancel startup and dispose its WebView.
+- `TrUAPIPocketFaceStreams` holds a claim while a face is collected. It observes `workerExecutionState` and
+  opens the render stream on each running execution. The core serves Pocket calls from its own collection.
 - Deeplinks are classified by the core's `parse_navigate` behind `PocketDeeplinkParser`; card ids and titles are
   screened at manifest load by the core's `screenPocketCardId` and `screenPocketCardTitle`.
 
