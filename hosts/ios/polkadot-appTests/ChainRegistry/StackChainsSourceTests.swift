@@ -27,7 +27,7 @@ struct StackChainsSourceTests {
             name: "People",
             assets: people.assets,
             nodes: [RemoteChainNodeModel(url: Self.stackNode, name: Self.stackNode, features: nil)],
-            nodeSelectionStrategy: nil,
+            nodeSelectionStrategy: "uniform",
             addressPrefix: people.addressPrefix,
             genesisHash: Self.stackPeople.genesisHash.toHex(),
             types: nil,
