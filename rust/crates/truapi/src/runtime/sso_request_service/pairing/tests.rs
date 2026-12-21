@@ -1,4 +1,4 @@
-use super::*;
+use super::{super::tests::CleanupStorage, *};
 use crate::{
 	host_logic::session_times::{SessionTimes, StoredSessionTimes},
 	host_rpc_client::HostRpcClient,
@@ -548,6 +548,72 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times(
 			 paired, also when storage reads yield after the session is installed"
 		);
 	}
+}
+
+/// A host that keeps core storage apart per wallet, as the CLI does, selects
+/// the wallet's store when it hears the session connect. The owner of the
+/// unscoped product storage values belongs in that store: written before, it
+/// would land in the store left behind and give that store's values to a
+/// wallet that never opens it.
+#[test]
+fn a_login_records_the_owner_of_unscoped_values_once_the_host_hears_it_connect() {
+	let storage = Arc::new(CleanupStorage::default());
+	let platform = Arc::new(StubPlatform {
+		pairing_success_response: true,
+		core_storage_override: Some(storage.clone()),
+		..Default::default()
+	});
+	let owner = CoreStorageKey::UnscopedProductStorageOwner.encode();
+	let owner_when_connected: Arc<Mutex<Option<Option<Vec<u8>>>>> = Arc::new(Mutex::new(None));
+	let (stored, seen, owner_key) = (storage.clone(), owner_when_connected.clone(), owner.clone());
+	*platform.on_auth_state.lock().unwrap() = Some(Arc::new(move |state: &AuthState| {
+		if matches!(state, AuthState::Connected(_)) {
+			*seen.lock().unwrap() = Some(stored.values.lock().unwrap().get(&owner_key).cloned());
+		}
+	}));
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
+
+	let response =
+		futures::executor::block_on(host.request_login(&CallContext::default(), request)).unwrap();
+
+	let session = host.test_session_state().current().expect("the login signs a wallet in");
+	assert_eq!(
+		(
+			response,
+			owner_when_connected.lock().unwrap().clone(),
+			storage.values.lock().unwrap().get(&owner).cloned(),
+		),
+		(
+			HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Success),
+			Some(None),
+			Some(session.storage_scope().encode()),
+		)
+	);
+}
+
+/// A login whose session cannot be stored signs no wallet in, so the owner of
+/// the unscoped product storage values stays unset for the next one.
+#[test]
+fn a_login_whose_session_cannot_be_stored_records_no_owner() {
+	let storage = Arc::new(CleanupStorage::default());
+	*storage.write_failure.lock().unwrap() = Some(CoreStorageKey::AuthSession);
+	let platform = Arc::new(StubPlatform {
+		pairing_success_response: true,
+		core_storage_override: Some(storage.clone()),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
+
+	let response =
+		futures::executor::block_on(host.request_login(&CallContext::default(), request));
+
+	let owner = CoreStorageKey::UnscopedProductStorageOwner.encode();
+	assert_eq!(
+		(response.is_err(), storage.values.lock().unwrap().get(&owner).cloned()),
+		(true, None)
+	);
 }
 
 #[test]
