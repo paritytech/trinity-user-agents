@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import okio.ByteString.Companion.decodeBase64
 import org.bouncycastle.jce.provider.BouncyCastleProvider
+import java.io.InputStream
 import java.security.MessageDigest
 import java.security.Security
 
@@ -43,6 +44,17 @@ fun String.decodeFormBase64UrlSafe(): ByteArray = Base64.decode(this, Base64.URL
 fun ByteArray.sha256(): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
     return digest.digest(this)
+}
+
+fun InputStream.sha256(): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    while (true) {
+        val read = read(buffer)
+        if (read < 0) break
+        digest.update(buffer, 0, read)
+    }
+    return digest.digest()
 }
 
 fun String.decodeBase64toByteArray(): Result<ByteArray> {
