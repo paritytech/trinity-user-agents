@@ -124,10 +124,7 @@ impl Stack {
 				Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?;
 			return Ok(Arc::new(bundled));
 		};
-		let directory = database_directory.ok_or_else(|| NativeRuntimeConfigError::Invalid {
-			reason: "an imported stack opens from its database directory, and none was given"
-				.to_owned(),
-		})?;
+		let directory = config::imported_stack_directory(database_directory)?;
 		let records = Box::new(config::open_core_db(Path::new(&directory))?);
 		let opened = futures::executor::block_on(config.open_imported(pointer, records))?;
 		Ok(Arc::new(opened.stack_alone()))

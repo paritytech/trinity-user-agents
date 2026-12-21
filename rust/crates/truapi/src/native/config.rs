@@ -105,9 +105,10 @@ impl BundledStack {
 	///
 	/// They come from the copy a runtime on `database_directory` would start
 	/// from. For the bundled stack that is the bundled copy when the database
-	/// does not open. For an imported stack it is the copy [`import_stack`]
-	/// stored there, and nothing else. A host reads them once and passes them
-	/// to each runtime as [`HostRuntimeConfig::launch_services`].
+	/// does not open or the host has no `database_directory`. For an imported
+	/// stack it is the copy [`import_stack`] stored there, and nothing else. A
+	/// host reads them once and passes them to each runtime as
+	/// [`HostRuntimeConfig::launch_services`].
 	///
 	/// Blocks while it opens the database. Fails with `Invalid` when the config
 	/// or the bundled copy is refused, when neither copy names a service the
@@ -115,22 +116,24 @@ impl BundledStack {
 	/// `DatabaseUnavailable` when an imported stack's database does not open.
 	pub fn launch_services(
 		&self,
-		database_directory: String,
+		database_directory: Option<String>,
 	) -> Result<StackServices, NativeRuntimeConfigError> {
 		use crate::platform::StackRecords;
 
 		let config = BuildConfig::parse(&self.config)?;
-		let directory = Path::new(&database_directory);
 		if let Some(pointer) = self.imported_pointer(&config)? {
-			let records = Box::new(open_core_db(directory)?);
+			let directory = imported_stack_directory(database_directory)?;
+			let records = Box::new(open_core_db(Path::new(&directory))?);
 			let refresh = futures::executor::block_on(config.open_imported(pointer, records))?;
 			return Ok(refresh.next_start_services()?);
 		}
-		let core_db = open_core_db(directory)
-			.inspect_err(|error| {
-				tracing::warn!("taking the host's services from the bundled stack: {error}");
-			})
-			.ok();
+		let core_db = database_directory.and_then(|directory| {
+			open_core_db(Path::new(&directory))
+				.inspect_err(|error| {
+					tracing::warn!("taking the host's services from the bundled stack: {error}");
+				})
+				.ok()
+		});
 		let services = futures::executor::block_on(StackRefresh::launch_services_on(
 			config.pointer().clone(),
 			&self.descriptor,
@@ -299,6 +302,19 @@ impl BundledStack {
 		let Some(link) = self.imported.as_deref() else { return Ok(None) };
 		Ok(config.imported_pointer(link)?)
 	}
+}
+
+/// The database directory of an imported stack, which opens only from the
+/// copy stored there.
+///
+/// Fails with `Invalid` when the host gave none.
+pub fn imported_stack_directory(
+	database_directory: Option<String>,
+) -> Result<String, NativeRuntimeConfigError> {
+	database_directory.ok_or_else(|| NativeRuntimeConfigError::Invalid {
+		reason: "an imported stack opens from its database directory, and none was given"
+			.to_owned(),
+	})
 }
 
 /// Opens the core database in `directory`, creating it and running pending
