@@ -389,6 +389,13 @@ impl SsoRequestService {
 		self.session_state.current().as_ref().map(authority_session)
 	}
 
+	/// Export the core's active session in its canonical opaque persistence format.
+	pub fn export_active_session(&self) -> Option<Vec<u8>> {
+		let session = self.session_state.current()?;
+		session.sso.as_ref()?;
+		Some(encode_persisted_session(&session))
+	}
+
 	/// This device's X25519 encryption secret: the key its pairing proposal
 	/// advertised, which the wallet registered. `None` before pairing.
 	pub fn device_encryption_secret(&self) -> Option<[u8; 32]> {
