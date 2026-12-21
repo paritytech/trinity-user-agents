@@ -408,7 +408,8 @@ may have it from elsewhere.
 Native signing hosts (iOS, Android, the CLI) give the core a directory for its
 own SQLite database (`store` module, bundled SQLite through `rusqlite` and
 `async-sqlite`). On iOS and Android the app names the directory when it opens
-its `CoreFlagStore` at launch (see [Feature flags](#feature-flags)). The store
+its `CoreRemoteConfigStore` at launch (see
+[Remote Config values](#remote-config-values)). The store
 opens `core.sqlite3` there, so a missing or unwritable directory fails the
 open, and the runtime the app builds from the store works on that database.
 Any other embedder calls `HostRuntime::<SigningHost>::set_core_db`. Keep the
@@ -451,7 +452,7 @@ Shaderlab's own compile step writes, for OpenGL ES, and naga's Metal
 translation of it, with where each uniform and texture goes.
 
 A host that draws materials (the `materials_enabled`
-[feature flag](#feature-flags)) asks
+[Remote Config key](#remote-config-values)) asks
 the core to resolve a tree's materials: for each `Materials` node, depth first,
 whether it is loading, ready with its built layers, or drawn plain and why.
 The resolution follows the shared fetch, checks the tree's limits and each layer's
@@ -471,50 +472,58 @@ derived from its row. Native hosts install it from their callbacks; any other
 embedder calls `HostRuntime::<SigningHost>::set_encrypted_storage`. Web hosts do not
 compile it.
 
-### Feature flags
+### Remote Config values
 
-The core declares every on/off switch of the core and the apps once, as a
-variant of `CoreFlag` (`core_flags` module). A flag's Remote Config key is its
-variant name in snake case: `CoreFlag::MaterialsEnabled` is `materials_enabled`.
-To add a flag, add a variant and create the Remote Config key. The apps list it
-in their debug menus without further code.
+The core declares every Remote Config key the core and the apps read once, as
+a variant of `CoreRemoteConfig` (`core_remote_config` module). A key's name in
+Remote Config is its variant name in snake case:
+`CoreRemoteConfig::MaterialsEnabled` is `materials_enabled`. Each key holds a
+`CoreRemoteConfigValue` of one type: on/off, a whole number or text.
+`default_value` gives a key its type and its fallback, the value its readers
+treat as not configured: off, 0 or empty text. To add a key, add a variant and
+its `default_value` arm, and create the key in Remote Config. The apps forward
+it and list it in their debug menus without further code.
 
-A flag reads on when its override says so, else when Firebase says so, else
-off:
+A read answers the first of three values, always of the key's type:
 
 ```
-override set in a debug menu  >  value Firebase holds  >  off
+override set in a debug menu  >  value Firebase holds  >  fallback
 ```
 
-The core fetches nothing itself. An app forwards every on/off value Remote
-Config holds, by key, with `set_remote_flags`, at each launch and whenever
-Remote Config changes. The call replaces all the values the core held: a flag
-whose key is missing has no Firebase value, and a key the core does not declare
-is ignored. The values live in memory only.
+The core fetches nothing itself. An app forwards the string Remote Config
+holds for each key the core declares, with `set_remote_values`, at each launch
+and after each activation. The core reads each string as its key's type:
+on/off is `true` or `false`, a number is a whole number, and text is the
+string as it is, which the core does not look inside. A string that is not of
+its key's type is dropped. The call replaces all the values the core held: a
+key that is missing has no Firebase value. The values live in memory only.
 
-On iOS and Android the app opens a `CoreFlagStore` at launch, before any
-runtime exists, from the core database directory. The store answers
-`flag(CoreFlag)` from memory, so the app reads flags from its first
-screen on, from any thread. `flags()` lists each flag with its Firebase value,
-its override and what it reads, which is what a debug menu draws. The app hands
-the store to the runtime it builds, and that runtime reads the same flags.
+On iOS and Android the app opens a `CoreRemoteConfigStore` at launch, before
+any runtime exists, from the core database directory. The store answers
+`value(CoreRemoteConfig)` from memory, so the app reads a key from its first
+screen on, from any thread. `values()` lists each key with its Firebase value,
+its override, what it reads and whether it is sensitive, which is what a debug
+menu draws: a switch, a number field or a text field by the type of the value,
+and dots for the sensitive key, `issue_proxy_api_key`. The app hands the store
+to the runtime it builds, and that runtime reads the same values.
 
-`set_flag_override` stores an override in the core database
-(`core_flag_override` table), so it holds across launches whatever Firebase
-says. A toggle back to the value the flag has without an override removes it.
-A build without a debug menu opens the store with `FlagOverrides::Ignored`:
-stored overrides do not apply and none is accepted, so an override left by a
-debug build cannot reach a release build over the same database.
+`set_override` stores an override in the core database
+(`core_remote_config_override` table), so it holds across launches whatever
+Firebase says. It refuses a value that is not of the key's type. An edit back
+to the value the key has without an override removes it. A build without a
+debug menu opens the store with `RemoteConfigOverrides::Ignored`: stored
+overrides do not apply and none is accepted, so an override left by a debug
+build cannot reach a release build over the same database.
 
 A read sees a change at once. What already acted on an earlier answer keeps
 it: a product that asked whether the host draws materials keeps the answer it
 got when it connected, and the fetch of what saved Pocket faces draw runs when
 the core services start.
 
-Any other embedder fills a `CoreFlags` table itself and installs it with
-`HostRuntime::set_flags` before `start_core_services`, as the CLI does to
-resolve materials. A runtime with no table reads every flag as off. Web hosts
-compile the table and install none.
+Any other embedder fills a `CoreRemoteConfigTable` itself and installs it with
+`HostRuntime::set_remote_config` before `start_core_services`, as the CLI does
+to resolve materials. A runtime with no table reads every key at its fallback.
+Web hosts compile the table and install none.
 
 ### Durable transactions
 
@@ -865,7 +874,7 @@ for raw bytes signed inside the `<Bytes>` watermark.
   one versioned row per session: a row that does not decode or is of an older
   format is skipped and left in place, and one in a newer format is left
   untouched while funding answers a host failure. Funding
-  needs the core database: natively the one the host's `CoreFlagStore` opened,
+  needs the core database: natively the one the host's `CoreRemoteConfigStore` opened,
   otherwise `set_core_db`. Products see a session in flight as
   `InProgress`.
   The host lists its providers by their published names with

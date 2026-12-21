@@ -90,7 +90,7 @@ struct ProductWorkerTests {
         try TrUAPIHostRuntime(
             bridge: StubHostBridge(),
             runtimeConfig: HostRuntimeConfig(hostName: "worker-test", stack: previewnetStack()),
-            flags: temporaryFlagStore(),
+            remoteConfig: temporaryRemoteConfigStore(),
             workerEngine: host
         )
     }

@@ -111,29 +111,35 @@ as a `BundledStack` of two byte arrays, each a file the build ships as is:
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
-`TrUAPIHostRuntime(bridge:runtimeConfig:flags:workerEngine:)` throw
+`TrUAPIHostRuntime(bridge:runtimeConfig:remoteConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
-`flags` is the `CoreFlagStore` the app opens at launch, before any runtime
-exists, with `CoreFlagStore.open(databaseDirectory:overrides:)`. The directory
-holds the core database: it must exist, be writable and be kept out of device
-backups, and a directory that cannot be opened throws
-`NativeCoreDatabaseError.Unavailable(reason:)`. The store holds the core's
-feature flags, the on/off switches `CoreFlag` declares, each under a Remote
-Config key that is its case name in snake case:
+`remoteConfig` is the `CoreRemoteConfigStore` the app opens at launch, before
+any runtime exists, with `CoreRemoteConfigStore.open(databaseDirectory:overrides:)`.
+The directory holds the core database: it must exist, be writable and be kept
+out of device backups, and a directory that cannot be opened throws
+`NativeCoreDatabaseError.Unavailable(reason:)`. The store holds the value of
+every Remote Config key `CoreRemoteConfig` declares, each named in Remote
+Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
+`.bool`, `.number` or `.text`.
 
-- `flag(flag:)` answers whether a flag is on, from any thread, without waiting.
-- `setRemoteFlags(flags:)` takes every on/off value Remote Config holds, by
-  key, at each launch and whenever Remote Config changes. It replaces what the
-  store held, and keys the core does not declare are ignored.
-- `flags()` lists each flag with its Firebase value, its override and what it
-  reads, for a debug menu.
-- `setFlagOverride(flag:enabled:)` stores an override that wins over Firebase
-  until a toggle returns the flag to the value it has without one. Open the
-  store with `.ignored` in a build without a debug menu: stored overrides then
-  do not apply and this call throws `NativeFlagOverrideError.Ignored`.
+- `value(config:)` answers what a key reads, from any thread, without waiting:
+  its override, else the value Firebase holds, else its fallback (off, 0 or
+  empty text). The value is always of the key's type.
+- `setRemoteValues(values:)` takes the string Remote Config holds for each key
+  `values()` lists, at each launch and after each activation. It replaces what
+  the store held. Leave out a key Firebase lacks. A string that is not of its
+  key's type is dropped.
+- `values()` lists each key with its Firebase value, its override, what it
+  reads and whether it is sensitive, for a debug menu.
+- `setOverride(config:value:)` stores an override that wins over Firebase
+  until an edit returns the key to the value it has without one. A value that
+  is not of the key's type throws `NativeRemoteConfigOverrideError.WrongType`.
+  Open the store with `.ignored` in a build without a debug menu: stored
+  overrides then do not apply and this call throws
+  `NativeRemoteConfigOverrideError.Ignored`.
 
-The runtime reads the same flags and works on the database the store opened.
+The runtime reads the same values and works on the database the store opened.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -273,7 +279,7 @@ card has one to show while its worker is down and at cold start.
 
 ## Materials
 
-With the `materialsEnabled` flag on, the core resolves the `Materials`
+With the `materialsEnabled` key on, the core resolves the `Materials`
 nodes of any tree: for each, in order, whether it loads, draws its layers (each with
 its Metal shaders and where each value and texture goes) or draws plain and
 why. Pass the execution that drew a worker body so the runtime can report material
@@ -767,9 +773,11 @@ let runtimeConfig = HostRuntimeConfig(
         descriptor: try Data(contentsOf: descriptorURL)
     )
 )
-let flags = try CoreFlagStore.open(databaseDirectory: coreDatabaseDirectory.path, overrides: .ignored)
+let remoteConfig = try CoreRemoteConfigStore.open(
+    databaseDirectory: coreDatabaseDirectory.path, overrides: .ignored
+)
 let runtime = try TrUAPIHostRuntime(
-    bridge: bridge, runtimeConfig: runtimeConfig, flags: flags, workerEngine: NoWorkers()
+    bridge: bridge, runtimeConfig: runtimeConfig, remoteConfig: remoteConfig, workerEngine: NoWorkers()
 )
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
 let execution = try runtime.openAppExecution(

@@ -9,7 +9,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: StubHostBridge(),
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            flags: temporaryFlagStore(),
+            remoteConfig: temporaryRemoteConfigStore(),
             workerEngine: NoWorkers()
         )
         defer { withExtendedLifetime(runtime) {} }
@@ -43,7 +43,7 @@ struct TrUAPIWsBridgeTests {
             let runtime = try TrUAPIHostRuntime(
                 bridge: bridge,
                 runtimeConfig: Self.makeHostRuntimeConfig(),
-                flags: temporaryFlagStore(),
+                remoteConfig: temporaryRemoteConfigStore(),
                 workerEngine: NoWorkers()
             )
             let seen = withExtendedLifetime(runtime) { bridge.coreLogs }
@@ -61,7 +61,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            flags: temporaryFlagStore(),
+            remoteConfig: temporaryRemoteConfigStore(),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -97,7 +97,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            flags: temporaryFlagStore(),
+            remoteConfig: temporaryRemoteConfigStore(),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -133,7 +133,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            flags: temporaryFlagStore(),
+            remoteConfig: temporaryRemoteConfigStore(),
             notificationCenter: notifications,
             workerEngine: NoWorkers()
         )
@@ -263,12 +263,12 @@ func previewnetStack() throws -> BundledStack {
 // protocol extension supplies every optional callback and a new one cannot
 // leave this file behind. Only the six requirements without a default are
 // written out, plus the core log recorder.
-/// A flag store over a fresh core database, for one runtime.
-func temporaryFlagStore() throws -> CoreFlagStore {
+/// A Remote Config store over a fresh core database, for one runtime.
+func temporaryRemoteConfigStore() throws -> CoreRemoteConfigStore {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return try CoreFlagStore.open(databaseDirectory: directory.path, overrides: .accepted)
+    return try CoreRemoteConfigStore.open(databaseDirectory: directory.path, overrides: .accepted)
 }
 
 /// A worker engine for a runtime whose test starts no worker.

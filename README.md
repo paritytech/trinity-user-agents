@@ -669,15 +669,16 @@ avatar metadata with `/profile [username]`. `/profile upload <image>` publishes 
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
 allocation and preimage methods directly.
 
-### Feature flags
+### Remote Config values
 
-The core declares every on/off switch of the core and the apps once, as
-`CoreFlag`, each under a Remote Config key that is its variant name in snake
-case. The iOS and Android apps open a `CoreFlagStore` at launch, forward the
-on/off values Remote Config holds, and read every flag from it. Their debug
-menus list the flags from the core and store overrides in the core database.
-A flag reads on when its override says so, else when Firebase says so, else
-off. See [RUNTIME.md](rust/crates/truapi/RUNTIME.md#feature-flags).
+The core declares every Remote Config key the core and the apps read once, as
+`CoreRemoteConfig`, each named in Remote Config by its variant name in snake
+case and holding an on/off value, a whole number or text. The iOS and Android
+apps open a `CoreRemoteConfigStore` at launch, forward the strings Remote
+Config holds, and read every key from it. Their debug menus list the keys from
+the core and store overrides in the core database. A key reads its override,
+else the value Firebase holds, else its fallback: off, 0 or empty text. See
+[RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).
 
 ### Trinity stack descriptors
 

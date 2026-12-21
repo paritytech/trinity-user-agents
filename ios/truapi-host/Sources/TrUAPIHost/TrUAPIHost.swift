@@ -1226,7 +1226,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
 /// Process-owned Rust host runtime. Product executables open independent
 /// connections from this object and share its authentication and core services.
-/// It reads the feature flags of the `CoreFlagStore` the host opened at launch
+/// It reads the Remote Config values of the `CoreRemoteConfigStore` the host opened at launch
 /// and works on the core database that store opened.
 public final class TrUAPIHostRuntime: @unchecked Sendable {
     private let inner: NativeTrUApiHostRuntime
@@ -1243,13 +1243,13 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public convenience init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
-        flags: CoreFlagStore,
+        remoteConfig: CoreRemoteConfigStore,
         workerEngine: WorkerEngine
     ) throws {
         try self.init(
             bridge: bridge,
             runtimeConfig: runtimeConfig,
-            flags: flags,
+            remoteConfig: remoteConfig,
             notificationCenter: .default,
             workerEngine: workerEngine
         )
@@ -1258,14 +1258,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
-        flags: CoreFlagStore,
+        remoteConfig: CoreRemoteConfigStore,
         notificationCenter: NotificationCenter,
         workerEngine: WorkerEngine
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
         let inner = try NativeTrUApiHostRuntime.withRuntimeConfig(
-            callbacks: adapter, runtimeConfig: runtimeConfig, flags: flags, workerEngine: workerEngine
+            callbacks: adapter, runtimeConfig: runtimeConfig, remoteConfig: remoteConfig, workerEngine: workerEngine
         )
         self.inner = inner
         self.notificationCenter = notificationCenter
