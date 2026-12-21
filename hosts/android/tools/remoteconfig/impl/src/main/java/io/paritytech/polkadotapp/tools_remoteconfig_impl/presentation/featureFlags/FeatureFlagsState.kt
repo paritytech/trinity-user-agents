@@ -10,6 +10,7 @@ import uniffi.truapi.CoreRemoteConfigValue
 data class FeatureFlagsState(
     val firebaseInstallationId: String,
     val environment: String,
+    val query: String,
     val flags: ImmutableList<CoreRemoteConfigState>,
 )
 

@@ -7,6 +7,43 @@ import TrUAPIHost
 struct DebugFeatureFlagsViewModelTests {
     typealias Row = DebugFeatureFlagsViewModel.Row
 
+    @Test("Searching keys ignores case and outer spaces, and clearing restores the original order")
+    func searchAndClear() {
+        let materials = makeState(.materialsEnabled, name: "materials_enabled", remote: .bool(false))
+        let chains = makeState(.chainsV2, name: "chains_v2", remote: .text("materials_enabled"))
+        let collectibles = makeState(.collectiblesEnabled, name: "collectibles_enabled", remote: .bool(true))
+        let states = [materials, chains, collectibles]
+        var content = DebugFeatureFlagsViewModel.Content(states: states)
+
+        content.query = "  _EnaB  "
+        #expect(content.matchingStates == [materials, collectibles])
+
+        content.query = ""
+        #expect(content.matchingStates == states)
+    }
+
+    @Test("A refreshed list keeps the search and never matches a hidden value")
+    func searchAfterOverride() {
+        let original = makeState(
+            .issueProxyApiKey,
+            name: "issue_proxy_api_key",
+            remote: .text("firebase-secret"),
+            sensitive: true
+        )
+        var content = DebugFeatureFlagsViewModel.Content(states: [original], query: "proxy")
+        #expect(content.matchingStates == [original])
+
+        var updated = original
+        updated.value = .text("local-secret")
+        updated.overridden = updated.value
+        let chains = makeState(.chainsV2, name: "chains_v2", remote: nil)
+        content.states = [chains, updated]
+        #expect(content.matchingStates == [updated])
+
+        content.query = "secret"
+        #expect(content.matchingStates.isEmpty)
+    }
+
     @Test("An on/off key is switched in its row")
     func onOffKeyHasAToggle() {
         let state = makeState(.collectiblesEnabled, name: "collectibles_enabled", remote: .bool(true))

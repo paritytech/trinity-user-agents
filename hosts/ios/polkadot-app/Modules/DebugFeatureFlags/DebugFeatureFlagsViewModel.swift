@@ -7,6 +7,14 @@ enum DebugFeatureFlagsViewModel {
         var environment = ""
         var firebaseInstallationId: String?
         var states: [CoreRemoteConfigState] = []
+        var query = ""
+
+        var matchingStates: [CoreRemoteConfigState] {
+            let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !search.isEmpty else { return states }
+
+            return states.filter { $0.name.range(of: search, options: .caseInsensitive) != nil }
+        }
     }
 
     /// What a key's row says under its name, and the control that changes the key's value.
@@ -26,7 +34,8 @@ enum DebugFeatureFlagsViewModel {
         onSave: @escaping (CoreRemoteConfig, CoreRemoteConfigValue) -> Void,
         onEdit: @escaping (DebugFeatureFlagsValueEdit, @escaping (CoreRemoteConfigValue) -> Void) -> Void
     ) -> [SettingsViewLayout.Section] {
-        [
+        let matches = content.matchingStates
+        return [
             SettingsViewLayout.Section(
                 id: "device",
                 header: nil,
@@ -46,8 +55,10 @@ enum DebugFeatureFlagsViewModel {
             ),
             SettingsViewLayout.Section(
                 id: "values",
-                header: "Restart the app if a change does not show",
-                items: content.states.map { state in
+                header: matches.isEmpty && !content.states.isEmpty
+                    ? String(localized: "No matching keys")
+                    : "Restart the app if a change does not show",
+                items: matches.map { state in
                     item(for: state, onSave: { onSave(state.key, $0) }, onEdit: onEdit)
                 }
             )

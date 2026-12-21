@@ -283,6 +283,8 @@
     <string name="debug_menu_feature_flags">Remote Config</string>
     <string name="feature_flags_firebase_installation_id">Firebase installation ID</string>
     <string name="feature_flags_environment">Environment</string>
+    <string name="feature_flags_search">Search keys</string>
+    <string name="feature_flags_no_matches">No matching keys</string>
     <string name="feature_flags_remote_value">Firebase value: %1$s</string>
     <string name="feature_flags_not_in_firebase">Not in Firebase</string>
     <string name="feature_flags_use_firebase_value">Use Firebase value</string>

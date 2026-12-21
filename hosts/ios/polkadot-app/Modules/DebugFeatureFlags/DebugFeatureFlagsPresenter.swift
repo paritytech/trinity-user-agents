@@ -23,6 +23,11 @@ extension DebugFeatureFlagsPresenter: DebugFeatureFlagsPresenterProtocol {
     func setup() {
         interactor.setup()
     }
+
+    func search(_ query: String) {
+        content.query = query
+        provideContent()
+    }
 }
 
 extension DebugFeatureFlagsPresenter: DebugFeatureFlagsInteractorOutputProtocol {

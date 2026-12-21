@@ -21,7 +21,23 @@ final class DebugFeatureFlagsViewController: UIHostingController<SettingsViewLay
         view.backgroundColor = .bgSurfaceMain
         title = "Remote Config"
 
+        let search = UISearchController(searchResultsController: nil)
+        search.searchResultsUpdater = self
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = String(localized: "Search keys")
+        search.searchBar.autocapitalizationType = .none
+        search.searchBar.autocorrectionType = .no
+        navigationItem.searchController = search
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+
         presenter.setup()
+    }
+}
+
+extension DebugFeatureFlagsViewController: UISearchResultsUpdating {
+    func updateSearchResults(for searchController: UISearchController) {
+        presenter.search(searchController.searchBar.text ?? "")
     }
 }
 

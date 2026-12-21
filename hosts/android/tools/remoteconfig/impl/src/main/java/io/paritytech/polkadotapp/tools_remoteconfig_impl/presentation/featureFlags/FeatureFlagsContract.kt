@@ -11,5 +11,7 @@ interface FeatureFlagsContract {
 
     fun onFirebaseInstallationIdClick()
 
+    fun onQueryChanged(text: String)
+
     fun onValueEdited(key: CoreRemoteConfig, value: CoreRemoteConfigValue)
 }

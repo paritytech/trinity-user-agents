@@ -9,6 +9,7 @@ protocol DebugFeatureFlagsViewProtocol: ControllerBackedProtocol {
 @MainActor
 protocol DebugFeatureFlagsPresenterProtocol: AnyObject {
     func setup()
+    func search(_ query: String)
 }
 
 protocol DebugFeatureFlagsInteractorInputProtocol: AnyObject {

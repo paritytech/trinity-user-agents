@@ -38,6 +38,7 @@ import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.components.text.PolkadotInputField
+import io.paritytech.polkadotapp.design.components.topbar.PolkadotSearchField
 import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
 import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
 import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
@@ -64,6 +65,7 @@ fun FeatureFlagsScreen(contract: FeatureFlagsContract) {
         state = state,
         onBackClick = contract::onBackClick,
         onFirebaseInstallationIdClick = contract::onFirebaseInstallationIdClick,
+        onQueryChanged = contract::onQueryChanged,
         onValueEdited = contract::onValueEdited,
         onEditClick = { key -> editedKey = key },
     )
@@ -90,6 +92,7 @@ private fun FeatureFlagsScreenInternal(
     state: FeatureFlagsState,
     onBackClick: () -> Unit,
     onFirebaseInstallationIdClick: () -> Unit,
+    onQueryChanged: (String) -> Unit,
     onValueEdited: (key: CoreRemoteConfig, value: CoreRemoteConfigValue) -> Unit,
     onEditClick: (key: CoreRemoteConfig) -> Unit,
 ) {
@@ -126,21 +129,37 @@ private fun FeatureFlagsScreenInternal(
 
             VerticalSpacer { large }
 
-            PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
-                state.flags.forEach { flag ->
-                    FlagItem(
-                        flag = flag,
-                        onValueEdited = { value -> onValueEdited(flag.key, value) },
-                        onEditClick = { onEditClick(flag.key) },
-                    )
-                }
-            }
+            PolkadotSearchField(
+                modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
+                value = state.query,
+                onValueChange = onQueryChanged,
+                onClear = { onQueryChanged("") },
+                placeholder = stringResource(RCommon.string.feature_flags_search),
+            )
 
             VerticalSpacer { large }
 
+            if (state.flags.isNotEmpty()) {
+                PolkadotMenuList(modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)) {
+                    state.flags.forEach { flag ->
+                        FlagItem(
+                            flag = flag,
+                            onValueEdited = { value -> onValueEdited(flag.key, value) },
+                            onEditClick = { onEditClick(flag.key) },
+                        )
+                    }
+                }
+
+                VerticalSpacer { large }
+            }
+
             SecondaryText(
                 modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large),
-                text = stringResource(RCommon.string.feature_flags_restart_hint)
+                text = if (state.flags.isEmpty() && state.query.isNotBlank()) {
+                    stringResource(RCommon.string.feature_flags_no_matches)
+                } else {
+                    stringResource(RCommon.string.feature_flags_restart_hint)
+                }
             )
         }
     }
@@ -277,6 +296,7 @@ private fun FeatureFlagsScreenPreview() {
             state = FeatureFlagsState(
                 firebaseInstallationId = "eXa7kq2Vt0u5mPz1RbN3fQ",
                 environment = "nightly",
+                query = "",
                 flags = persistentListOf(
                     CoreRemoteConfigState(
                         key = CoreRemoteConfig.MATERIALS_ENABLED,
@@ -306,6 +326,7 @@ private fun FeatureFlagsScreenPreview() {
             ),
             onBackClick = {},
             onFirebaseInstallationIdClick = {},
+            onQueryChanged = {},
             onValueEdited = { _, _ -> },
             onEditClick = {},
         )
