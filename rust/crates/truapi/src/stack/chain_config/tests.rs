@@ -22,8 +22,10 @@ fn chain_config(services: &StackServices, config: Value) -> Value {
 /// After a wipe the operator publishes new genesis hashes and endpoints in
 /// the descriptor, and the app's config still names the old ones. The app
 /// has to reach the chains its core runs, so everything that says which
-/// chain an entry is and how to reach it comes from the stack. What
-/// describes the app, such as names, assets and options, stays the config's.
+/// chain an entry is and how to reach it comes from the stack. Each app
+/// starts at a random endpoint, whatever strategy the config names, so the
+/// apps on a stack spread over a chain's endpoints. What describes the app,
+/// such as names, assets and options, stays the config's.
 #[test]
 fn a_stack_chain_takes_where_it_is_from_the_stack_and_how_it_looks_from_the_config() {
 	let config = json!([
@@ -33,6 +35,7 @@ fn a_stack_chain_takes_where_it_is_from_the_stack_and_how_it_looks_from_the_conf
 			"parentId": "an-old-relay",
 			"genesisHash": "a9a9",
 			"nodes": [{ "url": "wss://old.test.invalid", "name": "Old" }],
+			"nodeSelectionStrategy": "roundRobin",
 			"addressPrefix": 0,
 			"assets": [{ "assetId": 1, "symbol": "pUSD" }],
 			"options": ["testnet"],
@@ -54,6 +57,7 @@ fn a_stack_chain_takes_where_it_is_from_the_stack_and_how_it_looks_from_the_conf
 					"url": "wss://nightly-people.test.invalid",
 					"name": "wss://nightly-people.test.invalid",
 				}],
+				"nodeSelectionStrategy": "uniform",
 				"addressPrefix": 0,
 				"assets": [{ "assetId": 1, "symbol": "pUSD" }],
 				"options": ["testnet"],
@@ -68,6 +72,7 @@ fn a_stack_chain_takes_where_it_is_from_the_stack_and_how_it_looks_from_the_conf
 					"url": "wss://nightly-bulletin.test.invalid",
 					"name": "wss://nightly-bulletin.test.invalid",
 				}],
+				"nodeSelectionStrategy": "uniform",
 				"addressPrefix": 0,
 				"assets": [],
 				"externalApi": { "hop": ["wss://hop.test.invalid"] },
@@ -80,6 +85,7 @@ fn a_stack_chain_takes_where_it_is_from_the_stack_and_how_it_looks_from_the_conf
 					"url": "wss://nightly-relay.test.invalid",
 					"name": "wss://nightly-relay.test.invalid",
 				}],
+				"nodeSelectionStrategy": "uniform",
 				"addressPrefix": 0,
 				"assets": [],
 			},
