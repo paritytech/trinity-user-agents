@@ -4,6 +4,7 @@ import WebKit
 /// Reads the colour of the page band under the status strip from the web view's own pixels, without anything from the
 /// product. It samples only when the page can have changed: a load, a navigation, a scroll of the web view, or a
 /// change a script of the host's own reports from inside the page (an inner scroll, a resize, a DOM change).
+@MainActor
 final class StatusStripPageSampler: NSObject {
     private static let messageName = "statusStripPageChanged"
     private static let contentWorld = WKContentWorld.world(name: "StatusStripPageSampler")
@@ -32,13 +33,19 @@ final class StatusStripPageSampler: NSObject {
     """
 
     private weak var webView: WKWebView?
+    private let applicationState: ApplicationStateProviding
     private let onColor: (UIColor) -> Void
     private var observations: [NSKeyValueObservation] = []
     private var isSampleScheduled = false
     private var lastSampleTime: TimeInterval = 0
 
-    init(webView: WKWebView, onColor: @escaping (UIColor) -> Void) {
+    init(
+        webView: WKWebView,
+        applicationState: ApplicationStateProviding,
+        onColor: @escaping (UIColor) -> Void
+    ) {
         self.webView = webView
+        self.applicationState = applicationState
         self.onColor = onColor
         super.init()
 
@@ -108,13 +115,13 @@ private extension StatusStripPageSampler {
     }
 
     /// A snapshot blocks the main thread on the render server, so none is taken while the page scrolls or the app is
-    /// not in front. The sample waits until that ends.
+    /// not in front.
     func sampleWhenIdle() {
         guard let webView else { return }
 
         let scrollView = webView.scrollView
         let isScrolling = scrollView.isDragging || scrollView.isDecelerating
-        guard !isScrolling, UIApplication.shared.applicationState == .active else {
+        guard !isScrolling, applicationState.applicationState == .active else {
             scheduleSample()
             return
         }
