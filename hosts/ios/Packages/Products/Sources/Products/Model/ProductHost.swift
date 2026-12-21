@@ -8,8 +8,8 @@ public struct ProductHost: Sendable {
         productIdName(productId: identifier)!
     }
 
-    init?(name: String, root: String) {
-        guard let identifier = try? productIdFromName(name: name, networkSuffix: root) else { return nil }
+    init?(name: String, stack: Stack) {
+        guard let identifier = try? stack.productIdFromName(name: name) else { return nil }
         self.identifier = identifier
     }
 
@@ -26,12 +26,12 @@ public struct ProductHost: Sendable {
     }
 }
 
-extension ProductHost {
-    static func parse(_ rawString: String, tld: String) -> ProductHost? {
-        parseProductLink(input: rawString, networkSuffix: tld).map { ProductHost(link: $0) }
+extension Stack {
+    func productHost(rawString: String) -> ProductHost? {
+        parseProductLink(input: rawString).map { ProductHost(link: $0) }
     }
 
-    static func fromUrl(_ url: URL, tld: String) -> ProductHost? {
-        parse(url.absoluteString, tld: tld)
+    func productHost(url: URL) -> ProductHost? {
+        productHost(rawString: url.absoluteString)
     }
 }
