@@ -12,7 +12,7 @@ The iOS and Android apps ask testers to install a newer nightly, and can stop th
 
 `<platform>` is `android` or `ios`, and each app reads only its own three keys. Build numbers and tester links differ per platform, and the project's conditions tell nightly builds from store builds, not iOS from Android, so the key names are what keeps the platforms apart.
 
-The build is `versionCode` on Android and `CFBundleVersion` on iOS. A missing value, a value that is not a whole number, or a fetch that fails counts as no threshold, so the app never blocks by mistake. The default values stay `0` and the values are set only under the condition that matches the builds meant to prompt, so any other build, such as a debug build or a store build, never prompts.
+The build is `versionCode` on Android and `CFBundleVersion` on iOS. A missing value, a value that is not a whole number, or a fetch that fails counts as no threshold, so the app never blocks by mistake. The default values stay `0` and the values are set only under the condition that matches the builds meant to prompt, so any other build, such as a debug build or a store build, never prompts. On iOS, builds compiled with `DEBUG` or `E2E_TEST` leave the prompt out, because their build number is the project's rather than a nightly's. `DEBUG` covers the Debug and DevCI configurations. `E2E_TEST` covers the `build_app_simulator` lane, which builds the Nightly configuration for UI automation and so matches the nightly condition. To see the prompt while working on it, build the Nightly configuration in Xcode.
 
 ## How a nightly sets them
 

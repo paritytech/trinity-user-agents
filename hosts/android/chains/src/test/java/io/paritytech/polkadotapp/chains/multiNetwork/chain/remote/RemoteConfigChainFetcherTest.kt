@@ -57,8 +57,9 @@ class RemoteConfigChainFetcherTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    // The wallet has to reach a stack chain on the nodes the core runs it on, or the two would show different chains.
-    // The app's entry keeps how the chain looks, and a chain outside the stack stays as Remote Config has it.
+    // The wallet has to reach a stack chain on the nodes the core runs it on, or the two would show different chains,
+    // and start at a random one of them, so the app's users spread over them. The app's entry keeps how the chain
+    // looks, and a chain outside the stack stays as Remote Config has it.
     @Test
     fun `a stack chain takes its nodes and genesis from the stack`() = runTest {
         val chains = fetcher().getChains()
@@ -68,6 +69,7 @@ class RemoteConfigChainFetcherTest {
             genesisHash = "ab".repeat(32),
             name = "People",
             node = ChainNodeRemote(url = STACK_NODE, name = STACK_NODE),
+            nodeSelectionStrategy = "uniform",
         )
         assertEquals(listOf(stackPeople, HYDRATION), chains)
     }
@@ -155,13 +157,19 @@ private fun launchedWith(chains: List<HostChain>, hopNodes: List<String>) = Stac
     paymentAsset = null,
 )
 
-private fun remoteChain(chainId: String, genesisHash: String?, name: String, node: ChainNodeRemote) = ChainRemote(
+private fun remoteChain(
+    chainId: String,
+    genesisHash: String?,
+    name: String,
+    node: ChainNodeRemote,
+    nodeSelectionStrategy: String? = null,
+) = ChainRemote(
     chainId = chainId,
     genesisHash = genesisHash,
     name = name,
     assets = emptyList(),
     nodes = listOf(node),
-    nodeSelectionStrategy = null,
+    nodeSelectionStrategy = nodeSelectionStrategy,
     explorers = null,
     externalApi = null,
     addressPrefix = 0,
