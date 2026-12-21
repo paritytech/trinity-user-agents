@@ -507,18 +507,19 @@ fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
 	);
 }
 
-/// Pairing refuses the stack before it spends an allowance on the device: the
-/// session here has no signer, so allocating a slot would fail with another
-/// error. The core's own check keeps the announcement from a refused host.
+/// Pairing refuses the stack before it announces or allocates anything. Both
+/// start by resolving the session's signer, so a session that still has none
+/// did neither.
 #[tokio::test]
-async fn pairing_refuses_the_stack_before_allocating_a_device_slot() -> Result<()> {
+async fn pairing_refuses_the_stack_before_announcing_anything() -> Result<()> {
 	let base_path = tempfile::tempdir()?;
-	let mut session = unfinished_session(base_path.path(), "pairing").await?;
+	let mut session = unfinished_session(base_path.path(), "pending").await?;
+	finish_session_account(&session)?;
 	let deeplink = linked_pairing_deeplink();
 
 	let refused = establish_paired_host(&mut session, &deeplink).await.unwrap_err();
 
-	assert_eq!(refused.to_string(), NO_LINK_REFUSAL);
+	assert_eq!((refused.to_string().as_str(), session.signer.is_none()), (NO_LINK_REFUSAL, true));
 	Ok(())
 }
 
