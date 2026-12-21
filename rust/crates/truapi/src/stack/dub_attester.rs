@@ -135,8 +135,8 @@ pub async fn read_attestations(
 /// within [`PEOPLE_READ_TIMEOUT`].
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn read_genesis(
-	people: &dyn PeopleStorage,
-	timer: &dyn Timer,
+	people: &impl PeopleStorage,
+	timer: &impl Timer,
 ) -> Result<[u8; 32], DubReadError> {
 	let stored = read_people(people, block_zero_hash_key(), timer).await?;
 	let stored = stored.ok_or(DubReadError::NoGenesis)?;
