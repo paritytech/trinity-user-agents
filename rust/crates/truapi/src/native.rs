@@ -133,10 +133,11 @@ impl Stack {
 	/// TLD the stack accepts, so `game.dot/play` on a `paseo` stack links to
 	/// `game.paseo`.
 	///
-	/// `None` when `input` is neither: a share link on another network's
-	/// gateway, a scheme other than `http`, `https`, `polkadot` or
-	/// `polkadotapp`, a port or user info, or a host that names no product
-	/// under a TLD the stack accepts.
+	/// `None` when `input` is neither. A share link has the gateway's port and
+	/// every pair of its query, such as `network=previewnet`. A direct link has
+	/// no port and no scheme other than `http`, `https`, `polkadot` or
+	/// `polkadotapp`, and its host names a product under a TLD the stack
+	/// accepts. Neither carries user info.
 	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
 		ProductLink::parse_served(&input, self)
 	}

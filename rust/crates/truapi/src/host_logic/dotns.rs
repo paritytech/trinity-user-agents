@@ -111,13 +111,14 @@ pub enum NavigateDecision {
 	},
 }
 
-/// A product destination verified against a host's explicit network suffix.
+/// A product destination on the network suffix or the stack it was read for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ProductLink {
 	/// The full executable or product identity, with a share suffix removed.
 	pub identifier: ProductId,
-	/// The route with its leading slash, query and fragment.
+	/// The route with its leading slash, query and fragment. For a share link
+	/// read for a stack, the query pairs of the stack's gateway are taken out.
 	pub path: String,
 	/// The HTTPS destination under the canonical dotNS host.
 	pub canonical_url: String,
