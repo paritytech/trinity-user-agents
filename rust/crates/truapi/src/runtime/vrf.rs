@@ -25,7 +25,7 @@ pub const DOMAIN_2E16: u32 = 1 << 16;
 pub struct Vrf(());
 
 /// A member's public ring-VRF key, as a ring lists it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RingVrfPublicKey(pub [u8; 32]);
 
 /// Ring-VRF operations, which native builds link in.
@@ -70,13 +70,13 @@ impl Vrf {
 		&self,
 		entropy: &[u8; 32],
 		domain: u32,
-		member: &[u8; 32],
+		member: &RingVrfPublicKey,
 		members: &[RingVrfPublicKey],
 		context: &[u8],
 		message: &[u8],
 	) -> Result<(Vec<u8>, [u8; 32]), RingVrfError> {
 		let members = concatenated_keys(members);
-		answer(&module::prove(entropy, domain, member, &members, context, message))
+		answer(&module::prove(entropy, domain, &member.0, &members, context, message))
 	}
 
 	/// Like [`Self::prove`], but one proof covers every context of
@@ -86,7 +86,7 @@ impl Vrf {
 		&self,
 		entropy: &[u8; 32],
 		domain: u32,
-		member: &[u8; 32],
+		member: &RingVrfPublicKey,
 		members: &[RingVrfPublicKey],
 		contexts: &[[u8; 32]],
 		message: &[u8],
@@ -95,7 +95,7 @@ impl Vrf {
 		answer(&module::prove_multi_context(
 			entropy,
 			domain,
-			member,
+			&member.0,
 			&members,
 			&contexts.concat(),
 			message,

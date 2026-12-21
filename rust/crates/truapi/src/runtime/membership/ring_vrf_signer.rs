@@ -40,7 +40,7 @@ pub trait RingVrfSigner: Send + Sync {
 }
 
 /// A ring-VRF proof in one context.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RingVrfProof {
 	/// The encoded proof.
 	pub proof: Vec<u8>,
@@ -49,7 +49,7 @@ pub struct RingVrfProof {
 }
 
 /// A ring-VRF proof covering several contexts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RingVrfMultiContextProof {
 	/// The encoded proof.
 	pub proof: Vec<u8>,
@@ -71,6 +71,15 @@ pub enum RingVrfSignerError {
 	/// The ring-VRF operation failed, or its module did not load.
 	#[error("the ring-VRF operation failed: {0}")]
 	Vrf(RingVrfError),
+	/// The proof is not as long as a proof over its contexts, which a
+	/// ring-VRF module that does not match the runtime produces.
+	#[error("ring-VRF proof is {actual} bytes, expected {expected}")]
+	InvalidProofLength {
+		/// The proof's length in bytes.
+		actual: usize,
+		/// The length a proof over its contexts has.
+		expected: usize,
+	},
 }
 
 impl From<RingVrfError> for RingVrfSignerError {
@@ -111,7 +120,7 @@ impl RingVrfSigner for EntropyRingVrfSigner {
 	) -> Result<RingVrfProof, RingVrfSignerError> {
 		let (member, domain) = (self.member_key()?, exponent.domain_size());
 		let (proof, alias) =
-			self.vrf.prove(&self.entropy, domain, &member.0, ring, context, message)?;
+			self.vrf.prove(&self.entropy, domain, &member, ring, context, message)?;
 		require_proof_length(&proof, 1)?;
 		Ok(RingVrfProof { proof, alias })
 	}
@@ -127,7 +136,7 @@ impl RingVrfSigner for EntropyRingVrfSigner {
 		let (proof, aliases) = self.vrf.prove_multi_context(
 			&self.entropy,
 			domain,
-			&member.0,
+			&member,
 			ring,
 			contexts,
 			message,
@@ -151,8 +160,7 @@ fn require_proof_length(proof: &[u8], context_count: usize) -> Result<(), RingVr
 	if proof.len() == expected {
 		return Ok(());
 	}
-	let reason = format!("ring-VRF proof is {} bytes, expected {expected}", proof.len());
-	Err(RingVrfSignerError::Vrf(RingVrfError::Unknown { reason }))
+	Err(RingVrfSignerError::InvalidProofLength { actual: proof.len(), expected })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

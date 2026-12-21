@@ -47,7 +47,7 @@ pub fn page_exponent_constant() -> constants::DynamicAddress<RingExponent> {
 }
 
 /// Where a key stands in its collection, decoded from `Members.Members`.
-#[derive(Debug, PartialEq, Eq, DecodeAsType)]
+#[derive(Debug, DecodeAsType)]
 pub enum MemberPosition {
 	/// Queued to join a ring.
 	Onboarding {},

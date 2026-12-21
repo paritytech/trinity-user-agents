@@ -93,10 +93,10 @@ fn a_proof_of_the_wrong_length_is_refused() {
 
 	let error = require_proof_length(&short_proof, 1).unwrap_err();
 
-	let RingVrfSignerError::Vrf(RingVrfError::Unknown { reason }) = error else {
-		panic!("expected an unknown ring-VRF failure, got {error}");
-	};
-	assert_eq!(reason, "ring-VRF proof is 784 bytes, expected 785");
+	assert!(
+		matches!(error, RingVrfSignerError::InvalidProofLength { actual: 784, expected: 785 }),
+		"a short proof must name its length and the single-context length, got {error}"
+	);
 }
 
 /// Each context after the first adds its 32-byte output to the proof.

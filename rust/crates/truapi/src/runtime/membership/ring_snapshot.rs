@@ -8,7 +8,7 @@ use super::{
 use crate::runtime::vrf;
 
 /// A collection of the members pallet, by its 32-byte identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RingCollectionId(pub [u8; 32]);
 
 /// The size class of a collection's rings, as `Members.Collections` stores it.
@@ -51,7 +51,7 @@ impl RingExponent {
 }
 
 /// One ring as its current root commits to it, read at one block.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct RingSnapshot {
 	/// The collection the ring belongs to.
 	pub collection: RingCollectionId,

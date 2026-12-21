@@ -219,6 +219,9 @@ impl From<RingVrfSignerError> for StatementAllowanceError {
 		match error {
 			RingVrfSignerError::SessionEnded => Self::Authority(AuthorityError::Disconnected),
 			RingVrfSignerError::Vrf(error) => ProofError::Vrf(error.to_string()).into(),
+			RingVrfSignerError::InvalidProofLength { actual, expected } => {
+				ProofError::InvalidProofLength { actual, expected }.into()
+			},
 		}
 	}
 }

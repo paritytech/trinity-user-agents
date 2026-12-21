@@ -39,7 +39,7 @@ pub struct RingSelector {
 }
 
 /// A membership proof with the ring it was made in, which a verifier needs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RingVrfMembershipProof {
 	/// The proof and the alias it reveals.
 	pub proof: RingVrfProof,
@@ -82,6 +82,9 @@ impl From<MembershipProofError> for RingVrfError {
 			Read(error) => error.into(),
 			Signer(RingVrfSignerError::Vrf(error)) => error,
 			Signer(RingVrfSignerError::SessionEnded) => AuthorityError::Disconnected.into(),
+			Signer(error @ RingVrfSignerError::InvalidProofLength { .. }) => {
+				Self::Unknown { reason: error.to_string() }
+			},
 		}
 	}
 }
@@ -132,14 +135,12 @@ impl MembershipProver {
 		&self,
 		location: &RingLocation,
 	) -> Result<RingSelector, MembershipProofError> {
-		self.require_known_ring_location(location).await?;
-		let collection =
-			location_collection(location).ok_or(MembershipProofError::UnknownRingLocation)?;
+		let collection = self.require_known_ring_location(location).await?;
 		Ok(RingSelector { chain: H256(location.chain_id), collection, at: None })
 	}
 
 	/// Checks that a product's `location` names a collection of its chain's
-	/// members pallet.
+	/// members pallet, and returns that collection.
 	///
 	/// Fails with [`MembershipProofError::UnknownRingLocation`] when the
 	/// location names no collection, or a pallet instance other than the
@@ -147,16 +148,15 @@ impl MembershipProver {
 	pub async fn require_known_ring_location(
 		&self,
 		location: &RingLocation,
-	) -> Result<(), MembershipProofError> {
-		if location_collection(location).is_none() {
-			return Err(MembershipProofError::UnknownRingLocation);
-		}
+	) -> Result<RingCollectionId, MembershipProofError> {
+		let collection =
+			location_collection(location).ok_or(MembershipProofError::UnknownRingLocation)?;
 		let pallet_index = self.members.members_pallet_index(H256(location.chain_id)).await?;
 		match location_pallet_instance(location) {
 			Some(instance) if instance != pallet_index => {
 				Err(MembershipProofError::UnknownRingLocation)
 			},
-			_ => Ok(()),
+			_ => Ok(collection),
 		}
 	}
 
