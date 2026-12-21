@@ -1,8 +1,6 @@
 import DesignSystem
-import PolkadotUI
 import SwiftUI
 
-/// A card for a notice in a ``TopNoticeWindow``, with the notice's content followed by a close button.
 struct TopNoticeCard<Content: View>: View {
     let onClose: () -> Void
     let content: Content
@@ -18,7 +16,7 @@ struct TopNoticeCard<Content: View>: View {
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Color.fgSecondary)
+                    .foregroundStyle(.fgSecondary)
                     .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
             }
@@ -32,7 +30,7 @@ struct TopNoticeCard<Content: View>: View {
         ))
         .frame(minHeight: 44)
         .background(
-            Color.bgSurfaceContainer,
+            .bgSurfaceContainer,
             in: RoundedRectangle(cornerRadius: DSRadii.medium, style: .continuous)
         )
     }

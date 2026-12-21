@@ -34,10 +34,33 @@ pub struct BuildConfig {
 /// build config, as for a stack its build ships no copy of.
 #[derive(Clone, Default)]
 pub struct AppIds {
-	/// Chain ids, from the config's `chainIds`. A chain whose role is not
-	/// listed gets an id of its own, as
+	chains: BTreeMap<String, String>,
+}
+
+impl AppIds {
+	/// The ids `chains` gives, by role.
+	///
+	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
+	/// `chains` share an id.
+	pub fn try_new(chains: BTreeMap<String, String>) -> Result<Self, BuildConfigError> {
+		let mut roles_by_id: BTreeMap<&str, &str> = BTreeMap::new();
+		for (role, id) in &chains {
+			if let Some(first_role) = roles_by_id.insert(id, role) {
+				return Err(BuildConfigError::SharedChainId {
+					id: id.clone(),
+					roles: [first_role.to_owned(), role.clone()],
+				});
+			}
+		}
+		Ok(Self { chains })
+	}
+
+	/// Chain ids, from the config's `chainIds`, no two of them the same. A
+	/// chain whose role is not listed gets an id of its own, as
 	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
-	pub chains: BTreeMap<String, String>,
+	pub fn chains(&self) -> &BTreeMap<String, String> {
+		&self.chains
+	}
 }
 
 /// Why a build config was refused.
@@ -67,6 +90,15 @@ pub enum BuildConfigError {
 	/// `link` is not a stack link.
 	#[display("build config link is not a stack link: {_0}")]
 	Link(#[error(not(source))] trinity_stack::Error),
+	/// `chainIds` gives two roles the same id, so the apps would keep two
+	/// chains under one id.
+	#[display("chainIds gives {} and {} the same id {id}", roles[0], roles[1])]
+	SharedChainId {
+		/// The id.
+		id: String,
+		/// Two of the roles the config gives it.
+		roles: [String; 2],
+	},
 	/// An extra genesis hash is not 32 bytes of 0x-prefixed hex.
 	#[display("extra genesis hash {value} is not 32 bytes of 0x-prefixed hex")]
 	InvalidGenesisHash {
@@ -121,6 +153,7 @@ impl BuildConfig {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
 		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
+		let app_ids = AppIds::try_new(file.chain_ids)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
@@ -132,7 +165,6 @@ impl BuildConfig {
 			extra_genesis_hashes,
 			extra_tlds: file.reserved_values.extra_tlds,
 		};
-		let app_ids = AppIds { chains: file.chain_ids };
 		Ok(Self { name: file.name, pointer, reserved_values, app_ids })
 	}
 

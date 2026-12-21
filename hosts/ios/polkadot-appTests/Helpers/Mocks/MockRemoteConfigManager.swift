@@ -6,7 +6,7 @@ import ChainRegistry
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
     var chainsToReturn: [RemoteChainModel] = []
-    /// Bytes `asyncWaitChainConfig` returns in place of `chainsToReturn` as JSON.
+    /// Bytes `syncedChainConfig` returns in place of `chainsToReturn` as JSON.
     var chainConfigToReturn: Data?
     var errorToThrow: Error?
     var collectiblesEnabled = false
@@ -42,18 +42,8 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         txExtensionVersions
     }
 
-    func asyncWaitChainConfig() -> CompoundOperationWrapper<Data> {
-        if let error = errorToThrow {
-            return CompoundOperationWrapper.createWithError(error)
-        }
-        if let chainConfigToReturn {
-            return CompoundOperationWrapper.createWithResult(chainConfigToReturn)
-        }
-        do {
-            return try CompoundOperationWrapper.createWithResult(JSONEncoder().encode(chainsToReturn))
-        } catch {
-            return CompoundOperationWrapper.createWithError(error)
-        }
+    func syncedChainConfig() -> Data {
+        chainConfigToReturn ?? (try? JSONEncoder().encode(chainsToReturn)) ?? Data()
     }
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
@@ -61,11 +51,11 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     }
 }
 
-extension MockRemoteConfigManager: RemoteChainsProviding {
-    func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]> {
+extension MockRemoteConfigManager: StackChainsSourceProtocol {
+    func chains() async throws -> [RemoteChainModel] {
         if let error = errorToThrow {
-            return CompoundOperationWrapper.createWithError(error)
+            throw error
         }
-        return CompoundOperationWrapper.createWithResult(chainsToReturn)
+        return chainsToReturn
     }
 }

@@ -5,23 +5,20 @@ import TrUAPIHost
 extension AppConfig {
     enum KnownIPFS {
         static var main: URL {
-            StackServicesStore.shared.services()!.ipfsGatewayUrl
+            StackServicesStore.shared.launchedServices().urls.ipfsGateway
         }
     }
 
     enum DotNs {
         static let dotNsBrowse = "browse"
 
-        static func config() throws -> DotNsConfig {
-            guard let services = StackServicesStore.shared.services() else {
-                throw StackServicesUnavailable()
-            }
-
+        static func config() -> DotNsConfig {
+            let launched = StackServicesStore.shared.launchedServices()
             return DotNsConfig(
                 contractsChainId: AppConfig.Chains.assethubChain,
-                resolverContractAddress: services.dotnsContentResolver,
-                nameRegistryContractAddress: services.dotnsRegistry,
-                ipfsGatewayBaseUrl: services.ipfsGatewayUrl
+                resolverContractAddress: launched.services.dotnsContentResolver,
+                nameRegistryContractAddress: launched.services.dotnsRegistry,
+                ipfsGatewayBaseUrl: launched.urls.ipfsGateway
             )
         }
     }

@@ -201,7 +201,7 @@ private extension CoinageTransferMonitor {
         outgoingTransfersSubscription = Task { [weak self] in
             guard let self else { return }
             do {
-                let stream = messageProviderFactory.subscribeMessages(with: .outgoingLocalDeviceCoinageSendMessages())
+                let stream = messageProviderFactory.subscribeMessages(with: .outgoingCoinageSendMessages())
                 for try await messages in stream {
                     try Task.checkCancellation()
                     for message in messages {
@@ -229,19 +229,10 @@ private extension CoinageTransferMonitor {
 
                 outgoing.logger.debug("Processing transfer for message: \(messageId) entries=\(memo.entries.count)")
 
+                // A transferred payment arrives with its coins (`coinsHandedOff`), so it is followed like a local one.
                 let isWindowClosed = await outgoing.timeSource.dateProvider.read() >= closesAt
-                let feed = OutgoingFeed(
-                    messageId: messageId,
-                    statuses: outgoing.transferStatusService.subscribeStatuses(
-                        coinKeys: memo.entries,
-                        reclaimGroupId: ChatTransferGroups.reclaim(messageId)
-                    ),
-                    windowEvents: outgoing.timeSource.fires(at: closesAt),
-                    store: outgoing.transferStateStore,
-                    logger: outgoing.logger
-                )
                 try await CoinageTransferMonitor.followOutgoing(
-                    feed,
+                    outgoing.feed(messageId: messageId, memo: memo, closesAt: closesAt),
                     context: context,
                     isWindowClosed: isWindowClosed
                 )
@@ -319,6 +310,19 @@ private struct OutgoingDependencies {
     let transferStateStore: any TransferStateStoring
     let logger: LoggerProtocol
     let timeSource: TimeSource
+
+    func feed(messageId: Chat.MessageId, memo: TransferMemo, closesAt: Date) -> CoinageTransferMonitor.OutgoingFeed {
+        CoinageTransferMonitor.OutgoingFeed(
+            messageId: messageId,
+            statuses: transferStatusService.subscribeStatuses(
+                coinKeys: memo.entries,
+                reclaimGroupId: ChatTransferGroups.reclaim(messageId)
+            ),
+            windowEvents: timeSource.fires(at: closesAt),
+            store: transferStateStore,
+            logger: logger
+        )
+    }
 }
 
 /// One input to the outgoing loop: coin statuses or the one-time close of the claim window.

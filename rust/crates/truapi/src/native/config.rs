@@ -127,7 +127,7 @@ impl BundledStack {
 		let config = BuildConfig::parse(&self.config)?;
 		let stack_id = config.pointer().stack_id();
 		let role: &str = role.into();
-		Ok(HostChain::chain_id_of(&stack_id, role, &config.app_ids().chains))
+		Ok(HostChain::chain_id_of(&stack_id, role, config.app_ids().chains()))
 	}
 }
 
