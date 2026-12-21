@@ -682,7 +682,8 @@ device details again. Tap a number or text row to edit it. Use **Back** on
 iOS or **Cancel** on Android to discard the draft, or **Save** to apply the
 override in the core database. The list keeps your filter. A key reads its
 override, else the value Firebase holds, else its fallback: off, 0 or empty
-text. See
+text. The CLI enables materials locally for Pocket and
+`truapi-host materials resolve` without contacting Firebase. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).
 
 ### Trinity stack descriptors

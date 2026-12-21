@@ -1200,8 +1200,8 @@ fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 	)
 }
 
-/// The Remote Config values of a host that resolves materials and has no Firebase to say so.
-fn materials_remote_config() -> Arc<CoreRemoteConfigTable> {
+/// The CLI enables materials for Pocket and `materials resolve` without Firebase.
+fn cli_remote_config() -> Arc<CoreRemoteConfigTable> {
 	let remote_config = CoreRemoteConfigTable::default();
 	remote_config.set_remote_values(&[CoreRemoteConfigRawValue::new(
 		CoreRemoteConfig::MaterialsEnabled,
@@ -1922,7 +1922,7 @@ fn build_signing_runtime(
 	if let Some(pocket) = pocket {
 		// It draws nothing, but with a Pocket host it resolves the materials of every face its
 		// Worker renders, as a phone does.
-		runtime.set_remote_config(materials_remote_config());
+		runtime.set_remote_config(cli_remote_config());
 		runtime.set_pocket_platform(pocket);
 	}
 	#[cfg(feature = "test-host")]

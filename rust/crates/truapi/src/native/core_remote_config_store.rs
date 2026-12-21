@@ -58,6 +58,7 @@ pub enum CoreRemoteConfigOverrides {
 /// on it.
 #[derive(uniffi::Object)]
 pub struct CoreRemoteConfigStore {
+	/// Live values shared with the runtime so reads never touch SQLite.
 	table: Arc<CoreRemoteConfigTable>,
 	/// The core database, opened once for the store and that runtime, or why
 	/// it did not open.
