@@ -11,14 +11,16 @@ import io.paritytech.polkadotapp.common.utils.logSuccess
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.RemoteConfigDataSource
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,6 +30,7 @@ import uniffi.truapi.CoreRemoteConfigRawValue
 import uniffi.truapi.CoreRemoteConfigState
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.CoreRemoteConfigValue
+import uniffi.truapi.NativeRemoteConfigObserver
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,7 +46,27 @@ class RealRemoteConfigService @Inject constructor(
     private val syncingMutex = Mutex()
     private val forwardingMutex = Mutex()
     private val hasForwarded = MutableStateFlow(false)
-    private val storeChanges = MutableStateFlow(0)
+
+    private val storeChanges = callbackFlow<Unit> {
+        val subscription = runCancellableCatching {
+            store.get().observeChanges(object : NativeRemoteConfigObserver {
+                override fun onChange() {
+                    trySend(Unit)
+                }
+            })
+        }.logFailure("Failed to observe Remote Config changes").getOrNull()
+
+        // Subscribe first so a change during the initial read cannot be missed.
+        trySend(Unit)
+        if (subscription == null) {
+            close()
+        } else {
+            awaitClose {
+                subscription.cancel()
+                subscription.close()
+            }
+        }
+    }.conflate().flowOn(coroutineDispatchers.io)
 
     override fun init() {
         runCatching {
@@ -116,7 +139,6 @@ class RealRemoteConfigService @Inject constructor(
         withContext(coroutineDispatchers.io) {
             runCancellableCatching {
                 store.get().setOverride(key, value)
-                storeChanges.update { count -> count + 1 }
             }
         }
 
@@ -131,14 +153,11 @@ class RealRemoteConfigService @Inject constructor(
                     .map { state -> CoreRemoteConfigRawValue(state.name, dataSource.getString(state.name)) }
 
                 store.get().setRemoteValues(values)
-                storeChanges.update { count -> count + 1 }
             }.logFailure("Failed to forward Remote Config values to the core")
             hasForwarded.value = true
         }
     }
 
-    // Follows the store's changes, not Remote Config's updates, which arrive before the forward that puts the new
-    // value in the store.
     private inline fun <reified T> observeValue(key: CoreRemoteConfig): Flow<T> = flow {
         awaitSynced()
         emitAll(storeChanges.map { value<T>(key) })

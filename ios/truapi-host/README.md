@@ -144,6 +144,9 @@ Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
   key's type is dropped.
 - `states()` lists each key with its Firebase value, its override, what it
   reads and whether it is sensitive, for a debug menu.
+- Call `observeChanges(observer:)` before the first `states()` read. Read again
+  when `onChange()` signals a change to a key's Firebase value or override.
+  Keep the returned subscription until the screen closes, then call `cancel()`.
 - `setOverride(key:value:)` stores an override that wins over Firebase
   until an edit returns the key to the value it has without one. A value that
   is not of the key's type throws `NativeRemoteConfigOverrideError.WrongType`.

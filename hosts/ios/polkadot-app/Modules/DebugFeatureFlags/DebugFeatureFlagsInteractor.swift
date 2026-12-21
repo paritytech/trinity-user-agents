@@ -7,7 +7,10 @@ final class DebugFeatureFlagsInteractor {
     private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
     private let installationInfo: FirebaseInstallationInfoProviding
     private let logger: LoggerProtocol
+    private let changes = RemoteConfigChanges()
 
+    private var subscription: NativeSubscription?
+    private var observationTask: Task<Void, Never>?
     private var setupTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
 
@@ -22,6 +25,8 @@ final class DebugFeatureFlagsInteractor {
     }
 
     deinit {
+        subscription?.cancel()
+        observationTask?.cancel()
         setupTask?.cancel()
         saveTask?.cancel()
     }
@@ -29,13 +34,27 @@ final class DebugFeatureFlagsInteractor {
 
 extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol {
     func setup() {
-        setupTask = Task { [weak self, coreRemoteConfig, installationInfo, logger] in
-            await self?.presenter?.didReceive(environment: installationInfo.environment)
-            await self?.presenter?.didReceive(states: coreRemoteConfig.states())
+        guard observationTask == nil else { return }
+
+        do {
+            subscription = try coreRemoteConfig.observeChanges(observer: changes)
+        } catch {
+            logger.error("Remote Config updates unavailable: \(error)")
+        }
+
+        changes.onChange()
+        observationTask = Task { [weak presenter, changes, coreRemoteConfig] in
+            for await _ in changes.updates.stream {
+                await presenter?.didReceive(states: coreRemoteConfig.states())
+            }
+        }
+
+        setupTask = Task { [weak presenter, installationInfo, logger] in
+            await presenter?.didReceive(environment: installationInfo.environment)
 
             do {
                 let firebaseInstallationId = try await installationInfo.firebaseInstallationId()
-                await self?.presenter?.didReceive(firebaseInstallationId: firebaseInstallationId)
+                await presenter?.didReceive(firebaseInstallationId: firebaseInstallationId)
             } catch {
                 logger.error("Firebase installation ID unavailable: \(error)")
             }
@@ -43,15 +62,24 @@ extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol 
     }
 
     func save(value: CoreRemoteConfigValue, for key: CoreRemoteConfig) {
-        saveTask = Task { [weak self, coreRemoteConfig, logger, earlierSave = saveTask] in
+        let observing = subscription != nil
+        saveTask = Task { [changes, coreRemoteConfig, logger, earlierSave = saveTask] in
             await earlierSave?.value
             do {
                 try coreRemoteConfig.setOverride(key: key, value: value)
+                if !observing { changes.onChange() }
             } catch {
                 logger.error("Remote Config override not set: \(error)")
+                changes.onChange()
             }
-
-            await self?.presenter?.didReceive(states: coreRemoteConfig.states())
         }
+    }
+}
+
+private final class RemoteConfigChanges: NativeRemoteConfigObserver {
+    let updates = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+    func onChange() {
+        updates.continuation.yield()
     }
 }

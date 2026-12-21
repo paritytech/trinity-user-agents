@@ -675,8 +675,9 @@ The core declares the 25 Remote Config keys in `CoreRemoteConfig`. Each key
 uses its variant name in snake case and holds an on/off value, a whole
 number or text. The iOS and Android apps open a `CoreRemoteConfigStore` at
 launch, forward the strings Remote Config holds, and read every key from it.
-In either debug menu, use **Search keys**
-below the title to filter by part of a key name. Search ignores case and
+Both debug menus refresh when the store reports a change to a known key's
+Firebase value or device override. Opening the list does not fetch values.
+Use **Search keys** below the title to filter by part of a key name. Search ignores case and
 checks only names, so hidden values stay private. Clear the search to see
 device details again. Tap a number or text row to edit it. Use **Back** on
 iOS or **Cancel** on Android to discard the draft, or **Save** to apply the

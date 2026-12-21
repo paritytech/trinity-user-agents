@@ -54,7 +54,9 @@ pub use callbacks::{
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
-pub use core_remote_config_store::{CoreRemoteConfigOverrides, CoreRemoteConfigStore};
+pub use core_remote_config_store::{
+	CoreRemoteConfigOverrides, CoreRemoteConfigStore, NativeRemoteConfigObserver,
+};
 pub use errors::{
 	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeRemoteConfigOverrideError,
 	NativeKeepMaterialError, NativeRendererError,

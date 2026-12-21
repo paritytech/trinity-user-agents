@@ -2,9 +2,8 @@ package io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFl
 
 import io.mockk.coEvery
 import io.mockk.every
-import io.mockk.just
 import io.mockk.mockk
-import io.mockk.runs
+import io.mockk.slot
 import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresentationError
 import io.paritytech.polkadotapp.test_shared.assertPresentationErrorShown
 import io.paritytech.polkadotapp.test_shared.testDispatchers
@@ -26,11 +25,14 @@ import uniffi.truapi.CoreRemoteConfig
 import uniffi.truapi.CoreRemoteConfigState
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.CoreRemoteConfigValue
+import uniffi.truapi.NativeRemoteConfigObserver
 import uniffi.truapi.NativeRemoteConfigOverrideException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeatureFlagsViewModelTest {
+    private val observer = slot<NativeRemoteConfigObserver>()
     private val store = mockk<CoreRemoteConfigStore> {
+        every { observeChanges(capture(observer)) } returns mockk(relaxUnitFun = true)
         every { states() } returns emptyList()
     }
     private val dataSource = mockk<RemoteConfigDataSource> {
@@ -84,7 +86,7 @@ class FeatureFlagsViewModelTest {
         viewModel.onQueryChanged("erial")
         val enabled = CoreRemoteConfigValue.Bool(true)
         val updated = materials.copy(overridden = enabled, value = enabled)
-        every { store.setOverride(materials.key, enabled) } just runs
+        every { store.setOverride(materials.key, enabled) } answers { observer.captured.onChange() }
         every { store.states() } returns listOf(updated, apiKey)
 
         viewModel.onValueEdited(materials.key, enabled)
@@ -92,6 +94,21 @@ class FeatureFlagsViewModelTest {
 
         val state = viewModel.state.value
         assertEquals("erial" to listOf(updated), state.query to state.flags)
+    }
+
+    @Test
+    fun `a Firebase change under an override updates the filtered row without replacing its effective value`() = runTest {
+        val viewModel = viewModelWithFlags()
+        viewModel.onQueryChanged("proxy")
+        runCurrent()
+
+        val updated = apiKey.copy(remote = CoreRemoteConfigValue.Text("new-secret"))
+        every { store.states() } returns listOf(materials, updated)
+        observer.captured.onChange()
+        runCurrent()
+
+        val state = viewModel.state.value
+        assertEquals("proxy" to listOf(updated), state.query to state.flags)
     }
 
     // An edit the core did not take leaves the row where it was, which looks like a dead control unless the screen

@@ -281,11 +281,18 @@ impl CoreRemoteConfigTable {
 	/// Each string is read as the type its key declares. A key that `remote`
 	/// lacks, or whose string is not of its type, has no Firebase value
 	/// afterwards, and a name the core does not declare is ignored.
-	pub fn set_remote_values(&self, remote: &[CoreRemoteConfigRawValue]) {
+	///
+	/// Returns whether any declared key changed its typed Firebase value.
+	pub fn set_remote_values(&self, remote: &[CoreRemoteConfigRawValue]) -> bool {
 		let parsed = parsed_by_key(remote);
+		let mut changed = false;
 		for (values, remote) in self.write().iter_mut().zip(parsed) {
-			values.remote = remote;
+			if values.remote != remote {
+				values.remote = remote;
+				changed = true;
+			}
 		}
+		changed
 	}
 
 	/// Replaces every override with the stored ones in `stored`, by name.
@@ -305,6 +312,7 @@ impl CoreRemoteConfigTable {
 	/// when `value` matches the Firebase value or its fallback. A type mismatch
 	/// returns [`WrongValueType`] without calling `persist`.
 	///
+	/// Returns whether the stored override changed.
 	/// The write lock excludes reads and refreshes until the save finishes.
 	/// Calling back into this table from `persist` can deadlock.
 	///
@@ -316,7 +324,7 @@ impl CoreRemoteConfigTable {
 		key: CoreRemoteConfig,
 		value: CoreRemoteConfigValue,
 		persist: impl FnOnce(Option<String>) -> Result<(), Error>,
-	) -> Result<(), Error> {
+	) -> Result<bool, Error> {
 		let fallback = key.default_value();
 		if mem::discriminant(&fallback) != mem::discriminant(&value) {
 			return Err(WrongValueType.into());
@@ -326,8 +334,9 @@ impl CoreRemoteConfigTable {
 		let without_override = values.remote.as_ref().unwrap_or(&fallback);
 		let overridden = (&value != without_override).then_some(value);
 		persist(overridden.as_ref().map(CoreRemoteConfigValue::to_raw))?;
+		let changed = values.overridden != overridden;
 		values.overridden = overridden;
-		Ok(())
+		Ok(changed)
 	}
 
 	fn read(&self) -> RwLockReadGuard<'_, Vec<KeyValues>> {

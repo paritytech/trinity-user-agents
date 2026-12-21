@@ -194,9 +194,11 @@ effect. An on/off key has a switch, and a number or text key opens an editor.
 A value set there is saved on the device and read in place of the Firebase
 value until it is set back to that value. While it is in place the row also
 shows what Firebase holds, and the editor can put that value back.
-`issue_proxy_api_key` shows as dots and its editor starts empty. A screen that
-read a value before the change keeps it until the app restarts. The screen also
-shows the Firebase installation ID and the environment signal the build sends,
+`issue_proxy_api_key` shows as dots and its editor starts empty. The list
+refreshes when the core reports a change to a key's Firebase value or override.
+It keeps the search and any text in an open editor. Other screens that cache a
+value keep it until they read it again. The debug screen also shows the Firebase
+installation ID and the environment signal the build sends,
 which Remote Config conditions match on.
 
 **Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)

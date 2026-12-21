@@ -5,7 +5,9 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.runs
+import io.mockk.slot
 import io.mockk.verify
+import io.mockk.verifyOrder
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.test_shared.assertFailureOf
 import io.paritytech.polkadotapp.test_shared.testDispatchers
@@ -15,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -29,6 +32,9 @@ import uniffi.truapi.CoreRemoteConfigRawValue
 import uniffi.truapi.CoreRemoteConfigState
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.CoreRemoteConfigValue
+import uniffi.truapi.NativeRemoteConfigObserver
+import uniffi.truapi.NativeRuntimeConfigException
+import uniffi.truapi.NativeSubscription
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -44,7 +50,10 @@ class RealRemoteConfigServiceTest {
     }
 
     private val forwarded = mutableListOf<List<CoreRemoteConfigRawValue>>()
+    private val observer = slot<NativeRemoteConfigObserver>()
+    private val subscription = mockk<NativeSubscription>(relaxUnitFun = true)
     private val store = mockk<CoreRemoteConfigStore> {
+        every { observeChanges(capture(observer)) } returns subscription
         every { states() } returns listOf(
             declared(CoreRemoteConfig.MATERIALS_ENABLED, "materials_enabled"),
             declared(CoreRemoteConfig.COLLECTIBLES_ENABLED, "collectibles_enabled"),
@@ -193,9 +202,13 @@ class RealRemoteConfigServiceTest {
         activatedValues["identity_backend_url"] = "https://changed.invalid"
         configUpdates.emit(setOf("identity_backend_url"))
         letForwardsLand()
+        observer.captured.onChange()
+        runCurrent()
         activatedValues["funding_config"] = "second"
         configUpdates.emit(setOf("funding_config"))
         letForwardsLand()
+        observer.captured.onChange()
+        runCurrent()
 
         assertEquals(emptyList<String>() to listOf("first", "second"), emittedBeforeSync to emitted)
     }
@@ -237,23 +250,48 @@ class RealRemoteConfigServiceTest {
         )
     }
 
-    // The debug screen draws this list, so a change it misses leaves a row showing a value no reader gets.
     @Test
-    fun `the list of keys is sent again after each forward and each override`() = runTest {
+    fun `the list subscribes before the initial read and releases the subscription when collection ends`() = runTest {
+        service().observeStates().first()
+
+        verifyOrder {
+            store.observeChanges(any())
+            store.states()
+            subscription.cancel()
+            subscription.close()
+        }
+    }
+
+    @Test
+    fun `the list still opens when the core cannot start an observer`() = runTest {
+        every { store.observeChanges(any()) } throws NativeRuntimeConfigException.RuntimeUnavailable("no worker")
+
+        assertEquals(store.states(), service().observeStates().first())
+    }
+
+    @Test
+    fun `the list only refreshes when the core reports a change`() = runTest {
         every { store.setOverride(any(), any()) } just runs
         val service = service()
         val lists = mutableListOf<List<CoreRemoteConfigState>>()
         backgroundScope.launch { service.observeStates().toList(lists) }
         runCurrent()
-        val sentAtOpen = lists.size
+        val initial = store.states()
 
         service.sync()
         runCurrent()
-        val sentAfterForward = lists.size
-        service.setOverride(CoreRemoteConfig.MATERIALS_ENABLED, CoreRemoteConfigValue.Bool(true))
+        service.setOverride(CoreRemoteConfig.MATERIALS_ENABLED, CoreRemoteConfigValue.Bool(false))
         runCurrent()
 
-        assertEquals(Triple(1, 2, 3), Triple(sentAtOpen, sentAfterForward, lists.size))
+        val remote = CoreRemoteConfigValue.Text("new")
+        val updated = initial.map { state ->
+            if (state.key == CoreRemoteConfig.FUNDING_CONFIG) state.copy(remote = remote, value = remote) else state
+        }
+        every { store.states() } returns updated
+        observer.captured.onChange()
+        runCurrent()
+
+        assertEquals(listOf(initial, updated), lists)
     }
 
     private fun TestScope.service() = RealRemoteConfigService(dataSource, testDispatchers(), mockk()) { store }

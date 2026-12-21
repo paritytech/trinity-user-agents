@@ -514,6 +514,12 @@ menu draws: a switch, a number field or a text field by the type of the value,
 and dots for the sensitive key, `issue_proxy_api_key`. The app hands the store
 to the runtime it builds, and that runtime reads the same values.
 
+Both debug lists subscribe with `observe_changes` before reading `states()`.
+After releasing the write lock, the store signals a change if a declared
+key's typed Firebase value or override changed. This includes a change to
+the Firebase value behind an override. The signal carries no values. Several
+changes can share one signal, so the list reads `states()` again.
+
 `set_override` stores an override in the core database
 (`core_remote_config_override` table), so it holds across launches whatever
 Firebase says. It refuses a value that is not of the key's type. An edit back

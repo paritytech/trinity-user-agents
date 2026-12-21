@@ -7,8 +7,13 @@ use std::{
 };
 
 use rusqlite::{Connection, named_params};
+use tokio::sync::watch;
 
-use super::errors::{NativeCoreDatabaseError, NativeRemoteConfigOverrideError};
+use super::{
+	NativeRuntimeConfigError, NativeSubscription,
+	errors::{NativeCoreDatabaseError, NativeRemoteConfigOverrideError},
+	executor,
+};
 use crate::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigState, CoreRemoteConfigTable,
 	CoreRemoteConfigValue, HostRuntime,
@@ -30,6 +35,16 @@ const REMOVE_OVERRIDE: &str = r#"
 	DELETE FROM core_remote_config_override
 	WHERE name = :name
 "#;
+
+/// A native reader that follows changes to the store.
+#[uniffi::export(foreign)]
+pub trait NativeRemoteConfigObserver: Send + Sync {
+	/// Read the latest state after one or more changes.
+	///
+	/// Runs on a native worker thread. A callback in progress can finish
+	/// after cancellation.
+	fn on_change(&self);
+}
 
 /// Whether a host build sets Remote Config values from a debug menu.
 #[derive(uniffi::Enum)]
@@ -60,6 +75,7 @@ pub enum CoreRemoteConfigOverrides {
 pub struct CoreRemoteConfigStore {
 	/// Live values shared with the runtime so reads never touch SQLite.
 	table: Arc<CoreRemoteConfigTable>,
+	changes: watch::Sender<()>,
 	/// The core database, opened once for the store and that runtime, or why
 	/// it did not open.
 	///
@@ -89,6 +105,7 @@ impl CoreRemoteConfigStore {
 		let db = open_database(&database_directory, &overrides, &table);
 		Arc::new(Self {
 			table: Arc::new(table),
+			changes: watch::Sender::new(()),
 			db,
 			database_directory,
 			overrides,
@@ -111,6 +128,26 @@ impl CoreRemoteConfigStore {
 		self.table.states()
 	}
 
+	/// Signals changes to a declared key's Firebase value or override.
+	///
+	/// Subscribe before reading [`Self::states`] to avoid missing a change.
+	/// There is no initial signal. Changes can coalesce. Cancelling or dropping
+	/// the subscription stops delivery. Fails if the native executor cannot start.
+	pub fn observe_changes(
+		&self,
+		observer: Arc<dyn NativeRemoteConfigObserver>,
+	) -> Result<Arc<NativeSubscription>, NativeRuntimeConfigError> {
+		let executor = executor::shared_native_executor().map_err(|error| {
+			NativeRuntimeConfigError::RuntimeUnavailable { reason: error.to_string() }
+		})?;
+		let mut changes = self.changes.subscribe();
+		Ok(executor.spawner().spawn_observation(async move {
+			while changes.changed().await.is_ok() {
+				observer.on_change();
+			}
+		}))
+	}
+
 	/// Replaces every Firebase value the core holds with the ones in `values`.
 	///
 	/// `values` is the string Remote Config holds for each key the core
@@ -119,7 +156,9 @@ impl CoreRemoteConfigStore {
 	/// key missing from `values` loses its Firebase value. The core keeps
 	/// these values in memory, so the host sends them again at each start.
 	pub fn set_remote_values(&self, values: Vec<CoreRemoteConfigRawValue>) {
-		self.table.set_remote_values(&values);
+		if self.table.set_remote_values(&values) {
+			self.changes.send_replace(());
+		}
 	}
 
 	/// Makes `key` read `value`, now and after a restart, whatever Firebase holds.
@@ -140,7 +179,7 @@ impl CoreRemoteConfigStore {
 		let db = self.db.as_ref().map_err(|error| NativeRemoteConfigOverrideError::NotStored {
 			reason: error.to_string(),
 		})?;
-		self.table.set_override(key, value, |stored| {
+		let changed = self.table.set_override(key, value, |stored| {
 			futures::executor::block_on(db.write(move |transaction| {
 				match stored {
 					Some(value) => transaction.execute(
@@ -152,8 +191,12 @@ impl CoreRemoteConfigStore {
 					},
 				};
 				Ok(())
-			})).map_err(Into::into)
-		})
+			})).map_err(NativeRemoteConfigOverrideError::from)
+		})?;
+		if changed {
+			self.changes.send_replace(());
+		}
+		Ok(())
 	}
 }
 

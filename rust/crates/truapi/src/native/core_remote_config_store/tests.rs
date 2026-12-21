@@ -33,6 +33,85 @@ fn stored(store: &CoreRemoteConfigStore) -> Vec<(String, String)> {
 	stored
 }
 
+#[test]
+fn the_list_follows_the_reset_value_even_while_an_override_wins() {
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_remote_config_store_in(directory.path());
+	let key = AppUpdateMinimumBuildIos;
+	let refresh = |raw| store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, raw)]);
+	refresh("120");
+	let mut changes = store.changes.subscribe();
+	let mut changed = || {
+		let changed = changes.has_changed().unwrap();
+		changes.borrow_and_update();
+		changed
+	};
+
+	store.set_override(key, Number(150)).unwrap();
+	let edit = changed();
+	store.set_override(key, Number(150)).unwrap();
+	let duplicate = changed();
+	refresh("135");
+	let behind_override = (changed(), store.value(key));
+	store.set_override(key, Number(135)).unwrap();
+	let reset = (changed(), store.value(key));
+	refresh("invalid");
+	let cleared = changed();
+	refresh("0");
+	let explicit_default = changed();
+
+	assert_eq!(
+		(edit, duplicate, behind_override, reset, cleared, explicit_default),
+		(true, false, (true, Number(150)), (true, Number(135)), true, true)
+	);
+}
+
+#[test]
+fn an_unrelated_firebase_change_does_not_refresh_the_list() {
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_remote_config_store_in(directory.path());
+	let key = AppUpdateMinimumBuildIos;
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "120")]);
+	let changes = store.changes.subscribe();
+
+	store.set_remote_values(vec![
+		CoreRemoteConfigRawValue::new(key, "0120"),
+		CoreRemoteConfigRawValue { name: "unknown".to_owned(), raw: "1".to_owned() },
+	]);
+
+	assert!(!changes.has_changed().unwrap(), "the known number still reads 120");
+}
+
+#[test]
+fn a_native_list_can_read_after_a_change_and_unsubscribe() {
+	struct List {
+		store: Arc<CoreRemoteConfigStore>,
+		updates: mpsc::Sender<CoreRemoteConfigValue>,
+	}
+
+	impl NativeRemoteConfigObserver for List {
+		fn on_change(&self) {
+			self.updates.send(self.store.value(AppUpdateMinimumBuildIos)).unwrap();
+		}
+	}
+
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_remote_config_store_in(directory.path());
+	let (updates, received) = mpsc::channel();
+	let list = Arc::new(List { store: store.clone(), updates });
+	let subscription = store.observe_changes(list).unwrap();
+	let deadline = Duration::from_secs(5);
+
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "135")]);
+	let update = received.recv_timeout(deadline);
+	subscription.cancel();
+
+	assert_eq!(
+		(update, received.recv_timeout(deadline)),
+		(Ok(Number(135)), Err(mpsc::RecvTimeoutError::Disconnected))
+	);
+}
+
 /// A tester's edit has to hold across launches for every type of value,
 /// while a Firebase value is only as fresh as the launch that forwarded it.
 #[test]
@@ -250,8 +329,10 @@ fn an_override_the_database_refuses_leaves_the_key_as_it_read() {
 	}))
 	.unwrap();
 
+	let changes = store.changes.subscribe();
 	let refused = store.set_override(MaterialsEnabled, Bool(true));
 
+	assert!(!changes.has_changed().unwrap(), "a failed save leaves the list unchanged");
 	std::assert_matches!(refused, Err(NativeRemoteConfigOverrideError::NotStored { .. }));
 	assert_eq!(
 		(values(&store, &[MaterialsEnabled]), store.value(MaterialsEnabled)),
