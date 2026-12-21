@@ -47,7 +47,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Density
@@ -87,9 +86,6 @@ private val NUB_WIDTH = TabBarBaseInset
 // On press the bar pops out this far so its edge sits under the finger, ready to be dragged (a plain
 // tap without a drag still opens it fully).
 private val PRESS_PEEK = 48.dp
-
-// Extra grab band above the pill so the bar is easy to catch even off its visible edge.
-internal val SWIPE_AREA_EXPANSION = 32.dp
 
 // Horizontal fling faster than this (dp per second) settles the bar in the fling direction regardless of
 // how far it was dragged. Matches Material's swipeable velocity threshold.
@@ -434,12 +430,3 @@ internal fun Modifier.pullOutGestures(pull: TabBarPullState, forceShown: Boolean
             }
         }
     }
-
-internal fun Modifier.grabBandAbove(band: Dp): Modifier = layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints.copy(minHeight = 0))
-    val height = (placeable.height + band.roundToPx()).coerceIn(constraints.minHeight, constraints.maxHeight)
-
-    layout(placeable.width, height) {
-        placeable.place(0, height - placeable.height)
-    }
-}
