@@ -19,7 +19,7 @@ const FETCH_SHARE: Duration = Duration::from_secs(10);
 
 /// Why the DUB check stops a username claim.
 #[must_use]
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error, uniffi::Error)]
 pub enum DubCheckError {
 	/// People has no attestations left for the DUB's attester and would refuse
 	/// the claim. That happens after a People wipe, until the DUB is attested

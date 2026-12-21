@@ -30,6 +30,7 @@ mod platform;
 mod pocket;
 mod product_archive;
 mod product_source;
+mod product_storage;
 mod public_profile;
 mod runtime;
 mod sso;
@@ -68,6 +69,7 @@ pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
 pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
+pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,

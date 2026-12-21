@@ -340,9 +340,9 @@ impl StackRefresh {
 	/// out.
 	///
 	/// Call it before [`Self::start`]: a refresh loop that wakes while this
-	/// fetch is out waits for the next chain answer or [`Self::refresh_now`]
-	/// before it fetches again. Once the refresh runs, ask
-	/// [`Self::refresh_now`] instead.
+	/// fetch is out fetches again only after an answer from a chain or the DUB
+	/// changes [`StackStatus::mismatches`], or after [`Self::refresh_now`]. Once
+	/// the refresh runs, ask [`Self::refresh_now`] instead.
 	pub async fn fetch_now(&self, fetcher: &dyn StackFetcher) -> StackStatus {
 		let request = self.shared.source().forced_fetch(self.shared.now());
 		if let Some(request) = request {
@@ -504,9 +504,9 @@ impl Shared {
 		tell(&reported);
 		let mut force = false;
 		loop {
-			// A chain's answer is reported before the fetch it brings forward,
-			// and while a fetch is out: a host may take half a minute to
-			// answer one.
+			// An answer from a chain or the DUB is reported before the fetch it
+			// brings forward, and while a fetch is out: a host may take half a
+			// minute to answer one.
 			self.report_change(&tell, &mut reported);
 			let request = if force {
 				self.source().forced_fetch(self.now())
@@ -655,7 +655,7 @@ async fn start_source(
 }
 
 /// Writes `status` to the device log as the host is told it. Each mismatch
-/// is logged in full as a warning when a chain's answer lists it, so this line
+/// is logged in full as a warning when an answer lists it, so this line
 /// counts them, and keeps the host's unbounded error text in `last_refresh`
 /// last, where the cut to `HOST_SINK_DETAIL_MAX_CHARS` falls.
 fn log_status(status: &StackStatus) {
