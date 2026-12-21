@@ -1,10 +1,10 @@
-import { MicOff, Settings } from 'lucide-react';
 import { type ReactNode, type SyntheticEvent, useCallback, useEffect, useRef, useState } from 'react';
 
+import { Avatar, Button, IconButton, SurfaceHeader } from '@/shared/components';
+import { MicOffIcon, SettingsIcon } from '@/shared/icons';
 import { cnTw } from '@/shared/utils';
 import { type PendingUpgrade } from '@/domains/chat';
 
-import { CallAvatar } from './CallAvatar';
 import { CallControlButton } from './CallControlButton';
 
 type ActiveCallScreenProps = {
@@ -49,9 +49,9 @@ type ActiveCallScreenProps = {
 
 // Small pill shown near the controls when a participant's mic is muted.
 const MicOffPill = ({ label }: { label: string }) => (
-  <div className="flex items-center gap-2 rounded-full bg-bg-surface-nested px-3 py-1.5">
-    <MicOff className="size-4 shrink-0 text-fg-primary" />
-    <span className="text-sm text-fg-primary">{label}</span>
+  <div className="flex items-center gap-2 rounded-full bg-chrome-fill px-3 py-1.5">
+    <MicOffIcon className="size-4 shrink-0 text-chrome-text" />
+    <span className="text-sm text-chrome-text">{label}</span>
   </div>
 );
 
@@ -276,7 +276,7 @@ export const ActiveCallScreen = ({
   );
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-neutral-900 text-white">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-chrome-bottom text-chrome-text">
       {/* Remote audio sink — a visually-hidden <video> (reliable remote-audio
           output in Electron, unlike a bare <audio>), always present so sound
           plays on audio-only calls. Kept rendered (offscreen 1px, not
@@ -291,14 +291,11 @@ export const ActiveCallScreen = ({
 
       {/* Settings gear — top-right, above the video scrim; opens the call-settings
           device picker. Present on both audio and video layouts. */}
-      <button
-        type="button"
-        aria-label={settingsLabel}
-        className="absolute end-4 top-4 z-30 rounded-full p-2 text-white/90 hover:bg-white/10"
-        onClick={onOpenSettings}
-      >
-        <Settings className="size-5" />
-      </button>
+      <span className="absolute end-4 top-4 z-30 flex">
+        <IconButton label={settingsLabel} onClick={onOpenSettings}>
+          <SettingsIcon />
+        </IconButton>
+      </span>
 
       {showVideoStage ? (
         <>
@@ -315,14 +312,14 @@ export const ActiveCallScreen = ({
                 onLoadedMetadata={handleRemoteMeta}
               />
             ) : (
-              <CallAvatar name={name} sizePx={136} />
+              <Avatar label={name} size="136" />
             )}
           </div>
 
           {/* Top scrim — name + call duration over a gradient for legibility. */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-center gap-1 bg-gradient-to-b from-black/70 to-transparent px-6 pt-6 pb-16 text-center">
-            <span className="text-2xl font-semibold text-fg-primary">{name}</span>
-            <span className="text-base text-fg-primary">{durationLabel}</span>
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-center gap-1 bg-gradient-to-b from-chrome-fade to-chrome-fade-end px-6 pt-6 pb-16 text-center">
+            <span className="text-2xl font-semibold">{name}</span>
+            <span className="text-base text-chrome-subtle">{durationLabel}</span>
           </div>
 
           {/* Self-view PiP — bottom-right, orientation opposite the remote frame. */}
@@ -341,7 +338,7 @@ export const ActiveCallScreen = ({
           )}
 
           {/* Bottom scrim — mic-off pills stacked above the controls. */}
-          <div className="absolute inset-x-0 bottom-0 z-10 flex flex-col items-center gap-4 bg-gradient-to-t from-black/70 to-transparent px-6 pt-16 pb-8">
+          <div className="absolute inset-x-0 bottom-0 z-10 flex flex-col items-center gap-4 bg-gradient-to-t from-chrome-fade to-chrome-fade-end px-6 pt-16 pb-8">
             {micOffPills}
             {controlsRow}
           </div>
@@ -350,10 +347,10 @@ export const ActiveCallScreen = ({
         <>
           {/* Avatar-centered layout (audio call, or before remote video arrives). */}
           <div className="flex flex-1 flex-col items-center justify-center gap-3">
-            <CallAvatar name={name} sizePx={136} />
+            <Avatar label={name} size="136" />
             <div className="flex flex-col items-center gap-1 text-center">
-              <span className="text-2xl font-semibold text-fg-primary">{name}</span>
-              <span className="text-base text-fg-primary">{durationLabel}</span>
+              <span className="text-2xl font-semibold">{name}</span>
+              <span className="text-base text-chrome-subtle">{durationLabel}</span>
             </div>
           </div>
 
@@ -368,28 +365,26 @@ export const ActiveCallScreen = ({
           on a voice call, before the request is sent to the peer. Confirming sends
           the request; the peer then sees its own consent modal below. */}
       {showSwitchDialog && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 p-6">
-          <div className="w-full max-w-sm rounded-xl bg-bg-surface-container p-6 shadow-lg">
-            <h2 className="mb-2 text-lg font-semibold text-fg-primary">{switchTitle}</h2>
-            <p className="mb-6 text-sm text-fg-primary/70">{switchBody}</p>
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-chrome-scrim p-6">
+          <div className="chrome-rim flex w-full max-w-sm flex-col gap-6 rounded-xl bg-(image:--chrome-glass) p-6 shadow-chrome-pop">
+            <SurfaceHeader.Root>
+              <SurfaceHeader.Title>{switchTitle}</SurfaceHeader.Title>
+              <SurfaceHeader.Description>{switchBody}</SurfaceHeader.Description>
+            </SurfaceHeader.Root>
             <div className="flex gap-3">
-              <button
-                type="button"
-                className="flex-1 rounded-lg bg-bg-action-secondary py-2 text-sm font-medium text-fg-primary hover:bg-bg-action-secondary-hover"
-                onClick={() => setShowSwitchDialog(false)}
-              >
+              <Button variant="secondary" horizontalSize="fill" onClick={() => setShowSwitchDialog(false)}>
                 {switchCancelLabel}
-              </button>
-              <button
-                type="button"
-                className="flex-1 rounded-lg bg-bg-action-primary py-2 text-sm font-medium text-fg-primary-inverted hover:bg-bg-action-primary-hover"
+              </Button>
+              <Button
+                variant="primary"
+                horizontalSize="fill"
                 onClick={() => {
                   setShowSwitchDialog(false);
                   onRequestVideoUpgrade();
                 }}
               >
                 {switchConfirmLabel}
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -399,24 +394,18 @@ export const ActiveCallScreen = ({
           other side asks to upgrade the audio call. Accepting turns on our camera
           and continues the same call in video; cancelling keeps it audio. */}
       {pendingUpgrade === 'incoming' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 p-6">
-          <div className="w-full max-w-sm rounded-xl bg-bg-surface-container p-6 shadow-lg">
-            <h2 className="mb-6 text-lg font-semibold text-fg-primary">{upgradeRequestTitle}</h2>
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-chrome-scrim p-6">
+          <div className="chrome-rim flex w-full max-w-sm flex-col gap-6 rounded-xl bg-(image:--chrome-glass) p-6 shadow-chrome-pop">
+            <SurfaceHeader.Root>
+              <SurfaceHeader.Title>{upgradeRequestTitle}</SurfaceHeader.Title>
+            </SurfaceHeader.Root>
             <div className="flex gap-3">
-              <button
-                type="button"
-                className="flex-1 rounded-lg bg-bg-action-secondary py-2 text-sm font-medium text-fg-primary hover:bg-bg-action-secondary-hover"
-                onClick={onDeclineVideoUpgrade}
-              >
+              <Button variant="secondary" horizontalSize="fill" onClick={onDeclineVideoUpgrade}>
                 {upgradeCancelLabel}
-              </button>
-              <button
-                type="button"
-                className="flex-1 rounded-lg bg-bg-action-primary py-2 text-sm font-medium text-fg-primary-inverted hover:bg-bg-action-primary-hover"
-                onClick={onAcceptVideoUpgrade}
-              >
+              </Button>
+              <Button variant="primary" horizontalSize="fill" onClick={onAcceptVideoUpgrade}>
                 {upgradeConfirmLabel}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

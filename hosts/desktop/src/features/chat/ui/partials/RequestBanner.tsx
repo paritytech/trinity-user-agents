@@ -1,7 +1,7 @@
-import { Button } from '@novasamatech/tr-ui';
 import { type ReactNode } from 'react';
 import { FormattedMessage } from 'react-intl';
 
+import { Button } from '@/shared/components';
 import { useTranslation } from '@/shared/translation';
 
 type RequestBannerProps = {
@@ -14,38 +14,34 @@ type RequestBannerProps = {
   onDecline: VoidFunction;
 };
 
-const boldName = (chunks: ReactNode) => <span className="font-semibold text-fg-primary">{chunks}</span>;
+const boldName = (chunks: ReactNode) => <span className="font-semibold text-chrome-text">{chunks}</span>;
 
 export const RequestBanner = ({ name, placement, disabled, acceptTestId, onAccept, onDecline }: RequestBannerProps) => {
   const { t } = useTranslation();
 
   const content = (
     <>
-      <p className="min-w-0 flex-1 text-sm leading-4.5 text-fg-secondary">
+      <p className="min-w-0 flex-1 text-sm text-chrome-muted">
         <FormattedMessage id="feature.chat.request.banner" values={{ name, b: boldName, br: () => <br /> }} />
       </p>
       <div className="flex shrink-0 items-center gap-2">
-        <Button variant="secondary" size="sm" disabled={disabled} onClick={onDecline}>
+        <Button size="sm" disabled={disabled} onClick={onDecline}>
           {t('feature.chat.request.decline')}
         </Button>
-        <div data-testid={acceptTestId}>
-          <Button size="sm" disabled={disabled} onClick={onAccept}>
-            {t('feature.chat.request.accept')}
-          </Button>
-        </div>
+        <Button variant="primary" size="sm" disabled={disabled} data-testid={acceptTestId} onClick={onAccept}>
+          {t('feature.chat.request.accept')}
+        </Button>
       </div>
     </>
   );
 
   if (placement === 'bottom') {
-    return <div className="flex shrink-0 items-center gap-3 border-t border-stroke-primary px-4 py-3">{content}</div>;
+    return <div className="flex shrink-0 items-center gap-3 border-t border-chrome-line px-4 py-3">{content}</div>;
   }
 
   return (
     <div className="shrink-0 px-4 py-3">
-      <div className="flex items-center gap-3 rounded-full border border-stroke-primary bg-bg-surface-container px-4 py-3">
-        {content}
-      </div>
+      <div className="flex items-center gap-3 rounded-full border border-chrome-line bg-chrome-surface px-4 py-3">{content}</div>
     </div>
   );
 };

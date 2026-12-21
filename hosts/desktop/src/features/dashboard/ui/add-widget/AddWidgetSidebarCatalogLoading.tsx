@@ -1,5 +1,4 @@
-import { Loader2 } from 'lucide-react';
-
+import { LoaderCircleIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
 
@@ -15,10 +14,10 @@ export const AddWidgetSidebarCatalogLoading = ({ centered = false }: AddWidgetSi
       role="status"
       aria-live="polite"
       aria-label={t('feature.dashboard.addWidget.loading')}
-      className={cnTw('flex items-center gap-2 px-3 py-3 text-fg-secondary', centered && 'min-h-30 flex-1 justify-center py-8')}
+      className={cnTw('flex items-center gap-2 px-3 py-3 text-chrome-muted', centered && 'min-h-30 flex-1 justify-center py-8')}
     >
-      <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden />
-      <span className="text-sm leading-5">{t('feature.dashboard.addWidget.loading')}</span>
+      <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
+      <span className="text-sm">{t('feature.dashboard.addWidget.loading')}</span>
     </div>
   );
 };

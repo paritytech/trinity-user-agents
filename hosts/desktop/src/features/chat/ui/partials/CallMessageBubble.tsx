@@ -1,7 +1,8 @@
-import { ArrowDownLeft, ArrowUpRight, Phone, Video } from 'lucide-react';
 import { type MouseEvent } from 'react';
 
+import { ChatBubble } from '@/shared/components';
 import { useAnyOf } from '@/shared/di';
+import { ArrowDownLeftIcon, ArrowUpRightIcon, PhoneIcon, VideoIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
 import { type CallSignalContent, type ChatMessage } from '@/domains/chat';
@@ -29,38 +30,30 @@ export const CallMessageBubble = ({ message, content, state, isMe, isSeen = fals
   const subtitle = subtitleFor(state, isMe, canPlaceCall, t);
   const isMissedOrDeclined = state.kind === 'missed';
 
-  const CallIcon = isVideo ? Video : Phone;
-  const StatusArrow = isMissedOrDeclined ? ArrowDownLeft : ArrowUpRight;
-  const statusArrowColor = isMissedOrDeclined ? 'text-fg-error' : 'text-fg-success';
+  const CallIcon = isVideo ? VideoIcon : PhoneIcon;
+  const StatusArrow = isMissedOrDeclined ? ArrowDownLeftIcon : ArrowUpRightIcon;
+  const statusArrowColor = isMissedOrDeclined ? 'text-chrome-err-text' : 'text-chrome-ok';
 
   return (
-    <div
-      className={cnTw(
-        'flex flex-col items-start rounded-2xl',
-        isMe ? 'bg-bg-surface-container-inverted' : 'bg-bg-surface-nested',
-      )}
-      onContextMenu={onContextMenu}
-    >
+    <ChatBubble.Root direction={isMe ? 'outgoing' : 'incoming'} onContextMenu={onContextMenu}>
       <div className="flex w-full items-end justify-between gap-2 ps-3 pe-2 pt-1.5 pb-1.5">
         <div className="flex items-center gap-2 py-0.5 pe-2">
           <div
             className={cnTw(
               'flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full',
-              isMe ? 'bg-bg-surface-nested-inverted' : 'bg-bg-surface-container',
+              isMe ? 'bg-chrome-surface-nested-inverted' : 'bg-chrome-surface',
             )}
           >
-            <CallIcon className={cnTw('size-5', isMe ? 'text-fg-primary-inverted' : 'text-fg-primary')} />
+            <CallIcon className={cnTw('size-5', isMe ? 'text-chrome-on-inverted' : 'text-chrome-text')} />
           </div>
           <div className="flex flex-col items-start justify-center">
-            <p className={cnTw('text-base leading-5 whitespace-nowrap', isMe ? 'text-fg-primary-inverted' : 'text-fg-primary')}>
-              {title}
-            </p>
+            <p className={cnTw('text-base whitespace-nowrap', isMe ? 'text-chrome-on-inverted' : 'text-chrome-text')}>{title}</p>
             <div className="flex items-center gap-0.5">
               <StatusArrow className={cnTw('size-4 shrink-0', statusArrowColor)} />
               <p
                 className={cnTw(
-                  'text-xs leading-4 font-medium whitespace-nowrap',
-                  isMe ? 'text-fg-secondary-inverted' : 'text-fg-secondary',
+                  'text-xs font-medium whitespace-nowrap',
+                  isMe ? 'text-chrome-on-inverted-muted' : 'text-chrome-muted',
                 )}
               >
                 {subtitle}
@@ -68,23 +61,12 @@ export const CallMessageBubble = ({ message, content, state, isMe, isSeen = fals
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 items-center justify-center gap-0.5 self-end">
-          <span
-            className={cnTw(
-              'text-xs leading-4 font-medium whitespace-nowrap',
-              isMe ? 'text-fg-secondary-inverted' : 'text-fg-tertiary',
-            )}
-          >
-            {chatService.formatMessageDate(message.timestamp)}
-          </span>
-          {isMe && (
-            <div className="flex size-3 items-center justify-center">
-              <StatusIcon status={message.status} isSeen={isSeen} className={cnTw('size-3', 'text-fg-secondary-inverted')} />
-            </div>
-          )}
-        </div>
+        <ChatBubble.Meta>
+          <span>{chatService.formatMessageDate(message.timestamp)}</span>
+          {isMe && <StatusIcon status={message.status} isSeen={isSeen} className="size-3" />}
+        </ChatBubble.Meta>
       </div>
-    </div>
+    </ChatBubble.Root>
   );
 };
 

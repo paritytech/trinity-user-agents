@@ -1,57 +1,25 @@
-import {
-  type DragEndEvent,
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-} from '@dnd-kit/core';
+import { type DragEndEvent, DndContext, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
 import { restrictToHorizontalAxis } from '@dnd-kit/modifiers';
-import { SortableContext, horizontalListSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
+import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Popover } from '@novasamatech/tr-ui';
-import { Pin, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import RotateCwIcon from '@/shared/assets/images/header/rotate-cw.svg?jsx';
-import { HeaderButton, iconBase, tabIconClassName } from '@/shared/components';
+import { Popover, SegmentedControl } from '@/shared/components';
 import { Slot } from '@/shared/di';
-import { isElectron } from '@/shared/env';
-import { useRxState } from '@/shared/rxstate';
+import { XIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
-import { useIsPinned } from '@/domains/product';
-import { type Tab, browserTabs, isSystemTabType } from '@/aggregates/browser-tabs';
-import { onProductRefreshRequestedSideEffect } from '@/aggregates/product-loading';
-import { webviewRegistry } from '@/aggregates/webview-registry';
-import { tabContentSlot, tabHoverSlot } from '../di';
+import { type Tab, browserTabs } from '@/aggregates/browser-tabs';
+import { tabContentSlot } from '../di';
 import { useTabs } from '../hooks/useTabs';
 import { PRODUCT } from '../tabs/helpers';
 
+import { ProductTabHover } from './ProductTabHover';
+
 const FADE_PX = 48;
 
-const HOVER_CARD_DELAY_MS = 1000;
-const HOVER_CARD_WARM_MS = 400;
-
-let hoverCardWarm = false;
-let warmCooldownTimer: ReturnType<typeof setTimeout> | null = null;
-
-const scheduleWarmCooldown = () => {
-  if (warmCooldownTimer) clearTimeout(warmCooldownTimer);
-  warmCooldownTimer = setTimeout(() => {
-    hoverCardWarm = false;
-    warmCooldownTimer = null;
-  }, HOVER_CARD_WARM_MS);
-};
-
-const cancelWarmCooldown = () => {
-  if (warmCooldownTimer) {
-    clearTimeout(warmCooldownTimer);
-    warmCooldownTimer = null;
-  }
-};
+const HOVER_CARD_DELAY_MS = 300;
 
 const updateMask = (el: HTMLElement) => {
   const left = el.scrollLeft > 1;
@@ -67,8 +35,9 @@ const updateMask = (el: HTMLElement) => {
 };
 
 export const Tabs = () => {
+  const { t } = useTranslation();
   const { tabs, selectedTabId, select, closeTab, reorderTabs } = useTabs();
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const wheelDetachRef = useRef<VoidFunction | null>(null);
 
@@ -91,10 +60,7 @@ export const Tabs = () => {
     };
   }, []);
 
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
   // Update fade mask on scroll / resize — no React state, no re-renders
   useEffect(() => {
@@ -133,56 +99,38 @@ export const Tabs = () => {
   const isSingleActiveTab = tabs.length === 1 && selectedTabId === tabs[0]?.id;
   if (isSingleActiveTab) return null;
 
+  const handleChange = (id: string) => {
+    const tab = tabs.find(candidate => candidate.id === id);
+    if (tab) select(tab);
+  };
+
   return (
-    <div className="px-2 pb-1" data-testid={TEST_IDS.browserTabStrip}>
-      <div
-        className="group/tabs flex h-8 min-w-0 items-center gap-0.5 rounded-full bg-fg-primary/8 p-0.5"
-        style={{ appRegion: 'no-drag' }}
+    <div className="px-2 pb-2" data-testid={TEST_IDS.browserTabStrip}>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        modifiers={[restrictToHorizontalAxis]}
+        onDragStart={() => setIsDragging(true)}
+        onDragEnd={event => {
+          setIsDragging(false);
+          handleDragEnd(event);
+        }}
+        onDragCancel={() => setIsDragging(false)}
       >
-        <div ref={setScrollContainerEl} className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            modifiers={[restrictToHorizontalAxis]}
-            onDragEnd={handleDragEnd}
+        <SortableContext items={tabs.map(tab => tab.id)} strategy={horizontalListSortingStrategy}>
+          <SegmentedControl.Root
+            label={t('feature.browser.tabsAria')}
+            value={selectedTabId}
+            holdIndicator={isDragging}
+            railRef={setScrollContainerEl}
+            onChange={handleChange}
           >
-            <SortableContext items={tabs.map(t => t.id)} strategy={horizontalListSortingStrategy}>
-              {tabs.flatMap((tab, index) => {
-                const isActive = selectedTabId === tab.id;
-                const isPrevActive = index > 0 && selectedTabId === tabs[index - 1]?.id;
-                const isHovered = hoveredId === tab.id;
-                const isPrevHovered = index > 0 && hoveredId === tabs[index - 1]?.id;
-                const separatorHidden = isActive || isPrevActive || isHovered || isPrevHovered;
-
-                const elements = [
-                  <SortableTab
-                    key={tab.id}
-                    tab={tab}
-                    isActive={isActive}
-                    onSelect={select}
-                    onClose={closeTab}
-                    onHoverChange={setHoveredId}
-                  />,
-                ];
-
-                if (index > 0) {
-                  elements.unshift(
-                    <div
-                      key={`sep-${tab.id}`}
-                      className={cnTw(
-                        'h-5 w-px shrink-0 transition-colors duration-150',
-                        separatorHidden ? 'bg-transparent' : 'bg-fg-tertiary/40',
-                      )}
-                    />,
-                  );
-                }
-
-                return elements;
-              })}
-            </SortableContext>
-          </DndContext>
-        </div>
-      </div>
+            {tabs.map(tab => (
+              <SortableTab key={tab.id} tab={tab} isActive={selectedTabId === tab.id} onClose={closeTab} />
+            ))}
+          </SegmentedControl.Root>
+        </SortableContext>
+      </DndContext>
     </div>
   );
 };
@@ -190,14 +138,12 @@ export const Tabs = () => {
 type SortableTabProps = {
   tab: Tab;
   isActive: boolean;
-  onSelect: (tab: Tab) => void;
   onClose: (tab: Tab) => void;
-  onHoverChange: (id: string | null) => void;
 };
 
-const SortableTab = ({ tab, isActive, onSelect, onClose, onHoverChange }: SortableTabProps) => {
+const SortableTab = ({ tab, isActive, onClose }: SortableTabProps) => {
   const { t } = useTranslation();
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: tab.id });
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: tab.id });
   const [isHovering, setIsHovering] = useState(false);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tabElementRef = useRef<HTMLDivElement | null>(null);
@@ -213,14 +159,12 @@ const SortableTab = ({ tab, isActive, onSelect, onClose, onHoverChange }: Sortab
   );
 
   const closeHoverCard = useCallback(() => {
-    onHoverChange(null);
     if (hoverTimeoutRef.current) {
       clearTimeout(hoverTimeoutRef.current);
       hoverTimeoutRef.current = null;
     }
     setIsHovering(false);
-    if (hoverCardWarm) scheduleWarmCooldown();
-  }, [onHoverChange]);
+  }, []);
 
   // Use Translate (not Transform) so dnd-kit's scaleX/scaleY adjustments — which
   // arise because active and inactive tabs have different widths — don't reach
@@ -231,17 +175,11 @@ const SortableTab = ({ tab, isActive, onSelect, onClose, onHoverChange }: Sortab
     transition,
   };
 
+  const isProductTab = tab.type === PRODUCT;
+
   const handleMouseEnter = () => {
-    onHoverChange(tab.id);
-    cancelWarmCooldown();
-    if (hoverCardWarm) {
-      setIsHovering(true);
-      return;
-    }
-    hoverTimeoutRef.current = setTimeout(() => {
-      setIsHovering(true);
-      hoverCardWarm = true;
-    }, HOVER_CARD_DELAY_MS);
+    if (!isProductTab) return;
+    hoverTimeoutRef.current = setTimeout(() => setIsHovering(true), HOVER_CARD_DELAY_MS);
   };
 
   const handleMouseLeave = () => {
@@ -254,7 +192,7 @@ const SortableTab = ({ tab, isActive, onSelect, onClose, onHoverChange }: Sortab
     };
   }, []);
 
-  const showHoverCard = isHovering && !isDragging;
+  const showHoverCard = isProductTab && isHovering && !isDragging;
 
   // Safety net for a swallowed mouseleave: the notification toast renders fixed at
   // top-center (z-index 999999999), directly over the tab strip. When it appears,
@@ -280,138 +218,48 @@ const SortableTab = ({ tab, isActive, onSelect, onClose, onHoverChange }: Sortab
   const setDeeplink = (deeplink: string) => browserTabs.updateTabDeeplink(tab.id, deeplink);
 
   return (
-    <Popover open={showHoverCard}>
+    <Popover.Root open={showHoverCard}>
       <Popover.Anchor asChild>
         <div
           ref={setTabRef}
           data-tab-id={tab.id}
           style={style}
           className={cnTw(
-            'group @container relative flex h-7 cursor-pointer items-center justify-center gap-2 rounded-full transition-colors duration-150 select-none',
-            isActive
-              ? 'min-w-37 flex-1 bg-bg-surface-container px-4 py-1'
-              : 'min-w-16.25 flex-1 bg-transparent px-4 py-1 hover:bg-fg-primary/10',
-            isDragging && 'z-10 opacity-90 shadow-lg',
+            'group @container relative flex flex-1 items-center rounded-full',
+            isActive ? 'min-w-37' : 'min-w-16.25',
+            isDragging && 'z-10 opacity-90',
           )}
-          onClick={() => onSelect(tab)}
           onAuxClick={e => {
             if (e.button === 1) onClose(tab);
           }}
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
-          {...attributes}
           {...listeners}
         >
-          <span className="flex min-w-0 flex-1 items-center justify-center gap-2 overflow-hidden ps-3.5">
-            <Slot id={tabContentSlot} props={{ tab, setDeeplink, isActive }} />
-          </span>
+          <SegmentedControl.Item value={tab.id}>
+            <span className="flex min-w-0 flex-1 items-center justify-center gap-2 overflow-hidden">
+              <Slot id={tabContentSlot} props={{ tab, setDeeplink, isActive }} />
+            </span>
+          </SegmentedControl.Item>
           <button
-            className="absolute start-0.5 top-1/2 flex size-6 origin-center -translate-y-1/2 scale-75 items-center justify-center rounded-full p-1 opacity-0 transition-[opacity,background-color,transform] duration-150 ease-out group-hover:scale-100 group-hover:opacity-100 hover:bg-fg-primary/15"
+            tabIndex={-1}
+            data-no-app-focus
+            className="absolute start-0.5 top-1/2 z-10 flex size-5 origin-center -translate-y-1/2 scale-75 pressable cursor-pointer items-center justify-center rounded-full bg-chrome-indicator opacity-0 shadow-chrome-raised duration-150 ease-out pressable-compact group-hover:scale-100 group-hover:opacity-100"
             aria-label={t('feature.browser.closeTab')}
             onClick={e => {
               e.stopPropagation();
               onClose(tab);
             }}
           >
-            <X className={tabIconClassName} size={16} strokeWidth={1.3} aria-hidden />
+            <XIcon className="size-3" strokeWidth={1.5} />
           </button>
         </div>
       </Popover.Anchor>
-      <Popover.Content
-        side="bottom"
-        sideOffset={4}
-        collisionPadding={8}
-        variant="flush"
-        onOpenAutoFocus={e => e.preventDefault()}
-      >
-        <div className="pointer-events-none flex w-max max-w-72 min-w-44 flex-col gap-2 p-3" data-testid={TEST_IDS.tabHoverCard}>
-          <Slot id={tabHoverSlot} props={{ tab }} />
-          {!isSystemTabType(tab.type) && (
-            <div className="flex items-center gap-1.5">
-              <TabRamUsageRow tabId={tab.id} />
-              {tab.type === PRODUCT && <ProductPinGlyph productId={tab.id} />}
-            </div>
-          )}
-        </div>
+      {/* The tab sits 4 px inside the strip's pill, and the pill 8 px above the header's bottom edge: 16 puts the card
+          4 px below the header itself. */}
+      <Popover.Content side="bottom" sideOffset={16} collisionPadding={8} onOpenAutoFocus={e => e.preventDefault()}>
+        <ProductTabHover id={tab.id} />
       </Popover.Content>
-    </Popover>
-  );
-};
-
-const ProductPinGlyph = ({ productId }: { productId: string }) => {
-  const pinned = useIsPinned(productId);
-  if (!pinned) return null;
-  return <Pin data-testid={TEST_IDS.tabHoverVersionPin} className="size-3 shrink-0 text-fg-secondary" aria-hidden />;
-};
-
-const TabRamUsageRow = ({ tabId }: { tabId: string }) => {
-  const { t } = useTranslation();
-  const memory = useTabMemory(tabId);
-  return (
-    <span className="text-sm leading-4.5 text-fg-secondary" data-testid={TEST_IDS.tabHoverRam}>
-      {memory === null
-        ? t('feature.browser.ramUsageUnavailable')
-        : t('feature.browser.ramUsage', { value: formatMemory(memory) })}
-    </span>
-  );
-};
-
-const useTabMemory = (tabId: string): number | null => {
-  const [webContentIds] = useRxState(webviewRegistry.ids$);
-  const webContentsId = webContentIds[tabId];
-  const [memory, setMemory] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!isElectron() || !webContentsId) {
-      setMemory(null);
-      return;
-    }
-
-    let cancelled = false;
-    const fetchMemory = async () => {
-      const bytes = await window.App.getWebContentsMemory(webContentsId);
-      if (!cancelled) setMemory(bytes);
-    };
-
-    void fetchMemory();
-    const interval = setInterval(fetchMemory, 2000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [webContentsId]);
-
-  return memory;
-};
-
-const formatMemory = (bytes: number): string => {
-  const mb = bytes / (1024 * 1024);
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)}GB`;
-  if (mb >= 10) return `${Math.round(mb)}MB`;
-  return `${mb.toFixed(1)}MB`;
-};
-
-export const BrowserRefreshButton = () => {
-  const { t } = useTranslation();
-  const { tabs, selectedTabId } = useTabs();
-  const [spinning, setSpinning] = useState(false);
-
-  if (tabs.length === 0) return null;
-
-  const handleRefresh = () => {
-    if (selectedTabId) {
-      setSpinning(true);
-      void onProductRefreshRequestedSideEffect.apply({ identifier: selectedTabId });
-    }
-  };
-
-  return (
-    <HeaderButton variant="icon" ariaLabel={t('common.aria.reload')} onClick={handleRefresh}>
-      <RotateCwIcon
-        className={cnTw('h-3.75 w-3.75', iconBase, spinning && 'animate-[spin_0.5s_ease-in-out]')}
-        aria-hidden
-        onAnimationEnd={() => setSpinning(false)}
-      />
-    </HeaderButton>
+    </Popover.Root>
   );
 };

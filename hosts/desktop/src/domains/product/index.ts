@@ -56,9 +56,9 @@ export { useOfflineCacheSize, useOfflineCacheStatus } from './product/executable
 export { commitmentUseCase } from './$usecase/commitment';
 export { onProductModalityOpenedSideEffect, updatesUseCase } from './$usecase/updates';
 
-export type { AppListing } from '@parity/browse-sdk';
-export { browseService } from './browse/service';
-export { usePublishedAppListings, usePublishedWidgetListings } from './browse/hooks';
+export type { CatalogListing, CatalogSnapshot } from './catalog/types';
+export { catalogService } from './catalog/service';
+export { useCatalogListings } from './catalog/hooks';
 
 export { dotNsService } from './dotns/service';
 export { isLocalhostUrl, normalizeLocalhostUrl } from './dotns/service';
@@ -103,9 +103,31 @@ export {
   useWatchGrantedPatterns,
   useWatchProductPermissions,
 } from './$usecase/permissions.hooks';
-export type { GrantedAccountAccess, GrantedPattern, PermissionsAdapter, ProductPermissionEntry } from './permissions/types';
-export { publishedAppListingsResource, publishedWidgetListingsResource } from './browse/resource';
+export type {
+  GrantedAccountAccess,
+  GrantedPattern,
+  GrantedPermissionId,
+  PermissionsAdapter,
+  ProductPermissionEntry,
+} from './permissions/types';
+export { catalogListingsResource } from './catalog/resource';
 export { dotNsTldResource } from './dotns/resource';
 export { executableCacheResource } from './product/executable-cache/resource';
 export { liveExecutableResource } from './product/manifest/resource';
 export { chainResolveResource } from './product/resource';
+
+// The user's Pocket collection: the cards a product offers and the user added.
+export type { PocketCardDefinition } from './pocket/schemas';
+export type {
+  PocketCardEntry,
+  PocketCardOffer,
+  PocketCardOfferOutcome,
+  PocketCardSide,
+  PocketFaceKey,
+  PocketFacePreviewResult,
+  PocketLink,
+} from './pocket/types';
+export { pocketService } from './pocket/service';
+export { pocketUseCase } from './$usecase/pocket';
+export { useKeptPocketFace, usePocketCards } from './pocket/hooks';
+export { useAddPocketCard, usePreviewPocketFace, useRemovePocketCard } from './$usecase/pocket.hooks';

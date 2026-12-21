@@ -137,8 +137,8 @@ export class MyPage {
 
   async clickMyButton() {
     await expect(this.myButton).toBeVisible({ timeout: DEFAULT_TIMEOUT });
-    // HeaderButton doesn't forward rest props, so testid is on a wrapper div
-    await this.myButton.locator('button').click();
+    // A local control (Button, IconButton, SegmentedControl.Item) carries the testid on the control itself.
+    await this.myButton.click();
   }
 }
 ```
@@ -160,16 +160,14 @@ export const TEST_IDS = {
 } as const;
 ```
 
-`HeaderButton` and some `@novasamatech/tr-ui` components don't forward rest props. Wrap with a `<div>`:
+The local controls in `@/shared/components` (`Button`, `IconButton`, `SegmentedControl.Item` through `testId`) put the test id on the control itself:
 
 ```tsx
 import { TEST_IDS } from '@/shared/test-ids';
 
-<div data-testid={TEST_IDS.myButton}>
-  <HeaderButton variant="icon" onClick={handleClick}>
-    <Icon />
-  </HeaderButton>
-</div>;
+<IconButton data-testid={TEST_IDS.myButton} label="My action" onClick={handleClick}>
+  <Icon />
+</IconButton>;
 ```
 
 ### 5. Screenshots
@@ -325,7 +323,7 @@ import { seedProducts, seedAddressBarRecents, seedDashboardWidget, seedDashboard
 await seedProducts(page, [{ baseName: named('coinflipgame03') }, { baseName: named('x'), withWidget: false }]);
 await seedAddressBarRecents(page, [named('coinflipgame03')]); // address-bar + new-tab recents
 await seedDashboardWidget(page, named('x')); // single product-widget card on `main`
-await seedDashboardPages(page, [named('a'), named('b')]); // one card per page → ≥2 pages (pagination)
+await seedDashboardPages(page, [named('a'), named('b')]); // seeds a layout saved before the board, one card per page
 await seedRemoteUrlPermission(page, 'localhost:51221', 'https://example.com/'); // Open-External-URL grant
 ```
 
@@ -433,8 +431,9 @@ peer, timestamp, content: {type:'text', text}, status, lastUpdate }`. A message
 - **Allure tags in .feature files** — control report hierarchy, not file paths
 - **`@allure.id:<n>` links a scenario to TestOps plan 900** — scenario name = `TC-x.y.z <title>`, one id per scenario (see writing-tests "Linking a scenario to its TestOps case" and the case map in `docs/regression-testplan-900-cases.md`)
 - **`@manual-permissions` tag** — opts out of the renderer-side permission/alias dialog auto-approver (see writing-tests section 6). Use only when the test asserts on the dialog itself
+- **`@narrow-window` tag** — a scenario that resizes the shared authenticated window carries it; its tagged `After` hook in `e2e/steps/dashboard-auth.steps.ts` restores the window's bounds, which every later scenario of the worker would otherwise inherit
 - **`suiteTitle: false`** in Allure config — suite names come only from Gherkin tags
-- **Sign-in drives a local `truapi-host`, not a service.** The app publishes its pairing deeplink as a `data-pairing-deeplink` attribute on the onboarding QR container (`src/features/onboarding/ui/OnboardingScreen.tsx`, AUTOTEST-gated — the attribute is absent entirely outside autotest). `OnboardingPage.pairingDeeplink()` reads it and hands it to `SigningHost.pair()`, which spawns `truapi-host signing-host --serve --deeplink …`. Install the CLI with the installer in `.env.example`; override the binary with `TRUAPI_HOST_BIN` to test an unreleased fix.
+- **Sign-in drives a local `truapi-host`, not a service.** The app publishes its pairing deeplink as a `data-pairing-deeplink` attribute on the onboarding QR container (`src/features/onboarding/ui/PairingCard.tsx`, AUTOTEST-gated — the attribute is absent entirely outside autotest). `OnboardingPage.pairingDeeplink()` reads it and hands it to `SigningHost.pair()`, which spawns `truapi-host signing-host --serve --deeplink …`. A fresh app opens on the onboarding intro, and `OnboardingPage.reachSignIn()` (called by `waitForQrCode` and `skipOnboarding`) clicks Continue through it to the sign-in step. Install the CLI with the installer in `.env.example`; override the binary with `TRUAPI_HOST_BIN` to test an unreleased fix.
 - **Signer identities are addressed by directory, not by name.** Each slot is one `--base-path` under `.truapi-host/` (override with `TRUAPI_HOST_BASE_PATH`): `<project>-w<parallelIndex>/` for the worker-scoped fixtures, and `chatpair-w<slot><a|b>/` for the two-client chat pair. `--session` never selects an identity: it is passed only on a slot with no identity yet (`slotHasIdentity`), to name that identity's fresh base. On a provisioned slot it is omitted and the CLI restores the session on disk — passing a new base there would mint a second identity every run. A directory is a thing this harness owns outright. **Each slot directory holds a plaintext 0600 mnemonic — the tree is gitignored and must stay that way.**
 - **`setup-signers` warms the slots before the tests.** It runs `--serve` against each slot the invoked projects will claim and stops once the host reports ready; starting the host is the only thing that provisions. On a warm tree a slot restores in seconds, on a cold one it pays an on-chain attestation that would otherwise land inside a test's timeout. `E2E_SIGNER_PROJECTS` (set by the per-project npm scripts) scopes which slots get warmed — warming all of them on `npm run test:e2e:auth` would attest identities the run never touches, each one spending a chain attestation and a daily allowance slot. `E2E_PROVISION_CONCURRENCY` (default 4) bounds how many attest at once. **A slot that fails to warm does not fail the setup** — it is logged and annotated, and provisions inside the first test that claims it; one chain-side attestation flake must not block a whole project.
 - **Every identity is minted under its own username base.** `--session` on a slot with no identity takes a _base_ (truapi-host 0.25 removed `--lite-username-prefix`; with no `--session` a fresh slot falls back to the CLI's shared `headless` base), and a base is a finite chain-level pool: the identity backend answers `EXHAUSTED` once its 99 discriminators are owned, and equally once the bare name is owned or its reservation queue (capacity 10) is full. `truapi-host` turns anything but `AVAILABLE` into `lite username "<base>" is taken` and refuses to provision, which stops every slot at once — one fixed base did exactly that on 2026-09-17 across all four signer-backed projects. `freshLiteUsernameBase()` (`e2e/helpers/signing-host.ts`) mints `truapitest` + 10 random letters per call, so no two identities share a pool; the stem keeps registrations attributable. **Never reintroduce a shared constant base.**

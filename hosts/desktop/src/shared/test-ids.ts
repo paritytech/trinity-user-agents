@@ -10,12 +10,36 @@ export const TEST_IDS = {
   onboardingSkip: 'onboarding-skip',
   onboardingCompletingPairing: 'onboarding-completing-pairing',
   onboardingPairingError: 'onboarding-pairing-error',
+  onboardingStep: 'onboarding-step',
+  onboardingContinue: 'onboarding-continue',
+  onboardingSkipIntro: 'onboarding-skip-intro',
 
   // Top Bar
   quickChatButton: 'quick-chat-button',
   quickChatPopover: 'quick-chat-popover',
   quickChatExpandButton: 'quick-chat-expand-button',
   chatSyncStatusBanner: 'chat-sync-status-banner',
+  pocketButton: 'pocket-button',
+  pocketPopover: 'pocket-popover',
+  pocketCard: 'pocket-card',
+  networkStatusButton: 'network-status-button',
+  networkPanel: 'network-panel',
+  networkStatusDot: 'network-status-dot',
+  networkChainList: 'network-chain-list',
+  networkOtherChainList: 'network-other-chain-list',
+  networkOtherChains: 'network-other-chains',
+  networkOtherChainsSummary: 'network-other-chains-summary',
+  networkChainRow: 'network-chain-row',
+  networkChainRowName: 'network-chain-row-name',
+  networkChainRowStatus: 'network-chain-row-status',
+  networkChainRowDetail: 'network-chain-row-detail',
+  networkChainRowPeers: 'network-chain-row-peers',
+  networkChainRowBlock: 'network-chain-row-block',
+  networkChainMark: 'network-chain-mark',
+  networkBlockStrip: 'network-block-strip',
+  networkBlockBar: 'network-block-bar',
+  networkBlockStub: 'network-block-stub',
+  networkBlockPending: 'network-block-pending',
 
   // Input modality spotlight surface
   inputModalitySurface: 'input-modality-surface',
@@ -77,19 +101,21 @@ export const TEST_IDS = {
   signReviewContinueButton: 'sign-review-continue-button',
 
   // Permission dialogs
-  // `RemotePermissionRequestDialog` is the app's single permission surface: it answers
-  // both the core's device/remote prompt and the host's own remote-URL interception.
-  // Deny, allow-once and allow-always are always rendered.
+  // `RemotePermissionRequestDialog` (the `permissionDialog*` ids) answers the core's device/remote
+  // prompt and the host's own remote-URL interception, always with Deny, Allow Once and Always Allow.
+  // The review modals carry their own ids; identity disclosure and account access also offer Always Allow.
   permissionDialogAllowAlways: 'permission-dialog-allow-always',
   permissionDialogAllowOnce: 'permission-dialog-allow-once',
   permissionDialogDeny: 'permission-dialog-deny',
   accountAccessDialog: 'account-access-dialog',
   accountAccessAllow: 'account-access-allow',
+  accountAccessAllowAlways: 'account-access-allow-always',
   productSubtreeDialog: 'product-subtree-dialog',
   productSubtreeAllow: 'product-subtree-allow',
   aliasPermissionAllow: 'alias-permission-allow',
   aliasPermissionDialog: 'alias-permission-dialog',
   identityDisclosureAllow: 'identity-disclosure-allow',
+  identityDisclosureAllowAlways: 'identity-disclosure-allow-always',
   identityDisclosureDialog: 'identity-disclosure-dialog',
   proofPermissionAllow: 'proof-permission-allow',
   proofPermissionDialog: 'proof-permission-dialog',
@@ -102,11 +128,9 @@ export const TEST_IDS = {
 
   // User Manager
   userButton: 'user-button',
-  userConnectionStatus: 'user-connection-status',
   userLogoutButton: 'user-logout-button',
   userDisplayName: 'user-display-name',
   userSettingsAction: 'user-settings-action',
-  userPopoverBanner: 'user-popover-banner',
 
   // Navigation
   homeButton: 'home-button',
@@ -116,23 +140,22 @@ export const TEST_IDS = {
   // Dashboard Toolbar
   dashboardEditModeToggle: 'dashboard-edit-mode-toggle',
   dashboardAddWidgetButton: 'dashboard-add-widget-button',
-  dashboardPaginationTab: 'dashboard-pagination-tab',
-  dashboardPager: 'dashboard-pager',
 
   // Dashboard layout & cards
   dashboardGrid: 'dashboard-grid',
   dashboardEmptyState: 'dashboard-empty-state',
   dashboardEmptyStateAddWidget: 'dashboard-empty-state-add-widget',
   dashboardProductWidget: 'dashboard-product-widget',
-  dashboardFavoritesFolder: 'dashboard-favorites-folder',
   dashboardFavoriteIcon: 'dashboard-favorite-icon',
   dashboardFavoritesViewMore: 'dashboard-favorites-view-more',
+  dashboardFavoritesRow: 'dashboard-favorites-row',
+  dashboardFavoriteMenuTrigger: 'dashboard-favorite-menu-trigger',
+  dashboardFavoriteRemove: 'dashboard-favorite-remove',
   dashboardWidgetMenuTrigger: 'dashboard-widget-menu-trigger',
   dashboardWidgetMenuRemove: 'dashboard-widget-menu-remove',
   dashboardWidgetFullscreenButton: 'dashboard-widget-fullscreen-button',
 
   // Favorites (fullscreen SPA)
-  favoritesWidgetFullscreenButton: 'favorites-widget-fullscreen-button',
   favoritesFullscreen: 'favorites-fullscreen',
   favoritesSearchInput: 'favorites-search-input',
   favoritesCard: 'favorites-card',
@@ -212,9 +235,6 @@ export const TEST_IDS = {
   contactSearchInput: 'contact-search-input',
   contactResultItem: 'contact-result-item',
   chatSearchEntryButton: 'chat-search-entry-button',
-  contactSearchMessageItem: 'contact-search-message-item',
-  contactSearchRecentItem: 'contact-search-recent-item',
-  contactSearchClearRecent: 'contact-search-clear-recent',
   contactSearchNoResults: 'contact-search-no-results',
 
   // Product Actions Menu
@@ -232,7 +252,6 @@ export const TEST_IDS = {
   offlineAccessUpdateButton: 'offline-access-update-button',
 
   // Browser tabs
-  tabHoverVersionPin: 'tab-hover-version-pin',
   browserTabStrip: 'browser-tab-strip',
   tabHoverCard: 'tab-hover-card',
   tabHoverRam: 'tab-hover-ram',
@@ -248,7 +267,6 @@ export const TEST_IDS = {
 
   // Permission settings
   permissionRow: 'permission-row',
-  permissionResetButton: 'permission-reset-button',
 
   // Custom Chains settings
   customChainsEndpointInput: 'custom-chains-endpoint-input',
@@ -262,9 +280,7 @@ export const TEST_IDS = {
   callVideoButton: 'call-video-button',
 
   // Network connection settings
-  networkConnectionPreference: 'network-connection-preference',
   networkConnectionChainRow: 'network-connection-chain-row',
-  networkConnectionChainTabs: 'network-connection-chain-tabs',
   productLoadNotice: 'product-load-notice',
   productLoadReloadButton: 'product-load-reload-button',
   productLoadSwitchButton: 'product-load-switch-button',

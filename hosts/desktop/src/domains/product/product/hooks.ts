@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 
 import { dependentRead, useRead } from '@/shared/hooks';
 import { nonNullable } from '@/shared/utils';
 import { useActiveEnvironment } from '@/domains/application';
 import { useDotNsTld } from '../dotns/hooks';
+import { isLocalhostUrl } from '../dotns/service';
 
 import { chainResolveCacheKey, chainResolveResource, productsResource } from './resource';
 import { type Product } from './types';
@@ -27,6 +28,9 @@ function useChainResolvedProduct(identifier: Nullable<string>) {
   const params = identifier && environment && tldSettled ? { identifier, environment, tld: tld.data } : null;
   const key = params ? chainResolveCacheKey(params.environment, params.identifier, params.tld) : null;
 
+  // The same projection object for an unchanged entry lets `useRead` skip the render.
+  const projectionRef = useRef<ChainProjection | null>(null);
+
   const result = useRead(chainResolveResource, {
     params,
     // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- narrowing null to typed defaultValue
@@ -38,7 +42,15 @@ function useChainResolvedProduct(identifier: Nullable<string>) {
     map: (cache, { environment: env, identifier: id, tld: suffix }) => {
       const entryKey = chainResolveCacheKey(env, id, suffix);
 
-      return entryKey in cache ? { key: entryKey, product: cache[entryKey] ?? null } : undefined;
+      if (!(entryKey in cache)) return undefined;
+
+      const product = cache[entryKey] ?? null;
+      const previous = projectionRef.current;
+      if (previous?.key === entryKey && previous.product === product) return previous;
+
+      projectionRef.current = { key: entryKey, product };
+
+      return projectionRef.current;
     },
   });
 
@@ -94,7 +106,9 @@ export function useDisplayedProduct(productId: Nullable<string>): { data: Produc
   // Resolve from chain only for identifiers with no committed row — committed
   // products are served from the live DB above and never enter the chain cache,
   // so the two reads can't duplicate or diverge.
-  const chainIdentifier = persistedPending || nonNullable(persisted) ? null : productId;
+  // A localhost id is never on chain.
+  const chainIdentifier =
+    persistedPending || nonNullable(persisted) || (nonNullable(productId) && isLocalhostUrl(productId)) ? null : productId;
   const chain = useChainResolvedProduct(chainIdentifier);
   // Committing a product drops its chain entry a render before the live DB row arrives.
   // The product stays in `data` meanwhile, but no read stands behind it, so the gap

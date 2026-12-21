@@ -1,26 +1,14 @@
-import { Maximize2, MessageCircle } from 'lucide-react';
 import { FormattedMessage } from 'react-intl';
 
-import LastChatsIcon from '@/shared/assets/images/header/last-chats.svg?jsx';
 import { Sidebar } from '@/shared/components';
 import { createFeature } from '@/shared/feature';
+import { Maximize2Icon, MessageCircleIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
-import { type ContentCardPayload, cardsUseCase, foldersUseCase } from '@/domains/application';
-import { persistentSlot, topBarTrailingSlot } from '@/features/app-shell';
-import {
-  addressBarProductLeadingSlot,
-  resolveAddressBarProductIconTransformer,
-  tabContentSlot,
-  tabHoverSlot,
-} from '@/features/browser';
-import {
-  type AddableDashboardCard,
-  buildNativeDashboardCard,
-  dashboardCardSDK,
-  widgetTopbarActionButtonClass,
-  widgetTopbarActionVisibilityClass,
-} from '@/features/dashboard';
+import { type DashboardCardPayload, cardsUseCase, favoritesUseCase } from '@/domains/application';
+import { persistentSlot, topBarCenterLeadingSlot } from '@/features/app-shell';
+import { addressBarProductLeadingSlot, resolveAddressBarProductIconTransformer, tabContentSlot } from '@/features/browser';
+import { type AddableDashboardCard, WidgetTopbarAction, buildNativeDashboardCard, dashboardCardSDK } from '@/features/dashboard';
 import { productActionsMenuItemsSlot } from '@/features/product-actions-menu';
 import { settingsPreferencesNavSlot } from '@/features/settings';
 
@@ -32,7 +20,6 @@ import { ChatFavoriteOpenBinding } from './ui/ChatFavoriteOpenBinding';
 import { ChatHeaderButton } from './ui/ChatHeaderButton';
 import { ChatTabBinding } from './ui/ChatTabBinding';
 import { ChatTabContent } from './ui/ChatTabContent';
-import { ChatTabHover } from './ui/ChatTabHover';
 import { ChatWidgetContent } from './ui/ChatWidgetContent';
 import { ProceedInChatMenuItem } from './ui/ProceedInChatMenuItem';
 
@@ -40,7 +27,7 @@ export const chatFeature = createFeature({
   name: 'chat/implementation',
 });
 
-chatFeature.inject(topBarTrailingSlot, {
+chatFeature.inject(topBarCenterLeadingSlot, {
   order: 0,
   render: () => <ChatHeaderButton />,
 });
@@ -51,7 +38,7 @@ chatFeature.inject(settingsPreferencesNavSlot, {
     const { t } = useTranslation();
 
     return (
-      <Sidebar.Item icon={<MessageCircle />} to="/settings/chats">
+      <Sidebar.Item icon={<MessageCircleIcon />} to="/settings/chats">
         {t('feature.chat.settings.title')}
       </Sidebar.Item>
     );
@@ -64,17 +51,15 @@ chatFeature.inject(addressBarProductLeadingSlot, {
 });
 
 // Chat is native (no product row → no favicon), so it supplies its own address-bar
-// leading icon: a filled chat bubble tinted with the URL text color for both themes.
+// leading icon: a chat bubble tinted with the URL text color for both themes.
 chatFeature.inject(resolveAddressBarProductIconTransformer, ({ productId }) =>
   productId === CHAT ? <ChatAddressBarIcon /> : null,
 );
 
-// Two-tone tile authored for light theme (dark tile, white bubble); invert it in
-// dark theme so it flips with the theme like the Favourites/Settings icons.
-const CHAT_TOPBAR_ICON = <LastChatsIcon className="size-6 dark:invert" aria-hidden />;
+const CHAT_TOPBAR_ICON = <MessageCircleIcon className="size-4 text-chrome-text" />;
 
 /** Icon slot content for add-widget sidebar/modal — parent components constrain size. */
-const CHAT_ADD_WIDGET_ICON = <MessageCircle className="size-full" aria-hidden />;
+const CHAT_ADD_WIDGET_ICON = <MessageCircleIcon className="size-full" />;
 const CHAT_LABEL = <FormattedMessage id="feature.chat.widgetTitle" />;
 
 const chatAddableEntry: AddableDashboardCard = {
@@ -94,7 +79,7 @@ const chatAddableEntry: AddableDashboardCard = {
     sizeVariants: ['small', 'medium', 'large'],
   },
   createCard: () => ({
-    payload: { kind: CHAT_CARD_KIND } satisfies ContentCardPayload,
+    payload: { kind: CHAT_CARD_KIND } satisfies DashboardCardPayload,
     gridSize: { w: 1, h: 4 },
   }),
 };
@@ -104,18 +89,13 @@ const ChatFullscreenAction = () => {
   const openChatTab = useOpenChatTab();
 
   return (
-    <span className={widgetTopbarActionVisibilityClass}>
-      <button
-        type="button"
-        data-testid={TEST_IDS.chatWidgetFullscreenButton}
-        aria-label={t('common.aria.openFullscreen')}
-        className={widgetTopbarActionButtonClass}
-        onClick={openChatTab}
-        onMouseDown={event => event.stopPropagation()}
-      >
-        <Maximize2 className="size-4" aria-hidden />
-      </button>
-    </span>
+    <WidgetTopbarAction
+      data-testid={TEST_IDS.chatWidgetFullscreenButton}
+      label={t('common.aria.openFullscreen')}
+      onClick={openChatTab}
+    >
+      <Maximize2Icon />
+    </WidgetTopbarAction>
   );
 };
 
@@ -131,13 +111,12 @@ dashboardCardSDK(chatFeature, {
   add: request => {
     if ('product' in request || request.kind !== CHAT_CARD_KIND) return null;
     return request.size.w === 1 && request.size.h === 1
-      ? foldersUseCase.addToFavorites(request.entry.gridId)
+      ? favoritesUseCase.addToFavorites(request.entry.gridId)
       : cardsUseCase.addCardToLayout(buildNativeDashboardCard(request.entry, request.size));
   },
 });
 
 chatFeature.inject(tabContentSlot, ({ tab, isActive }) => (tab.type === CHAT ? <ChatTabContent isActive={isActive} /> : null));
-chatFeature.inject(tabHoverSlot, ({ tab }) => (tab.type === CHAT ? <ChatTabHover /> : null));
 chatFeature.inject(persistentSlot, () => <ChatTabBinding />);
 chatFeature.inject(persistentSlot, () => <ChatFavoriteOpenBinding />);
 chatFeature.inject(productActionsMenuItemsSlot, {

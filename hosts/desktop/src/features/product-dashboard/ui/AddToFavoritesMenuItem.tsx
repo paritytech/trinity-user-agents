@@ -1,5 +1,4 @@
-import { Star } from 'lucide-react';
-
+import { StarIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
 import { useFavoriteProductIds } from '@/domains/application';
@@ -13,13 +12,13 @@ type Props = {
 };
 
 // Favorites toggle shown for products without a widget executable, where there
-// is no widget to place on the dashboard. Adding stores the product as a 1×1
-// icon in the Favorites folder; the label flips to "Remove" once it is there.
+// is no widget to place on the dashboard. Adding stores the product in the
+// favourites; the label flips to "Remove" once it is there.
 //
 // Adding goes through `addProductToDashboard` at size 1×1 rather than
 // `addToFavorites` directly: the product may still be transient
-// (browsed but not committed), and the folder grid renders only persisted
-// products — so the icon must be committed before its id is filed into the folder.
+// (browsed but not committed), and the favourites row renders only persisted
+// products — so the icon must be committed before its id is added to the favourites.
 export const AddToFavoritesMenuItem = ({ product, closeMenu }: Props) => {
   const { t } = useTranslation();
   const { data: favoriteProductIds } = useFavoriteProductIds();
@@ -29,7 +28,7 @@ export const AddToFavoritesMenuItem = ({ product, closeMenu }: Props) => {
 
   return (
     <MenuItem
-      icon={<Star className={cnTw('size-4', isFavorite && 'fill-current')} aria-hidden strokeWidth={1.75} />}
+      icon={<StarIcon className={cnTw('size-4', isFavorite && 'fill-current')} strokeWidth={1.75} />}
       label={isFavorite ? t('feature.dashboard.menu.removeFromFavorites') : t('feature.dashboard.menu.addToFavorites')}
       onSelect={async () => {
         closeMenu();

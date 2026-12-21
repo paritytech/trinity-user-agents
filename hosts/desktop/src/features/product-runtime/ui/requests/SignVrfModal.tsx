@@ -1,5 +1,6 @@
 import { type SignVrfReview } from '@parity/truapi-host';
 
+import { Dialog, SurfaceHeader } from '@/shared/components';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { productRuntimeService } from '../../service';
@@ -35,27 +36,25 @@ export const SignVrfModal = ({ review, onDecide }: Props) => {
       <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-6" data-testid={TEST_IDS.signVrfDialog}>
         <RequestProductHeader identifier={review.callingProductId} />
 
-        <div className="pt-2">
-          <ProductRequestDialog.Title>
+        <SurfaceHeader.Root>
+          <Dialog.Title>
             {t('widget.productContainerBinding.signVrf.title', { requestingIdentifier: review.callingProductId })}
-          </ProductRequestDialog.Title>
-          <p className="mt-2 text-base leading-6 text-fg-primary">{t('widget.productContainerBinding.signVrf.subtitle')}</p>
-        </div>
+          </Dialog.Title>
+          <Dialog.Description>{t('widget.productContainerBinding.signVrf.subtitle')}</Dialog.Description>
+        </SurfaceHeader.Root>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto">
           <RequestSummaryCard>
             <div className="flex items-start justify-between gap-3">
-              <span className="text-base leading-6 text-fg-secondary">{t('widget.productContainerBinding.signVrf.account')}</span>
-              <span className="max-w-[65%] truncate font-mono text-base leading-6 text-fg-primary">
+              <span className="text-base text-chrome-muted">{t('widget.productContainerBinding.signVrf.account')}</span>
+              <span className="max-w-[65%] truncate font-mono text-base text-chrome-text">
                 {productRuntimeService.formatProductAccount(account)}
               </span>
             </div>
 
-            <div className="border-t border-stroke-primary" role="separator" />
+            <div className="border-t border-chrome-line" role="separator" />
 
-            <span className="text-base leading-6 text-fg-secondary">
-              {t('widget.productContainerBinding.signVrf.transcript')}
-            </span>
+            <span className="text-base text-chrome-muted">{t('widget.productContainerBinding.signVrf.transcript')}</span>
             <RequestTranscriptBlock>
               <RequestTranscriptRow
                 label={t('widget.productContainerBinding.signVrf.transcriptLabel')}

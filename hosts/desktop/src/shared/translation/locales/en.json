@@ -22,7 +22,9 @@
       "all": "All",
       "electronics": "Electronics",
       "fashion": "Fashion",
-      "downloadLogs": "Download Logs"
+      "downloadLogs": "Download Logs",
+      "copied": "Copied",
+      "copyFailed": "Copy failed"
     },
     "label": {
       "signer": "Signer",
@@ -71,7 +73,6 @@
         "title": "No results",
         "description": "Try to adjust your search."
       },
-      "openFullscreenAria": "Open Favorites",
       "addAria": "Add to Favorites",
       "removeAria": "Remove from Favorites",
       "addDialog": {
@@ -114,6 +115,7 @@
       "newTab": "New tab",
       "newTabPrompt": "Enter {tld} address",
       "closeTab": "Close tab",
+      "tabsAria": "Open tabs",
       "signTransaction": "Sign transaction",
       "signingRequestTitle": "{call} signing request",
       "operationTitle": {
@@ -189,28 +191,14 @@
       "clearRecent": "Clear"
     },
     "userManager": {
-      "connectionStatus": {
-        "connected": "Connected",
-        "reconnecting": "Reconnecting…",
-        "offline": "You are offline",
-        "noConnection": "Not connected — click to sign in"
-      },
       "aria": {
         "account": "Account",
         "connectAccount": "Connect account"
       },
-      "banner": {
-        "connectedTitle": "Connected to {networkName}",
-        "connectedSubtitle": "Desktop paired with Mobile",
-        "reconnectingTitle": "Reconnecting to {networkName}…",
-        "reconnectingSubtitle": "Attempting to reach the node again",
-        "offlineTitle": "You're offline",
-        "offlineSubtitle": "Check internet connection and try again",
-        "noConnectionTitle": "Not connected",
-        "noConnectionSubtitle": "Log in to pair your account"
-      },
       "popover": {
-        "settings": "Settings"
+        "settings": "Settings",
+        "signedIn": "Signed in",
+        "signedOut": "Not signed in"
       }
     },
     "chat": {
@@ -235,12 +223,21 @@
       "searchMessages": "Messages",
       "sayHelloOptional": "Say hello... (optional)",
       "sending": "Sending...",
+      "composer": {
+        "send": "Send"
+      },
       "sendRequest": "Send Request",
       "search": "Search",
+      "inChatSearch": {
+        "placeholder": "Search in chat...",
+        "noMatches": "No matching messages"
+      },
       "noResults": "No results found for \"{query}\"",
       "results": "Results ({count})",
       "recent": "Recent",
       "clear": "Clear",
+      "moreReactions": "More reactions",
+      "messageActions": "Message actions",
       "contacts": "Contacts",
       "noMessages": "No Messages Yet",
       "thisIsChat": "This is a chat",
@@ -311,8 +308,6 @@
         "tabApps": "Apps",
         "groupChatsAndContacts": "Chats and contacts",
         "groupMessages": "Messages",
-        "recent": "Recent",
-        "clear": "Clear",
         "appsComingSoon": "App search is coming soon",
         "noResultsTitle": "No results",
         "noResultsHint": "Try to adjust your search"
@@ -374,6 +369,17 @@
           "tapToCallBack": "Tap to call back",
           "tapToCallAgain": "Tap to call again"
         }
+      },
+      "searchPrevious": "Previous match",
+      "searchNext": "Next match",
+      "roomActions": "Chat actions",
+      "scroll": {
+        "toBottom": "Scroll to latest",
+        "toReaction": "Scroll to reaction",
+        "region": "Messages"
+      },
+      "reactions": {
+        "you": "You"
       }
     },
     "productActionsMenu": {
@@ -381,10 +387,6 @@
       "openSettings": "Open settings"
     },
     "onboarding": {
-      "logoText": "Products for people",
-      "mainText": "Login to Explore Polkadot",
-      "description": "Use your camera to Log in",
-      "phoneHint": "This will open the Polkadot App",
       "errorTitle": "Authentication Error",
       "error": "Something went wrong during authentication",
       "errorNoFreeSlotsTitle": "Limit Reached",
@@ -408,14 +410,101 @@
           "title": "Your account is still being set up",
           "subtitle": "Please try again later"
         }
+      },
+      "networkLabel": "Network",
+      "continue": "Continue",
+      "skipIntro": "Skip",
+      "waitingForCode": "Waiting for a code",
+      "pairingCode": "Pairing code",
+      "welcome": {
+        "title": "People and products, in one safe place.",
+        "description": "Polkadot Desktop brings products to you in whatever form fits, lets you talk securely with people and with products, and keeps every product in a space of its own.",
+        "products": {
+          "label": "Products in every form",
+          "description": "An app, a widget, a chat, a helper in the background"
+        },
+        "chat": {
+          "label": "Secure chat",
+          "description": "With your contacts and with products"
+        },
+        "safety": {
+          "label": "Safe by design",
+          "description": "Each product uses only what you allow"
+        }
+      },
+      "modalities": {
+        "title": "One product, many forms.",
+        "description": "An app isn’t stuck in one window. The same product can open full size, sit on your dashboard, talk to you in chat or work in the background.",
+        "app": {
+          "label": "As an app",
+          "description": "Full size, in a tab of its own"
+        },
+        "widget": {
+          "label": "As a widget",
+          "description": "At a glance on your dashboard"
+        },
+        "chat": {
+          "label": "In a chat",
+          "description": "Talk to it like a contact"
+        },
+        "background": {
+          "label": "In the background",
+          "description": "Keeps working when it isn’t open"
+        }
+      },
+      "chat": {
+        "title": "Talk securely, to people and to products.",
+        "description": "Every conversation is end-to-end encrypted. Message a friend or ask a product for something, in the same place.",
+        "people": {
+          "label": "People",
+          "description": "Messages and calls with your contacts"
+        },
+        "products": {
+          "label": "Products",
+          "description": "Chat with a product the way you chat with a friend"
+        }
+      },
+      "isolation": {
+        "title": "Every product runs in its own space.",
+        "description": "A product can’t use your device, act on chain or learn who you are on its own. It has to ask, and you can change your answer any time in Settings.",
+        "device": {
+          "label": "Your device",
+          "description": "Camera, microphone, location and more"
+        },
+        "chain": {
+          "label": "On-chain actions",
+          "description": "Sending transactions and reading your balance"
+        },
+        "identity": {
+          "label": "Who you are",
+          "description": "Your username, shared only if you allow it"
+        },
+        "signing": {
+          "label": "Signing",
+          "description": "Every transaction is approved on your phone"
+        }
+      },
+      "appearance": {
+        "title": "But first, make it feel like yours.",
+        "description": "Pick a theme and when it turns dark. You can change both later in Settings."
+      },
+      "signIn": {
+        "title": "Sign in with your phone.",
+        "description": "Scan the code with the Polkadot App. Your keys stay on your phone, and every transaction comes to you there to approve.",
+        "openApp": "Open the Polkadot App",
+        "tapScan": "Tap Scan",
+        "pointCamera": "Point the camera at the code"
+      },
+      "restart": {
+        "title": "Onboarding",
+        "hint": "Shows the intro again from its first step. You stay signed in.",
+        "action": "Restart onboarding"
       }
     },
     "dashboard": {
       "title": "Dashboard",
       "toolbar": {
-        "ariaLabel": "Dashboard actions",
-        "pagesLabel": "Dashboard pages",
-        "switchToPage": "Switch to page {number}"
+        "ariaLabel": "Dashboard actions"
       },
       "menu": {
         "addToFavorites": "Add to Favorites",
@@ -441,6 +530,7 @@
         "add": "Add",
         "open": "Open",
         "noSupportedSizes": "The widget doesn't have supported sizes for adding.",
+        "loadingSizes": "Loading sizes…",
         "searchPlaceholder": "Enter {tld} address to find apps",
         "searchAriaLabel": "Search apps",
         "cards": {
@@ -451,10 +541,6 @@
           "chat": {
             "title": "Chat widget",
             "description": "Quick access to your chats"
-          },
-          "favorites": {
-            "title": "Favorites",
-            "description": "Folder for your favorite product shortcuts"
           }
         },
         "toast": {
@@ -478,12 +564,7 @@
         "deleteWidget": "Delete widget"
       },
       "favorites": {
-        "title": "Favorites",
-        "removeFolder": "Remove Folder",
         "removeProduct": "Remove",
-        "empty": "No favorites yet",
-        "emptyPlaceholder": "Save your favorite apps for quick access",
-        "browseApps": "Browse Apps",
         "viewMore": "View more"
       },
       "empty": {
@@ -494,12 +575,13 @@
         "sizeLabel": "Size",
         "sizeSmall": "Small",
         "sizeMedium": "Medium",
+        "sizeThreeQuarters": "3/4",
         "sizeLarge": "Large",
-        "sizeHorizontal": "Horizontal",
         "cleanup": "Cleanup Dashboard",
         "reload": "Reload widget",
         "removeWidget": "Remove Widget"
-      }
+      },
+      "home": "Home"
     },
     "ticketApp": {
       "title": "Ticket App",
@@ -535,6 +617,9 @@
         "preferences": "Preferences",
         "privacy": "Privacy & Security",
         "development": "Development"
+      },
+      "application": {
+        "title": "Application"
       }
     },
     "themeToggle": {
@@ -597,6 +682,8 @@
       "forgetApp": "Forget App",
       "requestedPermissions": "Requested permissions",
       "noPermissions": "No permissions requested",
+      "askIsDefault": "Ask is the default",
+      "permissionAccess": "{permission} access",
       "toast": {
         "appReset": "{productName} has been reset",
         "cacheCleared": "{productName} cache cleared"
@@ -610,22 +697,25 @@
         "description": "This will clear all site data and reset permissions for {productName}. The tab stays open; everything will reload fresh next time you open it."
       },
       "webDomains": {
-        "dialogTitle": "Manage Web Domains Access for {productName}"
-      },
-      "appPermission": {
-        "title": "{productName} {permission} Access",
-        "description": "These settings control {permission} access for {productName} app and its individual modes",
-        "resetToDefault": "Reset to Default",
-        "noDomainsRequested": "No domains requested yet"
+        "count": "{count, plural, one {# domain} other {# domains}}",
+        "access": "Access to {domain}"
       },
       "aliasPermission": {
         "label": "Alias",
         "description": "Manage cross-app alias access for this app",
-        "contextsLabel": "Alias contexts",
-        "contextsDescription": "Manage access per alias context",
-        "noContextsRequested": "No alias contexts requested yet",
-        "dialogTitle": "Manage Alias Context Access for {productName} App"
-      }
+        "contextCount": "{count, plural, one {# context} other {# contexts}}",
+        "access": "Access for {product}"
+      },
+      "data": {
+        "title": "Data on this device",
+        "cacheLabel": "Cache",
+        "cacheDescription": "Temporary files and locally stored content",
+        "forgetDescription": "Clears all site data and resets permissions"
+      },
+      "noMatch": "No apps match “{query}”",
+      "clearSearch": "Clear search",
+      "allowedPermissions": "Allowed: {permissions}",
+      "morePermissions": "+{count}"
     },
     "productPermissions": {
       "permissionRequest": {
@@ -719,24 +809,24 @@
       "navItem": "Permissions",
       "heading": "Permissions",
       "subheading": "Review and manage app access to features and data",
-      "categoryHeading": "{name}:",
       "appCount": "{count, plural, =0 {No apps} one {# app} other {# apps}}",
       "category": {
         "device": "Device & System Access",
         "onchain": "On-Chain Actions",
         "service": "Access to Services"
       },
-      "status": {
-        "ask": "Ask (Default)",
-        "granted": "Allowed",
-        "denied": "Denied"
+      "statusAction": {
+        "ask": "Ask",
+        "granted": "Allow",
+        "denied": "Deny"
       },
       "detail": {
         "rulesTitle": "Rules & Safeguards",
-        "appsLabel": "Apps:",
+        "appsLabel": "Apps",
         "noApps": "No apps have requested this permission",
         "allowedFor": "Allowed for {modalities}",
-        "appSubtitle": "{baseName} • {allowed}"
+        "appSubtitle": "{baseName} • {allowed}",
+        "accessFor": "{permission} access for {productName}"
       },
       "permission": {
         "Clipboard": {
@@ -1002,6 +1092,9 @@
       "scanPrompt": "Scanned code",
       "scanWillOpen": "This will open {productId}.",
       "scanWillAsk": "This will be asked of the products on this screen.",
+      "scanWillAddPocketCard": "This will add a Pocket card from {productId}.",
+      "scanPocketLinkUnsupported": "This Pocket link isn't supported.",
+      "scanWillOpenPocket": "This will open your Pocket.",
       "scanConfirm": "Continue",
       "scanCancel": "Cancel",
       "scanUnavailable": "This device has no camera available.",
@@ -1107,6 +1200,109 @@
           "title": "Allow this app to access its account?",
           "subtitle": "Fetches this app's account from your paired device"
         }
+      }
+    },
+    "networkStatus": {
+      "title": "Network",
+      "health": {
+        "connected": "Connected",
+        "syncing": "Syncing",
+        "unstable": "Unstable",
+        "offline": "Offline",
+        "unused": "Not in use",
+        "unreachable": "Unreachable"
+      },
+      "role": {
+        "relay": "Relay",
+        "assetHub": "Hub",
+        "bulletin": "Storage",
+        "people": "Identity"
+      },
+      "status": {
+        "noInternet": "No internet",
+        "noEndpoint": "No endpoint",
+        "notInUse": "Not in use",
+        "disconnected": "Disconnected",
+        "syncing": "Syncing",
+        "syncingShare": "Syncing: {percent}%",
+        "connecting": "Connecting",
+        "notProducing": "Not producing blocks",
+        "connected": "Connected",
+        "behind": "Behind",
+        "live": "{word} · Live {percent}% · Block ~{duration}"
+      },
+      "duration": {
+        "seconds": "{seconds}s",
+        "minutes": "{minutes}m {seconds}s"
+      },
+      "otherChains": "Other chains ({count})",
+      "lastBlocks": "Last {count} blocks",
+      "separator": " · ",
+      "strip": {
+        "title": "Last {count} blocks, newest on the right",
+        "label": "{chain}: last {count} blocks, newest on the right"
+      },
+      "block": {
+        "onTime": "{gap}s, on time",
+        "late": "{gap}s, {late}s late",
+        "label": "Block {number}, {delay}",
+        "newest": "#{number, number}"
+      },
+      "peers": {
+        "count": "{count, plural, one {# peer} other {# peers}}",
+        "label": "{chain}: {peers} connected"
+      }
+    },
+    "pocket": {
+      "addCard": {
+        "description": "Add this card from {product} to your Pocket?",
+        "add": "Add",
+        "cancel": "Cancel",
+        "added": "Card added to your Pocket",
+        "addFailed": "The card could not be added. Try again."
+      },
+      "link": {
+        "unknownProduct": "This Pocket link names a product that could not be found",
+        "noCards": "{product} has no Pocket cards",
+        "unknownCard": "{product} has no card named “{card}”",
+        "previewUnavailable": "The card's preview could not be loaded. Try the link again.",
+        "unsupported": "This Pocket link isn't supported",
+        "failed": "This Pocket link could not be opened. Try again."
+      },
+      "widget": {
+        "title": "Pocket",
+        "description": "Cards from your products",
+        "cardTitle": "Pocket widget",
+        "cardDescription": "Your Pocket cards on the dashboard"
+      },
+      "popover": {
+        "title": "Pocket",
+        "emptyTitle": "Your Pocket is empty",
+        "emptyDescription": "Cards you add from products show up here.",
+        "loadFailed": "Your Pocket could not be loaded",
+        "retry": "Try again"
+      },
+      "card": {
+        "unavailable": "This card is no longer available",
+        "loadFailed": "This card could not be loaded",
+        "drawFailed": "This card could not be drawn",
+        "retry": "Try again",
+        "turn": "Turn card",
+        "remove": "Remove card",
+        "removeQuestion": "Remove from Pocket?",
+        "cancel": "Cancel",
+        "confirmRemove": "Remove",
+        "removeFailed": "The card could not be removed. Try again."
+      },
+      "facePreview": {
+        "title": "Pocket face preview",
+        "navTitle": "Pocket faces",
+        "urlLabel": "Face JSON URL",
+        "draw": "Draw",
+        "fetchFailed": "The face could not be fetched",
+        "tooLarge": "The face is larger than 256 KiB",
+        "invalidFace": "This file is not a valid face",
+        "empty": "Enter the URL of a face JSON file and press Draw."
       }
     }
   },

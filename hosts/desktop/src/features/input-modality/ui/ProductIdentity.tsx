@@ -1,5 +1,3 @@
-import { Package } from 'lucide-react';
-
 import { cnTw } from '@/shared/utils';
 import { usePersistedProductById } from '@/domains/product';
 import { ProductIcon } from '@/widgets/ProductIcon';
@@ -32,17 +30,13 @@ export const ProductIdentity = ({ productId, prominent }: Props) => {
   return (
     <span
       className={cnTw(
-        'flex min-w-0 items-center gap-1 text-fg-secondary',
-        prominent ? 'flex-1 gap-2 text-sm text-fg-primary' : 'text-xs',
+        'flex min-w-0 items-center gap-1 text-chrome-muted',
+        prominent ? 'flex-1 gap-2 text-sm text-chrome-text' : 'text-xs',
       )}
     >
       {/* Empty alt: the name beside it already carries the identity, so a label
           here would make every candidate announce its product twice. */}
-      <ProductIcon
-        icon={product?.icon}
-        className={cnTw('shrink-0 rounded-xs object-cover', iconSize)}
-        fallback={<Package className={cnTw('shrink-0', iconSize)} aria-hidden />}
-      />
+      <ProductIcon icon={product?.icon} className={cnTw('shrink-0 rounded-xs object-cover', iconSize)} />
       <span className="min-w-0 truncate">{product?.displayName ?? productId}</span>
     </span>
   );

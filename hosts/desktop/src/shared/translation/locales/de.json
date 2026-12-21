@@ -22,7 +22,9 @@
       "all": "Alle",
       "electronics": "Elektronik",
       "fashion": "Mode",
-      "downloadLogs": "Protokolle herunterladen"
+      "downloadLogs": "Protokolle herunterladen",
+      "copied": "Kopiert",
+      "copyFailed": "Kopieren fehlgeschlagen"
     },
     "label": {
       "signer": "Unterzeichner",
@@ -71,7 +73,6 @@
         "title": "Keine Ergebnisse",
         "description": "Passe deine Suche an."
       },
-      "openFullscreenAria": "Favoriten öffnen",
       "addAria": "Zu Favoriten hinzufügen",
       "removeAria": "Aus Favoriten entfernen",
       "addDialog": {
@@ -114,6 +115,7 @@
       "newTab": "Neuer Tab",
       "newTabPrompt": "{tld}-Adresse eingeben",
       "closeTab": "Tab schließen",
+      "tabsAria": "Geöffnete Tabs",
       "signTransaction": "Transaktion signieren",
       "signingRequestTitle": "Signaturanfrage für {call}",
       "operationTitle": {
@@ -188,28 +190,14 @@
       "clearRecent": "Leeren"
     },
     "userManager": {
-      "connectionStatus": {
-        "connected": "Verbunden",
-        "reconnecting": "Verbindung wird wiederhergestellt…",
-        "offline": "Du bist offline",
-        "noConnection": "Nicht verbunden — zum Anmelden klicken"
-      },
       "aria": {
         "account": "Konto",
         "connectAccount": "Konto verbinden"
       },
-      "banner": {
-        "connectedTitle": "Verbunden mit {networkName}",
-        "connectedSubtitle": "Desktop mit Mobilgerät gekoppelt",
-        "reconnectingTitle": "Verbindung zu {networkName} wird wiederhergestellt…",
-        "reconnectingSubtitle": "Der Node wird erneut kontaktiert",
-        "offlineTitle": "Du bist offline",
-        "offlineSubtitle": "Prüfe deine Internetverbindung und versuche es erneut",
-        "noConnectionTitle": "Nicht verbunden",
-        "noConnectionSubtitle": "Melde dich an, um dein Konto zu koppeln"
-      },
       "popover": {
-        "settings": "Einstellungen"
+        "settings": "Einstellungen",
+        "signedIn": "Angemeldet",
+        "signedOut": "Nicht angemeldet"
       }
     },
     "chat": {
@@ -240,6 +228,7 @@
       "results": "Ergebnisse ({count})",
       "recent": "Zuletzt",
       "clear": "Leeren",
+      "moreReactions": "Weitere Reaktionen",
       "contacts": "Kontakte",
       "noMessages": "Noch keine Nachrichten",
       "thisIsChat": "Das ist ein Chat",
@@ -310,8 +299,6 @@
         "tabApps": "Apps",
         "groupChatsAndContacts": "Chats und Kontakte",
         "groupMessages": "Nachrichten",
-        "recent": "Zuletzt",
-        "clear": "Leeren",
         "appsComingSoon": "Die App-Suche kommt bald",
         "noResultsTitle": "Keine Ergebnisse",
         "noResultsHint": "Passe deine Suche an"
@@ -373,17 +360,16 @@
           "tapToCallBack": "Zum Zurückrufen tippen",
           "tapToCallAgain": "Zum erneuten Anrufen tippen"
         }
-      }
+      },
+      "searchPrevious": "Vorheriger Treffer",
+      "searchNext": "Nächster Treffer",
+      "roomActions": "Chat-Aktionen"
     },
     "productActionsMenu": {
       "trigger": "Produktaktionen",
       "openSettings": "Einstellungen öffnen"
     },
     "onboarding": {
-      "logoText": "Produkte für Menschen",
-      "mainText": "Melde dich an, um Polkadot zu entdecken",
-      "description": "Nutze deine Kamera zum Anmelden",
-      "phoneHint": "Dies öffnet die Polkadot App",
       "errorTitle": "Authentifizierungsfehler",
       "error": "Bei der Authentifizierung ist etwas schiefgelaufen",
       "errorNoFreeSlotsTitle": "Limit erreicht",
@@ -407,14 +393,101 @@
           "title": "Dein Konto wird noch eingerichtet",
           "subtitle": "Bitte versuche es später erneut"
         }
+      },
+      "networkLabel": "Netzwerk",
+      "continue": "Weiter",
+      "skipIntro": "Überspringen",
+      "waitingForCode": "Warten auf einen Code",
+      "pairingCode": "Kopplungscode",
+      "welcome": {
+        "title": "Menschen und Produkte, an einem sicheren Ort.",
+        "description": "Polkadot Desktop bringt Produkte in der Form zu dir, die passt, lässt dich sicher mit Menschen und Produkten sprechen und hält jedes Produkt in einem eigenen Bereich.",
+        "products": {
+          "label": "Produkte in jeder Form",
+          "description": "Eine App, ein Widget, ein Chat, ein Helfer im Hintergrund"
+        },
+        "chat": {
+          "label": "Sicherer Chat",
+          "description": "Mit deinen Kontakten und mit Produkten"
+        },
+        "safety": {
+          "label": "Sicher von Grund auf",
+          "description": "Jedes Produkt nutzt nur, was du erlaubst"
+        }
+      },
+      "modalities": {
+        "title": "Ein Produkt, viele Formen.",
+        "description": "Eine App steckt nicht in einem Fenster fest. Dasselbe Produkt kann in voller Größe öffnen, auf deinem Dashboard liegen, im Chat mit dir sprechen oder im Hintergrund arbeiten.",
+        "app": {
+          "label": "Als App",
+          "description": "In voller Größe, in einem eigenen Tab"
+        },
+        "widget": {
+          "label": "Als Widget",
+          "description": "Auf einen Blick im Dashboard"
+        },
+        "chat": {
+          "label": "In einem Chat",
+          "description": "Sprich mit ihm wie mit einem Kontakt"
+        },
+        "background": {
+          "label": "Im Hintergrund",
+          "description": "Arbeitet weiter, auch wenn es nicht geöffnet ist"
+        }
+      },
+      "chat": {
+        "title": "Sprich sicher, mit Menschen und mit Produkten.",
+        "description": "Jede Unterhaltung ist Ende-zu-Ende-verschlüsselt. Schreibe einem Freund oder bitte ein Produkt um etwas, am selben Ort.",
+        "people": {
+          "label": "Menschen",
+          "description": "Nachrichten und Anrufe mit deinen Kontakten"
+        },
+        "products": {
+          "label": "Produkte",
+          "description": "Chatte mit einem Produkt wie mit einem Freund"
+        }
+      },
+      "isolation": {
+        "title": "Jedes Produkt läuft in seinem eigenen Bereich.",
+        "description": "Ein Produkt kann dein Gerät nicht nutzen, nicht on-chain handeln und nicht wissen, wer du bist, ohne zu fragen. Es muss anfragen, und du kannst deine Antwort jederzeit in den Einstellungen ändern.",
+        "device": {
+          "label": "Dein Gerät",
+          "description": "Kamera, Mikrofon, Standort und mehr"
+        },
+        "chain": {
+          "label": "On-Chain-Aktionen",
+          "description": "Transaktionen senden und dein Guthaben lesen"
+        },
+        "identity": {
+          "label": "Wer du bist",
+          "description": "Dein Benutzername, nur geteilt, wenn du es erlaubst"
+        },
+        "signing": {
+          "label": "Signieren",
+          "description": "Jede Transaktion wird auf deinem Telefon bestätigt"
+        }
+      },
+      "appearance": {
+        "title": "Aber zuerst: Mach es zu deinem.",
+        "description": "Wähle ein Design und wann es dunkel wird. Beides kannst du später in den Einstellungen ändern."
+      },
+      "signIn": {
+        "title": "Melde dich mit deinem Telefon an.",
+        "description": "Scanne den Code mit der Polkadot App. Deine Schlüssel bleiben auf deinem Telefon, und jede Transaktion kommt dort zu dir zur Bestätigung.",
+        "openApp": "Öffne die Polkadot App",
+        "tapScan": "Tippe auf Scannen",
+        "pointCamera": "Richte die Kamera auf den Code"
+      },
+      "restart": {
+        "title": "Onboarding",
+        "hint": "Zeigt die Einführung erneut ab dem ersten Schritt. Du bleibst angemeldet.",
+        "action": "Onboarding neu starten"
       }
     },
     "dashboard": {
       "title": "Dashboard",
       "toolbar": {
-        "ariaLabel": "Dashboard-Aktionen",
-        "pagesLabel": "Dashboard-Seiten",
-        "switchToPage": "Zu Seite {number} wechseln"
+        "ariaLabel": "Dashboard-Aktionen"
       },
       "menu": {
         "addToFavorites": "Zu Favoriten hinzufügen",
@@ -440,6 +513,7 @@
         "add": "Hinzufügen",
         "open": "Öffnen",
         "noSupportedSizes": "Das Widget hat keine unterstützten Größen zum Hinzufügen.",
+        "loadingSizes": "Größen werden geladen…",
         "searchPlaceholder": "{tld}-Adresse eingeben, um Apps zu finden",
         "searchAriaLabel": "Apps durchsuchen",
         "cards": {
@@ -450,10 +524,6 @@
           "chat": {
             "title": "Chat-Widget",
             "description": "Schnellzugriff auf deine Chats"
-          },
-          "favorites": {
-            "title": "Favoriten",
-            "description": "Ordner für deine Lieblings-Produktverknüpfungen"
           }
         },
         "toast": {
@@ -477,12 +547,7 @@
         "deleteWidget": "Widget löschen"
       },
       "favorites": {
-        "title": "Favoriten",
-        "removeFolder": "Ordner entfernen",
         "removeProduct": "Widget entfernen",
-        "empty": "Noch keine Favoriten",
-        "emptyPlaceholder": "Speichere deine Lieblings-Apps für den schnellen Zugriff",
-        "browseApps": "Apps durchsuchen",
         "viewMore": "Mehr anzeigen"
       },
       "empty": {
@@ -493,12 +558,13 @@
         "sizeLabel": "Größe",
         "sizeSmall": "Klein",
         "sizeMedium": "Mittel",
+        "sizeThreeQuarters": "3/4",
         "sizeLarge": "Groß",
-        "sizeHorizontal": "Horizontal",
         "cleanup": "Dashboard aufräumen",
         "reload": "Widget neu laden",
         "removeWidget": "Widget entfernen"
-      }
+      },
+      "home": "Startseite"
     },
     "ticketApp": {
       "title": "Ticket App",
@@ -534,6 +600,9 @@
         "preferences": "Präferenzen",
         "privacy": "Datenschutz & Sicherheit",
         "development": "Entwicklung"
+      },
+      "application": {
+        "title": "Anwendung"
       }
     },
     "themeToggle": {
@@ -596,6 +665,8 @@
       "forgetApp": "App vergessen",
       "requestedPermissions": "Angeforderte Berechtigungen",
       "noPermissions": "Keine Berechtigungen angefordert",
+      "askIsDefault": "Fragen ist die Standardeinstellung",
+      "permissionAccess": "{permission}-Zugriff",
       "toast": {
         "appReset": "{productName} wurde zurückgesetzt",
         "cacheCleared": "Cache von {productName} geleert"
@@ -609,22 +680,25 @@
         "description": "Dadurch werden alle Website-Daten gelöscht und die Berechtigungen für {productName} zurückgesetzt. Der Tab bleibt geöffnet; beim nächsten Öffnen wird alles neu geladen."
       },
       "webDomains": {
-        "dialogTitle": "Zugriff auf Web-Domains für {productName} verwalten"
-      },
-      "appPermission": {
-        "title": "{permission}-Zugriff für {productName}",
-        "description": "Diese Einstellungen steuern den {permission}-Zugriff für die App {productName} und ihre einzelnen Modi",
-        "resetToDefault": "Auf Standard zurücksetzen",
-        "noDomainsRequested": "Noch keine Domains angefordert"
+        "count": "{count, plural, one {# Domain} other {# Domains}}",
+        "access": "Zugriff auf {domain}"
       },
       "aliasPermission": {
         "label": "Alias",
         "description": "App-übergreifenden Alias-Zugriff für diese App verwalten",
-        "contextsLabel": "Alias-Kontexte",
-        "contextsDescription": "Zugriff pro Alias-Kontext verwalten",
-        "noContextsRequested": "Noch keine Alias-Kontexte angefordert",
-        "dialogTitle": "Zugriff auf Alias-Kontexte für die App {productName} verwalten"
-      }
+        "contextCount": "{count, plural, one {# Kontext} other {# Kontexte}}",
+        "access": "Zugriff für {product}"
+      },
+      "data": {
+        "title": "Daten auf diesem Gerät",
+        "cacheLabel": "Cache",
+        "cacheDescription": "Temporäre Dateien und lokal gespeicherte Inhalte",
+        "forgetDescription": "Löscht alle Website-Daten und setzt die Berechtigungen zurück"
+      },
+      "noMatch": "Keine Apps passen zu „{query}“",
+      "clearSearch": "Suche löschen",
+      "allowedPermissions": "Zugelassen: {permissions}",
+      "morePermissions": "+{count}"
     },
     "productPermissions": {
       "permissionRequest": {
@@ -718,24 +792,24 @@
       "navItem": "Berechtigungen",
       "heading": "Berechtigungen",
       "subheading": "Prüfe und verwalte den App-Zugriff auf Funktionen und Daten",
-      "categoryHeading": "{name}:",
       "appCount": "{count, plural, =0 {Keine Apps} one {# App} other {# Apps}}",
       "category": {
         "device": "Geräte- & Systemzugriff",
         "onchain": "On-Chain-Aktionen",
         "service": "Zugriff auf Dienste"
       },
-      "status": {
-        "ask": "Fragen (Standard)",
-        "granted": "Zugelassen",
-        "denied": "Abgelehnt"
+      "statusAction": {
+        "ask": "Fragen",
+        "granted": "Erlauben",
+        "denied": "Ablehnen"
       },
       "detail": {
         "rulesTitle": "Regeln & Schutzmaßnahmen",
-        "appsLabel": "Apps:",
+        "appsLabel": "Apps",
         "noApps": "Keine App hat diese Berechtigung angefordert",
         "allowedFor": "Zugelassen für {modalities}",
-        "appSubtitle": "{baseName} • {allowed}"
+        "appSubtitle": "{baseName} • {allowed}",
+        "accessFor": "{permission}-Zugriff für {productName}"
       },
       "permission": {
         "Clipboard": {
@@ -1106,6 +1180,57 @@
           "title": "Dieser App Zugriff auf ihr Konto erlauben?",
           "subtitle": "Holt das Konto dieser App von deinem gekoppelten Gerät"
         }
+      }
+    },
+    "networkStatus": {
+      "title": "Netzwerk",
+      "health": {
+        "connected": "Verbunden",
+        "syncing": "Synchronisierung",
+        "unstable": "Instabil",
+        "offline": "Offline",
+        "unused": "Nicht in Gebrauch",
+        "unreachable": "Nicht erreichbar"
+      },
+      "role": {
+        "relay": "Relay",
+        "assetHub": "Hub",
+        "bulletin": "Speicher",
+        "people": "Identität"
+      },
+      "status": {
+        "noInternet": "Kein Internet",
+        "noEndpoint": "Kein Endpunkt",
+        "notInUse": "Nicht in Gebrauch",
+        "disconnected": "Getrennt",
+        "syncing": "Synchronisierung",
+        "syncingShare": "Synchronisierung: {percent} %",
+        "connecting": "Verbindet",
+        "notProducing": "Erzeugt keine Blöcke",
+        "connected": "Verbunden",
+        "behind": "Im Rückstand",
+        "live": "{word} · Live {percent} % · Block ~{duration}"
+      },
+      "duration": {
+        "seconds": "{seconds} s",
+        "minutes": "{minutes} min {seconds} s"
+      },
+      "otherChains": "Weitere Chains ({count})",
+      "lastBlocks": "Letzte {count} Blöcke",
+      "separator": " · ",
+      "strip": {
+        "title": "Letzte {count} Blöcke, neueste rechts",
+        "label": "{chain}: letzte {count} Blöcke, neueste rechts"
+      },
+      "block": {
+        "onTime": "{gap} s, pünktlich",
+        "late": "{gap} s, {late} s verspätet",
+        "label": "Block {number}, {delay}",
+        "newest": "#{number, number}"
+      },
+      "peers": {
+        "count": "{count, plural, one {# Peer} other {# Peers}}",
+        "label": "{chain}: {peers} verbunden"
       }
     }
   },

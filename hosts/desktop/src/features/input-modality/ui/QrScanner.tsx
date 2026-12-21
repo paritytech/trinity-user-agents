@@ -1,10 +1,12 @@
 import jsQR from 'jsqr';
 import { useEffect, useRef, useState } from 'react';
 
+import { Button } from '@/shared/components';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { routingUseCase } from '@/domains/input-routing';
-import { useDotNsTld } from '@/domains/product';
+import { pocketService, useDotNsTld } from '@/domains/product';
+import { inputModalityService } from '../service';
 
 type Props = {
   onDecoded: (text: string) => void;
@@ -99,7 +101,7 @@ export const QrScanner = ({ onDecoded, onCancel }: Props) => {
       data-testid={TEST_IDS.inputModalityScanner}
       className="animate-spotlight-scanner-in mx-auto flex w-fit flex-col gap-2 p-3"
     >
-      {error && <span className="px-1 text-sm text-fg-error">{error}</span>}
+      {error && <span className="px-1 text-sm text-chrome-err-text">{error}</span>}
 
       {/* A fixed square, cropped rather than letterboxed: a camera hands back
           whatever aspect ratio it likes, and a viewfinder that changes shape with
@@ -137,22 +139,13 @@ export const QrScanner = ({ onDecoded, onCancel }: Props) => {
       )}
 
       <div className="flex justify-end gap-2">
-        <button
-          type="button"
-          className="rounded-full px-3 py-1.5 text-sm text-fg-secondary transition-colors hover:bg-bg-selection-container-hover"
-          onClick={onCancel}
-        >
+        <Button variant="ghost" onClick={onCancel}>
           {t('feature.inputModality.scanCancel')}
-        </button>
+        </Button>
         {decoded !== null && (
-          <button
-            type="button"
-            data-testid={TEST_IDS.inputModalityScanConfirm}
-            className="rounded-full bg-bg-illustration-dark px-3 py-1.5 text-sm text-fg-primary-inverted"
-            onClick={() => onDecoded(decoded)}
-          >
+          <Button variant="primary" data-testid={TEST_IDS.inputModalityScanConfirm} onClick={() => onDecoded(decoded)}>
             {t('feature.inputModality.scanConfirm')}
-          </button>
+          </Button>
         )}
       </div>
     </div>
@@ -170,19 +163,37 @@ const ScannedPreview = ({ decoded }: { decoded: string }) => {
   const { t } = useTranslation();
   const { data: tld } = useDotNsTld();
   const routed = routingUseCase.resolveInput(decoded, tld);
+  const pocketLink = pocketService.parsePocketLink(decoded);
+
+  const scan = inputModalityService.scanConsequence(routed, pocketLink);
+  let consequence: string;
+
+  switch (scan.kind) {
+    case 'ask':
+      consequence = t('feature.inputModality.scanWillAsk');
+      break;
+    case 'open':
+      consequence = t('feature.inputModality.scanWillOpen', { productId: scan.productId });
+      break;
+    case 'add-pocket-card':
+      consequence = t('feature.inputModality.scanWillAddPocketCard', { productId: scan.productId });
+      break;
+    case 'open-pocket':
+      consequence = t('feature.inputModality.scanWillOpenPocket');
+      break;
+    case 'pocket-link-unsupported':
+      consequence = t('feature.inputModality.scanPocketLinkUnsupported');
+      break;
+  }
 
   return (
     // Opaque, not translucent: the string underneath has to be read exactly, and
     // a blurred camera frame showing through the character it is being compared
     // against is the wrong place to be clever.
-    <div className="flex w-full flex-col gap-3 rounded-2xl bg-bg-surface-container p-5 shadow-2xl">
-      <span className="text-xs text-fg-secondary">{t('feature.inputModality.scanPrompt')}</span>
-      <span className="font-mono text-sm break-all text-fg-primary">{decoded}</span>
-      <span className="text-sm text-fg-secondary">
-        {routed.type === 'query'
-          ? t('feature.inputModality.scanWillAsk')
-          : t('feature.inputModality.scanWillOpen', { productId: routed.productId })}
-      </span>
+    <div className="chrome-rim flex w-full flex-col gap-3 rounded-surface bg-chrome-surface p-5 shadow-chrome-pop">
+      <span className="text-xs text-chrome-muted">{t('feature.inputModality.scanPrompt')}</span>
+      <span className="font-mono text-sm break-all text-chrome-text">{decoded}</span>
+      <span className="text-sm text-chrome-muted">{consequence}</span>
     </div>
   );
 };

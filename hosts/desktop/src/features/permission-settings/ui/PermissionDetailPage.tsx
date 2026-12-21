@@ -1,146 +1,98 @@
-import { ScrollArea } from '@novasamatech/tr-ui';
 import { useNavigate } from '@tanstack/react-router';
-import { ChevronLeft, ChevronRight, Grid2X2, Shield } from 'lucide-react';
-import { cloneElement, useMemo } from 'react';
 
+import { EmptyState, List, SettingsList, SettingsSection, SurfaceHeader } from '@/shared/components';
+import { useRetainedKeys } from '@/shared/hooks';
+import { CheckIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
-import { type AppPermissionEntry, useDisplayedProduct, useWatchAggregatedPermissions } from '@/domains/product';
+import {
+  type PermissionStatus,
+  permissionsService,
+  useSetPermissionStatus,
+  useWatchAggregatedPermissions,
+} from '@/domains/product';
 import { getPermissionMeta } from '@/widgets/Permission';
-import { ProductIcon } from '@/widgets/ProductIcon';
+
+import { PermissionAppRow } from './PermissionAppRow';
 
 type Props = {
   permissionId: string;
-  backLabel: string;
   onBack: VoidFunction;
 };
 
-export const PermissionDetailPage = ({ permissionId, backLabel, onBack }: Props) => {
+export const PermissionDetailPage = ({ permissionId, onBack }: Props) => {
   const { t } = useTranslation();
   const meta = getPermissionMeta(permissionId);
   const navigate = useNavigate();
+  const setPermissionStatus = useSetPermissionStatus();
 
-  const { data: aggregated } = useWatchAggregatedPermissions();
-  // A single-entry lookup over the same rollup; there is no per-permission read,
-  // because the rollup's cost is one batched core call per product either way.
-  const current = useMemo(
-    () => (permissionId ? (aggregated.find(entry => entry.id === permissionId) ?? null) : null),
-    [aggregated, permissionId],
+  const { data: aggregated, fulfilled } = useWatchAggregatedPermissions();
+  // The rollup has no entry for a permission no app answered, so a missing entry is "no apps" too.
+  const apps = aggregated.find(entry => entry.id === permissionId)?.apps ?? [];
+  // An app reset to Ask leaves the rollup; its row stays, with Ask pressed, until the page shows another permission.
+  const productIds = useRetainedKeys(
+    apps.map(app => app.productId),
+    permissionId,
   );
 
   if (!meta) {
     return null;
   }
 
-  return (
-    <div className="flex min-h-0 flex-col overflow-hidden">
-      <ScrollArea>
-        <div className="flex min-h-0 flex-col items-center">
-          <div className="flex min-h-0 w-150 max-w-full flex-col gap-6 px-2 py-3">
-            <button
-              className="flex items-center gap-2 self-start text-sm leading-5 font-semibold text-fg-primary"
-              onClick={onBack}
-            >
-              <ChevronLeft size={20} />
-              {backLabel}
-            </button>
+  const label = t(meta.labelKey);
 
-            <div className="flex flex-col gap-4">
-              <div className="flex size-16 shrink-0 items-center justify-center rounded-xl bg-bg-illustration-light text-fg-primary">
-                {cloneElement(meta.icon, { size: 40 })}
-              </div>
-              <div className="flex flex-col gap-2">
-                <div className="text-2xl leading-8 font-semibold text-fg-primary">{t(meta.labelKey)}</div>
-                <div className="text-sm leading-5 text-fg-primary">{t(meta.descriptionKey)}</div>
-              </div>
+  const changeStatus = (productId: string, status: PermissionStatus) => {
+    const request = permissionsService.toAuthorizationRequest(meta.id);
+    if (!request) return;
 
-              <RulesCard ruleKeys={meta.ruleKeys} />
-            </div>
+    setPermissionStatus.run({ productId, request, status });
+  };
 
-            <div className="flex flex-col gap-2">
-              <div className="text-sm leading-5 font-semibold text-fg-primary">
-                {t('feature.permissionSettings.detail.appsLabel')}
-              </div>
-              {current?.apps.length === 0 && (
-                <div className="py-4 text-center text-sm text-fg-tertiary">{t('feature.permissionSettings.detail.noApps')}</div>
-              )}
-              {current?.apps.map(app => (
-                <AppPermissionRow
-                  key={app.productId}
-                  app={app}
-                  onNavigate={() =>
-                    navigate({
-                      to: '/settings/privacy/permissions/$permissionId/$productId',
-                      params: { permissionId, productId: app.productId },
-                    })
-                  }
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-      </ScrollArea>
-    </div>
-  );
-};
-
-const RulesCard = ({ ruleKeys }: { ruleKeys: string[] }) => {
-  const { t } = useTranslation();
-  return (
-    <div className="rounded-lg border border-stroke-primary bg-bg-surface-container p-3">
-      <div className="mb-2 flex items-center gap-1">
-        <Shield size={16} className="text-fg-secondary" />
-        <span className="text-sm leading-5 font-medium text-fg-secondary">
-          {t('feature.permissionSettings.detail.rulesTitle')}
-        </span>
-      </div>
-      <ol className="flex list-decimal flex-col ps-5">
-        {ruleKeys.map(key => (
-          <li key={key} className="text-sm leading-5 text-fg-primary">
-            {t(key)}
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-};
-
-const AppIdentity = ({ productId }: { productId: string }) => {
-  const { data: product } = useDisplayedProduct(productId);
-  const productName = product?.displayName ?? productId;
-  const baseName = product?.baseName ?? productId;
+  const openApp = (productId: string) => {
+    navigate({ to: '/settings/privacy/apps/$productId', params: { productId } });
+  };
 
   return (
-    <>
-      <div className="size-10 shrink-0 overflow-hidden rounded-xl">
-        <ProductIcon
-          icon={product?.icon}
-          className="size-full object-cover"
-          fallback={
-            <div className="flex size-full items-center justify-center bg-bg-illustration-light text-fg-primary">
-              <Grid2X2 size={20} />
-            </div>
-          }
-        />
+    <SettingsList back={{ label: t('feature.permissionSettings.heading'), onClick: onBack }}>
+      <div className="flex flex-col gap-6">
+        <SurfaceHeader.Root>
+          <SurfaceHeader.Icon>{meta.icon}</SurfaceHeader.Icon>
+          <SurfaceHeader.Title>{label}</SurfaceHeader.Title>
+          <SurfaceHeader.Description>{t(meta.descriptionKey)}</SurfaceHeader.Description>
+        </SurfaceHeader.Root>
+
+        <SettingsSection title={t('feature.permissionSettings.detail.rulesTitle')}>
+          <ul className="flex flex-col gap-2">
+            {meta.ruleKeys.map(key => (
+              <li key={key} className="flex items-start gap-2 text-sm text-chrome-text">
+                <CheckIcon className="mt-0.5 size-4 shrink-0 text-chrome-muted" />
+                {t(key)}
+              </li>
+            ))}
+          </ul>
+        </SettingsSection>
+
+        <SettingsSection
+          layout="list"
+          title={t('feature.permissionSettings.detail.appsLabel')}
+          meta={productIds.length > 0 ? t('feature.permissionSettings.appCount', { count: productIds.length }) : undefined}
+        >
+          <List.Root>
+            {fulfilled && productIds.length === 0 ? (
+              <EmptyState icon={meta.icon} title={t('feature.permissionSettings.detail.noApps')} />
+            ) : null}
+            {productIds.map(productId => (
+              <PermissionAppRow
+                key={productId}
+                productId={productId}
+                permissionLabel={label}
+                status={apps.find(app => app.productId === productId)?.status ?? 'ask'}
+                onStatusChange={status => changeStatus(productId, status)}
+                onOpen={() => openApp(productId)}
+              />
+            ))}
+          </List.Root>
+        </SettingsSection>
       </div>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm leading-5 font-medium text-fg-primary">{productName}</span>
-        <span className="truncate text-xs leading-4 text-fg-tertiary">
-          {/* A decision no longer carries a surface, so the base name is the whole subtitle. */}
-          {baseName}
-        </span>
-      </div>
-    </>
+    </SettingsList>
   );
 };
-
-const AppPermissionRow = ({ app, onNavigate }: { app: AppPermissionEntry; onNavigate: VoidFunction }) => (
-  <button
-    className="flex w-full items-center gap-4 rounded-xl p-3 text-start transition-colors hover:bg-bg-selection-container-hover"
-    onClick={onNavigate}
-  >
-    <div className="flex min-w-0 flex-1 items-center gap-3">
-      <AppIdentity productId={app.productId} />
-    </div>
-    <ChevronRight size={16} className="shrink-0 text-fg-tertiary" />
-  </button>
-);

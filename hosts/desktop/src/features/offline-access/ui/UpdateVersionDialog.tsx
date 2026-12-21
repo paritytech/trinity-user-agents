@@ -1,9 +1,8 @@
-import { Button, Dialog } from '@novasamatech/tr-ui';
-
+import { Button, Dialog, SurfaceHeader } from '@/shared/components';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { type ExecutableKind, useDisplayedProduct, usePinExecutable, usePinProduct } from '@/domains/product';
-import { ProductDialogHeader } from '@/widgets/ProductDialogHeader';
+import { ProductHeader, useProductHeaderProps } from '@/widgets/ProductHeader';
 import { runConfirmAction } from '../hooks/runConfirmAction';
 
 type Props = {
@@ -21,6 +20,7 @@ export const UpdateVersionDialog = ({ productId, executableKind, onClose }: Prop
   const pinExecutable = usePinExecutable();
 
   const name = product?.displayName ?? productId;
+  const header = useProductHeaderProps({ product, fallbackName: productId });
   const pending = executableKind ? pinExecutable.pending : pinProduct.pending;
 
   const handleConfirm = () => {
@@ -35,30 +35,30 @@ export const UpdateVersionDialog = ({ productId, executableKind, onClose }: Prop
   };
 
   return (
-    <Dialog
+    <Dialog.Root
       open
       onOpenChange={open => {
         if (!open) onClose();
       }}
     >
-      <Dialog.Content aria-describedby={undefined} variant="default">
-        <ProductDialogHeader product={product} />
-        <div className="flex flex-col gap-2">
-          <span className="text-2xl leading-8 font-semibold text-fg-primary">{t('feature.offlineAccess.menu.update')}</span>
-          <span className="text-base leading-6 text-fg-secondary">{t('feature.offlineAccess.updateDescription')}</span>
-        </div>
+      <Dialog.Content>
+        <ProductHeader {...header} />
+        <SurfaceHeader.Root>
+          <Dialog.Title>{t('feature.offlineAccess.menu.update')}</Dialog.Title>
+          <Dialog.Description>{t('feature.offlineAccess.updateDescription')}</Dialog.Description>
+        </SurfaceHeader.Root>
         <Dialog.Footer>
           <div className="flex w-full gap-2">
             <div className="flex-1">
-              <Button variant="outline" fullWidth onClick={onClose}>
+              <Button horizontalSize="fill" onClick={onClose}>
                 {t('common.cancel')}
               </Button>
             </div>
             <div className="flex-1">
               <Button
                 data-testid={TEST_IDS.offlineAccessUpdateConfirm}
-                variant="default"
-                fullWidth
+                variant="primary"
+                horizontalSize="fill"
                 disabled={pending}
                 onClick={handleConfirm}
               >
@@ -68,6 +68,6 @@ export const UpdateVersionDialog = ({ productId, executableKind, onClose }: Prop
           </div>
         </Dialog.Footer>
       </Dialog.Content>
-    </Dialog>
+    </Dialog.Root>
   );
 };

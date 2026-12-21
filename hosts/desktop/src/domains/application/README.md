@@ -1,8 +1,8 @@
 # application
 
 The `application` domain owns the cross-cutting plumbing every other domain and feature leans on: the active deployment
-environment, the dashboard layout, the imperative command bus, the Statement Store transport, and the Papp (Polkadot
-mobile) host bridge.
+environment, the dashboard layout, the app's theme, whether this install went through the intro, the imperative command
+bus, the Statement Store transport, and the Papp (Polkadot mobile) host bridge.
 
 It is the seam between the host shell (Electron or web) and the rest of the renderer. Anything that crosses that seam — a
 command-bus invocation, a Papp adapter handshake, a statement-store submission, an environment switch, a dashboard
@@ -54,6 +54,17 @@ pairing.
   already-open provider, and resolves the core's outcome. The pairing deeplink itself arrives separately, as an `AuthState`
   emission. Reached through `sessionUseCase.requestCoreLogin`, never directly — a gateway may not sit on the domain barrel.
 
+### TURN credentials
+
+- **TURN credentials** — The relay servers, opaque username and password, and lifetime (`ttl`, seconds) the identity
+  backend issues at `/api/v1/turn/issue` (`TurnCredentials`).
+- **Backend token** — The identity backend's JWT, got by signing a challenge with this device's statement key. It is used
+  for one issue and never kept.
+- **Client proof** — The base64 signature over `SHA256(challenge bytes ‖ public key ‖ SHA256(body))` that
+  `/api/v1/auth/token` checks.
+- **Reuse window** — Half the credential's lifetime, during which a read returns the cached credentials.
+- **`turnUseCase.readTurnCredentials`** — The entry point; the caller supplies the device's statement key.
+
 ### Theme
 
 The app's own appearance, which the shell, the OS bridge and the TrUAPI theme callback
@@ -80,6 +91,18 @@ else the app stores. Reads are async, so the first paint uses the defaults resol
 against the OS until the row comes back. Values are validated on read: the row is a
 trust boundary, and an unknown palette must not reach the UI kit.
 
+### Intro
+
+- **Intro** — the walkthrough the onboarding shows a first-time user before sign-in. Use this word; not "tutorial",
+  "wizard" or "tour".
+- **Intro completed** — this install has been through the intro to the sign-in step. Stored in `localStorage` under
+  `polkadot_intro_completed`, so it survives logout and is wiped by "reset app data". It is install-wide, not per
+  user. The development settings can clear it to show the intro again, and a signed-in user with it cleared may open
+  the onboarding.
+- **`useIntroCompleted` / `useCompleteIntro` / `useResetIntro`** — the read (`null` until the stored value is read),
+  the write and the clear.
+- **`readIntroCompleted`** — the read for the one caller that cannot use a hook (the `/onboarding` route loader).
+
 ### Papp provider
 
 > **Retired as the session authority.** The TrUAPI core owns the user session; the `truapi-runtime` aggregate is the single
@@ -102,20 +125,30 @@ trust boundary, and an unknown palette must not reach the UI kit.
 
 ### Dashboard layout
 
-- **DashboardLayout** — Persistent record describing what cards (products, folders) appear on the home dashboard, their
-  positions, and per-widget sizes. Backed by Dexie (`dashboardLayoutDb`).
-- **DashboardCard** / **FolderCardPayload** — The card-payload union the layout stores. Folders are first-class cards whose
-  `items` array is the single placement for their children: index _n_ is cell _n_. There is no per-child coordinate, so a
-  child can only be moved relative to its siblings, and every surface rendering the folder (the dashboard widget, the
-  fullscreen SPA) reads and writes that one order via `foldersUseCase.reorderFolderItems`.
-- **Widget size** — A `(width, height)` pair from the constrained grid (`MAX_WIDGET_WIDTH`, `MAX_GRID_ROWS`,
-  `ALLOWED_WIDGET_HEIGHTS`). Variants like `WidgetSizeIconVariant` drive icon-only fallbacks at small sizes.
-- **Widget size hints** (`WidgetSizeHints`) — the set of sizes a widget declares it supports, as `{ height, width? }`.
-  `dashboardLayoutService.sizeHintsToVariants` / `sizeHintsToLayoutRules` interpret these into this domain's variants and
-  resize bounds. This is the dashboard's own input contract — the product manifest happens to produce a compatible shape, but
-  the `manifest` concept itself stays in `@/domains/product`; features bridge the two.
-- **Cards / folders use cases** — Cross-source flows in `$usecase/cards.ts` and `$usecase/folders.ts` (add, resize,
-  remove, favorite, reorder) — they compose the layout repository and the dashboard-layout service.
+- **Board** — The main dashboard's one arrangement of cards: `GRID_COLS` columns, no row limit, every card packed upward.
+- **Pack** — Move every card up until it touches another card or the top edge, so the board has no gaps above a card.
+  Every change to the board and every read of it leaves the board packed.
+- **Stored main row** (`DashboardLayoutRow`, read as `StoredMainLayout`) — The persisted record of the main dashboard,
+  read as a board and a list: what cards appear on the home dashboard, their positions and per-widget sizes, and the
+  favourites (`favorites`) beside them. Backed by Dexie (`dashboardLayoutDb`). A row saved before the board carries its
+  cards in several groups; reading stacks them into one board. A row saved before the favourites list carries them in
+  folder cards; reading lifts their items into the list.
+- **Favourites** — The ordered list of favourite ids (product base names and native ids) beside the board. Its order is
+  the one the dashboard's favourites row and the Favorites SPA read and write through
+  `favoritesUseCase.reorderFavorites`.
+- **DashboardCard** — A placed card on the board. Its payload is opaque: `kind` selects the handlers that render it, and
+  the domain stores the rest verbatim.
+- **Widget size** — A card's `{ w, h }` footprint on the board; `w` is always `CARD_WIDTH` (the domain narrows any wider
+  card it reads, places or resizes) and `h` is one of the size variants `WidgetSizeIconVariant` (small, medium, large: 2, 4
+  and 8 rows).
+- **Widget size hints** (`WidgetSizeHints`) — the set of sizes a widget declares it supports, as `{ height }` of size ids 1, 2
+  and 4. A manifest's `width` and a `0` height are not read. `dashboardLayoutService.sizeHintsToVariants` / `sizeHintsToLayoutRules` interpret these into this domain's
+  variants and resize bounds. This is the dashboard's own input contract — the product manifest happens to produce a
+  compatible shape, but the `manifest` concept itself stays in `@/domains/product`; features bridge the two.
+- **Cards / favourites use cases** — Cross-source flows (add, resize, remove, arrange, clean up, favorite, reorder) that read
+  the dashboard through `readMainDashboard`, change it with the dashboard-layout service and write it through
+  `saveMainDashboard`.
+  Every layout write goes through these use cases.
 
 ## Scope
 
@@ -127,6 +160,10 @@ This domain owns:
 - The Papp host provider and its legacy-state migrations.
 - The Web3 Summit gate: the `w3s_gate_mode` interpretation and its default policy.
 - The dashboard layout: schema, persistence, layout service, and the use cases that mutate it.
+- The app's theme: the theme preference and the theme name, persisted in the `themeSettings` row, and the variant they
+  resolve to.
+- Whether this install went through the intro (the `polkadot_intro_completed` flag), install-wide and kept across logout.
+- Getting TURN credentials for this device from the identity backend.
 
 ## Boundaries
 
@@ -146,5 +183,7 @@ This domain does **not** own:
 - [`environment/README.md`](./environment/README.md) — Per-environment endpoints and the active-id selection model.
 - [`@/domains/network`](../network/README.md) — Where chain clients (consumed lazily by the statement-store and Papp
   surfaces) actually live.
+- [Identity backend API](https://previewnet.substrate.dev/dub/docs) — The `/api/v1/auth/*` and `/api/v1/turn/issue`
+  routes TURN credentials are read from.
 - [project-structure.md](../../../docs/code/project-structure.md) — Layer model and the domain file-contract rules this
   domain follows.

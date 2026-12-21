@@ -1,3 +1,4 @@
+import { type NameListRecord } from '@/shared/dotns-browse';
 import { type HexString } from '@/shared/types';
 
 // Storage-row types are OWNED here, deliberately decoupled from domain types:
@@ -16,6 +17,7 @@ export type ProductExecutableRow = {
   entrypoint?: string;
   includes?: { chat: boolean; pocket: boolean };
   description?: string;
+  pocket?: unknown;
 };
 
 export type ProductRow = {
@@ -36,8 +38,6 @@ export type DashboardLayoutItemRow = {
   y: number;
   w: number;
   h: number;
-  minW?: number;
-  maxW?: number;
   minH?: number;
   maxH?: number;
   resizeHandles?: string[];
@@ -49,9 +49,11 @@ export type DashboardLayoutItemRow = {
 
 export type DashboardLayoutRow = {
   id: string;
+  // Written before the board; read only to stack legacy layouts.
   pages?: DashboardLayoutItemRow[][];
   items?: DashboardLayoutItemRow[];
-  activePageIndex?: number;
+  // Absent on a row saved before favourites had their own list; its folder cards hold them.
+  favorites?: string[];
   updatedAt: number;
 };
 
@@ -107,15 +109,43 @@ export type ThemeSettingsRow = {
 };
 
 /**
- * One chain's smoldot finalized-state database, so its light client resumes instead
- * of syncing from the chain-spec checkpoint on every launch.
+ * One chain under one stack: its smoldot finalized-state database, so its light client resumes
+ * instead of syncing from the chain-spec checkpoint on every launch.
  *
  * Disposable: losing a row costs a resync, never correctness.
  */
 export type LightClientDatabaseRow = {
+  stack: string;
   genesisHash: string;
   blob: string;
   updatedAt: number;
+};
+
+/**
+ * One dotNS deployment's name list and the root manifests read for its listed labels, as the catalog last synced them.
+ *
+ * Disposable: losing a row costs a full sync of that deployment's names, never correctness.
+ */
+export type DotnsNameListRow = {
+  id: string;
+  nameList: NameListRecord;
+  manifests: Record<string, { text: string | null; readAt: number }>;
+};
+
+/** One card in the user's Pocket, keyed by its product's base name and its card id. `addedAt` is milliseconds since the epoch. */
+export type PocketCardRow = {
+  productId: string;
+  cardId: string;
+  addedAt: number;
+};
+
+/** One kept face of one side of a card in the user's Pocket: `face` is the face's `RendererNode` SCALE-encoded, `keptAt` milliseconds since the epoch. */
+export type PocketFaceRow = {
+  productId: string;
+  cardId: string;
+  side: 'front' | 'back';
+  face: Uint8Array;
+  keptAt: number;
 };
 
 export type AppTableName =
@@ -126,4 +156,7 @@ export type AppTableName =
   | 'declinedUpdates'
   | 'coreStorage'
   | 'themeSettings'
-  | 'lightClientDatabases';
+  | 'lightClientStackDatabases'
+  | 'dotnsNameLists'
+  | 'pocketCards'
+  | 'pocketFaces';

@@ -1,5 +1,4 @@
-import { FileDown } from 'lucide-react';
-
+import { FileDownIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { cnTw, formatBytes } from '@/shared/utils';
 import { type RankedCandidate } from '@/domains/input-routing';
@@ -33,10 +32,10 @@ type Props = {
 export const CandidateCard = ({ group, index, onSelect }: Props) => (
   <div
     style={{ animationDelay: staggerDelay(index) }}
-    // Concentric with the card: the panel insets these by 8px, so a 16px radius
-    // here keeps the curves parallel instead of running the inner corner tighter
-    // than the outer one at the same nominal radius.
-    className="animate-spotlight-row-in flex flex-col overflow-hidden rounded-2xl bg-bg-surface-nested/60"
+    // Concentric with the spotlight: the panel insets these by 8px, so an 8px
+    // radius here (the surface's 16px less the inset) keeps the curves parallel
+    // instead of running the inner corner wider than the outer one.
+    className="animate-spotlight-row-in flex flex-col overflow-hidden rounded-lg bg-chrome-surface-nested/60"
   >
     <div className="px-4 pt-3 pb-1.5">
       <ProductIdentity productId={group.productId} />
@@ -78,13 +77,13 @@ const ChunkRail = ({ first, last }: { first: boolean; last: boolean }) => (
     {(!first || !last) && (
       <span
         aria-hidden
-        className={cnTw('absolute start-4 w-px bg-stroke-primary', first ? 'top-5' : 'top-0', last ? 'h-5' : 'bottom-0')}
+        className={cnTw('absolute start-4 w-px bg-chrome-line', first ? 'top-5' : 'top-0', last ? 'h-5' : 'bottom-0')}
       />
     )}
     {/* 20px down: the chunk's 10px top padding plus half of the 20px first line,
         so the dot sits on the text's centre rather than above its cap height.
         The rail's two ends use the same 20px, or they would stop short of it. */}
-    <span aria-hidden className="absolute start-3 top-4 size-2 rounded-full bg-stroke-secondary" />
+    <span aria-hidden className="absolute start-3 top-4 size-2 rounded-full bg-chrome-ring" />
   </>
 );
 
@@ -122,16 +121,16 @@ const CandidateChunk = ({ candidate, first, last, onSelect }: ChunkProps) => {
       type="button"
       data-testid={TEST_IDS.inputModalityCandidate}
       data-product={candidate.productId}
-      className="relative flex w-full flex-col items-start gap-0.5 py-2.5 ps-8 pe-4 text-left transition-colors hover:bg-bg-selection-container-hover"
+      className="relative flex w-full flex-col items-start gap-0.5 py-2.5 ps-8 pe-4 text-left transition-colors hover:bg-chrome-row-hover"
       onClick={() => onSelect(candidate)}
     >
       <ChunkRail first={first} last={last} />
 
-      {content.type === 'text' && <span className="text-sm leading-5 text-fg-primary">{content.text}</span>}
+      {content.type === 'text' && <span className="text-sm text-chrome-text">{content.text}</span>}
 
       {content.type === 'richText' && (
         <>
-          {content.text && <span className="text-sm leading-5 text-fg-primary">{content.text}</span>}
+          {content.text && <span className="text-sm text-chrome-text">{content.text}</span>}
           {content.media.length > 0 && (
             <span className="flex flex-wrap gap-1.5 pt-1">
               {content.media.map((media, mediaIndex) => (
@@ -144,7 +143,7 @@ const CandidateChunk = ({ candidate, first, last, onSelect }: ChunkProps) => {
                   src={media.url}
                   alt={media.alt ?? ''}
                   loading="lazy"
-                  className="size-16 shrink-0 rounded-xl bg-bg-surface-nested object-cover text-xs text-fg-secondary"
+                  className="size-16 shrink-0 rounded-xl bg-chrome-surface-nested object-cover text-xs text-chrome-muted"
                 />
               ))}
             </span>
@@ -153,10 +152,10 @@ const CandidateChunk = ({ candidate, first, last, onSelect }: ChunkProps) => {
       )}
 
       {content.type === 'file' && (
-        <span className="flex items-center gap-1 text-sm text-fg-primary">
-          <FileDown className="size-3.5 shrink-0 text-fg-secondary" aria-hidden />
+        <span className="flex items-center gap-1 text-sm text-chrome-text">
+          <FileDownIcon className="size-3.5 shrink-0 text-chrome-muted" />
           {content.file.fileName}
-          <span className="text-xs text-fg-secondary">{formatBytes(content.file.sizeBytes)}</span>
+          <span className="text-xs text-chrome-muted">{formatBytes(content.file.sizeBytes)}</span>
         </span>
       )}
     </button>

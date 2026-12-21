@@ -4,12 +4,12 @@ Source: test plan 900, "Regression", on the project's Allure TestOps instance (`
 **270 cases, 14 modules.** This reference + the `e2e/features` suite are the source of truth for
 automation status (the former `regression-automation-plan.md` has been removed).
 
-Automation status as of 2026-09-16 — **189 of 270 linked** to automation via `@allure.id`:
+Automation status as of 2026-12-03 — **187 of 270 linked** to automation via `@allure.id`:
 
-- **`+` (174)** — linked and active (each verified green at least twice locally).
-- **`s` (15)** — linked but `@skip`: body/page-objects/testids are ready, held by an external blocker
+- **`+` (171)** — linked and active (each verified green at least twice locally).
+- **`s` (16)** — linked but `@skip`: body/page-objects/testids are ready, held by an external blocker
   (mostly the paseo-next chat identity backend; a couple of sub-second-timing onboarding cases).
-- **`-` (81)** — not automated: genuinely HARD / manual-by-decision, app feature not yet implemented,
+- **`-` (83)** — not automated: genuinely HARD / manual-by-decision, app feature not yet implemented,
   or infra-blocked. See the relevant `.feature` file comments for the per-case reason.
 
 > **TC-2.1.4 / TC-2.1.5 were de-automated** when e2e sign-in moved off the signing bot: both drove the
@@ -28,7 +28,7 @@ on result upload.
 14679 | + | TC-1.1.5 Toolbar buttons align correctly when entering/leaving fullscreen
 14680 | - | TC-1.1.6 Window focus tinting on macOS
 14681 | + | TC-1.2.1 Default environment is Paseo Next V2 on a fresh start
-14682 | + | TC-1.2.2 Switching environment reloads the app and re-pairs on the new network
+14682 | s | TC-1.2.2 Switching environment reloads the app and re-pairs on the new network
 14683 | - | TC-1.2.3 Network segment buttons are disabled while pairing is in progress
 14684 | - | TC-1.2.4 Pairing error shows retry and allows re-authentication
 14685 | - | TC-1.2.5 "Logging in" info toast appears when pairing reaches pending
@@ -54,26 +54,26 @@ on result upload.
 14705 | + | TC-3.1.1 Dashboard renders after onboarding
 14706 | + | TC-3.1.2 Empty dashboard shows empty state with Add Widget CTA
 14707 | + | TC-3.1.3 Home button returns to dashboard page 1
-14708 | + | TC-3.1.4 Pagination dots switch dashboard pages
-14709 | + | TC-3.1.5 Dashboard scrolls/paginates on small window width
-14710 | - | TC-3.1.6 Cross-page widget drag creates a provisional trailing page
+14708 | - | TC-3.1.4 Pagination dots switch dashboard pages — pages removed: the dashboard is one board
+14709 | - | TC-3.1.5 Dashboard scrolls/paginates on small window width — the columns fill the window: the dashboard never scrolls sideways
+14710 | - | TC-3.1.6 Cross-page widget drag creates a provisional trailing page — pages removed: the dashboard is one board
 14711 | + | TC-3.2.1 Open Add Widget modal from toolbar
-14712 | + | TC-3.2.2 Add Widget modal lists only widget-capable products not already in a folder
+14712 | + | TC-3.2.2 Add Widget modal lists widget-capable products
 14713 | + | TC-3.2.3 Search filters the Add Widget product list
 14714 | + | TC-3.2.4 Add a product as a widget updates the dashboard layout immediately
-14715 | + | TC-3.2.5 Add to Favorites for a widget product places a 1x1 icon
+14715 | + | TC-3.2.5 Adding a product to Favorites shows its icon in the favorites row
 14716 | + | TC-3.2.6 Already-on-dashboard widget shows Open instead of Add
 14717 | + | TC-3.2.7 Adding to favorites that are already present is a no-op
 14718 | + | TC-3.3.1 Product widget body loads its webview (Electron)
 14719 | + | TC-3.3.2 Reload a product widget from its card topbar
 14720 | + | TC-3.3.3 Open product widget fullscreen from its card
-14721 | + | TC-3.3.4 1x1 product shortcut card opens product fullscreen
+14721 | + | TC-3.3.4 A favorite in the favorites row opens the product fullscreen
 14722 | + | TC-3.3.5 Resize a widget via its card menu
 14723 | + | TC-3.3.6 Clean up dashboard via widget menu
 14724 | + | TC-3.3.7 Remove a widget via its card menu
 14725 | - | TC-3.3.8 Widget card menu only affects the active page
-14726 | + | TC-3.4.1 Favorites folder appears once a favorite is added
-14727 | + | TC-3.4.2 Remove folder keeps the page open
+14726 | + | TC-3.4.1 The favorites row appears once a favorite is added
+14727 | + | TC-3.4.2 Removing a favorite from the row keeps the dashboard open
 14728 | + | TC-3.5.1 Widget product shows "Add to Dashboard" in actions menu
 14729 | + | TC-3.5.2 Widget-less product shows "Add to Favorites" toggle in actions menu
 14730 | + | TC-3.5.3 Remove from Favorites via actions menu
@@ -147,13 +147,13 @@ on result upload.
 14798 | + | TC-6.2.3 Deny external origin shows blocked toast
 14799 | - | TC-6.2.4 Queued remote permission prompts are shown one at a time
 14800 | + | TC-6.3.1 View an app's requested permissions
-14801 | + | TC-6.3.2 Change an app's permission status via the per-app entity page
-14802 | + | TC-6.3.3 Reset an app permission to default
+14801 | + | TC-6.3.2 Change an app's permission status on the app page
+14802 | + | TC-6.3.3 Reset an app permission to Ask
 14803 | - | TC-6.3.4 Manage External Request (web domains) per app
 14804 | - | TC-6.3.5 Bulk-change ExternalRequest status applies to all patterns
 14805 | + | TC-6.4.1 View permissions list grouped by category
 14806 | + | TC-6.4.2 Permission detail lists apps using it
-14807 | + | TC-6.4.3 Change a permission's status per app from the permission detail page
+14807 | + | TC-6.4.3 Change a permission's status per app from the permission page
 14808 | - | TC-6.4.4 Clipboard permission denied → allowed transition takes effect
 14809 | + | TC-6.5.1 Approve alias access with Allow Always
 14810 | + | TC-6.5.2 Deny and Allow Once for alias access

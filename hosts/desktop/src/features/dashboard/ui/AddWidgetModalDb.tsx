@@ -1,8 +1,8 @@
-import { Dialog, Input } from '@novasamatech/tr-ui';
-import { Search } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
+import { Dialog, Input, SurfaceHeader } from '@/shared/components';
 import { useTransformer } from '@/shared/di';
+import { SearchIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
@@ -23,11 +23,11 @@ import {
 import { type AddWidgetSidebarEntry } from './add-widget/types';
 
 type AddWidgetModalDbProps = {
-  dashboardPages: DashboardCard[][];
+  dashboardCards: DashboardCard[];
   favoriteProductIds: ReadonlySet<string>;
   isOpen: boolean;
-  onClose: () => void;
-  onNavigateToDashboardPage: (pageIndex: number) => void;
+  onClose: VoidFunction;
+  onViewDashboard: VoidFunction;
 };
 
 const SidebarItemIcon = ({ entry }: { entry: AddWidgetSidebarEntry }) => {
@@ -43,11 +43,13 @@ const SidebarItemIcon = ({ entry }: { entry: AddWidgetSidebarEntry }) => {
 const SidebarItem = ({
   entry,
   label,
+  caption,
   isSelected,
   onClick,
 }: {
   entry: AddWidgetSidebarEntry;
   label: string;
+  caption?: string;
   isSelected: boolean;
   onClick: () => void;
 }) => {
@@ -57,14 +59,17 @@ const SidebarItem = ({
       data-testid={TEST_IDS.addWidgetSidebarItem}
       aria-pressed={isSelected}
       className={cnTw(
-        'flex h-8 w-full items-center rounded-md px-3 py-1 text-start transition-colors',
-        isSelected ? 'bg-bg-selection-container-hover' : 'hover:bg-bg-selection-container-hover',
+        'flex min-h-12 w-full items-center rounded-md px-3 py-2 text-start transition-colors',
+        isSelected ? 'bg-chrome-row-selected' : 'hover:bg-chrome-row-hover',
       )}
       onClick={onClick}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+      <div className="flex min-w-0 flex-1 items-center gap-3 overflow-hidden">
         <SidebarItemIcon entry={entry} />
-        <span className="truncate text-sm leading-5 font-normal text-fg-primary">{label}</span>
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate text-sm font-normal text-chrome-text">{label}</span>
+          {caption ? <span className="truncate text-xs text-chrome-muted">{caption}</span> : null}
+        </span>
       </div>
     </button>
   );
@@ -80,13 +85,14 @@ const SelectedEntryPanel = ({ entry, context }: { entry: AddWidgetSidebarEntry; 
 };
 
 export const AddWidgetModalDb = ({
-  dashboardPages,
+  dashboardCards,
   favoriteProductIds,
   isOpen,
   onClose,
-  onNavigateToDashboardPage,
+  onViewDashboard,
 }: AddWidgetModalDbProps) => {
   const { t } = useTranslation();
+  const titleId = useId();
   const { data: tld } = useDotNsTld();
   const { cards: addableCards } = useAddableDashboardCards();
   const catalogSources = useAddWidgetCatalogSources();
@@ -95,7 +101,7 @@ export const AddWidgetModalDb = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   // Drive the shared open-state so catalog providers (e.g. published listings) only
-  // load while the modal is open, preserving the prior `usePublishedWidgetListings(isOpen)`.
+  // load while the modal is open.
   useEffect(() => {
     addWidgetModalOpen.set(isOpen);
   }, [isOpen]);
@@ -127,6 +133,9 @@ export const AddWidgetModalDb = ({
   }, [addableCards, contributedEntries, t]);
 
   const filteredEntries = useMemo(() => filterSidebarEntries(sidebarEntries, searchQuery, t), [sidebarEntries, searchQuery, t]);
+  // The catalog's load only shows while searching: only a search lists the entries it is still finding.
+  const isSearching = searchQuery.trim() !== '';
+  const showCatalogPending = isSearching && catalogPending;
 
   // Resolve against the full list, not the filtered one: a search that hides the
   // current selection must not invalidate it. Otherwise the auto-select effect
@@ -151,37 +160,42 @@ export const AddWidgetModalDb = ({
   };
 
   const panelContext = useMemo<AddWidgetPanelContext>(
-    () => ({ dashboardPages, favoriteProductIds, onNavigateToDashboardPage }),
-    [dashboardPages, favoriteProductIds, onNavigateToDashboardPage],
+    () => ({ dashboardCards, favoriteProductIds, onViewDashboard }),
+    [dashboardCards, favoriteProductIds, onViewDashboard],
   );
 
   return (
-    <Dialog
+    <Dialog.Root
       modal
       open={isOpen}
       onOpenChange={open => {
         if (!open) handleClose();
       }}
     >
-      <Dialog.Content showCloseButton variant="default" size="xl" aria-describedby={undefined}>
-        <div className="flex h-170 bg-bg-surface-container">
-          <div className="flex w-[320px] shrink-0 flex-col gap-4 border-e border-stroke-primary bg-bg-surface-container pe-6">
-            <div className="relative min-h-9">
-              <Search className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-fg-secondary" />
-              <div className="[&_input]:min-h-9 [&_input]:ps-9" data-testid={TEST_IDS.addWidgetSearchInput}>
-                <Input
-                  type="search"
-                  value={searchQuery}
-                  placeholder={t('feature.dashboard.addWidget.searchPlaceholder', { tld })}
-                  aria-label={t('feature.dashboard.addWidget.searchAriaLabel')}
-                  onChange={event => setSearchQuery(event.target.value)}
-                />
-              </div>
-            </div>
+      <Dialog.Content
+        width="xl"
+        // The selected entry's panel renders a `Dialog.Title` for the add-to-dashboard dialog it also serves, so this
+        // dialog is named by its own heading instead.
+        aria-labelledby={titleId}
+      >
+        <div className="flex h-170">
+          <div className="flex w-72 shrink-0 flex-col gap-4 border-e border-chrome-line pe-6">
+            <SurfaceHeader.Root>
+              <SurfaceHeader.Title id={titleId}>{t('feature.dashboard.addWidget.title')}</SurfaceHeader.Title>
+            </SurfaceHeader.Root>
+            <Input
+              leading={<SearchIcon />}
+              type="search"
+              data-testid={TEST_IDS.addWidgetSearchInput}
+              value={searchQuery}
+              placeholder={t('feature.dashboard.addWidget.searchPlaceholder', { tld })}
+              aria-label={t('feature.dashboard.addWidget.searchAriaLabel')}
+              onChange={event => setSearchQuery(event.target.value)}
+            />
 
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {catalogError ? (
-                <p className="px-3 py-4 text-sm text-fg-secondary">{t('feature.dashboard.addWidget.loadFailed')}</p>
+              {isSearching && catalogError ? (
+                <p className="px-3 py-4 text-sm text-chrome-muted">{t('feature.dashboard.addWidget.loadFailed')}</p>
               ) : (
                 <>
                   {filteredEntries.length > 0 ? (
@@ -191,19 +205,20 @@ export const AddWidgetModalDb = ({
                           key={entry.id}
                           entry={entry}
                           label={getEntryLabel(entry)}
+                          caption={entry.source === 'contributed' ? entry.entry.caption : undefined}
                           isSelected={selectedEntryId === entry.id}
                           onClick={() => setSelectedEntryId(entry.id)}
                         />
                       ))}
                     </div>
-                  ) : catalogPending ? null : (
-                    <p className="px-3 py-4 text-sm text-fg-secondary" data-testid={TEST_IDS.addWidgetNoResults}>
-                      {searchQuery.trim()
+                  ) : showCatalogPending ? null : (
+                    <p className="px-3 py-4 text-sm text-chrome-muted" data-testid={TEST_IDS.addWidgetNoResults}>
+                      {isSearching
                         ? t('feature.dashboard.addWidget.noSearchResults')
                         : t('feature.dashboard.addWidget.noWidgetsAvailable')}
                     </p>
                   )}
-                  {catalogPending ? <AddWidgetSidebarCatalogLoading centered={filteredEntries.length === 0} /> : null}
+                  {showCatalogPending ? <AddWidgetSidebarCatalogLoading centered={filteredEntries.length === 0} /> : null}
                 </>
               )}
             </div>
@@ -214,12 +229,12 @@ export const AddWidgetModalDb = ({
               <SelectedEntryPanel entry={selectedEntry} context={panelContext} />
             </div>
           ) : (
-            <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-bg-surface-container ps-6 text-fg-secondary">
+            <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center ps-6 text-chrome-muted">
               <p>{t('feature.dashboard.addWidget.selectWidget')}</p>
             </div>
           )}
         </div>
       </Dialog.Content>
-    </Dialog>
+    </Dialog.Root>
   );
 };

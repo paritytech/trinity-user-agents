@@ -24,18 +24,22 @@ hold its own per-product key, talk to its own storage, and request scoped device
 
 ### Catalog
 
-Discovery of **published apps** from the on-chain dotNS catalog via `@parity/browse-sdk`. The active environment's dotNS chain
-genesis is resolved to a network + RPC; listings are exposed as a cached, reactive read for UI surfaces such as the add-widget
-modal.
+Discovery of **published products** of one executable kind on the active environment's dotNS deployment, read straight from
+the chain's contract storage by `@/shared/dotns-browse` (a port of dot.li's name list). The Add-Widget modal reads the `widget`
+kind and the Add-to-Favorites picker the `app` kind.
 
-- **AppListing** — A catalog entry for a published app: `manifest` (display name, description, icon), `label` (its dotNS name),
-  and modality. Re-exported from `@parity/browse-sdk`. Base name is derived from `label` via `dotNsService.baseNameOf`.
-- **Widget listing** — An `AppListing` whose modality is `widget`; the subset surfaced in the add-widget modal
-  (`usePublishedWidgetListings`).
-- **Listing → preview product** — `browseService.productPreviewFromListing` assembles a lightweight `Product` from a listing's
-  manifest, used to preview an app before it is committed from chain.
-- **`publishedWidgetListingsResource`** — `browse/resource.ts`. Cached catalog read keyed by environment (`staleAfter: 60 s`,
-  `timeout: 30 s`).
+- **Name list** — every second-level label the dotNS label stores hold, with each kind's labels sorted into **listed** (its
+  `<kind>.<label>` subname has a contenthash) and **pending** (checked without one, rechecked after a day). One row per
+  deployment (chain + Registry) in the `dotnsNameLists` table, through `catalog/repository.ts`. A sync goes on from the last
+  saved step, so a sync cut short keeps its progress.
+- **CatalogListing** — a listed label that has a valid root manifest: its `baseName` and the `manifest` (display name,
+  description, icon). A label whose root manifest is missing or invalid is not listed. Root manifests are stored with the name
+  list and read again once a day.
+- **`catalogListingsResource`** — `catalog/resource.ts`. A stream per environment and kind: the stored listings at once, then
+  one snapshot per saved sync step, `syncing` until the sync ends. Unsubscribing stops the sync. React callers read it with
+  `useCatalogListings(kind, enabled)`.
+- **Listing → preview product** — `catalogService.productPreviewFromListing` assembles a lightweight `Product` from a listing's
+  manifest, used to preview a product before it is committed from chain.
 
 ### Manifest
 
@@ -48,7 +52,8 @@ text-record-by-text-record and assembles them into the canonical `Product`.
   `description`, `icon` with Bulletin CID). Schema: `RootManifest` in `product/manifest/schemas.ts`.
 - **Executable manifest** — JSON in the `executable` text record on a well-known subname (`app.<base>`, `widget.<base>`,
   `worker.<base>`); carries `appVersion` and kind-specific fields. Schema: `ExecutableManifest` in `product/manifest/schemas.ts`.
-  Each subname also exposes a `contenthash` record pointing at that executable's IPFS bundle.
+  Each subname also exposes a `contenthash` record pointing at that executable's IPFS bundle. The worker's entry may name an
+  optional `pocket.cards` section, the card definitions the product offers.
 - **Product (aggregated)** — Post-resolution struct combining the root manifest, the present subset of executable manifests, and
   optionally the canonical owner address. The canonical `Product` type for the whole renderer.
 - **`fetchProductFromChain`** — `$usecase/resolve.ts`. The canonical chain-resolve entry point: resolve the active environment,
@@ -85,6 +90,23 @@ text-record-by-text-record and assembles them into the canonical `Product`.
   (`archiveGateway.fetchExecutable`) is reused by the pin prefetch, which prefers already-cached bytes via
   `peekExecutableArchive`. Consumed via `useExecutableArchive`.
 
+### Pocket
+
+The product's worker may offer cards for the user's Pocket. The module is `pocket/`; its orchestration is `$usecase/pocket.ts`.
+"Card" here is never the dashboard's `DashboardCard`: code always qualifies it (`PocketCard…`, `pocketCards`).
+
+- **Card** — one entry of the collection, identified by `(productId, cardId)`, where `productId` is the product's `baseName`.
+- **Card definition** — one entry of the worker manifest's `pocket.cards`. An invalid definition drops all of the product's cards.
+- **Collection** — the set of cards the host stores for the user; it survives restarts.
+- **Pocket link** — a URL whose host is `pocket`.
+- **Add link** — the Pocket link with the `add` or `open` action, which act alike. A link to a card in the collection opens the Pocket at that card; a link to any other card offers it. Its card id is screened like a declared card id.
+- **Collection link** — the Pocket link with no path (`polkadotapp://pocket`); it opens the Pocket and ignores its arguments.
+- **Preview** — the static face a definition's `preview` path names inside the worker archive.
+- **Offer** — a card the host has checked and is ready to show in the approval dialog.
+- **Side** — the front or the back of a card.
+- **Face preview** — the development tool that fetches a face file from a URL and draws it inert, writing nothing.
+- **Kept face** — the face the host stored for one side of one card (first the approved preview, then the newest face its product drew), drawn inert until a live face arrives.
+
 ### Reading a product (which hook?)
 
 Two public read hooks plus the imperative use case; pick by whether the caller is rendering something already committed:
@@ -94,10 +116,10 @@ Two public read hooks plus the imperative use case; pick by whether the caller i
   call. `useIsProductInstalled` and `useIsPinned` are derived from the same resource.
 - **`useDisplayedProduct(productId)`** — persisted `??` chain. **The default** for any screen showing a product by id (tabs,
   address bar, dialogs, settings, webview). Renders the committed row when present and falls back to a live chain resolve only for
-  an identifier with no row. The chain fallback is the internal `useChainResolvedProduct` over `chainResolveResource` — there is
+  an identifier with no row, and never for a localhost identifier, which is never on chain. The chain fallback is the internal `useChainResolvedProduct` over `chainResolveResource` — there is
   no public chain-only hook; callers go through `useDisplayedProduct`.
 - **`resolveProductUseCase.resolveProduct(identifier)`** — non-React, imperative, on demand. Same "prefer committed, else chain"
-  rule as `useDisplayedProduct`, for code paths outside the render tree.
+  rule as `useDisplayedProduct`, but not its localhost skip, for code paths outside the render tree.
 
 Rule of thumb: committed surface → persisted; any "show a product by id" view → displayed; non-React one-shot → `resolveProduct`.
 
@@ -321,7 +343,7 @@ the persisted/displayed surfaces refresh with no manual cache poke.
   evict — the row stays committed), then `offlineCacheUseCase.evictArchives` deletes the persisted disk archives (per-kind subname
   plus the legacy bare-name app archive) and the `productExecutableCache` index rows.
 - **Forget** (`productManagementUseCase.forgetProduct`, an **aggregate** use case, → Uncommitted). Detaches from the dashboard
-  (`removeIconFromFolder` else `removeCardFromLayout`), then has the core forget the product — `clearProductState` for every
+  (`favoritesUseCase.removeFromFavorites` else `removeCardFromLayout`), then has the core forget the product — `clearProductState` for every
   id `lifecycleUseCase.listCoreProductIds` finds, which revokes its grants and keys and clears its storage through the
   `productStorage.clearProduct` callback — and delegates the rest to `lifecycleUseCase.purgeProduct`: evict the
   executable-archive caches, then `Promise.all`(`productDb.delete`, evict persisted offline archives via
@@ -403,8 +425,9 @@ This domain owns:
 
 - **dotNS resolution** end-to-end: parsing, normalizing, and the manifest-based two-level lookup against Paseo Asset Hub that
   returns an aggregated `Product` struct (root manifest + executable manifests + optional owner).
-- **Catalog discovery** (`browse/`) — listing published apps by modality from the dotNS chain selected for the active
+- **Catalog discovery** (`catalog/`) — listing published products by executable kind from the dotNS deployment of the active
   environment, mapping listings to preview `Product`s, and enriching stored products with catalog manifest fields.
+- **Pocket collection** (`pocket/`) — the cards the user added, keyed by product and card, and their kept faces; the face preview of a face file fetched from a URL.
 - **Per-executable archive fetching** — pulling each kind's IPFS bundle (CAR archive or directory CID) via
   `@/domains/network/ipfs`, parsing it, and shipping the resulting `ProductArchive` to the main process for `polkadot://` serving.
 - **Sandbox construction and disposal** — `createProductWorker` factory, handler bindings, host-side event wiring. Lifecycle
@@ -434,7 +457,7 @@ This domain does **not** own:
   domain's account with `@/domains/network`'s clients in a feature.
 - **IPFS transport.** Fetching raw bytes from IPFS gateways and CAR parsing live in `@/domains/network/ipfs`. The manifest
   sub-module of this domain calls those services but does not own them.
-- **Dashboard layout.** Where a product sits on the user's dashboard (folders, widget sizes, positions) is owned by
+- **Dashboard layout.** Where a product sits on the user's dashboard (favourites, widget sizes, positions) is owned by
   `@/domains/application/dashboard-layout`. This domain owns the product itself; the dashboard owns its placement.
 - **UI.** Permission prompts, loading screens, and webview chrome are features and widgets. This domain emits requests and exposes
   services.
@@ -443,8 +466,7 @@ This domain does **not** own:
 - **Publishing.** Producing CAR archives, pinning to IPFS, and registering names on-chain are out-of-band tooling concerns, not
   renderer code.
 - **Environment / network configuration.** The active environment and its dotNS chain genesis come from `@/domains/application`;
-  `browse/` only reads them. The browse protocol itself (network selection, genesis recognition, on-chain query surface) lives in
-  `@parity/browse-sdk`.
+  `catalog/` only reads them. The storage layout of the dotNS contracts and the name list sync live in `@/shared/dotns-browse`.
 
 ## References
 
@@ -464,5 +486,5 @@ This domain does **not** own:
 - [Substrate hierarchical key derivation (HDKD)](https://wiki.polkadot.network/docs/learn-account-advanced#derivation-paths) —
   The underlying primitive (`HDKD.publicSoft` from `@scure/sr25519`). Note the wiki's path notation cannot express a product
   account: its segments are strings/numbers, while the soft junction here takes a raw 32-byte chain code.
-- [`@parity/browse-sdk`](https://www.npmjs.com/package/@parity/browse-sdk) — `AppListing`, network selection (`selectNetwork`,
-  `isKnownGenesis`), and the catalog SDK (`createBrowseSdk`, `listAppsByModality`) used by `browse/`.
+- dot.li's name list (`dotli-community`: `packages/resolver`, `apps/host/src/features/landing/syncNameList.ts`) — the origin of
+  `@/shared/dotns-browse`, which takes the executable kind as a parameter where dot.li hardcodes `app`.

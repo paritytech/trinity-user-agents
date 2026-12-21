@@ -1,18 +1,25 @@
 import { type PropsWithChildren, type ReactNode } from 'react';
 
-type Props = PropsWithChildren<{
-  title?: ReactNode;
-}>;
+import { SectionLabel } from '../SectionLabel/SectionLabel';
 
-export const SettingsSection = ({ title, children }: Props) => {
+type Props = PropsWithChildren<
+  { layout?: 'plain' | 'list' } & ({ title: ReactNode; meta?: ReactNode } | { title?: undefined; meta?: never })
+>;
+
+export const SettingsSection = ({ title, meta, layout = 'plain', children }: Props) => {
   return (
-    <div className="overflow-hidden rounded-lg border border-stroke-primary bg-bg-surface-nested">
-      {title && (
-        <div className="border-b border-stroke-primary px-4 py-3">
-          <h2 className="text-sm font-semibold text-fg-primary">{title}</h2>
+    <section className="flex flex-col gap-2">
+      {title ? (
+        <div className="flex items-baseline justify-between gap-3">
+          <SectionLabel>{title}</SectionLabel>
+          {meta ? <span className="px-1 text-xs text-chrome-muted">{meta}</span> : null}
         </div>
+      ) : null}
+      {layout === 'list' ? (
+        children
+      ) : (
+        <div className="rounded-xl bg-chrome-group p-3 outline -outline-offset-1 outline-chrome-line">{children}</div>
       )}
-      <div className="p-4">{children}</div>
-    </div>
+    </section>
   );
 };

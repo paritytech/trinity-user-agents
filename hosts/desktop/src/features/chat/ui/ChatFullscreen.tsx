@@ -1,9 +1,7 @@
-import { toastInfo } from '@novasamatech/tr-ui';
-import { ChevronLeft, MessagesSquare } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import LastChatsIcon from '@/shared/assets/images/header/last-chats.svg?jsx';
-import { widgetSpanWidthCss } from '@/shared/components';
+import { ContextMenu, EmptyState, SectionLabel, SurfaceHeader, toast, widgetSpanWidthCss } from '@/shared/components';
+import { LogOutIcon, MessageCircleIcon, MessagesSquareIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import {
@@ -38,7 +36,6 @@ import { ChatListSearchBar } from './partials/ChatListSearchBar';
 import { DraftInvitationRoom } from './partials/DraftInvitationRoom';
 import { IncomingRequestRoom } from './partials/IncomingRequestRoom';
 import { NewRequestsItem } from './partials/NewRequestsItem';
-import { NoData } from './partials/NoData';
 import { OutgoingPendingRoom } from './partials/OutgoingPendingRoom';
 import { OutgoingRequestItem } from './partials/OutgoingRequestItem';
 import { RecentContactsRow } from './partials/RecentContactsRow';
@@ -46,6 +43,7 @@ import { RequestConfirmDialog } from './partials/RequestConfirmDialog';
 import { RequestItem } from './partials/RequestItem';
 import { Room } from './partials/Room';
 import { RoomList } from './partials/RoomList';
+import { RoomPane } from './partials/RoomPane';
 import { SearchResultsPanel } from './partials/SearchResultsPanel';
 
 // How many recent-chat avatar chips to surface above the recents list on focus.
@@ -60,7 +58,7 @@ type Props = {
   onDeselect?: VoidFunction;
 };
 
-// Match the chat list to a single widget column so it lines up with the settings side menu.
+// The chat list is one board column wide and stops at 240 px so a narrow window keeps it legible.
 const sideMenuStyle = { width: widgetSpanWidthCss(1) };
 
 export const ChatFullscreen = ({ selected, onSelect, onDeselect }: Props) => {
@@ -90,6 +88,11 @@ export const ChatFullscreen = ({ selected, onSelect, onDeselect }: Props) => {
   const [declineOpen, setDeclineOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const leftPanelRef = useRef<HTMLDivElement>(null);
+  const selectedRef = useRef(selected);
+
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
 
   useAnnounceProductRoomOpen(selected);
 
@@ -259,22 +262,21 @@ export const ChatFullscreen = ({ selected, onSelect, onDeselect }: Props) => {
   const handleDeclineConfirm = useCallback(async () => {
     if (!declineTarget) return;
     const name = chatService.formatPeerName(declineTarget.peerUsername, declineTarget.peerId);
-    const wasSelected = declineTarget.peerId === selected;
     try {
       await declineRequest(declineTarget.requestId);
-      toastInfo({ title: t('feature.chat.request.declinedToast', { name }) });
-      if (wasSelected) onDeselect?.();
+      toast.info({ title: t('feature.chat.request.declinedToast', { name }) });
+      if (declineTarget.peerId === selectedRef.current) onDeselect?.();
     } catch (e) {
       console.error('[chat] Failed to decline request:', e);
     }
     setDeclineOpen(false);
-  }, [declineRequest, declineTarget, selected, onDeselect, t]);
+  }, [declineRequest, declineTarget, onDeselect, t]);
 
   const handleCancelOutgoingRequest = useCallback(
     async (request: P2PChatRequest) => {
       try {
         await cancelOutgoingRequest(request.requestId, request.peerId);
-        onDeselect?.();
+        if (request.peerId === selectedRef.current) onDeselect?.();
       } catch (e) {
         console.error('[chat] Failed to cancel outgoing request:', e);
       }
@@ -282,101 +284,114 @@ export const ChatFullscreen = ({ selected, onSelect, onDeselect }: Props) => {
     [cancelOutgoingRequest, onDeselect],
   );
 
+  const handleLeaveSession = useCallback(
+    async (session: ChatSession) => {
+      try {
+        await session.deleteSession();
+        if (session.sessionId === selectedRef.current) onDeselect?.();
+      } catch (e) {
+        console.error('[chat] Failed to leave chat:', e);
+      }
+    },
+    [onDeselect],
+  );
+
   return (
-    <div className="relative flex size-full gap-2 bg-bg-surface-main p-2">
-      <div
-        ref={leftPanelRef}
-        style={sideMenuStyle}
-        className="flex shrink-0 flex-col overflow-hidden rounded-xl border border-stroke-primary bg-bg-surface-container"
-      >
-        {showRequests ? (
-          <RequestsListView
-            requests={pendingRequests}
-            selected={selected}
-            hideByDefault={hideRequestsByDefault}
-            onBack={() => setShowRequests(false)}
-            onSelect={onSelect}
-            onDecline={openDecline}
-          />
-        ) : (
-          <>
-            <ListHeader />
-            <ChatListSearchBar
-              query={query}
-              active={searchActive}
-              inputRef={searchInputRef}
-              onQueryChange={handleQueryChange}
-              onFocus={() => setSearchActive(true)}
-              onClear={handleClearSearch}
-              onEscape={closeSearch}
+    <div className="relative flex size-full gap-2 p-2">
+      <div ref={leftPanelRef} style={sideMenuStyle} className="flex shrink-0">
+        <RoomPane>
+          {showRequests ? (
+            <RequestsListView
+              requests={pendingRequests}
+              selected={selected}
+              hideByDefault={hideRequestsByDefault}
+              onBack={() => setShowRequests(false)}
+              onSelect={onSelect}
+              onDecline={openDecline}
             />
-            {showResults ? (
-              <SearchResultsPanel
+          ) : (
+            <div className="flex min-h-0 flex-1 scroll-below-header-12 flex-col overflow-y-auto">
+              <ListHeader />
+              <ChatListSearchBar
                 query={query}
-                sessions={sessions}
-                contactResults={contactResults}
-                messageResults={messageResults}
-                connectedIds={connectedIds}
-                contactsDisabled={!manager}
-                pending={contactsPending || messagesPending}
-                searchError={searchError}
-                onSelectSession={handleSelectSession}
-                onSelectContact={handleSelectContact}
-                onSelectMessage={handleSelectMessage}
+                active={searchActive}
+                inputRef={searchInputRef}
+                onQueryChange={handleQueryChange}
+                onFocus={() => setSearchActive(true)}
+                onClear={handleClearSearch}
+                onEscape={closeSearch}
               />
-            ) : showRecents ? (
-              <RecentsView sessions={sessions} selectedSession={selectedSession} onSelect={handleSelectSession} />
-            ) : (
-              <div data-testid={TEST_IDS.chatRoomList} className="flex flex-1 flex-col overflow-y-auto">
-                <SyncStatusBanner />
-                {pending ? (
-                  skeleton
-                ) : chatListEntries.length === 0 ? (
-                  <div className="flex h-full items-center justify-center">
-                    <NoData
-                      icon={MessagesSquare}
+              {showResults ? (
+                <SearchResultsPanel
+                  query={query}
+                  sessions={sessions}
+                  contactResults={contactResults}
+                  messageResults={messageResults}
+                  connectedIds={connectedIds}
+                  contactsDisabled={!manager}
+                  pending={contactsPending || messagesPending}
+                  searchError={searchError}
+                  onSelectSession={handleSelectSession}
+                  onSelectContact={handleSelectContact}
+                  onSelectMessage={handleSelectMessage}
+                />
+              ) : showRecents ? (
+                <RecentsView sessions={sessions} selectedSession={selectedSession} onSelect={handleSelectSession} />
+              ) : (
+                <div data-testid={TEST_IDS.chatRoomList} className="flex flex-1 flex-col">
+                  <SyncStatusBanner />
+                  {pending ? (
+                    skeleton
+                  ) : chatListEntries.length === 0 ? (
+                    <EmptyState
+                      icon={<MessagesSquareIcon />}
                       title={t('feature.chat.noChatsYet')}
                       description={t('feature.chat.yourChatsWillAppear')}
                     />
-                  </div>
-                ) : (
-                  chatListEntries.map((entry, index) => {
-                    if (entry.kind === 'incoming') {
-                      return (
-                        <NewRequestsItem
-                          key="incoming-requests"
-                          count={entry.requests.length}
-                          subtitle={requesterNames}
-                          onClick={() => setShowRequests(true)}
-                        />
-                      );
-                    }
-                    if (entry.kind === 'outgoing') {
-                      return (
-                        <OutgoingRequestItem
-                          key={entry.request.requestId}
-                          request={entry.request}
-                          selected={selected === entry.request.peerId}
-                          onClick={() => onSelect(entry.request.peerId)}
-                        />
-                      );
-                    }
+                  ) : (
+                    chatListEntries.map(entry => {
+                      if (entry.kind === 'incoming') {
+                        return (
+                          <NewRequestsItem
+                            key="incoming-requests"
+                            count={entry.requests.length}
+                            subtitle={requesterNames}
+                            onClick={() => setShowRequests(true)}
+                          />
+                        );
+                      }
+                      if (entry.kind === 'outgoing') {
+                        return (
+                          <OutgoingRequestItem
+                            key={entry.request.requestId}
+                            request={entry.request}
+                            selected={selected === entry.request.peerId}
+                            onClick={() => onSelect(entry.request.peerId)}
+                          />
+                        );
+                      }
 
-                    return (
-                      <ChatItem
-                        key={entry.session.sessionId}
-                        session={entry.session}
-                        isLast={index === chatListEntries.length - 1}
-                        isSelected={selectedSession?.sessionId === entry.session.sessionId}
-                        onClick={() => onSelect(entry.session.sessionId)}
-                      />
-                    );
-                  })
-                )}
-              </div>
-            )}
-          </>
-        )}
+                      return (
+                        <ChatItem
+                          key={entry.session.sessionId}
+                          session={entry.session}
+                          isSelected={selectedSession?.sessionId === entry.session.sessionId}
+                          contextActions={
+                            <ContextMenu.Item variant="danger" onSelect={() => handleLeaveSession(entry.session)}>
+                              <LogOutIcon />
+                              {t('feature.chat.leaveChat')}
+                            </ContextMenu.Item>
+                          }
+                          onClick={() => onSelect(entry.session.sessionId)}
+                        />
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </RoomPane>
       </div>
 
       {pane.kind === 'draft' && draftInvitation ? (
@@ -407,7 +422,11 @@ export const ChatFullscreen = ({ selected, onSelect, onDeselect }: Props) => {
           onReveal={handleRevealRequest}
         />
       ) : (
-        <NoData icon={MessagesSquare} title={t('feature.chat.noChatSelected')} description={t('feature.chat.selectChatToView')} />
+        <EmptyState
+          icon={<MessagesSquareIcon />}
+          title={t('feature.chat.noChatSelected')}
+          description={t('feature.chat.selectChatToView')}
+        />
       )}
 
       <RequestConfirmDialog
@@ -431,12 +450,12 @@ const ListHeader = () => {
   const { t } = useTranslation();
 
   return (
-    <div className="shrink-0 bg-bg-surface-container p-2">
-      <div className="flex w-full items-center gap-2">
-        <LastChatsIcon className="size-6 shrink-0 dark:invert" aria-hidden />
-        <span className="text-sm leading-5 font-semibold text-fg-primary">{t('feature.chat.fullscreenTitle')}</span>
-      </div>
-    </div>
+    <SurfaceHeader.Root inset="bar" sticky>
+      <SurfaceHeader.Icon>
+        <MessageCircleIcon />
+      </SurfaceHeader.Icon>
+      <SurfaceHeader.Title>{t('feature.chat.fullscreenTitle')}</SurfaceHeader.Title>
+    </SurfaceHeader.Root>
   );
 };
 
@@ -452,10 +471,10 @@ const RecentsView = ({ sessions, selectedSession, onSelect }: RecentsViewProps) 
   const recentSessions = useSortedSessions(sessions);
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto">
+    <div className="flex flex-1 flex-col">
       <RecentContactsRow sessions={recentSessions.slice(0, RECENT_CHIP_COUNT)} onSelect={onSelect} />
-      <div className="shrink-0 px-4 pt-1 pb-1">
-        <span className="text-sm leading-5 font-medium text-fg-secondary">{t('feature.chat.recent')}</span>
+      <div className="shrink-0 px-3 pt-1 pb-1">
+        <SectionLabel>{t('feature.chat.recent')}</SectionLabel>
       </div>
       <RoomList sessions={sessions} selected={selectedSession} onSelect={onSelect} />
     </div>
@@ -475,38 +494,27 @@ const RequestsListView = ({ requests, selected, hideByDefault, onBack, onSelect,
   const { t } = useTranslation();
 
   return (
-    <>
-      <div className="shrink-0 bg-bg-surface-container p-2">
-        <div className="flex w-full items-center gap-2">
-          <button
-            className="flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-bg-selection-container-hover"
-            onClick={onBack}
-          >
-            <ChevronLeft className="size-4 text-fg-secondary" />
-          </button>
-          <span className="min-w-0 flex-1 truncate text-sm leading-5 font-semibold text-fg-primary">
-            {t('feature.chat.request.entryTitle')}
-          </span>
-        </div>
-      </div>
+    <div className="flex min-h-0 flex-1 scroll-below-header-12 flex-col overflow-y-auto">
+      <SurfaceHeader.Root inset="bar" sticky>
+        <SurfaceHeader.BackButton onClick={onBack} />
+        <SurfaceHeader.Title>{t('feature.chat.request.entryTitle')}</SurfaceHeader.Title>
+      </SurfaceHeader.Root>
       <div className="px-2 pt-2 pb-1">
-        <div className="rounded-lg bg-bg-surface-nested px-4 py-3 text-center text-sm leading-4.5 text-fg-secondary">
+        <div className="rounded-lg bg-chrome-surface-nested px-4 py-3 text-center text-xs text-chrome-muted">
           {t('feature.chat.request.listHint')}
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto">
-        {requests.map(req => (
-          <RequestItem
-            key={req.requestId}
-            request={req}
-            selected={selected === req.peerId}
-            hideByDefault={hideByDefault}
-            onSelect={() => onSelect(req.peerId)}
-            onDecline={() => onDecline(req)}
-          />
-        ))}
-      </div>
-    </>
+      {requests.map(req => (
+        <RequestItem
+          key={req.requestId}
+          request={req}
+          selected={selected === req.peerId}
+          hideByDefault={hideByDefault}
+          onSelect={() => onSelect(req.peerId)}
+          onDecline={() => onDecline(req)}
+        />
+      ))}
+    </div>
   );
 };
 

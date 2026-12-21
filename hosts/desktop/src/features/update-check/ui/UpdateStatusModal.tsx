@@ -1,7 +1,7 @@
-import { Button, Dialog } from '@novasamatech/tr-ui';
-import { AlertCircle, CheckCircle, Loader } from 'lucide-react';
 import { type ReactNode, memo } from 'react';
 
+import { Button, Dialog, SurfaceHeader } from '@/shared/components';
+import { CircleCheckBigIcon, CircleExclamationPointIcon, LoaderIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
 
 export type UpdateStatus = 'idle' | 'checking' | 'up-to-date' | 'downloading' | 'ready-to-install' | 'error' | 'unsupported';
@@ -45,7 +45,7 @@ export const UpdateStatusModal = memo(
 
     switch (status) {
       case 'checking':
-        icon = <Loader className="h-8 w-8 animate-spin text-fg-secondary" />;
+        icon = <LoaderIcon className="animate-spin" />;
         title = t('feature.updateCheck.checking');
         description = t('feature.updateCheck.checkingHint');
         break;
@@ -54,7 +54,7 @@ export const UpdateStatusModal = memo(
         description = t('feature.updateCheck.downloadingHint');
         break;
       case 'up-to-date':
-        icon = <CheckCircle className="h-8 w-8 text-fg-success" />;
+        icon = <CircleCheckBigIcon className="text-chrome-ok" />;
         title = t('feature.updateCheck.upToDate');
         // Omit the version clause until the running version is known, to avoid "Version  installed".
         description = currentVersion
@@ -66,12 +66,12 @@ export const UpdateStatusModal = memo(
         description = t('feature.updateCheck.readyToInstallHint');
         break;
       case 'error':
-        icon = <AlertCircle className="h-8 w-8 text-fg-error" />;
+        icon = <CircleExclamationPointIcon className="text-chrome-err" />;
         title = t('feature.updateCheck.error');
         description = errorMessage || t('feature.updateCheck.errorHint');
         break;
       case 'unsupported':
-        icon = <AlertCircle className="h-8 w-8 text-fg-secondary" />;
+        icon = <CircleExclamationPointIcon />;
         title = t('feature.updateCheck.unsupported');
         description = t('feature.updateCheck.unsupportedHint');
         break;
@@ -80,25 +80,25 @@ export const UpdateStatusModal = memo(
     }
 
     return (
-      <Dialog modal open={isOpen} onOpenChange={handleOpenChange}>
+      <Dialog.Root modal open={isOpen} onOpenChange={handleOpenChange}>
         <Dialog.Content>
-          <Dialog.Header>
-            {icon}
+          <SurfaceHeader.Root>
+            {icon ? <SurfaceHeader.Icon>{icon}</SurfaceHeader.Icon> : null}
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Description>{description}</Dialog.Description>
-          </Dialog.Header>
+          </SurfaceHeader.Root>
 
           {status === 'downloading' && (
             <div className="mt-4 flex flex-col gap-1.5">
               <div className="flex items-center justify-between">
-                <p className="text-xs text-fg-secondary">{t('feature.updateCheck.progress')}</p>
-                <p className="text-xs font-medium text-fg-primary">
+                <p className="text-xs text-chrome-muted">{t('feature.updateCheck.progress')}</p>
+                <p className="text-xs font-medium text-chrome-text">
                   {t('feature.updateCheck.downloadingPercent', { percent: Math.round(downloadProgress) })}
                 </p>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-surface-nested">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-chrome-track">
                 <div
-                  className="h-full rounded-full bg-fg-primary transition-all duration-300"
+                  className="h-full rounded-full bg-chrome-text transition-all duration-300"
                   style={{ width: `${downloadProgress}%` }}
                 />
               </div>
@@ -109,24 +109,24 @@ export const UpdateStatusModal = memo(
             {status === 'ready-to-install' ? (
               <div className="flex w-full gap-2">
                 <div className="flex-1">
-                  <Button fullWidth variant="outline" onClick={onNotNow}>
+                  <Button horizontalSize="fill" onClick={onNotNow}>
                     {t('feature.updateCheck.notNow')}
                   </Button>
                 </div>
                 <div className="flex-1">
-                  <Button fullWidth onClick={onInstallNow}>
+                  <Button variant="primary" horizontalSize="fill" onClick={onInstallNow}>
                     {t('feature.updateCheck.installNow')}
                   </Button>
                 </div>
               </div>
             ) : status === 'up-to-date' || status === 'error' || status === 'unsupported' ? (
-              <Button fullWidth variant="outline" onClick={onClose}>
+              <Button horizontalSize="fill" onClick={onClose}>
                 {t('feature.updateCheck.close')}
               </Button>
             ) : null}
           </Dialog.Footer>
         </Dialog.Content>
-      </Dialog>
+      </Dialog.Root>
     );
   },
 );

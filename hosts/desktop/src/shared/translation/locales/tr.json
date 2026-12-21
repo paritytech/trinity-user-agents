@@ -22,7 +22,9 @@
       "all": "Tümü",
       "electronics": "Elektronik",
       "fashion": "Moda",
-      "downloadLogs": "Günlükleri indir"
+      "downloadLogs": "Günlükleri indir",
+      "copied": "Kopyalandı",
+      "copyFailed": "Kopyalanamadı"
     },
     "label": {
       "signer": "İmzalayan",
@@ -71,7 +73,6 @@
         "title": "Sonuç yok",
         "description": "Aramanı değiştirmeyi dene."
       },
-      "openFullscreenAria": "Favorileri aç",
       "addAria": "Favorilere ekle",
       "removeAria": "Favorilerden çıkar",
       "addDialog": {
@@ -114,6 +115,7 @@
       "newTab": "Yeni sekme",
       "newTabPrompt": "{tld} adresi gir",
       "closeTab": "Sekmeyi kapat",
+      "tabsAria": "Açık sekmeler",
       "signTransaction": "İşlemi imzala",
       "signingRequestTitle": "{call} imzalama isteği",
       "operationTitle": {
@@ -188,28 +190,14 @@
       "clearRecent": "Temizle"
     },
     "userManager": {
-      "connectionStatus": {
-        "connected": "Bağlandı",
-        "reconnecting": "Yeniden bağlanılıyor…",
-        "offline": "Çevrimdışısın",
-        "noConnection": "Bağlı değil — giriş yapmak için tıkla"
-      },
       "aria": {
         "account": "Hesap",
         "connectAccount": "Hesabı bağla"
       },
-      "banner": {
-        "connectedTitle": "{networkName} ağına bağlanıldı",
-        "connectedSubtitle": "Masaüstü, mobil ile eşleştirildi",
-        "reconnectingTitle": "{networkName} ağına yeniden bağlanılıyor…",
-        "reconnectingSubtitle": "Düğüme yeniden ulaşılmaya çalışılıyor",
-        "offlineTitle": "Çevrimdışısın",
-        "offlineSubtitle": "İnternet bağlantını kontrol et ve yeniden dene",
-        "noConnectionTitle": "Bağlı değil",
-        "noConnectionSubtitle": "Hesabını eşleştirmek için giriş yap"
-      },
       "popover": {
-        "settings": "Ayarlar"
+        "settings": "Ayarlar",
+        "signedIn": "Giriş yapıldı",
+        "signedOut": "Giriş yapılmadı"
       }
     },
     "chat": {
@@ -240,6 +228,7 @@
       "results": "Sonuçlar ({count})",
       "recent": "Son kullanılanlar",
       "clear": "Temizle",
+      "moreReactions": "Diğer tepkiler",
       "contacts": "Kişiler",
       "noMessages": "Henüz mesaj yok",
       "thisIsChat": "Bu bir sohbet",
@@ -310,8 +299,6 @@
         "tabApps": "Uygulamalar",
         "groupChatsAndContacts": "Sohbetler ve kişiler",
         "groupMessages": "Mesajlar",
-        "recent": "Son kullanılanlar",
-        "clear": "Temizle",
         "appsComingSoon": "Uygulama araması yakında geliyor",
         "noResultsTitle": "Sonuç yok",
         "noResultsHint": "Aramanı değiştirmeyi dene"
@@ -373,17 +360,16 @@
           "tapToCallBack": "Geri aramak için dokun",
           "tapToCallAgain": "Tekrar aramak için dokun"
         }
-      }
+      },
+      "searchPrevious": "Önceki eşleşme",
+      "searchNext": "Sonraki eşleşme",
+      "roomActions": "Sohbet işlemleri"
     },
     "productActionsMenu": {
       "trigger": "Ürün işlemleri",
       "openSettings": "Ayarları aç"
     },
     "onboarding": {
-      "logoText": "İnsanlar için ürünler",
-      "mainText": "Polkadot'u keşfetmek için giriş yap",
-      "description": "Giriş yapmak için kameranı kullan",
-      "phoneHint": "Bu, Polkadot App'i açacak",
       "errorTitle": "Kimlik doğrulama hatası",
       "error": "Kimlik doğrulama sırasında bir şeyler ters gitti",
       "errorNoFreeSlotsTitle": "Sınıra ulaşıldı",
@@ -407,14 +393,101 @@
           "title": "Hesabın hâlâ hazırlanıyor",
           "subtitle": "Lütfen daha sonra yeniden dene"
         }
+      },
+      "networkLabel": "Ağ",
+      "continue": "Devam",
+      "skipIntro": "Atla",
+      "waitingForCode": "Kod bekleniyor",
+      "pairingCode": "Eşleştirme kodu",
+      "welcome": {
+        "title": "İnsanlar ve ürünler, tek bir güvenli yerde.",
+        "description": "Polkadot Desktop ürünleri size uygun biçimde getirir, insanlarla ve ürünlerle güvenle konuşmanızı sağlar ve her ürünü kendi alanında tutar.",
+        "products": {
+          "label": "Her biçimde ürünler",
+          "description": "Bir uygulama, bir widget, bir sohbet, arka planda bir yardımcı"
+        },
+        "chat": {
+          "label": "Güvenli sohbet",
+          "description": "Kişilerinizle ve ürünlerle"
+        },
+        "safety": {
+          "label": "Tasarımdan güvenli",
+          "description": "Her ürün yalnızca izin verdiğinizi kullanır"
+        }
+      },
+      "modalities": {
+        "title": "Tek ürün, birçok biçim.",
+        "description": "Bir uygulama tek pencerede sıkışıp kalmaz. Aynı ürün tam boyutta açılabilir, panonuzda durabilir, sohbette sizinle konuşabilir veya arka planda çalışabilir.",
+        "app": {
+          "label": "Uygulama olarak",
+          "description": "Tam boyut, kendi sekmesinde"
+        },
+        "widget": {
+          "label": "Widget olarak",
+          "description": "Panonuzda bir bakışta"
+        },
+        "chat": {
+          "label": "Sohbette",
+          "description": "Onunla bir kişiyle konuşur gibi konuşun"
+        },
+        "background": {
+          "label": "Arka planda",
+          "description": "Açık olmadığında da çalışmaya devam eder"
+        }
+      },
+      "chat": {
+        "title": "İnsanlarla ve ürünlerle güvenle konuşun.",
+        "description": "Her konuşma uçtan uca şifrelidir. Bir arkadaşınıza yazın veya bir üründen bir şey isteyin, aynı yerde.",
+        "people": {
+          "label": "İnsanlar",
+          "description": "Kişilerinizle mesajlar ve aramalar"
+        },
+        "products": {
+          "label": "Ürünler",
+          "description": "Bir ürünle bir arkadaşınızla sohbet eder gibi sohbet edin"
+        }
+      },
+      "isolation": {
+        "title": "Her ürün kendi alanında çalışır.",
+        "description": "Bir ürün cihazınızı kullanamaz, zincirde işlem yapamaz veya kim olduğunuzu kendi başına öğrenemez. Sormak zorundadır ve yanıtınızı istediğiniz zaman Ayarlar’dan değiştirebilirsiniz.",
+        "device": {
+          "label": "Cihazınız",
+          "description": "Kamera, mikrofon, konum ve daha fazlası"
+        },
+        "chain": {
+          "label": "Zincir üstü işlemler",
+          "description": "İşlem gönderme ve bakiyenizi okuma"
+        },
+        "identity": {
+          "label": "Kim olduğunuz",
+          "description": "Kullanıcı adınız, yalnızca izin verirseniz paylaşılır"
+        },
+        "signing": {
+          "label": "İmzalama",
+          "description": "Her işlem telefonunuzda onaylanır"
+        }
+      },
+      "appearance": {
+        "title": "Ama önce, kendinize göre ayarlayın.",
+        "description": "Bir tema seçin ve ne zaman koyulaşacağını belirleyin. İkisini de daha sonra Ayarlar’dan değiştirebilirsiniz."
+      },
+      "signIn": {
+        "title": "Telefonunuzla giriş yapın.",
+        "description": "Kodu Polkadot App ile tarayın. Anahtarlarınız telefonunuzda kalır ve her işlem onaylamanız için size orada gelir.",
+        "openApp": "Polkadot App’i açın",
+        "tapScan": "Tara’ya dokunun",
+        "pointCamera": "Kamerayı koda doğrultun"
+      },
+      "restart": {
+        "title": "Tanıtım",
+        "hint": "Tanıtımı ilk adımından yeniden gösterir. Oturumunuz açık kalır.",
+        "action": "Tanıtımı yeniden başlat"
       }
     },
     "dashboard": {
       "title": "Pano",
       "toolbar": {
-        "ariaLabel": "Pano işlemleri",
-        "pagesLabel": "Pano sayfaları",
-        "switchToPage": "{number}. sayfaya geç"
+        "ariaLabel": "Pano işlemleri"
       },
       "menu": {
         "addToFavorites": "Favorilere ekle",
@@ -440,6 +513,7 @@
         "add": "Ekle",
         "open": "Aç",
         "noSupportedSizes": "Widget'ın eklenebilecek desteklenen bir boyutu yok.",
+        "loadingSizes": "Boyutlar yükleniyor…",
         "searchPlaceholder": "Uygulamaları bulmak için {tld} adresi gir",
         "searchAriaLabel": "Uygulamalarda ara",
         "cards": {
@@ -450,10 +524,6 @@
           "chat": {
             "title": "Sohbet widget'ı",
             "description": "Sohbetlerine hızlı erişim"
-          },
-          "favorites": {
-            "title": "Favoriler",
-            "description": "Favori ürün kısayolların için klasör"
           }
         },
         "toast": {
@@ -477,12 +547,7 @@
         "deleteWidget": "Widget'ı sil"
       },
       "favorites": {
-        "title": "Favoriler",
-        "removeFolder": "Klasörü kaldır",
         "removeProduct": "Widget'ı kaldır",
-        "empty": "Henüz favori yok",
-        "emptyPlaceholder": "Favori uygulamalarını kaydet, hızlıca eriş",
-        "browseApps": "Uygulamalara göz at",
         "viewMore": "Daha fazla göster"
       },
       "empty": {
@@ -493,12 +558,13 @@
         "sizeLabel": "Boyut",
         "sizeSmall": "Küçük",
         "sizeMedium": "Orta",
+        "sizeThreeQuarters": "3/4",
         "sizeLarge": "Büyük",
-        "sizeHorizontal": "Yatay",
         "cleanup": "Panoyu düzenle",
         "reload": "Widget'ı yeniden yükle",
         "removeWidget": "Widget'ı kaldır"
-      }
+      },
+      "home": "Ana sayfa"
     },
     "ticketApp": {
       "title": "Ticket App",
@@ -534,6 +600,9 @@
         "preferences": "Tercihler",
         "privacy": "Gizlilik ve güvenlik",
         "development": "Geliştirme"
+      },
+      "application": {
+        "title": "Uygulama"
       }
     },
     "themeToggle": {
@@ -596,6 +665,8 @@
       "forgetApp": "Uygulamayı unut",
       "requestedPermissions": "İstenen izinler",
       "noPermissions": "İstenen izin yok",
+      "askIsDefault": "Varsayılan olarak sorulur",
+      "permissionAccess": "{permission} erişimi",
       "toast": {
         "appReset": "{productName} sıfırlandı",
         "cacheCleared": "{productName} önbelleği temizlendi"
@@ -609,22 +680,25 @@
         "description": "Bu işlem {productName} için tüm site verilerini siler ve izinleri sıfırlar. Sekme açık kalır; bir sonraki açışında her şey yeniden yüklenir."
       },
       "webDomains": {
-        "dialogTitle": "{productName} için web alan adı erişimini yönet"
-      },
-      "appPermission": {
-        "title": "{productName} {permission} erişimi",
-        "description": "Bu ayarlar, {productName} uygulaması ve tek tek modları için {permission} erişimini denetler",
-        "resetToDefault": "Varsayılana sıfırla",
-        "noDomainsRequested": "Henüz alan adı istenmedi"
+        "count": "{count, plural, one {# alan adı} other {# alan adı}}",
+        "access": "{domain} erişimi"
       },
       "aliasPermission": {
         "label": "Takma ad",
         "description": "Bu uygulama için uygulamalar arası takma ad erişimini yönet",
-        "contextsLabel": "Takma ad bağlamları",
-        "contextsDescription": "Erişimi bağlam bazında yönet",
-        "noContextsRequested": "Henüz takma ad bağlamı istenmedi",
-        "dialogTitle": "{productName} uygulaması için takma ad bağlamı erişimini yönet"
-      }
+        "contextCount": "{count, plural, one {# bağlam} other {# bağlam}}",
+        "access": "{product} için erişim"
+      },
+      "data": {
+        "title": "Bu cihazdaki veriler",
+        "cacheLabel": "Önbellek",
+        "cacheDescription": "Geçici dosyalar ve yerel olarak saklanan içerik",
+        "forgetDescription": "Tüm site verilerini siler ve izinleri sıfırlar"
+      },
+      "noMatch": "“{query}” ile eşleşen uygulama yok",
+      "clearSearch": "Aramayı temizle",
+      "allowedPermissions": "İzin verilenler: {permissions}",
+      "morePermissions": "+{count}"
     },
     "productPermissions": {
       "permissionRequest": {
@@ -718,24 +792,24 @@
       "navItem": "İzinler",
       "heading": "İzinler",
       "subheading": "Uygulamaların özelliklere ve verilere erişimini incele ve yönet",
-      "categoryHeading": "{name}:",
       "appCount": "{count, plural, =0 {Uygulama yok} one {# uygulama} other {# uygulama}}",
       "category": {
         "device": "Cihaz ve sistem erişimi",
         "onchain": "Zincir üstü işlemler",
         "service": "Hizmetlere erişim"
       },
-      "status": {
-        "ask": "Sor (varsayılan)",
-        "granted": "İzin verildi",
-        "denied": "Reddedildi"
+      "statusAction": {
+        "ask": "Sor",
+        "granted": "İzin ver",
+        "denied": "Reddet"
       },
       "detail": {
         "rulesTitle": "Kurallar ve güvenceler",
-        "appsLabel": "Uygulamalar:",
+        "appsLabel": "Uygulamalar",
         "noApps": "Bu izni isteyen uygulama yok",
         "allowedFor": "{modalities} için izin verildi",
-        "appSubtitle": "{baseName} • {allowed}"
+        "appSubtitle": "{baseName} • {allowed}",
+        "accessFor": "{productName} için {permission} erişimi"
       },
       "permission": {
         "Clipboard": {
@@ -1106,6 +1180,57 @@
           "title": "Bu uygulamanın kendi hesabına erişmesine izin verilsin mi?",
           "subtitle": "Bu uygulamanın hesabını eşleştirilmiş cihazından alır"
         }
+      }
+    },
+    "networkStatus": {
+      "title": "Ağ",
+      "health": {
+        "connected": "Bağlı",
+        "syncing": "Eşitleniyor",
+        "unstable": "Kararsız",
+        "offline": "Çevrimdışı",
+        "unused": "Kullanımda değil",
+        "unreachable": "Erişilemiyor"
+      },
+      "role": {
+        "relay": "Röle",
+        "assetHub": "Hub",
+        "bulletin": "Depolama",
+        "people": "Kimlik"
+      },
+      "status": {
+        "noInternet": "İnternet yok",
+        "noEndpoint": "Uç nokta yok",
+        "notInUse": "Kullanımda değil",
+        "disconnected": "Bağlantı kesildi",
+        "syncing": "Eşitleniyor",
+        "syncingShare": "Eşitleniyor: %{percent}",
+        "connecting": "Bağlanıyor",
+        "notProducing": "Blok üretmiyor",
+        "connected": "Bağlı",
+        "behind": "Geride",
+        "live": "{word} · Canlı %{percent} · Blok ~{duration}"
+      },
+      "duration": {
+        "seconds": "{seconds} sn",
+        "minutes": "{minutes} dk {seconds} sn"
+      },
+      "otherChains": "Diğer zincirler ({count})",
+      "lastBlocks": "Son {count} blok",
+      "separator": " · ",
+      "strip": {
+        "title": "Son {count} blok, en yenisi sağda",
+        "label": "{chain}: son {count} blok, en yenisi sağda"
+      },
+      "block": {
+        "onTime": "{gap} sn, zamanında",
+        "late": "{gap} sn, {late} sn gecikmeli",
+        "label": "Blok {number}, {delay}",
+        "newest": "#{number, number}"
+      },
+      "peers": {
+        "count": "{count, plural, one {# eş} other {# eş}}",
+        "label": "{chain}: {peers} bağlı"
       }
     }
   },

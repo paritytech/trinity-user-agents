@@ -1,7 +1,6 @@
-import { Button } from '@novasamatech/tr-ui';
-import { RefreshCw, XOctagon } from 'lucide-react';
-
+import { Button } from '@/shared/components';
 import { isElectron } from '@/shared/env';
+import { OctagonXIcon, RefreshCwIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
 import { type WebviewCrashInfo } from '@/aggregates/webview-registry';
 
@@ -16,23 +15,22 @@ export const CrashOverlay = ({ crash, onReload }: Props) => {
   const timestamp = new Date(crash.at).toLocaleTimeString();
 
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-6 bg-bg-surface-main p-12">
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-6 bg-chrome-bottom p-12">
       <div className="flex flex-col items-center gap-2 self-stretch">
         <div className="pb-4">
-          <XOctagon className="h-8 w-8 text-fg-primary" strokeWidth={1} />
+          <OctagonXIcon className="h-8 w-8 text-chrome-text" strokeWidth={1} />
         </div>
-        <h1 className="w-full text-center text-base leading-6 font-medium text-fg-primary">{t('widget.webview.crash.title')}</h1>
-        <p className="w-full text-center text-sm leading-5 font-normal text-fg-secondary">{t('widget.webview.crash.subtitle')}</p>
+        <h1 className="w-full text-center text-base font-medium text-chrome-text">{t('widget.webview.crash.title')}</h1>
+        <p className="w-full text-center text-sm font-normal text-chrome-muted">{t('widget.webview.crash.subtitle')}</p>
       </div>
 
       <div className="flex flex-col items-center gap-4 self-stretch" style={{ appRegion: 'no-drag' }}>
-        <Button data-testid="crash-overlay-reload" variant="outline" onClick={onReload}>
-          <RefreshCw className="h-4 w-4" />
+        <Button data-testid="crash-overlay-reload" icon={<RefreshCwIcon />} onClick={onReload}>
           {t('widget.webview.crash.reload')}
         </Button>
       </div>
 
-      <details className="w-full max-w-sm text-xs text-fg-tertiary" data-testid="crash-overlay-details">
+      <details className="w-full max-w-sm text-xs text-chrome-subtle" data-testid="crash-overlay-details">
         <summary className="cursor-pointer select-none">{t('widget.webview.crash.advanced')}</summary>
         <div className="mt-2 flex flex-col gap-1 break-all">
           <span>{t('widget.webview.crash.reason', { reason: crash.reason })}</span>
@@ -40,9 +38,11 @@ export const CrashOverlay = ({ crash, onReload }: Props) => {
           <span>{crash.url}</span>
           <span>{timestamp}</span>
           {isElectron() && (
-            <button className="mt-1 self-start text-start text-fg-secondary underline" onClick={() => window.App?.exportLogs()}>
-              {t('common.action.downloadLogs')}
-            </button>
+            <span className="-ms-3 mt-1 flex self-start">
+              <Button variant="ghost" size="sm" onClick={() => window.App?.exportLogs()}>
+                {t('common.action.downloadLogs')}
+              </Button>
+            </span>
           )}
         </div>
       </details>

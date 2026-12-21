@@ -1,7 +1,9 @@
-import { MessagesSquare } from 'lucide-react';
-
+import { List } from '@/shared/components';
+import { MessagesSquareIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
+
+import { UnreadCount } from './UnreadCount';
 
 type NewRequestsItemProps = {
   count: number;
@@ -13,23 +15,19 @@ export const NewRequestsItem = ({ count, subtitle, onClick }: NewRequestsItemPro
   const { t } = useTranslation();
 
   return (
-    <div
-      data-testid={TEST_IDS.chatNewRequestsItem}
-      className="relative flex h-22 w-full cursor-pointer items-center gap-3 p-3 transition-colors after:absolute after:start-22 after:end-3 after:bottom-0 after:h-px after:bg-stroke-secondary hover:bg-bg-selection-container-hover"
-      onClick={onClick}
-    >
-      <div className="flex size-16 shrink-0 items-center justify-center rounded-full bg-bg-surface-nested">
-        <MessagesSquare className="size-7 text-fg-secondary" />
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-        <span className="min-w-0 truncate text-base leading-6 font-semibold text-fg-primary">
-          {t('feature.chat.request.entryTitle')}
-        </span>
-        {subtitle.length > 0 && <span className="min-w-0 truncate text-sm leading-4.5 text-fg-secondary">{subtitle}</span>}
-      </div>
-      <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-bg-illustration-dark px-1">
-        <span className="text-center text-xs leading-4 font-semibold tracking-[1px] text-fg-primary-inverted">{count}</span>
-      </span>
-    </div>
+    <List.Item testId={TEST_IDS.chatNewRequestsItem} onClick={onClick}>
+      <List.Icon>
+        <MessagesSquareIcon />
+      </List.Icon>
+      <List.Label>{t('feature.chat.request.entryTitle')}</List.Label>
+      {subtitle.length > 0 ? (
+        <List.Description>
+          <span>{subtitle}</span>
+        </List.Description>
+      ) : null}
+      <List.Meta>
+        <UnreadCount count={count} />
+      </List.Meta>
+    </List.Item>
   );
 };

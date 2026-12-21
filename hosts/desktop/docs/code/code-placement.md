@@ -21,6 +21,12 @@ Two questions decide every placement.
 
 Dependencies flow upward only — `domains` and `aggregates` never import from `features`, `widgets`, or `routes`.
 
+**A module of an existing domain before a new domain.** Entities that exist only through another domain's entity, keyed
+by its id and defined by its data, are a module of that domain, not a domain of their own. The Pocket collection is the
+example: each card is `(productId, cardId)` and its definition comes from the product's worker manifest, so it lives in
+`src/domains/product/pocket/`. _Why:_ the owner, on a Pocket collection first placed as its own domain: "it should be
+domains/product/pocket".
+
 **Aggregate ↔ widget**: sibling concepts. Both are cross-feature, cross-domain reusable units. Widget renders; aggregate
 orchestrates. Reach for one when the behaviour is reusable across features, regardless of whether it's UI-shaped or data-shaped.
 
@@ -30,16 +36,17 @@ orchestrates. Reach for one when the behaviour is reusable across features, rega
 
 **Domain** (`domains/{name}/`):
 
-| Code shape                                                   | File                        |
-| ------------------------------------------------------------ | --------------------------- |
-| stateless helper on a loaded entity                          | `service.ts`                |
-| external I/O (RPC/HTTP/IPFS/P2P)                             | `gateway.ts`                |
-| persistence (Dexie / localStorage)                           | `repository.ts`             |
-| any data access — cached/streamed read or write              | `resource.ts`               |
-| composition over ≥2 resources, or invariant enforcement      | `$usecase/{group}.ts`       |
-| React binding for a resource                                 | `hooks.ts`                  |
-| React binding for a use case                                 | `$usecase/{group}.hooks.ts` |
-| host-environment wiring (IPC handlers, native subscriptions) | `bootstrap.ts`              |
+| Code shape                                                              | File                        |
+| ----------------------------------------------------------------------- | --------------------------- |
+| stateless helper on a loaded entity                                     | `service.ts`                |
+| external I/O (RPC/HTTP/IPFS/P2P)                                        | `gateway.ts`                |
+| persistence (Dexie / localStorage)                                      | `repository.ts`             |
+| any data access — cached/streamed read or write                         | `resource.ts`               |
+| composition over ≥2 resources, or invariant enforcement                 | `$usecase/{group}.ts`       |
+| React binding for a resource                                            | `hooks.ts`                  |
+| React binding for a use case                                            | `$usecase/{group}.hooks.ts` |
+| host-environment wiring (IPC handlers, native subscriptions)            | `bootstrap.ts`              |
+| work that must not run on the renderer main thread (a Web Worker entry) | `worker.ts`                 |
 
 > **A domain has no runtime state.** There is deliberately no `state/` row above. A module-level `Subject` / `BehaviorSubject` /
 > `createState` / `createEvent` living in a domain — anything other than a localStorage-backed `repository.ts` using

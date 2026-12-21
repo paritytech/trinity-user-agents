@@ -1,6 +1,7 @@
-import { ArrowDown, ArrowUp } from 'lucide-react';
 import { type MouseEvent } from 'react';
 
+import { ChatBubble } from '@/shared/components';
+import { ArrowDownIcon, ArrowUpIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
 import { amountToString, cnTw } from '@/shared/utils';
 import { type ChatMessage, type TransferContent } from '@/domains/chat';
@@ -26,55 +27,40 @@ export const TransferMessageBubble = ({ message, content, isMe, isSeen = false, 
 
   const formattedAmount = amountToString(content.amount, NATIVE_PRECISION);
   const headerLabel = isMe ? t('feature.chat.transfer.youSent') : t('feature.chat.transfer.received');
-  const DirectionIcon = isMe ? ArrowUp : ArrowDown;
+  const DirectionIcon = isMe ? ArrowUpIcon : ArrowDownIcon;
   const directionLabel = isMe ? t('feature.chat.transfer.sent') : t('feature.chat.transfer.received');
 
   return (
-    <div
-      className={cnTw(
-        'flex flex-col items-start gap-2 ps-3.5 pe-2 pt-3 pb-2',
-        isMe
-          ? 'rounded-ss-[14px] rounded-se-[14px] rounded-ee-sm rounded-es-[14px] bg-bg-surface-container-inverted'
-          : 'rounded-ss-[14px] rounded-se-[14px] rounded-ee-[14px] rounded-es-sm bg-bg-surface-nested',
-      )}
-      onContextMenu={onContextMenu}
-    >
-      <div className="flex w-full flex-col items-start gap-2 pe-1">
-        <p className={cnTw('w-full text-sm leading-5', isMe ? 'text-fg-secondary-inverted' : 'text-fg-secondary')}>
-          {headerLabel}
-        </p>
-        <div
-          className={cnTw(
-            'flex w-full flex-col items-center justify-center rounded-xl p-4',
-            isMe ? 'bg-bg-surface-nested-inverted' : 'bg-bg-surface-container',
-          )}
-        >
-          <p
+    <ChatBubble.Root direction={isMe ? 'outgoing' : 'incoming'} tail onContextMenu={onContextMenu}>
+      <div className="flex flex-col items-start gap-2 ps-3 pe-2 pt-3 pb-2">
+        <div className="flex w-full flex-col items-start gap-2 pe-1">
+          <p className={cnTw('w-full text-sm', isMe ? 'text-chrome-on-inverted-muted' : 'text-chrome-muted')}>{headerLabel}</p>
+          <div
             className={cnTw(
-              'text-[32px] leading-9.5 font-semibold whitespace-nowrap',
-              isMe ? 'text-fg-primary-inverted' : 'text-fg-primary',
+              'flex w-full flex-col items-center justify-center rounded-xl p-4',
+              isMe ? 'bg-chrome-surface-nested-inverted' : 'bg-chrome-surface',
             )}
           >
-            {formattedAmount}
+            <p
+              className={cnTw('text-3xl font-semibold whitespace-nowrap', isMe ? 'text-chrome-on-inverted' : 'text-chrome-text')}
+            >
+              {formattedAmount}
+            </p>
+          </div>
+        </div>
+        <div className="flex w-full items-center gap-1">
+          <DirectionIcon className={cnTw('size-3 shrink-0', isMe ? 'text-chrome-on-inverted-muted' : 'text-chrome-muted')} />
+          <p className={cnTw('text-sm whitespace-nowrap', isMe ? 'text-chrome-on-inverted-muted' : 'text-chrome-muted')}>
+            {directionLabel}
           </p>
         </div>
+        <div className="flex w-full justify-end">
+          <ChatBubble.Meta>
+            <span>{chatService.formatMessageDate(message.timestamp)}</span>
+            {isMe && <StatusIcon status={message.status} isSeen={isSeen} className="size-3" />}
+          </ChatBubble.Meta>
+        </div>
       </div>
-      <div className="flex w-full items-center gap-1">
-        <DirectionIcon className={cnTw('size-3.5 shrink-0', isMe ? 'text-fg-secondary-inverted' : 'text-fg-secondary')} />
-        <p className={cnTw('text-sm leading-5 whitespace-nowrap', isMe ? 'text-fg-secondary-inverted' : 'text-fg-secondary')}>
-          {directionLabel}
-        </p>
-      </div>
-      <div className="flex w-full items-center justify-end gap-0.5">
-        <span className={cnTw('text-xs leading-4.5 whitespace-nowrap', isMe ? 'text-fg-secondary-inverted' : 'text-fg-tertiary')}>
-          {chatService.formatMessageDate(message.timestamp)}
-        </span>
-        {isMe && (
-          <div className="flex size-3.5 items-center justify-center">
-            <StatusIcon status={message.status} isSeen={isSeen} className="size-3.5 text-fg-secondary-inverted" />
-          </div>
-        )}
-      </div>
-    </div>
+    </ChatBubble.Root>
   );
 };

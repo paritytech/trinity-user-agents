@@ -1,9 +1,10 @@
-import { MessagesSquare } from 'lucide-react';
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent, type ReactNode, Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useObservable } from 'react-rx';
 import { type Observable, of } from 'rxjs';
 
+import { EmptyState, MessageScroller, useMessageScrollerScrollable } from '@/shared/components';
 import { useWindowFocus } from '@/shared/hooks';
+import { MessagesSquareIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
@@ -17,7 +18,6 @@ import {
   useToggleReaction,
 } from '@/domains/chat';
 import { useTruapiSession, useTruapiUserId } from '@/aggregates/truapi-runtime';
-import { useScrollControls } from '../../hooks/useScrollControls';
 import { chatService } from '../../service';
 import { type CallState, deriveCallStates } from '../helpers/callState';
 import { deriveLatestEdits, getEditHistory, getPlainText } from '../helpers/message';
@@ -27,7 +27,6 @@ import { CoinageTransferMessageBubble } from './CoinageTransferMessageBubble';
 import { EditHistory } from './EditHistory';
 import { ChatEventItem, DateSeparator, MessageBubble } from './MessageBubble';
 import { MessageContextMenu } from './MessageContextMenu';
-import { NoData } from './NoData';
 import { ScrollControls } from './ScrollControls';
 import { TransferMessageBubble } from './TransferMessageBubble';
 
@@ -35,6 +34,8 @@ type ChatConversationViewProps = {
   session: ChatSession;
   onReply?(message: ChatMessage): void;
   onEdit?(message: ChatMessage, displayText: string): void;
+  /** Rendered as the message scroller's first child: pass a sticky `SurfaceHeader` bar. */
+  header?: ReactNode;
 };
 
 const NO_PEER_SEEN: Observable<MessagePosition | null> = of(null);
@@ -44,9 +45,8 @@ type ContextMenuState = {
   position: { x: number; y: number };
 };
 
-export const MessageFlow = ({ session, onReply, onEdit }: ChatConversationViewProps) => {
+export const MessageFlow = ({ session, onReply, onEdit, header }: ChatConversationViewProps) => {
   const { t } = useTranslation();
-  const scrollRef = useRef<HTMLDivElement>(null);
 
   const messages = useObservable(session.messages, []);
   const peerSeen = useObservable(session.peerSeen ?? NO_PEER_SEEN, null);
@@ -67,8 +67,6 @@ export const MessageFlow = ({ session, onReply, onEdit }: ChatConversationViewPr
 
   const displayMessages = useMemo(() => messages.filter(m => chatMessageService.isStandaloneMessage(m.content)), [messages]);
   const groupedMessages = useGroupedMessages(displayMessages);
-  const { isAtBottom, unreadCount, unreadReactionCount, onScroll, scrollToBottom, scrollToOldestUnreadReaction } =
-    useScrollControls({ scrollRef, messages: displayMessages, reactions: messageReactions });
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [editHistoryTarget, setEditHistoryTarget] = useState<ChatMessage | null>(null);
@@ -79,14 +77,6 @@ export const MessageFlow = ({ session, onReply, onEdit }: ChatConversationViewPr
   }, [messages, editHistoryTarget]);
 
   const hasMessages = groupedMessages.length > 0;
-
-  const isWindowFocused = useWindowFocus();
-
-  // A read sends a seen receipt (RFC 0006), and Seen means displayed: an unfocused window, or a view scrolled up
-  // while new messages land below it, must not read.
-  useEffect(() => {
-    if (isWindowFocused && isAtBottom) session.markAsRead();
-  }, [session, groupedMessages, isWindowFocused, isAtBottom]);
 
   const handleContextMenu = useCallback((e: MouseEvent, message: ChatMessage) => {
     e.preventDefault();
@@ -116,138 +106,147 @@ export const MessageFlow = ({ session, onReply, onEdit }: ChatConversationViewPr
 
   return (
     <>
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-2" onScroll={onScroll}>
-          {hasMessages ? (
-            <>
-              {groupedMessages.map(group => (
-                <div key={group.date} className="relative">
-                  <DateSeparator text={group.date} />
-                  {group.messages.map((message, idx) => {
-                    const { type } = message.content;
+      <MessageScroller.Provider key={session.sessionId} autoScroll>
+        <MessageScroller.Root>
+          <MessageScroller.Viewport label={t('feature.chat.scroll.region')} stickyHeader={header ? 'bar' : undefined}>
+            {header}
+            {hasMessages ? (
+              <MessageScroller.Content className="px-4 py-2">
+                {groupedMessages.map(group => (
+                  <Fragment key={group.date}>
+                    <DateSeparator text={group.date} />
+                    {group.messages.map((message, idx) => {
+                      const { type } = message.content;
 
-                    if (type === 'contactAdded' || type === 'leftChat') {
-                      const text =
-                        type === 'contactAdded'
-                          ? message.status.direction === 'outgoing'
-                            ? t('feature.chat.request.youApproved')
-                            : t('feature.chat.request.peerApproved', { name: peerName })
-                          : t('feature.chat.request.leftChat', { name: peerName });
-                      return <ChatEventItem key={message.messageId} text={text} />;
-                    }
+                      if (type === 'contactAdded' || type === 'leftChat') {
+                        const text =
+                          type === 'contactAdded'
+                            ? message.status.direction === 'outgoing'
+                              ? t('feature.chat.request.youApproved')
+                              : t('feature.chat.request.peerApproved', { name: peerName })
+                            : t('feature.chat.request.leftChat', { name: peerName });
+                        return (
+                          <MessageScroller.Item key={message.messageId} messageId={message.messageId}>
+                            <ChatEventItem text={text} />
+                          </MessageScroller.Item>
+                        );
+                      }
 
-                    const nextMessage = group.messages[idx + 1];
-                    const isLastInGroup =
-                      !nextMessage ||
-                      nextMessage.content.type === 'contactAdded' ||
-                      nextMessage.content.type === 'leftChat' ||
-                      nextMessage.status.direction !== message.status.direction;
-                    const isMe = message.status.direction === 'outgoing';
-                    const productId = message.peer.type === 'product' ? message.peer.productId : 'unknown-product';
+                      const nextMessage = group.messages[idx + 1];
+                      const isLastInGroup =
+                        !nextMessage ||
+                        nextMessage.content.type === 'contactAdded' ||
+                        nextMessage.content.type === 'leftChat' ||
+                        nextMessage.status.direction !== message.status.direction;
+                      const isMe = message.status.direction === 'outgoing';
+                      const productId = message.peer.type === 'product' ? message.peer.productId : 'unknown-product';
 
-                    if (message.content.type === 'transfer') {
-                      const content = message.content;
-                      const Bubble = content.kind === 'coinage' ? CoinageTransferMessageBubble : TransferMessageBubble;
+                      if (message.content.type === 'transfer') {
+                        const content = message.content;
+                        const Bubble = content.kind === 'coinage' ? CoinageTransferMessageBubble : TransferMessageBubble;
+                        return (
+                          <MessageScroller.Item
+                            key={message.messageId}
+                            messageId={message.messageId}
+                            className={cnTw('flex w-full flex-col py-0.5', { 'items-end': isMe, 'items-start': !isMe })}
+                          >
+                            <Bubble
+                              message={message}
+                              content={content}
+                              isMe={isMe}
+                              isSeen={chatMessageService.isSeenByPeer(message, peerSeen)}
+                              onContextMenu={e => handleContextMenu(e, message)}
+                            />
+                          </MessageScroller.Item>
+                        );
+                      }
+
+                      if (message.content.type === 'callSignal') {
+                        const content = message.content;
+                        const fallback: CallState = { kind: 'calling' };
+                        const callState = callStates.get(message.messageId) ?? fallback;
+                        return (
+                          <MessageScroller.Item
+                            key={message.messageId}
+                            messageId={message.messageId}
+                            className={cnTw('flex w-full flex-col py-0.5', { 'items-end': isMe, 'items-start': !isMe })}
+                          >
+                            <CallMessageBubble
+                              message={message}
+                              content={content}
+                              state={callState}
+                              isMe={isMe}
+                              isSeen={chatMessageService.isSeenByPeer(message, peerSeen)}
+                              onContextMenu={e => handleContextMenu(e, message)}
+                            />
+                          </MessageScroller.Item>
+                        );
+                      }
+
+                      const quotedMessage = (() => {
+                        if (message.content.type !== 'reply') return null;
+                        const found = messageMap.get(message.content.messageId);
+                        if (found && found.content.type !== 'reply') return found;
+                        // Fall back to the embedded content copy when the original isn't found
+                        // or when the lookup returns a reply (mismatched peer message IDs)
+                        return { ...message, content: message.content.content };
+                      })();
+                      const quotedSenderName = quotedMessage
+                        ? quotedMessage.status.direction === 'outgoing'
+                          ? (currentUserPeer?.name ?? '')
+                          : peerName
+                        : undefined;
                       return (
-                        <div
+                        <MessageScroller.Item
                           key={message.messageId}
-                          className={cnTw('flex w-full flex-col py-0.5', { 'items-end': isMe, 'items-start': !isMe })}
+                          messageId={message.messageId}
+                          className={cnTw('flex w-full flex-col py-0.5', {
+                            'items-end': isMe,
+                            'items-start': !isMe,
+                            'mb-6': (messageReactions.get(message.messageId)?.length ?? 0) > 0,
+                          })}
                         >
-                          <Bubble
+                          <MessageBubble
+                            productId={productId}
+                            roomId={session.roomId}
                             message={message}
-                            content={content}
                             isMe={isMe}
+                            isLastInGroup={isLastInGroup}
                             isSeen={chatMessageService.isSeenByPeer(message, peerSeen)}
+                            quotedMessage={quotedMessage}
+                            quotedSenderName={quotedSenderName}
+                            reactions={messageReactions.get(message.messageId) ?? []}
+                            editedText={latestEdits.get(message.messageId)?.text}
+                            isEdited={latestEdits.has(message.messageId)}
                             onContextMenu={e => handleContextMenu(e, message)}
+                            onToggleReaction={onToggleReaction}
+                            onViewEditHistory={() => handleViewEditHistory(message)}
                           />
-                        </div>
+                        </MessageScroller.Item>
                       );
-                    }
-
-                    if (message.content.type === 'callSignal') {
-                      const content = message.content;
-                      const fallback: CallState = { kind: 'calling' };
-                      const callState = callStates.get(message.messageId) ?? fallback;
-                      return (
-                        <div
-                          key={message.messageId}
-                          className={cnTw('flex w-full flex-col py-0.5', { 'items-end': isMe, 'items-start': !isMe })}
-                        >
-                          <CallMessageBubble
-                            message={message}
-                            content={content}
-                            state={callState}
-                            isMe={isMe}
-                            isSeen={chatMessageService.isSeenByPeer(message, peerSeen)}
-                            onContextMenu={e => handleContextMenu(e, message)}
-                          />
-                        </div>
-                      );
-                    }
-
-                    const quotedMessage = (() => {
-                      if (message.content.type !== 'reply') return null;
-                      const found = messageMap.get(message.content.messageId);
-                      if (found && found.content.type !== 'reply') return found;
-                      // Fall back to the embedded content copy when the original isn't found
-                      // or when the lookup returns a reply (mismatched peer message IDs)
-                      return { ...message, content: message.content.content };
-                    })();
-                    const quotedSenderName = quotedMessage
-                      ? quotedMessage.status.direction === 'outgoing'
-                        ? (currentUserPeer?.name ?? '')
-                        : peerName
-                      : undefined;
-                    return (
-                      <div
-                        key={message.messageId}
-                        data-message-id={message.messageId}
-                        className={cnTw('flex w-full flex-col py-0.5', {
-                          'items-end': isMe,
-                          'items-start': !isMe,
-                          'mb-6': (messageReactions.get(message.messageId)?.length ?? 0) > 0,
-                        })}
-                      >
-                        <MessageBubble
-                          productId={productId}
-                          roomId={session.roomId}
-                          message={message}
-                          isMe={isMe}
-                          isLastInGroup={isLastInGroup}
-                          isSeen={chatMessageService.isSeenByPeer(message, peerSeen)}
-                          quotedMessage={quotedMessage}
-                          quotedSenderName={quotedSenderName}
-                          reactions={messageReactions.get(message.messageId) ?? []}
-                          editedText={latestEdits.get(message.messageId)?.text}
-                          isEdited={latestEdits.has(message.messageId)}
-                          onContextMenu={e => handleContextMenu(e, message)}
-                          onToggleReaction={onToggleReaction}
-                          onViewEditHistory={() => handleViewEditHistory(message)}
-                        />
-                      </div>
-                    );
-                  })}
+                    })}
+                  </Fragment>
+                ))}
+              </MessageScroller.Content>
+            ) : (
+              <div className="flex grow flex-col px-4 py-2">
+                <div
+                  data-testid={TEST_IDS.chatNoMessagesPlaceholder}
+                  className="flex flex-1 flex-col items-center justify-center"
+                >
+                  <EmptyState
+                    icon={<MessagesSquareIcon />}
+                    title={t('feature.chat.noMessages')}
+                    description={t('feature.chat.sendMessageToBegin')}
+                  />
                 </div>
-              ))}
-            </>
-          ) : (
-            <div data-testid={TEST_IDS.chatNoMessagesPlaceholder} className="flex size-full flex-col items-center justify-center">
-              <NoData
-                icon={MessagesSquare}
-                title={t('feature.chat.noMessages')}
-                description={t('feature.chat.sendMessageToBegin')}
-              />
-            </div>
-          )}
-        </div>
-        <ScrollControls
-          isAtBottom={isAtBottom}
-          unreadCount={unreadCount}
-          unreadReactionCount={unreadReactionCount}
-          onScrollToBottom={scrollToBottom}
-          onScrollToReaction={scrollToOldestUnreadReaction}
-        />
-      </div>
+              </div>
+            )}
+          </MessageScroller.Viewport>
+          <ScrollControls messages={displayMessages} reactions={messageReactions} />
+        </MessageScroller.Root>
+        <MarkAsReadAtBottom session={session} messages={displayMessages} />
+      </MessageScroller.Provider>
       {contextMenu && (
         <MessageContextMenu
           message={contextMenu.message}
@@ -278,6 +277,24 @@ export const MessageFlow = ({ session, onReply, onEdit }: ChatConversationViewPr
       )}
     </>
   );
+};
+
+type MarkAsReadAtBottomProps = {
+  session: ChatSession;
+  messages: ChatMessage[];
+};
+
+const MarkAsReadAtBottom = ({ session, messages }: MarkAsReadAtBottomProps) => {
+  const isAtBottom = !useMessageScrollerScrollable().end;
+  const isWindowFocused = useWindowFocus();
+
+  // A read sends a seen receipt (RFC 0006), and Seen means displayed: an unfocused window, or a view scrolled up
+  // while new messages land below it, must not read.
+  useEffect(() => {
+    if (isWindowFocused && isAtBottom) session.markAsRead();
+  }, [session, messages, isWindowFocused, isAtBottom]);
+
+  return null;
 };
 
 type MessageGroup = {

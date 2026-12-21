@@ -1,5 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-
+import { ChevronLeftIcon, ChevronRightIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { cnTw } from '@/shared/utils';
 import { type SwipeIndicatorState } from '../types';
@@ -20,7 +19,7 @@ export const SwipeNavigationIndicator = ({ indicator }: Props) => {
   const edge = direction === 'back' ? 'left' : 'right';
   const travel = -HIDDEN_OFFSET + (HIDDEN_OFFSET + RESTING_INSET) * progress;
   const scale = MIN_SCALE + (1 - MIN_SCALE) * progress;
-  const Icon = direction === 'back' ? ChevronLeft : ChevronRight;
+  const Icon = direction === 'back' ? ChevronLeftIcon : ChevronRightIcon;
 
   return (
     <div
@@ -30,17 +29,21 @@ export const SwipeNavigationIndicator = ({ indicator }: Props) => {
       aria-hidden
       className={cnTw(
         'pointer-events-none absolute top-1/2 z-50 flex size-10 items-center justify-center rounded-full',
-        'shadow-md',
+        'shadow-chrome-raised',
         edge === 'left' ? 'left-0' : 'right-0',
       )}
       style={{
         opacity: Math.min(progress * 2, 1),
-        backgroundColor: `color-mix(in oklab, var(--bg-action-primary) ${Math.round(progress * 100)}%, var(--bg-surface-nested))`,
+        backgroundColor: `color-mix(in oklab, var(--chrome-primary-bottom) ${Math.round(progress * 100)}%, var(--chrome-surface-nested))`,
         transform: `translate(${edge === 'left' ? travel : -travel}px, -50%) scale(${scale})`,
       }}
     >
       <Icon
-        className={cnTw('size-5 transition-colors duration-100', complete ? 'text-fg-primary-inverted' : 'text-fg-secondary')}
+        className={cnTw(
+          'rtl:-scale-x-100',
+          'size-5 transition-colors duration-100',
+          complete ? 'text-chrome-on-primary' : 'text-chrome-muted',
+        )}
       />
     </div>
   );

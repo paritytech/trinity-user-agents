@@ -6,7 +6,7 @@
   },
   "desktop": {
     "branch": "main",
-    "ref": "c8e93ecd72a0d2696b622014d47c80f84d3e7635",
+    "ref": "f3c44c9e8",
     "source": "https://github.com/paritytech/polkadot-desktop-community.git"
   },
   "ios": {

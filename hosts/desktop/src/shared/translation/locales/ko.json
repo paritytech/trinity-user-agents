@@ -22,7 +22,9 @@
       "all": "전체",
       "electronics": "전자제품",
       "fashion": "패션",
-      "downloadLogs": "로그 다운로드"
+      "downloadLogs": "로그 다운로드",
+      "copied": "복사됨",
+      "copyFailed": "복사 실패"
     },
     "label": {
       "signer": "서명자",
@@ -71,7 +73,6 @@
         "title": "결과 없음",
         "description": "검색어를 변경해 보세요."
       },
-      "openFullscreenAria": "즐겨찾기 열기",
       "addAria": "즐겨찾기에 추가",
       "removeAria": "즐겨찾기에서 제거",
       "addDialog": {
@@ -114,6 +115,7 @@
       "newTab": "새 탭",
       "newTabPrompt": "{tld} 주소 입력",
       "closeTab": "탭 닫기",
+      "tabsAria": "열린 탭",
       "signTransaction": "트랜잭션 서명",
       "signingRequestTitle": "{call} 서명 요청",
       "operationTitle": {
@@ -188,28 +190,14 @@
       "clearRecent": "지우기"
     },
     "userManager": {
-      "connectionStatus": {
-        "connected": "연결됨",
-        "reconnecting": "다시 연결하는 중…",
-        "offline": "오프라인 상태입니다",
-        "noConnection": "연결되지 않음 — 클릭해 로그인하세요"
-      },
       "aria": {
         "account": "계정",
         "connectAccount": "계정 연결"
       },
-      "banner": {
-        "connectedTitle": "{networkName}에 연결됨",
-        "connectedSubtitle": "데스크톱이 모바일과 페어링됨",
-        "reconnectingTitle": "{networkName}에 다시 연결하는 중…",
-        "reconnectingSubtitle": "노드에 다시 연결을 시도하고 있습니다",
-        "offlineTitle": "오프라인 상태입니다",
-        "offlineSubtitle": "인터넷 연결을 확인한 뒤 다시 시도하세요",
-        "noConnectionTitle": "연결되지 않음",
-        "noConnectionSubtitle": "로그인해 계정을 페어링하세요"
-      },
       "popover": {
-        "settings": "설정"
+        "settings": "설정",
+        "signedIn": "로그인됨",
+        "signedOut": "로그인하지 않음"
       }
     },
     "chat": {
@@ -240,6 +228,7 @@
       "results": "결과 ({count})",
       "recent": "최근",
       "clear": "지우기",
+      "moreReactions": "반응 더보기",
       "contacts": "연락처",
       "noMessages": "아직 메시지가 없습니다",
       "thisIsChat": "채팅입니다",
@@ -310,8 +299,6 @@
         "tabApps": "앱",
         "groupChatsAndContacts": "채팅 및 연락처",
         "groupMessages": "메시지",
-        "recent": "최근",
-        "clear": "지우기",
         "appsComingSoon": "앱 검색은 곧 제공됩니다",
         "noResultsTitle": "결과 없음",
         "noResultsHint": "검색어를 변경해 보세요"
@@ -373,17 +360,16 @@
           "tapToCallBack": "탭하여 다시 걸기",
           "tapToCallAgain": "탭하여 다시 통화"
         }
-      }
+      },
+      "searchPrevious": "이전 일치 항목",
+      "searchNext": "다음 일치 항목",
+      "roomActions": "채팅 작업"
     },
     "productActionsMenu": {
       "trigger": "제품 작업",
       "openSettings": "설정 열기"
     },
     "onboarding": {
-      "logoText": "사람을 위한 제품",
-      "mainText": "로그인하고 Polkadot을 살펴보세요",
-      "description": "카메라로 로그인하세요",
-      "phoneHint": "Polkadot App이 열립니다",
       "errorTitle": "인증 오류",
       "error": "인증 중 문제가 발생했습니다",
       "errorNoFreeSlotsTitle": "한도 도달",
@@ -407,14 +393,101 @@
           "title": "계정을 아직 설정하는 중입니다",
           "subtitle": "잠시 후 다시 시도해 주세요"
         }
+      },
+      "networkLabel": "네트워크",
+      "continue": "계속",
+      "skipIntro": "건너뛰기",
+      "waitingForCode": "코드를 기다리는 중",
+      "pairingCode": "페어링 코드",
+      "welcome": {
+        "title": "사람과 프로덕트를 한곳에, 안전하게.",
+        "description": "Polkadot Desktop은 프로덕트를 알맞은 형태로 전해 주고, 사람 및 프로덕트와 안전하게 대화할 수 있게 하며, 모든 프로덕트를 각자의 공간에서 실행합니다.",
+        "products": {
+          "label": "모든 형태의 프로덕트",
+          "description": "앱, 위젯, 채팅, 백그라운드 도우미"
+        },
+        "chat": {
+          "label": "보안 채팅",
+          "description": "연락처 및 프로덕트와"
+        },
+        "safety": {
+          "label": "설계부터 안전하게",
+          "description": "각 프로덕트는 허용한 것만 사용합니다"
+        }
+      },
+      "modalities": {
+        "title": "하나의 프로덕트, 여러 형태.",
+        "description": "앱은 하나의 창에 갇혀 있지 않습니다. 같은 프로덕트를 전체 크기로 열거나, 대시보드에 두거나, 채팅으로 대화하거나, 백그라운드에서 실행할 수 있습니다.",
+        "app": {
+          "label": "앱으로",
+          "description": "전체 크기, 별도의 탭에서"
+        },
+        "widget": {
+          "label": "위젯으로",
+          "description": "대시보드에서 한눈에"
+        },
+        "chat": {
+          "label": "채팅으로",
+          "description": "연락처처럼 대화하세요"
+        },
+        "background": {
+          "label": "백그라운드에서",
+          "description": "열려 있지 않아도 계속 작동합니다"
+        }
+      },
+      "chat": {
+        "title": "사람과 프로덕트와, 안전하게 대화하세요.",
+        "description": "모든 대화는 종단간 암호화됩니다. 친구에게 메시지를 보내거나 프로덕트에 요청하는 일을 같은 곳에서 할 수 있습니다.",
+        "people": {
+          "label": "사람",
+          "description": "연락처와의 메시지 및 통화"
+        },
+        "products": {
+          "label": "프로덕트",
+          "description": "친구와 채팅하듯 프로덕트와 채팅하세요"
+        }
+      },
+      "isolation": {
+        "title": "모든 프로덕트는 각자의 공간에서 실행됩니다.",
+        "description": "프로덕트는 스스로 기기를 사용하거나, 체인에서 동작하거나, 당신이 누구인지 알 수 없습니다. 반드시 요청해야 하며, 답변은 언제든 설정에서 바꿀 수 있습니다.",
+        "device": {
+          "label": "내 기기",
+          "description": "카메라, 마이크, 위치 등"
+        },
+        "chain": {
+          "label": "온체인 작업",
+          "description": "트랜잭션 전송과 잔액 확인"
+        },
+        "identity": {
+          "label": "내가 누구인지",
+          "description": "사용자 이름은 허용한 경우에만 공유됩니다"
+        },
+        "signing": {
+          "label": "서명",
+          "description": "모든 트랜잭션은 휴대폰에서 승인합니다"
+        }
+      },
+      "appearance": {
+        "title": "먼저, 나에게 맞게 설정하세요.",
+        "description": "테마와 어두워지는 시점을 고르세요. 둘 다 나중에 설정에서 바꿀 수 있습니다."
+      },
+      "signIn": {
+        "title": "휴대폰으로 로그인하세요.",
+        "description": "Polkadot App으로 코드를 스캔하세요. 키는 휴대폰에 그대로 있고, 모든 트랜잭션은 승인을 위해 휴대폰으로 전달됩니다.",
+        "openApp": "Polkadot App 열기",
+        "tapScan": "스캔 누르기",
+        "pointCamera": "카메라를 코드에 비추기"
+      },
+      "restart": {
+        "title": "온보딩",
+        "hint": "첫 단계부터 소개를 다시 보여 줍니다. 로그인 상태는 유지됩니다.",
+        "action": "온보딩 다시 시작"
       }
     },
     "dashboard": {
       "title": "대시보드",
       "toolbar": {
-        "ariaLabel": "대시보드 작업",
-        "pagesLabel": "대시보드 페이지",
-        "switchToPage": "{number} 페이지로 전환"
+        "ariaLabel": "대시보드 작업"
       },
       "menu": {
         "addToFavorites": "즐겨찾기에 추가",
@@ -440,6 +513,7 @@
         "add": "추가",
         "open": "열기",
         "noSupportedSizes": "이 위젯은 추가할 수 있는 크기가 없습니다.",
+        "loadingSizes": "크기 불러오는 중…",
         "searchPlaceholder": "{tld} 주소를 입력해 앱을 찾으세요",
         "searchAriaLabel": "앱 검색",
         "cards": {
@@ -450,10 +524,6 @@
           "chat": {
             "title": "채팅 위젯",
             "description": "채팅에 빠르게 접근하세요"
-          },
-          "favorites": {
-            "title": "즐겨찾기",
-            "description": "자주 쓰는 제품 바로가기를 모아두는 폴더"
           }
         },
         "toast": {
@@ -477,12 +547,7 @@
         "deleteWidget": "위젯 삭제"
       },
       "favorites": {
-        "title": "즐겨찾기",
-        "removeFolder": "폴더 제거",
         "removeProduct": "위젯 제거",
-        "empty": "아직 즐겨찾기가 없습니다",
-        "emptyPlaceholder": "자주 쓰는 앱을 저장해 빠르게 접근하세요",
-        "browseApps": "앱 둘러보기",
         "viewMore": "더 보기"
       },
       "empty": {
@@ -493,12 +558,13 @@
         "sizeLabel": "크기",
         "sizeSmall": "작게",
         "sizeMedium": "보통",
+        "sizeThreeQuarters": "3/4",
         "sizeLarge": "크게",
-        "sizeHorizontal": "가로",
         "cleanup": "대시보드 정리",
         "reload": "위젯 새로고침",
         "removeWidget": "위젯 제거"
-      }
+      },
+      "home": "홈"
     },
     "ticketApp": {
       "title": "Ticket App",
@@ -534,6 +600,9 @@
         "preferences": "환경설정",
         "privacy": "개인정보 및 보안",
         "development": "개발"
+      },
+      "application": {
+        "title": "애플리케이션"
       }
     },
     "themeToggle": {
@@ -596,6 +665,8 @@
       "forgetApp": "앱 삭제",
       "requestedPermissions": "요청된 권한",
       "noPermissions": "요청된 권한이 없습니다",
+      "askIsDefault": "기본값은 묻기입니다",
+      "permissionAccess": "{permission} 접근",
       "toast": {
         "appReset": "{productName}이(가) 초기화되었습니다",
         "cacheCleared": "{productName} 캐시를 지웠습니다"
@@ -609,22 +680,25 @@
         "description": "{productName}의 모든 사이트 데이터가 지워지고 권한이 초기화됩니다. 탭은 열린 상태로 유지되며, 다음에 열 때 모두 새로 불러옵니다."
       },
       "webDomains": {
-        "dialogTitle": "{productName}의 웹 도메인 접근 관리"
-      },
-      "appPermission": {
-        "title": "{productName}의 {permission} 접근",
-        "description": "이 설정은 {productName} 앱과 각 모드의 {permission} 접근을 제어합니다",
-        "resetToDefault": "기본값으로 초기화",
-        "noDomainsRequested": "아직 요청된 도메인이 없습니다"
+        "count": "{count, plural, other {도메인 #개}}",
+        "access": "{domain} 접근"
       },
       "aliasPermission": {
         "label": "별칭",
         "description": "이 앱의 앱 간 별칭 접근을 관리합니다",
-        "contextsLabel": "별칭 컨텍스트",
-        "contextsDescription": "컨텍스트별로 접근을 관리합니다",
-        "noContextsRequested": "아직 요청된 별칭 컨텍스트가 없습니다",
-        "dialogTitle": "{productName} 앱의 별칭 컨텍스트 접근 관리"
-      }
+        "contextCount": "{count, plural, other {컨텍스트 #개}}",
+        "access": "{product}의 접근"
+      },
+      "data": {
+        "title": "이 기기의 데이터",
+        "cacheLabel": "캐시",
+        "cacheDescription": "임시 파일 및 로컬에 저장된 콘텐츠",
+        "forgetDescription": "모든 사이트 데이터를 지우고 권한을 초기화합니다"
+      },
+      "noMatch": "“{query}”와(과) 일치하는 앱이 없습니다",
+      "clearSearch": "검색어 지우기",
+      "allowedPermissions": "허용됨: {permissions}",
+      "morePermissions": "+{count}"
     },
     "productPermissions": {
       "permissionRequest": {
@@ -718,24 +792,24 @@
       "navItem": "권한",
       "heading": "권한",
       "subheading": "기능과 데이터에 대한 앱의 접근을 검토하고 관리합니다",
-      "categoryHeading": "{name}:",
       "appCount": "{count, plural, =0 {앱 없음} other {앱 #개}}",
       "category": {
         "device": "기기 및 시스템 접근",
         "onchain": "온체인 작업",
         "service": "서비스 접근"
       },
-      "status": {
-        "ask": "확인 (기본값)",
-        "granted": "허용됨",
-        "denied": "거부됨"
+      "statusAction": {
+        "ask": "묻기",
+        "granted": "허용",
+        "denied": "거부"
       },
       "detail": {
         "rulesTitle": "규칙 및 보호 장치",
-        "appsLabel": "앱:",
+        "appsLabel": "앱",
         "noApps": "이 권한을 요청한 앱이 없습니다",
         "allowedFor": "{modalities}에 허용됨",
-        "appSubtitle": "{baseName} • {allowed}"
+        "appSubtitle": "{baseName} • {allowed}",
+        "accessFor": "{productName}의 {permission} 접근"
       },
       "permission": {
         "Clipboard": {
@@ -1106,6 +1180,57 @@
           "title": "이 앱이 자신의 계정에 접근하도록 허용할까요?",
           "subtitle": "연결된 기기에서 이 앱의 계정을 가져옵니다"
         }
+      }
+    },
+    "networkStatus": {
+      "title": "네트워크",
+      "health": {
+        "connected": "연결됨",
+        "syncing": "동기화 중",
+        "unstable": "불안정",
+        "offline": "오프라인",
+        "unused": "사용 안 함",
+        "unreachable": "접속 불가"
+      },
+      "role": {
+        "relay": "릴레이",
+        "assetHub": "허브",
+        "bulletin": "스토리지",
+        "people": "아이덴티티"
+      },
+      "status": {
+        "noInternet": "인터넷 없음",
+        "noEndpoint": "엔드포인트 없음",
+        "notInUse": "사용 안 함",
+        "disconnected": "연결 끊김",
+        "syncing": "동기화 중",
+        "syncingShare": "동기화 중: {percent}%",
+        "connecting": "연결 중",
+        "notProducing": "블록을 생성하지 않음",
+        "connected": "연결됨",
+        "behind": "지연",
+        "live": "{word} · 라이브 {percent}% · 블록 ~{duration}"
+      },
+      "duration": {
+        "seconds": "{seconds}초",
+        "minutes": "{minutes}분 {seconds}초"
+      },
+      "otherChains": "기타 체인 ({count})",
+      "lastBlocks": "최근 {count}개 블록",
+      "separator": " · ",
+      "strip": {
+        "title": "최근 {count}개 블록, 최신 블록이 오른쪽",
+        "label": "{chain}: 최근 {count}개 블록, 최신 블록이 오른쪽"
+      },
+      "block": {
+        "onTime": "{gap}초, 정시",
+        "late": "{gap}초, {late}초 지연",
+        "label": "블록 {number}, {delay}",
+        "newest": "#{number, number}"
+      },
+      "peers": {
+        "count": "{count, plural, other {피어 #개}}",
+        "label": "{chain}: {peers} 연결됨"
       }
     }
   },

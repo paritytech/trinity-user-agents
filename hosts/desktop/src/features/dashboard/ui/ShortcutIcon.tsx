@@ -11,11 +11,11 @@ export const ShortcutIcon = ({ onClick, customIcon, label }: ShortcutIconProps) 
 
   return (
     <div
-      className="relative flex h-full w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl"
+      className="relative flex h-full w-full pressable cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl"
       onClick={onClick}
     >
       {customIcon}
-      {label && <span className="truncate text-xs text-fg-secondary">{label}</span>}
+      {label && <span className="truncate text-xs text-chrome-muted">{label}</span>}
     </div>
   );
 };

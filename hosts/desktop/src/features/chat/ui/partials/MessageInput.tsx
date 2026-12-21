@@ -1,9 +1,8 @@
-import { ArrowUp, Loader2, X } from 'lucide-react';
 import {
   type ChangeEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type Ref,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -11,33 +10,13 @@ import {
   useTransition,
 } from 'react';
 
+import { IconButton } from '@/shared/components';
+import { ArrowUpIcon, LoaderCircleIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
-import { cnTw } from '@/shared/utils';
 
 import { type SelectedAttachment, AttachmentPreview } from './AttachmentPreview';
-
-const LINE_HEIGHT = 24; // px, matches text-base line-height
-const MAX_LINES = 5;
-// Uncomment when hop submit for media sending is ready
-// import { Plus } from 'lucide-react';
-// const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB
-// const ACCEPTED_TYPES = 'image/*,video/*,.pdf,.doc,.docx,.txt,.zip';
-//
-// const getImageDimensions = (file: File): Promise<{ width: number; height: number }> =>
-//   new Promise(resolve => {
-//     const url = URL.createObjectURL(file);
-//     const img = new window.Image();
-//     img.onload = () => {
-//       URL.revokeObjectURL(url);
-//       resolve({ width: img.naturalWidth, height: img.naturalHeight });
-//     };
-//     img.onerror = () => {
-//       URL.revokeObjectURL(url);
-//       resolve({ width: 0, height: 0 });
-//     };
-//     img.src = url;
-//   });
+import { QuotedMessage } from './QuotedMessage';
 
 // Reply/edit context card above the textarea (Figma "_Edit or Reply Message").
 type ComposerPreview = {
@@ -51,64 +30,50 @@ type Props = {
   ref?: Ref<HTMLTextAreaElement>;
   initialText?: string;
   preview?: ComposerPreview;
-  // Blocks typing and sending while an outgoing chat request is still pending acceptance.
-  disabled?: boolean;
-  /**
-   * Keep the send button on screen while the send is in flight, disabled and spinning,
-   * instead of unmounting it.
-   *
-   * The invitation composer opts in because its `submitAction` can stay pending
-   * indefinitely (issue #873): unmounting the button there leaves the user with no
-   * control, no spinner and no error — nothing at all to say a send is happening.
-   */
-  showSendProgress?: boolean;
   submitAction(message: string, attachments?: SelectedAttachment[]): Promise<void>;
 };
 
-const MAX_HEIGHT = LINE_HEIGHT * MAX_LINES;
+const MAX_ROWS = 5;
 
-export const MessageInput = ({ ref, initialText, preview, disabled = false, showSendProgress = false, submitAction }: Props) => {
+// The row owns the padding around a one-line textarea, so a press there would otherwise land on a non-focusable box.
+// The reply card sits outside the row, and the send button is neither the row nor the text box, so both keep their press.
+const focusField = (event: MouseEvent<HTMLDivElement>) => {
+  const field = event.currentTarget.querySelector('textarea');
+  if (!field || (event.target !== event.currentTarget && event.target !== field.parentElement)) {
+    return;
+  }
+
+  event.preventDefault();
+  field.focus();
+};
+
+// Resetting the height to `auto` first lets `scrollHeight` shrink back when text is removed. Overflow stays hidden until
+// the cap, because `auto` on a field that fits still reserves a scrollbar track in some engines.
+const fitToContent = (field: HTMLTextAreaElement) => {
+  const maxHeight = MAX_ROWS * parseFloat(getComputedStyle(field).lineHeight);
+  field.style.height = 'auto';
+  field.style.height = `${Math.min(field.scrollHeight, maxHeight)}px`;
+  field.style.overflowY = field.scrollHeight > maxHeight ? 'auto' : 'hidden';
+};
+
+export const MessageInput = ({ ref, initialText, preview, submitAction }: Props) => {
   const { t } = useTranslation();
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null);
   const [pending, startTransition] = useTransition();
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<SelectedAttachment[]>([]);
-  // Uncomment when hop submit for media sending is ready
-  // const fileInputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
-  const setRef = useCallback(
-    (el: HTMLTextAreaElement | null) => {
-      textareaRef.current = el;
-      if (typeof ref === 'function') ref(el);
-      else if (ref) ref.current = el;
-    },
-    [ref],
-  );
-
-  // Resize the textarea to fit content; only allow scrolling once we've hit
-  // the max height. Default `overflow: hidden` prevents a phantom scrollbar
-  // when the content fits but the browser reserves track space for `auto`.
-  const autoSizeTo = (el: HTMLTextAreaElement) => {
-    el.style.height = 'auto';
-    const next = Math.min(el.scrollHeight, MAX_HEIGHT);
-    el.style.height = `${next}px`;
-    el.style.overflowY = el.scrollHeight > MAX_HEIGHT ? 'auto' : 'hidden';
-  };
 
   useEffect(() => {
     setText(initialText ?? '');
   }, [initialText]);
 
-  // Re-size on `text` (not just typing) to track programmatic changes (send clears, edit seeds);
-  // layout effect reads `scrollHeight` post-commit but pre-paint, so the height never flickers.
+  // A controlled value can change without an input event (a send clears it, an edit seeds it), so the size follows
+  // `text` too; a layout effect measures before paint, so the height never flickers.
   useLayoutEffect(() => {
-    if (textareaRef.current) autoSizeTo(textareaRef.current);
+    if (fieldRef.current) fitToContent(fieldRef.current);
   }, [text]);
 
-  const canSend = !disabled && (text.trim().length > 0 || attachments.length > 0) && !pending;
-  // `canSend` goes false the moment the send starts, which is what used to take the button
-  // off screen with it. Opted-in composers keep it mounted for the duration instead.
-  const showSendButton = canSend || (showSendProgress && pending);
+  const canSend = (text.trim().length > 0 || attachments.length > 0) && !pending;
 
   const send = () => {
     if (!canSend) return;
@@ -126,7 +91,16 @@ export const MessageInput = ({ ref, initialText, preview, disabled = false, show
     });
   };
 
-  const handleKeyDown = (e: KeyboardEvent) => {
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Chromium inserts no line break for Cmd+Enter on its own; Shift+Enter gets the textarea's. The input event lets
+    // React's onChange see a value written outside its setter.
+    if (e.key === 'Enter' && e.metaKey) {
+      e.preventDefault();
+      e.currentTarget.setRangeText('\n', e.currentTarget.selectionStart, e.currentTarget.selectionEnd, 'end');
+      e.currentTarget.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       send();
@@ -136,37 +110,6 @@ export const MessageInput = ({ ref, initialText, preview, disabled = false, show
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     setText(e.target.value);
   };
-
-  // Uncomment when hop submit for media sending is ready
-  // const handleFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
-  //   const files = e.target.files;
-  //   if (!files) return;
-  //
-  //   const newAttachments: SelectedAttachment[] = [];
-  //   for (let i = 0; i < files.length; i++) {
-  //     const file = files[i];
-  //     if (!file) continue;
-  //     if (file.size > MAX_FILE_SIZE) continue;
-  //
-  //     const isImage = file.type.startsWith('image/');
-  //     const dims = isImage ? await getImageDimensions(file) : undefined;
-  //
-  //     newAttachments.push({
-  //       id: crypto.randomUUID(),
-  //       file,
-  //       previewUrl: isImage ? URL.createObjectURL(file) : undefined,
-  //       width: dims?.width,
-  //       height: dims?.height,
-  //     });
-  //   }
-  //
-  //   setAttachments(prev => [...prev, ...newAttachments]);
-  //
-  //   // Reset input so same file can be selected again
-  //   if (fileInputRef.current) {
-  //     fileInputRef.current.value = '';
-  //   }
-  // };
 
   const removeAttachment = (id: string) => {
     setAttachments(prev => {
@@ -179,78 +122,51 @@ export const MessageInput = ({ ref, initialText, preview, disabled = false, show
   return (
     <div className="flex flex-col gap-2">
       {attachments.length > 0 && <AttachmentPreview attachments={attachments} onRemove={removeAttachment} />}
-      <div className="flex items-end gap-2">
-        {/* Uncomment when hop submit for media sending is ready */}
-        {/*
-        <button
-          className="flex size-12 shrink-0 items-center justify-center rounded-full bg-bg-action-secondary transition-colors hover:bg-bg-action-secondary-hover"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <Plus className="size-6 text-fg-primary" />
-        </button>
-        <input ref={fileInputRef} type="file" multiple accept={ACCEPTED_TYPES} className="hidden" onChange={handleFileSelect} />
-        */}
-        <div
-          className={cnTw(
-            'flex min-w-0 flex-1 flex-col bg-bg-action-secondary',
-            // Top corners tighten while a reply/edit card is stacked above the textarea.
-            preview ? 'rounded-t-2xl rounded-b-3xl' : 'rounded-3xl',
-            disabled && 'opacity-60',
-          )}
-        >
-          {preview && (
-            <div data-testid={preview.testId} className="px-1 pt-1">
-              <div className="flex items-start overflow-hidden rounded-xl bg-bg-surface-container">
-                <div className="flex min-w-0 flex-1 flex-col justify-center border-s-4 border-stroke-tertiary px-3 py-2">
-                  <p className="truncate text-xs leading-4 font-semibold text-fg-primary">{preview.title}</p>
-                  <p className="line-clamp-3 text-xs leading-4 font-medium text-fg-primary">{preview.text}</p>
-                </div>
-                <div className="flex items-center pe-0.5 pt-0.5">
-                  <button
-                    className="flex size-6 items-center justify-center rounded-full text-fg-secondary transition-colors hover:bg-bg-selection-container-hover"
-                    onClick={preview.onClose}
-                  >
-                    <X className="size-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-          <div className="flex min-h-12 items-center gap-2 py-2 ps-4 pe-2">
+      {/* Concentric with the surface: its 16px radius less the 8px padding of the footer that holds the composer. */}
+      <div
+        style={{ appRegion: 'no-drag' }}
+        className="flex w-full flex-col rounded-lg bg-chrome-field shadow-chrome-inset transition-shadow has-[textarea:focus-visible]:shadow-chrome-field-focus"
+      >
+        {preview && (
+          <div className="px-1 pt-1">
+            <QuotedMessage
+              frame="composer"
+              testId={preview.testId}
+              title={preview.title}
+              text={preview.text}
+              onDismiss={preview.onClose}
+            />
+          </div>
+        )}
+        <div className="flex min-h-12 items-end gap-2 py-2 ps-4 pe-2" onMouseDown={focusField}>
+          <div className="flex min-h-control flex-1 items-center">
             <textarea
-              ref={setRef}
+              ref={field => {
+                fieldRef.current = field;
+                if (typeof ref === 'function') ref(field);
+                else if (ref) ref.current = field;
+              }}
+              rows={1}
               data-testid={TEST_IDS.chatMessageInput}
               data-no-app-focus
-              rows={1}
+              style={{ appRegion: 'no-drag' }}
+              className="w-full resize-none overflow-y-hidden bg-transparent text-base text-chrome-text outline-none placeholder:text-chrome-muted"
               value={text}
-              disabled={disabled}
-              className={cnTw(
-                'block min-w-0 flex-1 resize-none overflow-y-hidden bg-transparent text-base leading-5 text-fg-primary outline-none placeholder:text-fg-tertiary',
-                disabled && 'cursor-not-allowed',
-              )}
-              style={{ maxHeight: MAX_HEIGHT }}
               placeholder={t('common.action.writeMessage')}
               onChange={handleChange}
               onKeyDown={handleKeyDown}
             />
-            {showSendButton ? (
-              <button
-                data-testid={TEST_IDS.chatSendButton}
-                // eslint-disable-next-line formatjs/no-literal-string-in-jsx -- aria-label retained for e2e selector
-                aria-label="Send"
-                disabled={!canSend}
-                aria-busy={pending}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-bg-action-primary transition-colors hover:bg-bg-action-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
-                onClick={() => send()}
-              >
-                {pending ? (
-                  <Loader2 className="size-5 animate-spin text-fg-primary-inverted" />
-                ) : (
-                  <ArrowUp className="size-5 text-fg-primary-inverted" />
-                )}
-              </button>
-            ) : null}
           </div>
+          <IconButton
+            variant="primary"
+            label={t('feature.chat.composer.send')}
+            data-testid={TEST_IDS.chatSendButton}
+            disabled={!canSend}
+            aria-busy={pending}
+            onClick={() => send()}
+          >
+            {pending ? <LoaderCircleIcon className="animate-spin" /> : <ArrowUpIcon />}
+          </IconButton>
         </div>
       </div>
     </div>

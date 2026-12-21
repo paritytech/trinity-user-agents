@@ -46,18 +46,19 @@ Polkadot Desktop is an Electron app with three build targets:
 
 The static dependency rules — what each artifact may import and who may import it. For the runtime traces that show these artifacts interacting in sequence, see [architecture.md](./architecture.md); for deciding which artifact a given piece of code _is_, see [code-placement.md](./code-placement.md).
 
-| Artifact                           | Role                                      | Imports allowed                                                               | Imported by                                               |
-| ---------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `gateway.ts`                       | leaf — wire I/O                           | schemas, shared utils                                                         | resources, use cases (own domain only via public surface) |
-| `repository.ts`                    | leaf — persistence                        | `@/shared/dexie`, types                                                       | resources (own domain only)                               |
-| `schemas.ts`                       | leaf — boundary validation                | `valibot` / scale codecs                                                      | gateways, resources, use cases                            |
-| `service.ts`                       | leaf — pure helpers                       | types only                                                                    | anywhere, including features                              |
-| `resource.ts`                      | the data layer — one read or write        | gateway, repository, service — **never a resource or a use case** (see below) | hooks, use cases                                          |
-| `$usecase/*.ts`                    | composes ≥2 resources                     | everything in the domain + other domains' public surfaces                     | hooks, other use cases                                    |
-| `hooks.ts` / `$usecase/*.hooks.ts` | React binding via `useRead` / `useAction` | resources, use cases, services                                                | features, widgets, aggregate hooks                        |
-| aggregate `state/`                 | RxJS state                                | `@/shared/rxstate`                                                            | aggregate use cases, aggregate hooks                      |
-| aggregate `*UseCase.ts`            | composes domain surfaces + own state      | domain public surfaces, own state                                             | aggregate hooks                                           |
-| feature UI / hooks                 | calls domain + aggregate hooks            | domain + aggregate public surfaces, DI primitives                             | route, other features only via DI                         |
+| Artifact                           | Role                                      | Imports allowed                                                                                                                                              | Imported by                                               |
+| ---------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `gateway.ts`                       | leaf — wire I/O                           | schemas, shared utils                                                                                                                                        | resources, use cases (own domain only via public surface) |
+| `repository.ts`                    | leaf — persistence                        | `@/shared/dexie`, types                                                                                                                                      | resources (own domain only)                               |
+| `schemas.ts`                       | leaf — boundary validation                | `valibot` / scale codecs                                                                                                                                     | gateways, resources, use cases                            |
+| `service.ts`                       | leaf — pure helpers                       | types only                                                                                                                                                   | anywhere, including features                              |
+| `resource.ts`                      | the data layer — one read or write        | gateway, repository, service — **never a resource or a use case** (see below)                                                                                | hooks, use cases                                          |
+| `$usecase/*.ts`                    | composes ≥2 resources                     | everything in the domain + other domains' public surfaces                                                                                                    | hooks, other use cases                                    |
+| `hooks.ts` / `$usecase/*.hooks.ts` | React binding via `useRead` / `useAction` | resources, use cases, services                                                                                                                               | features, widgets, aggregate hooks                        |
+| `worker.ts`                        | leaf — the module's Web Worker entry      | its own module's gateway, repository, service, types, constants; type imports from its own domain; `@/shared` libraries that touch no `window` or `document` | its own module's files via `?worker`; its co-located spec |
+| aggregate `state/`                 | RxJS state                                | `@/shared/rxstate`                                                                                                                                           | aggregate use cases, aggregate hooks                      |
+| aggregate `*UseCase.ts`            | composes domain surfaces + own state      | domain public surfaces, own state                                                                                                                            | aggregate hooks                                           |
+| feature UI / hooks                 | calls domain + aggregate hooks            | domain + aggregate public surfaces, DI primitives                                                                                                            | route, other features only via DI                         |
 
 If a piece of code crosses two rows of this table (e.g. a resource that talks to another domain's resource, or a feature that
 imports a repository), it is in the wrong file.
@@ -123,6 +124,7 @@ belongs _inside_ the parent's concept. If it doesn't, make it a sibling module o
     │   ├── service.ts
     │   ├── resource.ts
     │   ├── hooks.ts
+    │   ├── worker.ts                  # optional — Web Worker entry for work off the main thread
     │   └── ...
     ├── {CONTAINER_MODULE}/
     │   ├── {SUB_MODULE}/              # leaf or container, same contract
@@ -284,6 +286,22 @@ root file** — a sub-module must not carry its own `bootstrap.ts` (the architec
   importing `@/shared/autotest` or `@/shared/env` switches into the domain.
 - **Restriction**: wiring only. The handler bodies delegate to resources / services / use cases — no business logic lives in
   `bootstrap.ts`.
+
+**`worker.ts`** _(optional, in a leaf module)_ — the module's Web Worker entry, for work of the module that must not run on the
+renderer's main thread.
+
+- **Loaded only by its own module's files**, through a Vite `?worker` import, and imported by its co-located spec. No other module
+  imports it, and no `index.ts` re-exports it.
+- **Imports**: its own module's `gateway.ts`, `repository.ts`, `service.ts`, `types.ts` and `constants.ts`, type imports from its own
+  domain, and `@/shared` libraries that touch no `window` or `document`. It never imports a resource, a hook, a use case or another
+  domain's surface, which belong to the main thread's caches and React tree.
+- **Messages**: it talks to the main thread only through messages typed in the module's `types.ts`.
+- **Factory**: it exports its message handling as a factory that takes the worker scope as a parameter, so a spec can drive it with a
+  fake scope. Its last statement hands `self` to that factory.
+- **Diagnostics**: a worker's `console` does not reach the app's log file, which only the main thread's console feeds
+  (`setupRendererConsoleLogging` in `src/index.tsx`). It sends its diagnostics to the main thread as typed messages, which
+  the main thread logs.
+- Precedent: `src/domains/network/api/worker.ts`.
 
 ---
 
@@ -470,7 +488,8 @@ parents.
 ## Shared
 
 `@/shared` is the bottom of the dependency graph — small, self-contained libraries depending on nothing above. Each subdirectory
-is one library with a single `index.ts` public surface. Consumers import from `@/shared/{library}`, never internal paths.
+is one library with a single `index.ts` public surface. Consumers import from `@/shared/{library}`, never internal paths (except the
+per-file `?jsx` imports of the brand marks and graphics under `@/shared/assets/images/`).
 
 **Rules**:
 
@@ -506,8 +525,17 @@ is one library with a single `index.ts` public surface. Consumers import from `@
 - `@/shared/env` — environment detection (web/Electron) and build-mode detection (`isDev`, `isProductionBuild` —
   the latter reads the `BUILD_MODE` define because the renderer vite config remaps staging to Vite's
   `production` mode, so `import.meta.env.MODE` alone cannot tell the two apart).
+- `@/shared/icons` — every UI icon: re-exports the `lucide-react` icons the app uses and the custom icons in `images/`
+  (docs/code/style.md § Icons). The only importer of `lucide-react`.
+- `@/shared/assets` — brand marks, illustrations and other graphics; UI icons are `@/shared/icons`. Its SVGs under
+  `images/` are imported per file through `?jsx`, the one library consumers import by internal path. Its `index.ts`
+  re-exports the illustrations and two of the brand marks.
 - `@/shared/logger` — `silenceDebugConsole`, the app-level switch that mutes `console.debug` in production builds
   (called once from `src/index.tsx`).
+- `@/shared/dotns-browse` — `createDotnsBrowser`, a port of dot.li's dotNS name list: it reads the dotNS contracts' raw
+  storage over a chain follow, keeps a resumable list of every label, and sorts the labels by a kind (a subname label such
+  as `widget`) and reads their text records. The kinds and the record keys are the caller's; the product domain's
+  `catalog/` passes its executable kinds and the manifest key.
 - `@/shared/statement-store` — `signAndSubmitStatement`, the domain-agnostic app-policy submit-with-retry wrapper over the
   `@novasamatech/statement-store` library (adapter injected). Shared so gateways/resources/use cases may all consume it without a
   gateway→use-case inversion.

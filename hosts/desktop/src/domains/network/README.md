@@ -13,6 +13,19 @@ It is deliberately a **read/connect** layer. It owns _how_ to reach a chain and 
 - **Block** — `BlockHeight` (non-negative integer) and `BlockHash` (branded hex).
 - **API** — A typed RPC client for a specific chain (Polkadot, Polkadot Asset Hub, Kusama, Westend, Paseo, Bulletin, …) built from `@polkadot-api/descriptors` and routed through the `chainRegistry`.
 - **Call** — A pallet + method + arguments, as SCALE-encoded call data names them. Decoding call data needs the executing chain's own metadata, so the same bytes name different calls on different runtimes — which is why `useDecodedCall` takes a genesis hash and not just the bytes. Not to be confused with an **extrinsic** (a signed, submittable transaction wrapping a call) or a **payload** (the bytes a signer signs).
+- **Stack** — the active environment's signed Trinity stack, as `@/domains/application`'s environment module defines it. The light client runs it.
+- **Light spec** — a chain's light-client chain spec, published at the URL the stack's descriptor names for that chain.
+- **Monitor** — the live record of each chain the connection pool holds: holders, status, best blocks as bars, light-client phase, sync share and peers. It holds no chain. Only a relay the app itself holds on the light client gets a sync share, so parachain rows have none.
+- **Sync share** — the share of its last warp sync the light client proved, kept after the sync. `syncShare` on a monitored chain.
+- **Bar** — a best block with the gap since the previous one, classified on time, late or very late against the chain's block time.
+- **Chain use** — whether the app uses a chain and how it fares: `unused`, `pending`, `down` or `live`.
+- **Role** — `relay`, `assetHub`, `bulletin` or `people`: the environment's role chains, named as the `roles` of `VITE_ENVIRONMENTS` name them, plus the people chain's relay. The type is `KnownChainRole`.
+- **Network health** — the verdict over the live chains: `connected`, `syncing`, `unstable`, `offline`, `unused` or `unreachable`. The values are semantic; the words and colours belong to the feature.
+- **Known chain and extra** — a known chain is one the environment gives a role; it is always in the monitor, `unused` until held. An extra is any other chain the pool holds (role `null`); it is judged against a typical parachain's block time and leaves the monitor when released.
+- **Phase** — how a chain comes up as the light client reports it: `connecting`, `syncing`, `ready`, or `stalled` when it makes no progress. A chain can be `ready` before any block is observed.
+- **Alarm** — a chain in use that the light client reports `stalled`. Never raised by overdue blocks alone.
+- **Chain health** — the per-chain reading behind the verdict, by `kind`: `offline`, `noEndpoint`, `unused`, `disconnected`, `syncing`, `connecting`, `stalled` or `producing`. A producing chain carries its **live share**, its block time over its measured one, capped at 1, and null until two intervals are measured.
+- **Overdue** — a live chain past three block times with no block.
 - **Preimage** — A content blob a product stores via the **Bulletin chain** (`TransactionStorage`), addressed by its BLAKE2b-256 hash. The bytes are retrieved from IPFS, where that hash is also the content's CID. Products submit preimage bytes and look them back up by hash. (Bulletin-chain content addressing — _not_ a governance / runtime-call preimage.)
 
 ### Consumer identity
@@ -57,13 +70,14 @@ This domain owns:
 - **Connection mode** — whether a network is reached through the embedded light client or through RPC nodes. The user's
   **preference** is app-wide (`light-client` / `rpc`) or `advanced`, which defers to a per-network **override**. A network's
   **requested** mode is what the preference and overrides ask for; its **effective** mode is what the wire will actually use once
-  light-client availability is applied — asking for a light client on a network the bundled catalog cannot serve resolves back to
-  RPC. Persisted locally, keyed by genesis hash.
+  light-client availability is applied. A light client is available for a network the active environment's stack lists a light
+  spec for; asking for a light client on any other network resolves back to RPC. Persisted locally, keyed by genesis hash.
 - **Address ↔ account-id encoding** — SS58 for Substrate, hex for EVM, with format chosen from the chain's prefix.
 - **Block streams and timing** — best/finalized block height and hash, block-time estimation, and timestamp lookups.
 - **Preimage retrieval** — computing the BLAKE2b-256 key for a content blob and fetching the bytes from IPFS (Bulletin-chain stored content).
 - **Custom chains** — user-registered Substrate endpoints discovered via JSON-RPC, persisted locally, merged into the chain catalog alongside the curated list.
 - **Call decoding** — turning SCALE call data into a pallet, a method, and arguments against the executing chain's metadata, so a confirmation dialog can name what it is asking the user to approve instead of showing hex.
+- **Monitor and health rules** — the pure rules that turn pool activity, best blocks and light-client lifecycles into a monitor model and a network health verdict. The runtime state lives in `@/aggregates/network-monitor`.
 
 ## Accessing a chain API
 
@@ -92,8 +106,10 @@ A useful distinction: `network/account` deals with **identity** (how to encode a
 - [`polkadot-api`](https://github.com/polkadot-api/polkadot-api) — typed RPC client used throughout, with descriptors generated from `@polkadot-api/descriptors`.
 - [SS58 registry](https://github.com/paritytech/ss58-registry) — address prefix definitions for Substrate chains.
 - [SCALE codec](https://docs.substrate.io/reference/scale-codec/) — wire format underlying chain types.
-- [`@parity/truapi-provider`](https://github.com/paritytech/trinity-user-agents) — the embedded light-client transport. It bundles its own
-  chain-spec catalog, so a host connects by genesis hash alone and the set of networks that can serve a light client comes from
-  the package rather than from a table here.
+- [`@parity/truapi-provider`](https://github.com/paritytech/trinity-user-agents) — the embedded light-client transport. The light client runs
+  the active environment's stack (`setStack`) and fetches the light specs the stack's descriptor lists. The provider stores
+  nothing itself, so this domain stores each chain's warm-start state per stack and genesis hash. The set of networks that can
+  serve a light client comes from that descriptor rather than from a table here. The provider runs in a Web Worker, together with
+  the light-spec fetch and the warm-start store, so none of its work lands on the renderer's main thread.
 - [Smoldot](https://github.com/smol-dot/smoldot) — the light client truapi-provider embeds.
 - `src/domains/network/chain/data/chains.json` — the curated chain catalog backing this domain.

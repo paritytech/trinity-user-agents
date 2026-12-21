@@ -165,8 +165,9 @@ Sign-in is driven by a local `truapi-host` process, one per worker slot. There i
 nothing to configure beyond the binary.
 
 **The seam.** Under AUTOTEST the onboarding screen publishes its pairing deeplink as a `data-pairing-deeplink`
-attribute on the QR container (`src/features/onboarding/ui/OnboardingScreen.tsx`); outside autotest the attribute
-is absent entirely. `OnboardingPage.pairingDeeplink()` waits for it, and `SigningHost.pair()`
+attribute on the QR container (`src/features/onboarding/ui/PairingCard.tsx`); outside autotest the attribute
+is absent entirely. A fresh app opens on the onboarding intro, and `OnboardingPage.reachSignIn()` (called by `waitForQrCode` and
+`skipOnboarding`) clicks Continue through it to the sign-in step. `OnboardingPage.pairingDeeplink()` waits for the attribute, and `SigningHost.pair()`
 (`e2e/helpers/signing-host.ts`) spawns `truapi-host signing-host --serve --deeplink <it>`, which answers the
 pairing and then stays up to sign for the rest of the test.
 
@@ -345,7 +346,7 @@ export class MyPage {
 
   async clickMyButton() {
     await expect(this.myButton).toBeVisible({ timeout: 5_000 });
-    await this.myButton.locator('button').click();
+    await this.myButton.click();
   }
 }
 ```
@@ -361,14 +362,12 @@ export const TEST_IDS = {
 } as const;
 ```
 
-Since `HeaderButton` and some UI kit components don't forward rest props, wrap with a `<div>`:
+The local controls in `@/shared/components` (`Button`, `IconButton`, `SegmentedControl.Item` through `testId`) put the test id on the control itself:
 
 ```tsx
-<div data-testid={TEST_IDS.myButton}>
-  <HeaderButton variant="icon" onClick={handleClick}>
-    <Icon />
-  </HeaderButton>
-</div>
+<IconButton data-testid={TEST_IDS.myButton} label="My action" onClick={handleClick}>
+  <Icon />
+</IconButton>
 ```
 
 ### 5. Attach screenshots

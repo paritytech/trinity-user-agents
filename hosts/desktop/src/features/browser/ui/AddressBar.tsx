@@ -1,15 +1,13 @@
 import { useLocation, useParams } from '@tanstack/react-router';
 import { isString } from 'lodash-es';
 
-import PolkadotIcon from '@/shared/assets/images/polkadot-half-logo.svg?jsx';
 import { Slot, useTransformer } from '@/shared/di';
-import { useRxState } from '@/shared/rxstate';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
 import { useDisplayedProduct, useDotNsTld } from '@/domains/product';
 import { CHAT, isChatPathname } from '@/aggregates/browser-tabs';
-import { productLoading } from '@/aggregates/product-loading';
+import { useIsProductLoading } from '@/aggregates/product-loading';
 import { ProductIcon } from '@/widgets/ProductIcon';
 import {
   addressBarProductLeadingSlot,
@@ -17,6 +15,7 @@ import {
   focusAddressBarSideEffect,
   resolveAddressBarProductIconTransformer,
 } from '../di';
+import { browserService } from '../service';
 
 type AddressBarProps = {
   size?: 'sm' | 'md';
@@ -45,8 +44,9 @@ export const AddressBar = ({ size = 'sm' }: AddressBarProps) => {
   const productRoute = rawRoute.startsWith('/') ? rawRoute.slice(1) : rawRoute;
   const fullProductPath = productId && productRoute ? `${productId}/${productRoute}` : (productId ?? '');
 
-  const [loadingIdentifiers] = useRxState(productLoading.identifiers$);
-  const isLoading = resolvedProductId != null && loadingIdentifiers.has(resolvedProductId);
+  const { prefix, name, rest } = browserService.splitDisplayAddress(fullProductPath);
+
+  const isLoading = useIsProductLoading(resolvedProductId);
 
   // Metadata for `/product/:id` routes only — native subjects (e.g. chat) must not
   // resolve a legacy product row for their display id.
@@ -73,51 +73,58 @@ export const AddressBar = ({ size = 'sm' }: AddressBarProps) => {
   };
 
   return (
-    <div className={cnTw('relative w-full', size === 'sm' && 'max-w-150 min-w-80')}>
+    <div
+      className={cnTw('relative w-full', {
+        'max-w-md min-w-60': size === 'sm',
+        'max-w-200 min-w-100': size === 'md',
+      })}
+    >
       {/* The container stays a div and only the label is a button. Both slots
           inject interactive controls — the refresh button and the product actions
           menu — and a button inside a button is invalid HTML that browsers un-nest,
           which would route those clicks to this handler instead. */}
       <div
-        className={cnTw(
-          'relative flex w-full items-center gap-2 overflow-hidden rounded-full border border-stroke-primary bg-bg-surface-container px-3 transition-colors hover:bg-bg-selection-container-hover',
-          size === 'md' ? 'h-9' : 'h-8',
-        )}
+        className="relative flex h-control w-full items-center gap-2 overflow-hidden rounded-full bg-chrome-field px-3 shadow-chrome-pill transition-colors hover:bg-chrome-field-hover"
         style={{ appRegion: 'no-drag' }}
       >
-        {productId && <Slot id={addressBarProductLeadingSlot} props={{ product: slotProduct }} />}
+        {productId && (
+          <span className="flex shrink-0 items-center text-chrome-muted empty:hidden">
+            <Slot id={addressBarProductLeadingSlot} props={{ product: slotProduct }} />
+          </span>
+        )}
 
         <button
           type="button"
           data-testid={TEST_IDS.addressBarInput}
           aria-label={t('feature.browser.addressPlaceholder', { tld })}
+          data-no-app-focus
           className={cnTw(
-            'flex h-full min-w-0 flex-1 items-center gap-2 truncate text-sm',
-            productId ? 'justify-center text-fg-primary' : 'justify-center text-fg-secondary',
+            'flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-2 truncate rounded-full text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-chrome-focus',
+            productId ? 'text-chrome-text' : 'text-chrome-muted',
           )}
           onClick={open}
         >
           {productId ? (
             <>
-              {resolvedProductIcon ?? (
-                <ProductIcon
-                  icon={slotProduct?.icon}
-                  className="size-4 shrink-0"
-                  fallback={<PolkadotIcon className="size-4 shrink-0 text-fg-secondary" />}
-                />
-              )}
-              <span className="min-w-0 truncate">{fullProductPath}</span>
+              {resolvedProductIcon ?? <ProductIcon icon={slotProduct?.icon} className="size-4 shrink-0" />}
+              <span className="min-w-0 truncate">
+                <span className="text-chrome-muted">{prefix}</span>
+                <span className="font-semibold">{name}</span>
+                <span className="text-chrome-muted">{rest}</span>
+              </span>
             </>
           ) : (
             t('feature.browser.addressPlaceholder', { tld })
           )}
         </button>
 
-        <Slot id={addressBarProductTrailingSlot} props={{ product: slotProduct }} />
+        <span className="flex shrink-0 items-center text-chrome-muted empty:hidden">
+          <Slot id={addressBarProductTrailingSlot} props={{ product: slotProduct }} />
+        </span>
 
         {isLoading && (
           <span data-testid={TEST_IDS.addressBarLoadingBar} className="absolute inset-x-0 bottom-0 h-0.5">
-            <span className="block h-full w-1/3 animate-[loading-bar_1s_ease-in-out_infinite] bg-bg-action-primary" />
+            <span className="block h-full w-1/3 animate-[loading-bar_1s_ease-in-out_infinite] bg-chrome-text" />
           </span>
         )}
       </div>

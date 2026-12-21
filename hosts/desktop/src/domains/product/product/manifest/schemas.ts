@@ -8,7 +8,7 @@ import * as v from 'valibot';
 // `build` is an opaque string (e.g. commit hash, CI build id).
 // 4-tuple variant is listed first so the union matches the longer shape before
 // falling back to the 3-tuple — otherwise the build identifier would be dropped.
-export const semVerSchema = v.union([
+const semVerSchema = v.union([
   v.tuple([v.number(), v.number(), v.number(), v.string()]),
   v.tuple([v.number(), v.number(), v.number()]),
 ]);
@@ -23,7 +23,7 @@ export const RENDERABLE_ICON_FORMATS = ['jpeg', 'png'] as const;
 export type RenderableIconFormat = (typeof RENDERABLE_ICON_FORMATS)[number];
 
 // Icon — raw Bulletin-chain CID + format hint.
-export const iconSchema = v.object({
+const iconSchema = v.object({
   cid: v.string(),
   format: v.string(),
 });
@@ -48,7 +48,7 @@ const commonExecutableFields = {
 };
 
 // App manifest — full-screen SPA. No fields beyond the common ones.
-export const appManifestSchema = v.object({
+const appManifestSchema = v.object({
   ...commonExecutableFields,
   kind: v.literal('app'),
 });
@@ -56,7 +56,7 @@ export const appManifestSchema = v.object({
 export type AppManifest = v.InferOutput<typeof appManifestSchema>;
 
 // Widget manifest — dashboard-mounted SPA with a dimensions hint.
-export const widgetManifestSchema = v.object({
+const widgetManifestSchema = v.object({
   ...commonExecutableFields,
   kind: v.literal('widget'),
   description: v.optional(v.string()),
@@ -69,9 +69,9 @@ export const widgetManifestSchema = v.object({
 export type WidgetManifest = v.InferOutput<typeof widgetManifestSchema>;
 
 // Worker manifest — background JS process. `includes` declares which user-facing
-// surfaces it serves. Both `chat` and `pocket` may be false: such a worker
-// exposes no Pocket/Chat affordance and runs purely as background logic, but
-// still launches — so neither flag is required.
+// surfaces it serves. Both flags are optional and default to `false`: a worker
+// that declares neither exposes no Pocket/Chat affordance and runs purely as
+// background logic, but still launches (RFC pocket-modality § Adding a card).
 // RFC-0024 § Declaring what a worker accepts. Optional: a worker without it
 // receives no queries at all and still serves whatever `includes` declares, so
 // every manifest published before this key stays valid. The declaration names
@@ -81,9 +81,9 @@ export type WidgetManifest = v.InferOutput<typeof widgetManifestSchema>;
 // delivery arrives in. RFC-0027 § Registration: an unrecognized member is ignored
 // rather than rejecting the manifest, so unknown entries are dropped here instead
 // of failing the parse. Absent and empty mean the same thing.
-export const attachmentCategorySchema = v.picklist(['audio', 'video', 'image', 'file']);
+const attachmentCategorySchema = v.picklist(['audio', 'video', 'image', 'file']);
 
-export const workerQuerySchema = v.object({
+const workerQuerySchema = v.object({
   text: v.optional(v.boolean(), false),
   attachment: v.optional(
     v.pipe(
@@ -94,14 +94,16 @@ export const workerQuerySchema = v.object({
   ),
 });
 
-export const workerManifestSchema = v.object({
+const workerManifestSchema = v.object({
   ...commonExecutableFields,
   kind: v.literal('worker'),
   entrypoint: v.string(),
   includes: v.object({
-    chat: v.boolean(),
-    pocket: v.boolean(),
+    chat: v.optional(v.boolean(), false),
+    pocket: v.optional(v.boolean(), false),
   }),
+  // Kept raw so a malformed section never drops the worker; `pocketService.pocketCardsOf` applies its shape and every rule.
+  pocket: v.optional(v.unknown()),
   query: v.optional(workerQuerySchema),
 });
 

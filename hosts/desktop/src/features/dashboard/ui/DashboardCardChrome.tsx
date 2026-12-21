@@ -20,7 +20,7 @@ type Props = {
   // chrome. `null` hides the size menu (the card declares no switchable sizes).
   layoutRules: DashboardCardLayoutRules | null;
   // E2E hook identifying the concrete card kind rendering this chrome (e.g. a
-  // product widget vs the favorites folder). Optional — chrome is kind-agnostic.
+  // product widget vs a native widget). Optional — chrome is kind-agnostic.
   testId?: string;
   // When true, the whole block pulses (loading skeleton). The per-column
   // animation-delay creates a left-to-right wave across the grid.
@@ -50,34 +50,30 @@ export const DashboardCardChrome = ({
   children,
 }: Props) => {
   const metadata = useTransformer(dashboardCardMetadataTransformer, card.payload);
-  // A size-locked card (invalid manifest, already placed) shows only its current
-  // size; otherwise show the manifest-declared sizes.
-  const isSizeLocked = layoutRules?.lockSizeToCurrent ?? false;
-  const switchableSizes = isSizeLocked
-    ? [dashboardLayoutService.getVariantFromGridSize(width, height)]
+  // A size-locked card (sizes pending or unsupported) shows only its current size;
+  // otherwise show the manifest-declared sizes.
+  const switchableSizes = layoutRules?.lockSizeToCurrent
+    ? [dashboardLayoutService.getVariantFromHeight(height)]
     : layoutRules?.switchableSizes;
 
   return (
     <div
       data-testid={testId}
       className={cnTw(
-        'group/widget relative flex h-full w-full flex-col overflow-hidden rounded-xl border border-stroke-primary bg-bg-surface-container',
+        'group/widget chrome-rim relative flex h-full w-full flex-col overflow-hidden rounded-surface bg-chrome-surface',
         isMenuOpen && WIDGET_TOPBAR_MENU_OPEN_CLASS,
         isLoading && 'animate-widget-pulse',
       )}
       style={isLoading ? { animationDelay: `${(card.x % GRID_COLS) * 200}ms` } : undefined}
     >
       <div className="shrink-0">
-        <div className="widget-topbar-drag-handle flex w-full cursor-grab items-center gap-2 p-2 active:cursor-grabbing">
+        <div className="widget-topbar-drag-handle flex w-full cursor-grab items-center gap-2 p-2 ps-3 active:cursor-grabbing">
           {metadata?.icon ?? null}
-          <span className="min-w-0 flex-1 truncate text-sm leading-5 font-semibold text-fg-primary">
-            {metadata?.label ?? null}
-          </span>
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-chrome-text">{metadata?.label ?? null}</span>
           {switchableSizes && switchableSizes.length > 0 ? (
             <WidgetMenu
               sizes={switchableSizes}
               currentSize={{ w: width, h: height }}
-              isSizeLocked={isSizeLocked}
               removeLabel={metadata?.removeLabel ?? DEFAULT_REMOVE_LABEL}
               menuItems={<Slot id={dashboardCardMenuItemsSlot} props={{ payload: card.payload }} />}
               isOpen={isMenuOpen}

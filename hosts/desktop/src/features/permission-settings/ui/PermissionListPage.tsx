@@ -1,11 +1,12 @@
 import { useNavigate } from '@tanstack/react-router';
-import { type PropsWithChildren } from 'react';
 import { FormattedMessage } from 'react-intl';
 
-import { ListItem, SettingsList } from '@/shared/components';
+import { List, SettingsList, SettingsSection } from '@/shared/components';
 import { useTranslation } from '@/shared/translation';
 import { type PermissionId, useWatchAggregatedPermissions } from '@/domains/product';
 import { PERMISSION_CATEGORIES, PERMISSION_METADATA } from '@/widgets/Permission';
+
+import { PermissionAppsStack } from './PermissionAppsStack';
 
 export const PermissionListPage = () => {
   const { t } = useTranslation();
@@ -17,7 +18,7 @@ export const PermissionListPage = () => {
   };
 
   return (
-    <SettingsList title={t('feature.permissionSettings.heading')} subtitle={t('feature.permissionSettings.subheading')}>
+    <SettingsList title={t('feature.permissionSettings.heading')} description={t('feature.permissionSettings.subheading')}>
       <div className="flex flex-col gap-6">
         {PERMISSION_CATEGORIES.map(category => {
           const items = PERMISSION_METADATA.filter(m => m.category === category.key);
@@ -27,33 +28,36 @@ export const PermissionListPage = () => {
           }));
 
           return (
-            <PermissionGroup
-              key={category.key}
-              title={t('feature.permissionSettings.categoryHeading', { name: t(category.labelKey) })}
-            >
-              {aggregatedByCategory.map(({ meta, agg }) => (
-                <ListItem
-                  key={meta.id}
-                  variant="icon"
-                  icon={meta.icon}
-                  label={t(meta.labelKey)}
-                  description={
-                    <FormattedMessage id="feature.permissionSettings.appCount" values={{ count: agg?.apps.length ?? 0 }} />
-                  }
-                  onClick={() => handleClick(meta.id)}
-                />
-              ))}
-            </PermissionGroup>
+            <SettingsSection layout="list" key={category.key} title={t(category.labelKey)}>
+              <List.Root>
+                {aggregatedByCategory.map(({ meta, agg }) => {
+                  const productIds = agg?.apps.map(app => app.productId) ?? [];
+                  const hasApps = productIds.length > 0;
+
+                  return (
+                    <List.Item key={meta.id} onClick={() => handleClick(meta.id)}>
+                      <List.Icon>{meta.icon}</List.Icon>
+                      <List.Label>{t(meta.labelKey)}</List.Label>
+                      <List.Description>{t(meta.descriptionKey)}</List.Description>
+                      {hasApps ? (
+                        <List.Meta>
+                          <span className="flex items-center gap-3">
+                            <PermissionAppsStack productIds={productIds.slice(0, 3)} />
+                            <span className="tabular-nums">
+                              <FormattedMessage id="feature.permissionSettings.appCount" values={{ count: productIds.length }} />
+                            </span>
+                          </span>
+                        </List.Meta>
+                      ) : null}
+                      <List.Chevron />
+                    </List.Item>
+                  );
+                })}
+              </List.Root>
+            </SettingsSection>
           );
         })}
       </div>
     </SettingsList>
   );
 };
-
-const PermissionGroup = ({ title, children }: PropsWithChildren<{ title: string }>) => (
-  <div className="flex flex-col gap-1">
-    <div className="text-sm leading-5 font-semibold text-fg-primary">{title}</div>
-    <div className="flex flex-col">{children}</div>
-  </div>
-);

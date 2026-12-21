@@ -1,5 +1,5 @@
-import MediaIcon from '@/shared/assets/images/photo.svg?jsx';
 import { BlurhashCanvas } from '@/shared/components';
+import { ImageIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
@@ -20,24 +20,22 @@ type Props = {
 export const MediaPlaceholder = ({ isMe, blurhash }: Props) => {
   const { t } = useTranslation();
 
-  // A blurhash card reads as dark (blurred preview + scrim), so the foreground
-  // takes the same "on-dark" tone as an isMe bubble: light text and a light
-  // chip with a dark icon.
-  const isDarkCard = isMe || Boolean(blurhash);
+  // A blurhash card draws under a scrim, so it takes the outgoing bubble's inverted tone.
+  const isInvertedCard = isMe || Boolean(blurhash);
 
   return (
     <div
       data-testid={TEST_IDS.chatMediaPlaceholder}
       className={cnTw(
         'relative flex w-60 max-w-full flex-col items-center justify-center gap-3 overflow-hidden rounded-xl px-6 py-8 text-center',
-        isDarkCard ? 'bg-bg-surface-nested-inverted' : 'bg-bg-surface-container',
+        isInvertedCard ? 'bg-chrome-surface-nested-inverted' : 'bg-chrome-surface',
       )}
     >
       {blurhash ? (
         <div data-testid={TEST_IDS.chatMediaPlaceholderBlurhash} className="absolute inset-0" aria-hidden>
           <BlurhashCanvas hash={blurhash} className="size-full object-cover" />
           {/* Scrim keeps the icon + text legible over an arbitrarily bright preview. */}
-          <div className="absolute inset-0 bg-black/30" />
+          <div className="absolute inset-0 bg-chrome-scrim" />
         </div>
       ) : null}
       <span
@@ -45,12 +43,12 @@ export const MediaPlaceholder = ({ isMe, blurhash }: Props) => {
           'relative flex size-12 items-center justify-center rounded-xl',
           // Chip tone is inverted vs the card so the icon never blends in
           // (no white-on-white / black-on-black).
-          isDarkCard ? 'bg-bg-surface-container' : 'bg-bg-surface-container-inverted',
+          isInvertedCard ? 'bg-chrome-surface' : 'bg-chrome-surface-inverted',
         )}
       >
-        <MediaIcon className={cnTw('size-6', isDarkCard ? 'text-fg-tertiary' : 'text-fg-tertiary-inverted')} />
+        <ImageIcon className={cnTw('size-6', isInvertedCard ? 'text-chrome-subtle' : 'text-chrome-on-inverted-subtle')} />
       </span>
-      <span className={cnTw('relative text-sm leading-5', isDarkCard ? 'text-fg-secondary-inverted' : 'text-fg-secondary')}>
+      <span className={cnTw('relative text-sm', isInvertedCard ? 'text-chrome-on-inverted-muted' : 'text-chrome-muted')}>
         {t('feature.chat.mediaMobileOnly')}
       </span>
     </div>

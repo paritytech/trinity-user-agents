@@ -22,7 +22,9 @@
       "all": "सभी",
       "electronics": "इलेक्ट्रॉनिक्स",
       "fashion": "फ़ैशन",
-      "downloadLogs": "लॉग डाउनलोड करें"
+      "downloadLogs": "लॉग डाउनलोड करें",
+      "copied": "कॉपी किया गया",
+      "copyFailed": "कॉपी नहीं हो सका"
     },
     "label": {
       "signer": "हस्ताक्षरकर्ता",
@@ -71,7 +73,6 @@
         "title": "कोई परिणाम नहीं",
         "description": "अपनी खोज बदलकर देखें।"
       },
-      "openFullscreenAria": "पसंदीदा खोलें",
       "addAria": "पसंदीदा में जोड़ें",
       "removeAria": "पसंदीदा से हटाएँ",
       "addDialog": {
@@ -114,6 +115,7 @@
       "newTab": "नया टैब",
       "newTabPrompt": "{tld} पता दर्ज करें",
       "closeTab": "टैब बंद करें",
+      "tabsAria": "खुले टैब",
       "signTransaction": "लेनदेन पर हस्ताक्षर करें",
       "signingRequestTitle": "{call} हस्ताक्षर अनुरोध",
       "operationTitle": {
@@ -188,28 +190,14 @@
       "clearRecent": "साफ़ करें"
     },
     "userManager": {
-      "connectionStatus": {
-        "connected": "कनेक्ट है",
-        "reconnecting": "फिर से कनेक्ट हो रहा है…",
-        "offline": "आप ऑफ़लाइन हैं",
-        "noConnection": "कनेक्ट नहीं है — साइन इन करने के लिए क्लिक करें"
-      },
       "aria": {
         "account": "खाता",
         "connectAccount": "खाता कनेक्ट करें"
       },
-      "banner": {
-        "connectedTitle": "{networkName} से कनेक्ट है",
-        "connectedSubtitle": "डेस्कटॉप मोबाइल के साथ जोड़ा गया",
-        "reconnectingTitle": "{networkName} से फिर कनेक्ट हो रहा है…",
-        "reconnectingSubtitle": "नोड तक पहुँचने की फिर कोशिश हो रही है",
-        "offlineTitle": "आप ऑफ़लाइन हैं",
-        "offlineSubtitle": "इंटरनेट कनेक्शन जाँचें और फिर कोशिश करें",
-        "noConnectionTitle": "कनेक्ट नहीं है",
-        "noConnectionSubtitle": "अपना खाता जोड़ने के लिए लॉग इन करें"
-      },
       "popover": {
-        "settings": "सेटिंग्स"
+        "settings": "सेटिंग्स",
+        "signedIn": "साइन इन किया गया",
+        "signedOut": "साइन इन नहीं किया गया"
       }
     },
     "chat": {
@@ -240,6 +228,7 @@
       "results": "परिणाम ({count})",
       "recent": "हाल के",
       "clear": "साफ़ करें",
+      "moreReactions": "और प्रतिक्रियाएँ",
       "contacts": "संपर्क",
       "noMessages": "अभी कोई संदेश नहीं",
       "thisIsChat": "यह एक चैट है",
@@ -310,8 +299,6 @@
         "tabApps": "ऐप्स",
         "groupChatsAndContacts": "चैट और संपर्क",
         "groupMessages": "संदेश",
-        "recent": "हाल के",
-        "clear": "साफ़ करें",
         "appsComingSoon": "ऐप खोज जल्द ही आ रही है",
         "noResultsTitle": "कोई परिणाम नहीं",
         "noResultsHint": "अपनी खोज बदलकर देखें"
@@ -373,17 +360,16 @@
           "tapToCallBack": "वापस कॉल करने के लिए टैप करें",
           "tapToCallAgain": "फिर कॉल करने के लिए टैप करें"
         }
-      }
+      },
+      "searchPrevious": "पिछला मिलान",
+      "searchNext": "अगला मिलान",
+      "roomActions": "चैट क्रियाएँ"
     },
     "productActionsMenu": {
       "trigger": "प्रोडक्ट क्रियाएँ",
       "openSettings": "सेटिंग्स खोलें"
     },
     "onboarding": {
-      "logoText": "लोगों के लिए प्रोडक्ट",
-      "mainText": "Polkadot को जानने के लिए लॉग इन करें",
-      "description": "लॉग इन करने के लिए अपने कैमरे का उपयोग करें",
-      "phoneHint": "इससे Polkadot App खुलेगा",
       "errorTitle": "प्रमाणीकरण त्रुटि",
       "error": "प्रमाणीकरण के दौरान कुछ गड़बड़ हो गई",
       "errorNoFreeSlotsTitle": "सीमा पूरी हो गई",
@@ -407,14 +393,101 @@
           "title": "आपका खाता अभी सेट हो रहा है",
           "subtitle": "कृपया बाद में फिर कोशिश करें"
         }
+      },
+      "networkLabel": "नेटवर्क",
+      "continue": "जारी रखें",
+      "skipIntro": "छोड़ें",
+      "waitingForCode": "कोड का इंतज़ार है",
+      "pairingCode": "पेयरिंग कोड",
+      "welcome": {
+        "title": "लोग और प्रोडक्ट, एक सुरक्षित जगह पर।",
+        "description": "Polkadot Desktop प्रोडक्ट को आपके लिए सही रूप में लाता है, लोगों और प्रोडक्ट से सुरक्षित बातचीत करने देता है, और हर प्रोडक्ट को उसकी अपनी जगह में रखता है।",
+        "products": {
+          "label": "हर रूप में प्रोडक्ट",
+          "description": "ऐप, विजेट, चैट, बैकग्राउंड में मददगार"
+        },
+        "chat": {
+          "label": "सुरक्षित चैट",
+          "description": "आपके संपर्कों और प्रोडक्ट के साथ"
+        },
+        "safety": {
+          "label": "डिज़ाइन से ही सुरक्षित",
+          "description": "हर प्रोडक्ट सिर्फ़ वही इस्तेमाल करता है जो आप अनुमति दें"
+        }
+      },
+      "modalities": {
+        "title": "एक प्रोडक्ट, कई रूप।",
+        "description": "ऐप किसी एक विंडो में बंद नहीं रहता। वही प्रोडक्ट पूरे आकार में खुल सकता है, आपके डैशबोर्ड पर रह सकता है, चैट में आपसे बात कर सकता है या बैकग्राउंड में काम कर सकता है।",
+        "app": {
+          "label": "ऐप के रूप में",
+          "description": "पूरे आकार में, अपने टैब में"
+        },
+        "widget": {
+          "label": "विजेट के रूप में",
+          "description": "डैशबोर्ड पर एक नज़र में"
+        },
+        "chat": {
+          "label": "चैट में",
+          "description": "इससे किसी संपर्क की तरह बात करें"
+        },
+        "background": {
+          "label": "बैकग्राउंड में",
+          "description": "खुला न होने पर भी काम करता रहता है"
+        }
+      },
+      "chat": {
+        "title": "लोगों और प्रोडक्ट से सुरक्षित बात करें।",
+        "description": "हर बातचीत एंड-टू-एंड एन्क्रिप्टेड है। एक ही जगह से दोस्त को संदेश भेजें या किसी प्रोडक्ट से कुछ माँगें।",
+        "people": {
+          "label": "लोग",
+          "description": "आपके संपर्कों के साथ संदेश और कॉल"
+        },
+        "products": {
+          "label": "प्रोडक्ट",
+          "description": "प्रोडक्ट से वैसे चैट करें जैसे दोस्त से करते हैं"
+        }
+      },
+      "isolation": {
+        "title": "हर प्रोडक्ट अपनी जगह में चलता है।",
+        "description": "कोई प्रोडक्ट अपने आप आपका डिवाइस इस्तेमाल नहीं कर सकता, चेन पर कार्रवाई नहीं कर सकता और न ही जान सकता है कि आप कौन हैं। उसे पूछना पड़ता है, और आप अपना जवाब कभी भी सेटिंग में बदल सकते हैं।",
+        "device": {
+          "label": "आपका डिवाइस",
+          "description": "कैमरा, माइक्रोफ़ोन, लोकेशन और बहुत कुछ"
+        },
+        "chain": {
+          "label": "ऑन-चेन कार्रवाइयाँ",
+          "description": "ट्रांज़ैक्शन भेजना और आपका बैलेंस पढ़ना"
+        },
+        "identity": {
+          "label": "आप कौन हैं",
+          "description": "आपका यूज़रनेम, सिर्फ़ आपकी अनुमति से साझा होता है"
+        },
+        "signing": {
+          "label": "हस्ताक्षर",
+          "description": "हर ट्रांज़ैक्शन आपके फ़ोन पर मंज़ूर होता है"
+        }
+      },
+      "appearance": {
+        "title": "लेकिन पहले, इसे अपने जैसा बनाएँ।",
+        "description": "थीम चुनें और यह कब डार्क हो। दोनों को आप बाद में सेटिंग में बदल सकते हैं।"
+      },
+      "signIn": {
+        "title": "अपने फ़ोन से साइन इन करें।",
+        "description": "Polkadot App से कोड स्कैन करें। आपकी कुंजियाँ आपके फ़ोन पर ही रहती हैं, और हर ट्रांज़ैक्शन मंज़ूरी के लिए वहीं आता है।",
+        "openApp": "Polkadot App खोलें",
+        "tapScan": "स्कैन पर टैप करें",
+        "pointCamera": "कैमरा कोड की ओर रखें"
+      },
+      "restart": {
+        "title": "ऑनबोर्डिंग",
+        "hint": "परिचय को उसके पहले चरण से फिर से दिखाता है। आप साइन इन रहते हैं।",
+        "action": "ऑनबोर्डिंग फिर से शुरू करें"
       }
     },
     "dashboard": {
       "title": "डैशबोर्ड",
       "toolbar": {
-        "ariaLabel": "डैशबोर्ड क्रियाएँ",
-        "pagesLabel": "डैशबोर्ड पेज",
-        "switchToPage": "पेज {number} पर जाएँ"
+        "ariaLabel": "डैशबोर्ड क्रियाएँ"
       },
       "menu": {
         "addToFavorites": "पसंदीदा में जोड़ें",
@@ -440,6 +513,7 @@
         "add": "जोड़ें",
         "open": "खोलें",
         "noSupportedSizes": "इस विजेट के लिए जोड़ने योग्य कोई समर्थित आकार नहीं है।",
+        "loadingSizes": "आकार लोड हो रहे हैं…",
         "searchPlaceholder": "ऐप्स ढूँढ़ने के लिए {tld} पता दर्ज करें",
         "searchAriaLabel": "ऐप्स खोजें",
         "cards": {
@@ -450,10 +524,6 @@
           "chat": {
             "title": "चैट विजेट",
             "description": "अपनी चैट तक त्वरित पहुँच"
-          },
-          "favorites": {
-            "title": "पसंदीदा",
-            "description": "आपके पसंदीदा प्रोडक्ट शॉर्टकट्स का फ़ोल्डर"
           }
         },
         "toast": {
@@ -477,12 +547,7 @@
         "deleteWidget": "विजेट हटाएँ"
       },
       "favorites": {
-        "title": "पसंदीदा",
-        "removeFolder": "फ़ोल्डर हटाएँ",
         "removeProduct": "विजेट हटाएँ",
-        "empty": "अभी कोई पसंदीदा नहीं",
-        "emptyPlaceholder": "जल्दी पहुँच के लिए अपने पसंदीदा ऐप्स सहेजें",
-        "browseApps": "ऐप्स देखें",
         "viewMore": "और देखें"
       },
       "empty": {
@@ -493,12 +558,13 @@
         "sizeLabel": "आकार",
         "sizeSmall": "छोटा",
         "sizeMedium": "मध्यम",
+        "sizeThreeQuarters": "3/4",
         "sizeLarge": "बड़ा",
-        "sizeHorizontal": "क्षैतिज",
         "cleanup": "डैशबोर्ड साफ़ करें",
         "reload": "विजेट रीलोड करें",
         "removeWidget": "विजेट हटाएँ"
-      }
+      },
+      "home": "होम"
     },
     "ticketApp": {
       "title": "Ticket App",
@@ -534,6 +600,9 @@
         "preferences": "प्राथमिकताएँ",
         "privacy": "गोपनीयता और सुरक्षा",
         "development": "डेवलपमेंट"
+      },
+      "application": {
+        "title": "एप्लिकेशन"
       }
     },
     "themeToggle": {
@@ -596,6 +665,8 @@
       "forgetApp": "ऐप भुला दें",
       "requestedPermissions": "अनुरोधित अनुमतियाँ",
       "noPermissions": "कोई अनुमति नहीं माँगी गई",
+      "askIsDefault": "पूछना डिफ़ॉल्ट है",
+      "permissionAccess": "{permission} एक्सेस",
       "toast": {
         "appReset": "{productName} रीसेट कर दिया गया",
         "cacheCleared": "{productName} का कैश साफ़ कर दिया गया"
@@ -609,22 +680,25 @@
         "description": "इससे साइट का सारा डेटा मिट जाएगा और {productName} की अनुमतियाँ रीसेट हो जाएँगी। टैब खुला रहेगा; अगली बार खोलने पर सब कुछ नए सिरे से लोड होगा।"
       },
       "webDomains": {
-        "dialogTitle": "{productName} के लिए वेब डोमेन पहुँच प्रबंधित करें"
-      },
-      "appPermission": {
-        "title": "{productName} की {permission} पहुँच",
-        "description": "ये सेटिंग्स {productName} ऐप और उसके अलग-अलग मोड की {permission} पहुँच को नियंत्रित करती हैं",
-        "resetToDefault": "डिफ़ॉल्ट पर रीसेट करें",
-        "noDomainsRequested": "अभी तक कोई डोमेन नहीं माँगा गया"
+        "count": "{count, plural, one {# डोमेन} other {# डोमेन}}",
+        "access": "{domain} का एक्सेस"
       },
       "aliasPermission": {
         "label": "Alias",
         "description": "इस ऐप के लिए क्रॉस-ऐप alias पहुँच प्रबंधित करें",
-        "contextsLabel": "Alias संदर्भ",
-        "contextsDescription": "प्रति alias संदर्भ पहुँच प्रबंधित करें",
-        "noContextsRequested": "अभी तक कोई alias संदर्भ नहीं माँगा गया",
-        "dialogTitle": "{productName} ऐप के लिए alias संदर्भ पहुँच प्रबंधित करें"
-      }
+        "contextCount": "{count, plural, one {# संदर्भ} other {# संदर्भ}}",
+        "access": "{product} के लिए एक्सेस"
+      },
+      "data": {
+        "title": "इस डिवाइस पर डेटा",
+        "cacheLabel": "कैश",
+        "cacheDescription": "अस्थायी फ़ाइलें और स्थानीय रूप से सहेजी गई सामग्री",
+        "forgetDescription": "साइट का सारा डेटा हटाता है और अनुमतियाँ रीसेट करता है"
+      },
+      "noMatch": "“{query}” से कोई ऐप मेल नहीं खाता",
+      "clearSearch": "खोज साफ़ करें",
+      "allowedPermissions": "अनुमत: {permissions}",
+      "morePermissions": "+{count}"
     },
     "productPermissions": {
       "permissionRequest": {
@@ -718,24 +792,24 @@
       "navItem": "अनुमतियाँ",
       "heading": "अनुमतियाँ",
       "subheading": "सुविधाओं और डेटा तक ऐप्स की पहुँच की समीक्षा करें और उसे प्रबंधित करें",
-      "categoryHeading": "{name}:",
       "appCount": "{count, plural, =0 {कोई ऐप नहीं} one {# ऐप} other {# ऐप्स}}",
       "category": {
         "device": "डिवाइस और सिस्टम पहुँच",
         "onchain": "ऑन-चेन क्रियाएँ",
         "service": "सेवाओं तक पहुँच"
       },
-      "status": {
-        "ask": "हर बार पूछें (डिफ़ॉल्ट)",
-        "granted": "अनुमति है",
-        "denied": "अस्वीकृत"
+      "statusAction": {
+        "ask": "पूछें",
+        "granted": "अनुमति दें",
+        "denied": "अस्वीकार करें"
       },
       "detail": {
         "rulesTitle": "नियम और सुरक्षा उपाय",
-        "appsLabel": "ऐप्स:",
+        "appsLabel": "ऐप्स",
         "noApps": "किसी ऐप ने यह अनुमति नहीं माँगी है",
         "allowedFor": "{modalities} के लिए अनुमति है",
-        "appSubtitle": "{baseName} • {allowed}"
+        "appSubtitle": "{baseName} • {allowed}",
+        "accessFor": "{productName} के लिए {permission} एक्सेस"
       },
       "permission": {
         "Clipboard": {
@@ -1106,6 +1180,57 @@
           "title": "इस ऐप को अपने खाते तक पहुँचने दें?",
           "subtitle": "इस ऐप का खाता आपके जुड़े डिवाइस से लाता है"
         }
+      }
+    },
+    "networkStatus": {
+      "title": "नेटवर्क",
+      "health": {
+        "connected": "कनेक्टेड",
+        "syncing": "सिंक हो रहा है",
+        "unstable": "अस्थिर",
+        "offline": "ऑफ़लाइन",
+        "unused": "उपयोग में नहीं",
+        "unreachable": "पहुँच से बाहर"
+      },
+      "role": {
+        "relay": "रिले",
+        "assetHub": "हब",
+        "bulletin": "स्टोरेज",
+        "people": "पहचान"
+      },
+      "status": {
+        "noInternet": "इंटरनेट नहीं",
+        "noEndpoint": "कोई एंडपॉइंट नहीं",
+        "notInUse": "उपयोग में नहीं",
+        "disconnected": "डिस्कनेक्ट",
+        "syncing": "सिंक हो रहा है",
+        "syncingShare": "सिंक हो रहा है: {percent}%",
+        "connecting": "कनेक्ट हो रहा है",
+        "notProducing": "ब्लॉक नहीं बना रहा",
+        "connected": "कनेक्टेड",
+        "behind": "पीछे",
+        "live": "{word} · लाइव {percent}% · ब्लॉक ~{duration}"
+      },
+      "duration": {
+        "seconds": "{seconds} से",
+        "minutes": "{minutes} मि {seconds} से"
+      },
+      "otherChains": "अन्य चेन ({count})",
+      "lastBlocks": "अंतिम {count} ब्लॉक",
+      "separator": " · ",
+      "strip": {
+        "title": "अंतिम {count} ब्लॉक, नवीनतम दाईं ओर",
+        "label": "{chain}: अंतिम {count} ब्लॉक, नवीनतम दाईं ओर"
+      },
+      "block": {
+        "onTime": "{gap} से, समय पर",
+        "late": "{gap} से, {late} से देरी",
+        "label": "ब्लॉक {number}, {delay}",
+        "newest": "#{number, number}"
+      },
+      "peers": {
+        "count": "{count, plural, one {# पीयर} other {# पीयर}}",
+        "label": "{chain}: {peers} कनेक्टेड"
       }
     }
   },

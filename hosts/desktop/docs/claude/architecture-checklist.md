@@ -24,15 +24,17 @@ Import-direction is ESLint-enforced (see above). These remain because a linter c
 
 - **major** — Business logic that mentions a specific entity (account, chain, product, message, tab) placed in a feature instead of a domain. ("Always check whether the change belongs in a domain before touching a feature.")
 - **major** — A piece of code whose _role_ crosses two rows of the artifact table — legal imports, wrong home (e.g. a mutation composing a use case living in `resource.ts`). (Deep cross-layer imports bypassing `index.ts` are already ESLint-caught.)
+- **major** — A new domain for entities that exist only through another domain's entity (keyed by its id, defined by its data), instead of a module of that domain (`code-placement.md` § Which layer?, "A module of an existing domain before a new domain").
 - **major** — Single-feature transient state (wizard step, draft, dropdown) placed in an aggregate instead of `features/{feature}/state/`.
 - **minor** — An "aggregate" whose only public surface is a `Subject` / `RxEvent` — not an aggregate; use `createSideEffect` or keep it feature-local.
 - **major** — UI presentation vocabulary inside a domain (`project-structure.md` § Anti-patterns #8): a domain `service`/`resource`/`types` naming a UI widget (`banner`, `badge`, `toast`), encoding a visibility decision (`null`/absent = "hidden"), or mapping copy/icons. The domain exposes a semantic state; the feature maps it to presentation.
 
 ## Domain module structure (`project-structure.md` § Module recursion, § File contracts)
 
-- **major** — A non-canonical file under a domain module (anything other than `index`/`types`/`service`/`resource`/`hooks`/`gateway`/`repository`/`schemas`/`constants`/`bootstrap`/`README`, plus `$usecase/` files and co-located tests). _(New ones are blocked at creation; flag any that slipped in.)_ **Exempt:** a named container-root orchestration/infra primitive that the container `README.md` explicitly frames per `code-placement.md` § Container-root orchestration (the `$usecase/`-is-domain-root-only gap) — don't re-flag a documented one.
+- **major** — A non-canonical file under a domain module (anything other than `index`/`types`/`service`/`resource`/`hooks`/`gateway`/`repository`/`schemas`/`constants`/`bootstrap`/`worker`/`README`, plus `$usecase/` files and co-located tests). _(New ones are blocked at creation; flag any that slipped in.)_ **Exempt:** a named container-root orchestration/infra primitive that the container `README.md` explicitly frames per `code-placement.md` § Container-root orchestration (the `$usecase/`-is-domain-root-only gap) — don't re-flag a documented one.
 - **major** — A leaf module (no sub-modules) carrying its own `index.ts`. Only containers and the domain root have one.
 - **major** — `bootstrap.ts` or `$usecase/` placed inside a sub-module instead of the domain root.
+- **major** — A `worker.ts` outside a leaf module, imported other than through its own module's `?worker` import and by its co-located spec, or re-exported from an `index.ts` (`project-structure.md` § File contracts).
 - **minor** — A container nested 3+ levels deep — usually signals a domain should be extracted.
 
 ## Use cases & resources (`project-structure.md` § Anti-patterns, § $usecase)

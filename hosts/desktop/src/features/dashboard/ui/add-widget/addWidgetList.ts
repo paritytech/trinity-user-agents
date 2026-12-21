@@ -39,7 +39,7 @@ export function mergeAddWidgetSidebarEntries(
 
 export function filterSidebarEntries(entries: AddWidgetSidebarEntry[], query: string, t: TranslateFn): AddWidgetSidebarEntry[] {
   const normalizedQuery = query.trim().toLowerCase();
-  if (!normalizedQuery) return entries;
+  if (!normalizedQuery) return entries.filter(entry => entry.source === 'native' || !entry.entry.searchOnly);
 
   return entries.filter(entry => {
     if (entry.source === 'native') {
@@ -47,8 +47,8 @@ export function filterSidebarEntries(entries: AddWidgetSidebarEntry[], query: st
       return haystack.includes(normalizedQuery);
     }
 
-    const { label, id, searchText } = entry.entry;
-    const haystack = `${label} ${id} ${searchText ?? ''}`.toLowerCase();
+    const { label, id, caption } = entry.entry;
+    const haystack = `${label} ${id} ${caption ?? ''}`.toLowerCase();
     return haystack.includes(normalizedQuery);
   });
 }

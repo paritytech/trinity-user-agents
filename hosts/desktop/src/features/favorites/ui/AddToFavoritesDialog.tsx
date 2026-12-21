@@ -1,18 +1,25 @@
-import { Button, Dialog, Input } from '@novasamatech/tr-ui';
-import { CircleAlert, LayoutGrid, RotateCw, Search, SearchX, Star, StarOff } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { FormattedMessage } from 'react-intl';
 
-import { Spinner } from '@/shared/components';
+import { Button, Dialog, EmptyState, Input, SurfaceHeader } from '@/shared/components';
+import {
+  CircleExclamationPointIcon,
+  LayoutGridIcon,
+  LoaderCircleIcon,
+  RotateCwIcon,
+  SearchIcon,
+  SearchXIcon,
+  StarIcon,
+  StarOffIcon,
+} from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
 import { cnTw } from '@/shared/utils';
-import { useAddToFavorites, useFavoriteProductIds, useRemoveItemFromFolder } from '@/domains/application';
-import { browseService, dotNsService, useDotNsTld, usePublishedAppListings } from '@/domains/product';
+import { useAddToFavorites, useFavoriteProductIds, useRemoveFromFavorites } from '@/domains/application';
+import { catalogService, dotNsService, useCatalogListings, useDotNsTld } from '@/domains/product';
 import { favoritesService } from '../service';
 
 import { FavoriteProductCard } from './FavoriteProductCard';
-import { FavoritesStatePlaceholder } from './FavoritesStatePlaceholder';
 
 type Props = {
   isOpen: boolean;
@@ -20,16 +27,16 @@ type Props = {
 };
 
 // The "Add to Favorites" dialog (macro node 1533-17054): a searchable grid of the
-// published SPA (`app`-modality) catalog — the same browse source the Add-Widget
-// modal uses, filtered to SPA instead of widget. Each card carries a favorite
+// published SPA (`app` kind) catalog — the same catalog the Add-Widget modal
+// uses, for the `app` kind instead of `widget`. Each card carries a favorite
 // toggle (add / remove); membership is read live so the toggle reflects state.
 export const AddToFavoritesDialog = ({ isOpen, onClose }: Props) => {
   const { t } = useTranslation();
-  // Gated on `isOpen` so the browse-chain listing only loads while the dialog is up.
-  const { data: listings, pending, error, refresh } = usePublishedAppListings(isOpen);
+  // Gated on `isOpen` so the catalog only syncs while the dialog is up.
+  const { data: listings, pending, error, refresh } = useCatalogListings('app', isOpen);
   const { data: favoriteIds, pending: favoritesPending } = useFavoriteProductIds();
   const { addToFavorites } = useAddToFavorites();
-  const { removeItemFromFolder } = useRemoveItemFromFolder();
+  const { removeFromFavorites } = useRemoveFromFavorites();
   const [query, setQuery] = useState('');
 
   // Snapshot the already-favorite ids the moment the dialog opens. The list shows
@@ -54,9 +61,9 @@ export const AddToFavoritesDialog = ({ isOpen, onClose }: Props) => {
   const products = useMemo(
     () =>
       listings
-        .map(listing => browseService.productPreviewFromListing(listing, browseService.listingBaseName(listing, tld)))
+        .map(listing => catalogService.productPreviewFromListing(listing))
         .filter(product => !excludedAtOpen.has(product.baseName)),
-    [listings, excludedAtOpen, tld],
+    [listings, excludedAtOpen],
   );
 
   const visibleProducts = useMemo(
@@ -67,40 +74,35 @@ export const AddToFavoritesDialog = ({ isOpen, onClose }: Props) => {
   const hasQuery = query.trim().length > 0;
 
   const toggle = (baseName: string) => {
-    if (favoriteIds.has(baseName)) removeItemFromFolder(baseName);
+    if (favoriteIds.has(baseName)) removeFromFavorites(baseName);
     else addToFavorites(baseName);
   };
 
   return (
-    <Dialog
+    <Dialog.Root
       modal
       open={isOpen}
       onOpenChange={open => {
         if (!open) onClose();
       }}
     >
-      <Dialog.Content
-        showCloseButton
-        variant="tall"
-        size="md"
-        aria-describedby={undefined}
-        data-testid={TEST_IDS.addToFavoritesDialog}
-      >
-        <h2 className="text-lg leading-7 font-semibold text-fg-primary">
-          <FormattedMessage id="feature.favorites.addDialog.title" />
-        </h2>
+      <Dialog.Content height="tall" width="md" data-testid={TEST_IDS.addToFavoritesDialog}>
+        <SurfaceHeader.Root>
+          <Dialog.Title>
+            <FormattedMessage id="feature.favorites.addDialog.title" />
+          </Dialog.Title>
+        </SurfaceHeader.Root>
 
-        <div className="relative min-h-9 shrink-0">
-          <Search className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-fg-secondary" />
-          <div className="[&_input]:min-h-9 [&_input]:ps-9" data-testid={TEST_IDS.addToFavoritesSearchInput}>
-            <Input
-              type="search"
-              value={query}
-              placeholder={t('feature.favorites.addDialog.searchPlaceholder')}
-              aria-label={t('feature.favorites.addDialog.searchAriaLabel')}
-              onChange={event => setQuery(event.target.value)}
-            />
-          </div>
+        <div className="shrink-0">
+          <Input
+            leading={<SearchIcon />}
+            type="search"
+            data-testid={TEST_IDS.addToFavoritesSearchInput}
+            value={query}
+            placeholder={t('feature.favorites.addDialog.searchPlaceholder')}
+            aria-label={t('feature.favorites.addDialog.searchAriaLabel')}
+            onChange={event => setQuery(event.target.value)}
+          />
         </div>
 
         {/* Fixed-height scroll area: the frame stays put while the results/empty
@@ -111,42 +113,41 @@ export const AddToFavoritesDialog = ({ isOpen, onClose }: Props) => {
               role="status"
               aria-label={t('feature.favorites.addDialog.loadingAria')}
               data-testid={TEST_IDS.addToFavoritesLoading}
-              className="flex min-h-40 flex-1 items-center justify-center text-fg-secondary"
+              className="flex min-h-40 flex-1 items-center justify-center text-chrome-muted"
             >
-              <Spinner size={48} />
+              <LoaderCircleIcon className="size-6 animate-spin" />
             </div>
           ) : error || tldError ? (
-            <FavoritesStatePlaceholder
+            <EmptyState
               testId={TEST_IDS.addToFavoritesError}
-              icon={<CircleAlert className="size-5" aria-hidden />}
+              icon={<CircleExclamationPointIcon />}
               title={<FormattedMessage id="feature.favorites.addDialog.error.title" />}
               action={
                 <Button
-                  variant="secondary"
                   size="sm"
                   data-testid={TEST_IDS.addToFavoritesRetry}
+                  icon={<RotateCwIcon />}
                   onClick={() => {
                     refresh();
                     refreshTld();
                   }}
                 >
-                  <RotateCw className="size-4" aria-hidden />
                   <FormattedMessage id="feature.favorites.addDialog.error.retry" />
                 </Button>
               }
             />
           ) : visibleProducts.length === 0 ? (
             hasQuery ? (
-              <FavoritesStatePlaceholder
+              <EmptyState
                 testId={TEST_IDS.addToFavoritesNoResults}
-                icon={<SearchX className="size-5" aria-hidden />}
+                icon={<SearchXIcon />}
                 title={<FormattedMessage id="feature.favorites.addDialog.noResults.title" />}
                 description={<FormattedMessage id="feature.favorites.addDialog.noResults.description" />}
               />
             ) : (
-              <FavoritesStatePlaceholder
+              <EmptyState
                 testId={TEST_IDS.addToFavoritesNothingToAdd}
-                icon={<LayoutGrid className="size-5" aria-hidden />}
+                icon={<LayoutGridIcon />}
                 title={<FormattedMessage id="feature.favorites.addDialog.nothingToAdd.title" />}
                 description={<FormattedMessage id="feature.favorites.addDialog.nothingToAdd.description" />}
               />
@@ -167,14 +168,14 @@ export const AddToFavoritesDialog = ({ isOpen, onClose }: Props) => {
                         aria-label={isFavorite ? t('feature.favorites.removeAria') : t('feature.favorites.addAria')}
                         aria-pressed={isFavorite}
                         className={cnTw(
-                          'flex size-8 cursor-pointer items-center justify-center rounded-full',
-                          'bg-bg-action-active text-fg-primary hover:brightness-95',
+                          'flex size-control pressable cursor-pointer items-center justify-center rounded-full pressable-compact',
+                          'bg-chrome-fill text-chrome-text hover:bg-chrome-fill-strong',
                         )}
                         onClick={() => toggle(product.baseName)}
                       >
                         {/* The button is revealed on hover and toggles membership, so it shows the ACTION it
                             performs — a star to add, a crossed star to remove — not the current state. */}
-                        {isFavorite ? <StarOff className="size-4" aria-hidden /> : <Star className="size-4" aria-hidden />}
+                        {isFavorite ? <StarOffIcon className="size-4" /> : <StarIcon className="size-4" />}
                       </button>
                     }
                   />
@@ -184,6 +185,6 @@ export const AddToFavoritesDialog = ({ isOpen, onClose }: Props) => {
           )}
         </div>
       </Dialog.Content>
-    </Dialog>
+    </Dialog.Root>
   );
 };

@@ -1,31 +1,9 @@
 import { type ReactNode } from 'react';
 
+import { SquareDashedIcon } from '@/shared/icons';
 import { cnTw } from '@/shared/utils';
 
-const iconSlotClassName = cnTw('flex size-4 shrink-0 items-center justify-center overflow-hidden rounded-sm text-fg-secondary');
-
-export const AddWidgetSidebarPlaceholderIcon = ({ className }: { className?: string }) => (
-  <svg
-    className={className ?? 'size-4 shrink-0 text-fg-secondary'}
-    viewBox="0 0 16 16"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    aria-hidden
-  >
-    <rect
-      x="0.75"
-      y="0.75"
-      width="14.5"
-      height="14.5"
-      rx="3"
-      ry="3"
-      stroke="currentColor"
-      strokeWidth="1"
-      strokeDasharray="3 2"
-      vectorEffect="non-scaling-stroke"
-    />
-  </svg>
-);
+const iconSlotClassName = cnTw('flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md text-chrome-muted');
 
 type AddWidgetSidebarIconProps = {
   alt: string;
@@ -47,9 +25,9 @@ export const AddWidgetSidebarIcon = ({ alt, imageUrl, children }: AddWidgetSideb
       <span
         className={cnTw(
           iconSlotClassName,
-          '**:data-[slot=app-icon]:size-4 **:data-[slot=app-icon]:rounded-sm **:data-[slot=app-icon]:bg-transparent',
-          '[&_[data-slot=app-icon]_img]:size-full [&_[data-slot=app-icon]_img]:rounded-sm',
-          '[&_svg]:size-4',
+          '**:data-[slot=app-icon]:size-8 **:data-[slot=app-icon]:rounded-md **:data-[slot=app-icon]:bg-transparent **:data-[slot=app-icon]:shadow-none',
+          '[&_[data-slot=app-icon]_img]:size-full [&_[data-slot=app-icon]_img]:rounded-md',
+          '[&_svg]:size-5',
         )}
       >
         {children}
@@ -57,5 +35,9 @@ export const AddWidgetSidebarIcon = ({ alt, imageUrl, children }: AddWidgetSideb
     );
   }
 
-  return <AddWidgetSidebarPlaceholderIcon />;
+  return (
+    <span className={iconSlotClassName}>
+      <SquareDashedIcon className="size-5" />
+    </span>
+  );
 };

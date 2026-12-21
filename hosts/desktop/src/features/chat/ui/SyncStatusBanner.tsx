@@ -1,13 +1,8 @@
-import { RefreshCw } from 'lucide-react';
-
-import AlertCircleIcon from '@/shared/assets/images/chat/alert-circle.svg?jsx';
-import DevicePhoneMobileIcon from '@/shared/assets/images/chat/device-phone-mobile.svg?jsx';
-import DevicePhoneUnsyncIcon from '@/shared/assets/images/chat/device-phone-unsync.svg?jsx';
 import { isElectron } from '@/shared/env';
 import { FEATURE_FLAGS } from '@/shared/featureFlags';
+import { CircleExclamationPointIcon, RefreshCwIcon, SmartphoneIcon, SmartphoneOffIcon16 } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
 import { useTranslation } from '@/shared/translation';
-import { cnTw } from '@/shared/utils';
 import { type DeviceSyncStatus, useDeviceSyncStatus } from '@/domains/device-sync';
 
 /** The domain statuses that surface a banner; `'inactive'` renders nothing. */
@@ -45,22 +40,20 @@ const bannerCopy: Record<RenderedStatus, BannerCopy> = {
   },
 };
 
-const iconClassName = cnTw('size-5 shrink-0 text-fg-primary');
-
 const SyncStatusIcon = ({ status }: { status: RenderedStatus }) => {
   if (status === 'syncing') {
-    return <RefreshCw aria-hidden className={cnTw(iconClassName, 'animate-spin')} />;
+    return <RefreshCwIcon className="size-4 shrink-0 animate-spin text-chrome-text" />;
   }
 
   if (status === 'error') {
-    return <AlertCircleIcon aria-hidden className={iconClassName} />;
+    return <CircleExclamationPointIcon className="size-4 shrink-0 text-chrome-text" />;
   }
 
   if (status === 'synced') {
-    return <DevicePhoneMobileIcon aria-hidden className={iconClassName} />;
+    return <SmartphoneIcon className="size-4 shrink-0 text-chrome-text" />;
   }
 
-  return <DevicePhoneUnsyncIcon aria-hidden className={iconClassName} />;
+  return <SmartphoneOffIcon16 className="size-4 shrink-0 text-chrome-text" />;
 };
 
 export const SyncStatusBanner = () => {
@@ -76,14 +69,14 @@ export const SyncStatusBanner = () => {
   return (
     <div className="px-2 pb-2">
       <div
-        className="flex items-center gap-2 rounded-lg border border-stroke-primary px-3 py-2"
+        className="flex items-center gap-2 rounded-lg border border-chrome-line px-3 py-2"
         data-testid={TEST_IDS.chatSyncStatusBanner}
         data-sync-state={status}
       >
         <SyncStatusIcon status={status} />
         <div className="min-w-0 flex-1 text-start">
-          <p className="text-sm leading-5 font-medium text-fg-primary">{t(copy.titleKey)}</p>
-          <p className="text-sm leading-5 text-fg-secondary">{t(copy.subtitleKey)}</p>
+          <p className="text-sm font-medium text-chrome-text">{t(copy.titleKey)}</p>
+          <p className="text-xs text-chrome-muted">{t(copy.subtitleKey)}</p>
         </div>
       </div>
     </div>

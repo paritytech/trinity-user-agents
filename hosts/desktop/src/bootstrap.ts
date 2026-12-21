@@ -27,6 +27,8 @@ import {
   remoteConfigGateway,
   remoteConfigReady,
 } from '@/domains/remote-config';
+import { networkMonitorUseCase } from '@/aggregates/network-monitor';
+import { deviceSyncUseCase } from '@/aggregates/p2p-chat';
 import { productManagementUseCase } from '@/aggregates/product-management';
 import { productWorkersUseCase } from '@/aggregates/product-workers';
 import { truapiRuntimeUseCase } from '@/aggregates/truapi-runtime';
@@ -40,10 +42,12 @@ import { favoritesFeature } from '@/features/favorites';
 import { inputModalityFeature } from '@/features/input-modality';
 import { languageSettingsFeature } from '@/features/language-settings';
 import { networkConnectionFeature } from '@/features/network-connection';
+import { networkStatusFeature } from '@/features/network-status';
 import { bootstrapNotifications, notificationsFeature } from '@/features/notifications';
 import { offlineAccessFeature } from '@/features/offline-access';
 import { onboardingFeature } from '@/features/onboarding';
 import { permissionSettingsFeature } from '@/features/permission-settings';
+import { pocketFeature } from '@/features/pocket';
 import { productActionsMenuFeature } from '@/features/product-actions-menu';
 import { productDashboardFeature } from '@/features/product-dashboard';
 import { bootstrapProductRuntime, productRuntimeFeature } from '@/features/product-runtime';
@@ -149,19 +153,20 @@ const runBootstrap = async (): Promise<BootstrapOutcome> => {
 
   // Boot the embedded light client before any chain is locked, so the (synchronous)
   // availability check the connection layer and the settings UI both make sees the
-  // real catalog. Not fatal: on failure every chain falls back to its RPC nodes.
-  await initLightClient().catch((error: unknown) => {
+  // chains the stack serves. It runs the same stack the core gets. Not fatal: on
+  // failure every chain falls back to its RPC nodes.
+  await initLightClient(activeEnvironment.stack).catch((error: unknown) => {
     console.error('[bootstrap] light client unavailable — chains will use RPC', error);
   });
 
-  // V2 multi-device identity is owned by the SDK (host-papp); the app reads it
-  // back via `@/domains/application`. The device-sync/SSO stack is Electron-only.
+  // The stop is discarded: the monitor lives as long as the app.
+  void networkMonitorUseCase.start(activeEnvironment).catch((error: unknown) => {
+    console.error('[bootstrap] network monitor did not start', error);
+  });
+
   if (isElectron()) {
-    // TODO(truapi): re-wire device-sync to the core's session identity in Task 12.
-    // It was driven by `userIdentity$`, which host-papp's V2 handshake populated;
-    // the core owns the session now and nothing sets that state. Recover the old
-    // wiring with `git show 295585d0:src/bootstrap.ts` when the core can expose
-    // session-derived identity material (docs/_plans/truapi-upstream-issues.md § 2).
+    // The watch lives as long as the renderer.
+    deviceSyncUseCase.watchSession();
 
     // Single local-teardown path, now on the core's auth state.
     truapiRuntimeUseCase.watchSessionTeardown();
@@ -176,6 +181,7 @@ const runBootstrap = async (): Promise<BootstrapOutcome> => {
     productActionsMenuFeature,
     offlineAccessFeature,
     chatFeature,
+    networkStatusFeature,
     callFeature,
     settingsFeature,
     productWidgetFeature,
@@ -189,6 +195,7 @@ const runBootstrap = async (): Promise<BootstrapOutcome> => {
     permissionSettingsFeature,
     onboardingFeature,
     productRuntimeFeature,
+    pocketFeature,
     notificationsFeature,
     ...(isProductionBuild() ? [] : [updateCheckFeature, statementStoreNetworkFeature, customChainsFeature]),
   ]);

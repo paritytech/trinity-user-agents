@@ -1,7 +1,6 @@
-import { Button, Select } from '@novasamatech/tr-ui';
 import { memo, useEffect, useState } from 'react';
 
-import { Box, SettingsList, SettingsSection } from '@/shared/components';
+import { Box, Button, Select, SettingsSection } from '@/shared/components';
 import { useTranslation } from '@/shared/translation';
 
 import { useUpdateCheck } from './UpdateCheckContext';
@@ -38,33 +37,31 @@ export const AutoUpdateSettings = memo(() => {
   };
 
   return (
-    <SettingsList title={t('feature.updateCheck.channel.title')}>
-      <SettingsSection>
-        <Box gap={3}>
-          <Box gap={1}>
-            <Select value={channel} onValueChange={handleChannelChange}>
-              <Select.Trigger>
-                <Select.Value />
-              </Select.Trigger>
-              <Select.Content>
-                <Select.Item value="stable">{t('feature.updateCheck.channel.stable')}</Select.Item>
-                <Select.Item value="experimental">{t('feature.updateCheck.channel.experimental')}</Select.Item>
-              </Select.Content>
-            </Select>
-            <span className="text-xs text-fg-secondary">
-              {channel === 'experimental'
-                ? t('feature.updateCheck.channel.experimentalHint')
-                : t('feature.updateCheck.channel.stableHint')}
-            </span>
-          </Box>
-          {isSupported && (
-            <Button variant="outline" size="sm" onClick={openUpdateCheck}>
-              {t('feature.updateCheck.checkForUpdates')}
-            </Button>
-          )}
+    <SettingsSection title={t('feature.updateCheck.channel.title')}>
+      <Box gap={3}>
+        <Box gap={1}>
+          <Select.Root value={channel} onValueChange={handleChannelChange}>
+            <Select.Trigger>
+              <Select.Value />
+            </Select.Trigger>
+            <Select.Content>
+              <Select.Item value="stable">{t('feature.updateCheck.channel.stable')}</Select.Item>
+              <Select.Item value="experimental">{t('feature.updateCheck.channel.experimental')}</Select.Item>
+            </Select.Content>
+          </Select.Root>
+          <span className="text-xs text-chrome-muted">
+            {channel === 'experimental'
+              ? t('feature.updateCheck.channel.experimentalHint')
+              : t('feature.updateCheck.channel.stableHint')}
+          </span>
         </Box>
-      </SettingsSection>
-    </SettingsList>
+        {isSupported && (
+          <Button size="sm" onClick={openUpdateCheck}>
+            {t('feature.updateCheck.checkForUpdates')}
+          </Button>
+        )}
+      </Box>
+    </SettingsSection>
   );
 });
 

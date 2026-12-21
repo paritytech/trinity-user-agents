@@ -1,8 +1,7 @@
-import { RadioGroup } from '@novasamatech/tr-ui';
 import { memo, useMemo } from 'react';
 
-import { SettingsList } from '@/shared/components';
-import { TEST_IDS } from '@/shared/test-ids';
+import { EmptyState, List, SettingsList } from '@/shared/components';
+import { GlobeIcon } from '@/shared/icons';
 import { useTranslation } from '@/shared/translation';
 import { useActiveEnvironment } from '@/domains/application';
 import {
@@ -16,7 +15,6 @@ import {
 } from '@/domains/network';
 
 import { ChainConnectionRow } from './ChainConnectionRow';
-import { ConnectionPreferenceItem } from './ConnectionPreferenceItem';
 
 export const NetworkConnectionSettings = memo(() => {
   const { t } = useTranslation();
@@ -42,33 +40,28 @@ export const NetworkConnectionSettings = memo(() => {
 
   return (
     <SettingsList title={t('feature.networkConnection.title')}>
-      <div className="flex flex-col gap-1">
-        <RadioGroup
-          data-testid={TEST_IDS.networkConnectionPreference}
+      <div className="flex flex-col gap-2">
+        <List.RadioGroup
+          label={t('feature.networkConnection.title')}
           value={settings.preference}
           onValueChange={handlePreferenceChange}
         >
-          <div className="flex flex-col gap-1">
-            <ConnectionPreferenceItem
-              value="light-client"
-              title={t('feature.networkConnection.mode.lightClient')}
-              description={t('feature.networkConnection.mode.lightClientHint')}
-            />
-            <ConnectionPreferenceItem
-              value="rpc"
-              title={t('feature.networkConnection.mode.rpc')}
-              description={t('feature.networkConnection.mode.rpcHint')}
-            />
-            <ConnectionPreferenceItem
-              value="advanced"
-              title={t('feature.networkConnection.advanced.title')}
-              description={t('feature.networkConnection.advanced.description')}
-            />
-          </div>
-        </RadioGroup>
+          <List.RadioItem value="light-client">
+            <List.Label>{t('feature.networkConnection.mode.lightClient')}</List.Label>
+            <List.Description>{t('feature.networkConnection.mode.lightClientHint')}</List.Description>
+          </List.RadioItem>
+          <List.RadioItem value="rpc">
+            <List.Label>{t('feature.networkConnection.mode.rpc')}</List.Label>
+            <List.Description>{t('feature.networkConnection.mode.rpcHint')}</List.Description>
+          </List.RadioItem>
+          <List.RadioItem value="advanced">
+            <List.Label>{t('feature.networkConnection.advanced.title')}</List.Label>
+            <List.Description>{t('feature.networkConnection.advanced.description')}</List.Description>
+          </List.RadioItem>
+        </List.RadioGroup>
 
         {settings.preference === 'advanced' && (
-          <div className="flex flex-col">
+          <List.Root>
             {chainList.map(chain => (
               <ChainConnectionRow
                 key={chain.genesisHash}
@@ -78,11 +71,12 @@ export const NetworkConnectionSettings = memo(() => {
               />
             ))}
             {chainList.length === 0 && (
-              <p className="py-2 pl-10 text-sm text-fg-tertiary">
-                {chainsPending ? t('feature.networkConnection.chainsLoading') : t('feature.networkConnection.chainsEmpty')}
-              </p>
+              <EmptyState
+                icon={<GlobeIcon />}
+                title={chainsPending ? t('feature.networkConnection.chainsLoading') : t('feature.networkConnection.chainsEmpty')}
+              />
             )}
-          </div>
+          </List.Root>
         )}
       </div>
     </SettingsList>

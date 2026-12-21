@@ -16,7 +16,7 @@ const EMPTY_SOURCES: ReadonlyMap<string, AddWidgetCatalogContribution> = new Map
 // Contributed catalog entries keyed by a provider-chosen source key. Providers
 // publish their slice from a binding component (mirrors `ProductFavoriteOpenBinding`) and
 // clear it on unmount; the modal reads the merged map reactively.
-export const addWidgetCatalogSources = createState<ReadonlyMap<string, AddWidgetCatalogContribution>>(EMPTY_SOURCES);
+const addWidgetCatalogSources = createState<ReadonlyMap<string, AddWidgetCatalogContribution>>(EMPTY_SOURCES);
 
 export function publishAddWidgetCatalogSource(key: string, contribution: AddWidgetCatalogContribution): void {
   addWidgetCatalogSources.set(prev => {
@@ -36,9 +36,7 @@ export function clearAddWidgetCatalogSource(key: string): void {
 }
 
 // Whether the Add-Widget modal is open. Catalog providers gate their (sometimes
-// network-backed) reads on this so a closed modal does no work — preserving the
-// prior `usePublishedWidgetListings(isOpen)` behavior now that the modal no longer
-// owns the product hook directly.
+// network-backed) reads on this so a closed modal does no work.
 export const addWidgetModalOpen = createState<boolean>(false);
 
 export function useAddWidgetModalOpen(): boolean {

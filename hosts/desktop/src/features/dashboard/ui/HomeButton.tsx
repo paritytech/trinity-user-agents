@@ -1,25 +1,27 @@
-import HomeIcon from '@/shared/assets/images/header/home.svg?jsx';
-import { HeaderLink, iconBase } from '@/shared/components';
+import { useNavigate } from '@tanstack/react-router';
+
+import { IconButton } from '@/shared/components';
+import { HouseIcon } from '@/shared/icons';
 import { TEST_IDS } from '@/shared/test-ids';
-import { cnTw } from '@/shared/utils';
-import { useSetMainActivePage } from '@/domains/application';
+import { useTranslation } from '@/shared/translation';
 import { dashboardUseCase } from '@/aggregates/browser-tabs';
 
-const homeIconClassName = cnTw('size-4', iconBase);
-
 export const HomeButton = () => {
-  const setMainActivePage = useSetMainActivePage();
-
-  const handleClick = () => {
-    setMainActivePage(0);
-    dashboardUseCase.selectDashboardTab();
-  };
+  const { t } = useTranslation();
+  const navigate = useNavigate();
 
   return (
     <div className="ms-2 me-1">
-      <HeaderLink to="/dashboard" variant="icon" testId={TEST_IDS.homeButton} disableActive onClick={handleClick}>
-        <HomeIcon className={homeIconClassName} aria-hidden />
-      </HeaderLink>
+      <IconButton
+        label={t('feature.dashboard.home')}
+        data-testid={TEST_IDS.homeButton}
+        onClick={() => {
+          dashboardUseCase.selectDashboardTab();
+          void navigate({ to: '/dashboard' });
+        }}
+      >
+        <HouseIcon className="size-4" />
+      </IconButton>
     </div>
   );
 };

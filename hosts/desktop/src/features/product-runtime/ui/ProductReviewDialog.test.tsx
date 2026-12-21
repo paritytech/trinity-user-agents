@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { asProductId } from '@parity/truapi';
+import { type PermissionDecision } from '@parity/truapi-host';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -21,10 +22,10 @@ const B = asProductId('b.dot');
 const account = { dotNsIdentifier: DEMO, derivationIndex: { tag: 'Index' as const, value: 3 } };
 const LEGACY_SIGNER = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
 
-function show(props: ReviewModalProps) {
+function show(props: ReviewModalProps, onDecide: (decision: PermissionDecision) => void = vi.fn()) {
   render(
     <TranslationProvider>
-      <ProductReviewDialog props={props} onDecide={vi.fn()} />
+      <ProductReviewDialog props={props} onDecide={onDecide} />
     </TranslationProvider>,
   );
 }
@@ -122,8 +123,11 @@ describe('ProductReviewDialog', () => {
 
     // Let the product-account-address read settle before driving the pane swap.
     await screen.findByTestId(TEST_IDS.signReviewMoreDetails);
+    const title = screen.getByTestId(TEST_IDS.signReviewCallTitle).textContent ?? '';
+    expect(title).not.toBe('');
     await userEvent.click(screen.getByTestId(TEST_IDS.signReviewMoreDetails));
 
+    expect(screen.getByRole('dialog', { name: title })).toBeInTheDocument();
     expect(screen.getByTestId(TEST_IDS.signReviewCallData)).toBeInTheDocument();
     expect(screen.queryByTestId(TEST_IDS.signReviewAccount)).not.toBeInTheDocument();
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
@@ -195,5 +199,31 @@ describe('ProductReviewDialog', () => {
     expect(screen.getByTestId(TEST_IDS.identityDisclosureDialog)).toBeInTheDocument();
     expect(screen.getByText('Share your username with this app?')).toBeInTheDocument();
     expect(screen.queryByText(/rings|keys/i)).not.toBeInTheDocument();
+  });
+
+  it('answers a yes-or-no review with a one-shot decision', async () => {
+    const onDecide = vi.fn();
+    show({ target: 'productSubtree', review: { productId: DEMO } }, onDecide);
+
+    await userEvent.click(await screen.findByTestId(TEST_IDS.productSubtreeAllow));
+
+    expect(onDecide).toHaveBeenCalledWith('AllowOnce');
+  });
+
+  it('offers identity disclosure once or always', async () => {
+    const onDecide = vi.fn();
+    show({ target: 'identityDisclosure', review: { productId: DEMO } }, onDecide);
+
+    const deny = await screen.findByTestId(TEST_IDS.productRequestDeny);
+    const once = screen.getByTestId(TEST_IDS.identityDisclosureAllow);
+    const always = screen.getByTestId(TEST_IDS.identityDisclosureAllowAlways);
+    expect(once).toHaveTextContent('Allow Once');
+    expect(always).toHaveTextContent('Always Allow');
+    expect(deny.compareDocumentPosition(once) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(once.compareDocumentPosition(always) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await userEvent.click(always);
+
+    expect(onDecide).toHaveBeenCalledWith('AllowAlways');
   });
 });
