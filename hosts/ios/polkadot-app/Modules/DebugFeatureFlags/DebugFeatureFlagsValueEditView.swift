@@ -5,7 +5,7 @@ import TrUAPIHost
 struct DebugFeatureFlagsValueEdit: Equatable {
     enum Field: Equatable {
         case number
-        case text
+        case text(sensitive: Bool)
     }
 
     let name: String
@@ -13,6 +13,13 @@ struct DebugFeatureFlagsValueEdit: Equatable {
     let text: String
     /// Set while an override hides a value Firebase holds, so the editor can put that value back.
     let firebaseValue: CoreRemoteConfigValue?
+
+    func editedValue(_ draft: String) -> CoreRemoteConfigValue? {
+        switch field {
+        case .number: Int64(draft).map(CoreRemoteConfigValue.number)
+        case let .text(sensitive): sensitive && draft.allSatisfy(\.isWhitespace) ? nil : .text(draft)
+        }
+    }
 }
 
 struct DebugFeatureFlagsValueEditView: View {
@@ -46,6 +53,7 @@ struct DebugFeatureFlagsValueEditView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
+                let editedValue = edit.editedValue(text)
                 Button("Save") {
                     if let editedValue { save(editedValue) }
                 }
@@ -56,13 +64,6 @@ struct DebugFeatureFlagsValueEditView: View {
 }
 
 private extension DebugFeatureFlagsValueEditView {
-    var editedValue: CoreRemoteConfigValue? {
-        switch edit.field {
-        case .number: Int64(text).map(CoreRemoteConfigValue.number)
-        case .text: .text(text)
-        }
-    }
-
     @ViewBuilder
     var field: some View {
         switch edit.field {

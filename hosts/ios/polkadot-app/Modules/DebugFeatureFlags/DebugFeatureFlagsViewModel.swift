@@ -74,7 +74,7 @@ enum DebugFeatureFlagsViewModel {
         switch state.value {
         case let .bool(isOn): Row(description: firebaseValue(under: state), control: .toggle(isOn: isOn))
         case .number: editorRow(for: state, field: .number)
-        case .text: editorRow(for: state, field: .text)
+        case .text: editorRow(for: state, field: .text(sensitive: state.sensitive))
         }
     }
 }

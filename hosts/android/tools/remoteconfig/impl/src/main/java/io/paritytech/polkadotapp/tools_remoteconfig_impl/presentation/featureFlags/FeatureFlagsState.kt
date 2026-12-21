@@ -25,3 +25,9 @@ internal fun CoreRemoteConfigState.rowText(value: CoreRemoteConfigValue): String
 }
 
 internal fun CoreRemoteConfigState.editorText(): String = if (sensitive) "" else value.kotlinValue.toString()
+
+internal fun CoreRemoteConfigState.editedValue(draft: String): CoreRemoteConfigValue? = when (value) {
+    is CoreRemoteConfigValue.Number -> draft.toLongOrNull()?.let(CoreRemoteConfigValue::Number)
+    is CoreRemoteConfigValue.Text -> if (sensitive && draft.isBlank()) null else CoreRemoteConfigValue.Text(draft)
+    is CoreRemoteConfigValue.Bool -> null
+}

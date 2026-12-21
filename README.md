@@ -679,9 +679,12 @@ Both debug menus refresh when the store reports a change to a known key's
 Firebase value or device override. Opening the list does not fetch values.
 Use **Search keys** below the title to filter by part of a key name. Search ignores case and
 checks only names, so hidden values stay private. Clear the search to see
-device details again. Tap a number or text row to edit it. Use **Back** on
-iOS or **Cancel** on Android to discard the draft, or **Save** to apply the
-override in the core database. The list keeps your filter. A key reads its
+device details again. Tap a number or text row to edit it. The editor for
+`issue_proxy_api_key` opens empty. **Save** stays disabled until you enter
+a character other than whitespace. If an override hides a Firebase value,
+you can still choose **Use Firebase value** without typing anything.
+Use **Back** on iOS or **Cancel** on Android to discard the draft, or **Save**
+to apply the override. The list keeps your filter. A key reads its
 override, else the value Firebase holds, else its fallback: off, 0 or empty
 text. Reads can run together. While SQLite saves an override, reads and
 Firebase refreshes wait for the save to finish.

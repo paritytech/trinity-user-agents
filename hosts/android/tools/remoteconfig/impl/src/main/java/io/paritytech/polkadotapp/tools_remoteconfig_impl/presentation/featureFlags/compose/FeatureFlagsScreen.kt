@@ -48,6 +48,7 @@ import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsContract
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsState
+import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.editedValue
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.editorText
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.rowText
 import kotlinx.collections.immutable.persistentListOf
@@ -255,11 +256,7 @@ private fun ValueEditor(
 ) {
     var draft by remember(flag.key) { mutableStateOf(flag.editorText()) }
     val isNumber = flag.value is CoreRemoteConfigValue.Number
-    val edited = if (isNumber) {
-        draft.toLongOrNull()?.let(CoreRemoteConfigValue::Number)
-    } else {
-        CoreRemoteConfigValue.Text(draft)
-    }
+    val edited = flag.editedValue(draft)
 
     Column(
         modifier = Modifier

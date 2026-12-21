@@ -86,6 +86,8 @@ struct DebugFeatureFlagsViewModelTests {
             text: "9999",
             firebaseValue: .number(1_120)
         )
+        #expect(edit.editedValue("1121") == .number(1_121))
+        #expect(edit.editedValue("") == nil)
         let expected = Row(description: "9999\nFirebase value: 1120", control: .editor(edit))
         #expect(DebugFeatureFlagsViewModel.row(for: state) == expected)
     }
@@ -96,9 +98,33 @@ struct DebugFeatureFlagsViewModelTests {
         let chains = String(repeating: "{\"chainId\":\n", count: 5_000)
         let state = makeState(.chainsV2, name: "chains_v2", remote: .text(chains))
 
-        let edit = DebugFeatureFlagsValueEdit(name: "chains_v2", field: .text, text: chains, firebaseValue: nil)
+        let edit = DebugFeatureFlagsValueEdit(
+            name: "chains_v2",
+            field: .text(sensitive: false),
+            text: chains,
+            firebaseValue: nil
+        )
         let expected = Row(description: "{\"chainId\": {\"chainId\": {\"chainI…", control: .editor(edit))
         #expect(DebugFeatureFlagsViewModel.row(for: state) == expected)
+        #expect(edit.editedValue("") == .text(""))
+    }
+
+    @Test("The blank editor cannot overwrite a sensitive value")
+    func sensitiveDraftRequiresInput() {
+        let state = makeState(
+            .issueProxyApiKey,
+            name: "issue_proxy_api_key",
+            remote: .text("published-key"),
+            sensitive: true
+        )
+        guard case let .editor(edit) = DebugFeatureFlagsViewModel.row(for: state).control else {
+            Issue.record("Expected a text editor")
+            return
+        }
+
+        #expect(edit.editedValue(edit.text) == nil)
+        #expect(edit.editedValue(" \t\n") == nil)
+        #expect(edit.editedValue(" new-key ") == .text(" new-key "))
     }
 
     /// The debug menu is shown on screens that get shared, so the key never appears on it.
@@ -114,7 +140,7 @@ struct DebugFeatureFlagsViewModelTests {
 
         let edit = DebugFeatureFlagsValueEdit(
             name: "issue_proxy_api_key",
-            field: .text,
+            field: .text(sensitive: true),
             text: "",
             firebaseValue: .text("published-key")
         )
