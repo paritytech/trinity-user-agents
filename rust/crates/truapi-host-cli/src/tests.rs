@@ -334,7 +334,7 @@ fn session_profile_at(path: &Path) -> SessionProfile {
 #[tokio::test]
 async fn a_responder_without_a_local_session_stops_instead_of_restarting() {
 	let profile = tempfile::tempdir().unwrap();
-	let (runtime, _platform) = build_signing_runtime(
+	let (runtime, _platform, _workers) = build_signing_runtime(
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
 		&session_profile_at(profile.path()),
 		ApprovalPolicy::AutoAccept,
@@ -358,7 +358,7 @@ async fn the_signing_runtime_keeps_its_core_database_in_the_profile_directory() 
 	// Each profile keeps its own durable state, so switching users never
 	// mixes two ledgers.
 	let profile = tempfile::tempdir().unwrap();
-	let (runtime, _platform) = build_signing_runtime(
+	let (runtime, _platform, _workers) = build_signing_runtime(
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
 		&session_profile_at(profile.path()),
 		ApprovalPolicy::AutoAccept,

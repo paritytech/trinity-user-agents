@@ -63,7 +63,7 @@ async fn start_tcp_server(
 	std::fs::write(container.path(), "installSandbox();")?;
 	let server = tokio::spawn(async move {
 		let (stream, _) = listener.accept().await?;
-		serve_tcp_connection(runtime, product, stream, &endpoint, container.path()).await
+		serve_tcp_connection(runtime, product, stream, &endpoint, container.path(), None).await
 	});
 	Ok((address, server))
 }
@@ -135,11 +135,12 @@ fn a_request_head_is_classified_by_its_upgrade_header() {
 	let upgrade =
 		b"GET / HTTP/1.1\r\nHost: x\r\nUpgrade: WebSocket\r\nOrigin: http://localhost:3000";
 	assert!(is_websocket_upgrade(upgrade));
-	assert_eq!(request_path(upgrade).as_deref(), Some("/"));
+	assert_eq!(request_target(upgrade).map(target_path), Some("/"));
 
 	let script = b"GET /bootstrap.js?v=2 HTTP/1.1\r\nHost: 127.0.0.1:9955";
 	assert!(!is_websocket_upgrade(script));
-	assert_eq!(request_path(script).as_deref(), Some("/bootstrap.js"));
+	assert_eq!(request_target(script), Some("/bootstrap.js?v=2"));
+	assert_eq!(request_target(script).map(target_path), Some("/bootstrap.js"));
 }
 
 /// The bridge and the frame socket share one port, so a plain GET must be
@@ -161,7 +162,8 @@ async fn the_bridge_script_is_served_beside_the_frame_socket() -> Result<()> {
 			let (mut stream, _) = listener.accept().await?;
 			let request = read_request_head(&mut stream).await?;
 			assert!(!is_websocket_upgrade(request.head()));
-			serve_bridge_script(&mut stream, request.head(), &endpoint, container.path()).await
+			serve_bridge_script(&mut stream, request.head(), &endpoint, container.path(), None)
+				.await
 		});
 
 		let mut client = TcpStream::connect(address).await?;
@@ -247,6 +249,7 @@ async fn fragmented_request_heads_do_not_starve_the_executor() -> Result<()> {
 		server_stream,
 		&endpoint,
 		container.path(),
+		None,
 	);
 
 	tokio::try_join!(server_exchange, client_exchange)?;
@@ -801,4 +804,45 @@ async fn concurrent_connections_get_their_own_channel_ids() -> Result<()> {
 	let channels: Vec<String> = sink.taken().into_iter().map(|(id, _, _)| id).collect();
 	assert_eq!(channels, vec!["localhost:3000#0", "localhost:3000#1"]);
 	Ok(())
+}
+
+#[test]
+fn a_site_answers_a_route_with_its_page_and_the_bridge_script() -> Result<()> {
+	let site = tempfile::tempdir()?;
+	std::fs::create_dir_all(site.path().join("card"))?;
+	std::fs::write(
+		site.path().join("card/index.html"),
+		"<!doctype html><html><head><title>Card</title></head><body></body></html>",
+	)?;
+	std::fs::write(site.path().join("card/app.js"), "run();")?;
+	let answer = |target: &str| String::from_utf8(site_response(site.path(), target)).unwrap();
+
+	// A route is a directory: its relative links need the trailing slash.
+	let moved = answer("/card?intent=fs_1");
+	assert!(moved.starts_with("HTTP/1.1 301 "), "{moved}");
+	assert!(moved.contains("Location: /card/?intent=fs_1\r\n"), "{moved}");
+
+	let page = answer("/card/?intent=fs_1");
+	assert!(page.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html"), "{page}");
+	assert!(page.contains("<head><script src=\"/bootstrap.js\"></script><title>"), "{page}");
+
+	let script = answer("/card/app.js");
+	assert!(script.contains("Content-Type: application/javascript"), "{script}");
+	assert!(script.ends_with("run();"), "{script}");
+
+	for missing in ["/bank", "/card/../../etc/passwd", "/card/..\\x"] {
+		assert!(answer(missing).starts_with("HTTP/1.1 404 "), "{missing}");
+	}
+	Ok(())
+}
+
+#[test]
+fn the_bridge_script_goes_ahead_of_a_page_without_a_head() {
+	let tagged = |html: &str| String::from_utf8(with_bridge(html.as_bytes().to_vec())).unwrap();
+	assert_eq!(
+		tagged("<p>a</p><script>b</script>"),
+		format!("<p>a</p>{BRIDGE_TAG}<script>b</script>")
+	);
+	assert_eq!(tagged("<p>a</p>"), format!("<p>a</p>{BRIDGE_TAG}"));
+	assert_eq!(tagged("<HEAD></HEAD>"), format!("<HEAD>{BRIDGE_TAG}</HEAD>"));
 }

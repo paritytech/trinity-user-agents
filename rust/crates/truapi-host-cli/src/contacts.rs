@@ -39,25 +39,42 @@ impl CliContactsHost {
 	/// Build a contacts host from `TRUAPI_CONTACTS`, falling back to the
 	/// development list.
 	pub fn from_env(platform: Arc<CliPlatform>) -> Arc<Self> {
-		let contacts = match std::env::var("TRUAPI_CONTACTS") {
-			Ok(spec) => parse_contacts(&spec),
-			Err(_) => development_contacts(),
-		};
-		Arc::new(Self { contacts, platform })
+		Arc::new(Self { contacts: configured(), platform })
 	}
+}
 
-	/// The contact the picker offers: the one `TRUAPI_CONTACT_PICK` names, or
-	/// the first. A CLI has no overlay to choose in, so the choice is
-	/// configuration and the user's part is approving it.
-	fn offered(&self) -> Option<&HostContact> {
-		match std::env::var("TRUAPI_CONTACT_PICK") {
-			Ok(name) => self
-				.contacts
-				.iter()
-				.find(|contact| contact.display_name.as_deref() == Some(name.trim())),
-			Err(_) => self.contacts.first(),
-		}
+/// The contacts `TRUAPI_CONTACTS` lists, or else the development list.
+fn configured() -> Vec<HostContact> {
+	match std::env::var("TRUAPI_CONTACTS") {
+		Ok(spec) => parse_contacts(&spec),
+		Err(_) => development_contacts(),
 	}
+}
+
+/// The contact the picker offers: the one `TRUAPI_CONTACT_PICK` names, or
+/// the first. A CLI has no overlay to choose in, so the choice is
+/// configuration and the user's part is approving it.
+fn offered(contacts: &[HostContact]) -> Option<&HostContact> {
+	match std::env::var("TRUAPI_CONTACT_PICK") {
+		Ok(name) => named(contacts, name.trim()),
+		Err(_) => contacts.first(),
+	}
+}
+
+fn named<'a>(contacts: &'a [HostContact], name: &str) -> Option<&'a HostContact> {
+	contacts.iter().find(|contact| contact.display_name.as_deref() == Some(name))
+}
+
+/// The name and account of the contact the user pays: the one called `name`,
+/// or else the one the picker offers.
+pub fn payee(name: Option<&str>) -> Option<(String, [u8; 32])> {
+	let contacts = configured();
+	let contact = match name {
+		Some(name) => named(&contacts, name),
+		None => offered(&contacts),
+	}?;
+	let name = contact.display_name.as_deref().unwrap_or("an unnamed contact");
+	Some((name.to_string(), contact.account))
 }
 
 /// Parse `name=0x<hex>;name2=0x<hex>` into contacts, dropping entries whose
@@ -98,7 +115,7 @@ impl ContactsPlatform for CliContactsHost {
 		if self.contacts.is_empty() {
 			return Ok(HostContactPick::NoContacts);
 		}
-		let Some(contact) = self.offered() else {
+		let Some(contact) = offered(&self.contacts) else {
 			return Ok(HostContactPick::Dismissed);
 		};
 		let name = contact.display_name.as_deref().unwrap_or("an unnamed contact");

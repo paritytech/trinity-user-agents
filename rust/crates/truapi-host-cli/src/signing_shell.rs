@@ -5,7 +5,10 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use truapi::platform::{ProductId, ProductIdError};
+use truapi::{
+	latest::FundingDirection,
+	platform::{ProductId, ProductIdError},
+};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{InvalidLogLevel, LogLevel, sessions};
@@ -156,6 +159,43 @@ impl ScriptCommand {
 	}
 }
 
+/// How the user pays or is paid in a funding session the host opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FundingRoute {
+	/// Crypto, on the network and in the token named, or else the core's
+	/// first token and then its first network.
+	Crypto(Option<(String, String)>),
+	/// Card, in the country named, or else the one the core detects.
+	Card(Option<String>),
+	/// Bank transfer, in the country named, or else the one the core detects.
+	Bank(Option<String>),
+}
+
+/// What the user does with their balance or a funding session. A command on
+/// a session names it by its id or by any part of it no other session
+/// shares, or names none to mean the only open one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FundingCommand {
+	/// Open a funding session on the host's own behalf, as an app's Balance
+	/// card does: `In` adds `amount` to the balance over `route`, `Out` sends
+	/// it from the balance.
+	Open { direction: FundingDirection, route: FundingRoute, amount: u128 },
+	/// Pay `amount` from the balance to the contact called `name`, or else to
+	/// the one the contact picker offers.
+	SendContact { name: Option<String>, amount: u128 },
+	/// Say where the session stands and show its provider's screen again.
+	Resume(Option<String>),
+	/// List the sessions the core holds, with where each stands.
+	Sessions,
+	/// Cancel the session.
+	Cancel(Option<String>),
+	/// Close the provider screen open for the session.
+	Close(Option<String>),
+	/// Write `value` under `key` of the storage of the provider serving
+	/// `intent`, as the provider's own screen would.
+	Write { intent: String, key: String, value: String },
+}
+
 /// A command accepted by the signing-host command bar or `exec` mode.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShellCommand {
@@ -190,6 +230,8 @@ pub enum ShellCommand {
 	Session(SessionCommand),
 	/// Renew tracked statement-store allowances for the current period.
 	Renew,
+	/// Add or send funds, or act on a funding session, as the user.
+	Funding(FundingCommand),
 	/// Shut down the signing host.
 	Quit,
 }
@@ -374,6 +416,7 @@ pub fn parse_command(input: &str) -> Result<ShellCommand, CommandParseError> {
 			Ok(ShellCommand::Session(SessionCommand::Switch(first.to_string())))
 		},
 		"/renew" => no_argument(name, argument, ShellCommand::Renew),
+		"/funds" => parse_funding(argument).map(ShellCommand::Funding),
 		"/quit" => no_argument(name, argument, ShellCommand::Quit),
 		_ => Err(format!("unknown command `{name}`; use /help to list commands").into()),
 	}
@@ -410,6 +453,99 @@ pub struct Completion {
 	pub description: &'static str,
 }
 
+const FUNDS_USAGE: &str =
+	"usage: /funds add <crypto|card|bank> <amount> [<network>:<token> | <country>]
+       /funds send <crypto|card|bank> <amount> [<network>:<token> | <country>]
+       /funds send contact [<name>] <amount>
+       /funds sessions | resume [<session>] | cancel [<session>] | close [<session>]
+       /funds write <session> <key> <value>
+       <session> is a session's id or any part of it no other session shares";
+
+/// How many decimals a CASH amount carries.
+pub const CASH_DECIMALS: usize = 6;
+
+fn parse_funding(argument: &str) -> Result<FundingCommand, CommandParseError> {
+	let argument = argument.trim();
+	let (verb, rest) = argument.split_once(char::is_whitespace).unwrap_or((argument, ""));
+	let words: Vec<&str> = rest.split_whitespace().collect();
+	let command = match (verb, words.as_slice()) {
+		("add", [rail, amount, pick @ ..]) => parse_open(FundingDirection::In, rail, amount, pick),
+		("send", ["contact", name @ .., amount]) if name.len() <= 1 => {
+			parse_cash(amount).map(|amount| FundingCommand::SendContact {
+				name: name.first().map(|name| name.to_string()),
+				amount,
+			})
+		},
+		("send", [rail, amount, pick @ ..]) => {
+			parse_open(FundingDirection::Out, rail, amount, pick)
+		},
+		("resume", session @ ([] | [_])) => Some(FundingCommand::Resume(named(session))),
+		("sessions", []) => Some(FundingCommand::Sessions),
+		("cancel", session @ ([] | [_])) => Some(FundingCommand::Cancel(named(session))),
+		("close", session @ ([] | [_])) => Some(FundingCommand::Close(named(session))),
+		// The value is everything after the key, spaces included.
+		("write", [intent, key, _, ..]) => rest
+			.trim_start()
+			.strip_prefix(intent)
+			.and_then(|rest| rest.trim_start().strip_prefix(key))
+			.map(|value| FundingCommand::Write {
+				intent: intent.to_string(),
+				key: key.to_string(),
+				value: value.trim().to_string(),
+			}),
+		_ => None,
+	};
+	command.ok_or_else(|| FUNDS_USAGE.into())
+}
+
+/// The session a command names, if it names one.
+fn named(session: &[&str]) -> Option<String> {
+	session.first().map(|session| session.to_string())
+}
+
+/// `/funds add` or `send` over a rail: `pick` is at most the one word that
+/// narrows the route, `<network>:<token>` for crypto and a country for card
+/// and bank.
+fn parse_open(
+	direction: FundingDirection,
+	rail: &str,
+	amount: &str,
+	pick: &[&str],
+) -> Option<FundingCommand> {
+	let pick = match pick {
+		[] => None,
+		[pick] => Some(*pick),
+		_ => return None,
+	};
+	let route = match rail {
+		"crypto" => FundingRoute::Crypto(match pick {
+			Some(pick) => {
+				let (network, token) = pick.split_once(':')?;
+				Some((network.to_string(), token.to_string()))
+			},
+			None => None,
+		}),
+		"card" => FundingRoute::Card(pick.map(str::to_uppercase)),
+		"bank" => FundingRoute::Bank(pick.map(str::to_uppercase)),
+		_ => return None,
+	};
+	Some(FundingCommand::Open { direction, route, amount: parse_cash(amount)? })
+}
+
+/// A positive CASH amount such as `$10`, `10` or `10.50`, in units.
+fn parse_cash(text: &str) -> Option<u128> {
+	let text = text.strip_prefix('$').unwrap_or(text);
+	let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+	let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+	if whole.is_empty() || !digits(whole) || !digits(fraction) || fraction.len() > CASH_DECIMALS {
+		return None;
+	}
+	let units = format!("{whole}{fraction:0<width$}", width = CASH_DECIMALS)
+		.parse::<u128>()
+		.ok()?;
+	(units > 0).then_some(units)
+}
+
 const SIGNING_COMMANDS: &[(&str, &str)] = &[
 	("/pair", "paste a pairing QR image or provide a file or URL"),
 	("/devices", "list or remove paired devices"),
@@ -419,6 +555,7 @@ const SIGNING_COMMANDS: &[(&str, &str)] = &[
 	("/product", "show or switch the active product"),
 	("/session", "show, switch, or clear sessions"),
 	("/renew", "renew statement-store allowances now"),
+	("/funds", "add or send funds, or act on funding sessions"),
 	("/profile", "read a public profile or upload your avatar"),
 	("/search", "list usernames starting with a prefix"),
 	("/help", "show commands and keyboard shortcuts"),
@@ -921,6 +1058,16 @@ pub const HELP_TEXT: &str = "\
 /session --clear <name> permanently clear one session
 /session --clear-all    permanently clear all sessions for this network
 /renew                  renew statement-store allowances now
+/funds add <crypto|card|bank> <amount> add to your balance through a funding provider
+/funds send <crypto|card|bank> <amount> send from your balance through a funding provider
+/funds send contact [<name>] <amount> pay a contact from your balance
+/funds sessions         list funding sessions the core holds
+/funds resume [<session>] show where a funding session stands and its provider's screen
+/funds cancel [<session>] cancel a funding session
+/funds close [<session>] close the provider screen open for a session
+/funds write <session> <key> <value> write to the provider's storage, as its screen would
+                        <session> is an id or any part of it no other session shares;
+                        left out, it is the only open session
 /help                   show this help
 /clear                  clear the visible transcript
 /copy                   copy the transcript to the clipboard
