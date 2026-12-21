@@ -95,9 +95,7 @@ impl ChatUserActions {
 		};
 		let installed = self.installed();
 		let generation = match installed.store.room(&origin.product_id, &request.room_id).await {
-			Ok(Some(room)) if room.config.product_source && room.config.reaction_details => {
-				room.config_generation
-			},
+			Ok(Some(room)) if room.config.reaction_details => room.config_generation,
 			Ok(_) => return Err(CallError::Domain(latest::ProductChatQueryError::NotAvailable)),
 			Err(error) => return Err(CallError::HostFailure { reason: error.to_string() }),
 		};

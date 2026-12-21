@@ -705,6 +705,77 @@ fn dev_runs_a_bare_host_when_no_command_is_wrapped() {
 	assert!(args.command.is_empty());
 }
 
+/// `dev` takes the product id as a person types it, and the product's chat
+/// keeps its rooms under the id the host serves. On the default `paseo` stack
+/// those differ for a `dot` name, and a page that watched the typed id would
+/// show none of the product's rooms.
+#[tokio::test]
+async fn the_dev_chat_page_shows_the_rooms_of_the_served_product() -> Result<()> {
+	use futures_util::StreamExt;
+	use tokio_tungstenite::{
+		WebSocketStream,
+		tungstenite::{Message, protocol::Role},
+	};
+	use truapi::latest::HostChatCreateRoomRequest;
+
+	let stack = network::Network::default().bundled_stack(ChainBackend::Rpc).core_stack();
+	let args = SigningHostArgs {
+		product_id: ProductId::for_test("dim2.dot"),
+		dev_chat: Some(DevChat {
+			chat: chat_surface::DevChatStore::open(chat_log::ChatLog::new(
+				transcript::Transcript::new(None, "chat"),
+			))
+			.await?,
+			worker_bundle: None,
+		}),
+		..Default::default()
+	};
+	let product = frame_server::ProductSelection::new(
+		args.product_id.clone(),
+		args.execution_kind.context(),
+		&stack,
+	)?;
+	let surface = args.dev_surface(&product).context("dev configures a chat page")?;
+	let chat = &args.dev_chat.as_ref().context("dev has a chat store")?.chat;
+	let store = chat.store().clone();
+	assert!(chat.platform().bind(store.clone()), "this test serves the store directly");
+	store
+		.create_chat_room(
+			&ProductContext::new(product.current()),
+			"daily".to_string(),
+			HostChatCreateRoomRequest {
+				room_id_source: "daily".to_string(),
+				name: "Daily".to_string(),
+				icon: None,
+				config: Default::default(),
+			},
+		)
+		.await
+		.expect("the product creates its room");
+
+	let (page_end, host_end) = tokio::io::duplex(1 << 16);
+	let server = tokio::spawn(async move {
+		let ws = WebSocketStream::from_raw_socket(host_end, Role::Server, None).await;
+		surface.serve_ws(ws).await
+	});
+	let mut page = WebSocketStream::from_raw_socket(page_end, Role::Client, None).await;
+	let Some(Ok(Message::Text(snapshot))) = page.next().await else {
+		panic!("the surface sends its snapshot first");
+	};
+	let snapshot: serde_json::Value = serde_json::from_str(&snapshot)?;
+	let room_names: Vec<&str> = snapshot["rooms"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.filter_map(|room| room["name"].as_str())
+		.collect();
+	assert_eq!((snapshot["productId"].as_str(), room_names), (Some("dim2.paseo"), vec!["Daily"]));
+
+	page.close(None).await?;
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn script_completion_removes_the_private_frame_socket_before_returning() -> Result<()> {
@@ -735,12 +806,17 @@ async fn script_completion_removes_the_private_frame_socket_before_returning() -
 			ExecutableKind::App,
 			&network::Network::default().bundled_stack(ChainBackend::Rpc).core_stack(),
 		)?;
-		let result =
-			with_frame_server(Arc::new(UnusedRuntimeFactory), product, frame_server, async move {
+		let result = with_frame_server(
+			Arc::new(UnusedRuntimeFactory),
+			product,
+			frame_server,
+			None,
+			async move {
 				anyhow::ensure!(!script_failed, "script failed");
 				Ok(())
-			})
-			.await;
+			},
+		)
+		.await;
 
 		assert_eq!(
 			(result.is_err(), socket.exists(), directory.exists()),

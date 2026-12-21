@@ -774,8 +774,7 @@ impl NativeChatStore {
 		room_id: String,
 		observer: Arc<dyn NativeProductRoomObserver>,
 	) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
-		let key = ProductRoomKey { product_id, room_id };
-		product_rooms::open_product_room(&self.store, key, observer).await
+		self.store.open_product_room(&product_id, &room_id, observer).await
 	}
 
 	/// Import one existing native product room with its history into the
@@ -1054,12 +1053,6 @@ struct MessageRow {
 }
 
 impl SqliteChatStore {
-	fn observe_revisions(
-		&self,
-	) -> futures::stream::BoxStream<'static, Result<u64, crate::store::DbError>> {
-		database::observe_revisions(self)
-	}
-
 	fn lock_routes(&self) -> std::sync::MutexGuard<'_, ChatRoutes> {
 		self.shared.routes.lock().expect("chat user action owner lock poisoned")
 	}

@@ -55,6 +55,13 @@ impl ConnectionRuntime for PendingRuntime {
 async fn start_tcp_server(
 	runtime: Arc<dyn ProductRuntimeFactory>,
 ) -> Result<(SocketAddr, JoinHandle<Result<()>>)> {
+	start_tcp_server_with(runtime, None).await
+}
+
+async fn start_tcp_server_with(
+	runtime: Arc<dyn ProductRuntimeFactory>,
+	surface: Option<Arc<ChatSurface>>,
+) -> Result<(SocketAddr, JoinHandle<Result<()>>)> {
 	let listener = TcpListener::bind("127.0.0.1:0").await?;
 	let address = listener.local_addr()?;
 	let endpoint = format!("ws://{address}");
@@ -63,7 +70,7 @@ async fn start_tcp_server(
 	std::fs::write(container.path(), "installSandbox();")?;
 	let server = tokio::spawn(async move {
 		let (stream, _) = listener.accept().await?;
-		serve_tcp_connection(runtime, product, stream, &endpoint, container.path()).await
+		serve_tcp_connection(runtime, product, stream, &endpoint, container.path(), surface).await
 	});
 	Ok((address, server))
 }
@@ -80,6 +87,16 @@ fn selection(product_id: &str) -> Arc<ProductSelection> {
 }
 
 fn signing_runtime() -> Result<Arc<dyn ProductRuntimeFactory>> {
+	let executor = tokio::runtime::Builder::new_current_thread().build()?;
+	let spawner = Spawner::new(executor.handle().clone());
+	executor.shutdown_background();
+	Ok(signing_host(spawner, None)?)
+}
+
+fn signing_host(
+	spawner: Spawner,
+	chat: Option<Arc<dyn truapi::platform::ChatPlatform>>,
+) -> Result<Arc<HostRuntime<SigningHost>>> {
 	let network = crate::network::Network::default().bundled_stack(ChainBackend::Rpc);
 	let platform = crate::platform::CliPlatform::new(
 		&network,
@@ -97,10 +114,7 @@ fn signing_runtime() -> Result<Arc<dyn ProductRuntimeFactory>> {
 		truapi::platform::PlatformInfo { kind: Some("test".into()), version: None },
 		network.core_stack(),
 	)?;
-	let executor = tokio::runtime::Builder::new_current_thread().build()?;
-	let spawner = Spawner::new(executor.handle().clone());
-	executor.shutdown_background();
-	Ok(Arc::new(HostRuntime::<SigningHost>::new(platform, config, spawner)))
+	Ok(Arc::new(HostRuntime::<SigningHost>::with_chat_platform(platform, config, spawner, chat)))
 }
 
 #[test]
@@ -148,7 +162,12 @@ fn a_request_head_is_classified_by_its_upgrade_header() {
 async fn the_bridge_script_is_served_beside_the_frame_socket() -> Result<()> {
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-	async fn fetch(target: &str, endpoint: &str, asset_present: bool) -> Result<String> {
+	async fn fetch_as(
+		peer: ConnectionPeer,
+		target: &str,
+		endpoint: &str,
+		asset_present: bool,
+	) -> Result<String> {
 		let listener = TcpListener::bind("127.0.0.1:0").await?;
 		let address = listener.local_addr()?;
 		let endpoint = endpoint.to_string();
@@ -161,7 +180,7 @@ async fn the_bridge_script_is_served_beside_the_frame_socket() -> Result<()> {
 			let (mut stream, _) = listener.accept().await?;
 			let request = read_request_head(&mut stream).await?;
 			assert!(!is_websocket_upgrade(request.head()));
-			serve_bridge_script(&mut stream, request.head(), &endpoint, container.path()).await
+			serve_http(&mut stream, peer, request.head(), &endpoint, container.path(), None).await
 		});
 
 		let mut client = TcpStream::connect(address).await?;
@@ -174,7 +193,19 @@ async fn the_bridge_script_is_served_beside_the_frame_socket() -> Result<()> {
 		Ok(response)
 	}
 
+	// The listener is loopback, so the peer a route sees is what the
+	// server was told, which is the one line of policy under test here.
+	async fn fetch(target: &str, endpoint: &str, asset_present: bool) -> Result<String> {
+		let loopback = ConnectionPeer::Tcp("127.0.0.1:3000".parse()?);
+		fetch_as(loopback, target, endpoint, asset_present).await
+	}
+
 	let endpoint = "ws://127.0.0.1:9955";
+	let remote = ConnectionPeer::Tcp("192.0.2.1:3000".parse()?);
+	let refused = fetch_as(remote, bootstrap::PATH, endpoint, true).await?;
+	assert!(refused.starts_with("HTTP/1.1 403 Forbidden"), "{refused}");
+	assert!(!refused.contains("installSandbox"), "{refused}");
+
 	let script = fetch(bootstrap::PATH, endpoint, true).await?;
 	assert!(script.starts_with("HTTP/1.1 200 OK"), "{script}");
 	assert!(script.contains("application/javascript"));
@@ -247,6 +278,7 @@ async fn fragmented_request_heads_do_not_starve_the_executor() -> Result<()> {
 		server_stream,
 		&endpoint,
 		container.path(),
+		None,
 	);
 
 	tokio::try_join!(server_exchange, client_exchange)?;
@@ -284,6 +316,7 @@ async fn disconnect_cancels_pending_dispatch_and_disposes_runtime() -> Result<()
 		let result = drive_connection(
 			websocket,
 			server_runtime,
+			None,
 			None,
 			product_updates,
 			outbound_tx,
@@ -663,6 +696,304 @@ mod cross_product_storage {
 		);
 		Ok(())
 	}
+}
+
+/// Delegates to a real signing runtime, recording the kind of every
+/// connection it is asked to build.
+struct KindRecordingFactory {
+	inner: Arc<dyn ProductRuntimeFactory>,
+	kinds: std::sync::Mutex<Vec<ExecutableKind>>,
+}
+
+impl ProductRuntimeFactory for KindRecordingFactory {
+	fn product_runtime(&self, product: ProductContext, sink: Arc<dyn FrameSink>) -> ProductRuntime {
+		self.kinds.lock().expect("kind mutex poisoned").push(product.execution_kind);
+		self.inner.product_runtime(product, sink)
+	}
+
+	fn worker_runtime(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		self.kinds.lock().expect("kind mutex poisoned").push(ExecutableKind::Worker);
+		self.inner.worker_runtime(execution, sink)
+	}
+}
+
+/// A dev chat page over an empty store. Keep the store while the page serves.
+async fn dev_page(
+	worker_bundle: Option<std::path::PathBuf>,
+) -> Result<(chat_surface::DevChatStore, Arc<ChatSurface>)> {
+	let chat = chat_surface::DevChatStore::open(crate::chat_log::ChatLog::new(
+		crate::transcript::Transcript::new(None, "chat"),
+	))
+	.await?;
+	let page = ChatSurface::new(&chat, worker_bundle, ProductId::for_test("localhost:3000"));
+	Ok((chat, page))
+}
+
+async fn http_get(target: &str, surface: Option<Arc<ChatSurface>>) -> Result<(SocketAddr, String)> {
+	let (address, server) = start_tcp_server_with(Arc::new(UnusedRuntimeFactory), surface).await?;
+	let mut client = TcpStream::connect(address).await?;
+	client
+		.write_all(format!("GET {target} HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
+		.await?;
+	let mut response = String::new();
+	client.read_to_string(&mut response).await?;
+	server.await??;
+	Ok((address, response))
+}
+
+/// Opening `/worker` as a worker is what lets the core serve it Chat. The
+/// same path on a host without a surface must stay an ordinary product
+/// connection, so `signing-host` and `pairing-host` keep their one kind.
+#[tokio::test]
+async fn only_a_surface_opens_the_worker_path_as_a_worker() -> Result<()> {
+	async fn open_worker_path(surface: Option<Arc<ChatSurface>>) -> Result<Vec<ExecutableKind>> {
+		let host = signing_host(Spawner::new(tokio::runtime::Handle::current()), None)?;
+		let _session = surface.as_ref().map(|page| page.install(&host)).transpose()?;
+		let factory = Arc::new(KindRecordingFactory {
+			inner: host,
+			kinds: std::sync::Mutex::new(Vec::new()),
+		});
+		let (address, server) = start_tcp_server_with(factory.clone(), surface.clone()).await?;
+		let stream = TcpStream::connect(address).await?;
+		let (websocket, _) = client_async(format!("ws://{address}/worker"), stream).await?;
+		if let Some(surface) = &surface {
+			tokio::time::timeout(Duration::from_secs(1), async {
+				while surface.connected_workers() != 1 {
+					tokio::task::yield_now().await;
+				}
+			})
+			.await?;
+		}
+		drop(websocket);
+		tokio::time::timeout(Duration::from_secs(1), server).await???;
+		if let Some(surface) = &surface {
+			assert_eq!(surface.connected_workers(), 0, "a closed worker detaches");
+		}
+		Ok(factory.kinds.lock().expect("kind mutex poisoned").clone())
+	}
+
+	let (_chat, page) = dev_page(None).await?;
+	assert_eq!(open_worker_path(Some(page)).await?, vec![ExecutableKind::Worker]);
+	assert_eq!(open_worker_path(None).await?, vec![ExecutableKind::App]);
+	Ok(())
+}
+
+#[tokio::test]
+async fn closing_a_worker_cancels_a_blocked_write() -> Result<()> {
+	use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+	let (mut peer, stream) = tokio::io::duplex(64);
+	let socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+	let product = selection("localhost:3000");
+	let (outbound, frames) = mpsc::unbounded_channel();
+	outbound.send(Message::Binary(vec![1; 4096]))?;
+	let (close, closed) = watch::channel(false);
+	let server = tokio::spawn(drive_connection(
+		socket,
+		Arc::new(PendingRuntime::default()),
+		None,
+		Some(WorkerLifetime { closed, retired: CancellationToken::default() }),
+		product.subscribe(),
+		outbound,
+		frames,
+	));
+	tokio::time::timeout(Duration::from_secs(1), peer.read_u8()).await??;
+	close.send_replace(true);
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_worker_installation_releases_only_the_new_route() -> Result<()> {
+	let (chat, page) = dev_page(None).await?;
+	let host =
+		signing_host(Spawner::new(tokio::runtime::Handle::current()), Some(chat.platform()))?;
+	let engine = crate::dev_worker::DevWorkerEngine::new(ProductId::for_test("localhost:3000"));
+	assert!(engine.install(&host), "the host already runs another Worker engine");
+	assert!(page.install(&host).is_err(), "cannot replace the host's engine");
+	assert!(chat.platform().retired().unwrap().is_cancelled(), "the route is released");
+	assert!(
+		host.hold_worker(&ProductId::for_test("localhost:3000")).is_some(),
+		"the other engine survives"
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_stopped_server_leaves_the_replacement_runtime_in_charge() -> Result<()> {
+	let (chat, page) = dev_page(None).await?;
+	let spawner = Spawner::new(tokio::runtime::Handle::current());
+	let host = signing_host(spawner.clone(), Some(chat.platform()))?;
+	let serving = page.install(&host)?;
+	let platform = chat.platform();
+	let retired = platform.retired().unwrap();
+	let (_other, duplicate) = dev_page(None).await?;
+	assert!(duplicate.install(&host).is_err(), "an owner installs only one store");
+	assert!(!retired.is_cancelled(), "the failed duplicate leaves the owner active");
+	let next = signing_host(spawner, None)?;
+	assert!(next.install_chat_user_actions(chat.store().clone()), "the next host takes over");
+	let binding = next.bind_chat_outbox(chat.store());
+	assert!(retired.is_cancelled(), "the old page closes on takeover");
+	drop(serving);
+	assert!(binding.is_current(), "the old server cannot release the next host's outbox");
+	assert!(!chat.store().owner_retired().is_cancelled(), "the new owner is live");
+	drop(binding);
+	next.chat_user_actions().release();
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_worker_loses_its_connection_on_store_takeover() -> Result<()> {
+	let (chat, page) = dev_page(None).await?;
+	let spawner = Spawner::new(tokio::runtime::Handle::current());
+	let host = signing_host(spawner.clone(), Some(chat.platform()))?;
+	let _session = page.install(&host)?;
+	let (address, server) = start_tcp_server_with(host, Some(page.clone())).await?;
+	let stream = TcpStream::connect(address).await?;
+	let page_id = page.engine().new_page().await?;
+	let (_socket, _) = client_async(format!("ws://{address}/worker?{page_id}"), stream).await?;
+	tokio::time::timeout(Duration::from_secs(2), async {
+		while page.connected_workers() != 1 {
+			tokio::task::yield_now().await;
+		}
+	})
+	.await?;
+	let next = signing_host(spawner, None)?;
+	assert!(next.install_chat_user_actions(chat.store().clone()), "the next host takes over");
+	tokio::time::timeout(Duration::from_secs(2), server).await???;
+	assert_eq!(page.connected_workers(), 0);
+	Ok(())
+}
+
+/// With the page's engine installed, a `/worker` connection serves the
+/// core's attempt and holds the Worker. Closing it must end the connection,
+/// or the core would hold a Worker no page runs.
+#[tokio::test]
+async fn a_worker_connection_the_core_tracks_ends_with_its_socket() -> Result<()> {
+	use parity_scale_codec::Encode;
+	use truapi::{WIRE_CODEC_VERSION, WorkerState, frame, latest, versioned};
+
+	let (chat, page) = dev_page(None).await?;
+	let host =
+		signing_host(Spawner::new(tokio::runtime::Handle::current()), Some(chat.platform()))?;
+	let _session = page.install(&host)?;
+	let served = ProductId::for_test("localhost:3000");
+
+	let (address, server) = start_tcp_server_with(host.clone(), Some(page.clone())).await?;
+	let stream = TcpStream::connect(address).await?;
+	let page_id = page.engine().new_page().await?;
+	let url = format!("ws://{address}/worker?{page_id}");
+	let (mut websocket, _) = client_async(url, stream).await?;
+	tokio::time::timeout(Duration::from_secs(1), async {
+		while page.connected_workers() != 1 {
+			tokio::task::yield_now().await;
+		}
+	})
+	.await?;
+	assert_eq!(host.workers().state(&served), WorkerState::Pending, "the socket holds it");
+	let ids = frame::request_ids("system_handshake").expect("known request method");
+	let request = versioned::system::HostHandshakeRequest::V1(latest::HostHandshakeRequest {
+		codec_version: WIRE_CODEC_VERSION,
+	});
+	let handshake = frame::ProtocolMessage {
+		request_id: "handshake".into(),
+		payload: frame::Payload {
+			trait_id: ids.trait_id,
+			method_id: ids.method_id,
+			message_type: frame::MESSAGE_TYPE_REQUEST,
+			value: request.encode(),
+		},
+	};
+	websocket.send(Message::Binary(handshake.encode())).await?;
+	tokio::time::timeout(Duration::from_secs(1), async {
+		while !matches!(host.workers().state(&served), WorkerState::Running { .. }) {
+			tokio::task::yield_now().await;
+		}
+	})
+	.await?;
+
+	drop(websocket);
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	assert_eq!(host.workers().state(&served), WorkerState::Idle);
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_worker_bridge_script_dials_the_worker_endpoint() -> Result<()> {
+	let (_chat, page) = dev_page(None).await?;
+	let (address, script) = http_get(chat_surface::WORKER_BOOTSTRAP_PATH, Some(page)).await?;
+	assert!(script.starts_with("HTTP/1.1 200 OK\r\n"), "{script}");
+	let prefix = format!(r#"window.__truapi_localhost = {{ url: "ws://{address}/worker?page="#);
+	assert!(script.contains(&prefix), "{script}");
+
+	let (_, without) = http_get(chat_surface::WORKER_BOOTSTRAP_PATH, None).await?;
+	assert!(without.starts_with("HTTP/1.1 404 Not Found"), "{without}");
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_chat_page_boots_the_worker_only_when_a_bundle_is_configured() -> Result<()> {
+	let bundle = tempfile::NamedTempFile::new()?;
+	std::fs::write(bundle.path(), "export {};")?;
+	let (_configured_chat, configured) = dev_page(Some(bundle.path().to_path_buf())).await?;
+	let configured = Some(configured);
+
+	let (_, page) = http_get(chat_surface::PAGE_PATH, configured.clone()).await?;
+	assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
+	assert!(page.contains("Content-Type: text/html; charset=utf-8"));
+	assert!(!page.contains("<!--WORKER_BOOT-->"));
+	assert!(page.contains(r#"<script type="module" src="/worker/index.js"></script>"#));
+	let (_, served) = http_get(chat_surface::WORKER_BUNDLE_PATH, configured).await?;
+	assert!(served.starts_with("HTTP/1.1 200 OK\r\n"), "{served}");
+	assert!(served.ends_with("\r\n\r\nexport {};"), "{served}");
+
+	let (_bare_chat, bare_page) = dev_page(None).await?;
+	let (_, bare) = http_get(chat_surface::PAGE_PATH, Some(bare_page.clone())).await?;
+	assert!(bare.starts_with("HTTP/1.1 200 OK\r\n"), "{bare}");
+	assert!(!bare.contains("<!--WORKER_BOOT-->"));
+	assert!(!bare.contains("/worker/index.js\"></script>"));
+	let (_, missing) = http_get(chat_surface::WORKER_BUNDLE_PATH, Some(bare_page)).await?;
+	assert!(missing.starts_with("HTTP/1.1 404 Not Found"), "{missing}");
+	assert!(missing.contains("--worker-bundle"), "{missing}");
+
+	let (_, no_surface) = http_get(chat_surface::PAGE_PATH, None).await?;
+	assert!(no_surface.starts_with("HTTP/1.1 404 Not Found"), "{no_surface}");
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_chat_socket_opens_with_a_snapshot() -> Result<()> {
+	let (chat, page) = dev_page(None).await?;
+	let host =
+		signing_host(Spawner::new(tokio::runtime::Handle::current()), Some(chat.platform()))?;
+	let _session = page.install(&host)?;
+	let (address, server) =
+		start_tcp_server_with(Arc::new(UnusedRuntimeFactory), Some(page)).await?;
+	let stream = TcpStream::connect(address).await?;
+	let (mut websocket, _) = client_async(format!("ws://{address}/chat/ws"), stream).await?;
+
+	let Some(Ok(Message::Text(first))) = websocket.next().await else {
+		panic!("the surface speaks first");
+	};
+	let snapshot: serde_json::Value = serde_json::from_str(&first)?;
+	assert_eq!(
+		snapshot,
+		serde_json::json!({
+			"kind": "snapshot",
+			"productId": "localhost:3000",
+			"peer": "native",
+			"worker": {"configured": false, "connected": 0},
+			"rooms": [],
+			"messages": [],
+		})
+	);
+	drop(websocket);
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
 }
 
 /// A sink that records nothing: these tests are about the decorator's

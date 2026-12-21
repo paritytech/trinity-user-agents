@@ -1,6 +1,6 @@
 //! The open screen of one room whose product keeps its messages.
 
-use core::{fmt, mem, pin::pin, time::Duration};
+use core::{fmt, mem, pin::pin, task::Poll, time::Duration};
 use std::{
 	collections::{BTreeSet, VecDeque},
 	sync::{
@@ -12,12 +12,12 @@ use std::{
 use futures::{
 	StreamExt,
 	channel::mpsc,
-	future::{self, Either},
+	future::{self, BoxFuture, Either},
 };
 use tokio::sync::watch;
 use tracing::warn;
 use truapi::{
-	CallError, CancellationToken,
+	CallError, CancellationToken, ProductId,
 	latest::{
 		ChatFeedUpdate, ChatMessage, ChatMessageBody, ChatPageAnchor, ChatReactionDetail,
 		ChatUserAction, ProductChatMessagesQueryRequest, ProductChatQueryError,
@@ -28,12 +28,15 @@ use truapi::{
 
 use super::{
 	NewerStep, ProductRoomActionAnswer, ProductRoomEvent, ProductRoomHub, ProductRoomKey,
-	ProductRoomLink, ProductRoomPageAnswer, ProductRoomWindow, SeenMark, WindowLimits,
-	WindowMessage, WindowUndo,
+	ProductRoomLink, ProductRoomPageAnswer, ProductRoomReactionsAnswer, ProductRoomWindow,
+	SeenMark, WindowLimits, WindowMessage, WindowUndo,
 };
 use crate::{
 	NativeSubscription, Spawner,
-	chat_store::{ChatStoreError, OperationError, SqliteChatStore, dao, outbox::WindowInput},
+	chat_store::{
+		ChatStoreError, OperationError, SqliteChatStore, dao,
+		outbox::{self, WindowInput},
+	},
 	host_internal::chat_store::UserActionStore,
 	host_logic::chat_rooms::{
 		ChatOutboxEntry, ChatOutboxShown, ChatOutboxStatus, ChatUserActionVerdict,
@@ -170,6 +173,59 @@ pub enum NativeProductRoomReactions {
 	NotAvailable,
 	/// The product did not answer.
 	Failed,
+}
+
+impl NativeProductRoomReactions {
+	fn from_answer(room_id: &str, answer: ProductRoomReactionsAnswer) -> Self {
+		match answer {
+			Ok(answer) => Self::Reactions { reactions: answer.reactions },
+			Err(CallError::Domain(_)) => Self::NotAvailable,
+			Err(error) => {
+				warn!(%room_id, error = ?error, "the product did not say who reacted");
+				Self::Failed
+			},
+		}
+	}
+}
+
+impl SqliteChatStore {
+	/// Ask a ready Worker who reacted in either kind of room.
+	///
+	/// The query belongs to the current owner and signed-in session. It is
+	/// unavailable without either, or if the room did not request details.
+	pub fn query_reactions(
+		&self,
+		product_id: &ProductId,
+		request: ProductChatReactionsQueryRequest,
+	) -> BoxFuture<'static, NativeProductRoomReactions> {
+		let hub = self.product_rooms();
+		let (Some(link), Some((binding, session))) = (hub.link(), outbox::query_lifetime(self))
+		else {
+			return Box::pin(future::ready(NativeProductRoomReactions::NotAvailable));
+		};
+		let room_id = request.room_id.clone();
+		let mut query = link.reactions(product_id, request);
+		Box::pin(async move {
+			let current = || {
+				!session.is_cancelled() &&
+					!hub.ended() && binding.upgrade().is_some_and(|binding| binding.is_current())
+			};
+			let guarded = future::poll_fn(|cx| {
+				if !current() {
+					return Poll::Ready(Err(CallError::Unsupported));
+				}
+				query.as_mut().poll(cx)
+			});
+			match future::select(pin!(hub.wait_for_end()), guarded).await {
+				Either::Right((answer, _))
+					if current() && !matches!(answer, Err(CallError::Unsupported)) =>
+				{
+					NativeProductRoomReactions::from_answer(&room_id, answer)
+				},
+				_ => NativeProductRoomReactions::NotAvailable,
+			}
+		})
+	}
 }
 
 /// Hears what the open screen of a product room shows.
@@ -1059,18 +1115,13 @@ impl ProductRoomSession {
 		};
 		let request =
 			ProductChatReactionsQueryRequest { room_id: self.key.room_id.clone(), message_id };
-		match self
+		let answer = self
 			.request(current.0, || self.link.reactions(&self.key.product_id, request))
-			.await
-		{
-			_ if self.current() != Some(current) => NativeProductRoomReactions::NotAvailable,
-			Ok(answer) => NativeProductRoomReactions::Reactions { reactions: answer.reactions },
-			Err(CallError::Domain(_)) => NativeProductRoomReactions::NotAvailable,
-			Err(error) => {
-				warn!(room_id = %self.key.room_id, error = ?error, "the product did not say who reacted");
-				NativeProductRoomReactions::Failed
-			},
+			.await;
+		if self.current() != Some(current) {
+			return NativeProductRoomReactions::NotAvailable;
 		}
+		NativeProductRoomReactions::from_answer(&self.key.room_id, answer)
 	}
 
 	async fn delete(&self, message_id: &str) -> NativeProductRoomActionOutcome {

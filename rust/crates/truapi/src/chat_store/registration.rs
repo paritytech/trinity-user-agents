@@ -10,9 +10,10 @@ use rusqlite::params;
 use tokio::sync::watch;
 
 use super::{
-	ChatRoutes, ChatStoreError, PendingChatUserAction, ProductRoomHub, ProductRoomKey,
-	ProductRoomRoutes, RegisteredRoom, SqliteChatStore, UserActionOrigin, UserActionOwner,
-	UserActionRegistration, UserActionSink, dao, database,
+	ChatRoutes, ChatStoreError, NativeProductRoom, NativeProductRoomObserver,
+	PendingChatUserAction, ProductRoomHub, ProductRoomKey, ProductRoomRoutes, RegisteredRoom,
+	SqliteChatStore, UserActionOrigin, UserActionOwner, UserActionRegistration, UserActionSink,
+	dao, database, product_rooms,
 };
 use crate::{
 	CancellationToken, ProductId,
@@ -88,6 +89,60 @@ impl SqliteChatStore {
 			return Arc::default();
 		}
 		routes.product_rooms.hub()
+	}
+
+	/// End a host's chat connections when it loses ownership of the store.
+	///
+	/// The token spans logins. An obsolete Worker cannot watch a new owner's token.
+	pub fn owner_retired(&self) -> CancellationToken {
+		let routes = self.lock_routes();
+		if let Some(id) = self.worker_owner &&
+			routes.owner.as_ref().is_none_or(|owner| owner.id != id)
+		{
+			let retired = CancellationToken::default();
+			retired.cancel();
+			return retired;
+		}
+		routes.product_rooms.retired().clone()
+	}
+
+	/// Accept rooms that ask this Rust host to show who reacted.
+	///
+	/// Opt in before sharing the store. This does not change which side
+	/// stores messages or which configurations other hosts accept.
+	#[must_use]
+	pub fn with_reaction_details(mut self) -> Self {
+		self.room_support.reaction_details = true;
+		self
+	}
+
+	/// Open the screen of the room `room_id` of `product_id`, whose product
+	/// keeps its messages, as [`super::NativeChatStore::open_product_room`] does, for
+	/// a Rust host that holds the store itself.
+	pub async fn open_product_room(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+		observer: Arc<dyn NativeProductRoomObserver>,
+	) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.to_owned() };
+		product_rooms::open_product_room(self, key, observer).await
+	}
+
+	/// End a screen when its room is deleted or declared again.
+	///
+	/// Capture the declaration before reading the room. Reusing its id does
+	/// not extend this lifetime, even if the configuration is identical.
+	pub fn room_declaration_ended(
+		&self,
+		product_id: &ProductId,
+		room_id: &str,
+	) -> BoxFuture<'static, ()> {
+		let declaration = self.product_declaration(product_id, room_id);
+		async move {
+			declaration.cancelled().await;
+		}
+		.boxed()
 	}
 
 	/// Hand every user action the store makes from now on to `sink`, and

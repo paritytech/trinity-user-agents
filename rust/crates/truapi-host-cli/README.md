@@ -263,6 +263,165 @@ when the current account exhausts Statement Store slots and no saved pairing
 depends on its identity. A full period replaces the oldest slot past the runtime's
 replacement cooldown, so rotation only happens when no slot is replaceable.
 
+#### Chat workers
+
+A chat product ships a headless worker beside its app, and on a phone the
+worker talks to people through Chat. `dev` plays that phone too. It serves Chat
+from a chat store of the core, as iOS and Android do, created empty for the run
+and removed when it ends. An `App` connection is still refused Chat by the
+core, so the app is unaffected. Point `--worker-bundle` at the worker's built
+ESM file and open the chat page the CLI prints:
+
+```bash
+truapi-host dev --worker-bundle apps/worker/dist-dev/index.js -- yarn dev
+# Chat surface: http://127.0.0.1:9955/chat
+```
+
+The frame port then also serves:
+
+| Route                      | What                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `GET /chat`                | The chat page. It boots the worker from the two routes below when a bundle is configured.                                 |
+| `GET /worker/bootstrap.js` | The bridge script, pointed at `/worker`.                                                                                  |
+| `GET /worker/index.js`     | The bundle, read from disk on every request so a `vite build --watch` output is always current. A 404 when it is missing. |
+| `WS /worker`               | A product frame socket for the same product and session, opened as the core's `Worker` (see below).                       |
+| `WS /chat/ws`              | The page's view of the chat, as JSON text frames.                                                                         |
+
+The newest page starts the worker. Its bridge gets a page-specific `/worker`
+URL so a displaced tab cannot reconnect and replace it. Reload the page to
+restart the worker. The connection holds the worker open in the core. The
+header shows the connection count and the core's state: `Pending` until the
+handshake succeeds, then `Running`. When the connection closes, the worker
+returns to `Idle` unless another consumer, such as an open room, still needs
+it. In that case the core waits for a new connection.
+
+The page subscribes to `SqliteChatStore::observe_revisions` before reading
+its snapshot. Commits from the worker, page or core outbox refresh the
+view. A burst can produce one update. The CLI sends the room list when it
+changes and reports individual message changes. Product-kept rooms use the
+core's open window for message updates. The page and worker disconnect when
+the runtime loses the store. A change of signing session also closes the
+page socket. Deleting or redeclaring a room ends the open screen and pending
+lookups, even if the product reuses the same room ID.
+
+Only `dev` opts into `SqliteChatStore::with_reaction_details`. In either
+storage mode, **Who reacted** asks the ready worker for the current room
+and session. This does not enable `reactionDetails` on iOS or Android.
+
+The page is the chat screen of a phone, drawn from what the store keeps for the
+product that `dev` serves:
+
+- **Chat list.** Each room with its name, icon and description, in the order
+  the core gives a phone: pinned rooms first, then newest first. The line is
+  an activity such as "Ben is typing", a newer reaction, the message the
+  product's preview names, or the newest message the store holds ("You: " for
+  your own). A heart marks unseen reactions. The badge is the one the product
+  declared, or the count of unread messages.
+- **Room.** `Text` and `RichText` (plain text with its links, and media as
+  their HOP file, which the page does not claim), an `Event` as a centred line,
+  a `Call` and a `Payment` as one line each, and a `Custom` body by its `alt`.
+  Messages show "edited", status ticks, reactions (yours highlighted, click to
+  toggle) and a reply quote that jumps to its message. A room with no messages
+  shows the empty-room text of the product.
+- **Menus.** The message menu has Copy, Reply, Edit for your own text and
+  React. In a product-sourced room it also has Delete for your own message.
+  **Who reacted** asks the worker for details in either kind of room when
+  the room declares `reactionDetails`. The answer belongs to the current
+  signed-in session. This option is specific to the CLI, not mobile hosts.
+- **Footer.** `TextInput`, `Empty`, or a docked `Card`, which the page shows
+  as no input.
+
+In a host-stored room the product registered with
+`chat.registerUserActions()`, the core sends your message, edit, reaction or
+`Seen` to the worker as a `userAction`, and your message stays `Preparing`
+until the worker answers. A refusal fails the message or undoes the change,
+and the page shows the reason the product gave while the room is open. In
+other host-stored rooms, the store keeps your change and the page sends your
+message to every live worker as `MessagePosted` on `chat.actionSubscribe()`,
+with peer `native`. `?room=<id>` opens a room as soon as the product declares it.
+
+For a `productSource` room, the core requests pages from the worker and the
+browser shows the resulting messages in order. Scroll to either end or use the
+buttons there to load another page. A failed page offers Retry. Click a reply
+quote to load and show its message. If the quoted message is unavailable,
+the composer keeps your text. Pending sends appear at the newest end of the
+window. Your edits and reactions show at once and are undone when the worker
+refuses them. The page shows the reason of a refusal, and says so when the
+host cannot tell whether the worker took an action. When the worker does not
+answer, the room keeps the messages on screen and offers to ask again. These
+rooms need no `chat.registerUserActions()`.
+
+The core dispatches outbox messages for the signed-in account. If the user
+signs out, a registered room cannot fall back to `MessagePosted`. For a
+failed send, the message menu offers **Discard** and, when
+applicable, **Retry** (same ID after the core gave up) or **Send as new**
+(new ID for stale text after the room changed). A refusal shows the app's
+reason if it gave one. The CLI does not run a sender or infer delivery from
+the absence of an outbox entry.
+
+The store keeps what a chat store of the core keeps. It refuses a
+first-version `Actions`, `RichText`, `File` or reaction message from the
+product, so the page draws no action buttons, and it sends no
+`ActionTriggered` or `Command` to the worker.
+
+Set `TRUAPI_CHAT_LOG=<file>` to have `dev` write what the store took from the
+core (rooms, bots, messages, declarations and feed updates) and the messages
+you send from the page, one JSON object per line. Each line names the product
+it belongs to. A request the store refused is not written. For product rooms,
+an accepted send is logged with `messageId: null` because the core returns an
+outcome, not an ID. Acceptance can mean queued, not delivered. Without the
+variable, `dev` writes no such file.
+
+The worker runs as a module script in the page, so its console is the page's.
+The **Logs** pane shows it: every line levelled from its `[INF]`/`[WRN]`/`[ERR]`
+tag, filtered by substring, following the tail unless paused. Rooms, chat and
+log are each a pane to show, hide or resize from the header, and the layout is
+remembered across reloads.
+
+On `/chat/ws` the host sends a `snapshot` (the rooms with their declarations
+and chat list row, and their messages) first, then `rooms` when a room or the
+list changes, `message` or `messageDeleted` as messages change, `refusal` for
+the room the page opened, `window` for an open room whose product keeps its
+messages, `roomClosed` when the open room is redeclared or deleted, `workers`
+whenever a worker connects or disconnects, and `workerState` as the core's
+state of the Worker changes. The page sends one operation per thing a person
+does: `post` (with an optional `replyTo`), `edit`, `react`, `seen`, and `open`
+for the room on screen. Both kinds of room accept `reactions` for a room
+that declares details, plus `retry`, `sendAsNew` and `discard` with `roomId`
+and `messageId`. For these outbox actions the answer's `applied` is false if
+the choice no longer applies. An open product-sourced room also accepts
+`older`, `newer`, `jump`, `reload` and `delete`. Each operation
+but `open` carries the page's `reqId`, and so does its `answer`. In a room the
+host stores, the answer of a post or an edit carries the stored message, and
+the answer of a post also the `route` the store chose; a post the host sends
+itself also carries the number of workers that took it, where 0 means none is
+connected. In a room whose product keeps its messages, a message action
+carries its `outcome` (`Done`, `Refused` with the reason, `QuoteUnavailable`
+or `Unknown`). `Done` does not mean delivered. A
+refusal of the host is an `error` with the same `reqId`. Without
+`--worker-bundle` the page still shows the chat, but no worker serves it.
+Other host modes serve none of these routes, and every plain HTTP route
+refuses a peer that is not on this machine.
+
+With `--execution-kind worker`, `signing-host` and `pairing-host` use an
+in-memory chat host. Each product can configure its rooms, set metadata,
+footers and previews, update the feed and delete rooms. A change of storage
+mode clears the room's history and preview. Product-sourced updates leave
+no local history. Neither role serves the browser page.
+
+To test the page on macOS, use a checkout build (`make headless`), the
+Playground's local dependencies and Playwright Chromium. From the repo root,
+run `node scripts/cli-chat-e2e.mjs` with Node 22.13 or newer and Bun. The test
+uses `sandbox-exec` to restrict network access to loopback, builds the
+Playground Worker, and checks `!echo`, receipts, quotes and room isolation
+with a scripted local peer. It uses a public test mnemonic and prints the
+temporary directory that holds the isolated state. Set `CHROMIUM_PATH` to
+use a local Chromium executable. Add `--product` for a product-kept room,
+`--log` to check the transcript or `--retry` to stop the local relay and
+retry the failed send under the same ID. Run with `--reactions` separately
+to check **Who reacted** in both kinds of room with a test Worker that
+declares `reactionDetails`.
+
 ### Interactive terminal UI
 
 In a TTY, both hosts open the same scrollable transcript above a single command

@@ -93,6 +93,15 @@ pub struct ChatOutboxSession {
 	delivery: OnceLock<Arc<NativeSubscription>>,
 }
 
+/// The signed-in session that may receive an answer to a room query.
+pub fn query_lifetime(
+	store: &SqliteChatStore,
+) -> Option<(Weak<ChatOutboxSession>, CancellationToken)> {
+	let binding = store.lock_routes().outbox_session.as_ref()?.upgrade()?;
+	let lifetime = binding.session.lifetime()?;
+	Some((Arc::downgrade(&binding), lifetime))
+}
+
 impl ChatOutboxSession {
 	/// Whether this runtime still owns the store's outbox.
 	pub fn is_current(self: &Arc<Self>) -> bool {

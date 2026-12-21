@@ -71,6 +71,17 @@ impl SqliteChatStore {
 	pub async fn commit_revision(&self) -> Result<u64, ChatStoreError> {
 		self.read(commit_revision_in).await
 	}
+
+	/// Observe the current chat revision and later commits through this database handle.
+	///
+	/// The first poll subscribes before reading. Bursts can coalesce into one
+	/// revision. Read failures yield an error; closing the database ends the stream.
+	#[must_use = "poll the stream to subscribe to chat revisions"]
+	pub fn observe_revisions(&self) -> BoxStream<'static, Result<u64, DbError>> {
+		self.shared.db.observe(COMMIT_REVISION, |statement| {
+			statement.query_row([], |row| row.get::<_, i64>(0)).map(dao::to_u64)
+		})
+	}
 }
 
 /// Run a chat write in one transaction.
@@ -107,17 +118,6 @@ pub async fn complete_write<T: Send + 'static>(
 		}
 	});
 	result.await.map_err(|_| OperationError::WriteInterrupted)?
-}
-
-/// Observe the current chat revision and later commits through this database handle.
-///
-/// The first poll subscribes before reading. Bursts can coalesce into one
-/// revision. Read failures yield an error; closing the database ends the stream.
-#[must_use = "poll the stream to subscribe to chat revisions"]
-pub fn observe_revisions(store: &SqliteChatStore) -> BoxStream<'static, Result<u64, DbError>> {
-	store.shared.db.observe(COMMIT_REVISION, |statement| {
-		statement.query_row([], |row| row.get::<_, i64>(0)).map(dao::to_u64)
-	})
 }
 
 const COMMIT_REVISION: &str = r#"
