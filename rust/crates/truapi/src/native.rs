@@ -54,7 +54,8 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
+	NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -121,6 +122,34 @@ impl Stack {
 	/// serves it: `game.paseo` on a `paseo` stack for `game.dot.li`.
 	pub fn parse_product_share_host(&self, input: String) -> Option<ProductId> {
 		ProductId::from_share_host(&input).and_then(|product_id| self.served_id(&product_id).ok())
+	}
+
+	/// The network suffix that personhood proof contexts are built from: the
+	/// bytes of this stack's TLD, `paseo` on Paseo.
+	///
+	/// The core refuses any later copy of the stack that changes its TLD, so
+	/// every runtime built on this stack has the same suffix.
+	pub fn network_suffix(&self) -> Vec<u8> {
+		self.tld().as_bytes().to_vec()
+	}
+
+	/// A product link under a TLD this stack accepts, naming its product by the
+	/// id the stack serves it under: `game.dot.li` on a `paseo` stack links to
+	/// `game.paseo`.
+	///
+	/// `None` when `input` is not one: a scheme other than `http`, `https`,
+	/// `polkadot` or `polkadotapp`, a port or user info, or a host that names
+	/// no product under those TLDs.
+	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
+		ProductLink::parse_served(&input, self)
+	}
+
+	/// The id of the product called `name` under this stack's TLD.
+	///
+	/// Fails when `name` is not dot-separated DNS labels, is `localhost`, or
+	/// makes an id longer than [`crate::PRODUCT_ID_MAX_BYTES`].
+	pub fn product_id_from_name(&self, name: String) -> Result<ProductId, ProductIdError> {
+		ProductId::from_name(&name, self.tld())
 	}
 
 	/// Share domains of the TLDs this stack accepts product names under.
