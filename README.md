@@ -675,8 +675,13 @@ Rust declares the 25 keys in `CoreRemoteConfig`. Each holds a boolean,
 a whole number or text. The iOS and Android apps open one in-memory
 `CoreRemoteConfigStore` before the runtime starts. Debug builds restore
 device overrides, then both apps forward the activated Firebase values.
-A synchronous read returns the override, the Firebase value or the key's
-default, in that order. Remote Config never opens SQLite.
+A synchronous read uses only Rust's in-memory table. It returns the override,
+the Firebase value or the key's default, in that order.
+
+After the first successful sync, both apps listen for Firebase updates.
+The SDK fetches the changes. Each app activates them and sends Rust all
+the declared keys that Firebase holds. A missing or malformed value clears
+that key's Firebase value. An override stays in effect until you clear it.
 
 Rust saves the overrides together in one host storage slot backed by
 UserDefaults on iOS and EncryptedPreferences on Android. Builds without

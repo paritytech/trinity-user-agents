@@ -105,5 +105,11 @@ final class MockChainRegistry: ChainRegistryProtocol, @unchecked Sendable {
 
     func subscribeChainState(_: ConnectionStateSubscription, chainId _: ChainModel.Id) {}
     func unsubscribeChainState(_: ConnectionStateSubscription, chainId _: ChainModel.Id) {}
-    func syncUp() {}
+    private var storedSyncCount = 0
+
+    var syncCount: Int { mutex.withLock { storedSyncCount } }
+
+    func syncUp() {
+        mutex.withLock { storedSyncCount += 1 }
+    }
 }

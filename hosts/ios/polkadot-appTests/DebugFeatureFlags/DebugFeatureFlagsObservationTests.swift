@@ -83,7 +83,7 @@ struct DebugFeatureFlagsObservationTests {
         #expect(owner == nil)
     }
 
-    private final class RecordingPresenter: DebugFeatureFlagsInteractorOutputProtocol {
+    final class RecordingPresenter: DebugFeatureFlagsInteractorOutputProtocol {
         let updates = AsyncStream<[CoreRemoteConfigState]>.makeStream()
 
         func didReceive(states: [CoreRemoteConfigState]) {
@@ -94,7 +94,7 @@ struct DebugFeatureFlagsObservationTests {
         func didReceive(firebaseInstallationId _: String) {}
     }
 
-    private final class InstallationInfo: FirebaseInstallationInfoProviding {
+    final class InstallationInfo: FirebaseInstallationInfoProviding {
         let environment = "test"
 
         func firebaseInstallationId() async throws -> String { "test" }

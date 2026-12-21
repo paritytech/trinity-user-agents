@@ -187,6 +187,12 @@ when it is written exactly as `true` or `false`, and a number only when it is a
 whole number. A value of the wrong type reads like an absent key: off, `0` or
 empty text.
 
+After the first successful sync, the app activates every update the Firebase
+SDK fetches in real time. For example, changing only `materials_enabled`
+updates the open debug list. A change to the minimum build reaches the
+update prompt. The app also fetches at launch and on returning to the
+foreground at least an hour after the last scheduled fetch.
+
 **Remote Config on a device.** Debug, DevCI, nightly and safetynet builds have a
 Remote Config screen in the debug menu, which a shake opens. It lists every key
 the core declares, including the ones only Android reads, with the value in

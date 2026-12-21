@@ -6,7 +6,7 @@ import Foundation
 //   symbol, iconSquareUrl, iconWideUrl }, app_sharing_url, funding_config { providers },
 //   app_update_minimum_build_ios, app_update_latest_build_ios, app_update_url_ios
 // Each field nil (or empty) if the corresponding key is missing or empty.
-struct RemoteAppConfig {
+struct RemoteAppConfig: Equatable {
     let identityBackendUrl: URL?
     let ipfsGatewayUrl: URL?
     let dotNsResolver: String?

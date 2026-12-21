@@ -18,8 +18,37 @@ extension RemoteConfigDelegate {
     func remoteConfig(appVersionDidChange _: Result<String, Error>) {}
 }
 
+protocol FirebaseConfigSource {
+    func setCustomSignals(_ customSignals: [String: CustomSignalValue?]) async throws
+    func fetchAndActivate() async throws -> RemoteConfigFetchAndActivateStatus
+    func activate() async throws -> Bool
+    func stringValue(forKey key: String) -> String?
+    func listenForUpdates(_ onUpdate: @escaping @Sendable () async -> Void) -> ConfigUpdateListenerRegistration
+}
+
+extension FirebaseRemoteConfig.RemoteConfig: FirebaseConfigSource {
+    func stringValue(forKey key: String) -> String? {
+        let value = self[key]
+        return value.source == .static ? nil : value.stringValue
+    }
+
+    func listenForUpdates(_ onUpdate: @escaping @Sendable () async -> Void) -> ConfigUpdateListenerRegistration {
+        addOnConfigUpdateListener { update, error in
+            if let error {
+                Logger.shared.warning("Remote Config update listener failed: \(error.localizedDescription)")
+                return
+            }
+            guard update != nil else { return }
+            Task { await onUpdate() }
+        }
+    }
+}
+
 final class FirebaseApplicationService: RemoteConfigManaging {
-    static let shared = FirebaseApplicationService(coreRemoteConfig: .open(storage: overrideStorage))
+    static let shared = FirebaseApplicationService(
+        coreRemoteConfig: .open(storage: overrideStorage),
+        remoteConfig: makeRemoteConfig()
+    )
 
     #if TESTNET_FEATURE
         private static let overrideStorage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage())
@@ -29,8 +58,8 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     // MARK: Properties
 
-    private let remoteConfig: FirebaseRemoteConfig.RemoteConfig
-    private var appUpdateListener: ConfigUpdateListenerRegistration?
+    private let remoteConfig: FirebaseConfigSource
+    private var updateListener: ConfigUpdateListenerRegistration?
 
     weak var delegate: (any RemoteConfigDelegate)?
     private let logger: LoggerProtocol = Logger.shared
@@ -38,30 +67,19 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     // MARK: Initial methods
 
-    private init(coreRemoteConfig: CoreRemoteConfigStore) {
+    init(coreRemoteConfig: CoreRemoteConfigStore, remoteConfig: FirebaseConfigSource) {
         self.coreRemoteConfig = coreRemoteConfig
-
-        #if DEBUG
-            var args = ProcessInfo.processInfo.arguments
-            args.append("-FIRDebugEnabled")
-            ProcessInfo.processInfo.setValue(args, forKey: "arguments")
-            FirebaseConfiguration.shared.setLoggerLevel(.info)
-        #else
-            var args = ProcessInfo.processInfo.arguments
-            args.append("-FIRDebugDisabled")
-            ProcessInfo.processInfo.setValue(args, forKey: "arguments")
-        #endif
-
-        FirebaseApp.configure()
-        remoteConfig = FirebaseRemoteConfig.RemoteConfig.remoteConfig()
-
-        configurationRemoteConfigSettings()
+        self.remoteConfig = remoteConfig
 
         // Hosted unit tests build this from Swift Testing's thread pool while every other pool thread waits
         // for it. Firebase then gets no thread to finish loading its cache, and each read waits out its timeout.
         if !isUnitTesting {
             forwardRemoteValues()
         }
+    }
+
+    deinit {
+        updateListener?.remove()
     }
 
     // MARK: Public methods
@@ -120,19 +138,15 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         )
     }
 
-    /// Remote Config pushes template changes to running apps, so a lowered minimum unblocks testers without a
-    /// restart.
-    func listenForAppUpdateChanges(_ onChange: @escaping @Sendable () -> Void) {
-        let appUpdateKeys: [CoreRemoteConfig] = [.appUpdateMinimumBuildIos, .appUpdateLatestBuildIos, .appUpdateUrlIos]
-        let keys = Set(coreRemoteConfig.states().filter { appUpdateKeys.contains($0.key) }.map(\.name))
-        appUpdateListener = remoteConfig.addOnConfigUpdateListener { [logger] update, error in
-            if let error {
-                logger.warning("Remote Config update listener failed: \(error.localizedDescription)")
-                return
-            }
-            guard let update, !update.updatedKeys.isDisjoint(with: keys) else { return }
-            onChange()
-        }
+    func listenForUpdates(_ onUpdate: @escaping @Sendable () async -> Void) {
+        guard updateListener == nil else { return }
+        updateListener = remoteConfig.listenForUpdates(onUpdate)
+    }
+
+    func activateRemoteConfig() async throws -> Bool {
+        guard try await remoteConfig.activate() else { return false }
+        forwardRemoteValues()
+        return true
     }
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig {
@@ -150,11 +164,25 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 private extension FirebaseApplicationService {
     // MARK: Private methods
 
-    private func configurationRemoteConfigSettings() {
+    static func makeRemoteConfig() -> FirebaseRemoteConfig.RemoteConfig {
+        #if DEBUG
+            var args = ProcessInfo.processInfo.arguments
+            args.append("-FIRDebugEnabled")
+            ProcessInfo.processInfo.setValue(args, forKey: "arguments")
+            FirebaseConfiguration.shared.setLoggerLevel(.info)
+        #else
+            var args = ProcessInfo.processInfo.arguments
+            args.append("-FIRDebugDisabled")
+            ProcessInfo.processInfo.setValue(args, forKey: "arguments")
+        #endif
+
+        FirebaseApp.configure()
+        let remoteConfig = FirebaseRemoteConfig.RemoteConfig.remoteConfig()
         let remoteConfigSettings = RemoteConfigSettings()
         remoteConfigSettings.minimumFetchInterval = .zero
         remoteConfigSettings.fetchTimeout = 10
         remoteConfig.configSettings = remoteConfigSettings
+        return remoteConfig
     }
 
     private func handleRemoteConfigStatus(_ status: RemoteConfigFetchAndActivateStatus) {
@@ -238,10 +266,7 @@ private extension FirebaseApplicationService {
     /// The core keeps these values in memory only, so it gets them when the app starts, from what Firebase
     /// activated on an earlier launch, and again after each activation.
     func forwardRemoteValues() {
-        coreRemoteConfig.forwardRemoteValues { name in
-            let value = remoteConfig[name]
-            return value.source == .static ? nil : value.stringValue
-        }
+        coreRemoteConfig.forwardRemoteValues(remoteConfig.stringValue(forKey:))
     }
 
     func dotNsResolverAddress() -> String? {

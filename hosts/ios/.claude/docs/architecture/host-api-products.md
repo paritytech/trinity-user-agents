@@ -152,6 +152,10 @@ Rules:
    Firebase forwards its activated values before the service returns and after each activation.
    It sends only the keys in `states()` that Firebase holds. Hosted unit tests skip the initial
    forward because the Swift Testing pool can starve the thread loading the Firebase cache.
+   After the first successful sync, `FirebaseFacade` activates every real-time update the SDK
+   fetches. It serializes activations with scheduled fetches. The first valid app configuration
+   starts chain sync. Subsequent live updates resync the registry only when the effective
+   `chains_v2` value changes.
    App code reads each `CoreRemoteConfig` case through `CoreRemoteConfigStoreProtocol`
    (`isOn`, `number`, `text`). The debug menu observes Rust changes. Clearing overrides and
    factory reset both call `clearOverrides()` so the current process also drops its overrides.
