@@ -233,7 +233,7 @@ fn a_foreign_target_is_dropped_from_the_ledger() {
 		other_wallet.track_statement_renewal_targets(vec![device]).await.unwrap();
 		wallet.track_statement_renewal_targets(vec![product("a.dot")]).await.unwrap();
 
-		let (targets, pruned) =
+		let (targets, pruned, _renewed) =
 			wallet.owned_targets(&wallet.current_session().unwrap()).await.unwrap();
 
 		assert_eq!(targets, vec![product("a.dot")]);
@@ -242,7 +242,7 @@ fn a_foreign_target_is_dropped_from_the_ledger() {
 		assert_eq!(pruned, vec!["device".to_string()]);
 		// Dropped, not merely skipped, so the cost is paid once.
 		assert_eq!(
-			read_entries(storage.as_ref()).await.unwrap(),
+			read_ledger(storage.as_ref()).await.unwrap().entries,
 			vec![TrackedStatementRenewalTarget::new(product("a.dot"), owner)]
 		);
 	});
@@ -261,9 +261,9 @@ fn an_all_foreign_ledger_prunes_to_nothing() {
 
 		assert_eq!(
 			wallet.owned_targets(&wallet.current_session().unwrap()).await.unwrap(),
-			(Vec::new(), vec!["device".to_string()])
+			(Vec::new(), vec!["device".to_string()], Vec::new())
 		);
-		assert_eq!(read_entries(storage.as_ref()).await.unwrap(), Vec::new());
+		assert_eq!(read_ledger(storage.as_ref()).await.unwrap().entries, Vec::new());
 	});
 }
 
@@ -276,7 +276,7 @@ fn an_all_owned_ledger_is_not_rewritten() {
 		wallet.track_statement_renewal_targets(vec![product("a.dot")]).await.unwrap();
 		let after_seeding = storage.writes();
 
-		let (targets, _pruned) =
+		let (targets, _pruned, _renewed) =
 			wallet.owned_targets(&wallet.current_session().unwrap()).await.unwrap();
 
 		assert_eq!(targets, vec![product("a.dot")]);
@@ -290,8 +290,9 @@ async fn read_targets(
 	storage: &(impl CoreStorage + ?Sized),
 	owner: [u8; 32],
 ) -> Result<Vec<StatementRenewalTarget>, StatementRenewalError> {
-	Ok(read_entries(storage)
+	Ok(read_ledger(storage)
 		.await?
+		.entries
 		.into_iter()
 		.filter(|entry| entry.is_owned_by(owner))
 		.map(|entry| entry.target)
@@ -452,7 +453,7 @@ fn an_undecodable_ledger_lists_as_empty() {
 fn ledger_rejects_trailing_bytes() {
 	let mut blob = vec![TrackedStatementRenewalTarget::new(product("a.dot"), [1; 32])].encode();
 	blob.push(0xff);
-	assert!(decode_entries(&blob).is_err());
+	assert!(Ledger::from_bytes(&blob).is_err());
 }
 
 #[test]
@@ -486,6 +487,81 @@ fn tracking_over_an_undecodable_ledger_starts_a_fresh_one() {
 
 		assert_eq!(read_targets(storage.as_ref(), owner).await.unwrap(), vec![product("a.dot")]);
 	});
+}
+
+/// With more products than free slots, a fixed or rotating order can leave a
+/// product unrenewed for days in a row and past the grace window.
+#[test]
+fn renewal_puts_wallet_targets_first_then_the_longest_waiting_products() {
+	let device = StatementRenewalTarget::Account { account_id: [1; 32], label: "d".into() };
+	let ledger = [
+		product("a.dot"),
+		StatementRenewalTarget::WalletSso,
+		product("b.dot"),
+		device,
+		product("c.dot"),
+		product("d.dot"),
+	];
+	let targets: Vec<_> = ledger.iter().collect();
+	let renewed = [(ProductId::for_test("a.dot"), 9), (ProductId::for_test("c.dot"), 8)];
+
+	// Wallet, device, then never-renewed b and d in ledger order, then c
+	// (period 8) before a (period 9).
+	assert_eq!(renewal_order(&targets, &renewed), vec![1, 3, 2, 5, 4, 0]);
+}
+
+/// Hosts match outcomes to their ledger by position, so the pass hands them
+/// back in ledger order whatever order it renewed in.
+#[test]
+fn outcomes_return_to_ledger_order() {
+	let order = [1, 3, 2, 0];
+	let renewed_in_order = vec!["b", "d", "c", "a"];
+	assert_eq!(in_ledger_order(&order, renewed_in_order), vec!["a", "b", "c", "d"]);
+}
+
+/// A product that held a slot moves behind the ones still waiting, which is
+/// what makes the order fair across days.
+#[test]
+fn a_renewed_product_is_recorded_and_tracking_keeps_the_record() {
+	let storage = Arc::new(MemStorage::default());
+	let wallet = wallet_for(storage.clone(), 7);
+	let session = wallet.current_session().unwrap();
+	let ledger = [product("a.dot"), product("b.dot"), StatementRenewalTarget::WalletSso];
+	let targets: Vec<_> = ledger.iter().collect();
+	let outcome = |label: &str, status| StatementRenewalOutcome { label: label.into(), status };
+	let outcomes = [
+		outcome("product:a.dot", TargetRenewalStatus::AlreadyAllocated { seq: 0 }),
+		outcome("product:b.dot", TargetRenewalStatus::SkippedExhausted),
+		outcome("wallet-sso", TargetRenewalStatus::Registered { seq: 1, block_hash: "0x".into() }),
+	];
+
+	futures::executor::block_on(async {
+		wallet.track_statement_renewal_targets(ledger.to_vec()).await.unwrap();
+		let products = renewed_products(&targets, &outcomes);
+		assert_eq!(products, vec![ProductId::for_test("a.dot")]);
+		wallet.record_renewed(&session, 7, products.clone()).await.unwrap();
+		let writes = storage.writes();
+		wallet.record_renewed(&session, 7, products).await.unwrap();
+		assert_eq!(storage.writes(), writes, "an unchanged record is not rewritten");
+
+		wallet.track_statement_renewal_targets(vec![product("c.dot")]).await.unwrap();
+		let (_targets, _pruned, renewed) = wallet.owned_targets(&session).await.unwrap();
+		assert_eq!(renewed, vec![(ProductId::for_test("a.dot"), 7)]);
+	});
+}
+
+/// A ledger written without a renewal history still reads, so an upgrade keeps
+/// every promised target.
+#[test]
+fn a_ledger_without_renewal_history_decodes() {
+	let entries = vec![TrackedStatementRenewalTarget::new(product("a.dot"), [1; 32])];
+	assert_eq!(
+		Ledger::from_bytes(&entries.encode()).unwrap(),
+		Ledger { entries: entries.clone(), renewed: Vec::new() }
+	);
+
+	let ledger = Ledger { entries, renewed: vec![(ProductId::for_test("a.dot"), 7)] };
+	assert_eq!(Ledger::from_bytes(&ledger.to_bytes()).unwrap(), ledger);
 }
 
 #[test]
@@ -701,7 +777,7 @@ fn another_networks_target_is_skipped_without_a_warning() {
 			&[target("app.paseo"), target("app.testnet"), target("app.dot")],
 		)
 		.into_iter()
-		.map(|resolved| resolved.label)
+		.map(|(_target, resolved)| resolved.label)
 		.collect();
 	});
 

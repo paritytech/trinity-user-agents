@@ -477,7 +477,7 @@ fn scripted_registration_with(
 			ring: &ring,
 			reuse_existing: true,
 			preselected,
-			protected: &[],
+			allow_eviction: true,
 		},
 	));
 	(outcome, scripted)
@@ -521,7 +521,6 @@ fn pooled_candidates() -> [CollectionCandidate; 2] {
 fn scripted_pooled(
 	responses: Vec<String>,
 	target: [u8; 32],
-	protected: &[(PersonhoodCollection, u32)],
 	allow_eviction: bool,
 ) -> (Result<RegistrationOutcome, StatementAllowanceError>, ScriptedRpc) {
 	let metadata = test_fixtures::people();
@@ -561,7 +560,6 @@ fn scripted_pooled(
 				network_suffix: b"paseo",
 				reuse_existing: true,
 				allow_eviction,
-				protected,
 			},
 		)
 		.await
@@ -574,6 +572,7 @@ fn scripted_pooled_with_submit_error(
 	responses: Vec<String>,
 	target: [u8; 32],
 	submit_error: &str,
+	allow_eviction: bool,
 ) -> Result<RegistrationOutcome, StatementAllowanceError> {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
@@ -583,6 +582,7 @@ fn scripted_pooled_with_submit_error(
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let scripted = ScriptedRpc::new(responses.iter().map(String::as_str).collect::<Vec<_>>());
 	scripted.script_subscription_errors(submit_error, 1);
+	scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted));
 
 	futures::executor::block_on(async {
@@ -611,8 +611,7 @@ fn scripted_pooled_with_submit_error(
 				period: 7,
 				network_suffix: b"paseo",
 				reuse_existing: true,
-				allow_eviction: true,
-				protected: &[],
+				allow_eviction,
 			},
 		)
 		.await
@@ -644,7 +643,7 @@ fn a_full_people_table_falls_back_to_a_free_lite_people_slot() {
 	responses.push("null".to_string());
 	responses.push(occupied(target, 5_000));
 
-	let (outcome, _) = scripted_pooled(responses, target, &[], true);
+	let (outcome, _) = scripted_pooled(responses, target, true);
 
 	let RegistrationOutcome::Registered { seq, collection, .. } =
 		outcome.expect("a free LitePeople slot is registrable")
@@ -664,7 +663,7 @@ fn a_free_people_slot_is_preferred_to_a_free_lite_people_slot() {
 	responses.push("null".to_string());
 	responses.push(occupied(target, 5_000));
 
-	let (outcome, _) = scripted_pooled(responses, target, &[], true);
+	let (outcome, _) = scripted_pooled(responses, target, true);
 
 	let RegistrationOutcome::Registered { collection, .. } =
 		outcome.expect("a free People slot is registrable")
@@ -684,7 +683,7 @@ fn an_allocation_in_lite_people_blocks_a_second_one_in_people() {
 		(0..10).map(|seq| (seq == 3).then(|| occupied(target, 4_000))).collect(),
 	);
 
-	let (outcome, scripted) = scripted_pooled(responses, target, &[], true);
+	let (outcome, scripted) = scripted_pooled(responses, target, true);
 
 	std::assert_matches!(
 		outcome,
@@ -717,7 +716,7 @@ fn eviction_takes_the_globally_oldest_slot_across_collections() {
 	responses.push("null".to_string());
 	responses.push(occupied(target, 10_000_000));
 
-	let (outcome, _) = scripted_pooled(responses, target, &[], true);
+	let (outcome, _) = scripted_pooled(responses, target, true);
 
 	let RegistrationOutcome::Registered { seq, collection, .. } =
 		outcome.expect("an old LitePeople slot is replaceable")
@@ -726,33 +725,6 @@ fn eviction_takes_the_globally_oldest_slot_across_collections() {
 	};
 	assert_eq!(collection, PersonhoodCollection::LitePeople);
 	assert_eq!(seq, 0, "seq 0 is the oldest LitePeople slot");
-}
-
-/// `protected` is per collection: the same `seq` in two collections is two
-/// unrelated slots, so protecting one must leave the other evictable.
-#[test]
-fn protection_does_not_leak_across_collections() {
-	let target = [0x22; 32];
-	// People holds the oldest slots, so the victim should be People seq 0.
-	// LitePeople seq 0 is protected, and that must not shield People seq 0.
-	let mut responses = tables(
-		(0..20).map(|seq| Some(occupied([0x99; 32], 1_000 + seq))).collect(),
-		(0..10).map(|seq| Some(occupied([0x98; 32], 9_000 + seq))).collect(),
-	);
-	responses.push(chain_clock(10_000_000));
-	responses.push("null".to_string());
-	responses.push(occupied(target, 10_000_000));
-
-	let (outcome, _) =
-		scripted_pooled(responses, target, &[(PersonhoodCollection::LitePeople, 0)], true);
-
-	let RegistrationOutcome::Registered { seq, collection, .. } =
-		outcome.expect("People seq 0 is still replaceable")
-	else {
-		panic!("expected a registration");
-	};
-	assert_eq!(collection, PersonhoodCollection::People);
-	assert_eq!(seq, 0, "protecting LitePeople seq 0 must not protect People seq 0");
 }
 
 /// Exhaustion has to name the pooled budget. Reporting one collection's share
@@ -768,7 +740,7 @@ fn exhaustion_names_the_summed_budget() {
 	);
 	responses.push(chain_clock(10_000_000));
 
-	let (outcome, _) = scripted_pooled(responses, target, &[], true);
+	let (outcome, _) = scripted_pooled(responses, target, true);
 
 	let err = outcome.expect_err("a full pool cannot register");
 	std::assert_matches!(
@@ -800,6 +772,7 @@ fn a_refused_takeover_is_named_on_the_pooled_path() {
 		responses,
 		target,
 		"User error: Invalid Transaction (1010)",
+		true,
 	)
 	.unwrap_err();
 
@@ -825,8 +798,8 @@ fn a_pooled_takeover_does_not_evict_a_second_slot_on_retry() {
 	responses.extend((0..20).map(|seq| occupied([0x99; 32], 1_000 + seq)));
 
 	// A duplicate-submit rejection drives the retry.
-	let err =
-		scripted_pooled_with_submit_error(responses, target, "Priority is too low").unwrap_err();
+	let err = scripted_pooled_with_submit_error(responses, target, "Priority is too low", true)
+		.unwrap_err();
 
 	// Exhaustion, not a second eviction, and it names the pooled budget.
 	std::assert_matches!(
@@ -922,9 +895,13 @@ fn a_retry_from_a_free_slot_still_names_the_summed_budget() {
 	responses.push("null".to_string());
 	responses.extend((0..20).map(|_| occupied([0x99; 32], 9_999_999)));
 	responses.push(chain_clock(10_000_000));
+	// The fallback to LitePeople finds it the same.
+	responses.push("null".to_string());
+	responses.extend((0..10).map(|_| occupied([0x98; 32], 9_999_999)));
+	responses.push(chain_clock(10_000_000));
 
-	let err =
-		scripted_pooled_with_submit_error(responses, target, "Priority is too low").unwrap_err();
+	let err = scripted_pooled_with_submit_error(responses, target, "Priority is too low", true)
+		.unwrap_err();
 
 	std::assert_matches!(
 		err,
@@ -936,18 +913,77 @@ fn a_retry_from_a_free_slot_still_names_the_summed_budget() {
 	);
 }
 
+/// Without eviction, a duplicate-submit retry that finds the period full
+/// reports exhaustion. Replacing a slot there would revoke another account's
+/// allowance the caller never agreed to touch.
+#[test]
+fn a_retry_without_eviction_does_not_replace_a_slot() {
+	let target = [0x22; 32];
+	let mut responses = tables((0..20).map(|_| None).collect(), (0..10).map(|_| None).collect());
+	// Ring revision, then the rescan: People is now full, and every slot is
+	// past its replacement cooldown.
+	responses.push("null".to_string());
+	responses.extend((0..20).map(|seq| occupied([0x99; 32], 1_000 + seq)));
+	// The fallback to LitePeople finds it full too.
+	responses.push("null".to_string());
+	responses.extend((0..10).map(|seq| occupied([0x98; 32], 1_000 + seq)));
+
+	let err = scripted_pooled_with_submit_error(responses, target, "Priority is too low", false)
+		.unwrap_err();
+
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
+		"a retry without eviction must report exhaustion: {err:?}"
+	);
+}
+
+/// A retry that finds its collection filled moves on to another that had
+/// room, rather than reporting the pool exhausted.
+#[test]
+fn a_retry_falls_through_to_a_collection_with_room() {
+	let target = [0x22; 32];
+	let mut responses = tables((0..20).map(|_| None).collect(), (0..10).map(|_| None).collect());
+	// The People retry finds the table full.
+	responses.push("null".to_string());
+	responses.extend((0..20).map(|seq| occupied([0x99; 32], 1_000 + seq)));
+	// LitePeople is rescanned and still has seq 0 free.
+	responses.push("null".to_string());
+	responses.extend((0..10).map(|_| "null".to_string()));
+	responses.push(occupied(target, 10_000_000));
+
+	let outcome =
+		scripted_pooled_with_submit_error(responses, target, "Priority is too low", false)
+			.expect("LitePeople had room");
+
+	std::assert_matches!(
+		outcome,
+		RegistrationOutcome::Registered {
+			seq: 0,
+			collection: PersonhoodCollection::LitePeople,
+			..
+		},
+		"unexpected outcome: {outcome:?}"
+	);
+}
+
 /// Connecting a product must not revoke another product's allowance. A full
-/// period is exhaustion, and reclaiming space is the renewal pass's job.
+/// period is exhaustion.
 #[test]
 fn on_demand_allocation_reports_exhaustion_rather_than_evicting() {
 	let target = [0x22; 32];
 	// Everything full and old enough that eviction would succeed if allowed.
-	let responses = tables(
+	let mut responses = tables(
 		(0..20).map(|seq| Some(occupied([0x99; 32], 1_000 + seq))).collect(),
 		(0..10).map(|seq| Some(occupied([0x98; 32], 1_000 + seq))).collect(),
 	);
+	// What a replacement would read next, so an eviction completes and fails
+	// the assertion below rather than running out of script.
+	responses.push(chain_clock(10_000_000));
+	responses.push("null".to_string());
+	responses.push(occupied(target, 10_000_000));
 
-	let (outcome, scripted) = scripted_pooled(responses, target, &[], false);
+	let (outcome, scripted) = scripted_pooled(responses, target, false);
 
 	let err = outcome.expect_err("a full pool cannot allocate without evicting");
 	std::assert_matches!(
@@ -1064,7 +1100,7 @@ fn a_full_table_replaces_the_oldest_replaceable_slot() {
 			ring: &ring,
 			reuse_existing: true,
 			preselected: None,
-			protected: &[],
+			allow_eviction: true,
 		},
 	));
 
@@ -1118,7 +1154,7 @@ fn a_duplicate_submit_retry_does_not_take_over_a_second_slot() {
 			ring: &ring,
 			reuse_existing: true,
 			preselected: None,
-			protected: &[],
+			allow_eviction: true,
 		},
 	))
 	.unwrap_err();
@@ -1167,7 +1203,7 @@ fn a_refused_takeover_is_named() {
 			ring: &ring,
 			reuse_existing: true,
 			preselected: None,
-			protected: &[],
+			allow_eviction: true,
 		},
 	))
 	.unwrap_err();
@@ -1211,7 +1247,7 @@ fn a_full_table_within_the_cooldown_still_fails() {
 			ring: &ring,
 			reuse_existing: true,
 			preselected: None,
-			protected: &[],
+			allow_eviction: true,
 		},
 	))
 	.unwrap_err();

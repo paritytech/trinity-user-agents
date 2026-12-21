@@ -15,9 +15,21 @@ enum TrUAPIActionConfirmationRequest: Equatable, Sendable {
         itemCount: UInt32,
         destination: NftPurseDrainTarget
     )
+    /// Take a Statement Store slot another account holds, with no free slot
+    /// left this period.
+    case statementSlotReplacement(productId: ProductId, holder: StatementSlotOccupant)
     /// Cast or clear the user's Honour vote, or state why it is not
     /// submitted.
     case honour(productId: ProductId, subject: String, action: HonourAction, sheet: HonourSheet)
+}
+
+enum StatementSlotOccupant: Equatable, Sendable {
+    case product(ProductId)
+    /// The wallet's own sign-in account.
+    case wallet
+    /// A fixed account the wallet keeps renewed, such as a paired device's.
+    case trackedAccount(label: String)
+    case unknown
 }
 
 /// Where drained NFT items go.

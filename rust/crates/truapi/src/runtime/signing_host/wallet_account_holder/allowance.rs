@@ -11,7 +11,7 @@ use crate::{
 	chain_runtime::RuntimeFailure,
 	host_internal::sso_messages::OnExistingAllowancePolicy,
 	host_logic::product_account::ProductAccountError,
-	platform::ProductId,
+	platform::{ProductId, StatementSlotReplacementReview, UserConfirmationReview},
 	runtime::{
 		allowances::current_unix_secs,
 		authority::{
@@ -132,6 +132,25 @@ pub(super) struct IssuedGrant {
 	pub grant: AccountGrant,
 	/// Whether the request's end settles the product's debt for it.
 	pub settles: bool,
+}
+
+/// One request for a statement slot: whose it is, the account and period it
+/// is for, and the call and commitment it answers.
+#[derive(Clone, Copy)]
+struct StatementSlotClaim<'a> {
+	session: &'a AuthoritySession,
+	product_id: &'a ProductId,
+	target: &'a [u8; 32],
+	period: u32,
+	reuse_existing: bool,
+	call: &'a CallContext,
+	commitment: &'a Commitment,
+}
+
+/// The account whose slot the runtime lets a claim replace, in a period with
+/// no free slot.
+struct ReplaceableSlot {
+	holder: [u8; 32],
 }
 
 /// A product's statement-store allowance key, and the period it holds a slot in.
@@ -283,6 +302,11 @@ impl WalletAccountHolder {
 	}
 
 	/// Find or register the statement slot `target` holds for this period.
+	///
+	/// A slot another account holds is taken only after the user agrees to it:
+	/// with no free slot left, and one the runtime lets `target` replace, the
+	/// host confirms a [`StatementSlotReplacementReview`] first, and a refusal
+	/// rejects the allocation.
 	async fn ensure_statement_slot(
 		&self,
 		session: &AuthoritySession,
@@ -293,24 +317,89 @@ impl WalletAccountHolder {
 		commitment: &Commitment,
 	) -> Result<u32, AllowanceAllocationError> {
 		use super::allowance_renewal::StatementRenewalTarget;
-		use crate::runtime::statement_allowance::{
-			self, CollectionScanParams, PooledRegistrationParams, allocated_in,
-			collection::PersonhoodCollection, find_including_rings,
-			register_statement_account_pooled, scan_collections,
-		};
+		use crate::runtime::statement_allowance;
 
 		// Test signatures use real keys without claiming on-chain registration.
 		#[cfg(feature = "test-host")]
 		if self.resource_controls.grants_allowances_unchecked() {
 			return Ok(statement_allowance::slot::current_period(current_unix_secs()?));
 		}
+		let period = statement_allowance::slot::current_period(current_unix_secs()?);
+		let claim = StatementSlotClaim {
+			session,
+			product_id,
+			target: &target,
+			period,
+			reuse_existing: matches!(policy, OnExistingAllowancePolicy::Ignore),
+			call,
+			commitment,
+		};
+		if let Some(replaceable) = self.claim_statement_slot(&claim, false).await? {
+			let review =
+				UserConfirmationReview::StatementSlotReplacement(StatementSlotReplacementReview {
+					calling_product_id: product_id.clone(),
+					current_holder: self.statement_slot_holder(session, &replaceable.holder).await,
+				});
+			let confirmed = crate::runtime::until_cancelled(
+				call,
+				self.services.platform.confirm_user_action(review),
+			)
+			.await?
+			.map_err(AuthorityError::ConfirmationFailed)?;
+			if !confirmed {
+				return Err(AuthorityError::Rejected.into());
+			}
+			// The tables may have changed while the prompt was open, so the
+			// second claim scans them again and takes a free slot if one appeared.
+			self.claim_statement_slot(&claim, true).await?;
+		}
+		self.require_current_session(session)?;
+		if let Err(reason) = self
+			.track_statement_renewal_targets_for(
+				session,
+				vec![StatementRenewalTarget::ProductStatementAllowance {
+					product_id: product_id.clone(),
+				}],
+			)
+			.await
+		{
+			warn!(%product_id, %reason, "failed to record statement-store renewal target");
+		}
+		Ok(period)
+	}
+
+	/// Register `claim`'s target in a free slot, or with `replace` in the
+	/// oldest slot the runtime lets it take once none is free.
+	///
+	/// Without `replace`, a period with no free slot answers with the slot a
+	/// replacement would take, when the runtime allows one, and otherwise
+	/// fails as exhausted. Nothing is returned once the target holds a slot.
+	async fn claim_statement_slot(
+		&self,
+		claim: &StatementSlotClaim<'_>,
+		replace: bool,
+	) -> Result<Option<ReplaceableSlot>, AllowanceAllocationError> {
+		use crate::runtime::statement_allowance::{
+			self, CollectionScanParams, PooledRegistrationParams, StatementAllowanceError,
+			allocated_in, collection::PersonhoodCollection, find_including_rings,
+			register_statement_account_pooled, replacement_holder, scan_collections,
+			slot::SlotError,
+		};
+
+		let StatementSlotClaim {
+			session,
+			product_id,
+			target,
+			period,
+			reuse_existing,
+			call,
+			commitment,
+		} = *claim;
 		let client =
 			self.services.statement_store.chain_client("statement-store allowance").await?;
 		let rpc = client.rpc();
 		let chain = self.services.chain_context.get(&client).await?;
 		let network_suffix = self.services.people_network_suffix(&client).await?;
-		let period = statement_allowance::slot::current_period(current_unix_secs()?);
-		let reuse_existing = matches!(policy, OnExistingAllowancePolicy::Ignore);
 
 		// Hold through scan and submission so renewal cannot select the same slot.
 		let _registration = self.renewal.registration_lock().lock().await;
@@ -322,12 +411,7 @@ impl WalletAccountHolder {
 			&chain.metadata,
 			&signer,
 			&PersonhoodCollection::ALL,
-			CollectionScanParams {
-				network_suffix: &network_suffix,
-				period,
-				target: &target,
-				reuse_existing,
-			},
+			CollectionScanParams { network_suffix: &network_suffix, period, target, reuse_existing },
 		)
 		.await?;
 		if let Some((collection, seq)) = allocated_in(&scans) {
@@ -338,7 +422,7 @@ impl WalletAccountHolder {
 				%collection,
 				"statement-store allowance already allocated"
 			);
-			return Ok(period);
+			return Ok(None);
 		}
 
 		// Every ring back to index 0, because a membership that stopped being
@@ -358,7 +442,7 @@ impl WalletAccountHolder {
 		}
 		self.require_current_session(session)?;
 		require_waiting(call)?;
-		let outcome = register_statement_account_pooled(
+		let registered = register_statement_account_pooled(
 			rpc,
 			&chain.metadata,
 			client.extrinsic_target(&self.services.extrinsics),
@@ -366,16 +450,29 @@ impl WalletAccountHolder {
 			&scans,
 			&memberships,
 			PooledRegistrationParams {
-				target: &target,
+				target,
 				period,
 				network_suffix: &network_suffix,
 				reuse_existing,
-				// Only renewal may reclaim slots belonging to its own ledger.
-				allow_eviction: false,
-				protected: &[],
+				allow_eviction: replace,
 			},
 		)
-		.await?;
+		.await;
+		let outcome = match registered {
+			Err(
+				exhausted @ StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
+					..
+				}),
+			) if !replace => {
+				let holder =
+					replacement_holder(rpc, &chain.metadata, &scans, &memberships, target).await?;
+				return match holder {
+					Some(holder) => Ok(Some(ReplaceableSlot { holder })),
+					None => Err(exhausted.into()),
+				};
+			},
+			registered => registered?,
+		};
 		match outcome {
 			statement_allowance::RegistrationOutcome::Registered {
 				block_hash,
@@ -408,19 +505,7 @@ impl WalletAccountHolder {
 				);
 			},
 		}
-		self.require_current_session(session)?;
-		if let Err(reason) = self
-			.track_statement_renewal_targets_for(
-				session,
-				vec![StatementRenewalTarget::ProductStatementAllowance {
-					product_id: product_id.clone(),
-				}],
-			)
-			.await
-		{
-			warn!(%product_id, %reason, "failed to record statement-store renewal target");
-		}
-		Ok(period)
+		Ok(None)
 	}
 
 	/// Issue the product's Bulletin allowance key, with `call` observed as in

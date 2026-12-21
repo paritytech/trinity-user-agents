@@ -1110,6 +1110,12 @@
     <string name="truapi_confirm_value_nft_cheque">A cheque for another user</string>
     <string name="truapi_confirm_value_nft_refund">Back to the sender of a deposited cheque</string>
     <string name="truapi_confirm_value_nft_owner_you">Your account</string>
+    <string name="truapi_confirm_title_statement_slot_replacement">Replace a messaging slot?</string>
+    <string name="truapi_confirm_label_slot_holder">Slot used by</string>
+    <string name="truapi_confirm_label_slot_effect">If you allow</string>
+    <string name="truapi_confirm_value_slot_effect">It cannot post until tomorrow, and anyone reading the chain can tell both accounts are yours.</string>
+    <string name="truapi_confirm_value_slot_holder_wallet">This wallet\'s sign-in</string>
+    <string name="truapi_confirm_value_slot_holder_unknown">Another of your accounts</string>
     <string name="truapi_confirm_title_honour_vote">Cast an Honour vote</string>
     <string name="truapi_confirm_title_honour_clear">Clear an Honour vote</string>
     <string name="truapi_confirm_label_honour_subject">Subject</string>

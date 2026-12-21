@@ -1396,8 +1396,8 @@ the session has no saved pairing, the CLI:
 At most eight rotations are attempted. Explicit mnemonic and explicit account
 modes return the slot error instead of changing identity. A managed session
 with one or more saved pairings also preserves its signer. Pairing another
-device returns the slot error with guidance to remove a paired device or wait
-for a new allowance period. An exhausted background renewal leaves the current
+device returns the slot error, saying the period is full until the next UTC
+day. An exhausted background renewal leaves the current
 auto-managed account eligible because the saved peers depend on that identity.
 
 ### 12.6 Session identity and naming
@@ -2545,7 +2545,9 @@ Submission uses the shared metadata-driven `set_statement_store_account`
 implementation, pooled across every collection whose membership the signer can
 prove. An allocation already held in any collection is reused. When every
 collection is full it replaces the globally oldest replaceable slot across all of
-them; on-demand allocation for a product reports exhaustion instead.
+them. On-demand allocation for a product replaces that slot only after the
+person agrees to the `StatementSlotReplacement` prompt, which automatic approval
+always declines; otherwise it reports exhaustion.
 
 A registration prints
 

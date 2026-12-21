@@ -276,6 +276,50 @@
         }
       }
     },
+    "action.statementSlotReplacement.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ has no free messaging slot today. Allowing this gives it the slot of %2$(holder)@, which then cannot post until tomorrow. Anyone reading the chain can tell that both accounts are yours."
+          }
+        }
+      }
+    },
+    "action.statementSlotReplacement.holder.unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "another of your accounts"
+          }
+        }
+      }
+    },
+    "action.statementSlotReplacement.holder.wallet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "this wallet's sign-in"
+          }
+        }
+      }
+    },
+    "action.statementSlotReplacement.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace a Messaging Slot"
+          }
+        }
+      }
+    },
     "allowance.prompt.title": {
       "extractionState": "manual",
       "localizations": {

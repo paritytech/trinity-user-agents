@@ -49,6 +49,8 @@ import uniffi.truapi.ResourceAllocationReview
 import uniffi.truapi.SignPayloadReview
 import uniffi.truapi.SignRawReview
 import uniffi.truapi.SignVrfReview
+import uniffi.truapi.StatementSlotHolder
+import uniffi.truapi.StatementSlotReplacementReview
 import uniffi.truapi.StatementStoreProductSignReview
 import uniffi.truapi.TxPayloadExtension
 import uniffi.truapi.UserConfirmationReview
@@ -428,6 +430,42 @@ class ConfirmationReviewMappingTest {
             ownerProductId = owner,
             itemCount = 2u,
             destination = TrUAPIConfirmation.NftPurseDrain.Destination.Refund,
+        )
+        assertEquals(expected, confirmation)
+    }
+
+    @Test
+    fun `statement slot replacement maps the product that loses its slot`() {
+        val review = UserConfirmationReview.StatementSlotReplacement(
+            StatementSlotReplacementReview(
+                callingProductId = caller,
+                currentHolder = StatementSlotHolder.Product(productId = owner),
+            ),
+        )
+
+        val confirmation = review.toConfirmation()
+
+        val expected = TrUAPIConfirmation.StatementSlotReplacement(
+            requesterProductId = caller,
+            holder = TrUAPIConfirmation.StatementSlotReplacement.Holder.Product(owner),
+        )
+        assertEquals(expected, confirmation)
+    }
+
+    @Test
+    fun `statement slot replacement maps a holder the wallet cannot name`() {
+        val review = UserConfirmationReview.StatementSlotReplacement(
+            StatementSlotReplacementReview(
+                callingProductId = caller,
+                currentHolder = StatementSlotHolder.Unknown,
+            ),
+        )
+
+        val confirmation = review.toConfirmation()
+
+        val expected = TrUAPIConfirmation.StatementSlotReplacement(
+            requesterProductId = caller,
+            holder = TrUAPIConfirmation.StatementSlotReplacement.Holder.Unknown,
         )
         assertEquals(expected, confirmation)
     }

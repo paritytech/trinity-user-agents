@@ -41,6 +41,13 @@ enum TrUAPIActionPromptViewFactory {
                 destination: destination
             )
             iconName = "square.stack.3d.up"
+        case let .statementSlotReplacement(productId, holder):
+            title = String(localized: .Products.actionStatementSlotReplacementTitle)
+            body = String(localized: .Products.actionStatementSlotReplacementBody(
+                productId: productId.rawValue,
+                holder: makeSlotHolderName(holder)
+            ))
+            iconName = "arrow.left.arrow.right"
         case let .honour(productId, subject, action, sheet):
             title = action.promptTitle
             body = action.requestLine(productId: productId.rawValue, subject: subject) + "\n\n" + sheet.stateLine
@@ -69,6 +76,15 @@ enum TrUAPIActionPromptViewFactory {
                     handler: { context.deliver(false) }
                 )
         )
+    }
+
+    private static func makeSlotHolderName(_ holder: StatementSlotOccupant) -> String {
+        switch holder {
+        case let .product(productId): productId.rawValue
+        case .wallet: String(localized: .Products.actionStatementSlotReplacementHolderWallet)
+        case let .trackedAccount(label): label
+        case .unknown: String(localized: .Products.actionStatementSlotReplacementHolderUnknown)
+        }
     }
 
     private static func makeNftPurseDrainBody(

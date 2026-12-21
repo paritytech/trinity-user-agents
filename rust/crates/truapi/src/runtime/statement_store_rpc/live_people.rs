@@ -164,7 +164,6 @@ impl SlotRequest {
 			network_suffix,
 			reuse_existing: true,
 			allow_eviction: false,
-			protected: &[],
 		}
 	}
 }
