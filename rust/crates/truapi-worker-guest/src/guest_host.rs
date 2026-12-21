@@ -15,7 +15,7 @@ pub enum LogLevel {
 
 /// Everything a guest uses outside its own JavaScript state.
 ///
-/// A guest calls these from inside [`Guest`](crate::Guest) methods, on the thread that
+/// A guest calls these from inside `Guest` methods, on the thread that
 /// called them.
 pub trait GuestHost {
 	/// Take one frame the worker sent to the core.
@@ -29,7 +29,7 @@ pub trait GuestHost {
 	/// Schedule timer `id` to fire once, `delay_ms` milliseconds from now, replacing any
 	/// earlier schedule for the same id.
 	///
-	/// The host fires it with [`Guest::fire_timer`](crate::Guest::fire_timer).
+	/// The host fires it with `Guest::fire_timer`.
 	fn set_timer(&self, id: u32, delay_ms: f64);
 
 	/// Drop timer `id` so it never fires.

@@ -237,24 +237,36 @@ android-chat-playground-run: ## Run the TrUAPI Playground Chat diagnosis in a he
 
 WORKER_MODULE_WASM := target/wasm32-wasip1/worker-module/truapi_worker_module.wasm
 WORKER_MODULE_OUT := rust/crates/truapi-worker/generated
+WORKER_MODULE_NEW := target/worker-module-generated
 # The WABT release every build translates with, so all of them compile the same C.
-# .github/actions/worker-module reads it and holds the checksum of that release.
+# scripts/install-wabt.sh holds the checksums of that release.
 WABT_VERSION := 1.0.42
+WABT_DOWNLOADS := target/wabt
 # Where WABT is installed. Its wasm2c and the runtime sources its output needs must be
-# of one version, so both come from here.
-WABT_PREFIX ?= $(patsubst %/bin/wasm2c,%,$(shell command -v wasm2c))
+# of one version, so both come from here. Unset, it is the installed WABT when that is
+# the pinned version, and otherwise a download of the pinned release.
+WABT_PREFIX ?= $(if $(filter $(WABT_VERSION),$(shell wasm2c --version 2>/dev/null)),$(patsubst %/bin/wasm2c,%,$(shell command -v wasm2c)),$(WABT_DOWNLOADS)/wabt-$(WABT_VERSION))
 
-worker-module: ## Build the worker guest as a wasm module and translate it to C for truapi-worker's `sandbox` feature (needs WABT).
-	@test -n "$(WABT_PREFIX)" || { echo "wasm2c not found: install WABT $(WABT_VERSION) (brew install wabt)"; exit 1; }
+$(WABT_DOWNLOADS)/wabt-$(WABT_VERSION)/bin/wasm2c:
+	sh scripts/install-wabt.sh $(WABT_VERSION) $(WABT_DOWNLOADS)
+
+# The output is replaced only when it differs, so a rerun that changes nothing does not
+# make cargo compile the translation again.
+worker-module: $(WABT_PREFIX)/bin/wasm2c ## Build the worker guest as a wasm module and translate it to C for truapi-worker's sandboxed engine.
 	@test "$$($(WABT_PREFIX)/bin/wasm2c --version)" = "$(WABT_VERSION)" || { \
 		echo "wasm2c is $$($(WABT_PREFIX)/bin/wasm2c --version), and this repository translates with $(WABT_VERSION)"; exit 1; }
 	rustup target add wasm32-wasip1
 	$(CARGO) build -p truapi-worker-module --target wasm32-wasip1 --profile worker-module
-	rm -rf $(WORKER_MODULE_OUT)
-	mkdir -p $(WORKER_MODULE_OUT)
-	$(WABT_PREFIX)/bin/wasm2c $(WORKER_MODULE_WASM) --module-name=guest -o $(WORKER_MODULE_OUT)/guest.c
+	rm -rf $(WORKER_MODULE_NEW)
+	mkdir -p $(WORKER_MODULE_NEW)
+	$(WABT_PREFIX)/bin/wasm2c $(WORKER_MODULE_WASM) --module-name=guest -o $(WORKER_MODULE_NEW)/guest.c
 	cp $(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.c $(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.h \
-		$(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.inc $(WABT_PREFIX)/include/wasm-rt*.h $(WORKER_MODULE_OUT)/
+		$(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.inc $(WABT_PREFIX)/include/wasm-rt*.h $(WORKER_MODULE_NEW)/
+	@if diff -rq $(WORKER_MODULE_NEW) $(WORKER_MODULE_OUT) >/dev/null 2>&1; then \
+		rm -rf $(WORKER_MODULE_NEW); \
+	else \
+		rm -rf $(WORKER_MODULE_OUT) && mv $(WORKER_MODULE_NEW) $(WORKER_MODULE_OUT); \
+	fi
 
 UNIFFI_KOTLIN_OUT := android/truapi-host/src/main/kotlin/generated
 

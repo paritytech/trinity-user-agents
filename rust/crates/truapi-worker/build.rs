@@ -1,13 +1,26 @@
-//! Compiles the sandboxed guest when the `sandbox` feature is on.
+//! Chooses the engines this build has, and compiles the sandboxed guest when it is one.
+
+use std::{env, path::Path};
 
 fn main() {
-	#[cfg(feature = "sandbox")]
-	sandbox::compile();
+	println!("cargo::rustc-check-cfg=cfg(linked_engine)");
+	println!("cargo::rustc-check-cfg=cfg(sandbox_engine)");
+	let target_os =
+		env::var("CARGO_CFG_TARGET_OS").expect("cargo sets CARGO_CFG_TARGET_OS for build scripts");
+	// A phone runs products the user did not choose to trust, so its build has no engine
+	// outside the sandbox.
+	let phone = matches!(target_os.as_str(), "ios" | "android");
+	if !phone {
+		println!("cargo::rustc-cfg=linked_engine");
+	}
+	if phone || env::var_os("CARGO_FEATURE_SANDBOX").is_some() {
+		println!("cargo::rustc-cfg=sandbox_engine");
+		sandbox::compile();
+	}
 }
 
-#[cfg(feature = "sandbox")]
 mod sandbox {
-	use std::path::Path;
+	use super::Path;
 
 	/// Most nested wasm calls before the guest traps, which is about how deep a script may
 	/// recurse. Each is a native stack frame of at most 1.5 KiB at this optimisation
@@ -19,8 +32,8 @@ mod sandbox {
 	pub fn compile() {
 		let generated = Path::new("generated");
 		let guest = generated.join("guest.c");
-		println!("cargo:rerun-if-changed=generated");
-		println!("cargo:rerun-if-changed=sandbox/shim.c");
+		println!("cargo::rerun-if-changed=generated");
+		println!("cargo::rerun-if-changed=sandbox/shim.c");
 		assert!(
 			guest.is_file(),
 			"the translated worker guest is missing: run `make worker-module` at the repository root"

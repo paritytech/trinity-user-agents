@@ -9,17 +9,22 @@ publish = false
 [features]
 # Runs the guest as the wasm module `truapi-worker-module`, translated to C by wasm2c
 # with a bounds check on every memory access. Needs the output of `make worker-module`.
-sandbox = ["dep:cc", "dep:truapi-worker-module"]
+# A build for iOS or Android has this engine without the feature, and no other.
+sandbox = []
 
 [dependencies]
 derive_more = { workspace = true, features = ["display"] }
 getrandom.workspace = true
 libc.workspace = true
-truapi-worker-guest = { path = "../truapi-worker-guest" }
-truapi-worker-module = { path = "../truapi-worker-module", optional = true }
+truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false }
+truapi-worker-module = { path = "../truapi-worker-module" }
+
+# QuickJS is linked into the process only where the worker may run outside the sandbox.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+truapi-worker-guest = { path = "../truapi-worker-guest", default-features = false, features = ["quickjs"] }
 
 [build-dependencies]
-cc = { workspace = true, optional = true }
+cc.workspace = true
 
 [[test]]
 name = "sandboxed"

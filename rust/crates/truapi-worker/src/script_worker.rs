@@ -13,10 +13,8 @@ use std::{
 
 use derive_more::Display;
 
-use truapi_worker_guest::{Guest, LogLevel, StartError};
+use truapi_worker_guest::{LogLevel, StartError};
 
-#[cfg(feature = "sandbox")]
-use crate::sandbox::Sandbox;
 use crate::session::{self, Command, GuestEngine, Session};
 
 /// What to run.
@@ -125,17 +123,20 @@ impl ScriptWorker {
 		limits: WorkerLimits,
 		host: H,
 	) -> io::Result<Self> {
-		Self::start_on::<Guest<Session<H>>, H>(script, limits, host)
+		#[cfg(linked_engine)]
+		return Self::start_on::<truapi_worker_guest::Guest<Session<H>>, H>(script, limits, host);
+		#[cfg(not(linked_engine))]
+		Self::start_sandboxed(script, limits, host)
 	}
 
 	/// Start `script` as [`start`](Self::start) does, with the engine in its sandbox.
-	#[cfg(feature = "sandbox")]
+	#[cfg(sandbox_engine)]
 	pub fn start_sandboxed<H: WorkerHost>(
 		script: WorkerScript,
 		limits: WorkerLimits,
 		host: H,
 	) -> io::Result<Self> {
-		Self::start_on::<Sandbox, H>(script, limits, host)
+		Self::start_on::<crate::sandbox::Sandbox, H>(script, limits, host)
 	}
 
 	fn start_on<E: GuestEngine<Session<H>>, H: WorkerHost>(
