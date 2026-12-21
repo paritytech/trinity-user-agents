@@ -8,7 +8,6 @@ extension DotNsContractError: ReportableError {
         case .contentHashTooShort: "contentHashTooShort"
         case .unsupportedEip1577Prefix: "unsupportedEip1577Prefix"
         case .contractCallFailed: "contractCallFailed"
-        case .tldNotFound: "tldNotFound"
         }
     }
 }
@@ -48,14 +47,6 @@ extension ProductResolutionError: ReportableError {
         case .malformedManifest: "malformedManifest"
         case .productNotOnNetwork: "productNotOnNetwork"
         case .missingExecutable: "missingExecutable"
-        }
-    }
-}
-
-extension ProductUpdateFetchError: ReportableError {
-    public var reportCode: String {
-        switch self {
-        case .tldUnavailable: "tldUnavailable"
         }
     }
 }
