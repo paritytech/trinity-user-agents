@@ -1,8 +1,10 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.interactors
 
+import io.paritytech.polkadotapp.chains.network.binding.Balance
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplySyncedChatStateUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase.SettledPayment
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.RemoveContactUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
@@ -10,16 +12,28 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigi
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequestId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatStateForSync
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.SyncedMessagePlacement
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.isIncoming
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.AlwaysFailCustomContentDecoder
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageProcessingRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRequestRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSeenRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactDevicesRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessagePlacement
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessageSaveConflictStrategy
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.decodeRequestWelcome
+import io.paritytech.polkadotapp.feature_chats_impl.domain.extension.CoinagePaymentProcessingExtension
 import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsentUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.seen.DISPLAYABLE_CONTENT_TYPES
+import io.paritytech.polkadotapp.feature_chats_impl.domain.seen.findPeerSeenOrder
+import io.paritytech.polkadotapp.feature_chats_impl.domain.toChatMessagePlacement
+import kotlinx.coroutines.flow.first
 import timber.log.Timber
 import javax.inject.Inject
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage.Content.CoinagePayment.Status as PaymentStatus
 
 class RealApplySyncedChatStateUseCase @Inject constructor(
     private val contactsRepository: ContactsRepository,
@@ -28,6 +42,9 @@ class RealApplySyncedChatStateUseCase @Inject constructor(
     private val removeContactUseCase: RemoveContactUseCase,
     private val identitySigningConsent: IdentitySigningConsentUseCase,
     private val contactDevicesRepository: ContactDevicesRepository,
+    private val chatMessageRepository: ChatMessageRepository,
+    private val chatMessageProcessingRepository: ChatMessageProcessingRepository,
+    private val chatSeenRepository: ChatSeenRepository,
     private val chatEngine: ChatEngine,
 ) : ApplySyncedChatStateUseCase {
     override suspend fun applyBlockStates(states: List<ChatStateForSync.BlockState>) {
@@ -40,7 +57,7 @@ class RealApplySyncedChatStateUseCase @Inject constructor(
         }
     }
 
-    override suspend fun applyIncomingRequests(requests: List<ChatStateForSync.IncomingRequest>) {
+    override suspend fun applyIncomingRequests(requests: List<ChatStateForSync.IncomingRequest>, placement: SyncedMessagePlacement) {
         requests.forEach { request ->
             if (isLinkedToContact(request.id, request.peer)) return@forEach
 
@@ -59,7 +76,7 @@ class RealApplySyncedChatStateUseCase @Inject constructor(
             if (contactsRepository.getContact(request.peer) == null) return@forEach
             request.encodedContent
                 ?.let { decodeRequestWelcome(request.id, it.value) }
-                ?.let { saveRequestMessage(request.toRequestMessage(it)) }
+                ?.let { saveRequestMessage(request.toRequestMessage(it), placement.toChatMessagePlacement(senderOrder = request.order)) }
         }
     }
 
@@ -72,10 +89,10 @@ class RealApplySyncedChatStateUseCase @Inject constructor(
         }
     }
 
-    override suspend fun applyOutgoingRequests(requests: List<ChatStateForSync.OutgoingRequest>): Result<Unit> {
+    override suspend fun applyOutgoingRequests(requests: List<ChatStateForSync.OutgoingRequest>, placement: SyncedMessagePlacement): Result<Unit> {
         val (accepted, pending) = requests.partition { it.isAccepted }
         accepted.forEach { request ->
-            runCancellableCatching { applyAcceptedOutgoingRequest(request) }
+            runCancellableCatching { applyAcceptedOutgoingRequest(request, placement) }
                 .onFailure { Timber.w(it, "Failed to apply synced accepted outgoing request ${request.id}") }
         }
 
@@ -98,7 +115,56 @@ class RealApplySyncedChatStateUseCase @Inject constructor(
         }
     }
 
-    private suspend fun applyAcceptedOutgoingRequest(request: ChatStateForSync.OutgoingRequest) {
+    override suspend fun applySeenStates(states: List<ChatStateForSync.SeenState>) {
+        states.forEach { state ->
+            if (contactsRepository.getContact(state.contactAccountId) == null) return@forEach
+
+            val chatId = ChatId.fromContact(state.contactAccountId)
+            state.peerSeen?.let { applyPeerSeen(chatId, it) }
+            state.sentSeen?.let { applySentSeen(chatId, it) }
+        }
+    }
+
+    private suspend fun applyPeerSeen(chatId: ChatId, mark: ChatStateForSync.SeenMark) {
+        val order = chatSeenRepository.findPeerSeenOrder(chatId, mark.messageId, mark.timestamp) ?: return
+        chatSeenRepository.raisePeerSeenOrderFromSync(chatId, order)
+    }
+
+    private suspend fun applySentSeen(chatId: ChatId, mark: ChatStateForSync.SeenMark) {
+        val message = chatSeenRepository.getIncomingMessage(chatId, mark.messageId)
+            ?: chatSeenRepository.getNewestIncomingMessageUpToTimestamp(chatId, mark.timestamp, DISPLAYABLE_CONTENT_TYPES)
+            ?: return
+        chatSeenRepository.raiseLastSentSeenFromSync(chatId, message)
+    }
+
+    override suspend fun applySettledPayments(payments: List<SettledPayment>): List<SettledPayment> {
+        return payments.filterNot { applySettledPayment(it) }
+    }
+
+    private suspend fun applySettledPayment(payment: SettledPayment): Boolean {
+        val customContentDecoder = AlwaysFailCustomContentDecoder()
+        val message = chatMessageRepository.subscribeMessageById(payment.messageId, customContentDecoder).first() ?: return false
+        val content = message.content as? ChatMessage.Content.CoinagePayment ?: return true
+        if (content.status.isSettled()) return true
+
+        if (payment.outcome is SettledPayment.Outcome.Reclaimed && message.isIncoming) {
+            Timber.w("Synced reclaim outcome for incoming payment ${message.id} ignored")
+            return true
+        }
+
+        contactsRepository.withTransaction {
+            val status = payment.outcome.toPaymentStatus(totalValue = content.totalValue, isIncoming = message.isIncoming)
+            chatMessageRepository.updateMessageContent(message.id, content.copy(status = status), customContentDecoder)
+            chatMessageProcessingRepository.markMessageProcessedFromSync(
+                extensionId = CoinagePaymentProcessingExtension.ID,
+                messageId = message.id,
+                chatId = message.chatId,
+            )
+        }
+        return true
+    }
+
+    private suspend fun applyAcceptedOutgoingRequest(request: ChatStateForSync.OutgoingRequest, placement: SyncedMessagePlacement) {
         if (isLinkedToContact(request.id, request.peer)) return
         if (contactsRepository.getContact(request.peer) == null) return
 
@@ -113,14 +179,15 @@ class RealApplySyncedChatStateUseCase @Inject constructor(
                 encodedContent = null,
             )
         )
-        decodeRequestWelcome(request.id, request.encodedContent)?.let { saveRequestMessage(request.toRequestMessage(it)) }
+        decodeRequestWelcome(request.id, request.encodedContent)
+            ?.let { saveRequestMessage(request.toRequestMessage(it), placement.toChatMessagePlacement(senderOrder = request.order)) }
     }
 
-    private suspend fun saveRequestMessage(message: ChatMessage) {
+    private suspend fun saveRequestMessage(message: ChatMessage, placement: ChatMessagePlacement) {
         chatEngine.saveMessage(
             message,
             onConflict = ChatMessageSaveConflictStrategy.IGNORE,
-            placement = ChatMessagePlacement.ByTimestamp,
+            placement = placement,
             isFromSync = true,
         )
     }
@@ -155,5 +222,21 @@ class RealApplySyncedChatStateUseCase @Inject constructor(
 
     private fun incomingStatus(isAccepted: Boolean): ChatRequest.Status {
         return if (isAccepted) ChatRequest.Status.ACCEPTED else ChatRequest.Status.DECLINED
+    }
+
+    private fun PaymentStatus.isSettled(): Boolean = when (this) {
+        is PaymentStatus.Transferred, PaymentStatus.FailedDetection, PaymentStatus.FailedTransfer, is PaymentStatus.Reclaimed -> true
+        PaymentStatus.Detecting,
+        is PaymentStatus.Detected,
+        is PaymentStatus.PartiallyClaimed,
+        PaymentStatus.ClaimWindowExpired,
+        PaymentStatus.Reclaiming,
+        PaymentStatus.ReclaimFailed -> false
+    }
+
+    private fun SettledPayment.Outcome.toPaymentStatus(totalValue: Balance, isIncoming: Boolean): PaymentStatus = when (this) {
+        is SettledPayment.Outcome.Claimed -> PaymentStatus.Transferred(partial ?: totalValue)
+        SettledPayment.Outcome.Failed -> if (isIncoming) PaymentStatus.FailedTransfer else PaymentStatus.FailedDetection
+        is SettledPayment.Outcome.Reclaimed -> PaymentStatus.Reclaimed(amount)
     }
 }

@@ -43,7 +43,7 @@ class RegistrationQueueViewModel @Inject constructor(
 
     private fun observeQueueCompleted() = launch {
         queueProgress.first { it is RegistrationQueueProgress.Completed }
-        router.openMain()
+        router.openInstallationCheck()
     }
 }
 

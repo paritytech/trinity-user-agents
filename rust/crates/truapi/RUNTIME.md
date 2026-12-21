@@ -169,9 +169,10 @@ each product connection. Role-specific operations live only on the matching hand
 `activate_external_session`, and `reset_session_state` on the pairing handle,
 `activate_local_session` on the signing handle. Both handles expose
 `clear_product_state` to revoke one product's capability material and remove
-the values it wrote to product storage, through `ProductStorage::clear_product`,
-without touching the session or other products. Calling the wrong operation is
-a compile error, not a runtime `Unavailable`. Stop a product's executions
+the values it wrote to product storage for every wallet and the signed-out
+state, through `ProductStorage::clear_product`, and the unscoped values that
+have not moved yet, through `keys` and `clear`, without touching the session or
+other products. Calling the wrong operation is a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
 A local session's usernames come from the dotNS contracts on Asset Hub, read after activation. A session left without a username is read again when the gateway records a name for its identity account or root key in `DotnsGateway.AccountNames`, as of a finalized block, until it has one or the session ends. A read that fails then is tried again after five seconds. A name the host passes is shown until a record answers.
@@ -765,7 +766,10 @@ for raw bytes signed inside the `<Bytes>` watermark.
 
 ### Host Callback Traits
 
-- `ProductStorage`: product-scoped key-value storage.
+- `ProductStorage`: product-scoped key-value storage. Each wallet and the
+  signed-out state keep their own values, under keys `ProductStorageKey`
+  describes. Values under unscoped `truapi:product-storage:v1:` keys move into
+  the scope the `UnscopedProductStorageOwner` core storage slot records.
 - `CoreStorage`: typed core-owned storage slots such as auth session, pairing
   identity, and permission authorization state.
 - `Navigation`: open URLs in the system browser.
