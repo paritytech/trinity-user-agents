@@ -1,6 +1,6 @@
 ---
 "@parity/truapi": minor
-"@parity/truapi-host": minor
+"@parity/truapi-host": major
 ---
 
 A host build config can carry an optional `imports`, false when absent: whether the build runs a stack a person imports
