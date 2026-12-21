@@ -25,7 +25,7 @@ struct TrUAPIWorkerBuilderTests {
             productFileProvider: NoChatProductFiles(),
             contexts: ProductWorkerContexts(presentationFallback: { nil }),
             services: ProductExecutionServices(
-                hostProvider: StubProductHostProvider(syncHostResult: nil, asyncHostResult: .success(nil)),
+                hostProvider: StubProductHostProvider(labelHost: nil),
                 gameReminders: nil,
                 logger: Logger.shared,
                 chainRegistry: MockChainRegistry(),
