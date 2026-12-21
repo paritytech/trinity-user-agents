@@ -26,10 +26,9 @@ class OverrideBaseUrlInterceptor(
     private val resolveUrl: suspend () -> String,
 ) : Interceptor {
     private val baseUrlCache = SingleValueCache {
-        runCatching { resolveUrl() }
+        runCatching { resolveUrl().toHttpUrl() }
             .mapError { IOException("Failed to resolve base URL for $placeholderUrlName", it) }
             .getOrThrow()
-            .toHttpUrl()
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
