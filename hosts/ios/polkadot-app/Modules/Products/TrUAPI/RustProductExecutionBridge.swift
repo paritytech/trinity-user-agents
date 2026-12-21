@@ -204,7 +204,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         case .materials:
             return false
         case .rendererTouch:
-            return true
+            return MaterialsFaceFactory.canDrawFaces
         }
     }
 

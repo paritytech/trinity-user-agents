@@ -131,7 +131,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         case .materials:
             return false
         case .rendererTouch:
-            return true
+            return MaterialsFaceFactory.canDrawFaces
         }
     }
 

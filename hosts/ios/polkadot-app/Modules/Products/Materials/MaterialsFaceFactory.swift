@@ -14,6 +14,11 @@ struct MaterialsFaceFactory {
     let logger: SDKLoggerProtocol
     let recorder: any HostEventRecording
 
+    /// False where the device has no GPU context, so no face is made and `Touch` nodes never take the finger.
+    static var canDrawFaces: Bool {
+        GPUContext.shared != nil
+    }
+
     /// Nil where the device cannot draw Materials, which leaves every Materials node Plain.
     static func make(runtimeProvider: any TrUAPIHostRuntimeProviding) -> MaterialsFaceFactory? {
         guard let gpuContext = GPUContext.shared,
