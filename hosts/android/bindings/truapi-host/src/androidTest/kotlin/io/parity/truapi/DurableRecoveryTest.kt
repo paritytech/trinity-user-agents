@@ -10,7 +10,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.CoreRemoteConfigOverrides
 import uniffi.truapi.CoreRemoteConfigStore
 
 /**
@@ -33,8 +32,8 @@ class DurableRecoveryTest {
         directory.mkdirs()
         val reported = LinkedBlockingQueue<Boolean>()
         val bridge = InertHostBridge(context, onDurableWork = reported::put)
-        val remoteConfig = CoreRemoteConfigStore.open(directory.absolutePath, CoreRemoteConfigOverrides.IGNORED)
-        val runtime = TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(), remoteConfig, NoWorkers)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+        val runtime = TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), remoteConfig, NoWorkers)
 
         runtime.use {
             assertEquals(false, reported.poll(5, TimeUnit.SECONDS))

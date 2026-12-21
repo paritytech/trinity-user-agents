@@ -1,10 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import dagger.Lazy
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostRejection
+import uniffi.truapi.NativeCoreStorage
 import uniffi.truapi.ProductId
 
 /**
@@ -36,8 +38,8 @@ class EncryptedHostStorage(
 }
 
 /**
- * Core-owned storage: auth session, pairing identity, and persisted permission
- * decisions.
+ * Core-owned storage for auth sessions, pairing identity, permission
+ * decisions and Remote Config overrides.
  *
  * Deliberately *not* product-scoped. The pairing identity belongs to the user,
  * not to a product, and scoping it per product would make every product demand
@@ -59,10 +61,32 @@ class EncryptedHostCoreStorage(
             .getOrElse { throw HostRejection.Rejected("failed to clear core storage key: ${it.message}") }
     }
 
-    private fun qualify(key: ByteArray) = "$CORE_NAMESPACE/${key.toHex()}"
+    class Native(private val preferences: Lazy<EncryptedPreferences>) : NativeCoreStorage {
+        // Treating an unreadable map as absent would let the next edit overwrite every other override.
+        override fun read(key: ByteArray): ByteArray? {
+            val field = qualify(key)
+            return runCatching {
+                val storage = preferences.get()
+                if (storage.hasKey(field)) checkNotNull(readValue(storage, field)) else null
+            }.getOrElse { throw HostRejection.Rejected("failed to read core storage key") }
+        }
+
+        override fun write(key: ByteArray, value: ByteArray) = persist(key, value)
+
+        override fun clear(key: ByteArray) = persist(key, null)
+
+        private fun persist(key: ByteArray, value: ByteArray?) {
+            val saved = runCatching {
+                preferences.get().putEncryptedStringNow(qualify(key), value?.let { VALUE_TAG + it.toHex() })
+            }.getOrDefault(false)
+            if (!saved) throw HostRejection.Rejected("failed to persist core storage key")
+        }
+    }
 
     private companion object {
         const val CORE_NAMESPACE = "truapi/core"
+
+        fun qualify(key: ByteArray) = "$CORE_NAMESPACE/${key.toHex()}"
     }
 }
 

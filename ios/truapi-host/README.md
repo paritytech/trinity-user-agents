@@ -122,18 +122,19 @@ the status changes. Without a bridge, the runtime keeps the copy it started
 from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
 
-`remoteConfig` is the `CoreRemoteConfigStore` the app opens at launch, before
-any runtime exists, with `CoreRemoteConfigStore.open(databaseDirectory:overrides:)`.
-The directory holds the core database: it must exist, be writable and be kept
-out of device backups. A directory that cannot be opened does not fail the
-open: the store still answers from the values the app forwards,
-`setOverride(key:value:)` throws
-`NativeRemoteConfigOverrideError.NotStored(reason:)` and `TrUAPIHostRuntime`
-throws `NativeRuntimeConfigError.DatabaseUnavailable(reason:)`, each naming
-the directory. The store holds the value of
-every Remote Config key `CoreRemoteConfig` declares, each named in Remote
-Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
-`.bool`, `.number` or `.text`.
+`CoreRemoteConfigStore.open(storage:)` creates an in-memory store before runtime
+startup. Pass the host's `HostCoreStorageBackend` in builds with a debug menu.
+Rust restores the override map from one host-global slot before the first read.
+An unreadable slot leaves Firebase values and defaults available. Pass `nil` in
+other builds to skip storage and reject edits. Forward activated Firebase values
+at launch, then pass the same store as `remoteConfig` to `TrUAPIHostRuntime`.
+
+The runtime opens its database in `HostRuntimeConfig.databaseDirectory`, an
+existing writable directory excluded from backups. Start it off the main thread.
+After a failed open, retry runtime creation with the same Remote Config store.
+
+Each `CoreRemoteConfig` case names a Firebase key in snake case. Its
+`CoreRemoteConfigValue` is a `.bool`, `.number` or `.text`.
 
 - `value(key:)` answers what a key reads, from any thread:
   its override, else the value Firebase holds, else its fallback (off, 0 or
@@ -147,16 +148,14 @@ Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
 - Call `observeChanges(observer:)` before the first `states()` read. Read again
   when `onChange()` signals a change to a key's Firebase value or override.
   Keep the returned subscription until the screen closes, then call `cancel()`.
-- `clearOverrides()` removes every device override in one transaction and
-  keeps the activated Firebase values. The iOS app calls it during factory reset.
+- `clearOverrides()` clears the host storage slot and every in-memory override.
+  It keeps the activated Firebase values. The iOS app also calls it during factory reset.
 - `setOverride(key:value:)` stores an override that wins over Firebase
   until an edit returns the key to the value it has without one. A value that
   is not of the key's type throws `NativeRemoteConfigOverrideError.WrongType`.
-  Open the store with `.ignored` in a build without a debug menu: stored
-  overrides then do not apply and this call throws
+  A failed save or clear throws `NativeRemoteConfigOverrideError.NotStored`
+  and leaves the visible values unchanged. With no storage, edits throw
   `NativeRemoteConfigOverrideError.NotAccepted`.
-
-The runtime reads the same values and works on the database the store opened.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -788,11 +787,10 @@ let runtimeConfig = HostRuntimeConfig(
     stack: BundledStack(
         config: try Data(contentsOf: configURL),
         descriptor: try Data(contentsOf: descriptorURL)
-    )
+    ),
+    databaseDirectory: coreDatabaseDirectory.path
 )
-let remoteConfig = try CoreRemoteConfigStore.open(
-    databaseDirectory: coreDatabaseDirectory.path, overrides: .ignored
-)
+let remoteConfig = CoreRemoteConfigStore.open(storage: nil)
 let runtime = try TrUAPIHostRuntime(
     bridge: bridge, runtimeConfig: runtimeConfig, remoteConfig: remoteConfig, workerEngine: NoWorkers()
 )

@@ -62,14 +62,24 @@ extension DebugFeatureFlagsInteractor: DebugFeatureFlagsInteractorInputProtocol 
     }
 
     func save(value: CoreRemoteConfigValue, for key: CoreRemoteConfig) {
+        updateOverrides { try $0.setOverride(key: key, value: value) }
+    }
+
+    func clearOverrides() {
+        updateOverrides { try $0.clearOverrides() }
+    }
+}
+
+private extension DebugFeatureFlagsInteractor {
+    func updateOverrides(_ update: @escaping @Sendable (CoreRemoteConfigStoreProtocol) throws -> Void) {
         let observing = subscription != nil
         saveTask = Task { [changes, coreRemoteConfig, logger, earlierSave = saveTask] in
             await earlierSave?.value
             do {
-                try coreRemoteConfig.setOverride(key: key, value: value)
+                try update(coreRemoteConfig)
                 if !observing { changes.onChange() }
             } catch {
-                logger.error("Remote Config override not set: \(error)")
+                logger.error("Failed to update Remote Config overrides: \(error)")
                 changes.onChange()
             }
         }

@@ -29,7 +29,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.CoreRemoteConfigOverrides
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
@@ -70,8 +69,9 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         val config = HostRuntimeConfig(
             hostName = "Media permission test",
             stack = TrUAPIStack.bundled(context),
+            databaseDirectory = createTempDirectory("truapi").toString(),
         )
-        val remoteConfig = CoreRemoteConfigStore.open(createTempDirectory("truapi").toString(), CoreRemoteConfigOverrides.IGNORED)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
         TrUAPIHostRuntime(bridge, config, remoteConfig, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->
                 val endpoint = execution.startWsBridge()

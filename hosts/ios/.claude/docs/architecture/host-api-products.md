@@ -145,20 +145,19 @@ Rules:
    On `willEnterForeground` the pool revalidates every socket that lived through the background:
    past `ResumePolicy.expiryThreshold` it `expire()`s all of them, otherwise it
    `probe(timeout:)`s each and only silent ones close (`.livenessTimeout`).
-9. **Remote Config values are read from the core's store.** `AppCoreRemoteConfig`
-   (`Common/Firebase/`) opens the core's `CoreRemoteConfigStore` once per process on the core
-   database directory, when Firebase is set up at launch, and `TrUAPIHostRuntimeProvider` hands
-   that store to the runtime, which works on the database it opened. `FirebaseApplicationService`
-   forwards the string Firebase holds for each key in the store's `states()`, when it starts and
-   after each activation, and leaves out a key Firebase does not have. A hosted unit test skips
-   the forward at start: it builds the service from Swift Testing's thread pool while every other
-   pool thread waits for it, which leaves Firebase no thread to finish loading its cache, so each
-   read would wait out Firebase's 30 second timeout. App code names a key by its
-   `CoreRemoteConfig` case and reads it through `CoreRemoteConfigStoreProtocol` (`isOn`, `number`,
-   `text`). It keeps no key name, value or override of its own. The store always opens: one whose
-   database directory could not be prepared still answers reads from the forwarded values, and
-   building the runtime throws the error the preparation failed with. The keys and the debug
-   Remote Config screen are described in `docs/PUBLISHING.md` (Remote Config parameters).
+9. **Remote Config values are read from the core's store.** `FirebaseApplicationService.shared`
+   owns one `CoreRemoteConfigStore`. In builds with a debug menu it passes a `CoreStorageBackend`
+   over `TrUAPILocalStorage.createCoreLocalStorage()` to Rust. Rust restores the override map
+   from a host-global slot in UserDefaults. Other builds pass `nil` and skip override storage.
+   Firebase forwards its activated values before the service returns and after each activation.
+   It sends only the keys in `states()` that Firebase holds. Hosted unit tests skip the initial
+   forward because the Swift Testing pool can starve the thread loading the Firebase cache.
+   App code reads each `CoreRemoteConfig` case through `CoreRemoteConfigStoreProtocol`
+   (`isOn`, `number`, `text`). The debug menu observes Rust changes. Clearing overrides and
+   factory reset both call `clearOverrides()` so the current process also drops its overrides.
+   `TrUAPIHostRuntimeProvider` passes the same store to the runtime. Only runtime startup
+   prepares the database directory and opens SQLite. A failed runtime start can retry without
+   opening another store. See `docs/PUBLISHING.md` for the debug screen and Remote Config keys.
 
 ## Seams
 

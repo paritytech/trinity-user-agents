@@ -19,7 +19,13 @@ extension RemoteConfigDelegate {
 }
 
 final class FirebaseApplicationService: RemoteConfigManaging {
-    static let shared = FirebaseApplicationService(coreRemoteConfig: AppCoreRemoteConfig.shared.store)
+    static let shared = FirebaseApplicationService(coreRemoteConfig: .open(storage: overrideStorage))
+
+    #if TESTNET_FEATURE
+        private static let overrideStorage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage())
+    #else
+        private static let overrideStorage: HostCoreStorageBackend? = nil
+    #endif
 
     // MARK: Properties
 
@@ -28,11 +34,11 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     weak var delegate: (any RemoteConfigDelegate)?
     private let logger: LoggerProtocol = Logger.shared
-    private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
+    let coreRemoteConfig: CoreRemoteConfigStore
 
     // MARK: Initial methods
 
-    private init(coreRemoteConfig: CoreRemoteConfigStoreProtocol) {
+    private init(coreRemoteConfig: CoreRemoteConfigStore) {
         self.coreRemoteConfig = coreRemoteConfig
 
         #if DEBUG

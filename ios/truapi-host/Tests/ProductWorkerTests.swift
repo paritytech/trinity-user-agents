@@ -89,8 +89,10 @@ struct ProductWorkerTests {
     private func makeRuntime(_ host: any WorkerEngine) throws -> TrUAPIHostRuntime {
         try TrUAPIHostRuntime(
             bridge: StubHostBridge(),
-            runtimeConfig: HostRuntimeConfig(hostName: "worker-test", stack: previewnetStack()),
-            remoteConfig: temporaryRemoteConfigStore(),
+            runtimeConfig: HostRuntimeConfig(
+                hostName: "worker-test", stack: previewnetStack(), databaseDirectory: temporaryDatabaseDirectory()
+            ),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: host
         )
     }

@@ -15,6 +15,7 @@ protocol DebugFeatureFlagsPresenterProtocol: AnyObject {
 protocol DebugFeatureFlagsInteractorInputProtocol: AnyObject {
     func setup()
     func save(value: CoreRemoteConfigValue, for key: CoreRemoteConfig)
+    func clearOverrides()
 }
 
 @MainActor
@@ -25,7 +26,7 @@ protocol DebugFeatureFlagsInteractorOutputProtocol: AnyObject {
 }
 
 @MainActor
-protocol DebugFeatureFlagsWireframeProtocol: AnyObject, CommonCopyPresentable {
+protocol DebugFeatureFlagsWireframeProtocol: AnyObject, CommonCopyPresentable, AlertPresentable {
     func showValueEditor(
         _ edit: DebugFeatureFlagsValueEdit,
         from view: ControllerBackedProtocol?,

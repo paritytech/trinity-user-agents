@@ -228,14 +228,16 @@ type reads as unset. Text and JSON pass through unchanged.
 
 `debug`, `nightly` and `safetynet` builds have a Remote Config screen in the debug menu. It lists
 every key the TrUAPI core declares, the iOS ones included, whether or not Remote Config holds a value
-for it. An on/off key has a switch, and a number or text key opens an editor. A value set there is
-saved in the core's database on the device and read in place of the Firebase value, by the app and by
-the core, until it is set back to the value Remote Config gives the key, which the editor's "Use
-Firebase value" button does for a key Remote Config holds. A reader that follows its key, such as the
+for it. An on/off key has a switch, and a number or text key opens an editor. Rust stores the
+overrides together in the host's encrypted preferences. It restores them at launch, before the
+first read. A device override takes precedence over the activated Firebase value and the default.
+"Use Firebase value" removes one override. "Clear all overrides" restores Firebase values or
+defaults for every key on this device. A reader that follows its key, such as the
 update prompt, sees the change at once. One that read the key once keeps that value until it reads
 again, which for some is the next app start. The value of `issue_proxy_api_key` is shown as dots and
-its editor starts empty. The screen also shows the Firebase installation ID and the environment signal
-the build sends, which Remote Config conditions match on.
+its editor starts empty. Save stays disabled until you enter a nonblank key. The screen also shows
+the Firebase installation ID and the environment signal the build sends, which Remote Config
+conditions match on.
 
 A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 `chains/src/main/java/io/paritytech/polkadotapp/chains/multiNetwork/chain/remote/model/ChainRemote.kt`

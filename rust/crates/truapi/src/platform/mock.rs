@@ -922,6 +922,7 @@ fn core_key(key: &CoreStorageKey) -> String {
 		CoreStorageKey::SessionTimes => "core:session-times".to_string(),
 		CoreStorageKey::PendingSessionRotation => "core:pending-session-rotation".to_string(),
 		CoreStorageKey::UndeliveredGrants => "core:undelivered-grants".to_string(),
+		CoreStorageKey::RemoteConfigOverrides => "core:remote-config-overrides".to_string(),
 	}
 }
 

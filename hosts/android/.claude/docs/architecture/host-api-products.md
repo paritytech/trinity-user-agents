@@ -120,18 +120,16 @@ per product connection, and the Android side mirrors that split:
   auth state, signing-side chain access, and the confirmations SSO raises.
   Product-scoped calls have no product there and fail closed, as on iOS. It
   re-activates the local session when the wallet account changes.
-- `ProductsModule` provides the process's one `CoreRemoteConfigStore`
-  (`@Singleton`), opened in the core database's directory and taking the debug
-  menu's overrides only in builds that have the debug menu. Opening reads the
-  database, so consumers inject it as a `dagger.Lazy` and first ask for it off
-  the main thread. `RealRemoteConfigService` (`tools/remoteconfig/impl`) hands
-  it the strings Remote Config holds for the keys it declares, when
-  `docs/DEPLOYMENT.md` §4.1 says, and answers every `RemoteConfigService` read
-  from it. The debug menu's Remote Config screen lists its keys and sets their
-  overrides. App code names a key by the core's `CoreRemoteConfig` and keeps
-  no key name or value type of its own. A store whose database could not be
-  opened still answers the Firebase values, but it refuses overrides and the
-  runtime built on it fails to start.
+- `ProductsModule` provides one `CoreRemoteConfigStore` per process. Debug builds
+  pass `EncryptedHostCoreStorage.Native`, a synchronous view of the host's
+  encrypted preferences. Rust restores the override map before the first
+  read. Builds without a debug menu pass `null` and skip override storage.
+  Consumers inject `dagger.Lazy` so the first decryption runs off the main
+  thread. `RealRemoteConfigService` (`tools/remoteconfig/impl`) forwards
+  activated strings for the keys Rust declares at the times listed in
+  `docs/DEPLOYMENT.md` §4.1. The debug screen observes changes to the store.
+  The runtime opens its own database at boot and can retry a failed open
+  without rebuilding Remote Config.
 - `ProductTrUAPIHostBridge` (`feature/products/impl/.../domain/truapi/`) opens
   one execution per product WebView with a product-scoped `HostBridge` and
   delegates every wired callback to `HostApiInteractor`. Do not reimplement

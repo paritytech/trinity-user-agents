@@ -43,6 +43,7 @@ use crate::{
 		sso_remote::sso_message_id,
 		worker_manager::{self, WorkerExecutionOpener},
 	},
+	store::{Db, core_db_config},
 };
 
 #[cfg(doc)]
@@ -150,15 +151,13 @@ impl NativeTrUApiHostRuntime {
 		let executor = shared_native_executor().map_err(|err| {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
-		let directory = &remote_config.database_directory;
+		let directory = &runtime_config.database_directory;
 		let unavailable =
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
 				reason: format!("{}: {err}", directory.display()),
 			};
-		let core_db =
-			remote_config.db.clone().map_err(|NativeCoreDatabaseError::Unavailable { reason }| {
-				NativeRuntimeConfigError::DatabaseUnavailable { reason }
-			})?;
+		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
+			.map_err(unavailable)?;
 		let BundledStack { config, descriptor } = runtime_config.stack;
 		let config = BuildConfig::parse(&config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
@@ -239,7 +238,7 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			database_directory: remote_config.database_directory.clone(),
+			database_directory: runtime_config.database_directory,
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -658,8 +657,8 @@ impl NativeTrUApiHostRuntime {
 impl NativeTrUApiHostRuntime {
 	/// Construct one host-level runtime and optionally activate its local session.
 	///
-	/// The runtime reads the values of `remote_config`, the store the host
-	/// opened at launch, and works on the core database that store opened.
+	/// The runtime shares the host's live `remote_config` values and opens its
+	/// database in [`HostRuntimeConfig::database_directory`] on each attempt.
 	/// `worker_engine` runs the runtime's workers for as long as it lives. Its
 	/// start callback can run on this thread before the constructor returns.
 	#[uniffi::constructor]

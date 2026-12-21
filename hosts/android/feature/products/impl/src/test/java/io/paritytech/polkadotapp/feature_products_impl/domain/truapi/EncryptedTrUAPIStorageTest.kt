@@ -8,6 +8,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.HostLocalStorageReadException
@@ -99,6 +100,16 @@ class EncryptedTrUAPIStorageTest {
     }
 
     @Test
+    fun `a failed override decryption must not look like an empty map`() {
+        val storage = EncryptedHostCoreStorage.Native { prefs }
+        val key = byteArrayOf(1)
+        storage.write(key, byteArrayOf(1))
+        prefs.corrupt()
+
+        assertThrows(HostRejection::class.java) { storage.read(key) }
+    }
+
+    @Test
     fun `core storage is shared across products by design`() = runTest {
         val first = EncryptedHostCoreStorage(prefs)
         first.write(byteArrayOf(1), byteArrayOf(42))
@@ -173,8 +184,8 @@ private class FakeEncryptedPreferences(
         values[field] = if (dropWrites) "" else value
     }
 
-    override fun putEncryptedStringNow(field: String, value: String): Boolean {
-        putEncryptedString(field, value)
+    override fun putEncryptedStringNow(field: String, value: String?): Boolean {
+        if (value == null) removeKey(field) else putEncryptedString(field, value)
         return !failCommits
     }
 

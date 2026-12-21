@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,7 +35,7 @@ import uniffi.truapi.NativeRemoteConfigObserver
 import javax.inject.Inject
 import javax.inject.Singleton
 
-// The first use of the store in a process opens the core's database, so every use of it runs on the io dispatcher.
+// Restoring debug overrides can touch the keystore, so first use stays on the IO dispatcher.
 @Singleton
 class RealRemoteConfigService @Inject constructor(
     private val dataSource: RemoteConfigDataSource,
@@ -133,12 +134,18 @@ class RealRemoteConfigService @Inject constructor(
     }
 
     fun observeStates(): Flow<List<CoreRemoteConfigState>> =
-        storeChanges.map { store.get().states() }.flowOn(coroutineDispatchers.io)
+        storeChanges.onStart { awaitActivatedValues() }.map { store.get().states() }.flowOn(coroutineDispatchers.io)
 
     suspend fun setOverride(key: CoreRemoteConfig, value: CoreRemoteConfigValue): Result<Unit> =
+        edit { setOverride(key, value) }
+
+    suspend fun clearOverrides(): Result<Unit> = edit { clearOverrides() }
+
+    private suspend fun edit(action: CoreRemoteConfigStore.() -> Unit): Result<Unit> =
         withContext(coroutineDispatchers.io) {
             runCancellableCatching {
-                store.get().setOverride(key, value)
+                awaitActivatedValues()
+                store.get().action()
             }
         }
 

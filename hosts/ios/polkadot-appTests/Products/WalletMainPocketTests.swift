@@ -1,3 +1,4 @@
+import class TrUAPIHost.CoreRemoteConfigStore
 import class TrUAPIHost.Stack
 import struct TrUAPIHost.ProductId
 import ChainRegistry
@@ -104,8 +105,8 @@ private func makeInteractor(
     tld: DotNsTldProviding = StubDotNsTldProvider(tld: "paseo"),
     collectiblesEnabled: Bool = false
 ) throws -> WalletMainInteractor {
-    let coreRemoteConfig = makeCoreRemoteConfig(overrides: .accepted).store
-    try coreRemoteConfig.setOverride(key: .collectiblesEnabled, value: .bool(collectiblesEnabled))
+    let coreRemoteConfig = CoreRemoteConfigStore.open(storage: nil)
+    coreRemoteConfig.forwardRemoteValues { $0 == "collectibles_enabled" ? String(collectiblesEnabled) : nil }
 
     let interactor = WalletMainInteractor(
         pocket: ProductPocketService(collection: collection),

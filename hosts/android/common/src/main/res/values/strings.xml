@@ -46,6 +46,7 @@
 
     <string name="common_proceed">Proceed</string>
     <string name="common_cancel">Cancel</string>
+    <string name="common_clear">Clear</string>
     <string name="common_continue">Continue</string>
     <string name="common_ok">OK</string>
     <string name="common_retry">Retry</string>
@@ -288,6 +289,12 @@
     <string name="feature_flags_remote_value">Firebase value: %1$s</string>
     <string name="feature_flags_not_in_firebase">Not in Firebase</string>
     <string name="feature_flags_use_firebase_value">Use Firebase value</string>
+    <string name="feature_flags_clear_overrides">Clear all overrides (%1$d)</string>
+    <plurals name="feature_flags_confirm_clear">
+        <item quantity="one">Clear %1$d override?</item>
+        <item quantity="other">Clear all %1$d overrides?</item>
+    </plurals>
+    <string name="feature_flags_clear_message">This device will use Firebase values or defaults. You can’t undo this.</string>
     <string name="feature_flags_restart_hint">Some values are read at app start. Restart the app after a change.</string>
     <string name="product_bot_management_title">Product bots</string>
     <string name="product_bot_management_add">Add product</string>

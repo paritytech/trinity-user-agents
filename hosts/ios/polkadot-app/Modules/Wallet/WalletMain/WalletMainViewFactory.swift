@@ -29,7 +29,7 @@ enum WalletMainViewFactory {
             pocket: .current,
             stack: TrUAPIBundledStack.opened,
             hostProvider: context.flowState.hostProvider,
-            coreRemoteConfig: AppCoreRemoteConfig.shared.store
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig
         )
 
         let presenter = WalletMainPresenter(

@@ -30,11 +30,12 @@ fn profile_runtime(
 	directory: &std::path::Path,
 ) -> Arc<NativeTrUApiHostRuntime> {
 	let config = HostRuntimeConfig {
+		database_directory: directory.to_str().unwrap().into(),
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
 	};
-	native_host_runtime_on(callbacks, config, native_remote_config_store_in(directory))
+	native_host_runtime(callbacks, config)
 }
 
 #[tokio::test]

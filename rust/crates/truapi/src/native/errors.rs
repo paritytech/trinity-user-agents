@@ -147,7 +147,7 @@ pub enum NativeRemoteConfigOverrideError {
 	/// The value is not of the type the key declares.
 	#[error("the value is not of the key's type")]
 	WrongType,
-	/// The core database did not store it.
+	/// The host could not read or update the saved overrides.
 	#[error("not stored: {reason}")]
 	NotStored {
 		/// What failed.
@@ -161,9 +161,9 @@ impl From<crate::WrongValueType> for NativeRemoteConfigOverrideError {
 	}
 }
 
-impl From<crate::store::DbError> for NativeRemoteConfigOverrideError {
-	fn from(error: crate::store::DbError) -> Self {
-		Self::NotStored { reason: error.to_string() }
+impl From<HostRejection> for NativeRemoteConfigOverrideError {
+	fn from(HostRejection::Rejected { reason }: HostRejection) -> Self {
+		Self::NotStored { reason }
 	}
 }
 

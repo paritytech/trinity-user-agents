@@ -412,13 +412,11 @@ may have it from elsewhere.
 
 Native signing hosts (iOS, Android, the CLI) give the core a directory for its
 own SQLite database (`store` module, bundled SQLite through `rusqlite` and
-`async-sqlite`). On iOS and Android the app names the directory when it opens
-its `CoreRemoteConfigStore` at launch (see
-[Remote Config values](#remote-config-values)). The store
-opens `core.sqlite3` there, and the runtime the app builds from the store
-works on that database. A missing or unwritable directory does not fail the
-open: the store still answers from the values the app forwards and takes no
-override, and the runtime fails to start with `DatabaseUnavailable`.
+`async-sqlite`). On iOS and Android the app passes
+`HostRuntimeConfig.databaseDirectory` when it starts the runtime. Each boot
+attempt opens `core.sqlite3` there and applies pending migrations. A missing
+or unwritable directory fails that attempt with `DatabaseUnavailable`.
+The next attempt can retry without reopening [Remote Config](#remote-config-values).
 Any other embedder calls `HostRuntime::<SigningHost>::set_core_db`. Keep the
 directory out of device backups: it holds durable-transaction state that must
 not be restored onto another device. Such an embedder also sets the `InstallationIdProvider` whose id NFT
@@ -506,7 +504,7 @@ its key's type is dropped. The call replaces all the values the core held: a
 key that is missing has no Firebase value. The values live in memory only.
 
 On iOS and Android the app opens a `CoreRemoteConfigStore` at launch, before
-any runtime exists, from the core database directory. The store answers
+any runtime exists. The store answers
 `value(CoreRemoteConfig)` from memory, so the app reads a key from its first
 screen on, from any thread. `states()` lists each key with its Firebase value,
 its override, what it reads and whether it is sensitive, which is what a debug
@@ -520,21 +518,34 @@ key's typed Firebase value or override changed. This includes a change to
 the Firebase value behind an override. The signal carries no values. Several
 changes can share one signal, so the list reads `states()` again.
 
-`set_override` stores an override in the core database
-(`core_remote_config_override` table), so it holds across launches whatever
-Firebase says. It refuses a value that is not of the key's type. An edit back
-to the value the key has without an override removes it. A build without a
-debug menu opens the store with `CoreRemoteConfigOverrides::Ignored`: stored
-overrides do not apply and none is accepted, so an override left by a debug
-build cannot reach a release build over the same database.
+Debug builds pass the host's core storage to `CoreRemoteConfigStore::open`.
+The synchronous `NativeCoreStorage` callbacks expose read, write and clear
+before the runtime and its asynchronous callbacks exist. They use the same
+host-global storage as the runtime. iOS uses UserDefaults and Android uses
+EncryptedPreferences. Builds without a debug menu pass `None`, skip storage
+and reject edits.
 
-The iOS factory reset calls `clear_overrides` before fetching a fresh config.
-The store deletes all overrides in one transaction, leaves Firebase values
-intact and signals observers once if a declared key lost an override.
+Rust stores a SCALE-encoded map of key names to strings under
+`CoreStorageKey::RemoteConfigOverrides`. Only overrides go in this slot.
+The store restores them before the app forwards its activated Firebase
+values. It skips unknown names and invalid values. A missing, corrupt or
+unreadable slot leaves Firebase values and defaults available. The store
+does not import legacy overrides.
 
-Reads share the table. An override holds the write lock until SQLite commits
-and the table reflects the change. If the write fails, the table keeps the
-previous value. What already acted on an earlier answer keeps
+`set_override` checks the value's type and updates the saved map. Setting
+a key to its Firebase value or fallback removes its entry. Removing the
+last entry clears the slot. `clear_overrides` clears the entire slot and
+the in-memory overrides while keeping the activated Firebase values.
+Both debug menus offer this action. The iOS factory reset calls it before
+fetching configuration again.
+
+Reads can run together. An edit holds the write lock while Rust reads
+the slot, saves the change and updates memory. If the host reports a
+read, write or clear failure, the edit fails and observers see no change.
+A corrupt payload can be replaced by the next edit. Storage callbacks
+must never call back into the store while it holds the lock.
+
+What already acted on an earlier answer keeps
 it: a product that asked whether the host draws materials keeps the answer it
 got when it connected, and the fetch of what saved Pocket faces draw runs when
 the core services start.
@@ -893,8 +904,8 @@ for raw bytes signed inside the `<Bytes>` watermark.
   one versioned row per session: a row that does not decode or is of an older
   format is skipped and left in place, and one in a newer format is left
   untouched while funding answers a host failure. Funding
-  needs the core database: natively the one the host's `CoreRemoteConfigStore` opened,
-  otherwise `set_core_db`. Products see a session in flight as
+  uses the database the native runtime opens or another host installs with
+  `set_core_db`. Products see a session in flight as
   `InProgress`.
   The host lists its providers by their published names with
   `set_funding_provider_config`; a Rust host can instead hand

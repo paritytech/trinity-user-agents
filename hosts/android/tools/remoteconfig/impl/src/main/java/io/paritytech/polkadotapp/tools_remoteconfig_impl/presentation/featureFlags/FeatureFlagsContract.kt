@@ -13,5 +13,7 @@ interface FeatureFlagsContract {
 
     fun onQueryChanged(text: String)
 
+    fun onClearOverridesConfirmed()
+
     fun onValueEdited(key: CoreRemoteConfig, value: CoreRemoteConfigValue)
 }

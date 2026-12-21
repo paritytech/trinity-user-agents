@@ -1,44 +1,35 @@
 //! [`CoreRemoteConfigStore`], the core's Remote Config values as a host opens
 //! them at app launch, before any runtime exists.
 
-use std::{
-	path::{Path, PathBuf},
-	sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
-use rusqlite::{Connection, named_params};
+use parity_scale_codec::{DecodeAll, Encode};
 use tokio::sync::watch;
 
 use super::{
-	NativeRuntimeConfigError, NativeSubscription,
-	errors::{NativeCoreDatabaseError, NativeRemoteConfigOverrideError},
+	HostRejection, NativeRemoteConfigOverrideError, NativeRuntimeConfigError, NativeSubscription,
 	executor,
 };
 use crate::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigState, CoreRemoteConfigTable,
-	CoreRemoteConfigValue, HostRuntime,
-	store::{Db, DbError, core_db_config},
+	CoreRemoteConfigValue, HostRuntime, platform::CoreStorageKey,
 };
 
-const STORED_OVERRIDES: &str = r#"
-	SELECT name, value
-	FROM core_remote_config_override
-"#;
+/// Synchronous access to the host's core storage before a runtime exists.
+///
+/// Keys are SCALE-encoded [`CoreStorageKey`]s. Calls run on the caller's
+/// thread and must not call back into the Remote Config store.
+#[uniffi::export(foreign)]
+pub trait NativeCoreStorage: Send + Sync {
+	/// Returns the stored bytes, or `None` if the slot is absent.
+	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 
-const STORE_OVERRIDE: &str = r#"
-	INSERT INTO core_remote_config_override (name, value)
-	VALUES (:name, :value)
-	ON CONFLICT (name) DO UPDATE SET value = excluded.value
-"#;
+	/// Replaces the slot, reporting a failed save to the caller.
+	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection>;
 
-const REMOVE_OVERRIDE: &str = r#"
-	DELETE FROM core_remote_config_override
-	WHERE name = :name
-"#;
-
-const CLEAR_OVERRIDES: &str = r#"
-	DELETE FROM core_remote_config_override
-"#;
+	/// Removes the slot. Clearing an absent slot succeeds.
+	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
+}
 
 /// A native reader that follows changes to the store.
 #[uniffi::export(foreign)]
@@ -50,77 +41,43 @@ pub trait NativeRemoteConfigObserver: Send + Sync {
 	fn on_change(&self);
 }
 
-/// Whether a host build sets Remote Config values from a debug menu.
-#[derive(uniffi::Enum)]
-pub enum CoreRemoteConfigOverrides {
-	/// The build has a debug menu.
-	///
-	/// Stored overrides apply and new ones are stored.
-	Accepted,
-	/// The build has none.
-	///
-	/// Stored overrides are ignored and none is accepted.
-	Ignored,
-}
-
-/// The core's Remote Config values and the core database that stores their overrides.
+/// The live Remote Config values shared by a native host and its runtime.
 ///
-/// A host opens one at app launch, before any runtime exists, so app code
-/// reads a key from its first screen on. It forwards the strings Remote
-/// Config holds with [`Self::set_remote_values`], at each start and after
-/// each activation, and hands the store to the runtime it builds. That
-/// runtime reads the same values and works on the database the store opened.
-///
-/// A store whose database did not open still answers every read from the
-/// values the host forwards, so a broken database cannot hide Remote Config
-/// from the app. It holds no override and stores none, and no runtime starts
-/// on it.
+/// The host opens the store before the runtime starts and forwards activated
+/// Firebase values at launch and after each activation.
 #[derive(uniffi::Object)]
 pub struct CoreRemoteConfigStore {
-	/// Live values shared with the runtime so reads never touch SQLite.
 	table: Arc<CoreRemoteConfigTable>,
 	changes: watch::Sender<()>,
-	/// The core database, opened once for the store and that runtime, or why
-	/// it did not open.
-	///
-	/// A database writer must never read or update this store. An override
-	/// holds the table's write lock while waiting for the database writer.
-	pub db: Result<Db, NativeCoreDatabaseError>,
-	/// The directory the core database lives in.
-	pub database_directory: PathBuf,
-	overrides: CoreRemoteConfigOverrides,
+	storage: Option<Arc<dyn NativeCoreStorage>>,
 }
 
 #[uniffi::export]
 impl CoreRemoteConfigStore {
-	/// Opens the core database in `database_directory` and its stored overrides.
+	/// Restores device overrides before the first read.
 	///
-	/// `database_directory` is an existing, writable directory kept out of
-	/// device backups. Stored overrides apply only when `overrides` accepts
-	/// them. Every key without an override reads its
-	/// [`CoreRemoteConfig::default_value`] until [`Self::set_remote_values`]
-	/// forwards its Firebase value. A database that cannot be opened or read
-	/// does not fail the open: [`Self::set_override`] and the runtime built
-	/// from the store say why, starting with the directory.
+	/// Builds without a debug menu pass `None` to skip storage and reject
+	/// edits. An unreadable slot leaves Firebase and defaults available.
 	#[uniffi::constructor]
-	pub fn open(database_directory: String, overrides: CoreRemoteConfigOverrides) -> Arc<Self> {
-		let database_directory = PathBuf::from(database_directory);
+	pub fn open(storage: Option<Arc<dyn NativeCoreStorage>>) -> Arc<Self> {
 		let table = CoreRemoteConfigTable::default();
-		let db = open_database(&database_directory, &overrides, &table);
-		Arc::new(Self {
-			table: Arc::new(table),
-			changes: watch::Sender::new(()),
-			db,
-			database_directory,
-			overrides,
-		})
+		if let Some(backend) = &storage &&
+			let Ok(saved) = read_overrides(backend.as_ref())
+		{
+			let values: Vec<_> = saved
+				.into_iter()
+				.map(|(name, raw)| CoreRemoteConfigRawValue { name, raw })
+				.collect();
+			table.restore_overrides(&values);
+		}
+		Arc::new(Self { table: Arc::new(table), changes: watch::Sender::new(()), storage })
 	}
 
 	/// What `key` reads: its override, else its Firebase value, else its fallback.
 	///
 	/// The fallback is [`CoreRemoteConfig::default_value`], so the answer is
 	/// always of the type the key declares. Reads share the table and wait
-	/// for an override being saved to SQLite.
+	/// for an override being saved.
 	pub fn value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
 		self.table.value(key)
 	}
@@ -168,29 +125,31 @@ impl CoreRemoteConfigStore {
 	/// Makes `key` read `value`, now and after a restart, whatever Firebase holds.
 	///
 	/// An edit back to the value the key has without an override removes the
-	/// override. Fails `NotAccepted` on a store opened with
-	/// [`CoreRemoteConfigOverrides::Ignored`], `WrongType` when `value` is not
-	/// of the type the key declares, and `NotStored` when the database did
-	/// not open or its write fails. The key then reads as it did before.
+	/// override. Fails if edits are disabled, the type is wrong or storage
+	/// fails. In each case the visible values stay unchanged.
 	pub fn set_override(
 		&self,
 		key: CoreRemoteConfig,
 		value: CoreRemoteConfigValue,
 	) -> Result<(), NativeRemoteConfigOverrideError> {
-		let db = self.override_database()?;
+		let storage = self.storage()?;
 		let changed = self.table.set_override(key, value, |stored| {
-			futures::executor::block_on(db.write(move |transaction| {
-				match stored {
-					Some(value) => transaction.execute(
-						STORE_OVERRIDE,
-						named_params! { ":name": key.name(), ":value": value },
-					)?,
-					None => {
-						transaction.execute(REMOVE_OVERRIDE, named_params! { ":name": key.name() })?
-					},
-				};
-				Ok(())
-			})).map_err(NativeRemoteConfigOverrideError::from)
+			let mut overrides = read_overrides(storage)?;
+			match stored {
+				Some(raw) => {
+					overrides.insert(key.name().to_owned(), raw);
+				},
+				None => {
+					overrides.remove(key.name());
+				},
+			}
+			let slot = CoreStorageKey::RemoteConfigOverrides.encode();
+			if overrides.is_empty() {
+				storage.clear(slot)?;
+			} else {
+				storage.write(slot, overrides.encode())?;
+			}
+			Ok::<_, NativeRemoteConfigOverrideError>(())
 		})?;
 		if changed {
 			self.changes.send_replace(());
@@ -201,16 +160,12 @@ impl CoreRemoteConfigStore {
 	/// Removes all device overrides without changing the activated Firebase values.
 	///
 	/// Returns `NotAccepted` when overrides are disabled or `NotStored` when
-	/// the database is unavailable or rejects the deletion. Either failure
-	/// leaves every override in place.
+	/// the host rejects the deletion. Either failure leaves every override in place.
 	pub fn clear_overrides(&self) -> Result<(), NativeRemoteConfigOverrideError> {
-		let db = self.override_database()?;
-		let changed = self.table.clear_overrides(|| {
-			futures::executor::block_on(db.write(|transaction| {
-				transaction.execute(CLEAR_OVERRIDES, [])?;
-				Ok(())
-			}))
-		})?;
+		let storage = self.storage()?;
+		let changed = self
+			.table
+			.clear_overrides(|| storage.clear(CoreStorageKey::RemoteConfigOverrides.encode()))?;
 		if changed {
 			self.changes.send_replace(());
 		}
@@ -219,13 +174,8 @@ impl CoreRemoteConfigStore {
 }
 
 impl CoreRemoteConfigStore {
-	fn override_database(&self) -> Result<&Db, NativeRemoteConfigOverrideError> {
-		if let CoreRemoteConfigOverrides::Ignored = self.overrides {
-			return Err(NativeRemoteConfigOverrideError::NotAccepted);
-		}
-		self.db.as_ref().map_err(|error| NativeRemoteConfigOverrideError::NotStored {
-			reason: error.to_string(),
-		})
+	fn storage(&self) -> Result<&dyn NativeCoreStorage, NativeRemoteConfigOverrideError> {
+		self.storage.as_deref().ok_or(NativeRemoteConfigOverrideError::NotAccepted)
 	}
 
 	/// Gives `runtime` these values to read.
@@ -237,33 +187,13 @@ impl CoreRemoteConfigStore {
 	}
 }
 
-/// Opens the core database in `directory` and, when `overrides` accepts them,
-/// restores the overrides it stores into `table`.
-fn open_database(
-	directory: &Path,
-	overrides: &CoreRemoteConfigOverrides,
-	table: &CoreRemoteConfigTable,
-) -> Result<Db, NativeCoreDatabaseError> {
-	let unavailable = |error: DbError| NativeCoreDatabaseError::Unavailable {
-		reason: format!("{}: {error}", directory.display()),
+fn read_overrides(
+	storage: &dyn NativeCoreStorage,
+) -> Result<BTreeMap<String, String>, HostRejection> {
+	let Some(bytes) = storage.read(CoreStorageKey::RemoteConfigOverrides.encode())? else {
+		return Ok(BTreeMap::new());
 	};
-	let db =
-		futures::executor::block_on(Db::open(core_db_config(directory))).map_err(unavailable)?;
-	if let CoreRemoteConfigOverrides::Accepted = overrides {
-		let stored = futures::executor::block_on(db.read(stored_overrides)).map_err(unavailable)?;
-		table.restore_overrides(&stored);
-	}
-	Ok(db)
-}
-
-/// Each stored override, as its key's name and the string its value wrote.
-fn stored_overrides(conn: &Connection) -> Result<Vec<CoreRemoteConfigRawValue>, DbError> {
-	let mut statement = conn.prepare(STORED_OVERRIDES)?;
-	let rows = statement.query_map([], |row| {
-		Ok(CoreRemoteConfigRawValue { name: row.get(0)?, raw: row.get(1)? })
-	})?;
-	let overrides: Result<Vec<CoreRemoteConfigRawValue>, rusqlite::Error> = rows.collect();
-	Ok(overrides?)
+	Ok(BTreeMap::decode_all(&mut bytes.as_slice()).unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let workerEngine: any WorkerEngine
     private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let fundingHandler: FundingCoreEventHandling
-    private let coreRemoteConfig: CoreRemoteConfigStoreProviding
+    private let coreRemoteConfig: CoreRemoteConfigStore
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
@@ -62,7 +62,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
         workerEngine: any WorkerEngine,
         fundingHandler: FundingCoreEventHandling,
-        coreRemoteConfig: CoreRemoteConfigStoreProviding,
+        coreRemoteConfig: CoreRemoteConfigStore,
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
@@ -153,6 +153,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let runtimeConfig = try Self.makeRuntimeConfig(
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
+            databaseDirectory: Self.coreDatabaseDirectory(),
             deviceEncryptionKey: handedOverKey
         )
 
@@ -175,7 +176,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: runtimeConfig,
-            remoteConfig: coreRemoteConfig.runtimeStore(),
+            remoteConfig: coreRemoteConfig,
             workerEngine: workerEngine
         )
         // A runtime built after the session ended still serves its other
@@ -230,6 +231,7 @@ extension TrUAPIHostRuntimeProvider {
     static func makeRuntimeConfig(
         secret: Data,
         liteUsername: String?,
+        databaseDirectory: String,
         deviceEncryptionKey: Data?
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
@@ -243,10 +245,25 @@ extension TrUAPIHostRuntimeProvider {
             platformType: "ios",
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.load(),
+            databaseDirectory: databaseDirectory,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
             deviceEncryptionKey: deviceEncryptionKey
         )
+    }
+
+    /// The core database directory under Application Support, created if
+    /// needed and excluded from backup: a durable-transaction ledger restored
+    /// onto another device would act on transactions that already settled.
+    static func coreDatabaseDirectory(fileManager: FileManager = .default) throws -> String {
+        var directory = try fileManager
+            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("truapi", isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        return directory.path
     }
 }
 

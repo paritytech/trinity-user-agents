@@ -249,7 +249,7 @@ extension ServiceCoordinator {
             confirmationRouterFacade: confirmationRouter,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
-            coreRemoteConfig: AppCoreRemoteConfig.shared,
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             remoteConfig: FirebaseFacade.shared,
             logger: logger
         )

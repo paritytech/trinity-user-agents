@@ -2,7 +2,9 @@ package io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFl
 
 import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.runs
 import io.mockk.slot
 import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresentationError
 import io.paritytech.polkadotapp.test_shared.assertPresentationErrorShown
@@ -34,9 +36,11 @@ class FeatureFlagsViewModelTest {
     private val store = mockk<CoreRemoteConfigStore> {
         every { observeChanges(capture(observer)) } returns mockk(relaxUnitFun = true)
         every { states() } returns emptyList()
+        every { setRemoteValues(any()) } just runs
     }
     private val dataSource = mockk<RemoteConfigDataSource> {
         every { environmentSignal } returns "nightly"
+        coEvery { keys() } returns emptySet()
         coEvery { firebaseInstallationId() } returns Result.success("installation")
     }
     private val materials = CoreRemoteConfigState(
@@ -111,6 +115,31 @@ class FeatureFlagsViewModelTest {
         assertEquals("proxy" to listOf(updated), state.query to state.flags)
     }
 
+    @Test
+    fun `clearing all overrides restores the Firebase values on the live screen`() = runTest {
+        val viewModel = viewModelWithFlags()
+        val restored = listOf(materials, apiKey.copy(overridden = null, value = requireNotNull(apiKey.remote)))
+        every { store.states() } returns restored
+        every { store.clearOverrides() } answers { observer.captured.onChange() }
+
+        viewModel.onClearOverridesConfirmed()
+        runCurrent()
+
+        assertEquals(restored, viewModel.state.value.flags)
+    }
+
+    @Test
+    fun `a failed clear leaves the overrides visible and shows an error`() = runTest {
+        val viewModel = viewModelWithFlags()
+        every { store.clearOverrides() } throws NativeRemoteConfigOverrideException.NotStored("storage unavailable")
+
+        viewModel.onClearOverridesConfirmed()
+        runCurrent()
+
+        assertPresentationErrorShown<UnexpectedPresentationError>(viewModel)
+        assertEquals(allFlags, viewModel.state.value.flags)
+    }
+
     // An edit the core did not take leaves the row where it was, which looks like a dead control unless the screen
     // says it failed.
     @Test
@@ -118,7 +147,7 @@ class FeatureFlagsViewModelTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val edited = CoreRemoteConfigValue.Number(1120)
         every { store.setOverride(CoreRemoteConfig.APP_UPDATE_MINIMUM_BUILD_ANDROID, edited) } throws
-            NativeRemoteConfigOverrideException.NotStored("no database in /data/truapi")
+            NativeRemoteConfigOverrideException.NotStored("storage unavailable")
         val service = RealRemoteConfigService(dataSource, testDispatchers(), mockk()) { store }
         val viewModel = FeatureFlagsViewModel(FeatureFlagsInteractor(dataSource, service), mockk(), mockk())
 

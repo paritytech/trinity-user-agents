@@ -10,7 +10,7 @@
                 resetService: AppFactoryResetService(
                     tldProvider: DotNsTldProviderFacade.shared,
                     remoteConfig: FirebaseFacade.shared,
-                    coreRemoteConfig: AppCoreRemoteConfig.shared.store,
+                    coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
                     initializer: AppSharedInitializer.shared,
                     mnemonicBackupHelper: MnemonicBackupHelper(),
                     logger: Logger.shared

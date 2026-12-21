@@ -1276,8 +1276,7 @@ object LocalhostBridgeBootstrap {
 /**
  * Process-owned Rust host runtime. Product executables open independent
  * connections from this object and share its authentication and core services.
- * It reads the Remote Config values of [remoteConfig], the store the host opened at launch, and works on the core
- * database that store opened.
+ * It reads [remoteConfig] from launch and opens the core database in [HostRuntimeConfig.databaseDirectory].
  * [workerEngine] runs the products' workers. A host that runs them in WebViews passes its WebView host.
  */
 class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(

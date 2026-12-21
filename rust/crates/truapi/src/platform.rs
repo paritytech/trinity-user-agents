@@ -1853,6 +1853,9 @@ pub enum CoreStorageKey {
 	/// another of the person's slots.
 	#[codec(index = 20)]
 	UndeliveredGrants,
+	/// Device overrides set by a native debug menu, keyed by Remote Config name.
+	#[codec(index = 21)]
+	RemoteConfigOverrides,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1975,6 +1978,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::SessionTimes => ("SessionTimes", None),
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
+		CoreStorageKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

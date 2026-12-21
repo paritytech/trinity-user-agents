@@ -7,7 +7,7 @@ use crate::{
 		NativeTrUApiHostRuntime,
 		tests::{
 			EventCallbacks, bridge_closed_leaving, handshake_frame, materials_remote_config_store,
-			native_remote_config_store, native_host_runtime_config, text_chat_action,
+			native_host_runtime_config, text_chat_action,
 		},
 	},
 };
@@ -61,7 +61,7 @@ impl RecordingEngine {
 }
 
 fn setup() -> (Arc<NativeTrUApiHostRuntime>, Arc<RecordingEngine>, ProductId) {
-	setup_with(native_remote_config_store())
+	setup_with(CoreRemoteConfigStore::open(None))
 }
 
 fn setup_with(
@@ -592,7 +592,7 @@ async fn ending_a_session_stops_its_attempts_unlocked_and_never_one_still_starti
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
-		native_remote_config_store(),
+		CoreRemoteConfigStore::open(None),
 		host.clone(),
 	)
 	.unwrap();

@@ -434,7 +434,11 @@ export type CoreStorageKey =
    * resource delivers the registered allowance instead of spending
    * another of the person's slots.
    */
-  | { tag: "UndeliveredGrants"; value?: undefined };
+  | { tag: "UndeliveredGrants"; value?: undefined }
+  /**
+   * Device overrides set by a native debug menu, keyed by Remote Config name.
+   */
+  | { tag: "RemoteConfigOverrides"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -1550,6 +1554,7 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       SessionTimes: [18, S._void] as const,
       PendingSessionRotation: [19, S._void] as const,
       UndeliveredGrants: [20, S._void] as const,
+      RemoteConfigOverrides: [21, S._void] as const,
     }),
 );
 

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::platform::{
 	BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo, ProductContext,
 	ProductId, RuntimeConfigValidationError, StackError,
@@ -25,6 +27,9 @@ pub struct HostRuntimeConfig {
 	/// `get_chain_info` reports and the TLD the wallet's identities derive
 	/// under come from it.
 	pub stack: BundledStack,
+	/// Existing, writable directory for core-owned databases, kept out of
+	/// device backups. The runtime opens its database there at startup.
+	pub database_directory: String,
 	/// Optional local signing-host secret material (raw BIP-39 entropy).
 	#[uniffi(default)]
 	pub local_session_secret: Option<Vec<u8>>,
@@ -74,6 +79,8 @@ pub struct NativeResolvedHostRuntimeConfig {
 	pub local_session_lite_username: Option<String>,
 	/// Device encryption secret to adopt before that session activates.
 	pub device_encryption_key: Option<Bytes32>,
+	/// Directory the core database lives in.
+	pub database_directory: PathBuf,
 }
 
 /// Why a native runtime or product configuration was refused.
@@ -91,10 +98,10 @@ pub enum NativeRuntimeConfigError {
 		/// Why the runtime failed to start.
 		reason: String,
 	},
-	/// The core database could not be read.
+	/// The core database could not be opened in `database_directory`.
 	#[error("core database unavailable: {reason}")]
 	DatabaseUnavailable {
-		/// Which directory, and why reading it failed.
+		/// Which directory, and why opening it failed.
 		reason: String,
 	},
 	/// Local signing-host session activation failed.
@@ -160,6 +167,7 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,
+			database_directory: PathBuf::from(config.database_directory),
 		})
 	}
 }

@@ -48,6 +48,7 @@ import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsContract
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.FeatureFlagsState
+import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.compose.components.ClearOverridesButton
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.editedValue
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.editorText
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.presentation.featureFlags.rowText
@@ -71,6 +72,7 @@ fun FeatureFlagsScreen(contract: FeatureFlagsContract) {
         onFirebaseInstallationIdClick = contract::onFirebaseInstallationIdClick,
         onQueryChanged = contract::onQueryChanged,
         onValueEdited = contract::onValueEdited,
+        onClearOverridesConfirmed = contract::onClearOverridesConfirmed,
         onEditClick = { key -> editedKey = key },
     )
 
@@ -99,6 +101,7 @@ private fun FeatureFlagsScreenInternal(
     onFirebaseInstallationIdClick: () -> Unit,
     onQueryChanged: (String) -> Unit,
     onValueEdited: (key: CoreRemoteConfig, value: CoreRemoteConfigValue) -> Unit,
+    onClearOverridesConfirmed: () -> Unit,
     onEditClick: (key: CoreRemoteConfig) -> Unit,
 ) {
     PolkadotSurface {
@@ -133,6 +136,7 @@ private fun FeatureFlagsScreenInternal(
                     state = state,
                     onFirebaseInstallationIdClick = onFirebaseInstallationIdClick,
                     onValueEdited = onValueEdited,
+                    onClearOverridesConfirmed = onClearOverridesConfirmed,
                     onEditClick = onEditClick,
                 )
             }
@@ -145,6 +149,7 @@ private fun FlagList(
     state: FeatureFlagsState,
     onFirebaseInstallationIdClick: () -> Unit,
     onValueEdited: (key: CoreRemoteConfig, value: CoreRemoteConfigValue) -> Unit,
+    onClearOverridesConfirmed: () -> Unit,
     onEditClick: (key: CoreRemoteConfig) -> Unit,
 ) {
     Column(
@@ -167,6 +172,12 @@ private fun FlagList(
             }
 
             VerticalSpacer { large }
+
+            val count = state.flags.count { it.overridden != null }
+            if (count > 0) {
+                ClearOverridesButton(count, onClearOverridesConfirmed)
+                VerticalSpacer { large }
+            }
         }
 
         if (state.flags.isNotEmpty()) {
@@ -369,6 +380,7 @@ private fun FeatureFlagsScreenPreview() {
             onFirebaseInstallationIdClick = {},
             onQueryChanged = {},
             onValueEdited = { _, _ -> },
+            onClearOverridesConfirmed = {},
             onEditClick = {},
         )
     }

@@ -161,7 +161,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
-            coreRemoteConfig: makeCoreRemoteConfig(),
+            coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),
             logger: Logger.shared
         )
     }
@@ -170,17 +170,27 @@ struct TrUAPIHostRuntimeProviderConfigTests {
     /// under its link before it starts, so a stack the core refuses leaves the
     /// app with no runtime and no product can open.
     @Test func runtimeStartsFromTheAssembledConfig() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CoreRemoteConfigStore.open(storage: nil)
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             secret: Data(repeating: 7, count: 32),
             liteUsername: nil,
+            databaseDirectory: directory.path,
             deviceEncryptionKey: nil
         )
 
-        _ = try TrUAPIHostRuntime(
-            bridge: makeHostBridge(),
-            runtimeConfig: config,
-            remoteConfig: makeCoreRemoteConfig().runtimeStore(),
-            workerEngine: NoWorkerEngine()
-        )
+        func start() throws -> TrUAPIHostRuntime {
+            try TrUAPIHostRuntime(
+                bridge: makeHostBridge(),
+                runtimeConfig: config,
+                remoteConfig: store,
+                workerEngine: NoWorkerEngine()
+            )
+        }
+
+        #expect(throws: NativeRuntimeConfigError.self) { try start() }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = try start()
     }
 }

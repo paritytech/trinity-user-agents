@@ -39,9 +39,11 @@ class InertHostBridge(
     override fun durableWorkChanged(pending: Boolean) = onDurableWork(pending)
 }
 
-fun instrumentedRuntimeConfig() = HostRuntimeConfig(
+/** A runtime config whose core database lives in [databaseDirectory]. */
+fun instrumentedRuntimeConfig(databaseDirectory: String) = HostRuntimeConfig(
     hostName = "Instrumented test host",
     stack = bundledStack(),
+    databaseDirectory = databaseDirectory,
 )
 
 /**

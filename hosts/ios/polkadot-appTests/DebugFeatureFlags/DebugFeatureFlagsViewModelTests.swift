@@ -25,16 +25,21 @@ struct DebugFeatureFlagsViewModelTests {
     @Test("Searching leaves room for keys and clearing restores the device details")
     func searchSections() {
         let materials = makeState(.materialsEnabled, name: "materials_enabled", remote: .bool(false))
-        func sectionIds(_ query: String) -> [String] {
+        func sectionIds(_ query: String, overrides: Bool = false) -> [String] {
+            var state = materials
+            if overrides { state.overridden = .bool(true) }
             let sections = DebugFeatureFlagsViewModel.makeSections(
-                content: .init(states: [materials], query: query),
+                content: .init(states: [state], query: query),
                 onCopyFirebaseInstallationId: {},
+                onClearOverrides: { _ in },
                 onSave: { _, _ in },
                 onEdit: { _, _ in }
             )
             return sections.map(\.id)
         }
 
+        #expect(sectionIds("", overrides: true) == ["device", "reset", "values"])
+        #expect(sectionIds("material", overrides: true) == ["values"])
         #expect(sectionIds("material") == ["values"])
         #expect(sectionIds("missing") == ["values"])
         #expect(sectionIds("  ") == ["device", "values"])

@@ -33,6 +33,7 @@ enum DebugFeatureFlagsViewModel {
     static func makeSections(
         content: Content,
         onCopyFirebaseInstallationId: @escaping () -> Void,
+        onClearOverrides: @escaping (Int) -> Void,
         onSave: @escaping (CoreRemoteConfig, CoreRemoteConfigValue) -> Void,
         onEdit: @escaping (DebugFeatureFlagsValueEdit, @escaping (CoreRemoteConfigValue) -> Void) -> Void
     ) -> [SettingsViewLayout.Section] {
@@ -48,26 +49,19 @@ enum DebugFeatureFlagsViewModel {
         )
         guard content.trimmedQuery.isEmpty else { return [values] }
 
-        return [
-            SettingsViewLayout.Section(
-                id: "device",
-                header: nil,
-                items: [
-                    DSMenuListItem(
-                        id: "firebaseInstallationId",
-                        title: "Firebase installation ID",
-                        description: content.firebaseInstallationId,
-                        action: content.firebaseInstallationId.map { _ in onCopyFirebaseInstallationId }
-                    ),
-                    DSMenuListItem(
-                        id: "environment",
-                        title: "Environment",
-                        rightSlot: .labelOnly(content.environment)
-                    )
-                ]
-            ),
-            values
-        ]
+        var sections = [deviceSection(content, onCopy: onCopyFirebaseInstallationId)]
+        let count = content.states.filter { $0.overridden != nil }.count
+        if count > 0 {
+            let item = DSMenuListItem(
+                id: "clearOverrides",
+                title: String(localized: "Clear all overrides (\(count))"),
+                style: .attention,
+                action: { onClearOverrides(count) }
+            )
+            sections.append(SettingsViewLayout.Section(id: "reset", header: nil, items: [item]))
+        }
+        sections.append(values)
+        return sections
     }
 
     static func row(for state: CoreRemoteConfigState) -> Row {
@@ -81,6 +75,26 @@ enum DebugFeatureFlagsViewModel {
 
 private extension DebugFeatureFlagsViewModel {
     static let previewLength = 32
+
+    static func deviceSection(_ content: Content, onCopy: @escaping () -> Void) -> SettingsViewLayout.Section {
+        SettingsViewLayout.Section(
+            id: "device",
+            header: nil,
+            items: [
+                DSMenuListItem(
+                    id: "firebaseInstallationId",
+                    title: "Firebase installation ID",
+                    description: content.firebaseInstallationId,
+                    action: content.firebaseInstallationId.map { _ in onCopy }
+                ),
+                DSMenuListItem(
+                    id: "environment",
+                    title: "Environment",
+                    rightSlot: .labelOnly(content.environment)
+                )
+            ]
+        )
+    }
 
     static func item(
         for state: CoreRemoteConfigState,

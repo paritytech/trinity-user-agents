@@ -1,13 +1,23 @@
 import Foundation
+import Testing
 import TrUAPIHost
 
 @testable import polkadot_app
 
-/// A Remote Config store on a core database of its own.
-func makeCoreRemoteConfig(overrides: CoreRemoteConfigOverrides = .ignored) -> AppCoreRemoteConfig {
-    AppCoreRemoteConfig(
-        databaseDirectory: FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true),
-        overrides: overrides
-    )
+final class TestCoreStorage {
+    private let suite = UUID().uuidString
+    private let defaults: UserDefaults
+
+    init() throws {
+        defaults = try #require(UserDefaults(suiteName: suite))
+    }
+
+    deinit {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func open() -> CoreRemoteConfigStore {
+        let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
+        return CoreRemoteConfigStore.open(storage: CoreStorageBackend(storage: storage))
+    }
 }

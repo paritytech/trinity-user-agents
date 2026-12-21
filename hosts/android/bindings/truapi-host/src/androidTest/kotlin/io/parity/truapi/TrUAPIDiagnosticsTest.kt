@@ -11,7 +11,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.AuthState
-import uniffi.truapi.CoreRemoteConfigOverrides
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostDevicePermissionRequest
@@ -108,13 +107,14 @@ class TrUAPIDiagnosticsTest {
             hostName = "Polkadot Android (diagnostics)",
             hostIcon = "https://dot.li/dotli.png",
             stack = bundledStack(),
+            databaseDirectory = createTempDirectory("truapi").toString(),
             // 32 bytes of BIP-39 entropy → a deterministic local signing session
             // (no SSO pairing, fully offline).
             localSessionSecret = ByteArray(32) { (it + 1).toByte() },
             localSessionLiteUsername = "android-diag",
         )
 
-        val remoteConfig = CoreRemoteConfigStore.open(createTempDirectory("truapi").toString(), CoreRemoteConfigOverrides.IGNORED)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
         val runtime = TrUAPIHostRuntime(bridge, config, remoteConfig, NoWorkers)
         val execution = runtime.openAppExecution(
             bridge = bridge,

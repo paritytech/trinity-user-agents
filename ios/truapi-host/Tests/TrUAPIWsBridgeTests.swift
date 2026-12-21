@@ -9,7 +9,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: StubHostBridge(),
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            remoteConfig: temporaryRemoteConfigStore(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: NoWorkers()
         )
         defer { withExtendedLifetime(runtime) {} }
@@ -43,7 +43,7 @@ struct TrUAPIWsBridgeTests {
             let runtime = try TrUAPIHostRuntime(
                 bridge: bridge,
                 runtimeConfig: Self.makeHostRuntimeConfig(),
-                remoteConfig: temporaryRemoteConfigStore(),
+                remoteConfig: CoreRemoteConfigStore.open(storage: nil),
                 workerEngine: NoWorkers()
             )
             let seen = withExtendedLifetime(runtime) { bridge.coreLogs }
@@ -61,7 +61,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            remoteConfig: temporaryRemoteConfigStore(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -97,7 +97,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            remoteConfig: temporaryRemoteConfigStore(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -133,7 +133,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
-            remoteConfig: temporaryRemoteConfigStore(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             notificationCenter: notifications,
             workerEngine: NoWorkers()
         )
@@ -172,7 +172,11 @@ struct TrUAPIWsBridgeTests {
 
 private extension TrUAPIWsBridgeTests {
     static func makeHostRuntimeConfig() throws -> HostRuntimeConfig {
-        try HostRuntimeConfig(hostName: "truapi-host-tests", stack: previewnetStack())
+        try HostRuntimeConfig(
+            hostName: "truapi-host-tests",
+            stack: previewnetStack(),
+            databaseDirectory: temporaryDatabaseDirectory()
+        )
     }
 
     // wire_table.rs: SYSTEM_FEATURE_SUPPORTED { trait_id: 1, method_id: 1 }.
@@ -263,12 +267,12 @@ func previewnetStack() throws -> BundledStack {
 // protocol extension supplies every optional callback and a new one cannot
 // leave this file behind. Only the six requirements without a default are
 // written out, plus the core log recorder.
-/// A Remote Config store over a fresh core database, for one runtime.
-func temporaryRemoteConfigStore() throws -> CoreRemoteConfigStore {
+/// A fresh directory for one runtime's core database.
+func temporaryDatabaseDirectory() throws -> String {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return try CoreRemoteConfigStore.open(databaseDirectory: directory.path, overrides: .accepted)
+    return directory.path
 }
 
 /// A worker engine for a runtime whose test starts no worker.

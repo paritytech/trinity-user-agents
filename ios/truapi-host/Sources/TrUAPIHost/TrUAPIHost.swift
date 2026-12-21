@@ -40,11 +40,7 @@ public protocol HostStorageBackend: AnyObject, Sendable {
 /// Core-owned host-private storage backend. Keys are SCALE-encoded
 /// `truapi::platform::CoreStorageKey` values, so embedders can persist them
 /// opaquely or decode them to choose a secure backing store per slot.
-public protocol HostCoreStorageBackend: AnyObject, Sendable {
-    func read(key: Data) throws -> Data?
-    func write(key: Data, value: Data) throws
-    func clear(key: Data) throws
-}
+public typealias HostCoreStorageBackend = NativeCoreStorage
 
 /// Host-side callback bundle that the Rust core invokes for capabilities the
 /// native shell owns. The permission split mirrors the Rust `Permissions`
@@ -1226,8 +1222,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
 /// Process-owned Rust host runtime. Product executables open independent
 /// connections from this object and share its authentication and core services.
-/// It reads the Remote Config values of the `CoreRemoteConfigStore` the host opened at launch
-/// and works on the core database that store opened.
+/// It shares the host's in-memory Remote Config store and opens its database at runtime startup.
 public final class TrUAPIHostRuntime: @unchecked Sendable {
     private let inner: NativeTrUApiHostRuntime
     private let callbackRetainer: HostCallbacks

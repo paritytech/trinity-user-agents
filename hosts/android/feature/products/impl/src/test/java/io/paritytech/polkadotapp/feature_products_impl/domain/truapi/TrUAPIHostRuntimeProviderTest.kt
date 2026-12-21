@@ -26,12 +26,16 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.NativeRuntimeConfigException
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
@@ -39,6 +43,9 @@ import java.io.File
 import java.util.Base64
 
 class TrUAPIHostRuntimeProviderTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private val callbacks = slot<HostCallbacks>()
     private val runtimeConfig = slot<HostRuntimeConfig>()
     private val remoteConfigStore = slot<CoreRemoteConfigStore>()
@@ -97,6 +104,20 @@ class TrUAPIHostRuntimeProviderTest {
         provider(remoteConfigStore = appStore).runtime().getOrThrow()
 
         assertSame(appStore, remoteConfigStore.captured)
+    }
+
+    @Test
+    fun `a failed database open retries with the same Remote Config store`() = runTest {
+        val appStore = mockk<CoreRemoteConfigStore>()
+        val provider = provider(remoteConfigStore = appStore)
+        every {
+            NativeTrUApiHostRuntime.withRuntimeConfig(any(), capture(runtimeConfig), appStore, any())
+        } throws NativeRuntimeConfigException.DatabaseUnavailable("unavailable") andThen nativeRuntime
+
+        assertTrue(provider.runtime().exceptionOrNull() is NativeRuntimeConfigException.DatabaseUnavailable)
+        provider.runtime().getOrThrow()
+
+        assertEquals(tempFolder.root.resolve("truapi").absolutePath, runtimeConfig.captured.databaseDirectory)
     }
 
     // The core reads Remote Config from the store from its first call on. Started on a store the app has not filled
@@ -168,6 +189,7 @@ class TrUAPIHostRuntimeProviderTest {
         return mockk {
             every { packageName } returns "io.parity.polkadotapp"
             every { packageManager.getPackageInfo("io.parity.polkadotapp", 0) } returns packageInfo
+            every { noBackupFilesDir } returns tempFolder.root
             // The stack assets this build type ships, so a stack missing from them fails here rather than at launch.
             every { assets.open(any()) } answers {
                 File(System.getProperty("truapi.stackAssets"), firstArg<String>()).inputStream()

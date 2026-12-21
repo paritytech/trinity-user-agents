@@ -191,11 +191,12 @@ empty text.
 Remote Config screen in the debug menu, which a shake opens. It lists every key
 the core declares, including the ones only Android reads, with the value in
 effect. An on/off key has a switch, and a number or text key opens an editor.
-A value set there is saved on the device and read in place of the Firebase
-value until you restore the Firebase value or perform a factory reset.
-A factory reset clears all Remote Config overrides on the device.
-While an override is in place the row also
-shows what Firebase holds, and the editor can put that value back.
+Rust keeps the overrides in one host storage entry in UserDefaults. It restores
+them before the first read, even when the runtime has not started. The row shows
+the Firebase value under an override, and the editor can restore that value.
+With search empty, **Clear all overrides** shows the override count and asks for
+confirmation. Clearing restores Firebase values or defaults on this device.
+A factory reset also clears saved and in-memory overrides.
 `issue_proxy_api_key` shows as dots and its editor starts empty. The list
 refreshes when the core reports a change to a key's Firebase value or override.
 It keeps the search and any text in an open editor. Other screens that cache a

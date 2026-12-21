@@ -19,7 +19,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.CoreRemoteConfigOverrides
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
@@ -66,8 +65,9 @@ class ContainerHttpAuthorizationTest {
         val config = HostRuntimeConfig(
             hostName = "HTTP authorization test",
             stack = bundledStack(),
+            databaseDirectory = createTempDirectory("truapi").toString(),
         )
-        val remoteConfig = CoreRemoteConfigStore.open(createTempDirectory("truapi").toString(), CoreRemoteConfigOverrides.IGNORED)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
 
         val product = ProductId.parse("http-policy.testnet").getOrThrow()
         val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null

@@ -170,6 +170,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             stack = TrUAPIStack.bundled(context),
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
+            databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
             deviceEncryptionKey = deviceEncryptionKey,
         )
     }

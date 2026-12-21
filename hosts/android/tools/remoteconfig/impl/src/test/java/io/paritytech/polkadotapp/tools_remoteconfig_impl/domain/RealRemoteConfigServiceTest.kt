@@ -91,7 +91,7 @@ class RealRemoteConfigServiceTest {
     }
 
     // App start runs the initializers on the main thread, in a scope that starts a coroutine where it is launched.
-    // The first forward opens the core's database, which must not happen there.
+    // The first forward can decrypt overrides, which must not happen there.
     @Test
     fun `the forward at start runs on the io dispatcher, not where the app starts it`() = runTest {
         activatedValues["materials_enabled"] = "true"
@@ -248,6 +248,19 @@ class RealRemoteConfigServiceTest {
             Result.success(Unit) to Result.success(""),
             synced to service.getSyncedString(CoreRemoteConfig.IDENTITY_BACKEND_URL)
         )
+    }
+
+    @Test
+    fun `the first debug list waits for cached Firebase values even before startup forwarding`() = runTest {
+        activatedValues["materials_enabled"] = "true"
+        forwardsTakeTime()
+
+        service().observeStates().first()
+
+        verifyOrder {
+            store.setRemoteValues(listOf(CoreRemoteConfigRawValue("materials_enabled", "true")))
+            store.states()
+        }
     }
 
     @Test

@@ -6,8 +6,9 @@ import TrUAPIHost
 @Suite("Debug Remote Config updates", .timeLimit(.minutes(1)))
 struct DebugFeatureFlagsObservationTests {
     @Test("An open list follows Firebase changes even while an override hides the new value")
-    func refreshUnderOverride() async {
-        let store = makeCoreRemoteConfig(overrides: .accepted).store
+    func refreshUnderOverride() async throws {
+        let storage = try TestCoreStorage()
+        let store = storage.open()
         let name = "app_update_minimum_build_ios"
         store.forwardRemoteValues { $0 == name ? "120" : nil }
         let presenter = await RecordingPresenter()
@@ -31,12 +32,14 @@ struct DebugFeatureFlagsObservationTests {
         let reset = await updates.next()?.first { $0.name == name }
         #expect(reset?.value == .number(135))
         #expect(reset?.overridden == nil)
+        #expect(storage.open().states().allSatisfy { $0.overridden == nil })
         withExtendedLifetime(interactor) {}
     }
 
     @Test("Clearing device overrides restores the open list without a new Firebase fetch")
     func clearDeviceOverrides() async throws {
-        let store = makeCoreRemoteConfig(overrides: .accepted).store
+        let storage = try TestCoreStorage()
+        let store = storage.open()
         store.forwardRemoteValues { $0 == "app_update_minimum_build_ios" ? "120" : nil }
         let original = store.states()
         try store.setOverride(key: .appUpdateMinimumBuildIos, value: .number(135))
@@ -49,15 +52,16 @@ struct DebugFeatureFlagsObservationTests {
         interactor.setup()
         #expect(await updates.next() == store.states())
 
-        try store.clearOverrides()
+        interactor.clearOverrides()
 
         #expect(await updates.next() == original)
+        #expect(storage.open().states().allSatisfy { $0.overridden == nil })
         withExtendedLifetime(interactor) {}
     }
 
     @Test("A rejected toggle restores the stored value and observation releases the screen")
     func rejectedToggle() async {
-        let store = makeCoreRemoteConfig(overrides: .ignored).store
+        let store = CoreRemoteConfigStore.open(storage: nil)
         store.forwardRemoteValues { $0 == "materials_enabled" ? "true" : nil }
         let presenter = await RecordingPresenter()
         var updates = presenter.updates.stream.makeAsyncIterator()

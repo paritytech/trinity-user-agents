@@ -671,12 +671,19 @@ allocation and preimage methods directly.
 
 ### Remote Config values
 
-The core declares the 25 Remote Config keys in `CoreRemoteConfig`. Each key
-uses its variant name in snake case and holds an on/off value, a whole
-number or text. The iOS and Android apps open a `CoreRemoteConfigStore` at
-launch, forward the strings Remote Config holds, and read every key from it.
-Both debug menus refresh when the store reports a change to a known key's
-Firebase value or device override. Opening the list does not fetch values.
+Rust declares the 25 keys in `CoreRemoteConfig`. Each holds a boolean,
+a whole number or text. The iOS and Android apps open one in-memory
+`CoreRemoteConfigStore` before the runtime starts. Debug builds restore
+device overrides, then both apps forward the activated Firebase values.
+A synchronous read returns the override, the Firebase value or the key's
+default, in that order. Remote Config never opens SQLite.
+
+Rust saves the overrides together in one host storage slot backed by
+UserDefaults on iOS and EncryptedPreferences on Android. Builds without
+a debug menu skip that slot and reject edits. Both debug menus refresh
+when a known key's Firebase value or override changes. Opening the list
+does not fetch values.
+
 Use **Search keys** below the title to filter by part of a key name. Search ignores case and
 checks only names, so hidden values stay private. Clear the search to see
 device details again. Tap a number or text row to edit it. The editor for
@@ -684,12 +691,11 @@ device details again. Tap a number or text row to edit it. The editor for
 a character other than whitespace. If an override hides a Firebase value,
 you can still choose **Use Firebase value** without typing anything.
 Use **Back** on iOS or **Cancel** on Android to discard the draft, or **Save**
-to apply the override. The list keeps your filter. A key reads its
-override, else the value Firebase holds, else its fallback: off, 0 or empty
-text. Reads can run together. While SQLite saves an override, reads and
-Firebase refreshes wait for the save to finish.
-An iOS factory reset clears all device overrides before the app fetches
-its configuration again.
+to apply the override. The list keeps your filter. Clear the search to
+see **Clear all overrides** when any are set. Confirming removes the saved
+and in-memory overrides and keeps the activated Firebase values. An iOS
+factory reset also clears the overrides before fetching configuration again.
+
 The CLI enables materials locally for Pocket and
 `truapi-host materials resolve` without contacting Firebase. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).

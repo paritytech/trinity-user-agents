@@ -283,8 +283,10 @@ private struct NetworkTestProduct {
         do {
             let runtime = try TrUAPIHostRuntime(
                 bridge: bridge,
-                runtimeConfig: HostRuntimeConfig(hostName: "network-tests", stack: previewnetStack()),
-                remoteConfig: temporaryRemoteConfigStore(),
+                runtimeConfig: HostRuntimeConfig(
+                    hostName: "network-tests", stack: previewnetStack(), databaseDirectory: temporaryDatabaseDirectory()
+                ),
+                remoteConfig: CoreRemoteConfigStore.open(storage: nil),
                 workerEngine: NoWorkers()
             )
             let execution = try runtime.openAppExecution(

@@ -2,6 +2,7 @@ use super::*;
 use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
 	collections::HashMap,
+	path::Path,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
 
@@ -32,7 +33,7 @@ use super::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig, native_host_platform,
 	},
-	core_remote_config_store::{CoreRemoteConfigOverrides, CoreRemoteConfigStore},
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
@@ -773,6 +774,9 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 			&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
 			serde_json::json!({ "allowed": true }),
 		),
+		// Every runtime opens its own database; the directory is left for the
+		// OS to clean so the fixture can stay a plain value.
+		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
@@ -799,25 +803,9 @@ pub fn native_bundled_stack(
 	crate::native::BundledStack { config, descriptor }
 }
 
-/// A Remote Config store over a core database of its own, with no value set.
-///
-/// The directory is left for the OS to clean so the fixture can stay a plain
-/// value.
-pub fn native_remote_config_store() -> Arc<CoreRemoteConfigStore> {
-	native_remote_config_store_in(&tempfile::tempdir().unwrap().keep())
-}
-
-/// A Remote Config store over the core database in `directory`.
-pub fn native_remote_config_store_in(directory: &std::path::Path) -> Arc<CoreRemoteConfigStore> {
-	CoreRemoteConfigStore::open(
-		directory.to_string_lossy().into_owned(),
-		CoreRemoteConfigOverrides::Accepted,
-	)
-}
-
 /// A Remote Config store whose host draws materials, as Firebase turns them on.
 pub fn materials_remote_config_store() -> Arc<CoreRemoteConfigStore> {
-	let remote_config = native_remote_config_store();
+	let remote_config = CoreRemoteConfigStore::open(None);
 	remote_config.set_remote_values(vec![CoreRemoteConfigRawValue::new(
 		CoreRemoteConfig::MaterialsEnabled,
 		"true",
@@ -825,22 +813,18 @@ pub fn materials_remote_config_store() -> Arc<CoreRemoteConfigStore> {
 	remote_config
 }
 
-/// A host runtime as [`native_host_runtime_on`] builds it, on a Remote Config store of its own.
+/// A host runtime on `config` that reports to `callbacks` and starts no worker.
 pub fn native_host_runtime(
 	callbacks: Arc<dyn HostCallbacks>,
 	config: HostRuntimeConfig,
 ) -> Arc<NativeTrUApiHostRuntime> {
-	native_host_runtime_on(callbacks, config, native_remote_config_store())
-}
-
-/// A host runtime on `config` and `remote_config` that reports to `callbacks` and starts no worker.
-pub fn native_host_runtime_on(
-	callbacks: Arc<dyn HostCallbacks>,
-	config: HostRuntimeConfig,
-	remote_config: Arc<CoreRemoteConfigStore>,
-) -> Arc<NativeTrUApiHostRuntime> {
-	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config, remote_config, no_workers())
-		.expect("host runtime config should be valid")
+	NativeTrUApiHostRuntime::with_runtime_config(
+		callbacks,
+		config,
+		CoreRemoteConfigStore::open(None),
+		no_workers(),
+	)
+	.expect("host runtime config should be valid")
 }
 
 /// An App execution of `product_id` on `host`, with no Chat or game adapter.
@@ -1144,8 +1128,11 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 
 #[test]
 fn publishing_chat_actions_requires_a_chat_adapter() {
-	let (_host, _claim, attempt) =
-		claimed_attempt(native_host_runtime_config(), native_remote_config_store(), "chat-product.dot");
+	let (_host, _claim, attempt) = claimed_attempt(
+		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
+		"chat-product.dot",
+	);
 	let _owner = attempt
 		.open_execution(ExecutionCallbacks {
 			host: Arc::new(EventCallbacks::new()),
@@ -2576,9 +2563,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 			.clone()
 	};
 
-	let remote_config = native_remote_config_store();
-	let first =
-		native_host_runtime_on(Arc::new(EventCallbacks::new()), config.clone(), remote_config.clone());
+	let first = native_host_runtime(Arc::new(EventCallbacks::new()), config.clone());
 	assert!(
 		first.set_stack_callbacks(Arc::new(published)),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
@@ -2586,7 +2571,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let at_start = next_status();
 	let after_fetch = next_status();
 	drop(first);
-	let rebuilt = native_host_runtime_on(Arc::new(EventCallbacks::new()), config, remote_config);
+	let rebuilt = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 
 	let rebuilt_status = rebuilt.stack_status();
 	assert_eq!(
@@ -2618,17 +2603,17 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 		document: crate::test_support::sign_test_descriptor(&wiped).1,
 		statuses: told,
 	};
-	let remote_config = native_remote_config_store();
-	let database = remote_config.database_directory.join(crate::store::CORE_DB_FILE);
-	let runtime = build_runtime(config, remote_config).expect("host runtime config should be valid");
-	rusqlite::Connection::open(database)
-		.and_then(|db| {
-			db.execute_batch(
-				"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
+	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
+	rusqlite::Connection::open(
+		Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
+	)
+	.and_then(|db| {
+		db.execute_batch(
+			"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
 			 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
-			)
-		})
-		.expect("the test can make the database refuse a record");
+		)
+	})
+	.expect("the test can make the database refuse a record");
 
 	assert!(
 		runtime.set_stack_callbacks(Arc::new(published)),
@@ -2660,7 +2645,6 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 /// session, so building it touches only the stack and the database.
 fn build_runtime(
 	config: HostRuntimeConfig,
-	remote_config: Arc<CoreRemoteConfigStore>,
 ) -> Result<Arc<NativeTrUApiHostRuntime>, NativeRuntimeConfigError> {
 	NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
@@ -2669,7 +2653,7 @@ fn build_runtime(
 			local_session_lite_username: None,
 			..config
 		},
-		remote_config,
+		CoreRemoteConfigStore::open(None),
 		no_workers(),
 	)
 }
@@ -2682,19 +2666,16 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let unsigned = |reserved_values| {
-		build_runtime(
-			HostRuntimeConfig {
-				stack: crate::native::BundledStack {
-					config: crate::test_support::test_build_config(
-						&crate::test_support::test_stack_link(None),
-						reserved_values,
-					),
-					descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
-				},
-				..native_host_runtime_config()
+		build_runtime(HostRuntimeConfig {
+			stack: crate::native::BundledStack {
+				config: crate::test_support::test_build_config(
+					&crate::test_support::test_stack_link(None),
+					reserved_values,
+				),
+				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 			},
-			native_remote_config_store(),
-		)
+			..native_host_runtime_config()
+		})
 	};
 	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
 		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)
@@ -2722,13 +2703,10 @@ fn runtime_config_passes_the_reserved_values_through() {
 	let on_dot = |reserved_values| {
 		let descriptor =
 			crate::test_support::test_descriptor("dot", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-		build_runtime(
-			HostRuntimeConfig {
-				stack: native_bundled_stack(&descriptor, reserved_values),
-				..native_host_runtime_config()
-			},
-			native_remote_config_store(),
-		)
+		build_runtime(HostRuntimeConfig {
+			stack: native_bundled_stack(&descriptor, reserved_values),
+			..native_host_runtime_config()
+		})
 	};
 	let refused = on_dot(serde_json::json!({ "allowed": false }));
 	let allowed = on_dot(serde_json::json!({ "allowed": true }));
@@ -2756,13 +2734,10 @@ fn runtime_config_holds_the_stack_to_the_builds_extra_reserved_values() {
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let reserving = |reserved_values| {
-		build_runtime(
-			HostRuntimeConfig {
-				stack: native_bundled_stack(&descriptor, reserved_values),
-				..native_host_runtime_config()
-			},
-			native_remote_config_store(),
-		)
+		build_runtime(HostRuntimeConfig {
+			stack: native_bundled_stack(&descriptor, reserved_values),
+			..native_host_runtime_config()
+		})
 		.err()
 	};
 	let refused = |reason: &str| {
@@ -3378,11 +3353,11 @@ fn a_failed_host_start_leaves_the_running_host_logging() {
 	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	let mut doomed = native_host_runtime_config();
-	doomed.stack.config = b"not a build config".to_vec();
+	doomed.database_directory = "/truapi-probe-that-cannot-be-opened".to_string();
 	let failed = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		doomed,
-		native_remote_config_store(),
+		CoreRemoteConfigStore::open(None),
 		no_workers(),
 	);
 	assert!(failed.is_err(), "the probe config was supposed to fail");
@@ -3469,7 +3444,7 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 	let chat_host = Arc::new(EventCallbacks::new());
 	let (host, _claim, chat) = claimed_worker(
 		native_host_runtime_config(),
-		native_remote_config_store(),
+		CoreRemoteConfigStore::open(None),
 		"shared.dot",
 		chat_host.clone(),
 		Some(chat_host),
@@ -3736,7 +3711,7 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 			Arc::new(EventCallbacks { remote_permission_result: answer, ..EventCallbacks::new() });
 		let (_host, _claim, execution) = claimed_worker(
 			native_host_runtime_config(),
-			native_remote_config_store(),
+			CoreRemoteConfigStore::open(None),
 			"fetch.dot",
 			callbacks.clone(),
 			None,
@@ -4222,13 +4197,9 @@ impl super::callbacks::NativeFundingCallbacks for RecordingNativeFunding {
 #[test]
 fn the_host_reads_back_what_the_core_says_changed() {
 	use super::funding_feed::FundingChangeKind;
-	let remote_config = native_remote_config_store();
-	let database_directory = remote_config.database_directory.to_string_lossy().into_owned();
-	let host = native_host_runtime_on(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-		remote_config,
-	);
+	let config = native_host_runtime_config();
+	let database_directory = config.database_directory.clone();
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(funding.host.set(Arc::downgrade(&host)).is_ok());
 	assert!(host.set_funding_callbacks(funding.clone()));
@@ -4399,7 +4370,8 @@ fn worker_bridge() -> WorkerBridge {
 		local_session_lite_username: None,
 		..native_host_runtime_config()
 	};
-	let (host, claim, attempt) = claimed_attempt(config, native_remote_config_store(), "draw.dot");
+	let (host, claim, attempt) =
+		claimed_attempt(config, CoreRemoteConfigStore::open(None), "draw.dot");
 	let execution = attempt
 		.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
 		.expect("open worker execution");

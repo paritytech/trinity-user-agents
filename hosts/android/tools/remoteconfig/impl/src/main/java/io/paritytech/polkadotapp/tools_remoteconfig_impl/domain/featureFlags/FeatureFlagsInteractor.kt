@@ -21,4 +21,6 @@ class FeatureFlagsInteractor @Inject constructor(
 
     suspend fun setValue(key: CoreRemoteConfig, value: CoreRemoteConfigValue): Result<Unit> =
         remoteConfigService.setOverride(key, value)
+
+    suspend fun clearOverrides(): Result<Unit> = remoteConfigService.clearOverrides()
 }

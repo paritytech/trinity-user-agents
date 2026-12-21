@@ -69,6 +69,11 @@ class FeatureFlagsViewModel @Inject constructor(
         query.value = text
     }
 
+    override fun onClearOverridesConfirmed() = launchUnit {
+        interactor.clearOverrides()
+            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
+    }
+
     override fun onValueEdited(key: CoreRemoteConfig, value: CoreRemoteConfigValue) = launchUnit {
         interactor.setValue(key, value)
             .onFailure { showPresentationError(UnexpectedPresentationError(it)) }

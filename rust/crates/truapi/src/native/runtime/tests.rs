@@ -3,10 +3,9 @@ mod workers;
 
 use super::*;
 use crate::{
-	PairedSsoPeer,
+	CoreRemoteConfig, CoreRemoteConfigValue, PairedSsoPeer,
 	native::tests::*,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
-	store::{Db, core_db_config},
 };
 use futures::stream::StreamExt;
 use std::sync::{Arc, atomic::Ordering};
@@ -40,8 +39,13 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let (host, _claim, worker) =
-		claimed_worker(config, native_remote_config_store(), "myapp.dot", callbacks.clone(), None);
+	let (host, _claim, worker) = claimed_worker(
+		config,
+		CoreRemoteConfigStore::open(None),
+		"myapp.dot",
+		callbacks.clone(),
+		None,
+	);
 	let screen = open_app(&host, callbacks.clone(), "myapp.dot");
 
 	let key = "myapp.dot/progress".to_string();
@@ -107,7 +111,7 @@ fn the_native_runtime_installs_the_pairing_observer() {
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let (_host, _claim, execution) = claimed_worker(
 		native_host_runtime_config(),
-		native_remote_config_store(),
+		CoreRemoteConfigStore::open(None),
 		"chat.dot",
 		Arc::new(EventCallbacks::new()),
 		None,
@@ -365,14 +369,16 @@ fn native_execution_shares_one_use_permissions_across_connections_only() {
 }
 
 #[test]
-fn the_runtime_works_on_the_database_its_remote_config_store_opened() {
+fn the_runtime_opens_the_core_database_at_startup() {
 	// Durable work resumes as soon as the runtime exists, so the database
 	// has to be open before the first call reaches it.
 	let dir = tempfile::tempdir().unwrap();
-	let host = native_host_runtime_on(
+	let host = native_host_runtime(
 		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-		native_remote_config_store_in(dir.path()),
+		HostRuntimeConfig {
+			database_directory: dir.path().to_string_lossy().into_owned(),
+			..native_host_runtime_config()
+		},
 	);
 
 	let status = futures::executor::block_on(host.core_database_status())
@@ -405,10 +411,12 @@ fn durable_work_left_by_a_previous_process_is_reported_at_startup() {
 	futures::executor::block_on(previous.close()).unwrap();
 	let callbacks = Arc::new(EventCallbacks::new());
 
-	let _host = native_host_runtime_on(
+	let _host = native_host_runtime(
 		callbacks.clone(),
-		native_host_runtime_config(),
-		native_remote_config_store_in(dir.path()),
+		HostRuntimeConfig {
+			database_directory: dir.path().to_string_lossy().into_owned(),
+			..native_host_runtime_config()
+		},
 	);
 
 	crate::test_support::wait_until(
@@ -425,26 +433,36 @@ fn durable_recovery_returns_once_nothing_is_live() {
 }
 
 #[test]
-fn a_missing_database_directory_fails_runtime_creation() {
-	// A wrong directory must stop the host at startup, not surface later
-	// as durable work that cannot be recorded.
+fn runtime_creation_retries_a_failed_database_open_with_the_same_remote_config() {
 	let dir = tempfile::tempdir().unwrap();
 	let missing = dir.path().join("absent");
-
-	let result = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-		native_remote_config_store_in(&missing),
-		no_workers(),
-	);
-
-	let Err(NativeRuntimeConfigError::DatabaseUnavailable { reason }) = result.map(drop) else {
+	let remote_config = materials_remote_config_store();
+	let config = HostRuntimeConfig {
+		database_directory: missing.to_string_lossy().into_owned(),
+		..native_host_runtime_config()
+	};
+	let start = || {
+		NativeTrUApiHostRuntime::with_runtime_config(
+			Arc::new(EventCallbacks::new()),
+			config.clone(),
+			remote_config.clone(),
+			no_workers(),
+		)
+	};
+	let Err(NativeRuntimeConfigError::DatabaseUnavailable { reason }) = start().map(drop) else {
 		panic!("a runtime started without its database");
 	};
 	assert!(
-		reason.starts_with(&*missing.to_string_lossy()),
+		reason.starts_with(&config.database_directory),
 		"the host reads which directory failed from the reason, which was: {reason}"
 	);
+	assert_eq!(
+		remote_config.value(CoreRemoteConfig::MaterialsEnabled),
+		CoreRemoteConfigValue::Bool(true)
+	);
+
+	std::fs::create_dir(&missing).unwrap();
+	start().expect("the next boot reopens the database without recreating Remote Config");
 }
 
 /// A host opens an execution only under an id its stack serves, so the host
@@ -508,7 +526,7 @@ fn a_worker_claim_for_an_unserved_product_starts_nothing() {
 			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
 			..native_host_runtime_config()
 		},
-		native_remote_config_store(),
+		CoreRemoteConfigStore::open(None),
 		Arc::new(starts),
 	)
 	.expect("host runtime config should be valid");
