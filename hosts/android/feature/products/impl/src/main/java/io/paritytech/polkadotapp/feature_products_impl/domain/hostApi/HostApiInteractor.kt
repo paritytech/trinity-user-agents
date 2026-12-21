@@ -9,8 +9,8 @@ import io.paritytech.polkadotapp.chains.multiNetwork.connection.ConnectionSecret
 import io.paritytech.polkadotapp.chains.multiNetwork.connection.saturateNodeUrls
 import io.paritytech.polkadotapp.chains.multiNetwork.getChain
 import io.paritytech.polkadotapp.chains.util.wssNodes
+import io.paritytech.polkadotapp.design.theme.AppTheme
 import io.paritytech.polkadotapp.design.theme.AppThemeSelector
-import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.NotificationId
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.ProductNotificationScheduler
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.RealProductPermissionRequester
@@ -39,7 +39,7 @@ class HostApiInteractor @Inject constructor(
     private val appThemeSelector: AppThemeSelector,
 ) {
     fun subscribeTheme(): Flow<ProductTheme> {
-        return appThemeSelector.selectedTheme.map(PolkadotAppTheme::toProductTheme)
+        return appThemeSelector.selectedTheme.map(AppTheme::toProductTheme)
     }
 
     suspend fun chainNodes(genesisHash: GenesisHash): Result<List<String>> = runCatching {
@@ -112,10 +112,17 @@ data class ProductTheme(val name: String, val variant: ThemeVariant)
 
 enum class ThemeVariant { Light, Dark }
 
-private fun PolkadotAppTheme.toProductTheme(): ProductTheme = ProductTheme(
-    name = name.replaceFirstChar(Char::lowercaseChar),
+private fun AppTheme.toProductTheme(): ProductTheme = ProductTheme(
+    name = productThemeName,
     variant = if (colors().bg.surface.main.isLight) ThemeVariant.Light else ThemeVariant.Dark,
 )
+
+private val AppTheme.productThemeName: String
+    get() = when (this) {
+        is AppTheme.Berlin -> if (night) "berlinNight" else "berlinDay"
+        is AppTheme.Designed -> name.replaceFirstChar(Char::lowercaseChar)
+        is AppTheme.Hue -> id
+    }
 
 // Perceived-brightness (Rec. 601 luma) of the surface color
 private val Color.isLight: Boolean

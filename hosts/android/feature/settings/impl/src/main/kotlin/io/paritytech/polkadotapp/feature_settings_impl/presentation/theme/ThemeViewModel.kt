@@ -2,11 +2,11 @@ package io.paritytech.polkadotapp.feature_settings_impl.presentation.theme
 
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
+import io.paritytech.polkadotapp.design.theme.AppTheme
 import io.paritytech.polkadotapp.design.theme.AppThemeSelector
-import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.theme.models.ThemeUiState
-import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -18,9 +18,13 @@ class ThemeViewModel @Inject constructor(
     private val router: SettingsRouter,
     private val appThemeSelector: AppThemeSelector
 ) : BaseViewModel() {
-    private val availableThemes = PolkadotAppTheme.entries
-        .sortedByDescending { it == PolkadotAppTheme.DEFAULT }
-        .toImmutableList()
+    private val availableThemes = persistentListOf(
+        AppTheme.Berlin(night = true),
+        AppTheme.Berlin(night = false),
+        AppTheme.Designed.Lisbon,
+        AppTheme.Designed.Malta,
+        AppTheme.Designed.Tokyo
+    )
 
     val state: StateFlow<ThemeUiState> = appThemeSelector.selectedTheme
         .map { selected ->
@@ -33,12 +37,12 @@ class ThemeViewModel @Inject constructor(
             scope = this,
             started = SharingStarted.Eagerly,
             initialValue = ThemeUiState(
-                selectedTheme = PolkadotAppTheme.DEFAULT,
+                selectedTheme = appThemeSelector.selectedTheme.value,
                 availableThemes = availableThemes
             )
         )
 
-    fun onThemeSelected(theme: PolkadotAppTheme) {
+    fun onThemeSelected(theme: AppTheme) {
         if (theme == state.value.selectedTheme) return
         appThemeSelector.select(theme)
     }

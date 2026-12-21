@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_usernames_impl.presentation.claim
 
+import androidx.lifecycle.SavedStateHandle
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.AccountOnboardingStatus
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.error.UsernameFlowError
@@ -221,6 +222,15 @@ class ClaimUsernameViewModelTest {
         verify(interactor, never()).claimUsername(any(), any())
     }
 
+    @Test
+    fun `a wallet restored from Minimal opens in username recovery`() = runTest(mainDispatcher) {
+        val viewModel = createViewModel(ClaimUsernamePayload.Restored)
+        advanceUntilIdle()
+
+        assertEquals(ClaimUsernameProgress.RECOVERING, viewModel.state.value.progress)
+        verify(interactor, never()).claimUsername(any(), any())
+    }
+
     private suspend fun givenAccounts(initialized: Boolean) {
         whenever(interactor.areAccountsInitialized()).thenReturn(initialized)
     }
@@ -262,9 +272,10 @@ class ClaimUsernameViewModelTest {
     private suspend fun availabilityCheck(): Result<UsernameAvailabilityState> =
         with(any<StalenessReportCollector>()) { interactor.checkUsernameAvailable(any()) }
 
-    private fun createViewModel() = ClaimUsernameViewModel(
+    private fun createViewModel(payload: ClaimUsernamePayload? = null) = ClaimUsernameViewModel(
         router = router,
         interactor = interactor,
+        savedStateHandle = SavedStateHandle(payload?.let { mapOf(ClaimUsernamePayload.KEY to it) }.orEmpty()),
     )
 }
 

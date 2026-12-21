@@ -5,7 +5,9 @@ import io.paritytech.polkadotapp.app.root.navigation.BaseNavigator
 import io.paritytech.polkadotapp.app.root.navigation.LegalUrls
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.common.presentation.BrowserNavigator
+import io.paritytech.polkadotapp.common.utils.toPayloadBundle
 import io.paritytech.polkadotapp.feature_usernames_impl.presentation.UsernamesRouter
+import io.paritytech.polkadotapp.feature_usernames_impl.presentation.claim.ClaimUsernamePayload
 import javax.inject.Inject
 import io.paritytech.polkadotapp.common.R as RCommon
 
@@ -18,15 +20,37 @@ class UsernameNavigator @Inject constructor(
     }
 
     override fun openCreateWallet() {
-        performNavigation(R.id.action_claim_username_to_createWalletFragment)
+        performNavigation(
+            cases = arrayOf(
+                R.id.claimUsernameFragment to R.id.action_claim_username_to_createWalletFragment,
+                R.id.minimalOnboardingFragment to R.id.action_minimal_onboarding_to_createWalletFragment
+            )
+        )
     }
 
     override fun openWriteDownPhrase() {
-        performNavigation(R.id.action_claim_username_to_writeDownPhraseFragment)
+        performNavigation(
+            cases = arrayOf(
+                R.id.claimUsernameFragment to R.id.action_claim_username_to_writeDownPhraseFragment,
+                R.id.minimalOnboardingFragment to R.id.action_minimal_onboarding_to_writeDownPhraseFragment
+            )
+        )
     }
 
     override fun openRecoverOptions() {
-        performNavigation(R.id.action_claim_username_to_recoverOptionsBottomSheet)
+        performNavigation(
+            cases = arrayOf(
+                R.id.claimUsernameFragment to R.id.action_claim_username_to_recoverOptionsBottomSheet,
+                R.id.minimalOnboardingFragment to R.id.action_minimal_onboarding_to_recoverOptionsBottomSheet
+            )
+        )
+    }
+
+    override fun openClaimUsername(payload: ClaimUsernamePayload) {
+        performNavigation(
+            R.id.action_minimal_onboarding_to_claimUsernameFragment,
+            args = payload.toPayloadBundle(ClaimUsernamePayload.KEY)
+        )
     }
 
     override fun openRegistrationQueue() {

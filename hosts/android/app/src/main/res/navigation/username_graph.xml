@@ -23,6 +23,30 @@
     </fragment>
 
     <fragment
+        android:id="@+id/minimalOnboardingFragment"
+        android:name="io.paritytech.polkadotapp.feature_usernames_impl.presentation.minimal.MinimalOnboardingFragment"
+        android:label="MinimalOnboardingFragment">
+
+        <action
+            android:id="@+id/action_minimal_onboarding_to_recoverOptionsBottomSheet"
+            app:destination="@id/recoverOptionsBottomSheet" />
+
+        <action
+            android:id="@+id/action_minimal_onboarding_to_createWalletFragment"
+            app:destination="@id/createWalletFragment" />
+
+        <action
+            android:id="@+id/action_minimal_onboarding_to_writeDownPhraseFragment"
+            app:destination="@id/writeDownPhraseFragment" />
+
+        <action
+            android:id="@+id/action_minimal_onboarding_to_claimUsernameFragment"
+            app:destination="@id/claimUsernameFragment"
+            app:popUpTo="@id/minimalOnboardingFragment"
+            app:popUpToInclusive="true" />
+    </fragment>
+
+    <fragment
         android:id="@+id/registrationQueueFragment"
         android:name="io.paritytech.polkadotapp.feature_usernames_impl.presentation.registrationQueue.RegistrationQueueFragment"
         android:label="RegistrationQueueFragment" />

@@ -22,6 +22,7 @@ fun ThemeScreen(
         state = state,
         messageDrawer = messageDrawer,
         onThemeSelected = viewModel::onThemeSelected,
+        showsThemeLine = true,
         topBar = {
             PolkadotTopBar(
                 title = stringResource(RCommon.string.settings_theme),

@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_usernames_impl.presentation.claim
 
+import androidx.lifecycle.SavedStateHandle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReport
@@ -40,8 +41,16 @@ private const val MAX_DIGITS_LENGTH = 2
 class ClaimUsernameViewModel @Inject constructor(
     private val router: UsernamesRouter,
     private val interactor: UsernamesClaimInteractor,
+    savedStateHandle: SavedStateHandle,
 ) : BaseViewModel(), ClaimUsernameContract {
-    override val state = MutableStateFlow(ClaimUsernameState())
+    private val payload = savedStateHandle.get<ClaimUsernamePayload>(ClaimUsernamePayload.KEY)
+
+    override val state = MutableStateFlow(
+        when (payload) {
+            ClaimUsernamePayload.Restored -> ClaimUsernameState(progress = ClaimUsernameProgress.RECOVERING)
+            null -> ClaimUsernameState()
+        }
+    )
 
     private val _messageEvents = MutableSharedFlow<Int>(extraBufferCapacity = 1)
     override val messageEvents: SharedFlow<Int> = _messageEvents

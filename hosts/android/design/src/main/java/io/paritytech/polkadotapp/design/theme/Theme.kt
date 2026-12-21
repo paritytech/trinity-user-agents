@@ -39,6 +39,7 @@ import io.paritytech.polkadotapp.designsystem.spacings.PolkadotDefaultSpacings
 import io.paritytech.polkadotapp.designsystem.spacings.PolkadotSpacings
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.designsystem.typography.LocalPolkadotTypography
+import io.paritytech.polkadotapp.designsystem.typography.PolkadotDefaultTypography
 import io.paritytech.polkadotapp.designsystem.typography.PolkadotTypography
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -69,12 +70,26 @@ fun PolkadotTheme(
 
 @Composable
 fun PolkadotTheme(
+    theme: AppTheme,
+    content: @Composable () -> Unit
+) {
+    PolkadotTheme(colors = theme.colors(), typography = PolkadotDefaultTypography(), content = content)
+}
+
+@Composable
+fun PolkadotTheme(
     theme: PolkadotAppTheme,
     content: @Composable () -> Unit
 ) {
-    val colors: PolkadotColorsPalette = theme.colors()
-    val typography: PolkadotTypography = theme.typography()
+    PolkadotTheme(colors = theme.colors(), typography = theme.typography(), content = content)
+}
 
+@Composable
+private fun PolkadotTheme(
+    colors: PolkadotColorsPalette,
+    typography: PolkadotTypography,
+    content: @Composable () -> Unit
+) {
     val spacings: PolkadotSpacings = PolkadotDefaultSpacings()
     val radii: PolkadotRadii = PolkadotDefaultRadii()
     val shapes: PolkadotShapes = PolkadotDefaultShapes()
@@ -157,18 +172,9 @@ private fun rememberAppThemeSelector(): AppThemeSelector {
     }
 }
 
-private val PolkadotAppTheme.isDark: Boolean
-    get() = when (this) {
-        PolkadotAppTheme.BerlinNight -> true
-        PolkadotAppTheme.BerlinDay,
-        PolkadotAppTheme.Tokyo,
-        PolkadotAppTheme.Lisbon,
-        PolkadotAppTheme.Malta -> false
-    }
-
 private object DefaultAppThemeSelector : AppThemeSelector {
-    override val selectedTheme = MutableStateFlow(PolkadotAppTheme.DEFAULT)
-    override fun select(theme: PolkadotAppTheme) = Unit
+    override val selectedTheme = MutableStateFlow(AppTheme.DEFAULT)
+    override fun select(theme: AppTheme) = Unit
 }
 
 object PolkadotTheme {

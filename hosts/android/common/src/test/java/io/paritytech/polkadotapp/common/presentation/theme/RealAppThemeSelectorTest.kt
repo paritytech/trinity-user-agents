@@ -2,7 +2,7 @@ package io.paritytech.polkadotapp.common.presentation.theme
 
 import io.paritytech.polkadotapp.common.data.storage.preferences.Editor
 import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
-import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
+import io.paritytech.polkadotapp.design.theme.AppTheme
 import io.paritytech.polkadotapp.test_shared.whenever
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -17,23 +17,37 @@ class RealAppThemeSelectorTest {
 
     @Test
     fun `selected theme starts as the stored theme when a theme id is stored`() {
-        withStoredThemeId(PolkadotAppTheme.Tokyo.id)
+        withStoredThemeId(AppTheme.Designed.Tokyo.id)
 
-        assertEquals(PolkadotAppTheme.Tokyo, RealAppThemeSelector(preferences).selectedTheme.value)
+        assertEquals(AppTheme.Designed.Tokyo, RealAppThemeSelector(preferences).selectedTheme.value)
+    }
+
+    @Test
+    fun `selected theme starts as the stored hue when a hue key is stored`() {
+        withStoredThemeId("d200")
+
+        assertEquals(AppTheme.Hue(200, night = true), RealAppThemeSelector(preferences).selectedTheme.value)
+    }
+
+    @Test
+    fun `selected theme starts as the default when the stored hue is out of range`() {
+        withStoredThemeId("h360")
+
+        assertEquals(AppTheme.DEFAULT, RealAppThemeSelector(preferences).selectedTheme.value)
     }
 
     @Test
     fun `selected theme starts as the default when no theme id is stored`() {
         withStoredThemeId(null)
 
-        assertEquals(PolkadotAppTheme.DEFAULT, RealAppThemeSelector(preferences).selectedTheme.value)
+        assertEquals(AppTheme.DEFAULT, RealAppThemeSelector(preferences).selectedTheme.value)
     }
 
     @Test
     fun `selected theme starts as the default when the stored id is unknown`() {
         withStoredThemeId("removed-theme")
 
-        assertEquals(PolkadotAppTheme.DEFAULT, RealAppThemeSelector(preferences).selectedTheme.value)
+        assertEquals(AppTheme.DEFAULT, RealAppThemeSelector(preferences).selectedTheme.value)
     }
 
     @Test
@@ -42,10 +56,22 @@ class RealAppThemeSelectorTest {
         withPreferencesEditor()
         val selector = RealAppThemeSelector(preferences)
 
-        selector.select(PolkadotAppTheme.BerlinDay)
+        selector.select(AppTheme.Berlin(night = false))
 
-        verifyThemeIdStored(PolkadotAppTheme.BerlinDay)
-        assertEquals(PolkadotAppTheme.BerlinDay, selector.selectedTheme.value)
+        verifyThemeIdStored(AppTheme.Berlin(night = false))
+        assertEquals(AppTheme.Berlin(night = false), selector.selectedTheme.value)
+    }
+
+    @Test
+    fun `a selected hue is stored under its key`() {
+        withStoredThemeId(null)
+        withPreferencesEditor()
+        val selector = RealAppThemeSelector(preferences)
+
+        selector.select(AppTheme.Hue(13, night = false))
+
+        verifyThemeIdStored(AppTheme.Hue(13, night = false))
+        assertEquals("h13", selector.selectedTheme.value.id)
     }
 
     private fun withStoredThemeId(id: String?) {
@@ -56,7 +82,7 @@ class RealAppThemeSelectorTest {
         whenever(preferences.edit()).thenReturn(editor)
     }
 
-    private fun verifyThemeIdStored(theme: PolkadotAppTheme) {
+    private fun verifyThemeIdStored(theme: AppTheme) {
         verify(editor).putString(THEME_KEY, theme.id)
         verify(editor).apply()
     }
