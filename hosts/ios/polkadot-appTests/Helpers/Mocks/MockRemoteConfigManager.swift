@@ -48,10 +48,6 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         chainConfigToReturn ?? (try? JSONEncoder().encode(chainsToReturn)) ?? Data()
     }
 
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
-    }
-
     /// Holds the next `chains()` read until `releaseHeldChainsRead()`. The held read returns the chains listed when
     /// the hold was set, as a sync that read the chain config before a change does.
     func holdNextChainsRead() {

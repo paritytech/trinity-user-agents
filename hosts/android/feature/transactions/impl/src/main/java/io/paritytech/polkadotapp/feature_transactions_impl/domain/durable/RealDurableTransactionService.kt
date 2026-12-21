@@ -1,9 +1,12 @@
 package io.paritytech.polkadotapp.feature_transactions_impl.domain.durable
 
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationState
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_transactions.api.data.EnrichedSendableExtrinsic
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableSubmission
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTransactionService
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxId
+import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxRegistrationError
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxState
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.OperationGroupId
@@ -14,6 +17,7 @@ import io.paritytech.polkadotapp.feature_transactions_impl.data.durable.DurableT
 import io.paritytech.polkadotapp.feature_transactions_impl.data.durable.DurableTxRepository
 import io.paritytech.polkadotapp.feature_transactions_impl.data.durable.DurableTxSchedule
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,6 +35,7 @@ class RealDurableTransactionService @Inject constructor(
     private val launcher: DurableSubmissionLauncher,
     private val executor: DurableSubmissionExecutor,
     private val recoveryScheduler: DurableRecoveryScheduler,
+    private val activeInstallationStateProvider: ActiveInstallationStateProvider,
 ) : DurableTransactionService {
     override suspend fun submit(
         domain: TxDomainId,
@@ -38,6 +43,8 @@ class RealDurableTransactionService @Inject constructor(
         groupId: OperationGroupId?,
         onRegister: suspend RegistrationScope.(DurableTxId) -> Unit,
     ): Result<DurableTxId> {
+        if (!isThisInstallation()) return Result.failure(DurableTxRegistrationError.NotActiveInstallation)
+
         val registration = runCatching { extrinsic.toRegistration(domain, groupId, policy = null) }
             .getOrElse { return Result.failure(it) }
 
@@ -61,6 +68,8 @@ class RealDurableTransactionService @Inject constructor(
         groupId: OperationGroupId,
         onRegister: suspend RegistrationScope.(List<DurableTxId>) -> Unit,
     ): Result<List<DurableTxId>> {
+        if (!isThisInstallation()) return Result.failure(DurableTxRegistrationError.NotActiveInstallation)
+
         val registrations = runCatching {
             submissions.map { it.extrinsic.toRegistration(domain, groupId, it.policy) }
         }.getOrElse { return Result.failure(it) }
@@ -123,6 +132,9 @@ class RealDurableTransactionService @Inject constructor(
         launcher.close()
         executor.close()
     }
+
+    private suspend fun isThisInstallation(): Boolean =
+        activeInstallationStateProvider.observeState().first() == ActiveInstallationState.THIS_INSTALLATION
 
     private fun logRegistered(domain: TxDomainId, id: DurableTxId, registration: DurableTxRegistration) {
         val attempt = registration.attempt

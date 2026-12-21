@@ -78,12 +78,7 @@ final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable 
         lock.withLock { launched?.services }
     }
 
-    /// The URLs of ``services()``, `nil` exactly when it is.
-    func urls() -> StackServiceUrls? {
-        lock.withLock { launched?.urls }
-    }
-
-    /// ``services()`` and ``urls()`` for code that runs after the launch checked them: `MissingLaunchInput` stops the
+    /// ``services()`` and their URLs for code that runs after the launch checked them: `MissingLaunchInput` stops the
     /// launch when they are `nil`, and `truapi-host stack verify --config` refuses a build whose stack lacks one.
     func launchedServices() -> LaunchedServices {
         guard let launched = lock.withLock({ self.launched }) else {

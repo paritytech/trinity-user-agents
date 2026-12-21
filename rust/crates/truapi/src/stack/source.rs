@@ -224,17 +224,18 @@ pub enum Listing {
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
-	/// the fields this core knows. The host's own features read their chains
-	/// and services from it. On a stack allowed reserved values its light
-	/// specs are the bundled copy's, or for an imported stack those of the copy
-	/// this run started from. It carries no signature, so a light client
-	/// opens from the served bytes of a copy instead. On a stack allowed
-	/// reserved values that is the bundled one, whose light specs the core
-	/// runs. On any other stack the bundled copy names the chains from before
-	/// a wipe, and the core does not hand out the served bytes of a copy it
-	/// took: a host that follows a wipe on its light client runs its own stack
-	/// reader and opens from the copy that reader accepted, as
-	/// `truapi_provider::LightStack::open` says.
+	/// the fields this core knows. A web host's own features read their chains
+	/// and services from it. A native host's take theirs from
+	/// `launch_services` and keep them until the host restarts. On a stack
+	/// allowed reserved values its light specs are the bundled copy's, or for
+	/// an imported stack those of the copy this run started from. It carries
+	/// no signature, so a light client opens from the served bytes of a copy
+	/// instead. On a stack allowed reserved values that is the bundled one,
+	/// whose light specs the core runs. On any other stack the bundled copy
+	/// names the chains from before a wipe, and the core does not hand out the
+	/// served bytes of a copy it took: a host that follows a wipe on its light
+	/// client runs its own stack reader and opens from the copy that reader
+	/// accepted, as `truapi_provider::LightStack::open` says.
 	pub descriptor: String,
 	/// The descriptor's `generation`, which changes when the stack restarts
 	/// its chains. An operator can leave it unchanged after a wipe that gave a

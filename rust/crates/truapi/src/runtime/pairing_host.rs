@@ -82,7 +82,7 @@ impl PairingHost {
 	/// accounts that keep its grants.
 	pub fn new(services: Arc<RuntimeServices>, host_config: PairingHostConfig) -> Arc<Self> {
 		let platform = services.platform.clone();
-		let session_state = SessionState::new();
+		let session_state = SessionState::new_awaiting_restore();
 		let consent = Arc::new(ProductConsent::new(platform.clone(), services.stack().clone()));
 		let grants = Arc::new(HostGrantStore::new(
 			platform.clone(),

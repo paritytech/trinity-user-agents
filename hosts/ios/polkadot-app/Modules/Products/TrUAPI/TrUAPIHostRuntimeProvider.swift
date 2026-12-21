@@ -44,6 +44,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
     private let stackServices: StackServicesStoreProtocol
     private let stackNotices: StackStatusReceiving
+    private let eventCenter: EventCenterProtocol
     private let logger: CoreEventLoggerProtocol
 
     private let lock = NSLock()
@@ -69,6 +70,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
         stackServices: StackServicesStoreProtocol,
         stackNotices: StackStatusReceiving,
+        eventCenter: EventCenterProtocol,
         logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
@@ -83,6 +85,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.deviceEncryptionKeys = deviceEncryptionKeys
         self.stackServices = stackServices
         self.stackNotices = stackNotices
+        self.eventCenter = eventCenter
         self.logger = logger
     }
 
@@ -155,10 +158,12 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let secret = try entropyManager.fetchRootEntropy()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
-            secret: secret,
-            liteUsername: settingsManager.string(for: .username),
+            session: LocalSession(
+                secret: secret,
+                liteUsername: settingsManager.string(for: .username),
+                deviceEncryptionKey: handedOverKey
+            ),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            deviceEncryptionKey: handedOverKey,
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
             launchServices: stackServices.services()
         )
@@ -201,7 +206,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)
         ))
-        runtime.setStack(AppStackHostBridge(notices: stackNotices, eventCenter: EventCenter.shared))
+        runtime.setStack(AppStackHostBridge(notices: stackNotices, eventCenter: eventCenter))
         paymentsBridge?.install(on: runtime)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the
@@ -226,16 +231,20 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 }
 
 extension TrUAPIHostRuntimeProvider {
+    struct LocalSession {
+        let secret: Data
+        let liteUsername: String?
+        let deviceEncryptionKey: Data?
+    }
+
     /// Assemble the immutable host-wide config. Every chain fact the core uses
     /// comes from the stack ``TrUAPIBundledStack`` bundles: the copy this build
     /// ships, or a newer one the core fetched and stored.
     /// `materialsEnabled` holds for the whole launch: with false the core draws
     /// every Materials node Plain.
     static func makeRuntimeConfig(
-        secret: Data,
-        liteUsername: String?,
+        session: LocalSession,
         databaseDirectory: String,
-        deviceEncryptionKey: Data?,
         materialsEnabled: Bool,
         launchServices: StackServices?
     ) throws -> HostRuntimeConfig {
@@ -252,9 +261,9 @@ extension TrUAPIHostRuntimeProvider {
             stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
             materialsEnabled: materialsEnabled,
-            localSessionSecret: secret,
-            localSessionLiteUsername: liteUsername,
-            deviceEncryptionKey: deviceEncryptionKey,
+            localSessionSecret: session.secret,
+            localSessionLiteUsername: session.liteUsername,
+            deviceEncryptionKey: session.deviceEncryptionKey,
             launchServices: launchServices
         )
     }
