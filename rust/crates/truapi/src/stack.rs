@@ -52,7 +52,10 @@ use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 };
 
-use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
+use crate::{
+	CallError, ProductId, display_text::sanitize_for_display, dotns_name::is_dns_label,
+	product_id::PRODUCT_SHARE_SUFFIX,
+};
 
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -583,7 +586,7 @@ impl Stack {
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
 			hop_nodes: hop_nodes_in(descriptor),
-			name: descriptor.name.clone(),
+			name: display_name(&descriptor.name),
 			..stack
 		})
 	}
@@ -639,7 +642,7 @@ impl Stack {
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
 		Ok(Self {
-			name: identity.id.clone(),
+			name: display_name(&identity.id),
 			identity,
 			network,
 			tld,
@@ -664,10 +667,12 @@ impl Stack {
 		&self.identity.id
 	}
 
-	/// The stack's display name.
+	/// The stack's display name, safe to show a person.
 	///
 	/// The descriptor's `name`, or the stack's id for a stack built from genesis
-	/// hashes, as with [`Self::new`].
+	/// hashes, as with [`Self::new`]. Control characters, line breaks,
+	/// bidirectional overrides and zero width spaces are left out, and the name
+	/// is cut to 128 characters. Empty when nothing remains.
 	pub fn name(&self) -> &str {
 		&self.name
 	}
@@ -846,6 +851,16 @@ impl Stack {
 /// check the chains of a stack built any other way.
 pub fn checks(stack: &Stack) -> Option<&StackChecks> {
 	stack.checks.as_ref()
+}
+
+/// Longest stack name a host shows; the rest is dropped.
+const MAX_DISPLAY_NAME_CHARS: usize = 128;
+
+/// `name`, which a stack's publisher chose, as a host shows it to a person.
+///
+/// Empty when nothing remains once what is unsafe to render is left out.
+fn display_name(name: &str) -> String {
+	sanitize_for_display(name, MAX_DISPLAY_NAME_CHARS).unwrap_or_default()
 }
 
 /// The `AccountDataStore` address `descriptor` names, or `None` when it names

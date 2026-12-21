@@ -499,9 +499,8 @@ fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
 	assert_eq!(
 		proposed_paired_host(&other, &deeplink).unwrap_err().to_string(),
 		format!(
-			"the pairing host names another stack, or {} by another link; open {} on it and scan \
-			 its new code",
-			other.name(),
+			"the pairing host names another stack, or this host's by another link; open {} on it \
+			 and scan its new code",
 			Network::PcfDevnet.pointer().to_link(trinity_stack::DEFAULT_LINK_BASE)
 		)
 	);

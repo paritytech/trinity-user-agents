@@ -852,7 +852,16 @@ pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 /// [`test_stack_pointer`] names, which a keyless pointer reads as unsigned.
 pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platform::Stack {
 	let descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-	let (_, signed) = sign_test_descriptor(&descriptor);
+	test_stack_reading(&descriptor, pointer)
+}
+
+/// The stack `descriptor` names, signed and read as [`test_stack_read_through`]
+/// does.
+pub fn test_stack_reading(
+	descriptor: &serde_json::Value,
+	pointer: &trinity_stack::Pointer,
+) -> crate::platform::Stack {
+	let (_, signed) = sign_test_descriptor(descriptor);
 	crate::platform::Stack::bundled(
 		pointer,
 		&signed,

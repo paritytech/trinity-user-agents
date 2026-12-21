@@ -216,11 +216,38 @@ fn a_signed_stack_named_by_its_bare_url_is_refused_with_the_link_to_open() {
 	assert_eq!(
 		refusal.to_string(),
 		format!(
-			"the pairing host names another stack, or Test by another link; open {} on it and \
-			 scan its new code",
+			"the pairing host names another stack, or this host's by another link; open {} on it \
+			 and scan its new code",
 			running.pointer().unwrap().to_link(DEFAULT_LINK_BASE)
 		)
 	);
+}
+
+/// Native hosts show the refusal's name beside their own words, and whoever
+/// publishes the descriptor chose it, so it must not break the line, reorder
+/// the text around it, reach a terminal as an escape or fill the screen.
+#[test]
+fn the_refusal_names_this_hosts_stack_by_what_is_safe_to_show() {
+	let refused_name = |name: String| {
+		let mut descriptor =
+			test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		descriptor["name"] = name.into();
+		let running = test_support::test_stack_reading(
+			&descriptor,
+			&signed_pointer(&test_support::TEST_STACK_SECRET, STACK_URL),
+		);
+		let named = unsigned_pointer(STACK_URL).stack_id();
+		match proposal_naming(&[named]).require_stack(&running) {
+			Err(PairingStackRefusal::OtherStack { name, .. }) => name,
+			other => panic!("another stack was not refused: {other:?}"),
+		}
+	};
+
+	assert_eq!(
+		refused_name(format!("My\nStack\u{202e}\u{1b}[31m{}", "n".repeat(200))),
+		format!("MyStack[31m{}", "n".repeat(128 - "MyStack[31m".len()))
+	);
+	assert_eq!(refused_name("\n\u{202e}\u{1b}".to_owned()), "");
 }
 
 /// The stack id is compared raw: an unsigned stack's URL can be longer than

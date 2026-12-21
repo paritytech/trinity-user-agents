@@ -183,11 +183,14 @@ pub enum PairingStackRefusal {
 	/// URL in one that does not. Either way the person opens `link` on the
 	/// pairing host and scans its new code.
 	#[error(
-		"the pairing host names another stack, or {name} by another link; open {link} on it and \
-		 scan its new code"
+		"the pairing host names another stack, or this host's by another link; open {link} on it \
+		 and scan its new code"
 	)]
 	OtherStack {
-		/// This host's stack's display name.
+		/// This host's stack's display name, as [`Stack::name`] gives it.
+		///
+		/// The message leaves it out, since it is empty when nothing safe to
+		/// show remains of the name the descriptor gives.
 		name: String,
 		/// This host's stack's link.
 		link: String,

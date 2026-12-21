@@ -10,13 +10,7 @@ use super::{
 	BuildConfig, Stack, StackError, StackFetcher, StackRecords, StackRefresh, refresh,
 	source::StackSource,
 };
-use crate::{
-	display_text::sanitize_for_display,
-	time::{RealTimer, SystemClock, Timer},
-};
-
-/// Longest stack name a prompt shows; the rest is dropped.
-const MAX_PROMPT_NAME_CHARS: usize = 128;
+use crate::time::{RealTimer, SystemClock, Timer};
 
 /// What a host shows a person before it first runs a stack they imported.
 /// The host also says the stack is imported, because the name is whatever
@@ -60,7 +54,7 @@ impl StackImportPrompt {
 		let service_urls = descriptor.services.iter().flat_map(|service| &service.urls);
 		let mut descriptor_urls = chain_urls.chain(service_urls);
 		Self {
-			name: sanitize_for_display(&descriptor.name, MAX_PROMPT_NAME_CHARS).unwrap_or_default(),
+			name: super::display_name(&descriptor.name),
 			unsigned: pointer.key().is_none(),
 			local_unencrypted: unencrypted(pointer.url().as_str()) ||
 				descriptor_urls.any(|url| unencrypted(url)),
