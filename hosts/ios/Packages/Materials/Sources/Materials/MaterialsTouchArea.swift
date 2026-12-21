@@ -20,14 +20,15 @@ public final class MaterialsTouchArea {
         self.size = size
     }
 
-    /// The actions VoiceOver offers, one per trigger: every tap, and each drag until VoiceOver played it, since the
-    /// core fires a drag once. A trail has no single action to stand in for.
-    public var accessibilityActions: [MaterialsTouchAction] {
-        props.triggers.enumerated().compactMap { index, trigger -> MaterialsTouchAction? in
-            let action = MaterialsTouchAction(trigger: index, name: trigger.action)
+    /// The triggers VoiceOver offers, each with its action: every tap, and each drag until VoiceOver played it, since
+    /// the core fires a drag once. A trail has no single action to stand in for. Each keeps its place in the node's
+    /// props, so triggers that share an action name stay apart.
+    public var offeredTriggers: [(trigger: Int, action: String)] {
+        props.triggers.enumerated().compactMap { index, trigger in
+            let offered = (trigger: index, action: trigger.action)
             return switch trigger.when {
-            case .tap: action
-            case .drag: activatedDrags.contains(index) ? nil : action
+            case .tap: offered
+            case .drag: activatedDrags.contains(index) ? nil : offered
             case .trailCovers: nil
             }
         }
@@ -68,12 +69,4 @@ public final class MaterialsTouchArea {
             y: (Double(region.y) + Double(region.height) / 2) / perMille * size.height
         )
     }
-}
-
-/// An action VoiceOver offers for a `Touch` node, by the trigger it plays, so triggers that share an action name stay
-/// apart.
-public struct MaterialsTouchAction: Equatable, Sendable {
-    /// The trigger's place in the node's props.
-    public let trigger: Int
-    public let name: String
 }

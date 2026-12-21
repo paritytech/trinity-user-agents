@@ -103,7 +103,7 @@ private final class WidgetTouchTracker: WidgetTouchTracking {
     }
 
     var accessibilityActions: [WidgetTouchAction] {
-        area.accessibilityActions.map { WidgetTouchAction(id: $0.trigger, name: $0.name) }
+        area.offeredTriggers.map { WidgetTouchAction(id: $0.trigger, name: $0.action) }
     }
 
     func touch(_ phase: WidgetTouchPhase, at point: CGPoint, time: TimeInterval) -> [String] {

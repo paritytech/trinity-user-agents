@@ -150,7 +150,7 @@ struct MaterialsTouchAreaTests {
             TouchTrigger(when: .drag(from: start, to: end), action: "confirm"),
             TouchTrigger(when: .tap(start), action: "peek")
         ])
-        let offeredBefore = area.accessibilityActions
+        let offeredBefore = offered(by: area)
 
         // When
         let fired = [
@@ -163,7 +163,7 @@ struct MaterialsTouchAreaTests {
         // Then
         #expect(offeredBefore == [action(0, "confirm"), action(1, "peek")])
         #expect(fired == [["confirm"], [], ["peek"], ["peek"]])
-        #expect(area.accessibilityActions == [action(1, "peek")])
+        #expect(offered(by: area) == [action(1, "peek")])
     }
 
     /// Two triggers may send the same action, and VoiceOver must keep them apart: the tap stays offered, and the drag
@@ -177,13 +177,32 @@ struct MaterialsTouchAreaTests {
 
         // When
         let tapped = area.activate(trigger: 0, time: 1)
-        let offeredAfterTap = area.accessibilityActions
+        let offeredAfterTap = offered(by: area)
         let dragged = area.activate(trigger: 1, time: 2)
 
         // Then
         #expect([tapped, dragged] == [["confirm"], ["confirm"]])
         #expect(offeredAfterTap == [action(0, "confirm"), action(1, "confirm")])
-        #expect(area.accessibilityActions == [action(0, "confirm")])
+        #expect(offered(by: area) == [action(0, "confirm")])
+    }
+
+    /// VoiceOver gets one action per trigger it can play. A trail cannot be played as one action, so it is never
+    /// offered, while a tap beside it still is.
+    @Test func voiceOverOffersATapButNeverATrail() {
+        // Given
+        let area = realArea(
+            triggers: [
+                TouchTrigger(when: .trailCovers(600), action: "reveal"),
+                TouchTrigger(when: .tap(start), action: "peek")
+            ],
+            trail: TrailProps(radius: 20)
+        )
+
+        // When
+        let offeredTriggers = offered(by: area)
+
+        // Then
+        #expect(offeredTriggers == [action(1, "peek")])
     }
 }
 
@@ -191,15 +210,25 @@ private let start = Region(x: 0, y: 0, width: 200, height: 1_000)
 private let end = Region(x: 900, y: 0, width: 100, height: 1_000)
 
 @MainActor
-private func realArea(triggers: [TouchTrigger]) -> MaterialsTouchArea {
+private func realArea(triggers: [TouchTrigger], trail: TrailProps? = nil) -> MaterialsTouchArea {
     let size = CGSize(width: 300, height: 60)
-    let props = TouchProps(drag: .horizontal, trail: nil, triggers: triggers, replay: nil)
+    let props = TouchProps(drag: .horizontal, trail: trail, triggers: triggers, replay: nil)
     let native = NativeTouchArea(props: props, width: size.width, height: size.height, atSeconds: 0)
     return MaterialsTouchArea(native: native, props: props, size: size)
 }
 
-private func action(_ trigger: Int, _ name: String) -> MaterialsTouchAction {
-    MaterialsTouchAction(trigger: trigger, name: name)
+private struct OfferedTrigger: Equatable {
+    let trigger: Int
+    let action: String
+}
+
+@MainActor
+private func offered(by area: MaterialsTouchArea) -> [OfferedTrigger] {
+    area.offeredTriggers.map { OfferedTrigger(trigger: $0.trigger, action: $0.action) }
+}
+
+private func action(_ trigger: Int, _ name: String) -> OfferedTrigger {
+    OfferedTrigger(trigger: trigger, action: name)
 }
 
 private let scratch = TouchProps(drag: .any, trail: nil, triggers: [], replay: nil)
