@@ -3,7 +3,7 @@
 //! whose reads it answers. A host fills a [`CoreRemoteConfigTable`] and the
 //! core and the host read it.
 
-use core::mem;
+use core::{mem, str::FromStr};
 use std::sync::{Mutex, MutexGuard};
 
 use strum::VariantArray;
@@ -84,7 +84,7 @@ pub enum CoreRemoteConfig {
 
 impl CoreRemoteConfig {
 	/// The key's name in Remote Config.
-	pub fn key(self) -> &'static str {
+	pub fn name(self) -> &'static str {
 		self.into()
 	}
 
@@ -124,7 +124,7 @@ impl CoreRemoteConfig {
 	}
 
 	/// Whether a debug menu hides the key's values.
-	pub fn is_sensitive(self) -> bool {
+	fn is_sensitive(self) -> bool {
 		matches!(self, Self::IssueProxyApiKey)
 	}
 
@@ -133,19 +133,19 @@ impl CoreRemoteConfig {
 	/// `None` when `raw` is not of that type. On/off is `true` or `false` and
 	/// a number is a whole number, each with any surrounding whitespace. Text
 	/// is `raw` as it is.
-	pub fn parse(self, raw: &str) -> Option<CoreRemoteConfigValue> {
-		match self.default_value() {
-			CoreRemoteConfigValue::Bool(_) =>
-				raw.trim().parse().ok().map(CoreRemoteConfigValue::Bool),
-			CoreRemoteConfigValue::Number(_) =>
-				raw.trim().parse().ok().map(CoreRemoteConfigValue::Number),
-			CoreRemoteConfigValue::Text(_) => Some(CoreRemoteConfigValue::Text(raw.to_owned())),
-		}
-	}
-
-	/// Whether `value` is of the type the key declares.
-	fn holds(self, value: &CoreRemoteConfigValue) -> bool {
-		mem::discriminant(&self.default_value()) == mem::discriminant(value)
+	fn parse(self, raw: &str) -> Option<CoreRemoteConfigValue> {
+		let value = match self.default_value() {
+			CoreRemoteConfigValue::Bool(_) => {
+				let enabled: bool = raw.trim().parse().ok()?;
+				CoreRemoteConfigValue::Bool(enabled)
+			},
+			CoreRemoteConfigValue::Number(_) => {
+				let number: i64 = raw.trim().parse().ok()?;
+				CoreRemoteConfigValue::Number(number)
+			},
+			CoreRemoteConfigValue::Text(_) => CoreRemoteConfigValue::Text(raw.to_owned()),
+		};
+		Some(value)
 	}
 }
 
@@ -164,9 +164,8 @@ pub enum CoreRemoteConfigValue {
 impl CoreRemoteConfigValue {
 	/// The string Remote Config would hold for the value.
 	///
-	/// [`CoreRemoteConfig::parse`] of a key of the value's type reads it back
-	/// as the value.
-	pub fn to_raw(&self) -> String {
+	/// A key of the value's type reads it back as the value.
+	fn to_raw(&self) -> String {
 		match self {
 			Self::Bool(enabled) => enabled.to_string(),
 			Self::Number(number) => number.to_string(),
@@ -181,19 +180,20 @@ impl CoreRemoteConfigValue {
 #[must_use]
 pub struct WrongValueType;
 
-/// One string Remote Config holds, as an app forwards it.
+/// One key's value as a string: what Remote Config holds for it, or what an
+/// override was stored as.
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct RemoteValue {
-	/// The value's Remote Config key.
-	pub key: String,
-	/// The string Firebase holds for the key.
+pub struct CoreRemoteConfigRawValue {
+	/// The key's name in Remote Config.
+	pub name: String,
+	/// The value, as a string.
 	pub raw: String,
 }
 
-impl RemoteValue {
-	/// The string `raw` under the key of `config`.
-	pub fn new(config: CoreRemoteConfig, raw: &str) -> Self {
-		Self { key: config.key().to_owned(), raw: raw.to_owned() }
+impl CoreRemoteConfigRawValue {
+	/// The string `raw` under the name of `key`.
+	pub fn new(key: CoreRemoteConfig, raw: &str) -> Self {
+		Self { name: key.name().to_owned(), raw: raw.to_owned() }
 	}
 }
 
@@ -202,9 +202,9 @@ impl RemoteValue {
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct CoreRemoteConfigState {
 	/// The key.
-	pub config: CoreRemoteConfig,
+	pub key: CoreRemoteConfig,
 	/// Its name in Remote Config.
-	pub key: String,
+	pub name: String,
 	/// The value last forwarded from Firebase.
 	///
 	/// `None` when Firebase lacks the key or holds a string that is not of
@@ -219,6 +219,25 @@ pub struct CoreRemoteConfigState {
 	pub value: CoreRemoteConfigValue,
 }
 
+/// A debug menu edit of one key, checked against the key's type.
+///
+/// [`CoreRemoteConfigTable::edit_for`] decides it, whoever stores overrides
+/// writes it, and [`CoreRemoteConfigTable::apply`] makes the key read it.
+#[derive(Debug, PartialEq)]
+pub struct CoreRemoteConfigEdit {
+	key: CoreRemoteConfig,
+	overridden: Option<CoreRemoteConfigValue>,
+}
+
+impl CoreRemoteConfigEdit {
+	/// The string to store as the key's override.
+	///
+	/// `None` when the edit leaves the key without an override.
+	pub fn stored_override(&self) -> Option<String> {
+		self.overridden.as_ref().map(CoreRemoteConfigValue::to_raw)
+	}
+}
+
 /// The two values that decide what one key reads.
 #[derive(Clone, Default)]
 struct KeyValues {
@@ -227,15 +246,18 @@ struct KeyValues {
 }
 
 impl KeyValues {
-	/// What a read of `config` answers.
-	fn value(&self, config: CoreRemoteConfig) -> CoreRemoteConfigValue {
-		let set = self.overridden.as_ref().or(self.remote.as_ref());
-		set.cloned().unwrap_or_else(|| config.default_value())
+	/// What a read of `key` answers.
+	fn value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
+		self.overridden.clone().unwrap_or_else(|| self.without_override(key))
+	}
+
+	/// What `key` reads with no override.
+	fn without_override(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
+		self.remote.clone().unwrap_or_else(|| key.default_value())
 	}
 }
 
-/// Every [`CoreRemoteConfig`] with its Firebase value and its debug menu
-/// override.
+/// Every [`CoreRemoteConfig`] with its Firebase value and its override.
 ///
 /// The table keeps both in memory, and every value it holds is of the type
 /// its key declares. Whoever sets an override stores it, and restores it
@@ -253,85 +275,74 @@ impl Default for CoreRemoteConfigTable {
 }
 
 impl CoreRemoteConfigTable {
-	/// What `config` reads: its override, else its Firebase value, else its
-	/// [`CoreRemoteConfig::default_value`].
+	/// What `key` reads: its override, else its Firebase value, else its fallback.
 	///
-	/// A read of memory, with no call into the host, Firebase or a database.
-	/// Code that reads a key once keeps that answer until it reads again.
-	pub fn value(&self, config: CoreRemoteConfig) -> CoreRemoteConfigValue {
-		self.values()[config as usize].value(config)
+	/// The fallback is [`CoreRemoteConfig::default_value`]. A read of memory,
+	/// with no call into the host, Firebase or a database. Code that reads a
+	/// key once keeps that answer until it reads again.
+	pub fn value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
+		self.values()[key as usize].value(key)
 	}
 
 	/// Every key with its state, in declaration order.
 	pub fn states(&self) -> Vec<CoreRemoteConfigState> {
 		let table = self.values();
 		let keys = CoreRemoteConfig::VARIANTS.iter().zip(table.iter());
-		keys.map(|(&config, values)| CoreRemoteConfigState {
-			config,
-			key: config.key().to_owned(),
+		keys.map(|(&key, values)| CoreRemoteConfigState {
+			key,
+			name: key.name().to_owned(),
 			remote: values.remote.clone(),
 			overridden: values.overridden.clone(),
-			sensitive: config.is_sensitive(),
-			value: values.value(config),
+			sensitive: key.is_sensitive(),
+			value: values.value(key),
 		})
 		.collect()
 	}
 
-	/// Replaces every Firebase value with the ones in `remote`, by key.
+	/// Replaces every Firebase value with the ones in `remote`, by name.
 	///
 	/// Each string is read as the type its key declares. A key that `remote`
 	/// lacks, or whose string is not of its type, has no Firebase value
-	/// afterwards, and a key the core does not declare is ignored.
-	pub fn set_remote_values(&self, remote: &[RemoteValue]) {
+	/// afterwards, and a name the core does not declare is ignored.
+	pub fn set_remote_values(&self, remote: &[CoreRemoteConfigRawValue]) {
 		let parsed = parsed_by_key(remote);
 		for (values, remote) in self.values().iter_mut().zip(parsed) {
 			values.remote = remote;
 		}
 	}
 
-	/// Replaces every override with the stored ones in `stored`, by key.
+	/// Replaces every override with the stored ones in `stored`, by name.
 	///
-	/// A stored override is dropped when the core does not declare its key or
+	/// A stored override is dropped when the core does not declare its name or
 	/// its string is not of the key's type, as after a key changed its type.
-	pub fn restore_overrides(&self, stored: &[RemoteValue]) {
+	pub fn restore_overrides(&self, stored: &[CoreRemoteConfigRawValue]) {
 		let parsed = parsed_by_key(stored);
 		for (values, overridden) in self.values().iter_mut().zip(parsed) {
 			values.overridden = overridden;
 		}
 	}
 
-	/// Sets `config`'s override, or clears it with `None`.
+	/// The edit that makes `key` read `value`.
 	///
-	/// Refuses a value that is not of the key's type, and then changes
-	/// nothing.
-	pub fn set_override(
+	/// It overrides the key, or leaves it without an override when the key
+	/// reads `value` on its own, from its Firebase value or from its
+	/// [`CoreRemoteConfig::default_value`]. Refuses a value that is not of
+	/// the key's type.
+	pub fn edit_for(
 		&self,
-		config: CoreRemoteConfig,
-		overridden: Option<CoreRemoteConfigValue>,
-	) -> Result<(), WrongValueType> {
-		if overridden.as_ref().is_some_and(|value| !config.holds(value)) {
+		key: CoreRemoteConfig,
+		value: CoreRemoteConfigValue,
+	) -> Result<CoreRemoteConfigEdit, WrongValueType> {
+		if mem::discriminant(&key.default_value()) != mem::discriminant(&value) {
 			return Err(WrongValueType);
 		}
-		self.values()[config as usize].overridden = overridden;
-		Ok(())
+		let without_override = self.values()[key as usize].without_override(key);
+		Ok(CoreRemoteConfigEdit { key, overridden: (value != without_override).then_some(value) })
 	}
 
-	/// The override under which `config` reads `value`.
-	///
-	/// `None` when the key reads so without one, from its Firebase value or
-	/// from its [`CoreRemoteConfig::default_value`]. Refuses a value that is
-	/// not of the key's type.
-	pub fn override_for(
-		&self,
-		config: CoreRemoteConfig,
-		value: CoreRemoteConfigValue,
-	) -> Result<Option<CoreRemoteConfigValue>, WrongValueType> {
-		if !config.holds(&value) {
-			return Err(WrongValueType);
-		}
-		let remote = self.values()[config as usize].remote.clone();
-		let without_override = remote.unwrap_or_else(|| config.default_value());
-		Ok((value != without_override).then_some(value))
+	/// Makes the key of `edit` read what the edit decided.
+	pub fn apply(&self, edit: CoreRemoteConfigEdit) {
+		self.values()[edit.key as usize].overridden = edit.overridden;
 	}
 
 	/// The values, locked for one read or one change.
@@ -340,15 +351,15 @@ impl CoreRemoteConfigTable {
 	}
 }
 
-/// What each key reads from `raw`, in the order [`CoreRemoteConfig`] declares
-/// the keys.
-fn parsed_by_key(raw: &[RemoteValue]) -> Vec<Option<CoreRemoteConfigValue>> {
-	let keys = CoreRemoteConfig::VARIANTS.iter();
-	keys.map(|config| {
-		let forwarded = raw.iter().find(|value| value.key == config.key())?;
-		config.parse(&forwarded.raw)
-	})
-	.collect()
+/// What each key reads from `raw`, in the order [`CoreRemoteConfig`] declares the keys.
+fn parsed_by_key(raw: &[CoreRemoteConfigRawValue]) -> Vec<Option<CoreRemoteConfigValue>> {
+	let mut parsed = vec![None; CoreRemoteConfig::VARIANTS.len()];
+	for value in raw {
+		if let Ok(key) = CoreRemoteConfig::from_str(&value.name) {
+			parsed[key as usize] = key.parse(&value.raw);
+		}
+	}
+	parsed
 }
 
 #[cfg(test)]

@@ -10,8 +10,8 @@ fn values(
 	store: &CoreRemoteConfigStore,
 	keys: &[CoreRemoteConfig],
 ) -> Vec<(Option<CoreRemoteConfigValue>, Option<CoreRemoteConfigValue>)> {
-	let states = store.values();
-	let state_of = |key: &CoreRemoteConfig| states.iter().find(|state| state.config == *key);
+	let states = store.states();
+	let state_of = |key: &CoreRemoteConfig| states.iter().find(|state| state.key == *key);
 	keys.iter()
 		.filter_map(state_of)
 		.map(|state| (state.remote.clone(), state.overridden.clone()))
@@ -26,7 +26,7 @@ fn database(store: &CoreRemoteConfigStore) -> &Db {
 fn stored(store: &CoreRemoteConfigStore) -> Vec<(String, String)> {
 	let rows = futures::executor::block_on(database(store).read(stored_overrides)).unwrap();
 	let mut stored: Vec<(String, String)> =
-		rows.into_iter().map(|row| (row.key, row.raw)).collect();
+		rows.into_iter().map(|row| (row.name, row.raw)).collect();
 	stored.sort();
 	stored
 }
@@ -38,7 +38,7 @@ fn an_override_survives_a_restart_and_a_firebase_value_does_not() {
 	let keys = [MaterialsEnabled, AppUpdateMinimumBuildIos, AppUpdateUrlIos];
 	let directory = tempfile::tempdir().unwrap();
 	let store = native_remote_config_store_in(directory.path());
-	store.set_remote_values(vec![RemoteValue::new(AppUpdateMinimumBuildIos, "7")]);
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
 	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
 	store.set_override(AppUpdateMinimumBuildIos, Number(9000)).unwrap();
 	store.set_override(AppUpdateUrlIos, Text(UPDATE_URL.to_owned())).unwrap();
@@ -71,7 +71,7 @@ fn an_override_survives_a_restart_and_a_firebase_value_does_not() {
 fn an_edit_back_to_the_firebase_value_removes_the_stored_override() {
 	let directory = tempfile::tempdir().unwrap();
 	let store = native_remote_config_store_in(directory.path());
-	store.set_remote_values(vec![RemoteValue::new(AppUpdateMinimumBuildIos, "7")]);
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
 	store.set_override(AppUpdateMinimumBuildIos, Number(9000)).unwrap();
 	let after_override = stored(&store);
 
@@ -87,6 +87,26 @@ fn an_edit_back_to_the_firebase_value_removes_the_stored_override() {
 	);
 }
 
+/// A tester changes a value more than once, and the next launch has to read
+/// the last one.
+#[test]
+fn a_second_edit_of_a_key_replaces_its_stored_override() {
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_remote_config_store_in(directory.path());
+	store.set_override(AppUpdateMinimumBuildIos, Number(9000)).unwrap();
+
+	let second = store.set_override(AppUpdateMinimumBuildIos, Number(9001));
+
+	assert_eq!(
+		(second, stored(&store), store.value(AppUpdateMinimumBuildIos)),
+		(
+			Ok(()),
+			vec![("app_update_minimum_build_ios".to_owned(), "9001".to_owned())],
+			Number(9001)
+		)
+	);
+}
+
 /// A release build shares its database with the debug build it replaced, so
 /// an override stored by one must not reach users of the other.
 #[test]
@@ -98,7 +118,7 @@ fn a_build_without_a_debug_menu_ignores_stored_overrides_and_takes_none() {
 
 	let store = CoreRemoteConfigStore::open(
 		directory.path().to_string_lossy().into_owned(),
-		RemoteConfigOverrides::Ignored,
+		CoreRemoteConfigOverrides::Ignored,
 	);
 	let refused = store.set_override(MaterialsEnabled, Bool(true));
 
@@ -108,7 +128,7 @@ fn a_build_without_a_debug_menu_ignores_stored_overrides_and_takes_none() {
 			values(&store, &[MaterialsEnabled, AppUpdateMinimumBuildIos]),
 			store.value(AppUpdateMinimumBuildIos),
 		),
-		(Err(NativeRemoteConfigOverrideError::Ignored), vec![(None, None); 2], Number(0))
+		(Err(NativeRemoteConfigOverrideError::NotAccepted), vec![(None, None); 2], Number(0))
 	);
 }
 
@@ -128,15 +148,20 @@ fn an_override_of_another_type_is_refused_and_not_stored() {
 	);
 }
 
-/// Removing a key from the core, or changing its type, must not stop the app
-/// that still holds its override from launching.
+/// Removing a key from the core, or changing its type, must not cost the app
+/// that still holds its override the other overrides it stored.
 #[test]
 fn a_stored_override_the_core_can_no_longer_read_is_passed_over() {
 	let directory = tempfile::tempdir().unwrap();
 	let store = native_remote_config_store_in(directory.path());
 	futures::executor::block_on(database(&store).write(|transaction| {
-		for (key, value) in [("retired_key", "true"), ("app_update_minimum_build_ios", "soon")] {
-			transaction.execute(STORE_OVERRIDE, named_params! { ":key": key, ":value": value })?;
+		let rows = [
+			("retired_key", "true"),
+			("app_update_minimum_build_ios", "soon"),
+			("app_update_url_ios", UPDATE_URL),
+		];
+		for (name, value) in rows {
+			transaction.execute(STORE_OVERRIDE, named_params! { ":name": name, ":value": value })?;
 		}
 		Ok(())
 	}))
@@ -145,10 +170,12 @@ fn a_stored_override_the_core_can_no_longer_read_is_passed_over() {
 
 	let reopened = native_remote_config_store_in(directory.path());
 
-	assert_eq!(
-		reopened.values().into_iter().filter_map(|state| state.overridden).collect::<Vec<_>>(),
-		vec![]
-	);
+	let overridden: Vec<(String, CoreRemoteConfigValue)> = reopened
+		.states()
+		.into_iter()
+		.filter_map(|state| Some((state.name, state.overridden?)))
+		.collect();
+	assert_eq!(overridden, vec![("app_update_url_ios".to_owned(), Text(UPDATE_URL.to_owned()))]);
 }
 
 /// An edit the database refused must not read as taken: the row would show a
@@ -185,8 +212,8 @@ fn an_override_the_database_refuses_leaves_the_key_as_it_read() {
 fn a_store_without_a_database_still_reads_firebase_and_names_the_directory() {
 	let directory = tempfile::tempdir().unwrap();
 	let missing = directory.path().join("absent").to_string_lossy().into_owned();
-	let store = CoreRemoteConfigStore::open(missing.clone(), RemoteConfigOverrides::Accepted);
-	store.set_remote_values(vec![RemoteValue::new(AppUpdateMinimumBuildIos, "7")]);
+	let store = CoreRemoteConfigStore::open(missing.clone(), CoreRemoteConfigOverrides::Accepted);
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
 
 	let refused = store.set_override(AppUpdateMinimumBuildIos, Number(9000));
 

@@ -18,7 +18,7 @@ use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	CoreRemoteConfig, PairedSsoPeer, PairingProposal, RemoteValue,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
@@ -32,7 +32,7 @@ use super::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig, native_host_platform,
 	},
-	core_remote_config_store::{CoreRemoteConfigStore, RemoteConfigOverrides},
+	core_remote_config_store::{CoreRemoteConfigOverrides, CoreRemoteConfigStore},
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
@@ -809,14 +809,19 @@ pub fn native_remote_config_store() -> Arc<CoreRemoteConfigStore> {
 
 /// A Remote Config store over the core database in `directory`.
 pub fn native_remote_config_store_in(directory: &std::path::Path) -> Arc<CoreRemoteConfigStore> {
-	CoreRemoteConfigStore::open(directory.to_string_lossy().into_owned(), RemoteConfigOverrides::Accepted)
+	CoreRemoteConfigStore::open(
+		directory.to_string_lossy().into_owned(),
+		CoreRemoteConfigOverrides::Accepted,
+	)
 }
 
 /// A Remote Config store whose host draws materials, as Firebase turns them on.
 pub fn materials_remote_config_store() -> Arc<CoreRemoteConfigStore> {
 	let remote_config = native_remote_config_store();
-	remote_config
-		.set_remote_values(vec![RemoteValue::new(CoreRemoteConfig::MaterialsEnabled, "true")]);
+	remote_config.set_remote_values(vec![CoreRemoteConfigRawValue::new(
+		CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
 	remote_config
 }
 

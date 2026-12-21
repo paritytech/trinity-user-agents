@@ -119,7 +119,7 @@ any runtime exists, with `CoreRemoteConfigStore.open(databaseDirectory:overrides
 The directory holds the core database: it must exist, be writable and be kept
 out of device backups. A directory that cannot be opened does not fail the
 open: the store still answers from the values the app forwards,
-`setOverride(config:value:)` throws
+`setOverride(key:value:)` throws
 `NativeRemoteConfigOverrideError.NotStored(reason:)` and `TrUAPIHostRuntime`
 throws `NativeRuntimeConfigError.DatabaseUnavailable(reason:)`, each naming
 the directory. The store holds the value of
@@ -127,21 +127,21 @@ every Remote Config key `CoreRemoteConfig` declares, each named in Remote
 Config by its case name in snake case and holding a `CoreRemoteConfigValue`:
 `.bool`, `.number` or `.text`.
 
-- `value(config:)` answers what a key reads, from any thread, without waiting:
+- `value(key:)` answers what a key reads, from any thread, without waiting:
   its override, else the value Firebase holds, else its fallback (off, 0 or
   empty text). The value is always of the key's type.
 - `setRemoteValues(values:)` takes the string Remote Config holds for each key
-  `values()` lists, at each launch and after each activation. It replaces what
+  `states()` lists, at each launch and after each activation. It replaces what
   the store held. Leave out a key Firebase lacks. A string that is not of its
   key's type is dropped.
-- `values()` lists each key with its Firebase value, its override, what it
+- `states()` lists each key with its Firebase value, its override, what it
   reads and whether it is sensitive, for a debug menu.
-- `setOverride(config:value:)` stores an override that wins over Firebase
+- `setOverride(key:value:)` stores an override that wins over Firebase
   until an edit returns the key to the value it has without one. A value that
   is not of the key's type throws `NativeRemoteConfigOverrideError.WrongType`.
   Open the store with `.ignored` in a build without a debug menu: stored
   overrides then do not apply and this call throws
-  `NativeRemoteConfigOverrideError.Ignored`.
+  `NativeRemoteConfigOverrideError.NotAccepted`.
 
 The runtime reads the same values and works on the database the store opened.
 

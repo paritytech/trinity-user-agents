@@ -12,19 +12,25 @@ fn states_of(
 	keys: &[CoreRemoteConfig],
 ) -> Vec<CoreRemoteConfigState> {
 	let mut states = table.states();
-	states.retain(|state| keys.contains(&state.config));
-	states.sort_by_key(|state| keys.iter().position(|key| *key == state.config));
+	states.retain(|state| keys.contains(&state.key));
+	states.sort_by_key(|state| keys.iter().position(|key| *key == state.key));
 	states
 }
 
 fn state(
-	config: CoreRemoteConfig,
-	key: &str,
+	key: CoreRemoteConfig,
+	name: &str,
 	remote: Option<CoreRemoteConfigValue>,
 	overridden: Option<CoreRemoteConfigValue>,
 	value: CoreRemoteConfigValue,
 ) -> CoreRemoteConfigState {
-	CoreRemoteConfigState { config, key: key.to_owned(), remote, overridden, sensitive: false, value }
+	CoreRemoteConfigState { key, name: name.to_owned(), remote, overridden, sensitive: false, value }
+}
+
+/// Makes `key` read `value`, as a debug menu edit does.
+fn edit(table: &CoreRemoteConfigTable, key: CoreRemoteConfig, value: CoreRemoteConfigValue) {
+	let edit = table.edit_for(key, value).expect("the value is of the key's type");
+	table.apply(edit);
 }
 
 /// The names are the contract with Remote Config, and the fallbacks are what
@@ -36,7 +42,7 @@ fn every_key_reads_its_fallback_under_its_remote_config_name() {
 	let table = CoreRemoteConfigTable::default();
 
 	let declared: Vec<(String, CoreRemoteConfigValue)> =
-		table.states().into_iter().map(|state| (state.key, state.value)).collect();
+		table.states().into_iter().map(|state| (state.name, state.value)).collect();
 
 	let expected = [
 		("materials_enabled", Bool(false)),
@@ -66,7 +72,7 @@ fn every_key_reads_its_fallback_under_its_remote_config_name() {
 		("account_data_store_config", text("")),
 		("transaction_extension_versions", text("")),
 	];
-	assert_eq!(declared, expected.map(|(key, value)| (key.to_owned(), value)));
+	assert_eq!(declared, expected.map(|(name, value)| (name.to_owned(), value)));
 }
 
 /// A screenshot of a debug menu must not show the issue proxy's key, and
@@ -81,8 +87,8 @@ fn only_the_issue_proxy_api_key_is_sensitive() {
 	assert_eq!(
 		states,
 		vec![CoreRemoteConfigState {
-			config: IssueProxyApiKey,
-			key: "issue_proxy_api_key".to_owned(),
+			key: IssueProxyApiKey,
+			name: "issue_proxy_api_key".to_owned(),
 			remote: None,
 			overridden: None,
 			sensitive: true,
@@ -92,18 +98,18 @@ fn only_the_issue_proxy_api_key_is_sensitive() {
 }
 
 /// Firebase holds every value as a string, so each key has to read its own
-/// type out of it, and a key the core does not declare must not disturb one
-/// it does.
+/// type out of it, whitespace around an on/off value or a number included,
+/// and a key the core does not declare must not disturb one it does.
 #[test]
 fn a_firebase_string_is_read_as_the_type_its_key_declares() {
 	let table = CoreRemoteConfigTable::default();
 
 	table.set_remote_values(&[
-		RemoteValue::new(MaterialsEnabled, "true"),
-		RemoteValue::new(AppUpdateMinimumBuildIos, " 1042\n"),
-		RemoteValue::new(AppUpdateUrlIos, " https://example.org/update "),
-		RemoteValue::new(IssueProxyUrl, ""),
-		RemoteValue { key: "some_app_setting".to_owned(), raw: "true".to_owned() },
+		CoreRemoteConfigRawValue::new(MaterialsEnabled, " true\n"),
+		CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, " 1042\n"),
+		CoreRemoteConfigRawValue::new(AppUpdateUrlIos, " https://example.org/update "),
+		CoreRemoteConfigRawValue::new(IssueProxyUrl, ""),
+		CoreRemoteConfigRawValue { name: "some_app_setting".to_owned(), raw: "true".to_owned() },
 	]);
 
 	assert_eq!(
@@ -136,10 +142,10 @@ fn a_string_that_is_not_of_its_keys_type_is_dropped() {
 	let table = CoreRemoteConfigTable::default();
 
 	table.set_remote_values(&[
-		RemoteValue::new(MaterialsEnabled, "1"),
-		RemoteValue::new(CollectiblesEnabled, "TRUE"),
-		RemoteValue::new(AppUpdateMinimumBuildIos, "12.5"),
-		RemoteValue::new(AppUpdateLatestBuildIos, ""),
+		CoreRemoteConfigRawValue::new(MaterialsEnabled, "1"),
+		CoreRemoteConfigRawValue::new(CollectiblesEnabled, "TRUE"),
+		CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "12.5"),
+		CoreRemoteConfigRawValue::new(AppUpdateLatestBuildIos, ""),
 	]);
 
 	assert_eq!(
@@ -161,9 +167,9 @@ fn a_string_that_is_not_of_its_keys_type_is_dropped() {
 #[test]
 fn a_key_missing_from_the_next_list_loses_its_firebase_value() {
 	let table = CoreRemoteConfigTable::default();
-	table.set_remote_values(&[RemoteValue::new(MaterialsEnabled, "true")]);
+	table.set_remote_values(&[CoreRemoteConfigRawValue::new(MaterialsEnabled, "true")]);
 
-	table.set_remote_values(&[RemoteValue::new(AppUpdateMinimumBuildIos, "7")]);
+	table.set_remote_values(&[CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
 
 	assert_eq!(
 		states_of(&table, &[MaterialsEnabled, AppUpdateMinimumBuildIos]),
@@ -186,59 +192,96 @@ fn a_key_missing_from_the_next_list_loses_its_firebase_value() {
 fn an_override_wins_over_the_firebase_value_and_outlives_its_changes() {
 	let table = CoreRemoteConfigTable::default();
 	table.set_remote_values(&[
-		RemoteValue::new(MaterialsEnabled, "true"),
-		RemoteValue::new(AppUpdateMinimumBuildIos, "7"),
+		CoreRemoteConfigRawValue::new(MaterialsEnabled, "true"),
+		CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7"),
 	]);
 
-	let accepted = [
-		table.set_override(MaterialsEnabled, Some(Bool(false))),
-		table.set_override(AppUpdateMinimumBuildIos, Some(Number(9000))),
-		table.set_override(AppUpdateUrlIos, Some(text("https://example.org/mine"))),
-	];
-	table.set_remote_values(&[RemoteValue::new(AppUpdateMinimumBuildIos, "8")]);
+	edit(&table, MaterialsEnabled, Bool(false));
+	edit(&table, AppUpdateMinimumBuildIos, Number(9000));
+	edit(&table, AppUpdateUrlIos, text("https://example.org/mine"));
+	table.set_remote_values(&[CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "8")]);
 
 	assert_eq!(
-		(accepted, states_of(&table, &[MaterialsEnabled, AppUpdateMinimumBuildIos, AppUpdateUrlIos])),
-		(
-			[Ok(()), Ok(()), Ok(())],
-			vec![
-				state(MaterialsEnabled, "materials_enabled", None, Some(Bool(false)), Bool(false)),
-				state(
-					AppUpdateMinimumBuildIos,
-					"app_update_minimum_build_ios",
-					Some(Number(8)),
-					Some(Number(9000)),
-					Number(9000)
-				),
-				state(
-					AppUpdateUrlIos,
-					"app_update_url_ios",
-					None,
-					Some(text("https://example.org/mine")),
-					text("https://example.org/mine")
-				),
-			]
-		)
+		states_of(&table, &[MaterialsEnabled, AppUpdateMinimumBuildIos, AppUpdateUrlIos]),
+		vec![
+			state(MaterialsEnabled, "materials_enabled", None, Some(Bool(false)), Bool(false)),
+			state(
+				AppUpdateMinimumBuildIos,
+				"app_update_minimum_build_ios",
+				Some(Number(8)),
+				Some(Number(9000)),
+				Number(9000)
+			),
+			state(
+				AppUpdateUrlIos,
+				"app_update_url_ios",
+				None,
+				Some(text("https://example.org/mine")),
+				text("https://example.org/mine")
+			),
+		]
 	);
 }
 
+/// An edit back to the value the key has on its own must leave no override
+/// behind, or the key would stop following Firebase for good. With no
+/// Firebase value that is the fallback, so a tester can still clear an
+/// override by typing it.
 #[test]
-fn clearing_an_override_gives_the_key_back_to_firebase() {
+fn an_edit_back_to_the_value_without_an_override_clears_it() {
 	let table = CoreRemoteConfigTable::default();
-	table.set_remote_values(&[RemoteValue::new(AppUpdateMinimumBuildIos, "7")]);
-	table.set_override(AppUpdateMinimumBuildIos, Some(Number(9000))).unwrap();
+	table.set_remote_values(&[CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
+	edit(&table, AppUpdateMinimumBuildIos, Number(9000));
+	edit(&table, AppUpdateLatestBuildIos, Number(9000));
+	edit(&table, AppUpdateUrlIos, text("https://example.org/mine"));
 
-	table.set_override(AppUpdateMinimumBuildIos, None).unwrap();
+	edit(&table, AppUpdateMinimumBuildIos, Number(7));
+	edit(&table, AppUpdateLatestBuildIos, Number(0));
+	edit(&table, AppUpdateUrlIos, text(""));
 
 	assert_eq!(
-		states_of(&table, &[AppUpdateMinimumBuildIos]),
-		vec![state(
-			AppUpdateMinimumBuildIos,
-			"app_update_minimum_build_ios",
-			Some(Number(7)),
-			None,
-			Number(7)
-		)]
+		states_of(&table, &[AppUpdateMinimumBuildIos, AppUpdateLatestBuildIos, AppUpdateUrlIos]),
+		vec![
+			state(
+				AppUpdateMinimumBuildIos,
+				"app_update_minimum_build_ios",
+				Some(Number(7)),
+				None,
+				Number(7)
+			),
+			state(AppUpdateLatestBuildIos, "app_update_latest_build_ios", None, None, Number(0)),
+			state(AppUpdateUrlIos, "app_update_url_ios", None, None, text("")),
+		]
+	);
+}
+
+/// Whoever stores overrides writes what the edit names and removes the row
+/// when it names nothing, so the stored row has to follow the same rule as
+/// the read: a row only for a value the key does not read on its own.
+#[test]
+fn an_edit_stores_an_override_only_when_it_differs_from_the_value_without_one() {
+	let table = CoreRemoteConfigTable::default();
+	table.set_remote_values(&[CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
+	edit(&table, AppUpdateMinimumBuildIos, Number(9000));
+	let stored = |key, value| table.edit_for(key, value).map(|edit| edit.stored_override());
+
+	let stored = [
+		stored(AppUpdateMinimumBuildIos, Number(7)),
+		stored(AppUpdateMinimumBuildIos, Number(0)),
+		stored(AppUpdateUrlIos, text("")),
+		stored(AppUpdateUrlIos, text(" https://example.org/mine ")),
+		stored(MaterialsEnabled, Bool(true)),
+	];
+
+	assert_eq!(
+		stored,
+		[
+			Ok(None),
+			Ok(Some("0".to_owned())),
+			Ok(None),
+			Ok(Some(" https://example.org/mine ".to_owned())),
+			Ok(Some("true".to_owned())),
+		]
 	);
 }
 
@@ -257,12 +300,12 @@ fn a_read_follows_the_state() {
 	let mut reads = vec![read(&table)];
 
 	table.set_remote_values(&[
-		RemoteValue::new(MaterialsEnabled, "true"),
-		RemoteValue::new(AppUpdateMinimumBuildIos, "7"),
+		CoreRemoteConfigRawValue::new(MaterialsEnabled, "true"),
+		CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7"),
 	]);
 	reads.push(read(&table));
-	table.set_override(AppUpdateMinimumBuildIos, Some(Number(9000))).unwrap();
-	table.set_override(AppUpdateUrlIos, Some(text("https://example.org/mine"))).unwrap();
+	edit(&table, AppUpdateMinimumBuildIos, Number(9000));
+	edit(&table, AppUpdateUrlIos, text("https://example.org/mine"));
 	reads.push(read(&table));
 	table.set_remote_values(&[]);
 	reads.push(read(&table));
@@ -278,67 +321,23 @@ fn a_read_follows_the_state() {
 	);
 }
 
-/// An edit back to the value the key has on its own must leave no override
-/// behind, or the key would stop following Firebase for good. With no
-/// Firebase value that is the fallback, so a tester can still clear an
-/// override by typing it.
-#[test]
-fn an_edit_needs_an_override_only_when_it_differs_from_the_value_without_one() {
-	let table = CoreRemoteConfigTable::default();
-	table.set_remote_values(&[RemoteValue::new(AppUpdateMinimumBuildIos, "7")]);
-	table.set_override(AppUpdateMinimumBuildIos, Some(Number(9000))).unwrap();
-
-	let needed = [
-		table.override_for(AppUpdateMinimumBuildIos, Number(7)),
-		table.override_for(AppUpdateMinimumBuildIos, Number(0)),
-		table.override_for(AppUpdateUrlIos, text("")),
-		table.override_for(AppUpdateUrlIos, text("https://example.org/mine")),
-		table.override_for(MaterialsEnabled, Bool(true)),
-	];
-
-	assert_eq!(
-		needed,
-		[
-			Ok(None),
-			Ok(Some(Number(0))),
-			Ok(None),
-			Ok(Some(text("https://example.org/mine"))),
-			Ok(Some(Bool(true))),
-		]
-	);
-}
-
 /// A read always answers the type its key declares. An override of another
 /// type would send every reader of that key down its fallback branch with
 /// nothing in the debug menu to show why.
 #[test]
-fn an_override_of_another_type_is_refused_and_changes_nothing() {
+fn an_edit_to_a_value_of_another_type_is_refused() {
 	let table = CoreRemoteConfigTable::default();
-	table.set_override(AppUpdateMinimumBuildIos, Some(Number(9000))).unwrap();
 
-	let refused = (
-		table.set_override(AppUpdateMinimumBuildIos, Some(text("9001"))),
-		table.set_override(MaterialsEnabled, Some(Number(1))),
-		table.override_for(AppUpdateUrlIos, Bool(true)),
-		table.override_for(MaterialsEnabled, text("true")),
-	);
+	let refused = [
+		table.edit_for(AppUpdateMinimumBuildIos, text("9001")),
+		table.edit_for(MaterialsEnabled, Number(1)),
+		table.edit_for(AppUpdateUrlIos, Bool(true)),
+		table.edit_for(MaterialsEnabled, text("true")),
+	];
 
 	assert_eq!(
-		(refused, states_of(&table, &[MaterialsEnabled, AppUpdateMinimumBuildIos, AppUpdateUrlIos])),
-		(
-			(Err(WrongValueType), Err(WrongValueType), Err(WrongValueType), Err(WrongValueType)),
-			vec![
-				state(MaterialsEnabled, "materials_enabled", None, None, Bool(false)),
-				state(
-					AppUpdateMinimumBuildIos,
-					"app_update_minimum_build_ios",
-					None,
-					Some(Number(9000)),
-					Number(9000)
-				),
-				state(AppUpdateUrlIos, "app_update_url_ios", None, None, text("")),
-			]
-		)
+		refused,
+		[Err(WrongValueType), Err(WrongValueType), Err(WrongValueType), Err(WrongValueType)]
 	);
 }
 
@@ -346,15 +345,15 @@ fn an_override_of_another_type_is_refused_and_changes_nothing() {
 /// core no longer declares, or whose key has since changed its type, must
 /// not stop the app that still holds it from launching.
 #[test]
-fn restored_overrides_are_read_by_key_and_type_and_the_rest_passed_over() {
+fn restored_overrides_are_read_by_name_and_type_and_the_rest_passed_over() {
 	let table = CoreRemoteConfigTable::default();
-	table.set_override(MaterialsEnabled, Some(Bool(true))).unwrap();
+	edit(&table, MaterialsEnabled, Bool(true));
 
 	table.restore_overrides(&[
-		RemoteValue::new(AppUpdateMinimumBuildIos, "9000"),
-		RemoteValue::new(AppUpdateLatestBuildIos, "not a number"),
-		RemoteValue::new(AppUpdateUrlIos, "https://example.org/mine"),
-		RemoteValue { key: "retired_key".to_owned(), raw: "true".to_owned() },
+		CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "9000"),
+		CoreRemoteConfigRawValue::new(AppUpdateLatestBuildIos, "not a number"),
+		CoreRemoteConfigRawValue::new(AppUpdateUrlIos, "https://example.org/mine"),
+		CoreRemoteConfigRawValue { name: "retired_key".to_owned(), raw: "true".to_owned() },
 	]);
 
 	assert_eq!(
@@ -397,19 +396,7 @@ fn a_value_reads_back_from_the_string_it_writes() {
 		(AppUpdateUrlIos, text(" {\"a\": 1}\n")),
 	];
 
-	let read_back = values.clone().map(|(config, value)| config.parse(&value.to_raw()));
+	let read_back = values.clone().map(|(key, value)| key.parse(&value.to_raw()));
 
 	assert_eq!(read_back, values.map(|(_, value)| Some(value)));
-}
-
-/// A stored override is found again by its key, so the key has to read back
-/// as the variant it came from, and a key since removed as nothing.
-#[test]
-fn a_key_name_reads_back_as_its_key() {
-	let parsed: Vec<Option<CoreRemoteConfig>> = ["materials_enabled", "chains_v2", "retired_key"]
-		.into_iter()
-		.map(|key| key.parse().ok())
-		.collect();
-
-	assert_eq!(parsed, vec![Some(MaterialsEnabled), Some(ChainsV2), None]);
 }

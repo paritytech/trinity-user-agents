@@ -503,7 +503,7 @@ key that is missing has no Firebase value. The values live in memory only.
 On iOS and Android the app opens a `CoreRemoteConfigStore` at launch, before
 any runtime exists, from the core database directory. The store answers
 `value(CoreRemoteConfig)` from memory, so the app reads a key from its first
-screen on, from any thread. `values()` lists each key with its Firebase value,
+screen on, from any thread. `states()` lists each key with its Firebase value,
 its override, what it reads and whether it is sensitive, which is what a debug
 menu draws: a switch, a number field or a text field by the type of the value,
 and dots for the sensitive key, `issue_proxy_api_key`. The app hands the store
@@ -513,7 +513,7 @@ to the runtime it builds, and that runtime reads the same values.
 (`core_remote_config_override` table), so it holds across launches whatever
 Firebase says. It refuses a value that is not of the key's type. An edit back
 to the value the key has without an override removes it. A build without a
-debug menu opens the store with `RemoteConfigOverrides::Ignored`: stored
+debug menu opens the store with `CoreRemoteConfigOverrides::Ignored`: stored
 overrides do not apply and none is accepted, so an override left by a debug
 build cannot reach a release build over the same database.
 

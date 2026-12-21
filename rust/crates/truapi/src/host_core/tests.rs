@@ -1925,18 +1925,15 @@ fn test_signing_runtime() -> (HostRuntime<SigningHost>, Arc<StubPlatform>) {
 	(HostRuntime::<SigningHost>::new(platform.clone(), config, Spawner::for_test()), platform)
 }
 
-/// `materials_enabled` as Firebase forwards it turned on.
-#[cfg(not(target_arch = "wasm32"))]
-fn materials_on() -> crate::RemoteValue {
-	crate::RemoteValue::new(crate::CoreRemoteConfig::MaterialsEnabled, "true")
-}
-
 /// Gives `runtime` Remote Config values that turn materials on, as Firebase
 /// does for a host that draws them.
 #[cfg(not(target_arch = "wasm32"))]
 fn draw_materials(runtime: &HostRuntime<SigningHost>) {
 	let remote_config = CoreRemoteConfigTable::default();
-	remote_config.set_remote_values(&[materials_on()]);
+	remote_config.set_remote_values(&[crate::CoreRemoteConfigRawValue::new(
+		crate::CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
 	assert!(
 		runtime.set_remote_config(Arc::new(remote_config)),
 		"a runtime takes its Remote Config values once"
@@ -2058,7 +2055,10 @@ fn the_materials_answer_follows_materials_enabled() {
 	);
 	let off = runtime.services.draws_materials(1, &[]);
 
-	remote_config.set_remote_values(&[materials_on()]);
+	remote_config.set_remote_values(&[crate::CoreRemoteConfigRawValue::new(
+		crate::CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
 
 	assert_eq!(
 		(without_table, off, runtime.services.draws_materials(1, &[])),
@@ -2098,7 +2098,10 @@ fn a_face_resolves_only_while_materials_enabled_is_on() {
 	};
 
 	let off = first_update();
-	remote_config.set_remote_values(&[materials_on()]);
+	remote_config.set_remote_values(&[crate::CoreRemoteConfigRawValue::new(
+		crate::CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
 
 	assert_eq!(
 		(off, first_update()),

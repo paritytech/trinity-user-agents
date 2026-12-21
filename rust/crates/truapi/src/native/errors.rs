@@ -143,7 +143,7 @@ impl From<crate::store::DbError> for NativeCoreDatabaseError {
 pub enum NativeRemoteConfigOverrideError {
 	/// The store was opened for a build without a debug menu, so it takes no override.
 	#[error("this build takes no Remote Config overrides")]
-	Ignored,
+	NotAccepted,
 	/// The value is not of the type the key declares.
 	#[error("the value is not of the key's type")]
 	WrongType,

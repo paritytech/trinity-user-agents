@@ -585,20 +585,21 @@ impl RuntimeServices {
 		self.remote_config.set(remote_config).is_ok()
 	}
 
-	/// What `config` reads, as [`CoreRemoteConfigTable::value`] answers.
+	/// What `key` reads, as [`CoreRemoteConfigTable::value`] answers.
 	///
 	/// Its [`CoreRemoteConfig::default_value`] until
 	/// [`Self::install_remote_config`] has run.
-	pub fn config(&self, config: CoreRemoteConfig) -> CoreRemoteConfigValue {
+	pub fn remote_config_value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
 		match self.remote_config.get() {
-			Some(table) => table.value(config),
-			None => config.default_value(),
+			Some(table) => table.value(key),
+			None => key.default_value(),
 		}
 	}
 
 	/// Whether the host draws materials at all.
 	pub fn materials_enabled(&self) -> bool {
-		self.config(CoreRemoteConfig::MaterialsEnabled) == CoreRemoteConfigValue::Bool(true)
+		self.remote_config_value(CoreRemoteConfig::MaterialsEnabled) ==
+			CoreRemoteConfigValue::Bool(true)
 	}
 
 	/// Whether the host draws materials of format `version` requiring

@@ -71,8 +71,8 @@ use clap::{
 use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, CoreRemoteConfig, CoreRemoteConfigTable, DebugSink, HostRuntime,
-	PairedSsoPeer, PairingHost, PairingHostConfig, PairingProposal, RemoteValue, ResponderExit,
+	AnnouncedPairing, CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink,
+	HostRuntime, PairedSsoPeer, PairingHost, PairingHostConfig, PairingProposal, ResponderExit,
 	ResumePairingError, SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget,
 	WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
@@ -1203,8 +1203,10 @@ fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 /// The Remote Config values of a host that resolves materials and has no Firebase to say so.
 fn materials_remote_config() -> Arc<CoreRemoteConfigTable> {
 	let remote_config = CoreRemoteConfigTable::default();
-	remote_config
-		.set_remote_values(&[RemoteValue::new(CoreRemoteConfig::MaterialsEnabled, "true")]);
+	remote_config.set_remote_values(&[CoreRemoteConfigRawValue::new(
+		CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
 	Arc::new(remote_config)
 }
 
