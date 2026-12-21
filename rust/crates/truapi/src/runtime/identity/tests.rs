@@ -1,4 +1,4 @@
-//! The in-core lookup reads dotNS over legacy JSON-RPC at one best
+//! The in-core lookup reads dotNS through the follow hub at one best
 //! block. This scripts the Asset Hub node end of those reads: storage values
 //! for the pallet keys and `ReviveApi_call` outputs for the contract views, so
 //! the whole chain from the best block to classified usernames runs
@@ -115,7 +115,7 @@ fn in_core_lookup_resolves_usernames_at_the_best_block() {
 		.lock()
 		.unwrap()
 		.iter()
-		.filter(|request| request.contains("\"state_call\""))
+		.filter(|request| request.contains("\"chainHead_v1_call\""))
 		.count();
 	// protocolRegistry (reverts on the dispatcher), TARGET, pendingClaims,
 	// protocolRegistry, get(storeFactory), getLabelStore, tld, one short

@@ -164,9 +164,7 @@ fn an_uncached_lookup_reports_why_it_read_no_manifest() {
 				None,
 				ManifestSource::LookupFailed {
 					reason:
-						"Asset Hub connection: legacy_connection: remote_chain_connect: Host { \
-					         reason: \"fixture serves no chain\" }"
-							.to_string(),
+						"Asset Hub connection: dotns_lookup: the chain follow stopped".to_string(),
 				},
 			),
 			(None, ManifestSource::TimedOut),
@@ -178,7 +176,13 @@ fn an_uncached_lookup_reports_why_it_read_no_manifest() {
 /// read of Asset Hub, not one each.
 #[test]
 fn concurrent_lookups_for_one_product_read_asset_hub_once() {
-	let platform = std::sync::Arc::new(crate::test_support::StubPlatform::default());
+	let no_gateway = |request: &str| {
+		crate::test_support::asset_hub_frames(request, |_| None, |_, _| panic!("no contract"))
+	};
+	let platform = std::sync::Arc::new(crate::test_support::StubPlatform {
+		rpc_responder: Some(std::sync::Arc::new(no_gateway)),
+		..Default::default()
+	});
 	let services = RuntimeServices::new(
 		platform.clone(),
 		crate::platform::HostInfo {
@@ -197,7 +201,7 @@ fn concurrent_lookups_for_one_product_read_asset_hub_once() {
 	));
 
 	assert_eq!(
-		crate::test_support::recorded_rpc_method_count(&platform.sent_rpc, "chain_getBlockHash"),
+		crate::test_support::recorded_rpc_method_count(&platform.sent_rpc, "chainHead_v1_storage"),
 		1
 	);
 }

@@ -97,9 +97,13 @@ impl EvmNode {
 			json!({"jsonrpc": "2.0", "id": parsed["id"], "result": result}).to_string()
 		};
 		match parsed["method"].as_str().unwrap() {
-			"state_call" if params[0] == "ReviveApi_call" => {
-				self.simulations.push(hex_bytes(&params[1]));
-				vec![response(json!(format!("0x{}", hex::encode(&self.output))))]
+			"chainHead_v1_call" if params[2] == "ReviveApi_call" => {
+				let best = self.node.block(self.node.best).hash;
+				assert_eq!(parse_hash(&params[1]), Some(best), "a dry run left the best block");
+				self.simulations.push(hex_bytes(&params[3]));
+				let output = format!("0x{}", hex::encode(&self.output));
+				let done = json!({"event": "operationCallDone", "output": output});
+				self.node.operation(&response, params, vec![done])
 			},
 			"transactionWatch_v1_submitAndWatch" => {
 				let bytes = hex_bytes(&params[0]);
@@ -165,6 +169,13 @@ impl EvmNode {
 fn serve_contracts(
 	node: EvmNode,
 ) -> (Arc<Mutex<EvmNode>>, Arc<ScriptedProvider>, EvmContractCaller) {
+	let (node, provider, _, caller) = serve_contracts_on_chain(node);
+	(node, provider, caller)
+}
+
+fn serve_contracts_on_chain(
+	node: EvmNode,
+) -> (Arc<Mutex<EvmNode>>, Arc<ScriptedProvider>, ChainRuntime, EvmContractCaller) {
 	let node = Arc::new(Mutex::new(node));
 	let scripted = node.clone();
 	let provider = Arc::new(ScriptedProvider::with_frames(move |request| {
@@ -172,8 +183,8 @@ fn serve_contracts(
 	}));
 	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let extrinsics = ExtrinsicService::over_chain(chain.clone(), Arc::new(V4OnlyHost));
-	let caller = EvmContractCaller::new(chain, extrinsics, GENESIS);
-	(node, provider, caller)
+	let caller = EvmContractCaller::new(chain.clone(), extrinsics, GENESIS);
+	(node, provider, chain, caller)
 }
 
 fn hex_bytes(value: &Value) -> Vec<u8> {
@@ -345,7 +356,7 @@ fn preparation_simulates_the_signer_without_signing_or_submitting() {
 #[test]
 fn execution_uses_the_prepared_call_and_limits_with_a_fresh_nonce_and_era() {
 	let signer = RecordingSigner::new();
-	let (node, provider, caller) = serve_contracts(EvmNode::new());
+	let (node, provider, chain, caller) = serve_contracts_on_chain(EvmNode::new());
 	let mut input = INPUT.to_vec();
 	let prepared = block_on(caller.dry_run(&signer, &CONTRACT, &input)).unwrap();
 	input.fill(0xff);
@@ -354,8 +365,13 @@ fn execution_uses_the_prepared_call_and_limits_with_a_fresh_nonce_and_era() {
 		node.output = simulation_result(Ok(ExecReturnValue { flags: 1, data: vec![0x80] }));
 		node.node.account_nonce = 19;
 		node.node.finalized = 6;
+		for frame in node.node.head_frames(WatchedHead::Finalized, 6) {
+			notification_sender(&provider).unbounded_send(frame).unwrap();
+		}
 		node.simulations.clone()
 	};
+	let finalized = || block_on(chain.finalized_block(GENESIS)).unwrap().number;
+	crate::test_support::wait_until(|| finalized() == 6, "the hub reports the new finalized head");
 
 	block_on(prepared.execute_until_finalized()).unwrap();
 

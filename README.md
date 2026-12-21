@@ -314,7 +314,8 @@ subscriptions, which is all a light client allows: the Subxt client's, which
 submits transactions, and the follow hub's
 ([shared chain follow RFC](docs/rfcs/shared-chain-follow.md)). Heads, transaction
 validation, storage watches, the runtime and metadata a built extrinsic signs,
-and reads of blocks the hub pins go through the hub. The runtime code hash that
+dotNS lookups, the installation registry, the EVM dry run, and reads of blocks
+the hub pins go through the hub. The runtime code hash that
 keys the shared metadata download is a storage operation on the follow that
 asks for the metadata. While a durable transaction is live on a chain, the
 core reads the body of each block that chain finalizes through the hub, and the
@@ -609,8 +610,8 @@ sequence of ids: the main purse, then ids from 0 until 10 purses in a row are
 empty under all of them. In each purse it reads item keys from index 0 until
 more than 1000 in a row hold nothing. Keys that hold an NFT go back under their
 purse and installation, and a purse with no record is recreated, owned by Root
-and named `Recovered purse <id>`. Recovery runs while a session is active, all
-at one finalized block, and retries after a failure. `createPurse` waits while
+and named `Recovered purse <id>`. Recovery runs while a session is active, each
+batch of keys at the finalized block of the time, and retries after a failure. `createPurse` waits while
 any registered installation is unfinished, including one registered after an
 earlier run, so a new purse never takes an id an earlier purse comes back at.
 A stack without the contract leaves recovery off.

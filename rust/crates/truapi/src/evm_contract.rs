@@ -14,11 +14,14 @@ use crate::{
 		BlockBackend, DispatchOutcome, EncodedExtrinsic, ExtrinsicBuildError, ExtrinsicService,
 		HashAndNumber, MortalExtrinsic, RuntimeApiCaller, SubstrateSigner, TxSubmitter, WatchEvent,
 	},
-	chain_runtime::{ChainRuntime, HostChainProvider, RuntimeFailure, encode_hex},
+	chain_runtime::{
+		At, ChainRuntime, HostChainProvider, Lease, RunError, RuntimeFailure, encode_hex,
+	},
 	platform::{ChainProvider, ExtrinsicVersionHost},
 };
 
 const REVIVE_PALLET: &str = "Revive";
+const DRY_RUN: &str = "evm_dry_run";
 
 // Eth-derived origins are implicitly mapped; a nonzero address also passes
 // contracts that reject address(0).
@@ -161,7 +164,8 @@ impl EvmContractCaller {
 		Ok(simulate(runtime, &VIEW_CALL_ORIGIN, contract, input).await?.output)
 	}
 
-	/// Simulates as the signer and retains the exact call and required limits.
+	/// Simulates as the signer on a lease of the best block and retains the
+	/// exact call and required limits.
 	///
 	/// Nothing is signed or submitted. Chain state can change before execution.
 	/// Writes rely on the runtime's `Revive.AutoMap`: the simulation maps its
@@ -174,9 +178,15 @@ impl EvmContractCaller {
 		input: &[u8],
 	) -> Result<PreparedEvmTransaction<'a>, EvmContractError> {
 		let account = signer.account_id();
-		let connection = self.chain.legacy_connection(&self.genesis.0).await?;
-		let mut rpc = connection.raw_rpc_client;
-		let simulation = simulate(&mut rpc, &account.0, contract, input).await?;
+		let hub = self.chain.follow_hub(self.genesis).await?;
+		let simulated = |mut lease: Lease| async move {
+			simulate(&mut lease, &account.0, contract, input).await
+		};
+		let simulation = match hub.run(At::Best, simulated).await {
+			Ok(simulation) => simulation,
+			Err(RunError::Op(error)) => return Err(error),
+			Err(RunError::Hub(error)) => return Err(error.into_failure(DRY_RUN).into()),
+		};
 		Ok(PreparedEvmTransaction {
 			caller: self,
 			signer,

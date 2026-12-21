@@ -6,10 +6,12 @@ use subxt::{
 };
 use subxt_rpcs::{LegacyRpcMethods, RpcClient};
 
+use crate::chain_runtime::Lease;
+
 /// Calls a runtime API in the transport's chain and block context.
 ///
-/// A pinned transport keeps related calls at one block. A plain RPC client
-/// uses the best block at the time of each request.
+/// A lease keeps related calls at the block it pins. A plain RPC client uses
+/// the best block at the time of each request.
 #[async_trait::async_trait]
 pub trait RuntimeApiCaller: Send {
 	/// Returns the runtime's encoded result without interpreting its shape.
@@ -38,6 +40,29 @@ impl RuntimeApiCaller for RpcClient {
 		inputs: Vec<Vec<u8>>,
 	) -> Vec<Result<Vec<u8>, subxt::Error>> {
 		state_call_batch(self, function, inputs, None).await
+	}
+}
+
+#[async_trait::async_trait]
+impl RuntimeApiCaller for Lease {
+	async fn call(&mut self, function: &str, input: &[u8]) -> Result<Vec<u8>, subxt::Error> {
+		let output = Lease::call(self, function, input).await;
+		output.map_err(|error| subxt::Error::other_str(error.to_string()))
+	}
+
+	/// Starts every call at once on the leased block. The hub queues the ones
+	/// past its operation limit.
+	async fn call_batch(
+		&mut self,
+		function: &str,
+		inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, subxt::Error>> {
+		let lease = &*self;
+		let calls = inputs.iter().map(|input| async move {
+			let output = Lease::call(lease, function, input).await;
+			output.map_err(|error| subxt::Error::other_str(error.to_string()))
+		});
+		futures::future::join_all(calls).await
 	}
 }
 

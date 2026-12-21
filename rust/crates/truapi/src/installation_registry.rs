@@ -15,11 +15,13 @@ use alloy_sol_types::SolCall;
 use subxt::utils::H256;
 
 use crate::{
-	chain::{EvmContractCaller, EvmContractError, RpcClientAtBlock, RuntimeApiCaller},
-	chain_runtime::{ChainAccess, RuntimeFailure},
+	chain::{EvmContractCaller, EvmContractError, RuntimeApiCaller},
+	chain_runtime::{At, ChainAccess, Lease, RunError, RuntimeFailure},
 	installation::InstallationId,
 	runtime::AuthorityError,
 };
+
+const READ_INSTALLATIONS: &str = "read_installations";
 
 alloy_sol_types::sol! {
 	function getCoinageInstallations(address owner) external view returns (bytes[] memory);
@@ -73,16 +75,24 @@ impl RegisteredInstallations {
 	}
 
 	/// Every installation registered for the session's seed as of the block
-	/// `at`. Records the seed cannot decrypt are skipped. Fails without a
-	/// session, or when the read fails or returns malformed data.
+	/// `at`, read on a lease of it. Records the seed cannot decrypt are
+	/// skipped. Fails without a session, or when the read fails or returns
+	/// malformed data.
 	pub async fn read_installations(
 		&self,
 		at: H256,
 	) -> Result<HashSet<InstallationId>, RegistryReadError> {
 		let keys = upgrade_data_store_keys(&self.keys)?;
-		let connection = self.chain.legacy_connection().await?;
-		let mut node = RpcClientAtBlock::new(connection.raw_rpc_client, at);
-		read_seed_installations(&mut node, &self.contract, &*keys).await
+		let (keys, contract) = (&*keys, &self.contract);
+		let hub = self.chain.runtime.follow_hub(self.chain.genesis).await?;
+		let leased = |mut lease: Lease| async move {
+			read_seed_installations(&mut lease, contract, keys).await
+		};
+		match hub.run(At::Hash(at), leased).await {
+			Ok(installations) => Ok(installations),
+			Err(RunError::Op(error)) => Err(error),
+			Err(RunError::Hub(error)) => Err(error.into_failure(READ_INSTALLATIONS).into()),
+		}
 	}
 }
 
