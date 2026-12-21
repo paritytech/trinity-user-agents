@@ -3,9 +3,9 @@ import UIKit
 @MainActor
 enum AppUpdatePromptPresenterFactory {
     static func createPresenter(in windowScene: UIWindowScene) -> AppUpdatePromptPresenter? {
-        #if E2E_TEST
-            // A simulator cannot install the build the prompt links to, so the prompt would only cover the
-            // screens UI automation drives.
+        #if DEBUG || E2E_TEST
+            // These builds carry the project's build number rather than a nightly's, so the prompt would cover
+            // every launch of a development or UI automation build.
             return nil
         #else
             guard let installedBuild = Bundle.main.appBuild.flatMap(UInt64.init) else { return nil }
