@@ -30,7 +30,7 @@ fn store_ring_with_seed_two(chain: &MembersChain, block: u64, ring_index: u32) {
 /// exactly that block.
 #[test]
 fn reads_the_ring_at_the_best_head_or_at_the_pinned_block() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
 	store_ring_with_seed_two(&chain, 4, RING_INDEX + 1);
 	let (prover, signer) = (chain.prover(), entropy_signer(2));
@@ -46,7 +46,7 @@ fn reads_the_ring_at_the_best_head_or_at_the_pinned_block() {
 /// A key the pallet places in no ring has nothing to prove in.
 #[test]
 fn a_key_in_no_ring_is_not_a_member() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
 
 	let error = block_on(chain.prover().member_ring(&entropy_signer(1), selector_at(None)));
@@ -58,7 +58,7 @@ fn a_key_in_no_ring_is_not_a_member() {
 /// proved yet: the chain verifies against the root.
 #[test]
 fn a_key_past_the_included_keys_is_not_a_member() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	let keys = entropy_keys(&[1, 2, 3]);
 	let mut entries = ring(RING_INDEX, &keys, 2);
 	entries.push(included_member(keys[2], RING_INDEX));
@@ -72,7 +72,7 @@ fn a_key_past_the_included_keys_is_not_a_member() {
 /// The verifier needs the ring index and revision the proof was made in.
 #[test]
 fn a_proof_names_the_ring_and_revision_it_was_made_in() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
 	let signer = entropy_signer(2);
 
@@ -93,7 +93,7 @@ fn a_proof_names_the_ring_and_revision_it_was_made_in() {
 /// does not hold must fail before its signer spends time on a proof.
 #[test]
 fn a_snapshot_refuses_a_signer_it_does_not_hold_without_proving() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	store_ring_with_seed_two(&chain, BEST_BLOCK, RING_INDEX);
 	let snapshot =
 		block_on(chain.prover().member_ring(&entropy_signer(2), selector_at(None))).unwrap();
@@ -108,7 +108,7 @@ fn a_snapshot_refuses_a_signer_it_does_not_hold_without_proving() {
 /// location naming another pallet is no ring of this chain.
 #[test]
 fn a_ring_location_must_name_the_members_pallet() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	let location = |instance: u8| RingLocation {
 		chain_id: GENESIS.0,
 		junctions: vec![
@@ -122,6 +122,20 @@ fn a_ring_location_must_name_the_members_pallet() {
 
 	assert_eq!(members, selector_at(None));
 	assert!(matches!(other, Err(MembershipProofError::UnknownRingLocation)), "{other:?}");
+}
+
+/// A ring location must name the collection whose rings it means.
+#[test]
+fn a_ring_location_without_a_collection_is_unknown() {
+	let chain = MembersChain::empty();
+	let location = RingLocation {
+		chain_id: GENESIS.0,
+		junctions: vec![RingLocationJunction::PalletInstance(67)],
+	};
+
+	let selected = block_on(chain.prover().ring_selector(&location));
+
+	assert!(matches!(selected, Err(MembershipProofError::UnknownRingLocation)), "{selected:?}");
 }
 
 /// A signer that holds `key` and fails the test if asked to prove.

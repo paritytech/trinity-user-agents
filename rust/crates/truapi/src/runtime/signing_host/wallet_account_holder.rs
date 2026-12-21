@@ -12,6 +12,7 @@ mod item_key_range;
 mod pairing;
 #[cfg(not(target_arch = "wasm32"))]
 mod pgas_claim;
+mod ring_vrf_signer;
 #[cfg(test)]
 mod tests;
 mod undelivered_grants;
@@ -25,7 +26,6 @@ use std::sync::{Arc, Mutex, Weak};
 use truapi::latest::ProductAccountId;
 use zeroize::Zeroizing;
 
-use super::ring_vrf::RingResolver;
 use crate::{
 	host_internal::{extrinsic::Sr25519Signer, sso_messages::RingVrfError},
 	host_logic::{
@@ -42,6 +42,7 @@ use crate::{
 			AccountHolder, AuthorityError, AuthoritySession, authority_session_validation_id,
 		},
 		contacts::ContactHandleKey,
+		membership::MembershipProver,
 		product_consent::ProductConsent,
 		ring_vrf_registry::RingVrfRegistryStore,
 		served::{NamesProducts, Served, serve},
@@ -65,7 +66,7 @@ const SSO_ENCRYPTION_DOMAIN: &[u8] = b"sso";
 pub struct WalletAccountHolder {
 	this: Weak<Self>,
 	services: Arc<RuntimeServices>,
-	ring_resolver: Arc<dyn RingResolver>,
+	membership: MembershipProver,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	renewal: allowance_renewal::RenewalState,
 	undelivered: undelivered_grants::UndeliveredGrantsState,
@@ -230,13 +231,13 @@ impl WalletAccountHolder {
 	pub fn new(
 		services: Arc<RuntimeServices>,
 		consent: Arc<ProductConsent>,
-		ring_resolver: Arc<dyn RingResolver>,
+		membership: MembershipProver,
 		ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	) -> Arc<Self> {
 		Arc::new_cyclic(|this| Self {
 			this: this.clone(),
 			services,
-			ring_resolver,
+			membership,
 			ring_vrf_registry,
 			renewal: allowance_renewal::RenewalState::default(),
 			undelivered: undelivered_grants::UndeliveredGrantsState::default(),

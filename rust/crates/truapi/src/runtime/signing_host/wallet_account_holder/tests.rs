@@ -4,7 +4,7 @@ use crate::{
 	platform::{HostInfo, ProductContext},
 	runtime::{
 		authority::{AccountCaller, AccountInvocation},
-		signing_host::ring_vrf::ChainRingResolver,
+		membership::MembershipProver,
 	},
 	test_support::{StubPlatform, ring_location_fixture, test_stack},
 };
@@ -33,8 +33,8 @@ pub fn unlocked_wallet(
 	let registry = RingVrfRegistryStore::new(services.platform.clone(), services.stack());
 	let consent =
 		Arc::new(ProductConsent::new(services.platform.clone(), services.stack().clone()));
-	let ring_resolver = ChainRingResolver::new(services.chain.clone());
-	let wallet = WalletAccountHolder::new(services, consent, ring_resolver, registry);
+	let membership = MembershipProver::over_chain(&services.chain);
+	let wallet = WalletAccountHolder::new(services, consent, membership, registry);
 	wallet.install(wallet.prepare_activation(RootEntropy::new([entropy; 32]), None).unwrap());
 	wallet
 }

@@ -3,8 +3,10 @@
 use super::{
 	UndeliveredGrant, UndeliveredGrantKind, WalletAccountHolder, WalletKeys,
 	allowance::{AllowanceAllocationError, IssuedGrant},
+	ring_vrf_signer::{WalletRingVrfKey, WalletRingVrfSigner},
 };
 use std::sync::Arc;
+use subxt::utils::H256;
 
 use crate::{
 	host_internal::{
@@ -37,7 +39,7 @@ use crate::{
 		remote_authority_call, remote_authority_context,
 		ring_vrf_registry::apply_ring_vrf_disclosure,
 		served::Served,
-		signing_host::ring_vrf::{MemberCandidate, context_bytes, create_proof},
+		signing_host::ring_vrf::{context_bytes, create_product_proof},
 		statement_allowance::collection::PersonhoodCollection,
 		until_cancelled,
 		vrf::{self, Vrf},
@@ -167,7 +169,7 @@ impl WalletAccountHolder {
 			self.require_current_session(session)?;
 			return Ok(());
 		}
-		let pallet_index = self.ring_resolver.members_pallet_index(&chain_id).await?;
+		let pallet_index = self.membership.members_pallet_index(H256(chain_id)).await?;
 		let vrf = vrf::load().await?;
 		for (collection, index) in missing {
 			let handle = ProductAccountId {
@@ -593,7 +595,7 @@ impl AccountHolder for WalletAccountHolder {
 		let entry = self
 			.registered_ring_vrf_entry_for_ring(session, &key_handle, &request.ring_location)
 			.await?;
-		self.ring_resolver.validate(&request.ring_location).await?;
+		self.membership.ring_selector(&request.ring_location).await?;
 		let context = context_bytes(&request.context);
 		self.with_keys(session, |keys| {
 			let entropy = keys.ring_vrf_entropy(&key_handle)?;
@@ -619,24 +621,13 @@ impl AccountHolder for WalletAccountHolder {
 		let entry = self
 			.registered_ring_vrf_entry_for_ring(session, &key_handle, &request.ring_location)
 			.await?;
-		let candidate = self.with_keys(session, |keys| {
+		self.with_keys(session, |keys| {
 			let entropy = keys.ring_vrf_entropy(&key_handle)?;
-			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
-			Ok::<_, RingVrfError>(MemberCandidate { member: vrf.member(&entropy)? })
+			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)
 		})?;
-		let resolved = self.ring_resolver.resolve(&request.ring_location, &[candidate]).await?;
-		// Proved outside the wallet lock, which would otherwise stall every
-		// signing call, lock and wallet switch for the whole proof.
-		let entropy = self.with_keys(session, |keys| keys.ring_vrf_entropy(&key_handle))?;
-		let context = context_bytes(&request.context);
-		let (proof, alias) = create_proof(&vrf, &entropy, &resolved, &context, &request.message)?;
-		self.require_current_session(session)?;
-		Ok(api::HostAccountCreateProofResponse {
-			proof,
-			contextual_alias: api::ContextualAlias { context, alias: alias.to_vec() },
-			ring_index: resolved.ring_index,
-			ring_revision: resolved.ring_revision,
-		})
+		let signer =
+			WalletRingVrfSigner::new(self, session, vrf, WalletRingVrfKey::Product(key_handle));
+		create_product_proof(&self.membership, &signer, &request).await
 	}
 
 	async fn register_ring_vrf_key(
@@ -645,7 +636,7 @@ impl AccountHolder for WalletAccountHolder {
 		request: HostAccountRegisterRingVrfKeyRequest,
 	) -> Result<[u8; 32], RingVrfError> {
 		self.require_current_session(invocation.session)?;
-		self.ring_resolver.validate(&request.ring).await?;
+		self.membership.ring_selector(&request.ring).await?;
 		let handle = Self::caller_key_handle(&invocation, request.index)?;
 		let public_key = self.derive_ring_vrf_member(invocation.session, &handle).await?;
 		self.record_registration(invocation.session, handle, request.ring, public_key)

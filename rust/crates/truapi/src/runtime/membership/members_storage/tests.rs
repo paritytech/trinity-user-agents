@@ -24,7 +24,7 @@ fn ring_at_best(chain: &MembersChain) -> Result<RingSnapshot, MembersReadError> 
 /// `included` are not in the root yet.
 #[test]
 fn reads_every_page_in_order_and_cuts_the_ring_to_its_included_keys() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	let keys = distinct_keys(PAGE_SIZE + 45);
 	let included = u32::try_from(PAGE_SIZE + 35).unwrap();
 	chain.store(BEST_BLOCK, ring(RING_INDEX, &keys, included));
@@ -46,7 +46,7 @@ fn reads_every_page_in_order_and_cuts_the_ring_to_its_included_keys() {
 /// ring, or a member on that page would read as no member at all.
 #[test]
 fn a_missing_page_is_an_incomplete_ring() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	let keys = distinct_keys(PAGE_SIZE + 10);
 	let included = u32::try_from(keys.len()).unwrap();
 	let mut entries = ring_header(RING_INDEX, keys.len(), included);
@@ -64,7 +64,7 @@ fn a_missing_page_is_an_incomplete_ring() {
 /// Without a root there is nothing to prove against.
 #[test]
 fn a_ring_without_a_root_is_not_found() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 
 	let error = ring_at_best(&chain).unwrap_err();
 
@@ -79,7 +79,7 @@ fn a_ring_without_a_root_is_not_found() {
 /// membership.
 #[test]
 fn only_an_included_key_has_a_ring_index() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 	let [included, onboarding, suspended, absent] = distinct_keys(4).try_into().unwrap();
 	chain.store(
 		BEST_BLOCK,
@@ -103,7 +103,7 @@ fn only_an_included_key_has_a_ring_index() {
 /// chain's runtime.
 #[test]
 fn reads_the_members_pallet_index_from_the_runtime() {
-	let chain = MembersChain::new();
+	let chain = MembersChain::empty();
 
 	let index = block_on(chain.storage().members_pallet_index(GENESIS)).unwrap();
 

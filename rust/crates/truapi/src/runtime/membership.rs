@@ -13,6 +13,10 @@ mod ring_vrf_signer;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod testing;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use testing::{
+	BEST_BLOCK, COLLECTION, GENESIS, MembersChain, RING_REVISION, included_member, ring,
+};
 
 pub use members_storage::{MembersReadError, MembersStorage};
 pub use ring_snapshot::{RingCollectionId, RingExponent, RingSnapshot};

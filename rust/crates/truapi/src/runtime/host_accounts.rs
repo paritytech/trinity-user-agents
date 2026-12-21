@@ -1,5 +1,8 @@
 //! Product account policy and retained grants, independent of account-holder transport.
 
+mod grant_ring_vrf_signer;
+
+use grant_ring_vrf_signer::GrantRingVrfSigner;
 use super::{
 	ProductConnection,
 	allowances::{AllowanceResource, current_unix_secs},
@@ -10,13 +13,14 @@ use super::{
 		StatementStoreAllowanceKey, SubtreeResolution,
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
+	membership::{EntropyRingVrfSigner, MembershipProver},
 	product_consent::ProductConsent,
 	product_manifest::product_brand,
 	review_content::{ProductCallDescription, content_review},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure},
 	served::Served,
 	services::RuntimeServices,
-	signing_host::ring_vrf::{MemberCandidate, RingResolver, context_bytes, create_proof},
+	signing_host::ring_vrf::{context_bytes, create_product_proof},
 	statement_allowance, vrf,
 };
 use crate::{
@@ -71,7 +75,7 @@ pub struct HostAccounts<H: AccountHolder> {
 	services: Arc<RuntimeServices>,
 	holder: Arc<H>,
 	grants: Arc<HostGrantStore>,
-	ring_resolver: Arc<dyn RingResolver>,
+	membership: MembershipProver,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	consent: Arc<ProductConsent>,
 	#[cfg(feature = "test-host")]
@@ -88,13 +92,13 @@ impl<H: AccountHolder> HostAccounts<H> {
 	/// Compose one host's policy with its account holder and grant store.
 	///
 	/// `grants` keeps grants for the session and retention policy of `holder`.
-	/// Kept keys read their rings through `ring_resolver`. A holder that reads
-	/// rings itself, as the wallet does, should read them through the same one.
+	/// Kept keys prove through `membership`. A holder that proves itself, as
+	/// the wallet does, should prove through the same one.
 	pub fn new(
 		services: Arc<RuntimeServices>,
 		holder: Arc<H>,
 		grants: Arc<HostGrantStore>,
-		ring_resolver: Arc<dyn RingResolver>,
+		membership: MembershipProver,
 		ring_vrf_registry: Arc<RingVrfRegistryStore>,
 		consent: Arc<ProductConsent>,
 		#[cfg(feature = "test-host")] resource_controls: Arc<
@@ -105,7 +109,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			grants,
 			services,
 			holder,
-			ring_resolver,
+			membership,
 			ring_vrf_registry,
 			consent,
 			#[cfg(feature = "test-host")]
@@ -1151,7 +1155,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 					)
 					.await?
 			{
-				self.ring_resolver.validate(&request.ring_location).await?;
+				self.membership.ring_selector(&request.ring_location).await?;
 				let _lifecycle = self.hold_grant(session, revision)?;
 				let context = context_bytes(&request.context);
 				return Ok(api::ContextualAlias {
@@ -1263,23 +1267,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 				.local_ring_vrf_entropy(session, &handle, Some(&request.ring_location))
 				.await?
 			{
-				let member = vrf.member(&entropy)?;
-				let resolved = self
-					.ring_resolver
-					.resolve(&request.ring_location, &[MemberCandidate { member }])
-					.await?;
-				let context = context_bytes(&request.context);
-				// Proved outside the grant lock, which would otherwise stall every
-				// grant use, lock and wallet switch for the whole proof.
-				let (proof, alias) =
-					create_proof(&vrf, &entropy, &resolved, &context, &request.message)?;
-				self.hold_grant(session, revision)?;
-				return Ok(api::HostAccountCreateProofResponse {
-					proof,
-					contextual_alias: api::ContextualAlias { context, alias: alias.to_vec() },
-					ring_index: resolved.ring_index,
-					ring_revision: resolved.ring_revision,
-				});
+				let key = EntropyRingVrfSigner::new(entropy, vrf);
+				let signer = GrantRingVrfSigner::new(self, session, revision, key);
+				return create_product_proof(&self.membership, &signer, &request).await;
 			}
 			self.holder.create_proof(local_invocation(cx, session, product), request).await
 		})
@@ -1303,7 +1293,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			else {
 				return self.holder.register_ring_vrf_key(invocation, request).await;
 			};
-			self.ring_resolver.validate(&request.ring).await?;
+			self.membership.ring_selector(&request.ring).await?;
 			let vrf = vrf::load().await?;
 			let public_key = {
 				let _lifecycle = self.hold_grant(session, revision)?;

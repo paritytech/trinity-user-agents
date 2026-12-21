@@ -45,7 +45,7 @@ pub struct MembersChain {
 
 impl MembersChain {
 	/// A chain that stores nothing yet.
-	pub fn new() -> Self {
+	pub fn empty() -> Self {
 		let mut node = Node::new(3, BEST_BLOCK);
 		node.metadata = PEOPLE_METADATA_WITH_CLEAR;
 		let (node, _provider, chain) = serve(node);
@@ -55,6 +55,11 @@ impl MembersChain {
 	/// The reader over this chain.
 	pub fn storage(&self) -> MembersStorage {
 		MembersStorage::new(Arc::new(self.chain.clone()))
+	}
+
+	/// The chain's runtime, for a test that wraps its heads.
+	pub fn runtime(&self) -> ChainRuntime {
+		self.chain.clone()
 	}
 
 	/// The prover over this chain, reading the best head from it.

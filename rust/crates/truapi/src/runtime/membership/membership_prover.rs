@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
 	chain::{ChainHeads, StorageWatchError},
-	chain_runtime::RuntimeFailure,
+	chain_runtime::{ChainRuntime, RuntimeFailure},
 	host_internal::sso_messages::RingVrfError,
 	runtime::AuthorityError,
 };
@@ -99,6 +99,18 @@ impl MembershipProver {
 	/// through `heads`.
 	pub fn new(members: MembersStorage, heads: Arc<dyn ChainHeads>) -> Self {
 		Self { members, heads }
+	}
+
+	/// A prover that reads storage and heads through `chain`.
+	pub fn over_chain(chain: &ChainRuntime) -> Self {
+		let members = MembersStorage::new(Arc::new(chain.clone()));
+		Self::new(members, Arc::new(chain.clone()))
+	}
+
+	/// The members pallet's index in the runtime of `chain`, which a product
+	/// ring location names.
+	pub async fn members_pallet_index(&self, chain: H256) -> Result<u8, MembershipProofError> {
+		Ok(self.members.members_pallet_index(chain).await?)
 	}
 
 	/// The ring a product's `location` names, read at the best head.
