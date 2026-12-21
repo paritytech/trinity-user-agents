@@ -126,8 +126,8 @@ fn decode_runtime_metadata(bytes: &[u8]) -> Result<Metadata, ExtrinsicVersionErr
 /// `metadata` is either those bytes, which start with [`META_RESERVED`], or
 /// the `Option<OpaqueMetadata>` that `Metadata_metadata_at_version` returns,
 /// which never starts with it. Returns `None` when the runtime has no
-/// metadata at the version asked for, and fails when the bytes are in
-/// neither form.
+/// metadata at the version asked for, and fails when that `Option` does not
+/// decode. The bytes it returns are not checked.
 pub fn runtime_metadata_bytes(
 	metadata: &[u8],
 ) -> Result<Option<Vec<u8>>, parity_scale_codec::Error> {
