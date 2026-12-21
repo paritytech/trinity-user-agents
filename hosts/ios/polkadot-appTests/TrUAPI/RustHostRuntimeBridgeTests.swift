@@ -183,10 +183,8 @@ struct TrUAPIHostRuntimeProviderConfigTests {
     /// app with no runtime and no product can open.
     @Test func runtimeStartsFromTheAssembledConfig() throws {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
-            secret: Data(repeating: 7, count: 32),
-            liteUsername: nil,
+            session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
             databaseDirectory: makeDatabaseDirectory(),
-            deviceEncryptionKey: nil,
             materialsEnabled: true,
             launchServices: nil
         )

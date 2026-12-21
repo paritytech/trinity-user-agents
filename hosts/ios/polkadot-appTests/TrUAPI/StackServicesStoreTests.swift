@@ -67,7 +67,6 @@ struct StackServicesStoreTests {
         )
 
         #expect(store.services() == nil)
-        #expect(store.urls() == nil)
         #expect(issues.reported.map(ReportedIssue.init) == [
             ReportedIssue(
                 flow: "trinity-stack",

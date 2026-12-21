@@ -6,8 +6,10 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
 import io.paritytech.polkadotapp.database.AppDatabase
+import io.paritytech.polkadotapp.database.RoomDatabaseWriteLock
 import io.paritytech.polkadotapp.database.dao.BrowserTabDao
 import io.paritytech.polkadotapp.database.dao.ChatAcceptanceDao
 import io.paritytech.polkadotapp.database.dao.ChatDraftDao
@@ -51,6 +53,9 @@ class DbModule {
         preferences: Preferences,
         chatMessageContentMigrations: Set<@JvmSuppressWildcards ChatMessageContentMigration<*, *>>,
     ) = AppDatabase.create(context, preferences, chatMessageContentMigrations)
+
+    @Provides
+    fun provideDatabaseWriteLock(appDatabase: AppDatabase): DatabaseWriteLock = RoomDatabaseWriteLock(appDatabase)
 
     @Provides
     @Singleton
