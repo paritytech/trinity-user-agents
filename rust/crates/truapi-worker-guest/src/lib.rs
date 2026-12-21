@@ -8,9 +8,11 @@
 //!
 //! The script finds timers, `queueMicrotask`, `console`, `performance.now`,
 //! `crypto.getRandomValues`, `TextEncoder`, `TextDecoder` and the frame channel as
-//! `__HOST_API_TRANSPORT__`, where `getClientSync()` in `@parity/truapi` looks for it.
-//! The web APIs a worker does not get are defined, and each throws `ApiUnavailableError`
-//! when the script uses it.
+//! `__HOST_API_TRANSPORT__`. `window` is the global object, so `getClientSync()` in
+//! `@parity/truapi` finds the channel on `window`, where it looks.
+//! The DOM, storage and `WebAssembly` are undefined. `fetch`, `WebSocket`,
+//! `XMLHttpRequest` and `EventSource` are defined and throw `ApiUnavailableError` when
+//! called.
 //!
 //! Without the `quickjs` feature the crate is only that interface and the types around
 //! it, for a build that runs the guest as a wasm module and links no QuickJS of its own.

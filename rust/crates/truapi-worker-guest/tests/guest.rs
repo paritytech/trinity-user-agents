@@ -159,7 +159,7 @@ fn frames_flow_through_the_host_transport_across_module_imports() {
 	assert_eq!(host.frames.take(), [vec![3, 2, 1]]);
 }
 
-/// The client uses the transport only where there is no `window` and the transport has
+/// The published client reads the transport from `window` and uses it only when it has
 /// every `HostTransport` method. Without one of them the product has no host.
 #[test]
 fn the_transport_has_the_shape_the_client_looks_for() {
@@ -173,7 +173,8 @@ fn the_transport_has_the_shape_the_client_looks_for() {
 			const statuses = [];
 			transport.subscribeConnectionStatus((status) => statuses.push(status));
 			report(JSON.stringify({
-				window: typeof window,
+				onWindow: window.__HOST_API_TRANSPORT__ === transport,
+				window: window === globalThis,
 				methods: ["postMessage", "subscribe", "subscribeReset", "prepare", "subscribeConnectionStatus"]
 					.filter((name) => typeof transport[name] === "function"),
 				prepared: transport.prepare({}) instanceof Promise,
@@ -186,7 +187,7 @@ fn the_transport_has_the_shape_the_client_looks_for() {
 	assert_eq!(
 		host.take_reports(),
 		[
-			r#"{"window":"undefined","methods":["postMessage","subscribe","subscribeReset","prepare","subscribeConnectionStatus"],"prepared":true,"statuses":["connected"]}"#
+			r#"{"onWindow":true,"window":true,"methods":["postMessage","subscribe","subscribeReset","prepare","subscribeConnectionStatus"],"prepared":true,"statuses":["connected"]}"#
 		]
 	);
 }
@@ -569,9 +570,9 @@ fn global_names(context: &Context) -> BTreeSet<String> {
 }
 
 /// Every native host gives a worker the same globals. A name that appears here is one
-/// more thing product code can reach: the web APIs, the transport, and the two functions
-/// the guest calls to deliver a frame and fire a timer. The raw host bindings must not
-/// appear.
+/// more thing product code can reach: the web APIs, the transport, `window` as a second
+/// name for the global object, and the two functions the guest calls to deliver a frame
+/// and fire a timer. The raw host bindings must not appear.
 #[test]
 fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 	let runtime = Runtime::new().expect("a QuickJS runtime");
@@ -598,7 +599,6 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"EventSource",
 			"TextDecoder",
 			"TextEncoder",
-			"WebAssembly",
 			"WebSocket",
 			"XMLHttpRequest",
 			"__HOST_API_TRANSPORT__",
@@ -608,21 +608,19 @@ fn the_environment_adds_these_globals_to_quickjs_and_no_other() {
 			"clearTimeout",
 			"console",
 			"crypto",
-			"document",
 			"fetch",
-			"indexedDB",
-			"localStorage",
-			"sessionStorage",
 			"setInterval",
 			"setTimeout",
+			"window",
 		]
 	);
 }
 
-/// Feature detection by `typeof` keeps working for the web APIs a worker does not get,
-/// and using one throws an error that names it.
+/// A library that finds `window` takes the worker for a page and guards each page API
+/// with `typeof` before it uses one. The APIs a worker lacks must fail that guard. A
+/// network call throws an error that names it.
 #[test]
-fn absent_web_apis_exist_and_throw_an_error_that_names_them() {
+fn page_apis_are_undefined_and_network_calls_throw_an_error_that_names_them() {
 	let (host, _guest) = start(&[
 		REPORT,
 		(
@@ -639,7 +637,11 @@ fn absent_web_apis_exist_and_throw_an_error_that_names_them() {
 			};
 			report(JSON.stringify({
 				fetch: [typeof fetch, attempt("fetch", () => fetch("https://example.com"))],
-				localStorage: [typeof localStorage, attempt("localStorage", () => localStorage.getItem("key"))],
+				document: typeof document,
+				localStorage: typeof localStorage,
+				sessionStorage: typeof sessionStorage,
+				indexedDB: typeof indexedDB,
+				WebAssembly: typeof WebAssembly,
 			}));
 			"#,
 		),
@@ -648,7 +650,7 @@ fn absent_web_apis_exist_and_throw_an_error_that_names_them() {
 	assert_eq!(
 		host.take_reports(),
 		[
-			r#"{"fetch":["function","ApiUnavailableError, names it"],"localStorage":["object","ApiUnavailableError, names it"]}"#
+			r#"{"fetch":["function","ApiUnavailableError, names it"],"document":"undefined","localStorage":"undefined","sessionStorage":"undefined","indexedDB":"undefined","WebAssembly":"undefined"}"#
 		]
 	);
 }

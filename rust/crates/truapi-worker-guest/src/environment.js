@@ -108,8 +108,10 @@
     }),
   });
 
-  // Web APIs a worker does not get. Each is defined, so feature detection by
-  // `typeof` still works. Using one throws an error that names it.
+  // A product's client looks for the host on `window`.
+  Object.defineProperty(globalThis, "window", { value: globalThis, enumerable: true });
+
+  // Network APIs a worker does not get. Calling one throws an error that names it.
   class ApiUnavailableError extends Error {
     constructor(api) {
       super(`${api} is not available in a product worker`);
@@ -117,26 +119,9 @@
     }
   }
   globalThis.ApiUnavailableError = ApiUnavailableError;
-  const unavailableFunction = (api) =>
-    function () {
+  for (const api of ["fetch", "WebSocket", "XMLHttpRequest", "EventSource"]) {
+    globalThis[api] = function () {
       throw new ApiUnavailableError(api);
     };
-  const unavailableObject = (api) =>
-    new Proxy(
-      {},
-      {
-        get() {
-          throw new ApiUnavailableError(api);
-        },
-        set() {
-          throw new ApiUnavailableError(api);
-        },
-      },
-    );
-  for (const api of ["fetch", "WebSocket", "XMLHttpRequest", "EventSource"]) {
-    globalThis[api] = unavailableFunction(api);
-  }
-  for (const api of ["localStorage", "sessionStorage", "indexedDB", "document", "WebAssembly"]) {
-    globalThis[api] = unavailableObject(api);
   }
 })();
