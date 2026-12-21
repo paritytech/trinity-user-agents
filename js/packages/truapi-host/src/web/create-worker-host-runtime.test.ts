@@ -60,8 +60,8 @@ it("constructs product IDs through the worker and reports parsing failures", asy
 });
 
 describe("debugger enablement reporting", () => {
-  // Under `bun test` `import.meta.env.DEV` reads undefined, so the live path
-  // always takes its production branch - which is the one asserted here.
+  // `bunfig.toml` defines `import.meta.env.DEV` as false for tests, so the live
+  // path always takes its production branch - which is the one asserted here.
   const capturingInfo = async (
     run: () => Promise<unknown>,
   ): Promise<string[]> => {
@@ -107,7 +107,7 @@ describe("debugger enablement reporting", () => {
 });
 
 // The dev-build branch, which the live path above cannot reach: `import.meta.env
-// .DEV` is undefined under the runner, so it always takes the production branch.
+// .DEV` is defined false for tests, so it always takes the production branch.
 describe("debugger switch precedence", () => {
   const BUILD = "ws://127.0.0.1:9231";
 
@@ -381,9 +381,9 @@ describe("putting a dial into service", () => {
   });
 });
 
-// The gate reads `import.meta.env.DEV`, which is `process.env`, and bun stores
-// only strings there - so `=== true` never holds and no dial can resolve under
-// the runner. That makes the release-on-failure wiring unobservable from here;
+// The gate reads `import.meta.env.DEV`, which `bunfig.toml` defines false for
+// tests, so `=== true` never holds and no dial can resolve under the runner.
+// That makes the release-on-failure wiring unobservable from here;
 // what it releases is covered at the `installDebuggerDial` seam above.
 describe("a runtime whose worker never loads", () => {
   const start = (worker: FakeWorker): Promise<unknown> => {
