@@ -677,8 +677,10 @@ case and holding an on/off value, a whole number or text. The iOS and Android
 apps open a `CoreRemoteConfigStore` at launch, forward the strings Remote
 Config holds, and read every key from it. In either debug menu, you can search
 for part of a key name and set overrides in the core database. Search ignores
-case and only checks names, so hidden values stay private. A key reads its
-override, else the value Firebase holds, else its fallback: off, 0 or empty text. See
+case and only checks names, so hidden values stay private. On iOS, tap a
+number or text key to edit it. Back discards the draft and Save applies it.
+Both return to the filtered list. A key reads its override, else the value
+Firebase holds, else its fallback: off, 0 or empty text. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).
 
 ### Trinity stack descriptors

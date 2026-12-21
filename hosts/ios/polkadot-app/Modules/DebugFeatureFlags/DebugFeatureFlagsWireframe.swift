@@ -11,6 +11,6 @@ final class DebugFeatureFlagsWireframe: DebugFeatureFlagsWireframeProtocol {
     ) {
         let editor = UIHostingController(rootView: DebugFeatureFlagsValueEditView(edit: edit, onSave: onSave))
 
-        view?.controller.present(editor, animated: true)
+        view?.controller.navigationController?.pushViewController(editor, animated: true)
     }
 }

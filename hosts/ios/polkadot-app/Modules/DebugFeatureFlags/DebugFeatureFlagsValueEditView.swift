@@ -29,32 +29,27 @@ struct DebugFeatureFlagsValueEditView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
+        Form {
+            Section {
+                field
+            } header: {
+                Text(edit.name)
+                    .textCase(nil)
+            }
+            if let firebaseValue = edit.firebaseValue {
                 Section {
-                    field
-                } header: {
-                    Text(edit.name)
-                        .textCase(nil)
-                }
-                if let firebaseValue = edit.firebaseValue {
-                    Section {
-                        Button("Use Firebase value") { save(firebaseValue) }
-                    }
+                    Button("Use Firebase value") { save(firebaseValue) }
                 }
             }
-            .navigationTitle("Edit value")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+        }
+        .navigationTitle("Edit value")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    if let editedValue { save(editedValue) }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        if let editedValue { save(editedValue) }
-                    }
-                    .disabled(editedValue == nil)
-                }
+                .disabled(editedValue == nil)
             }
         }
     }
