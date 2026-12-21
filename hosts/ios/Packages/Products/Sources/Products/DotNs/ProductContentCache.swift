@@ -1,4 +1,5 @@
 import struct TrUAPIHost.ProductId
+import class TrUAPIHost.Stack
 import Foundation
 import SDKLogger
 
@@ -16,20 +17,20 @@ public protocol ProductContentCaching: Sendable {
 public actor ProductContentCache {
     private let store: ProductManifestStoring
     private let storage: DotNsLocalStorage
-    private let tldProvider: DotNsTldProviding
+    private let stack: Stack
     private let resolverFactory: ProductResolverFactory
     private let logger: SDKLoggerProtocol
 
     public init(
         store: ProductManifestStoring,
         storage: DotNsLocalStorage,
-        tldProvider: DotNsTldProviding,
+        stack: Stack,
         resolverFactory: ProductResolverFactory,
         logger: SDKLoggerProtocol
     ) {
         self.store = store
         self.storage = storage
-        self.tldProvider = tldProvider
+        self.stack = stack
         self.resolverFactory = resolverFactory
         self.logger = logger
     }
@@ -37,7 +38,7 @@ public actor ProductContentCache {
 
 extension ProductContentCache: ProductContentCaching {
     public func manifest(_ productId: ProductId) async throws -> ProductManifest {
-        let hostProvider = ProductHostFactory(tldProvider: tldProvider)
+        let hostProvider = ProductHostFactory(stack: stack)
 
         return try await resolverFactory.makeResolver(
             metadataRepository: CachedProductMetadataRepository(store: store),
