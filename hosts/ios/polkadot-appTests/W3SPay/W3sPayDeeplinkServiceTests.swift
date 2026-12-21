@@ -30,7 +30,7 @@ struct W3sPayDeeplinkServiceTests {
     @MainActor
     func wrongHost() {
         let (service, launcher) = makeService()
-        let url = URL(string: "polkadotapp://something-else/pay-w3s?id=abc&amount=1&key=\(Self.validKeyParam)")!
+        let url = URL(string: "polkadotapp://something-else/cheque?id=abc&amount=1&key=\(Self.validKeyParam)")!
         #expect(service.handle(url: url) == false)
         #expect(launcher.lastLaunch == nil)
     }
@@ -39,7 +39,7 @@ struct W3sPayDeeplinkServiceTests {
     @MainActor
     func wrongPath() {
         let (service, launcher) = makeService()
-        let url = URL(string: "polkadotapp://w3spay.dot/other?id=abc&amount=1&key=\(Self.validKeyParam)")!
+        let url = URL(string: "polkadotapp://pay/other?id=abc&amount=1&key=\(Self.validKeyParam)")!
         #expect(service.handle(url: url) == false)
         #expect(launcher.lastLaunch == nil)
     }
@@ -51,9 +51,9 @@ struct W3sPayDeeplinkServiceTests {
     func missingParams() {
         let (service, launcher) = makeService()
         let urls = [
-            "polkadotapp://w3spay.dot/pay-w3s?amount=1&key=\(Self.validKeyParam)",
-            "polkadotapp://w3spay.dot/pay-w3s?id=abc&key=\(Self.validKeyParam)",
-            "polkadotapp://w3spay.dot/pay-w3s?id=abc&amount=1"
+            "polkadotapp://pay/cheque?amount=1&key=\(Self.validKeyParam)",
+            "polkadotapp://pay/cheque?id=abc&key=\(Self.validKeyParam)",
+            "polkadotapp://pay/cheque?id=abc&amount=1"
         ]
         for raw in urls {
             #expect(service.handle(url: URL(string: raw)!) == false, "url: \(raw)")
@@ -68,13 +68,13 @@ struct W3sPayDeeplinkServiceTests {
     func rejectsInvalidId() {
         let (service, launcher) = makeService()
         // Empty.
-        let empty = URL(string: "polkadotapp://w3spay.dot/pay-w3s?id=&amount=1&key=\(Self.validKeyParam)")!
+        let empty = URL(string: "polkadotapp://pay/cheque?id=&amount=1&key=\(Self.validKeyParam)")!
         #expect(service.handle(url: empty) == false)
         // Hyphen — non-alphanumeric.
-        let hyphen = URL(string: "polkadotapp://w3spay.dot/pay-w3s?id=abc-1&amount=1&key=\(Self.validKeyParam)")!
+        let hyphen = URL(string: "polkadotapp://pay/cheque?id=abc-1&amount=1&key=\(Self.validKeyParam)")!
         #expect(service.handle(url: hyphen) == false)
         // Underscore — non-alphanumeric.
-        let underscore = URL(string: "polkadotapp://w3spay.dot/pay-w3s?id=abc_1&amount=1&key=\(Self.validKeyParam)")!
+        let underscore = URL(string: "polkadotapp://pay/cheque?id=abc_1&amount=1&key=\(Self.validKeyParam)")!
         #expect(service.handle(url: underscore) == false)
         #expect(launcher.lastLaunch == nil)
     }
@@ -87,7 +87,7 @@ struct W3sPayDeeplinkServiceTests {
         let (service, launcher) = makeService()
         let amounts = ["9.005", "1e3", "+9", "abc", "10000.01"]
         for amount in amounts {
-            let url = URL(string: "polkadotapp://w3spay.dot/pay-w3s?id=abc&amount=\(amount)&key=\(Self.validKeyParam)")!
+            let url = URL(string: "polkadotapp://pay/cheque?id=abc&amount=\(amount)&key=\(Self.validKeyParam)")!
             #expect(service.handle(url: url) == false, "amount: \(amount)")
         }
         #expect(launcher.lastLaunch == nil)
@@ -103,10 +103,11 @@ struct W3sPayDeeplinkServiceTests {
         let shortKey = Data(repeating: 0x01, count: 31).base64URLEncodedString()
         // 33 bytes (one long — the legacy compressed-P256 length).
         let longKey = Data(repeating: 0x01, count: 33).base64URLEncodedString()
-        // Standard-base64 "/" — strict decoder rejects.
-        let badAlphabet = "A/" + String(repeating: "A", count: 42)
+        // Standard-base64 "/" in a key that is otherwise 32 bytes long, so only the
+        // base64url alphabet check can reject it.
+        let badAlphabet = "A/" + String(repeating: "A", count: 41)
         for key in [shortKey, longKey, badAlphabet] {
-            let url = URL(string: "polkadotapp://w3spay.dot/pay-w3s?id=abc&amount=1&key=\(key)")!
+            let url = URL(string: "polkadotapp://pay/cheque?id=abc&amount=1&key=\(key)")!
             #expect(service.handle(url: url) == false, "key: \(key.prefix(10))…")
         }
         #expect(launcher.lastLaunch == nil)
@@ -127,7 +128,7 @@ struct W3sPayDeeplinkServiceTests {
         #expect(captured.merchantKey == Self.validKeyBytes)
         #expect(captured.paymentId == "abc123")
         #expect(captured.amount.normalizedString == "9.50")
-        // No merchant name on the deeplink path — recipient label is the id.
+        // Without `name` the recipient label falls back to the id.
         #expect(captured.recipientLabel == "abc123")
         // Topic = blake2b256("pay-w3s:" || "abc123"). We re-derive it the same way
         // to confirm the service applied the documented prefix.
