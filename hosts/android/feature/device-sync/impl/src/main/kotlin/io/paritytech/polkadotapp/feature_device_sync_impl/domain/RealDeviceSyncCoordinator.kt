@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain
 
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -44,6 +45,7 @@ class RealDeviceSyncCoordinator @Inject constructor(
     private val applier: SyncEntityApplier,
     private val localSyncTrigger: LocalSyncTrigger,
     private val fileTransferFactory: SyncFileTransfer.Factory,
+    private val databaseWriteLock: DatabaseWriteLock,
     dispatchers: CoroutineDispatchers,
 ) : DeviceSyncCoordinator, CoroutineScope {
     override val coroutineContext = dispatchers.io + SupervisorJob()
@@ -77,6 +79,7 @@ class RealDeviceSyncCoordinator @Inject constructor(
                 applier = applier,
                 localSyncTrigger = localSyncTrigger,
                 fileTransferFactory = fileTransferFactory,
+                databaseWriteLock = databaseWriteLock,
                 scope = engineScope,
             )
             engine.start()

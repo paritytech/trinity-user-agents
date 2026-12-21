@@ -150,7 +150,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 81,
+    version = 82,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -310,6 +310,8 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         AutoMigration(from = 79, to = 80, spec = Migration79To80Spec::class),
         // Add recycler_vouchers.aliasUnloaded and chat_requests.encodedContent
         AutoMigration(from = 80, to = 81),
+        // Add chat_message_processing.processedAt, chat_seen_states.updatedAt and coinage_handoff.committedAt
+        AutoMigration(from = 81, to = 82),
     ]
 )
 @TypeConverters(

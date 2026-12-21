@@ -13,6 +13,8 @@ import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.Coinage
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.RealCoinageTransactionService
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.recovery.CoinageEvidenceCollector
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.recovery.CoinageResourceOracle
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationState
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_transactions.api.data.ExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.AsyncDurableSubmissionPolicy
 import io.paritytech.polkadotapp.feature_transactions_impl.domain.durable.DurableRecoveryLoop
@@ -191,12 +193,17 @@ class DurabilityHarness(
             dispatchers = TestCoroutineDispatchers(dispatcher),
         )
 
+        val thisInstallation = object : ActiveInstallationStateProvider {
+            override fun observeState() = flowOf(ActiveInstallationState.THIS_INSTALLATION)
+        }
+
         val executor = DurableSubmissionExecutor(
             repository = ledger.engine,
             policies = policies,
             launcher = launcher,
             recoveryScheduler = scheduler,
             chainConnectionRefCounter = connections,
+            activeInstallationStateProvider = thisInstallation,
             dispatchers = TestCoroutineDispatchers(dispatcher),
         )
 
@@ -206,6 +213,7 @@ class DurabilityHarness(
             launcher = launcher,
             executor = executor,
             recoveryScheduler = scheduler,
+            activeInstallationStateProvider = thisInstallation,
         )
 
         val service = RealCoinageTransactionService(
