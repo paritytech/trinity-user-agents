@@ -135,7 +135,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override val storage: HostStorage =
             EncryptedHostStorage(encryptedPreferences, callingProductId)
 
-        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage(encryptedPreferences)
+        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage.forRuntime(encryptedPreferences)
 
         override fun onCoreLog(marker: String, detail: String) {
             logCoreLine(marker, detail)

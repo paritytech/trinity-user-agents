@@ -7,29 +7,13 @@ use parity_scale_codec::{DecodeAll, Encode};
 use tokio::sync::watch;
 
 use super::{
-	HostRejection, NativeRemoteConfigOverrideError, NativeRuntimeConfigError, NativeSubscription,
-	executor,
+	HostRejection, NativeCoreStorage, NativeRemoteConfigOverrideError, NativeRuntimeConfigError,
+	NativeSubscription, executor,
 };
 use crate::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigState, CoreRemoteConfigTable,
 	CoreRemoteConfigValue, HostRuntime, platform::CoreStorageKey,
 };
-
-/// Synchronous access to the host's core storage before a runtime exists.
-///
-/// Keys are SCALE-encoded [`CoreStorageKey`]s. Calls run on the caller's
-/// thread and must not call back into the Remote Config store.
-#[uniffi::export(foreign)]
-pub trait NativeCoreStorage: Send + Sync {
-	/// Returns the stored bytes, or `None` if the slot is absent.
-	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
-
-	/// Replaces the slot, reporting a failed save to the caller.
-	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection>;
-
-	/// Removes the slot. Clearing an absent slot succeeds.
-	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
-}
 
 /// A native reader that follows changes to the store.
 #[uniffi::export(foreign)]

@@ -121,7 +121,7 @@ per product connection, and the Android side mirrors that split:
   Product-scoped calls have no product there and fail closed, as on iOS. It
   re-activates the local session when the wallet account changes.
 - `ProductsModule` provides one `CoreRemoteConfigStore` per process. Debug builds
-  pass `EncryptedHostCoreStorage.Native`, a synchronous view of the host's
+  pass `EncryptedHostCoreStorage.forRemoteConfig`, a synchronous view of the host's
   encrypted preferences. Rust restores the override map before the first
   read. Builds without a debug menu pass `null` and skip override storage.
   Consumers inject `dagger.Lazy` so the first decryption runs off the main
@@ -225,10 +225,14 @@ host would promise a chain `chainConnect` then refuses.
 
 ### Storage
 
-`EncryptedHostStorage` (product-scoped) and `EncryptedHostCoreStorage` (core
-auth / pairing state) back the core's storage callbacks, encrypted at rest and
-namespaced per product. Don't bypass them. The `Prefs*` pair in the binding's
-`androidTest` source set is the diagnostics test double, not a production path.
+`EncryptedHostStorage` scopes each product's data to that product.
+`EncryptedHostCoreStorage` keeps auth, pairing, permissions and debug overrides
+in the host-wide `truapi/core` namespace. Both use encrypted preferences.
+The `forRuntime` adapter exposes suspend methods and checks writes by reading
+the value back. `forRemoteConfig` requires a disk commit for writes and clears.
+It reports a read failure if a stored value cannot be decoded, so an edit
+cannot overwrite other overrides. The `Prefs*` pair in the binding's
+`androidTest` source set is the diagnostics test double.
 
 ---
 

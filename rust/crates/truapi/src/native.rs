@@ -19,6 +19,7 @@
 mod callbacks;
 mod config;
 mod core_remote_config_store;
+mod core_storage;
 mod engine_follow;
 mod errors;
 mod events;
@@ -54,9 +55,8 @@ pub use callbacks::{
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
-pub use core_remote_config_store::{
-	CoreRemoteConfigStore, NativeCoreStorage, NativeRemoteConfigObserver,
-};
+pub use core_remote_config_store::{CoreRemoteConfigStore, NativeRemoteConfigObserver};
+pub use core_storage::NativeCoreStorage;
 pub use errors::{
 	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeRemoteConfigOverrideError,
 	NativeKeepMaterialError, NativeRendererError,

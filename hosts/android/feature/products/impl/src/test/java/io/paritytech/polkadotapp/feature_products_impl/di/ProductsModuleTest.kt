@@ -71,6 +71,37 @@ class ProductsModuleTest {
     }
 
     @Test
+    fun `a failed save keeps the activated value in memory and after restart`() {
+        val key = CoreRemoteConfig.MATERIALS_ENABLED
+        fun open() = remoteConfigStoreOfABuild(debugMenu = true).apply {
+            setRemoteValues(listOf(CoreRemoteConfigRawValue("materials_enabled", "true")))
+        }
+
+        val store = open()
+        every { preferences.putEncryptedStringNow(any(), any()) } returns false
+
+        val save = runCatching { store.setOverride(key, CoreRemoteConfigValue.Bool(false)) }
+
+        assertFailureOf<NativeRemoteConfigOverrideException.NotStored>(save)
+        assertEquals(ON to ON, store.value(key) to open().value(key))
+    }
+
+    @Test
+    fun `editing another key cannot overwrite an unreadable override map`() {
+        val store = remoteConfigStoreOfABuild(debugMenu = true)
+        store.setOverride(CoreRemoteConfig.MATERIALS_ENABLED, ON)
+        val saved = slots.toMap()
+        every { preferences.getDecryptedString(any()) } returns ""
+
+        val save = runCatching {
+            store.setOverride(CoreRemoteConfig.APP_UPDATE_MINIMUM_BUILD_ANDROID, CoreRemoteConfigValue.Number(135))
+        }
+
+        assertFailureOf<NativeRemoteConfigOverrideException.NotStored>(save)
+        assertEquals(saved, slots)
+    }
+
+    @Test
     fun `a failed clear leaves the saved and live override intact`() {
         val store = remoteConfigStoreOfABuild(debugMenu = true)
         val key = CoreRemoteConfig.MATERIALS_ENABLED

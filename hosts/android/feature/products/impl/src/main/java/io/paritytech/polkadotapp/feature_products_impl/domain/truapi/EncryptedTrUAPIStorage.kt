@@ -46,47 +46,60 @@ class EncryptedHostStorage(
  * its own pairing. The core disambiguates internally through the SCALE-encoded
  * `CoreStorageKey` it passes here.
  */
-class EncryptedHostCoreStorage(
-    private val preferences: EncryptedPreferences,
-) : HostCoreStorage {
-    override suspend fun read(key: ByteArray): ByteArray? = readValue(preferences, qualify(key))
+class EncryptedHostCoreStorage private constructor(
+    private val preferences: Lazy<EncryptedPreferences>,
+    private val access: Access,
+) : NativeCoreStorage {
+    private enum class Access { RUNTIME, REMOTE_CONFIG }
 
-    override suspend fun write(key: ByteArray, value: ByteArray) {
-        writeValue(preferences, qualify(key), value)
-            ?.let { throw HostRejection.Rejected("core storage: $it") }
-    }
+    override fun read(key: ByteArray): ByteArray? {
+        val field = qualify(key)
+        if (access == Access.RUNTIME) return readValue(preferences.get(), field)
 
-    override suspend fun clear(key: ByteArray) {
-        runCatching { preferences.removeKey(qualify(key)) }
-            .getOrElse { throw HostRejection.Rejected("failed to clear core storage key: ${it.message}") }
-    }
-
-    class Native(private val preferences: Lazy<EncryptedPreferences>) : NativeCoreStorage {
         // Treating an unreadable map as absent would let the next edit overwrite every other override.
-        override fun read(key: ByteArray): ByteArray? {
-            val field = qualify(key)
-            return runCatching {
-                val storage = preferences.get()
-                if (storage.hasKey(field)) checkNotNull(readValue(storage, field)) else null
-            }.getOrElse { throw HostRejection.Rejected("failed to read core storage key") }
-        }
+        return runCatching {
+            val storage = preferences.get()
+            if (storage.hasKey(field)) checkNotNull(readValue(storage, field)) else null
+        }.getOrElse { throw HostRejection.Rejected("failed to read core storage key") }
+    }
 
-        override fun write(key: ByteArray, value: ByteArray) = persist(key, value)
+    override fun write(key: ByteArray, value: ByteArray) = persist(qualify(key), value)
 
-        override fun clear(key: ByteArray) = persist(key, null)
+    override fun clear(key: ByteArray) = persist(qualify(key), null)
 
-        private fun persist(key: ByteArray, value: ByteArray?) {
-            val saved = runCatching {
-                preferences.get().putEncryptedStringNow(qualify(key), value?.let { VALUE_TAG + it.toHex() })
-            }.getOrDefault(false)
-            if (!saved) throw HostRejection.Rejected("failed to persist core storage key")
+    private fun persist(field: String, value: ByteArray?) {
+        if (access == Access.REMOTE_CONFIG) return commit(field, value?.tagged())
+
+        if (value == null) {
+            runCatching { preferences.get().removeKey(field) }
+                .getOrElse { throw HostRejection.Rejected("failed to clear core storage key: ${it.message}") }
+        } else {
+            writeValue(preferences.get(), field, value)
+                ?.let { throw HostRejection.Rejected("core storage: $it") }
         }
     }
 
-    private companion object {
-        const val CORE_NAMESPACE = "truapi/core"
+    private fun commit(field: String, tagged: String?) {
+        val saved = runCatching { preferences.get().putEncryptedStringNow(field, tagged) }.getOrDefault(false)
+        if (!saved) throw HostRejection.Rejected("failed to persist core storage key")
+    }
 
-        fun qualify(key: ByteArray) = "$CORE_NAMESPACE/${key.toHex()}"
+    private fun qualify(key: ByteArray) = "truapi/core/${key.toHex()}"
+
+    companion object {
+        fun forRemoteConfig(preferences: Lazy<EncryptedPreferences>): NativeCoreStorage =
+            EncryptedHostCoreStorage(preferences, Access.REMOTE_CONFIG)
+
+        fun forRuntime(preferences: EncryptedPreferences): HostCoreStorage {
+            val storage = EncryptedHostCoreStorage({ preferences }, Access.RUNTIME)
+            return object : HostCoreStorage {
+                override suspend fun read(key: ByteArray) = storage.read(key)
+
+                override suspend fun write(key: ByteArray, value: ByteArray) = storage.write(key, value)
+
+                override suspend fun clear(key: ByteArray) = storage.clear(key)
+            }
+        }
     }
 }
 
@@ -159,6 +172,8 @@ internal fun productStorageKeyOwner(key: String): ProductId? {
  */
 private const val VALUE_TAG = "v1:"
 
+private fun ByteArray.tagged() = VALUE_TAG + toHex()
+
 private fun readValue(preferences: EncryptedPreferences, key: String): ByteArray? {
     val stored = preferences.getDecryptedString(key) ?: return null
     if (!stored.startsWith(VALUE_TAG)) return null
@@ -172,7 +187,7 @@ private fun writeValue(
     value: ByteArray,
     persist: (String, String) -> Unit = preferences::putEncryptedString,
 ): String? {
-    val tagged = VALUE_TAG + value.toHex()
+    val tagged = value.tagged()
     val failure = runCatching { persist(key, tagged) }.exceptionOrNull()
     if (failure != null) return "failed to persist $key: ${failure.message}"
 

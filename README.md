@@ -683,11 +683,12 @@ The SDK fetches the changes. Each app activates them and sends Rust all
 the declared keys that Firebase holds. A missing or malformed value clears
 that key's Firebase value. An override stays in effect until you clear it.
 
-Rust saves the overrides together in one host storage slot backed by
-UserDefaults on iOS and EncryptedPreferences on Android. Builds without
-a debug menu skip that slot and reject edits. Both debug menus refresh
-when a known key's Firebase value or override changes. Opening the list
-does not fetch values.
+Remote Config and the runtime share UserDefaults on iOS and
+EncryptedPreferences on Android. Rust saves all overrides in one slot
+and reads it synchronously through `NativeCoreStorage` before the runtime
+starts. Builds without a debug menu skip that slot and reject edits.
+Both debug menus refresh when a known key's Firebase value or override
+changes. Opening the list does not fetch values.
 
 Use **Search keys** below the title to filter by part of a key name. Search ignores case and
 checks only names, so hidden values stay private. Clear the search to see

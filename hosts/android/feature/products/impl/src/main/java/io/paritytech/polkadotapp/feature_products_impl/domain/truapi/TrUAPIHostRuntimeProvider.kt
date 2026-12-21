@@ -223,7 +223,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private inner class HostRuntimeBridge : HostBridge {
         override val storage: HostStorage = HostLevelStorage
 
-        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage(encryptedPreferences)
+        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage.forRuntime(encryptedPreferences)
 
         private val encryptedStorage = EncryptedHostValues(encryptedPreferences)
 

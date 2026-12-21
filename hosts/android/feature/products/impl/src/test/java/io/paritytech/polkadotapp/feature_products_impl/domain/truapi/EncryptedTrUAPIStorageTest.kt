@@ -1,6 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.mockk.every
+import io.mockk.mockk
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -8,6 +11,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,27 +104,92 @@ class EncryptedTrUAPIStorageTest {
     }
 
     @Test
-    fun `a failed override decryption must not look like an empty map`() {
-        val storage = EncryptedHostCoreStorage.Native { prefs }
+    fun `both core storage callers read the same tagged bytes and clear the same slot`() = runTest {
+        val runtime = EncryptedHostCoreStorage.forRuntime(prefs)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { prefs }
+        val key = byteArrayOf(0x15, -1)
+
+        assertNull(overrides.read(key))
+        runtime.write(key, byteArrayOf(42, -1))
+        assertEquals("v1:2aff", prefs.getDecryptedString("truapi/core/15ff"))
+        assertArrayEquals(byteArrayOf(42, -1), overrides.read(key))
+        overrides.write(key, ByteArray(0))
+        assertArrayEquals(ByteArray(0), runtime.read(key))
+        overrides.clear(key)
+        assertNull(runtime.read(key))
+    }
+
+    @Test
+    fun `an unreadable slot is a runtime miss but cannot be mistaken for an empty override map`() = runTest {
+        val runtime = EncryptedHostCoreStorage.forRuntime(prefs)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { prefs }
         val key = byteArrayOf(1)
-        storage.write(key, byteArrayOf(1))
+        overrides.write(key, byteArrayOf(1))
         prefs.corrupt()
 
-        assertThrows(HostRejection::class.java) { storage.read(key) }
+        assertNull(runtime.read(key))
+        assertThrows(HostRejection::class.java) { overrides.read(key) }
+    }
+
+    @Test
+    fun `a missing override slot needs no decryption`() {
+        val storage = mockk<EncryptedPreferences> {
+            every { hasKey(any()) } returns false
+            every { getDecryptedString(any()) } throws IllegalStateException("decryption unavailable")
+        }
+
+        assertNull(EncryptedHostCoreStorage.forRemoteConfig { storage }.read(byteArrayOf(1)))
+    }
+
+    @Test
+    fun `the runtime bridge handles cancellation while a synchronous read reports a host rejection`() = runTest {
+        val cancelled = CancellationException()
+        val storage = mockk<EncryptedPreferences> {
+            every { hasKey(any()) } returns true
+            every { getDecryptedString(any()) } throws cancelled
+        }
+        val runtime = EncryptedHostCoreStorage.forRuntime(storage)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { storage }
+        val key = byteArrayOf(1)
+
+        assertSame(cancelled, runCatching { runtime.read(key) }.exceptionOrNull())
+        assertThrows(HostRejection::class.java) { overrides.read(key) }
+    }
+
+    @Test
+    fun `only overrides require a disk commit for writes and clears`() = runTest {
+        val storage = prefs.failingCommits()
+        val runtime = EncryptedHostCoreStorage.forRuntime(storage)
+        val overrides = EncryptedHostCoreStorage.forRemoteConfig { storage }
+        val key = byteArrayOf(1)
+
+        runtime.write(key, byteArrayOf(1))
+        runtime.clear(key)
+        assertThrows(HostRejection::class.java) { overrides.write(key, byteArrayOf(1)) }
+        assertThrows(HostRejection::class.java) { overrides.clear(key) }
+    }
+
+    @Test
+    fun `a runtime write must still detect a swallowed encryption failure`() = runTest {
+        val runtime = EncryptedHostCoreStorage.forRuntime(prefs.swallowingWrites())
+
+        val failure = runCatching { runtime.write(byteArrayOf(1), byteArrayOf(42)) }.exceptionOrNull()
+
+        assertTrue(failure is HostRejection)
     }
 
     @Test
     fun `core storage is shared across products by design`() = runTest {
-        val first = EncryptedHostCoreStorage(prefs)
+        val first = EncryptedHostCoreStorage.forRuntime(prefs)
         first.write(byteArrayOf(1), byteArrayOf(42))
 
-        assertArrayEquals(byteArrayOf(42), EncryptedHostCoreStorage(prefs).read(byteArrayOf(1)))
+        assertArrayEquals(byteArrayOf(42), EncryptedHostCoreStorage.forRuntime(prefs).read(byteArrayOf(1)))
     }
 
     /** Secrets must not collide with, or be cleared as, a core storage slot of the same key. */
     @Test
     fun `encrypted values stay apart from core storage`() = runTest {
-        val core = EncryptedHostCoreStorage(prefs)
+        val core = EncryptedHostCoreStorage.forRuntime(prefs)
         val encrypted = EncryptedHostValues(prefs)
 
         core.write(byteArrayOf(1), byteArrayOf(10))

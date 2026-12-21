@@ -404,7 +404,7 @@ internal interface ProductsModule {
         @Singleton
         fun provideCoreRemoteConfigStore(preferences: Lazy<EncryptedPreferences>): CoreRemoteConfigStore =
             CoreRemoteConfigStore.open(
-                storage = if (FeatureOption.DEBUG_MENU.isEnabled) EncryptedHostCoreStorage.Native(preferences) else null,
+                storage = if (FeatureOption.DEBUG_MENU.isEnabled) EncryptedHostCoreStorage.forRemoteConfig(preferences) else null,
             )
 
         @Provides
