@@ -43,8 +43,8 @@ fn check_known(path: &Path) -> Result<Known> {
 	let app_ids = config.app_ids();
 	Ok(Known {
 		stack: name.to_owned(),
-		chain_ids: app_ids.chains.clone(),
-		payment_asset_ids: app_ids.payment_asset.clone(),
+		chain_ids: app_ids.chains().clone(),
+		payment_asset_ids: app_ids.payment_asset().clone(),
 	})
 }
 
@@ -130,9 +130,8 @@ fn test_stacks_build_configs() {
 /// copy, so a testnet would no longer follow a wipe. A role in `chainIds` or
 /// `paymentAssetIds` that the copy has no chain for is refused as well, since
 /// the chain it meant would lose the id the app keeps its data or the
-/// payment asset under, and so is a chain id two roles share, which would mix
-/// two chains' data. Payment asset ids that leave out one of the asset's two
-/// chains are refused too: the core would then write no payment asset at
+/// payment asset under. Payment asset ids that leave out one of the asset's
+/// two chains are refused too: the core would then write no payment asset at
 /// all. Each refused case changes one thing in a config that passes.
 #[test]
 fn check_refuses_a_config_a_build_should_not_ship() {
@@ -192,13 +191,6 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 			starts(with("chainIds", json!({ "people": "nightly-people" })), PASEO_NEXT_V2),
 		),
 		(
-			"nightly with a repeated id",
-			starts(
-				with("chainIds", json!({ "People": "nightly-people", "Relay": "nightly-people" })),
-				PASEO_NEXT_V2,
-			),
-		),
-		(
 			"nightly with payment asset ids",
 			starts(with("paymentAssetIds", json!({ "AssetHub": 3, "People": 1 })), PASEO_NEXT_V2),
 		),
@@ -225,10 +217,47 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 			("release allowed them with extras", false),
 			("nightly with chain ids", true),
 			("nightly with a misspelt role", false),
-			("nightly with a repeated id", false),
 			("nightly with payment asset ids", true),
 			("nightly with a misspelt payment asset role", false),
 			("nightly with one payment asset role", false),
 		]
+	);
+}
+
+/// An app built with a copy that lacks one of its launch services stops at
+/// launch on a fresh install, so the check refuses that copy before a build
+/// ships it. The copy is unsigned so the test can remove the Coinage instance
+/// from previewnet's descriptor; with the instance kept, the same copy passes.
+#[test]
+fn check_refuses_a_copy_an_app_cannot_launch_with() {
+	let previewnet = known_stack("previewnet").expect("known stack");
+	let descriptor =
+		trinity_stack::open(PREVIEWNET, &previewnet).expect("copy verifies").descriptor;
+	let complete = serde_json::to_value(&descriptor).expect("a descriptor is JSON");
+	let mut without_coinage = complete.clone();
+	without_coinage
+		.as_object_mut()
+		.expect("a descriptor is an object")
+		.remove("coinage");
+	let config = parse(&json!({
+		"$v": 1,
+		"name": "unsigned",
+		"link": "polkadotapp://stack?url=https%3A%2F%2Fstack.example%2Fstack.json",
+		"reservedValues": { "allowed": false },
+	}))
+	.expect("the config parses");
+	let checked = |copy: &Value| {
+		let bytes = serde_json::to_vec(copy).expect("JSON serialises");
+		check(&config, &bytes).map_err(|error| format!("{error:#}"))
+	};
+
+	assert_eq!(
+		(checked(&complete), checked(&without_coinage)),
+		(
+			Ok(()),
+			Err("a native app built with unsigned.json would stop at launch: stack descriptor \
+			     names no coinage instance"
+				.to_owned())
+		)
 	);
 }

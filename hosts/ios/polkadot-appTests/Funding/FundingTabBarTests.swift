@@ -108,4 +108,6 @@ private final class FundingWireframeSpy: MainTabBarWireframeProtocol {
     func closeProviderFrames(entryId _: String) {}
     func showProviderNotWorking(_: ProductId) {}
     func showBackupSettings(from _: MainTabBarViewProtocol?) {}
+    func showDeviceTransferRequest(_: DeviceTransferRequest, from _: MainTabBarViewProtocol?) {}
+    func leaveReplacedInstallation() {}
 }

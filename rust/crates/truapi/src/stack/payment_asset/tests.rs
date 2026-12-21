@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use serde_json::json;
 use trinity_stack::Asset;
 
 use super::*;
@@ -45,16 +44,6 @@ fn kept(chain_id: &str, asset_id: u32) -> KeptAsset {
 /// The asset of the test descriptor, kept as `paid` and `issued`.
 fn asset(paid: KeptAsset, issued: KeptAsset) -> PaymentAsset {
 	PaymentAsset { paid, issued, pallet: "Assets".to_owned(), id: 50_000_413, issuer_para_id: 1000 }
-}
-
-fn facts() -> PaymentAssetFacts {
-	PaymentAssetFacts {
-		pallet_index: 50,
-		symbol: "pUSD".to_owned(),
-		decimals: 6,
-		sufficient_where_issued: true,
-		sufficient_where_paid: false,
-	}
 }
 
 /// The apps store payments and balances under the ids their chain config
@@ -110,130 +99,4 @@ fn no_asset_is_described_without_a_copy_to_pay_in_or_ids_to_keep_it_under() {
 		],
 		[None, None, None, None, None]
 	);
-}
-
-/// People keys its copy of the asset by this location, so these bytes are
-/// what the live chains hold the copy under: Paseo Next's pUSD from Asset Hub
-/// 1500, and Polkadot's 7873 from Asset Hub 1000, both in pallet 50.
-#[test]
-fn the_location_is_the_key_the_chains_hold_the_copy_under() {
-	let paseo_next = PaymentAsset { issuer_para_id: 1500, ..asset(kept("p", 1), kept("i", 3)) };
-	let polkadot = PaymentAsset { id: 7873, ..asset(kept("p", 1), kept("i", 3)) };
-
-	assert_eq!(
-		[paseo_next.location(50).to_string(), polkadot.location(50).to_string()],
-		["0x010300711704320576c8eb0b", "0x010300a10f043205057b"]
-	);
-}
-
-/// The chains decide what names the asset and how its amounts read: a config
-/// that names another asset or the wrong decimals sends payments to the wrong
-/// asset or shows amounts off by orders of magnitude. How the app shows the
-/// asset, and every other asset and chain, stay as the config has them.
-#[test]
-fn the_asset_takes_what_the_chains_say_and_keeps_how_the_app_shows_it() {
-	let mut config: Vec<Map<String, Value>> = serde_json::from_value(json!([
-		{
-			"chainId": "nightly-ah",
-			"assets": [
-				{ "assetId": 0, "symbol": "PAS", "precision": 12, "type": "native" },
-				{
-					"assetId": 3,
-					"symbol": "pUSD",
-					"precision": 18,
-					"name": "Digital dollar",
-					"type": "statemine",
-					"typeExtras": { "assetId": "50000413", "isSufficient": true, "other": 1 },
-				},
-			],
-		},
-		{
-			"chainId": "nightly-people",
-			"assets": [{
-				"assetId": 1,
-				"symbol": "pUSD",
-				"precision": 6,
-				"icon": "https://icons.test.invalid/pusd.svg",
-				"type": "statemine",
-				"typeExtras": { "assetId": "0x0102", "palletName": "Assets", "isSufficient": true },
-			}],
-		},
-		{ "chainId": "other", "assets": [{ "assetId": 3, "symbol": "OTH", "precision": 10 }] },
-	]))
-	.expect("a chain list");
-	let asset = asset(kept("nightly-people", 1), kept("nightly-ah", 3));
-
-	asset.write_into(&mut config, &facts());
-
-	let expected = json!([
-		{
-			"chainId": "nightly-ah",
-			"assets": [
-				{ "assetId": 0, "symbol": "PAS", "precision": 12, "type": "native" },
-				{
-					"assetId": 3,
-					"symbol": "pUSD",
-					"precision": 6,
-					"name": "Digital dollar",
-					"type": "statemine",
-					"typeExtras": {
-						"assetId": "50000413",
-						"palletName": "Assets",
-						"isSufficient": true,
-						"other": 1,
-					},
-				},
-			],
-		},
-		{
-			"chainId": "nightly-people",
-			"assets": [{
-				"assetId": 1,
-				"symbol": "pUSD",
-				"precision": 6,
-				"icon": "https://icons.test.invalid/pusd.svg",
-				"type": "statemine",
-				"typeExtras": {
-					"assetId": "0x010300a10f04320576c8eb0b",
-					"palletName": "Assets",
-					"isSufficient": false,
-				},
-			}],
-		},
-		{ "chainId": "other", "assets": [{ "assetId": 3, "symbol": "OTH", "precision": 10 }] },
-	]);
-	assert_eq!(Value::from(config), expected);
-}
-
-/// Without the asset under its kept id the app has nothing to pay in, so a
-/// chain's entry that lacks it gets it. A chain the config has no entry for
-/// gets none, since the app would not reach it.
-#[test]
-fn an_entry_without_the_asset_gets_it() {
-	let mut config: Vec<Map<String, Value>> = serde_json::from_value(json!([
-		{ "chainId": "nightly-people", "assets": [{ "assetId": 0, "symbol": "PAS", "precision": 10 }] },
-	]))
-	.expect("a chain list");
-	let asset = asset(kept("nightly-people", 1), kept("nightly-ah", 3));
-
-	asset.write_into(&mut config, &facts());
-
-	let expected = json!([{
-		"chainId": "nightly-people",
-		"assets": [
-			{ "assetId": 0, "symbol": "PAS", "precision": 10 },
-			{
-				"assetId": 1,
-				"symbol": "pUSD",
-				"precision": 6,
-				"type": "statemine",
-				"typeExtras": {
-					"assetId": "0x010300a10f04320576c8eb0b",
-					"palletName": "Assets",
-					"isSufficient": false,
-				},
-			},
-		],
-	}]);
-	assert_eq!(Value::from(config), expected);
 }

@@ -31,6 +31,7 @@ dependencies {
 
     implementation(libs.kotlinx.serialization.cbor)
     implementation(libs.protobuf.javalite)
+    implementation(libs.bouncycastle.jdk18)
 
     testImplementation(project(":test-shared"))
 }

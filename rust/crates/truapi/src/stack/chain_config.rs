@@ -6,10 +6,48 @@ use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, host_chain::HostChain, payment_asset::PaymentAssetFacts,
-	payment_asset_reads::PaymentAssetChains,
+	StackServices,
+	host_chain::HostChain,
+	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts},
 };
-use crate::store::{Db, core_db_config};
+use crate::{
+	host_logic::funding::DECIMALS_LIMIT,
+	store::{Db, core_db_config},
+};
+
+/// The longest symbol, in bytes, a token in a chain config can have: the most
+/// Asset Hub allows for an asset's symbol.
+pub const MAX_SYMBOL_BYTES: usize = 50;
+
+/// A token's symbol and the number of decimals of its amounts, as a chain
+/// config shows them.
+///
+/// Its symbol is 1 to [`MAX_SYMBOL_BYTES`] bytes long and it has at most
+/// [`DECIMALS_LIMIT`] decimals.
+#[derive(PartialEq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+pub struct Token {
+	symbol: String,
+	decimals: u8,
+}
+
+impl Token {
+	/// `symbol` with `decimals`, `None` outside the limits [`Token`] names.
+	pub fn try_new(symbol: String, decimals: u8) -> Option<Self> {
+		let fits = (1..=MAX_SYMBOL_BYTES).contains(&symbol.len()) && decimals <= DECIMALS_LIMIT;
+		fits.then_some(Self { symbol, decimals })
+	}
+
+	/// The token's symbol.
+	pub fn symbol(&self) -> &str {
+		&self.symbol
+	}
+
+	/// The number of decimals of the token's amounts.
+	pub fn decimals(&self) -> u8 {
+		self.decimals
+	}
+}
 
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
@@ -35,17 +73,21 @@ impl StackServices {
 	/// hash of one of those entries is dropped, and any `parentId` naming it
 	/// is changed to that entry's id. Other entries stay as they are.
 	///
-	/// The payment asset goes in as [`PaymentAsset::write_into`] describes,
-	/// with the values the core read from the chains and stored in the core
-	/// database in `database_directory`. While the core has none stored, or
-	/// the database does not open, the asset stays as `config` lists it.
+	/// The payment asset goes into the entries of the chain that issues it
+	/// and the chain that runs Coinage, under the ids [`Self::payment_asset`]
+	/// gives, and an entry without it gets it. It takes the symbol, decimals
+	/// and sufficiency the core read from the chains and stored in the core
+	/// database in `database_directory`, and `typeExtras` naming its id on the
+	/// chain that issues it and its location on the chain that runs Coinage.
+	/// Its name, icon and other fields stay as `config` has them. While the
+	/// core has none stored, or the database does not open, the asset stays as
+	/// `config` lists it.
 	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
 	/// result changes.
 	///
 	/// Blocks while it opens and reads the core database. Fails with
 	/// [`ChainConfigError::Malformed`] when `config` does not parse.
 	///
-	/// [`PaymentAsset::write_into`]: super::PaymentAsset::write_into
 	/// [`NativeStackCallbacks::chain_config_changed`]: crate::native::NativeStackCallbacks::chain_config_changed
 	pub fn chain_config(
 		&self,
@@ -108,7 +150,7 @@ impl StackServices {
 			);
 		}
 		if let (Some(asset), Some(facts)) = (&self.payment_asset, facts) {
-			asset.write_into(&mut taken, facts);
+			facts.write_into(asset, &mut taken);
 		}
 		Ok(serde_json::to_string(&taken).expect("JSON values always serialise"))
 	}

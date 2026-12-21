@@ -2,24 +2,19 @@ import Foundation
 import EventCenter
 import TrUAPIHost
 
-/// Passes each status of the stack the core runs to the stack notice presenter, and tells the chain sync when the
+/// Passes each status of the stack the core runs to the stack notice interactor, and tells the chain sync when the
 /// stack's chain config changes. The core logs both itself.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
-    private let notices: StackNoticePresenting
+    private let notices: StackStatusReceiving
     private let eventCenter: EventCenterProtocol
 
-    init(notices: StackNoticePresenting, eventCenter: EventCenterProtocol) {
+    init(notices: StackStatusReceiving, eventCenter: EventCenterProtocol) {
         self.notices = notices
         self.eventCenter = eventCenter
     }
 
     func stackChanged(status: StackStatus) {
-        // The main queue keeps the order the core reported in, which separate main-actor tasks do not promise.
-        DispatchQueue.main.async { [notices] in
-            MainActor.assumeIsolated {
-                notices.update(to: status)
-            }
-        }
+        notices.receive(status: status)
     }
 
     func chainConfigChanged() {

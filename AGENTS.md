@@ -147,6 +147,10 @@ scripts/bundle-size.mjs    measure the JS/WASM of the asset groups given (raw, g
                            main's snapshot and comments the comparison on PRs
 scripts/refresh-host-import.sh
                            refresh a vendored host tree from its source repository
+scripts/publish-app-update-values.mjs
+                           set a nightly app's latest update-prompt build in Remote Config,
+                           touching nothing else in the template; the nightly workflows
+                           run it, docs/app-update-prompt.md says how
 scripts/host-papp-fixtures.ts
                            print host-papp's encoding of the SSO messages the core
                            pins, from a triangle-js-sdks checkout
@@ -362,6 +366,19 @@ Two ways to lose work that involve no pushing at all:
   get the build it runs. Labels are defined in `.github/labels.yml`, so never
   create one with `gh label` or the web UI. `docs/labels.md` describes the
   system.
+
+## Host apps
+
+- Before writing code under `hosts/ios` or `hosts/android`, read that host's
+  `CLAUDE.md` and load the docs its `.claude/docs/README.md` routing table
+  names for the task. Host reviewers check changes against those rules.
+- Give a new host feature its own module. On Android that is a
+  `feature/<name>/api` and `impl` pair created with
+  `developer-tools/create_module.kts` and listed in `.github/CODEOWNERS`, and
+  `app` only wires it in. On iOS it is a VIPER module under
+  `polkadot-app/Modules/` created with `generate-viper-module.sh`.
+- Look for an existing helper before writing one, such as the `Urls` object in
+  Android's `common` module for URL checks.
 
 ## Host telemetry
 

@@ -271,8 +271,7 @@ fn the_payment_asset_takes_the_facts_kept_for_the_running_chains() {
 	let before_any_read = people_assets(&services, directory.path());
 	let facts = PaymentAssetFacts {
 		pallet_index: 50,
-		symbol: "pUSD".to_owned(),
-		decimals: 6,
+		token: Token::try_new("pUSD".to_owned(), 6).expect("pUSD is within a token's limits"),
 		sufficient_where_issued: true,
 		sufficient_where_paid: true,
 	};

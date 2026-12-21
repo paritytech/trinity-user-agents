@@ -111,7 +111,7 @@ enum ChainRegistryFactory {
         from repositoryFacade: StorageFacadeProtocol,
         settings: SettingsManagerProtocol,
         runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem>
-    ) -> RemoteChainsProviding {
+    ) -> StackChainsSourceProtocol {
         let chainCaches = StackChainCaches(
             settings: settings,
             runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),
@@ -122,8 +122,7 @@ enum ChainRegistryFactory {
             remoteConfig: FirebaseFacade.shared,
             stackServices: StackServicesStore.shared,
             databaseDirectory: { try TrUAPIHostRuntimeProvider.coreDatabaseDirectory() },
-            chainCaches: chainCaches,
-            operationQueue: OperationManagerFacade.runtimeSyncQueue
+            chainCaches: chainCaches
         )
     }
 

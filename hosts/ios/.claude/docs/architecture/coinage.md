@@ -13,7 +13,7 @@ Coinage is the payment primitive for the Polkadot app — managing digital coins
 - **Coinage** (`Modules/Coinage/`) — UI for coinage operations
 
 ### Services (in ServiceCoordinator)
-- `coinageService` — coinage state management
+- `coinageService` — coinage state management;
 - `coinageBackupSyncService` — the wallet's "balance restored" card: visibility from the installation rows, spinner from `BackupProgress`
 
 ## Coin Model
@@ -72,7 +72,10 @@ every installation known (`CDCoinageInstallation.isUserConfirmedCompletion`, `ma
 wallet card is shown while any previous installation has `initialScanCompleted && !isUserConfirmedCompletion`
 (`CoinageBackupSyncService` watches the rows through `subscribeSnapshot`), so a running or failed deep search
 never hides an offered balance; progress only drives the card's "Update" spinner. An installation recorded
-after a confirmation is unconfirmed by default, so it is shown again. A scan that could not read the chain ends the phase as `.failed`: no balance is
+after a confirmation is unconfirmed by default, so it is shown again. Becoming active, after a received device transfer or by activating without the old phone, resets every previous
+installation's scan (`resetScans()`: cursors 0, unconfirmed) in `DeviceTransferFinalizer`, so the launch pass that follows activation reads it again from index 0 — its last claims may have
+finalized after an earlier scan closed the cursor. On the old phone, Transfer counts unsettled incoming
+transfers, live coinage rows of the durability ledger and open product worker operations, and warns before continuing. A scan that could not read the chain ends the phase as `.failed`: no balance is
 offered for acceptance, the app's recovery state is `failed`, and the next launch scans again. Recovered
 coins keep their absolute index; rows the store already holds are never overwritten. The contract address is the `accountDataStore` contract of the Trinity stack copy the app started from (`StackServicesStore`).
 
@@ -140,6 +143,11 @@ a live or landed consumer, or a failed reclaim still on chain, to reclaim tracki
 `reclaimed(finalized:)`, `reclaimFailed`); everything else goes through the presence ladder
 (`awaitingClaim(finalized:)` / `claimed(finalized:)` from the finalized head's presence map). Failed reclaims are
 read from the `chat-reclaim:<messageId>` group, because coin state keeps no failed consumer.
+
+Device sync carries only terminal outgoing outcomes (`DeviceSyncCoinageMessageStatus`: `claimed(partial)`,
+`reclaimed(amount)`, `failed`); in-flight reclaim states stay on the sending phone. A transferred (`.deviceSync`)
+payment is followed exactly like a local one: its coins arrive as `coinsHandedOff`, and a coin from another
+installation counts as minted and finalized (`CoinageAssetStateDeriver`), so the same ladder, window and reclaim apply.
 
 ## Submission Policies (retries)
 

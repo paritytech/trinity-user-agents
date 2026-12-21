@@ -5,7 +5,7 @@ import ChainRegistry
 protocol RemoteConfigManaging: AnyObject {
     func fetchRemoteConfigValues()
     /// The app's chain list, `chains_v2`, as the JSON Remote Config holds it.
-    func asyncWaitChainConfig() -> CompoundOperationWrapper<Data>
+    func syncedChainConfig() -> Data
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T>
     func syncedCollectiblesEnabled() -> Bool
 

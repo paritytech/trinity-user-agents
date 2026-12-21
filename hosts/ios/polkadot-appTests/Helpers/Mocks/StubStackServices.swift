@@ -3,8 +3,8 @@ import TrUAPIHost
 @testable import polkadot_app
 
 /// Reports fixed stack services, or none.
-final class StubStackServices: StackServicesProviding, @unchecked Sendable {
-    let current: StackServices?
+final class StubStackServices: StackServicesStoreProtocol, @unchecked Sendable {
+    private let current: StackServices?
 
     init(_ current: StackServices? = .stub) {
         self.current = current

@@ -15,6 +15,9 @@ enum SettingsKey: String {
     case deviceEncryptId = "deviceEncryptId.v3"
     case installationKeyId = "io.polkadot.app.entropy.id.v3"
     case nextSyncUpdateId = "nextSyncUpdateId.v3"
+    case deviceTransferCheckpoint = "deviceTransferCheckpoint.v3"
+    case deviceTransferCheckpointSender = "deviceTransferCheckpointSender.v3"
+    case installationStatus = "installationStatus.v3"
     case themeSelected = "themeSelected.v3"
     case gameCalendarReminder
     case localNetworkPermissionRequested
@@ -27,6 +30,7 @@ enum SettingsKey: String {
     case debugPocketCards
     case issueReportGitHubUsername
     case stackChainCacheKeys
+    case remoteConfigFlagOverrides
     #if TESTNET_FEATURE
         case tipsResetPending
     #endif

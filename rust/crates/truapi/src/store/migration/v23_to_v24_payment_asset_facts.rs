@@ -8,13 +8,15 @@ use rusqlite_migration::M;
 /// are never taken for the chain that runs now. The booleans are 0 or 1.
 pub fn create_payment_asset_facts() -> M<'static> {
 	M::up(
-		"CREATE TABLE payment_asset_facts (
+		r#"
+		CREATE TABLE payment_asset_facts (
 			read_for TEXT NOT NULL PRIMARY KEY,
 			pallet_index INTEGER NOT NULL,
 			symbol TEXT NOT NULL,
 			decimals INTEGER NOT NULL,
 			sufficient_where_issued INTEGER NOT NULL,
 			sufficient_where_paid INTEGER NOT NULL
-		);",
+		);
+		"#,
 	)
 }

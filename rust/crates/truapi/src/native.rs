@@ -31,10 +31,10 @@ mod pocket;
 mod product_archive;
 mod product_source;
 mod public_profile;
-mod renderer;
 mod runtime;
 mod sso;
 mod subscribers;
+mod subscription;
 mod ws_bridge;
 
 pub use crate::{
@@ -46,15 +46,16 @@ pub use crate::{
 	pocket_cards::{PocketAddError, PocketCardRemoval, PocketEntry},
 };
 pub use callbacks::{
-	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
-	NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks, NativeScannerCallbacks,
-	NativeStackCallbacks, NativeTopUpCallbacks,
+	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
+	NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
+	NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
+	NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -67,12 +68,11 @@ pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
-pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	NativeWorkerClaim,
 };
 pub use sso::SsoRequestOutcome;
+pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
 use std::sync::Arc;
@@ -136,11 +136,18 @@ impl Stack {
 	/// A product link under a TLD this stack accepts, naming its product by the
 	/// id the stack serves it under: `game.dot.li` on a `paseo` stack links to
 	/// `game.paseo`.
+	///
+	/// `None` when `input` is not one: a scheme other than `http`, `https`,
+	/// `polkadot` or `polkadotapp`, a port or user info, or a host that names
+	/// no product under those TLDs.
 	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
 		ProductLink::parse_served(&input, self)
 	}
 
 	/// The id of the product called `name` under this stack's TLD.
+	///
+	/// Fails when `name` is not dot-separated DNS labels, is `localhost`, or
+	/// makes an id longer than [`crate::PRODUCT_ID_MAX_BYTES`].
 	pub fn product_id_from_name(&self, name: String) -> Result<ProductId, ProductIdError> {
 		ProductId::from_name(&name, self.tld())
 	}

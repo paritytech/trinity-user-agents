@@ -95,7 +95,7 @@ impl TryFrom<&HeldCopy> for StackServices {
 			&copy.descriptor,
 			&chains,
 			&coinage.chain,
-			&copy.app_ids.payment_asset,
+			copy.app_ids.payment_asset(),
 		);
 		Ok(Self {
 			chains,

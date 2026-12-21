@@ -16,6 +16,7 @@ struct ChainSyncServiceTests {
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
         let remoteConfig: MockRemoteConfigManager
+        let logger: MockLogger
 
         func fetchAll() async throws -> [ChainModel] {
             try await repository.fetchAllOperation(with: .init()).asyncExecute()
@@ -50,6 +51,7 @@ struct ChainSyncServiceTests {
         remoteConfig.errorToThrow = remoteError
 
         let eventCenter = MockEventCenter()
+        let logger = MockLogger()
 
         // Seed local chains
         if !localChains.isEmpty {
@@ -62,14 +64,15 @@ struct ChainSyncServiceTests {
             repository: repository,
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
-            logger: MockLogger()
+            logger: logger
         )
 
         return SUTModel(
             service: service,
             repository: repository,
             eventCenter: eventCenter,
-            remoteConfig: remoteConfig
+            remoteConfig: remoteConfig,
+            logger: logger
         )
     }
 
@@ -334,10 +337,7 @@ struct ChainSyncServiceTests {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
         let sut = try await makeSUT(remoteChains: [before])
         sut.service.syncUpChains()
-        _ = try await sut.awaitSyncComplete()
-        while sut.service.getIsSyncing() {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await sut.awaitSyncStopped()
 
         sut.remoteConfig.chainsToReturn = [after]
         sut.eventCenter.notify(with: StackChainConfigChanged())
@@ -352,7 +352,7 @@ struct ChainSyncServiceTests {
     func syncsAChainConfigChangeAfterTheRunningSync() async throws {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
         let sut = try await makeSUT(remoteChains: [before])
-        sut.remoteConfig.holdsNextChainsRead = true
+        sut.remoteConfig.holdNextChainsRead()
         sut.service.syncUpChains()
 
         sut.remoteConfig.chainsToReturn = [after]
@@ -375,6 +375,11 @@ private extension ChainSyncServiceTests {
 }
 
 private extension ChainSyncServiceTests.SUTModel {
+    /// Returns once the service has stopped syncing, which `BaseSyncService` logs after the completion event.
+    func awaitSyncStopped() async throws {
+        try await logger.waitForDebug(containing: "Sync completed")
+    }
+
     func awaitSyncComplete(saving chain: RemoteChainModel) async -> EventProtocol {
         await eventCenter.waitForEvent { event in
             (event as? ChainSyncDidComplete)?.newOrUpdatedChains.contains { $0.name == chain.name } == true

@@ -1,25 +1,50 @@
 import Foundation
 import IssueMonitoring
+import os
 import TrUAPIHost
 
-extension StackServices {
-    // The core parses every service URL when it verifies a descriptor.
-    var dubUrl: URL { URL(string: dub)! }
-    var turnUrl: URL { URL(string: turn)! }
-    var ipfsGatewayUrl: URL { URL(string: ipfsGateway)! }
+/// The service URLs the app opens.
+struct StackServiceUrls {
+    let dub: URL
+    let turn: URL
+    let ipfsGateway: URL
 }
 
-/// The stack's services could not be read, or lack one the app needs.
-struct StackServicesUnavailable: Error {}
+extension StackServiceUrls {
+    /// Throws for the first URL in `services` that Foundation cannot read.
+    init(_ services: StackServices) throws {
+        guard let dub = URL(string: services.dub) else {
+            throw StackServicesError.unreadableDubUrl
+        }
+        guard let turn = URL(string: services.turn) else {
+            throw StackServicesError.unreadableTurnUrl
+        }
+        guard let ipfsGateway = URL(string: services.ipfsGateway) else {
+            throw StackServicesError.unreadableIpfsGatewayUrl
+        }
+        self.init(dub: dub, turn: turn, ipfsGateway: ipfsGateway)
+    }
+}
 
-protocol StackServicesProviding: AnyObject, Sendable {
+/// Which URL of the stack's services Foundation cannot read.
+enum StackServicesError: Error {
+    case unreadableDubUrl
+    case unreadableTurnUrl
+    case unreadableIpfsGatewayUrl
+}
+
+extension StackServicesError: ReportableError {
+    var reportCode: String { "\(self)" }
+}
+
+protocol StackServicesStoreProtocol: AnyObject, Sendable {
     /// The services of the stack the core starts from, or `nil` when the app cannot read them.
     func services() -> StackServices?
 }
 
 /// Reads `BundledStack.launchServices(databaseDirectory:)` once per launch and keeps the result, since features such as
 /// Coinage capture it when they start.
-final class StackServicesStore: StackServicesProviding, @unchecked Sendable {
+final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable {
     static let shared = StackServicesStore(
         read: {
             try TrUAPIBundledStack.load()
@@ -32,8 +57,8 @@ final class StackServicesStore: StackServicesProviding, @unchecked Sendable {
     private let read: () throws -> StackServices
     private let logger: LoggerProtocol
     private let issues: IssueReporting
-    private let lock = NSLock()
-    private lazy var launched: StackServices? = readOnce()
+    private let lock = OSAllocatedUnfairLock()
+    private lazy var launched: LaunchedServices? = readOnce()
 
     init(read: @escaping () throws -> StackServices, logger: LoggerProtocol, issues: IssueReporting) {
         self.read = read
@@ -42,14 +67,34 @@ final class StackServicesStore: StackServicesProviding, @unchecked Sendable {
     }
 
     func services() -> StackServices? {
-        lock.withLock { launched }
+        lock.withLock { launched?.services }
+    }
+
+    /// The URLs of ``services()``, `nil` exactly when it is.
+    func urls() -> StackServiceUrls? {
+        lock.withLock { launched?.urls }
+    }
+
+    /// ``services()`` and ``urls()`` for code that runs after the launch checked them: `MissingLaunchInput` stops the
+    /// launch when they are `nil`, and `truapi-host stack verify --config` refuses a build whose stack lacks one.
+    func launchedServices() -> LaunchedServices {
+        guard let launched = lock.withLock({ self.launched }) else {
+            preconditionFailure("the launch stops before this when the stack's services are unreadable")
+        }
+        return launched
     }
 }
 
+struct LaunchedServices {
+    let services: StackServices
+    let urls: StackServiceUrls
+}
+
 private extension StackServicesStore {
-    func readOnce() -> StackServices? {
+    func readOnce() -> LaunchedServices? {
         do {
-            return try read()
+            let services = try read()
+            return try LaunchedServices(services: services, urls: StackServiceUrls(services))
         } catch {
             logger.error("[truapi] the app cannot read its services from the stack: \(error)")
             issues.report(CriticalIssue(flow: "trinity-stack", kind: "services-unreadable", error: error))

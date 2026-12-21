@@ -4,9 +4,11 @@
 //! [`PaymentAssetReads::run`] reads until it has the facts or a failure that
 //! [is permanent](PaymentAssetReadError::is_permanent).
 
-use core::time::Duration;
+use core::{fmt, time::Duration};
 
+use parity_scale_codec::{Decode, Encode};
 use rusqlite::Connection;
+use serde_json::{Map, Value, json};
 use subxt::{
 	dynamic,
 	ext::scale_decode::DecodeAsType,
@@ -15,14 +17,16 @@ use subxt::{
 };
 
 use super::{
-	StackServices,
-	host_chain::HostChain,
-	payment_asset::{AssetLocation, PAID_ASSETS_PALLET, PaymentAsset, PaymentAssetFacts},
+	StackServices, chain_config::Token, host_chain::HostChain, payment_asset::PaymentAsset,
 };
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
 	store::{Db, DbError},
 };
+
+/// The pallet that holds the payment asset on the chain that runs Coinage,
+/// keyed by the asset's location.
+const PAID_ASSETS_PALLET: &str = "Assets";
 
 /// How long a read waits before it tries again after a failure that is not
 /// permanent.
@@ -56,6 +60,10 @@ pub enum PaymentAssetReadError {
 	/// The asset's symbol is not UTF-8.
 	#[error("the payment asset's symbol is not UTF-8")]
 	Symbol,
+	/// The asset's symbol or decimals are outside the limits [`Token`]
+	/// names.
+	#[error("the payment asset's symbol or decimals are outside a token's limits")]
+	OutsideLimits,
 	/// The chain that runs Coinage holds no copy of the asset.
 	#[error("the chain that runs Coinage holds no copy of the payment asset at {location}")]
 	NoCopy {
@@ -72,11 +80,146 @@ impl PaymentAssetReadError {
 		match self {
 			Self::Chain(StorageWatchError::Chain(_)) => false,
 			Self::Chain(_) => true,
-			Self::NoPallet { .. } | Self::NotIssued { .. } | Self::Symbol | Self::NoCopy { .. } => {
-				true
-			},
+			Self::NoPallet { .. } |
+			Self::NotIssued { .. } |
+			Self::Symbol |
+			Self::OutsideLimits |
+			Self::NoCopy { .. } => true,
 		}
 	}
+}
+
+/// What the chains say of a stack's payment asset that its descriptor does
+/// not.
+#[derive(PartialEq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+pub struct PaymentAssetFacts {
+	/// The index of the issuing pallet in the runtime of the chain that issues
+	/// the asset, which the asset's location names.
+	pub pallet_index: u8,
+	/// The asset's symbol and decimals, from its metadata on the chain that
+	/// issues it.
+	pub token: Token,
+	/// Whether the chain that issues it counts it as sufficient, so an
+	/// account holding only this asset exists.
+	pub sufficient_where_issued: bool,
+	/// Whether the chain that runs Coinage counts its copy as sufficient.
+	pub sufficient_where_paid: bool,
+}
+
+impl PaymentAssetFacts {
+	/// Writes `asset`, as these facts say of it, into `config`, the entries
+	/// of a chain config in the apps' `chains_v2` format, as
+	/// [`StackServices::chain_config`] describes. A chain without an entry in
+	/// `config` gets nothing.
+	pub fn write_into(&self, asset: &PaymentAsset, config: &mut [Map<String, Value>]) {
+		let paid: [(&str, Value); 3] = [
+			("assetId", AssetLocation::new(asset, self.pallet_index).to_string().into()),
+			("palletName", PAID_ASSETS_PALLET.into()),
+			("isSufficient", self.sufficient_where_paid.into()),
+		];
+		let issued: [(&str, Value); 3] = [
+			("assetId", asset.id.to_string().into()),
+			("palletName", asset.pallet.clone().into()),
+			("isSufficient", self.sufficient_where_issued.into()),
+		];
+		for (kept, type_extras) in [(&asset.paid, paid), (&asset.issued, issued)] {
+			let entry = config.iter_mut().find(|entry| {
+				entry.get("chainId").and_then(Value::as_str) == Some(kept.chain_id.as_str())
+			});
+			if let Some(entry) = entry {
+				write_asset(entry, kept.asset_id, self, type_extras);
+			}
+		}
+	}
+}
+
+/// Writes the asset `asset_id` into `entry`, a chain's entry, with the
+/// symbol and decimals of `facts` and `type_extras`.
+fn write_asset(
+	entry: &mut Map<String, Value>,
+	asset_id: u32,
+	facts: &PaymentAssetFacts,
+	type_extras: [(&str, Value); 3],
+) {
+	let assets = entry.entry("assets").or_insert_with(|| json!([]));
+	if !assets.is_array() {
+		*assets = json!([]);
+	}
+	let assets = assets.as_array_mut().expect("the assets were made a list above");
+	let kept =
+		|asset: &Value| asset.get("assetId").and_then(Value::as_u64) == Some(asset_id.into());
+	let asset = match assets.iter().position(kept) {
+		Some(index) => &mut assets[index],
+		None => {
+			assets.push(json!({ "assetId": asset_id }));
+			assets.last_mut().expect("an asset was pushed above")
+		},
+	};
+	let asset = asset
+		.as_object_mut()
+		.expect("only an object carries an assetId, and the pushed asset is one");
+	asset.insert("symbol".to_owned(), facts.token.symbol().into());
+	asset.insert("precision".to_owned(), facts.token.decimals().into());
+	asset.insert("type".to_owned(), "statemine".into());
+	let extras = asset.entry("typeExtras").or_insert_with(|| json!({}));
+	if !extras.is_object() {
+		*extras = json!({});
+	}
+	let extras = extras.as_object_mut().expect("the type extras were made an object above");
+	for (key, value) in type_extras {
+		extras.insert(key.to_owned(), value);
+	}
+}
+
+/// An XCM `Location` of the one shape a payment asset's copy is keyed by,
+/// SCALE-encoded as XCM encodes it. It displays as `0x`-prefixed hex of that
+/// encoding, as chain configs write it.
+#[derive(Clone, Debug, Encode, Decode)]
+pub struct AssetLocation {
+	parents: u8,
+	interior: Junctions,
+}
+
+impl AssetLocation {
+	/// The location of `asset`, as the chain that runs Coinage keys its copy:
+	/// the issuing chain as a sibling parachain, its pallet at
+	/// `pallet_index`, and the asset's id in it.
+	pub fn new(asset: &PaymentAsset, pallet_index: u8) -> Self {
+		Self {
+			parents: 1,
+			interior: Junctions::X3([
+				Junction::Parachain(asset.issuer_para_id),
+				Junction::PalletInstance(pallet_index),
+				Junction::GeneralIndex(asset.id.into()),
+			]),
+		}
+	}
+}
+
+impl fmt::Display for AssetLocation {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(formatter, "0x{}", hex::encode(self.encode()))
+	}
+}
+
+/// The `Junctions` of an [`AssetLocation`], under XCM's variant index.
+#[derive(Clone, Debug, Encode, Decode)]
+enum Junctions {
+	#[codec(index = 3)]
+	X3([Junction; 3]),
+}
+
+/// The XCM `Junction`s an [`AssetLocation`] uses, under XCM's variant
+/// indices.
+#[derive(Clone, Debug, Encode, Decode)]
+enum Junction {
+	#[codec(index = 0)]
+	Parachain(#[codec(compact)] u32),
+	#[codec(index = 4)]
+	PalletInstance(u8),
+	#[codec(index = 5)]
+	GeneralIndex(#[codec(compact)] u128),
 }
 
 /// A stack's payment asset with the chain that issues it and the chain that
@@ -134,22 +277,24 @@ impl PaymentAssetChains {
 		let paying = H256(self.paying.genesis_hash);
 		let at = chain.finalized_block(paying).await.map_err(StorageWatchError::from)?;
 		let copy = dynamic::storage::<(Static<_>,), AssetDetails>(PAID_ASSETS_PALLET, "Asset");
-		let location = asset.location(pallet_index);
+		let location = AssetLocation::new(asset, pallet_index);
 		let copy = read_entry(chain, paying, at.hash, &copy, (Static(location.clone()),))
 			.await?
 			.ok_or(PaymentAssetReadError::NoCopy { location })?;
+		let symbol =
+			String::from_utf8(metadata.symbol).map_err(|_| PaymentAssetReadError::Symbol)?;
+		let token = Token::try_new(symbol, metadata.decimals)
+			.ok_or(PaymentAssetReadError::OutsideLimits)?;
 		Ok(PaymentAssetFacts {
 			pallet_index,
-			symbol: String::from_utf8(metadata.symbol)
-				.map_err(|_| PaymentAssetReadError::Symbol)?,
-			decimals: metadata.decimals,
+			token,
 			sufficient_where_issued: issued.is_sufficient,
 			sufficient_where_paid: copy.is_sufficient,
 		})
 	}
 
 	/// The facts `db` holds for these chains, `None` when it holds none read
-	/// from them.
+	/// from them, or only facts outside the limits [`Token`] names.
 	pub async fn stored_facts(&self, db: &Db) -> Result<Option<PaymentAssetFacts>, DbError> {
 		let read_for = self.read_for();
 		db.read(move |conn| Ok(stored_facts(conn, &read_for)?)).await
@@ -166,17 +311,15 @@ impl PaymentAssetChains {
 		let read_for = self.read_for();
 		db.write(move |tx| {
 			let changed = stored_facts(tx, &read_for)? != facts;
-			tx.execute("DELETE FROM payment_asset_facts", [])?;
+			tx.execute(DELETE_FACTS, [])?;
 			if let Some(facts) = facts {
 				tx.execute(
-					"INSERT INTO payment_asset_facts (read_for, pallet_index, symbol, decimals,
-						sufficient_where_issued, sufficient_where_paid)
-					 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+					STORE_FACTS,
 					rusqlite::params![
 						read_for,
 						facts.pallet_index,
-						facts.symbol,
-						facts.decimals,
+						facts.token.symbol(),
+						facts.token.decimals(),
 						facts.sufficient_where_issued,
 						facts.sufficient_where_paid,
 					],
@@ -203,25 +346,41 @@ impl PaymentAssetChains {
 	}
 }
 
-/// The facts stored under `read_for`, read in the caller's transaction.
+const DELETE_FACTS: &str = r#"
+	DELETE FROM payment_asset_facts
+"#;
+
+const STORE_FACTS: &str = r#"
+	INSERT INTO payment_asset_facts (
+		read_for, pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
+	)
+	VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+"#;
+
+const STORED_FACTS: &str = r#"
+	SELECT pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
+	FROM payment_asset_facts
+	WHERE read_for = ?1
+"#;
+
+/// The facts stored under `read_for`, read in the caller's transaction. A row
+/// outside the limits [`Token`] names counts as none.
 fn stored_facts(conn: &Connection, read_for: &str) -> rusqlite::Result<Option<PaymentAssetFacts>> {
 	use rusqlite::OptionalExtension;
 
-	conn.query_row(
-		"SELECT pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
-		 FROM payment_asset_facts WHERE read_for = ?1",
-		[read_for],
-		|row| {
-			Ok(PaymentAssetFacts {
-				pallet_index: row.get(0)?,
-				symbol: row.get(1)?,
-				decimals: row.get(2)?,
-				sufficient_where_issued: row.get(3)?,
-				sufficient_where_paid: row.get(4)?,
-			})
-		},
-	)
+	conn.query_row(STORED_FACTS, [read_for], |row| {
+		let Some(token) = Token::try_new(row.get(1)?, row.get(2)?) else {
+			return Ok(None);
+		};
+		Ok(Some(PaymentAssetFacts {
+			pallet_index: row.get(0)?,
+			token,
+			sufficient_where_issued: row.get(3)?,
+			sufficient_where_paid: row.get(4)?,
+		}))
+	})
 	.optional()
+	.map(Option::flatten)
 }
 
 /// The value of the entry `address` names under `key`, at the block `at` of
