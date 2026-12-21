@@ -349,13 +349,11 @@ also limited to 64 MiB. The decoded value must be exactly one valid
 `polkadotapp://pair?handshake=...` proposal before it reaches the existing
 pairing responder.
 
-A pairing link's handshake names the pairing host's stack when that stack
-has a link. The signing host answers a link that names its own stack, or one
-that names no stack, as from an older pairing host. It refuses any other stack
-before sending anything, and the error names the signing host's stack and link
-to switch the pairing host to before scanning its new code. A signing host on a
-local descriptor file has no stack link and refuses every pairing link that
-names a stack; run it with `--stack <link>` instead.
+The signing host refuses a pairing link that names another stack, and the error
+names the stack to switch the pairing host to.
+[Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso) has the rules. A signing
+host on a local descriptor file has no stack link and refuses every pairing link
+that names a stack; run it with `--stack <link>` instead.
 
 Typing `/` opens autocomplete. Up/Down selects a completion; with the menu
 closed it navigates process-local command history. Tab inserts a completion,

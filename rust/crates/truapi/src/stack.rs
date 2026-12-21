@@ -167,8 +167,8 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// protected, and a host restarts for a service in [`StackServices`]. It can
 /// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
 /// `network` or `generation` makes the host restart, and a copy past
-/// `expiresAt` marks the stack expired. The core reads none of the other
-/// fields, such as `name`.
+/// `expiresAt` marks the stack expired. It can change `name` too, which the
+/// core only shows. The core reads none of the other fields, such as `id`.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
@@ -632,15 +632,19 @@ impl Stack {
 		&self.identity.id
 	}
 
-	/// The descriptor's display name, or the stack's id for a stack built from
-	/// genesis hashes, as with [`Self::new`].
+	/// The stack's display name.
+	///
+	/// The descriptor's `name`, or the stack's id for a stack built from genesis
+	/// hashes, as with [`Self::new`].
 	pub fn name(&self) -> &str {
 		&self.name
 	}
 
-	/// The pointer the stack was read through, the link that names it to
-	/// another host. `None` for a stack built from a local file or from genesis
-	/// hashes, as with [`Self::local`] and [`Self::new`].
+	/// The pointer the stack was read through.
+	///
+	/// Its link names the stack to another host. `None` for a stack built from a
+	/// local file or from genesis hashes, as with [`Self::local`] and
+	/// [`Self::new`].
 	pub fn pointer(&self) -> Option<&Pointer> {
 		self.pointer.as_ref()
 	}

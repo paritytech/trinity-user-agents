@@ -71,16 +71,16 @@ use clap::{
 use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, DebugSink, HostRuntime, PairedSsoPeer, PairingHost, PairingHostConfig,
-	PairingProposal, ResponderExit, ResumePairingError, SigningHost, SigningHostConfig, Spawner,
-	StatementRenewalTarget, WsDebugSink,
+	AnnouncedPairing, DebugSink, HostRuntime, PairedSsoPeer, PairingError, PairingHost,
+	PairingHostConfig, PairingProposal, ResponderExit, ResumePairingError, SigningHost,
+	SigningHostConfig, Spawner, StatementRenewalTarget, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
 			MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN, is_lite_label, is_registrable_full_label,
 		},
 		root_entropy::RootEntropy,
-		sso::pairing::{PairingStackRefusal, decode_pairing_deeplink},
+		sso::pairing::PairingStackRefusal,
 	},
 	latest::GenericError,
 	platform::{
@@ -2038,12 +2038,13 @@ where
 /// The host `deeplink` proposes, refused when its handshake names a stack
 /// that `running`, this host's stack, cannot pair with.
 fn proposed_paired_host(running: &truapi::platform::Stack, deeplink: &str) -> Result<PairedHost> {
-	let proposal = decode_pairing_deeplink(deeplink)?;
-	proposal.require_stack(running).map_err(|refusal| match refusal {
-		PairingStackRefusal::NoLink => anyhow!("{refusal}; run it with --stack <link>"),
-		refusal => anyhow!(refusal),
+	let proposal = PairingProposal::answerable_on(deeplink, running).map_err(|error| {
+		if matches!(error, PairingError::StackRefused(PairingStackRefusal::NoLink)) {
+			anyhow!("{error}; run it with --stack <link>")
+		} else {
+			anyhow!(error)
+		}
 	})?;
-	let proposal = PairingProposal::from(proposal);
 	Ok(PairedHost::new(
 		proposal.peer.statement_account_id,
 		proposal.peer.encryption_public_key,
@@ -2543,8 +2544,7 @@ async fn announce_allowance_allocation(
 		Err(error) => {
 			terminal_ui::output_event(SystemEvent::SigningHostError {
 				reason: format!(
-					"failed to announce allowance allocation to the pairing host: {}",
-					error.reason
+					"failed to announce allowance allocation to the pairing host: {error}"
 				),
 			});
 			None
@@ -2675,11 +2675,9 @@ async fn establish_paired_host(
 	}
 
 	let result = async {
-		session
-			.runtime
-			.establish_pairing(deeplink)
-			.await
-			.map_err(SessionOperationError::Pairing)?;
+		session.runtime.establish_pairing(deeplink).await.map_err(|error| {
+			SessionOperationError::Pairing(GenericError { reason: error.to_string() })
+		})?;
 		persist_paired_host(session, &candidate)
 	}
 	.await;

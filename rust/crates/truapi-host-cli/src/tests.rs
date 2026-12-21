@@ -492,7 +492,8 @@ fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
 	let other = linked_stack(Network::PcfDevnet);
 	let local = Network::default().bundled_stack(ChainBackend::Rpc).core_stack();
 
-	assert!(proposed_paired_host(&linked_stack(Network::default()), &deeplink).is_ok());
+	proposed_paired_host(&linked_stack(Network::default()), &deeplink)
+		.expect("both hosts run the default network's stack");
 	assert_eq!(proposed_paired_host(&local, &deeplink).unwrap_err().to_string(), NO_LINK_REFUSAL);
 	assert_eq!(
 		proposed_paired_host(&other, &deeplink).unwrap_err().to_string(),

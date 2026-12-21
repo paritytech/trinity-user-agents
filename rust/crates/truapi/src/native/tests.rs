@@ -22,11 +22,12 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
+	host_logic::sso::pairing::PairingStackRefusal,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, Sufficiency, asset_details, assets_key},
+	test_support::{AssetMetadata, Sufficiency, asset_details, assets_key, proposal_deeplink},
 };
 
 use super::{
@@ -873,30 +874,9 @@ pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
 pub fn pairing_rejection(failure: NativePairingError) -> String {
 	match failure {
 		NativePairingError::UndecodableDeeplink { reason } |
-		NativePairingError::StackRefused { reason } |
 		NativePairingError::Rejected { reason } => reason,
+		NativePairingError::StackRefused { refusal } => refusal.to_string(),
 	}
-}
-
-/// Build a deeplink carrying `peer` and `metadata`, the way a pairing host
-/// puts its QR together.
-pub fn proposal_deeplink(
-	peer: PairedSsoPeer,
-	metadata: Vec<crate::host_logic::sso::pairing::v2::MetadataEntry>,
-) -> String {
-	let proposal = crate::host_logic::sso::pairing::VersionedHandshakeProposal::V2(
-		crate::host_logic::sso::pairing::v2::Proposal {
-			device: crate::host_logic::sso::pairing::v2::Device {
-				statement_account_id: peer.statement_account_id,
-				encryption_public_key: peer.encryption_public_key,
-			},
-			metadata,
-		},
-	);
-	format!(
-		"polkadotapp://pair?handshake={}",
-		hex::encode(parity_scale_codec::Encode::encode(&proposal))
-	)
 }
 
 /// The peer a host must register a renewal target for before it answers,
@@ -993,9 +973,11 @@ fn deeplink_naming(stack_ids: &[String]) -> String {
 
 /// What a host on the native test runtime's stack hears for a pairing host
 /// on another stack: the stack to switch it to, by name and link.
-fn refused_for_the_test_stack() -> String {
-	let own = crate::test_support::test_stack_link(Some(&crate::test_support::TEST_STACK_SECRET));
-	format!("the pairing host runs another stack; switch it to Test ({own}) and scan its new code")
+fn refused_for_the_test_stack() -> PairingStackRefusal {
+	PairingStackRefusal::OtherStack {
+		name: "Test".to_owned(),
+		link: crate::test_support::test_stack_link(Some(&crate::test_support::TEST_STACK_SECRET)),
+	}
 }
 
 /// Answering a pairing host on another stack pairs two hosts that read
@@ -1015,7 +997,7 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 	for failure in [answered, announced] {
 		std::assert_matches!(
 			failure,
-			NativePairingError::StackRefused { reason } if reason == refused_for_the_test_stack()
+			NativePairingError::StackRefused { refusal } if refusal == refused_for_the_test_stack()
 		);
 	}
 
@@ -1034,7 +1016,7 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 /// runtime refuses.
 #[test]
 fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
-	let stack = crate::platform::Stack::open_bundled(native_bundled_stack(
+	let stack = Stack::open_bundled(native_bundled_stack(
 		&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
 		serde_json::json!({ "allowed": true }),
 	))
@@ -1043,16 +1025,15 @@ fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
 	let other = crate::test_support::test_stack_pointer(None).stack_id();
 	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
 
-	assert!(check(&[]).is_ok());
-	assert!(check(std::slice::from_ref(&own)).is_ok());
+	check(&[]).expect("a handshake that names no stack pairs on any stack");
+	check(std::slice::from_ref(&own)).expect("both hosts run the same stack");
 	std::assert_matches!(
 		check(&[other]),
-		Err(NativePairingError::StackRefused { reason }) if reason == refused_for_the_test_stack()
+		Err(NativePairingError::StackRefused { refusal }) if refusal == refused_for_the_test_stack()
 	);
 	std::assert_matches!(
 		check(&[own.clone(), own]),
-		Err(NativePairingError::StackRefused { reason })
-			if reason == crate::host_logic::sso::pairing::PairingStackRefusal::RepeatedStack.to_string()
+		Err(NativePairingError::StackRefused { refusal: PairingStackRefusal::RepeatedStack })
 	);
 	for (deeplink, _) in UNDECODABLE_DEEPLINKS {
 		std::assert_matches!(

@@ -45,12 +45,13 @@ use crate::{
 	host_logic::{
 		session::SsoSessionInfo,
 		sso::pairing::{
-			PairingDeeplinkDecodeError, VersionedHandshakeProposal, bootstrap_topic,
-			decode_pairing_deeplink, encrypt_v2_handshake_response, v2,
+			PairingDeeplinkDecodeError, PairingStackRefusal, VersionedHandshakeProposal,
+			bootstrap_topic, decode_pairing_deeplink, encrypt_v2_handshake_response, v2,
 		},
 		statement_store::{build_signed_statement, parse_new_statements_result},
 		x25519_seal::X25519PrivateKey,
 	},
+	platform::Stack,
 	runtime::{
 		authority::AuthorityError,
 		services::RuntimeServices,
@@ -131,6 +132,26 @@ pub enum ResponderExit {
 	PeerDisconnected,
 	/// The statement subscription ended without a disconnect message; retain the pairing and retry.
 	SubscriptionEnded,
+}
+
+/// Why a signing host did not answer a pairing deeplink.
+///
+/// Only [`Self::Failed`] can come after something reached the pairing host.
+#[must_use]
+#[derive(Debug, thiserror::Error)]
+pub enum PairingError {
+	/// The deeplink carries no pairing proposal.
+	#[error(transparent)]
+	UndecodableDeeplink(#[from] PairingDeeplinkDecodeError),
+	/// The handshake names a stack this host cannot pair on.
+	#[error(transparent)]
+	StackRefused(#[from] PairingStackRefusal),
+	/// Answering a deeplink this host accepted failed.
+	#[error("{reason}")]
+	Failed {
+		/// Human-readable failure reason.
+		reason: String,
+	},
 }
 
 /// Why [`crate::HostRuntime::resume_pairing`] stopped serving.
@@ -240,6 +261,16 @@ impl PairingProposal {
 	/// a host prompts with.
 	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
 		Ok(Self::from(decode_pairing_deeplink(deeplink)?))
+	}
+
+	/// Decode a pairing deeplink that a host on the `running` stack can answer.
+	///
+	/// Fails when the deeplink does not decode, or when
+	/// [`VersionedHandshakeProposal::require_stack`] refuses its handshake.
+	pub fn answerable_on(deeplink: &str, running: &Stack) -> Result<Self, PairingError> {
+		let proposal = decode_pairing_deeplink(deeplink)?;
+		proposal.require_stack(running)?;
+		Ok(Self::from(proposal))
 	}
 }
 
@@ -372,19 +403,17 @@ impl SsoResponderService {
 			.ok_or_else(|| "signing host has no active local session".to_string())
 	}
 
-	/// The peer `deeplink` proposes, refused when
-	/// [`VersionedHandshakeProposal::require_stack`] refuses it on this host's
-	/// stack. The allowance notice and the answer, the two calls that
-	/// first reach a new peer, start here.
-	fn proposed_peer(&self, deeplink: &str) -> Result<PairedSsoPeer, String> {
-		let proposal = decode_pairing_deeplink(deeplink).map_err(|err| err.to_string())?;
-		proposal.require_stack(self.services.stack()).map_err(|err| err.to_string())?;
-		Ok(PairingProposal::from(proposal).peer)
+	/// The peer `deeplink` proposes, when this host can answer it.
+	///
+	/// The allowance notice and the answer, the two calls that first reach a
+	/// new peer, start here.
+	fn proposed_peer(&self, deeplink: &str) -> Result<PairedSsoPeer, PairingError> {
+		Ok(PairingProposal::answerable_on(deeplink, self.services.stack())?.peer)
 	}
 
 	/// Answer `deeplink` and serve the resulting SSO session until it ends.
 	#[instrument(skip_all, fields(runtime.method = "sso_responder.respond_to_pairing"))]
-	pub async fn respond_to_pairing(&self, deeplink: &str) -> Result<ResponderExit, String> {
+	pub async fn respond_to_pairing(&self, deeplink: &str) -> Result<ResponderExit, PairingError> {
 		let established = self.establish_pairing_session(deeplink).await?;
 		serve_session(
 			self,
@@ -393,10 +422,11 @@ impl SsoResponderService {
 			established.wallet_session,
 		)
 		.await
+		.map_err(|reason| PairingError::Failed { reason })
 	}
 
 	/// Answer a pairing host's handshake without entering its long-lived serve loop.
-	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), String> {
+	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), PairingError> {
 		self.establish_pairing_session(deeplink).await?;
 		Ok(())
 	}
@@ -404,8 +434,12 @@ impl SsoResponderService {
 	async fn establish_pairing_session(
 		&self,
 		deeplink: &str,
-	) -> Result<EstablishedPairing, String> {
+	) -> Result<EstablishedPairing, PairingError> {
 		let peer = self.proposed_peer(deeplink)?;
+		self.answer_peer(peer).await.map_err(|reason| PairingError::Failed { reason })
+	}
+
+	async fn answer_peer(&self, peer: PairedSsoPeer) -> Result<EstablishedPairing, String> {
 		let wallet_session = self.wallet_session()?;
 		let device_enc_secret = X25519PrivateKey::from(self.wallet.encryption_secret().await?);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
@@ -479,8 +513,17 @@ impl SsoResponderService {
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: &str,
-	) -> Result<AnnouncedPairing, String> {
+	) -> Result<AnnouncedPairing, PairingError> {
 		let peer = self.proposed_peer(deeplink)?;
+		self.announce_allowance_allocation(peer)
+			.await
+			.map_err(|reason| PairingError::Failed { reason })
+	}
+
+	async fn announce_allowance_allocation(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<AnnouncedPairing, String> {
 		let wallet_session = self.wallet_session()?;
 		let transport = self
 			.wallet

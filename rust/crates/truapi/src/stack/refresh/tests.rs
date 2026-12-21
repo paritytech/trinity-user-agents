@@ -407,7 +407,7 @@ fn a_refreshed_stack_keeps_the_pointer_it_was_read_through() {
 	let _at_start = started.next_status();
 	let _after_fetch = started.next_status();
 	let restarted = load(records, Arc::default(), manual_clock());
-	let stack_id_of = |stack: &crate::platform::Stack| stack.pointer().map(Pointer::stack_id);
+	let stack_id_of = |stack: &Stack| stack.pointer().map(Pointer::stack_id);
 
 	assert_eq!(
 		(

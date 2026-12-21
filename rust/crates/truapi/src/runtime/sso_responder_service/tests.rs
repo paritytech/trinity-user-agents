@@ -74,7 +74,7 @@ use crate::{
 		SigningHostConfig,
 	},
 	runtime::{HostSession, services::RuntimeServices},
-	test_support::{StubPlatform, recorded_rpc_method_count},
+	test_support::{StubPlatform, proposal_deeplink, recorded_rpc_method_count},
 };
 use std::sync::Arc;
 use truapi::latest as api;
@@ -211,14 +211,10 @@ fn the_pairing_notices_decode_on_the_pairing_host() {
 }
 
 fn pairing_deeplink(peer: PairedSsoPeer) -> String {
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device {
-			statement_account_id: peer.statement_account_id,
-			encryption_public_key: peer.encryption_public_key,
-		},
-		metadata: vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
-	});
-	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+	proposal_deeplink(
+		peer,
+		vec![v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string())],
+	)
 }
 
 #[derive(Default)]
@@ -279,26 +275,17 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	// Without this the test would also pass on a failure from earlier,
 	// leaving the rule unexercised.
 	assert!(
-		failure.contains("statement_submit not accepted"),
+		failure.to_string().contains("statement_submit not accepted"),
 		"pairing failed before the handshake submit: {failure}"
 	);
 
 	assert_eq!(observer.paired(), Vec::new());
 }
 
-/// The handshake [`pairing_deeplink`] builds for `peer`, naming `stack_id`.
+/// A deeplink for `peer` whose handshake names `stack_id`.
 fn pairing_deeplink_naming(peer: PairedSsoPeer, stack_id: String) -> String {
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device {
-			statement_account_id: peer.statement_account_id,
-			encryption_public_key: peer.encryption_public_key,
-		},
-		metadata: vec![
-			v2::MetadataEntry(v2::MetadataKey::HostName, "paired host".to_string()),
-			v2::MetadataEntry(v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned()), stack_id),
-		],
-	});
-	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+	let stack_key = v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned());
+	proposal_deeplink(peer, vec![v2::MetadataEntry(stack_key, stack_id)])
 }
 
 fn signed_test_stack() -> Stack {
@@ -314,28 +301,31 @@ fn signed_test_stack() -> Stack {
 fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
 	let running = signed_test_stack();
 	let other = pairing_deeplink_naming(paired_peer(), "0x00".to_owned());
-	let refusal = decode_pairing_deeplink(&other).unwrap().require_stack(&running).unwrap_err();
 	let platform = Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers("new", 2),
 		..Default::default()
 	});
 	let (services, signing_host) = signing_fixture_on(platform.clone(), running);
 	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	assert!(
+		services.install_device_pairing_observer(observer.clone()),
+		"the fixture installs no observer, so this one hears every device that pairs"
+	);
 	let responder = signing_host.sso_responder();
 
 	let announced =
 		futures::executor::block_on(responder.notify_pairing_allowance_allocation(&other));
 	let answered = futures::executor::block_on(responder.establish_pairing(&other));
 
+	for refused in [announced.map(|_| ()), answered] {
+		std::assert_matches!(
+			refused,
+			Err(PairingError::StackRefused(PairingStackRefusal::OtherStack { .. }))
+		);
+	}
 	assert_eq!(
-		(
-			announced.map(|_| ()),
-			answered,
-			observer.paired(),
-			recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)
-		),
-		(Err(refusal.to_string()), Err(refusal.to_string()), Vec::new(), 0)
+		(observer.paired(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(Vec::new(), 0)
 	);
 }
 
@@ -351,22 +341,22 @@ fn a_pairing_host_on_the_same_stack_is_answered() {
 	});
 	let (services, signing_host) = signing_fixture_on(platform.clone(), running);
 	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	assert!(
+		services.install_device_pairing_observer(observer.clone()),
+		"the fixture installs no observer, so this one hears every device that pairs"
+	);
 	let peer = paired_peer();
 
-	let answered = futures::executor::block_on(
+	futures::executor::block_on(
 		signing_host
 			.sso_responder()
 			.establish_pairing(&pairing_deeplink_naming(peer, own)),
-	);
+	)
+	.expect("both hosts run the same stack");
 
 	assert_eq!(
-		(
-			answered,
-			observer.paired(),
-			recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)
-		),
-		(Ok(()), vec![peer], 1)
+		(observer.paired(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
+		(vec![peer], 1)
 	);
 }
 

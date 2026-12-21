@@ -10,12 +10,12 @@ and the released Polkadot apps, ignore it and pair as they did. A stack with no 
 descriptor file, adds no entry.
 
 A signing host on this core refuses a handshake that names another stack, names one while its own stack has no link, or
-names more than one. It does so before it sends the pairing host anything. For another stack, the error gives the
-signing host's stack and link, which the pairing host has to switch to. A handshake that names no stack pairs as before.
+names more than one, before it sends the pairing host anything. A handshake that names no stack pairs as before.
 
-Native hosts get `NativePairingError.StackRefused` from `establishPairing` and `notifyPairingAllowanceAllocation`, and
-`Stack.checkPairingDeeplink` runs the same check before the host prompts or tracks the peer. A host that matches
-`NativePairingError` exhaustively has to handle the new case.
+Native hosts get `NativePairingError.StackRefused` from `establishPairing` and `notifyPairingAllowanceAllocation`. It
+carries a `PairingStackRefusal`, which for another stack gives the name and link of the stack the pairing host has to
+switch to. `Stack.checkPairingDeeplink` runs the same check before the host prompts or tracks the peer. A host that
+matches `NativePairingError` exhaustively has to handle the new case.
 
 `truapi-host signing-host` run from a local descriptor file needs `--stack <link>` to pair with a host that names its
 stack. The CLI draws QR codes with less error correction, so a pairing code that names a signed stack fits an 80x40

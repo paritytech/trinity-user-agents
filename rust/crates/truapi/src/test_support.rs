@@ -16,6 +16,7 @@ use std::time::Duration;
 use web_time::Duration;
 
 use crate::{
+	PairedSsoPeer,
 	chain_runtime::{GenesisCheck, GenesisHashes},
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	host_logic::{
@@ -1314,6 +1315,19 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 		.expect("handshake should decode");
 	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded;
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
+}
+
+/// A deeplink carrying `peer` and `metadata`, the way a pairing host puts its
+/// QR together.
+pub fn proposal_deeplink(peer: PairedSsoPeer, metadata: Vec<pairing::v2::MetadataEntry>) -> String {
+	let proposal = pairing::VersionedHandshakeProposal::V2(pairing::v2::Proposal {
+		device: pairing::v2::Device {
+			statement_account_id: peer.statement_account_id,
+			encryption_public_key: peer.encryption_public_key,
+		},
+		metadata,
+	});
+	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
 }
 
 /// Signed wallet handshake statement answering `deeplink` with pairing success.

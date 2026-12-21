@@ -672,7 +672,7 @@ pairing host to. The phone decides which stack paired hosts run, so the pairing
 host is the one that switches. A signing host whose own stack has no pointer
 refuses any handshake that names a stack, and every signing host refuses one
 with two `stack` entries. A native host hears `NativePairingError::StackRefused`
-and can run the same check before prompting with
+with the `PairingStackRefusal`, and can run the same check before prompting with
 `Stack::check_pairing_deeplink`.
 See [`VersionedHandshakeProposal::require_stack`](src/host_logic/sso/pairing.rs).
 

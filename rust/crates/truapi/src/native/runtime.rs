@@ -21,20 +21,19 @@ use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
 	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
-	reject_unanswerable_deeplink,
 	subscription::NativeSubscription,
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
 	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
-	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
-	WorkerEngine, WorkerManager,
+	PairingError, PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
+	WorkerAttempt, WorkerEngine, WorkerManager,
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
 		sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	},
-	host_logic::root_entropy::RootEntropy,
+	host_logic::{root_entropy::RootEntropy, sso::pairing::PairingStackRefusal},
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
 	runtime::{
 		AnnouncedPairing, SsoAccountHolderService,
@@ -326,10 +325,7 @@ pub enum NativePairingError {
 		/// Human-readable rejection reason.
 		reason: String,
 	},
-	/// The pairing host names another stack than this host runs, names one
-	/// while this host runs a stack with no link, or names more than one. For
-	/// another stack, `reason` gives this host's stack and its link, which the
-	/// person switches the pairing host to before scanning its new code.
+	/// The handshake names a stack this host cannot pair on.
 	///
 	/// Nothing reached the peer, so nobody is owed a notice. A renewal target
 	/// the host tracked for the peer after
@@ -337,10 +333,11 @@ pub enum NativePairingError {
 	/// untracks it unless the device was already paired. A host that calls
 	/// [`crate::platform::Stack::check_pairing_deeplink`] before tracking
 	/// hears the refusal while there is nothing to undo.
-	#[error("{reason}")]
+	#[error("{refusal}")]
 	StackRefused {
-		/// Human-readable rejection reason.
-		reason: String,
+		/// Why, and for another stack, which one the person switches the
+		/// pairing host to.
+		refusal: PairingStackRefusal,
 	},
 	/// The core refused a call it had already decoded the peer for.
 	///
@@ -352,6 +349,18 @@ pub enum NativePairingError {
 		/// Human-readable rejection reason.
 		reason: String,
 	},
+}
+
+impl From<PairingError> for NativePairingError {
+	fn from(error: PairingError) -> Self {
+		match error {
+			PairingError::UndecodableDeeplink(error) => {
+				Self::UndecodableDeeplink { reason: error.to_string() }
+			},
+			PairingError::StackRefused(refusal) => Self::StackRefused { refusal },
+			PairingError::Failed { reason } => Self::Rejected { reason },
+		}
+	}
 }
 
 impl From<v01::GenericError> for NativePairingError {
@@ -837,7 +846,6 @@ impl NativeTrUApiHostRuntime {
 		&self,
 		deeplink: String,
 	) -> Result<Arc<NativeAnnouncedPairing>, NativePairingError> {
-		reject_unanswerable_deeplink(&deeplink, self.runtime.stack())?;
 		self.runtime
 			.notify_pairing_allowance_allocation(&deeplink)
 			.await
@@ -883,7 +891,6 @@ impl NativeTrUApiHostRuntime {
 	/// [`Self::resume_pairing`], which the host calls with the peer it
 	/// persisted.
 	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), NativePairingError> {
-		reject_unanswerable_deeplink(&deeplink, self.runtime.stack())?;
 		self.runtime
 			.establish_pairing(&deeplink)
 			.await

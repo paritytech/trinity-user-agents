@@ -344,15 +344,13 @@ its renewal account; dropping the stored pairing alone leaves both running.
 Which undo a failure owes is the thrown case, not the message: `.Rejected`
 means the peer may already have been reached and its target tracked, while
 `.UndecodableDeeplink` is refused before either happens and leaves nothing to
-undo. `.StackRefused` means the pairing host names another stack, names one
-while this host's stack has no link, or names more than one. It never reached
-the peer either, so no notice is owed, but a target tracked for the peer after
-`parsePairingDeeplink` is still tracked and needs untracking unless the device
-was already paired. Calling `checkPairingDeeplink(deeplink:)` on the bundled
-`Stack` before prompting or tracking hears the same refusal while there is
-nothing to undo. For another stack, the reason gives this host's stack and
-link, which the person switches the pairing host to before scanning its new
-code.
+undo. `.StackRefused` never reached the peer either, but a target already
+tracked for it is still tracked. Call `checkPairingDeeplink(deeplink:)` on the
+bundled `Stack` before prompting or tracking to hear that refusal while there is
+nothing to undo. The error's `refusal` is `.otherStack(name:link:)` when the
+person has to switch the pairing host to this host's stack.
+[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) says which
+handshakes are refused.
 
 The core prompts for nothing along the way, so asking the user is the host's
 too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that

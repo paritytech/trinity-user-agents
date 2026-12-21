@@ -774,13 +774,10 @@ valid pairing codes. Exactly one decoded value must begin with
 `polkadotapp://pair?handshake=` and pass the Rust core V2 handshake decoder. It is
 then passed directly to the same pairing responder used by `/pair <url>` and is
 never logged. Before the responder sends anything, `/pair` refuses a
-deeplink whose handshake names another stack than the signing host runs,
-matched by key or, when unsigned, by normalised URL, and the error names the
-signing host's stack and link. A deeplink that names no stack is answered. A
-signing host whose stack has no link, such as a local descriptor file, refuses
-every deeplink that names a stack, and the error says to run it with
-`--stack <link>`. A deeplink that names more than one stack is refused as well.
-QR decoding runs on the blocking-task pool rather than the
+deeplink that names a stack the signing host cannot pair with, by the rules in
+[Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso). The error names the
+signing host's stack and link, or says to run it with `--stack <link>` when its
+stack has no link. QR decoding runs on the blocking-task pool rather than the
 asynchronous I/O executor.
 
 A clipboard access or conversion error leaves `/pair` waiting so the operator

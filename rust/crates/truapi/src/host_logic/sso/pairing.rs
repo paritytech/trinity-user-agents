@@ -165,16 +165,17 @@ pub fn decode_pairing_deeplink(
 	Ok(proposal)
 }
 
-/// The custom handshake metadata key under which a pairing host names its
-/// stack, by the stack's id: [`trinity_stack::Pointer::stack_id`].
+/// The custom handshake metadata key that names the pairing host's stack.
 ///
+/// Its value is the stack's id, [`trinity_stack::Pointer::stack_id`].
 /// Host-spec section B.1.2.1, "Stack entry", defines the entry and when a
 /// signing host refuses it.
 pub const STACK_METADATA_KEY: &str = "stack";
 
 /// Why a signing host refuses a handshake over the stack it names.
 #[must_use]
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum PairingStackRefusal {
 	/// The handshake names a stack more than once.
 	#[error("the pairing handshake names its stack more than once")]
@@ -199,8 +200,7 @@ pub enum PairingStackRefusal {
 }
 
 impl VersionedHandshakeProposal {
-	/// Refuse a handshake whose pairing host runs another stack than `running`,
-	/// the signing host's stack.
+	/// Refuse a handshake that names another stack than `running`.
 	///
 	/// A handshake that names no stack passes. One that names a stack passes
 	/// when `running` was read through a pointer with the same
