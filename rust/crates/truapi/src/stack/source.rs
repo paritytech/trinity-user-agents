@@ -207,7 +207,7 @@ pub enum Listing {
 pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
 	/// the fields this core knows. A web host's own features read their chains
-	/// and services from it. A native host's take their services from
+	/// and services from it. A native host's take theirs from
 	/// `launch_services` and keep them until the host restarts. On a stack
 	/// allowed reserved values its light specs are the bundled copy's, or for
 	/// an imported stack those of the copy this run started from. It carries
