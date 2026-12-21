@@ -682,7 +682,9 @@ device details again. Tap a number or text row to edit it. Use **Back** on
 iOS or **Cancel** on Android to discard the draft, or **Save** to apply the
 override in the core database. The list keeps your filter. A key reads its
 override, else the value Firebase holds, else its fallback: off, 0 or empty
-text. The CLI enables materials locally for Pocket and
+text. The store serializes Firebase refreshes with override writes. Reads
+use the last committed values in memory while SQLite saves an edit.
+The CLI enables materials locally for Pocket and
 `truapi-host materials resolve` without contacting Firebase. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).
 

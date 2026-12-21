@@ -248,12 +248,11 @@ struct KeyValues {
 impl KeyValues {
 	/// What a read of `key` answers.
 	fn value(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
-		self.overridden.clone().unwrap_or_else(|| self.without_override(key))
-	}
-
-	/// What `key` reads with no override.
-	fn without_override(&self, key: CoreRemoteConfig) -> CoreRemoteConfigValue {
-		self.remote.clone().unwrap_or_else(|| key.default_value())
+		self.overridden
+			.as_ref()
+			.or(self.remote.as_ref())
+			.cloned()
+			.unwrap_or_else(|| key.default_value())
 	}
 }
 
@@ -333,11 +332,13 @@ impl CoreRemoteConfigTable {
 		key: CoreRemoteConfig,
 		value: CoreRemoteConfigValue,
 	) -> Result<CoreRemoteConfigEdit, WrongValueType> {
-		if mem::discriminant(&key.default_value()) != mem::discriminant(&value) {
+		let fallback = key.default_value();
+		if mem::discriminant(&fallback) != mem::discriminant(&value) {
 			return Err(WrongValueType);
 		}
-		let without_override = self.values()[key as usize].without_override(key);
-		Ok(CoreRemoteConfigEdit { key, overridden: (value != without_override).then_some(value) })
+		let table = self.values();
+		let without_override = table[key as usize].remote.as_ref().unwrap_or(&fallback);
+		Ok(CoreRemoteConfigEdit { key, overridden: (&value != without_override).then_some(value) })
 	}
 
 	/// Makes the key of `edit` read what the edit decided.

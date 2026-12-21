@@ -1,3 +1,5 @@
+use std::{sync::mpsc, thread, time::Duration};
+
 use super::*;
 use crate::native::tests::native_remote_config_store_in;
 use CoreRemoteConfig::*;
@@ -105,6 +107,55 @@ fn a_second_edit_of_a_key_replaces_its_stored_override() {
 			Number(9001)
 		)
 	);
+}
+
+/// Once a refresh returns, a read must see the new Firebase value if a
+/// concurrent edit already decided to remove the override.
+#[test]
+fn a_refresh_cannot_finish_halfway_through_removing_an_override() {
+	let key = AppUpdateMinimumBuildIos;
+	let directory = tempfile::tempdir().unwrap();
+	let store = native_remote_config_store_in(directory.path());
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "120")]);
+	store.set_override(key, Number(135)).unwrap();
+
+	let (arm, armed) = mpsc::channel();
+	let (pause, paused) = mpsc::channel();
+	let (release, released) = mpsc::channel();
+	let deadline = Duration::from_secs(5);
+	futures::executor::block_on(database(&store).write(move |transaction| {
+		transaction.commit_hook(Some(move || {
+			if armed.try_recv().is_ok() {
+				pause.send(()).unwrap();
+				return released.recv_timeout(deadline).is_err();
+			}
+			false
+		}))?;
+		Ok(())
+	}))
+	.unwrap();
+	arm.send(()).unwrap();
+
+	let (progress, refresh_progress) = mpsc::channel();
+	let (during_save, after_refresh) = thread::scope(|scope| {
+		scope.spawn(|| store.set_override(key, Number(120)).unwrap());
+		paused.recv_timeout(deadline).unwrap();
+		let during_save = store.value(key);
+		let refresh = scope.spawn(|| {
+			progress.send(()).unwrap();
+			store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "150")]);
+			let value = store.value(key);
+			progress.send(()).unwrap();
+			value
+		});
+		refresh_progress.recv_timeout(deadline).unwrap();
+		// Give an unsynchronized refresh a chance to finish before SQLite commits.
+		let _ = refresh_progress.recv_timeout(Duration::from_millis(100));
+		release.send(()).unwrap();
+		(during_save, refresh.join().unwrap())
+	});
+
+	assert_eq!((during_save, after_refresh, stored(&store)), (Number(135), Number(150), vec![]));
 }
 
 /// A release build shares its database with the debug build it replaced, so

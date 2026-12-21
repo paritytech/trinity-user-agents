@@ -66,9 +66,9 @@ pub struct CoreRemoteConfigStore {
 	/// The directory the core database lives in.
 	pub database_directory: PathBuf,
 	overrides: CoreRemoteConfigOverrides,
-	/// Held while an override is decided, stored and applied, so two edits
-	/// cannot leave memory and the database disagreeing.
-	overriding: Mutex<()>,
+	/// A refresh must not change the value an edit compares against before
+	/// the edit commits and reaches the table.
+	writes: Mutex<()>,
 }
 
 #[uniffi::export]
@@ -92,7 +92,7 @@ impl CoreRemoteConfigStore {
 			db,
 			database_directory,
 			overrides,
-			overriding: Mutex::new(()),
+			writes: Mutex::new(()),
 		})
 	}
 
@@ -120,6 +120,7 @@ impl CoreRemoteConfigStore {
 	/// key missing from `values` loses its Firebase value. The core keeps
 	/// these values in memory, so the host sends them again at each start.
 	pub fn set_remote_values(&self, values: Vec<CoreRemoteConfigRawValue>) {
+		let _write = self.writes.lock().expect("core remote config store mutex poisoned");
 		self.table.set_remote_values(&values);
 	}
 
@@ -141,8 +142,7 @@ impl CoreRemoteConfigStore {
 		let db = self.db.as_ref().map_err(|error| NativeRemoteConfigOverrideError::NotStored {
 			reason: error.to_string(),
 		})?;
-		let _overriding =
-			self.overriding.lock().expect("core remote config store mutex poisoned");
+		let _write = self.writes.lock().expect("core remote config store mutex poisoned");
 		let edit = self.table.edit_for(key, value)?;
 		let stored = edit.stored_override();
 		futures::executor::block_on(db.write(move |transaction| {
