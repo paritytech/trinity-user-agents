@@ -10,6 +10,7 @@ desc "Parameters:"
 desc "- 'scheme'        : scheme to build (default: polkadot-app)"
 desc "- 'configuration' : build configuration (default: Nightly — mirrors the"
 desc "                    Android nightly W3S build the e2e suite targets)"
+desc "- 'build_number'  : CFBundleVersion for every target (default: the project's)"
 desc " "
 desc "Example usage: fastlane build_app_simulator"
 desc "Example usage: fastlane build_app_simulator configuration:'DevCI'"
@@ -77,6 +78,10 @@ lane :build_app_simulator do |options|
     require "shellwords"
     stack_build_config = ENV["TRINITY_STACK_BUILD_CONFIG"].to_s
     arguments << "TRINITY_STACK_BUILD_CONFIG=#{stack_build_config.shellescape}" unless stack_build_config.empty?
+    # The build number, when the caller names one, set on the command line so the app and its
+    # extensions carry the same CFBundleVersion.
+    build_number = options[:build_number].to_s
+    arguments << "CURRENT_PROJECT_VERSION=#{build_number.shellescape}" unless build_number.empty?
     sh(arguments.join(" "))
 
     # Copy the produced .app out of derivedData into build_simulator/ so

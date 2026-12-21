@@ -119,6 +119,12 @@ jobs:
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
           PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
+          # Above any nightly's versionCode on purpose. Each nightly publishes its
+          # build number to Remote Config, and a nightly build below it opens an
+          # "Update available" sheet over every screen at launch, which the flows
+          # cannot get past (docs/app-update-prompt.md). The iOS build takes the
+          # same number in e2e/host-playground/ios/build.sh.
+          CI_BUILD_ID: "999999999"
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}

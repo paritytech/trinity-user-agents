@@ -13,4 +13,8 @@ mkdir -p "${dest}"
 cp "${here}"/app/* "${dest}/"
 
 cd "${ios}"
-bundle exec fastlane build_app_simulator "$@"
+# The build number is above any nightly's on purpose. Each nightly publishes its build number to
+# Remote Config, and a nightly build below it opens an "Update available" sheet over every screen
+# at launch, which the flows cannot get past (docs/app-update-prompt.md). The Android build takes
+# the same number in .github/workflows/host-playground-e2e.yml.
+bundle exec fastlane build_app_simulator build_number:999999999 "$@"

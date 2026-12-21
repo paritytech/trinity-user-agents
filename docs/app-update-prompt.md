@@ -22,6 +22,8 @@ Every tester on an older build is then asked to update. A nightly never changes 
 
 Only a build of `main` publishes. An iOS night started with another `source_ref` builds that branch and leaves the values alone.
 
+The host-playground e2e builds carry build number `999999999` on both platforms, above any nightly's, so the prompt never opens over the flows they drive.
+
 The Remote Config API only publishes whole templates, and this template also carries every other setting the apps read. The script reads the live template, changes the platform's latest build for the condition, and refuses to publish if anything else differs. It validates the result, then publishes against the etag it read, and reads again if someone edited the template in the meantime. Each publish is described as `Nightly <platform> build <n> for <condition>` in the console's version history.
 
 ## Changing the values by hand
