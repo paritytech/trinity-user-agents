@@ -278,11 +278,14 @@ struct CoinageTransferMonitorTests {
         }
     }
 
-    @Test("an outgoing payment follows its reclaim from failure to finality, one row per distinct state")
-    func outgoingFollowsReclaimToFinality() async throws {
+    @Test(
+        "an outgoing payment follows its reclaim from failure to finality, whichever device created it",
+        arguments: [Chat.LocalMessage.CreationSource.localDevice, .deviceSync]
+    )
+    func outgoingFollowsReclaimToFinality(source: Chat.LocalMessage.CreationSource) async throws {
         let world = TransferStateTestWorld()
         try await world.setup()
-        let message = try await world.saveTransfer(.outgoing, totalValue: 10)
+        let message = try await world.saveTransfer(.outgoing, totalValue: 10, creationSource: source)
         let coin = try makeCoin(exponent: 2)
         let statuses = MockCoinageTransferStatusService(snapshots: [
             [coin.publicKey: CoinageTransferState(coin: coin, status: .reclaimFailed)],
@@ -339,7 +342,7 @@ struct CoinageTransferMonitorTests {
             state: .init(status: .reclaimedFinalized, actualValue: 4)
         )
 
-        let candidates = world.messageProviderFactory.subscribeMessages(with: .outgoingLocalDeviceCoinageSendMessages())
+        let candidates = world.messageProviderFactory.subscribeMessages(with: .outgoingCoinageSendMessages())
         for try await messages in candidates {
             #expect(Set(messages.map(\.messageId)) == [
                 unclaimed.messageId, reclaiming.messageId, failed.messageId, bestHead.messageId

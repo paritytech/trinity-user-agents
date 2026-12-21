@@ -7,7 +7,10 @@ import io.paritytech.polkadotapp.feature_backup_api.domain.WalletBackupStatus
 data class BackupStatusUiState(
     val status: BackupStatusKind,
     val passkeyCheck: PasskeyCheckUiState,
+    val restoredBalance: RestoredBalanceUiState?,
 )
+
+data class RestoredBalanceUiState(val isInProgress: Boolean)
 
 enum class BackupStatusKind {
     BACKED_UP_WITH_PASSKEY,
