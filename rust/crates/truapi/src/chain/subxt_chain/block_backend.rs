@@ -17,7 +17,10 @@ use subxt::{
 
 use super::failure;
 use crate::{
-	chain::{BlockBackend, ChainHeads, DispatchOutcome, HashAndNumber, WatchedHead},
+	chain::{
+		BlockBackend, ChainHeads, DispatchOutcome, HashAndNumber, WatchedHead,
+		storage_watch::offline_client,
+	},
 	chain_runtime::{
 		At, ChainRuntime, HubError, Lease, LegacyConnection, RunError, RuntimeFailure, encode_hex,
 	},
@@ -113,18 +116,33 @@ impl BlockBackend for ChainRuntime {
 		at: HashAndNumber,
 		extrinsic_hash: H256,
 	) -> Result<Option<DispatchOutcome>, RuntimeFailure> {
-		let legacy = self.legacy(genesis).await?;
 		let pinned = |lease: Lease| async move {
 			let events = [twox_128(b"System"), twox_128(b"Events")].concat();
 			let events = lease.storage(vec![events]).await?.pop().flatten();
-			Ok((lease.body().await?, events.unwrap_or_default()))
+			Ok((lease.body().await?, events.unwrap_or_default(), lease.metadata().await?))
 		};
 		let read = self.on_lease(genesis, at.hash, Some(at.number), DISPATCH_OUTCOME, pinned);
-		let (body, events) = match read.await? {
-			Some((body, events)) => (body, Some(events)),
-			None => match body(&legacy, at.hash, DISPATCH_OUTCOME).await? {
-				Some(body) => (body, None),
-				None => return Ok(None),
+		// The metadata the events decode against is that of the runtime that
+		// produced the block.
+		let (body, events, metadata) = match read.await? {
+			Some((body, events, metadata)) => {
+				let client =
+					offline_client(metadata.clone()).map_err(|error| failure(DISPATCH_OUTCOME, error))?;
+				(body, client.events().from_bytes(events), metadata)
+			},
+			None => {
+				let legacy = self.legacy(genesis).await?;
+				let Some(body) = body(&legacy, at.hash, DISPATCH_OUTCOME).await? else {
+					return Ok(None);
+				};
+				let block = legacy
+					.client
+					.at_block_hash_and_number(at.hash, at.number)
+					.await
+					.map_err(|error| failure(DISPATCH_OUTCOME, error))?;
+				let events = block.events().fetch().await;
+				let events = events.map_err(|error| failure(DISPATCH_OUTCOME, error))?;
+				(body, events, block.metadata())
 			},
 		};
 		let Some(index) =
@@ -134,20 +152,7 @@ impl BlockBackend for ChainRuntime {
 		};
 		let index = u32::try_from(index).map_err(|error| failure(DISPATCH_OUTCOME, error))?;
 		let phase = Phase::ApplyExtrinsic(index);
-		// The metadata the events decode against is that of the runtime that
-		// produced the block.
-		let block = legacy
-			.client
-			.at_block_hash_and_number(at.hash, at.number)
-			.await
-			.map_err(|error| failure(DISPATCH_OUTCOME, error))?;
-		let events = match events {
-			Some(events) => block.events().from_bytes(events),
-			None => {
-				block.events().fetch().await.map_err(|error| failure(DISPATCH_OUTCOME, error))?
-			},
-		};
-		let outcome = dispatch_event(&events, &block.metadata(), phase)?.ok_or_else(|| {
+		let outcome = dispatch_event(&events, &metadata, phase)?.ok_or_else(|| {
 			RuntimeFailure::host_failure(
 				DISPATCH_OUTCOME,
 				format!("no dispatch event for {phase:?} of block {:?}", at.hash),
@@ -162,7 +167,7 @@ impl ChainRuntime {
 	/// when the hub cannot report that block and the read is the legacy
 	/// client's: the hub neither pins it nor, going by `number`, may yet
 	/// report it.
-	async fn on_lease<T, F, Fut>(
+	pub(super) async fn on_lease<T, F, Fut>(
 		&self,
 		genesis: H256,
 		at: H256,

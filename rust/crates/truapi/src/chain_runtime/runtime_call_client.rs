@@ -5,6 +5,10 @@
 //! through it, so they share one download of the metadata of each runtime. A
 //! call the cache answers gets an operation id from the cache, and its outcome
 //! arrives on the follow it was made on, the way the node would send it.
+//!
+//! The cache names a runtime by the hash of its code, which the client reads
+//! with a storage operation on the follow the call was made on. The follow's
+//! caller never sees that operation.
 
 use std::{
 	collections::HashMap,
@@ -13,7 +17,12 @@ use std::{
 	task::{Context, Poll},
 };
 
-use futures::{Stream, channel::mpsc};
+use futures::{
+	FutureExt, Stream,
+	channel::{mpsc, oneshot},
+	future::BoxFuture,
+	stream::FuturesUnordered,
+};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use subxt_rpcs::{
@@ -45,9 +54,19 @@ pub struct RuntimeCallClient {
 	follows: Arc<Mutex<HashMap<String, Follow>>>,
 }
 
+/// A read of the hash of the runtime code, started by the events of the
+/// follow it runs on, which therefore know its operation before the node
+/// reports on it.
+struct CodeHashRead {
+	/// Sends the request and resolves to the operation the node started.
+	started: BoxFuture<'static, Option<String>>,
+	hash: HashSender,
+}
+
 /// What the client tracks for one chainHead follow on its connection.
 struct Follow {
 	answers: AnswerSender,
+	code_hash_reads: mpsc::UnboundedSender<CodeHashRead>,
 	/// Downloads made on this follow, by the operation id the node gave them,
 	/// with the cache fetch they stand for when callers wait on them.
 	downloads: HashMap<String, (RuntimeCall, Option<u64>)>,
@@ -61,9 +80,10 @@ struct Follow {
 }
 
 impl Follow {
-	fn new(answers: AnswerSender) -> Self {
+	fn new(answers: AnswerSender, code_hash_reads: mpsc::UnboundedSender<CodeHashRead>) -> Self {
 		Self {
 			answers,
+			code_hash_reads,
 			downloads: HashMap::new(),
 			replies_pending: 0,
 			early_ends: HashMap::new(),
@@ -81,6 +101,23 @@ struct OperationEnd {
 	operation_id: Option<String>,
 }
 
+/// The fields of a follow event that report on a storage operation.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageEvent {
+	event: String,
+	#[serde(default)]
+	operation_id: Option<String>,
+	#[serde(default)]
+	items: Vec<HashItem>,
+}
+
+/// A storage item whose hash was asked for.
+#[derive(Deserialize)]
+struct HashItem {
+	hash: Option<String>,
+}
+
 /// The output a follow event carries, when it reports a call done.
 #[derive(Deserialize)]
 struct CallOutput {
@@ -89,7 +126,7 @@ struct CallOutput {
 	output: Option<String>,
 }
 
-/// The reply to `chainHead_v1_call`.
+/// The reply to a request that starts an operation.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CallReply {
@@ -204,8 +241,8 @@ impl RuntimeCallClient {
 		Some((follow, call, answers))
 	}
 
-	/// The hash of the runtime code at `block`, asked of the node directly so the
-	/// read leaves no operation behind on the follow.
+	/// The hash of the runtime code at `block`, read with a storage operation
+	/// on `follow`.
 	async fn code_hash(&self, follow: &str, block: &str) -> Option<Vec<u8>> {
 		let known = self
 			.with_follow(follow, |state| state.code_hashes.get(block).cloned())
@@ -213,10 +250,17 @@ impl RuntimeCallClient {
 		if known.is_some() {
 			return known;
 		}
-		let params = raw(&json!([CODE_KEY, block])).ok()?;
-		let reply = self.node.request_raw("state_getStorageHash", Some(params)).await.ok()?;
-		let code_hash: Option<String> = serde_json::from_str(reply.get()).ok()?;
-		let code_hash = hex::decode(code_hash?.trim_start_matches("0x")).ok()?;
+		let params = raw(&json!([follow, block, [{"key": CODE_KEY, "type": "hash"}], null])).ok()?;
+		let node = self.node.clone();
+		let started = async move {
+			let reply = node.request_raw("chainHead_v1_storage", Some(params)).await.ok()?;
+			serde_json::from_str::<CallReply>(reply.get()).ok()?.operation_id
+		};
+		let (hash, read) = oneshot::channel();
+		let read_request = CodeHashRead { started: started.boxed(), hash };
+		self.with_follow(follow, |state| state.code_hash_reads.unbounded_send(read_request))?
+			.ok()?;
+		let code_hash = read.await.ok()?;
 		self.with_follow(follow, |state| {
 			state.code_hashes.insert(block.to_string(), code_hash.clone())
 		});
@@ -257,12 +301,21 @@ impl RuntimeCallClient {
 			return Ok(subscription);
 		};
 		let (answers, cached) = mpsc::unbounded();
-		self.follows.lock().unwrap().insert(id.clone(), Follow::new(answers));
+		let (code_hash_reads, asked) = mpsc::unbounded();
+		self.follows
+			.lock()
+			.unwrap()
+			.insert(id.clone(), Follow::new(answers, code_hash_reads));
 		let events = FollowEvents {
 			node: subscription.stream,
 			cached,
 			client: self.clone(),
 			subscription: id.clone(),
+			code_hash_reads: CodeHashReads {
+				asked,
+				starting: FuturesUnordered::new(),
+				running: HashMap::new(),
+			},
 		};
 		Ok(RawRpcSubscription { stream: Box::pin(events), id: Some(id) })
 	}
@@ -366,6 +419,62 @@ struct FollowEvents {
 	cached: mpsc::UnboundedReceiver<Answer>,
 	client: RuntimeCallClient,
 	subscription: String,
+	code_hash_reads: CodeHashReads,
+}
+
+/// Where the hash a read finds is sent.
+type HashSender = oneshot::Sender<Vec<u8>>;
+
+/// An operation the node runs for a read, with its sender until the hash is
+/// sent.
+type RunningRead = (String, Option<HashSender>);
+
+/// The reads of the runtime code hash on one follow.
+struct CodeHashReads {
+	asked: mpsc::UnboundedReceiver<CodeHashRead>,
+	/// Reads whose request the node has not answered.
+	starting: FuturesUnordered<BoxFuture<'static, Option<RunningRead>>>,
+	/// The operations the node runs, by id.
+	running: HashMap<String, Option<HashSender>>,
+}
+
+impl CodeHashReads {
+	/// Sends the requests asked for and records the operations the node
+	/// started. A node replies to a request before it reports on the
+	/// operation, so this runs before the next event is read.
+	fn start(&mut self, cx: &mut Context<'_>) {
+		while let Poll::Ready(Some(read)) = Pin::new(&mut self.asked).poll_next(cx) {
+			let CodeHashRead { started, hash } = read;
+			self.starting.push(started.map(|id| Some((id?, Some(hash)))).boxed());
+		}
+		while let Poll::Ready(Some(started)) = Pin::new(&mut self.starting).poll_next(cx) {
+			self.running.extend(started);
+		}
+	}
+
+	/// Whether `event` reports on one of these reads, which it then settles.
+	/// An operation that ends without a hash drops its read.
+	fn take(&mut self, event: &RawValue) -> bool {
+		if self.running.is_empty() {
+			return false;
+		}
+		let Ok(StorageEvent { event: kind, operation_id: Some(operation_id), items }) =
+			serde_json::from_str::<StorageEvent>(event.get())
+		else {
+			return false;
+		};
+		let Some(read) = self.running.get_mut(&operation_id) else { return false };
+		if kind != "operationStorageItems" {
+			self.running.remove(&operation_id);
+			return true;
+		}
+		let hash = items.into_iter().find_map(|item| item.hash);
+		let hash = hash.and_then(|hash| hex::decode(hash.trim_start_matches("0x")).ok());
+		if let (Some(hash), Some(read)) = (hash, read.take()) {
+			let _ = read.send(hash);
+		}
+		true
+	}
 }
 
 impl Stream for FollowEvents {
@@ -376,11 +485,20 @@ impl Stream for FollowEvents {
 		if let Poll::Ready(Some(answer)) = Pin::new(&mut this.cached).poll_next(cx) {
 			return Poll::Ready(Some(answer_event(&answer)));
 		}
-		let next = this.node.as_mut().poll_next(cx);
-		if let Poll::Ready(Some(Ok(event))) = &next {
-			this.client.observe(&this.subscription, event);
+		loop {
+			this.code_hash_reads.start(cx);
+			let next = this.node.as_mut().poll_next(cx);
+			if let Poll::Ready(Some(Ok(event))) = &next {
+				// The reply that names the event's operation may have landed
+				// since the reads were last started.
+				this.code_hash_reads.start(cx);
+				if this.code_hash_reads.take(event) {
+					continue;
+				}
+				this.client.observe(&this.subscription, event);
+			}
+			return next;
 		}
-		next
 	}
 }
 

@@ -28,8 +28,9 @@ mod watched_storage;
 mod tests;
 
 pub use codec::StorageEntryName;
-pub use diff::{StorageSnapshot, diffed, value_hash};
-pub use watched_storage::{DecodableAtBlock, RawStorageChanges, WatchedStorage};
+pub use diff::{StorageSnapshot, diffed};
+pub use codec::offline_client;
+pub use watched_storage::{DecodableAtBlock, RawStorageChanges, RuntimeAtBlock, WatchedStorage};
 
 /// Which heads a watch reads at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,8 +105,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 impl dyn WatchedStorage {
 	/// The value of each of `keys` of the entry `address` names, at the
-	/// block `at` of `genesis`, read in one request. An absent entry without
-	/// a default is `None`.
+	/// block `at` of `genesis`. An absent entry without a default is `None`.
 	pub async fn read_entries_at<A>(
 		&self,
 		genesis: H256,
@@ -117,8 +117,8 @@ impl dyn WatchedStorage {
 		A: Address,
 		A::KeyParts: Clone,
 	{
-		let client = self.client_at_finalized_head(genesis).await?;
-		let encoded = codec::encode_storage_keys(address, keys, &client)?;
+		let runtime = self.runtime_at_finalized_head(genesis).await?;
+		let encoded = codec::encode_storage_keys(address, keys, &runtime.metadata)?;
 		let snapshot = self.read_raw_keys_at(genesis, at, encoded).await?;
 		snapshot
 			.value
@@ -152,8 +152,8 @@ impl dyn WatchedStorage {
 		A::KeyParts: Clone + Send + 'static,
 		A::Value: Send + 'static,
 	{
-		let client = self.client_at_finalized_head(genesis).await?;
-		let encoded = codec::encode_storage_keys(&address, &keys, &client)?;
+		let runtime = self.runtime_at_finalized_head(genesis).await?;
+		let encoded = codec::encode_storage_keys(&address, &keys, &runtime.metadata)?;
 		let changes = self.watch_raw_key_changes(genesis, head, encoded).await?;
 		let decoder = EntryChangesDecoder { address, keys };
 		Ok(changes.map(move |raw| decoder.decode_raw_changes(raw?)).boxed())

@@ -10,15 +10,13 @@ use parity_scale_codec::Encode;
 use sp_crypto_hashing::{blake2_128, twox_64, twox_128};
 use subxt::{
 	ArcMetadata,
-	client::{OfflineClientAtBlock, OnlineClientAtBlock},
-	config::SubstrateConfig,
 	storage::dynamic,
 	utils::H256,
 };
 
 use super::{
-	DecodableAtBlock, DecodedEntryChanges, RETRY_DELAY, RawStorageChanges, StorageSnapshot,
-	StorageWatchError, WatchedHead, WatchedStorage,
+	DecodableAtBlock, DecodedEntryChanges, RETRY_DELAY, RawStorageChanges, RuntimeAtBlock,
+	StorageSnapshot, StorageWatchError, WatchedHead, WatchedStorage,
 	codec::{decode_value_or_default, encode_storage_keys},
 	diffed,
 };
@@ -28,7 +26,7 @@ use crate::{
 		tests::{Node, serve},
 	},
 	chain_runtime::{ChainRuntime, RuntimeFailure},
-	host_internal::extrinsic::tests::{bulletin_chain_state, bulletin_metadata},
+	host_internal::extrinsic::tests::bulletin_metadata,
 	time::{ManualTimer, Timer},
 };
 
@@ -36,11 +34,6 @@ const GENESIS: H256 = H256([0xab; 32]);
 
 fn bulletin_fixture_metadata() -> ArcMetadata {
 	ArcMetadata::from(bulletin_metadata())
-}
-
-/// An offline client over the bulletin fixture, for encoding keys.
-fn bulletin_fixture_client() -> OfflineClientAtBlock<SubstrateConfig> {
-	bulletin_chain_state().client_at(0).unwrap()
 }
 
 fn test_block(number: u64) -> HashAndNumber {
@@ -155,7 +148,7 @@ fn keys_encode_as_the_chain_stores_them() {
 	let account = [7u8; 32];
 	let address = dynamic::<([u8; 32],), ()>("System", "Account");
 
-	let encoded = encode_storage_keys(&address, &[(account,)], &bulletin_fixture_client()).unwrap();
+	let encoded = encode_storage_keys(&address, &[(account,)], &bulletin_fixture_metadata()).unwrap();
 
 	let expected =
 		[&twox_128(b"System")[..], &twox_128(b"Account"), &blake2_128(&account), &account].concat();
@@ -166,7 +159,7 @@ fn keys_encode_as_the_chain_stores_them() {
 fn a_key_with_the_wrong_number_of_parts_names_its_position() {
 	let address = dynamic::<(u32, u32), ()>("System", "BlockHash");
 
-	let error = encode_storage_keys(&address, &[(1, 2)], &bulletin_fixture_client()).unwrap_err();
+	let error = encode_storage_keys(&address, &[(1, 2)], &bulletin_fixture_metadata()).unwrap_err();
 
 	let message = error.to_string();
 	assert!(message.starts_with("key 0 of System.BlockHash did not encode: "), "{message}");
@@ -177,7 +170,7 @@ fn a_key_with_the_wrong_number_of_parts_names_its_position() {
 fn an_entry_missing_from_the_metadata_is_incompatible() {
 	let address = dynamic::<(u32,), ()>("System", "NoSuchEntry");
 
-	let error = encode_storage_keys(&address, &[(1,)], &bulletin_fixture_client()).unwrap_err();
+	let error = encode_storage_keys(&address, &[(1,)], &bulletin_fixture_metadata()).unwrap_err();
 
 	std::assert_matches!(error, StorageWatchError::Incompatible { .. }, "{error}");
 }
@@ -275,25 +268,25 @@ impl ScriptedWatchedStorage {
 
 #[async_trait::async_trait]
 impl WatchedStorage for ScriptedWatchedStorage {
-	async fn client_at_finalized_head(
+	async fn runtime_at_finalized_head(
 		&self,
 		genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
 		if self.take_unreachable_open() {
 			return Err(RuntimeFailure::host_failure(
 				"test",
 				"the chain is unreachable".to_owned(),
 			));
 		}
-		self.chain.client_at_finalized_head(genesis).await
+		self.chain.runtime_at_finalized_head(genesis).await
 	}
 
-	async fn client_at(
+	async fn runtime_at(
 		&self,
 		genesis: H256,
 		at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.chain.client_at(genesis, at).await
+	) -> Result<RuntimeAtBlock, RuntimeFailure> {
+		self.chain.runtime_at(genesis, at).await
 	}
 
 	async fn watch_raw_key_changes(
