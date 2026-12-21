@@ -332,13 +332,14 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// for a room that the product never created, ``ChatRoomState/bot`` for a
     /// room that it takes part in as a bot, or ``ChatRoomState/hosted(config:)``
     /// with the configuration of the last `createRoom` of a room that it hosts.
-    /// The core reads it once before each change to a room. The host looks the
-    /// room up among the rooms of the product only, and throws when it cannot
-    /// read its rooms. The default finds the room in ``listRooms()`` and pairs
-    /// a room that the product hosts with ``ChatRoomConfig/hostDefault``. A
-    /// host that serves a Chat Extension v2 request implements `room` with a
-    /// read of one room, because the default reads the whole room list for
-    /// each change to a room.
+    /// The core reads it once before each change to a room, and before a
+    /// posted message, because a room whose product keeps its messages takes
+    /// none. The host looks the room up among the rooms of the product only,
+    /// and throws when it cannot read its rooms. The default finds the room in
+    /// ``listRooms()`` and pairs a room that the product hosts with
+    /// ``ChatRoomConfig/hostDefault``. A host that serves a Chat Extension v2
+    /// request implements `room` with a read of one room, because the default
+    /// reads the whole room list for each change to a room.
     func room(roomId: String) async throws -> ChatRoomState
 
     /// Replace the name, description, icon and empty-room text of a room, and

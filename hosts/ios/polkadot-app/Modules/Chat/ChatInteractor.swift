@@ -138,11 +138,18 @@ private extension ChatInteractor {
                     return
                 }
 
-                for try await messages in messageSeq {
+                for try await feed in messageSeq {
                     guard !Task.isCancelled else { return }
                     let hadMessages = await self?.state.model?.allMessages.isEmpty == false
 
-                    guard let model = await self?.state.onMessagesUpdate(messages) else {
+                    guard let model = await self?.state.onMessagesUpdate(
+                        feed.messages,
+                        paging: feed.paging,
+                        replyPreviews: feed.replyPreviews,
+                        keptByProduct: feed.keptByProduct,
+                        isReady: feed.isReady,
+                        unseenReactionTargets: feed.unseenReactionTargets
+                    ) else {
                         return
                     }
 
@@ -243,8 +250,8 @@ extension ChatInteractor: ChatInteractorInputProtocol {
                 try await self.engine.sendUserMessage(with: content)
             } catch ProductRoomStoreError.unknownMessage where replyToMessageId != nil {
                 await presenter?.didFailSendForUnavailableQuote(text: text ?? "")
-            } catch let error as ProductRoomStoreError where error.keptNothingOfUserWrite {
-                await presenter?.didFailSendBeforeStored(text: text ?? "", replyToMessageId: replyToMessageId)
+            } catch let error as ProductRoomStoreError where error.keptNothingOfUserWrite || error == .outcomeUnknown {
+                await presenter?.didFailSend(error, text: text ?? "", replyToMessageId: replyToMessageId)
             } catch {
                 self.logger.error("\(error)")
             }
@@ -291,6 +298,10 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     }
 
     private func performReactionToggle(messageId: String, emoji: String) async {
+        guard await !engine.toggleProductKeptReaction(messageId: messageId, emoji: emoji) else {
+            return
+        }
+
         do {
             let userOrigin = Chat.LocalMessage.Origin.user
 
@@ -361,8 +372,8 @@ extension ChatInteractor: ChatInteractorInputProtocol {
 
                 // Send to peer
                 try await engine.sendUserMessage(with: .edited(editedContent))
-            } catch let error as ProductRoomStoreError where error.keptNothingOfUserWrite {
-                await presenter?.didFailEditBeforeStored(messageId: messageId, text: newText)
+            } catch let error as ProductRoomStoreError where error.keptNothingOfUserWrite || error == .outcomeUnknown {
+                await presenter?.didFailEdit(error, messageId: messageId, text: newText)
             } catch {
                 logger.error("\(error)")
             }

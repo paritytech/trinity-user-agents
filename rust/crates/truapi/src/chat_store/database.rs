@@ -16,10 +16,9 @@ use crate::{
 	store::{Db, DbConfig, DbError, DbLocation},
 };
 
-/// What this store keeps of a room configuration. The mobile hosts refuse a
-/// configuration other than the default, so the store refuses it too.
-pub const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
-	ChatHostRoomSupport { product_source: false, reaction_details: false };
+/// The native hosts page product rooms but do not show who reacted.
+const CHAT_HOST_SUPPORT: ChatHostRoomSupport =
+	ChatHostRoomSupport { product_source: true, reaction_details: false };
 
 /// Check that a reader can query ownership and badge information.
 pub fn validate_room_schema(conn: &Connection) -> Result<(), ChatStoreError> {
@@ -50,14 +49,10 @@ impl SqliteChatStore {
 		let db = Db::open(config).await?;
 		db.read_interactive(validate_room_schema).await?;
 		Ok(Self {
-			shared: Arc::new(Shared {
-				db,
-				user_actions: Mutex::default(),
-				declarations: Mutex::default(),
-				refusals: Mutex::default(),
-			}),
+			shared: Arc::new(Shared { db, routes: Mutex::default(), refusals: Mutex::default() }),
 			worker_owner: None,
 			user_action_order: Arc::default(),
+			room_support: CHAT_HOST_SUPPORT,
 		})
 	}
 

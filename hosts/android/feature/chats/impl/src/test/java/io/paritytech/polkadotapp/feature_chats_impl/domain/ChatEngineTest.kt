@@ -43,6 +43,7 @@ import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageBody
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatRoom
 import uniffi.truapi.NativeChatSendRoute
 import uniffi.truapi.NativeChatSentMessage
 import uniffi.truapi.NativeChatStore
@@ -254,6 +255,7 @@ class ChatEngineTest {
         val engine = engine(RustProductChatReader(access))
 
         init {
+            coEvery { store.room(product, "room") } returns mockk<NativeChatRoom> { every { config.productSource } returns false }
             coEvery { store.appendUserMessage(product, "room", any(), any(), null, any()) } coAnswers {
                 val id = arg<String>(2)
                 val content = arg<ChatMessageBody>(3)

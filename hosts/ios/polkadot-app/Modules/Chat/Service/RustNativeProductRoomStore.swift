@@ -157,7 +157,7 @@ extension RustNativeProductRoomStore {
             throw ProductRoomStoreError.unknownRoom(roomId)
         } catch ChatStoreError.UnknownMessage {
             throw ProductRoomStoreError.unknownMessage
-        } catch ChatStoreError.NotConfigured {
+        } catch ChatStoreError.NotConfigured, ChatStoreError.ProductStoredRoom {
             throw ProductRoomStoreError.notSent
         }
         let message = Self.localMessage(
@@ -191,7 +191,7 @@ extension RustNativeProductRoomStore {
             throw ProductRoomStoreError.unknownRoom(roomId)
         } catch ChatStoreError.UnknownMessage {
             throw ProductRoomStoreError.unknownMessage
-        } catch ChatStoreError.NotConfigured {
+        } catch ChatStoreError.NotConfigured, ChatStoreError.ProductStoredRoom {
             throw ProductRoomStoreError.notSent
         }
     }

@@ -136,6 +136,15 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 					.transpose()?
 					.filter(|alt| !alt.is_empty())
 					.filter(|_| matches!(request.payload, latest::ChatMessageContent::Custom(_)));
+				let room = platform
+					.chat_room(&self.connection.product, request.room_id.clone())
+					.await
+					.map_err(room_host_error)?;
+				// A room whose product keeps its messages takes them through
+				// `update_feed`, so it takes no posted message.
+				if matches!(room, ChatRoomState::Hosted { config } if config.product_source) {
+					return Err(CallError::Denied);
+				}
 				platform
 					.post_chat_message(&self.connection.product, request)
 					.await
@@ -348,12 +357,13 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|request| async move {
 				let platform = self.connection.chat_platform()?;
-				// Capture the room's declaration before reading the room: a
-				// declaration during the read ends this registration, and the
-				// product registers the new declaration itself.
-				let declaration = check_chat_identifier("roomId", &request.room_id)
+				// Capture the room's declaration and the signing session before
+				// reading the room: a declaration, sign-out or new sign-in
+				// during the read ends this registration, and the product
+				// registers again itself.
+				let scope = check_chat_identifier("roomId", &request.room_id)
 					.ok()
-					.and_then(|room_id| self.connection.chat_room_declaration(&room_id));
+					.and_then(|room_id| self.connection.chat_registration_scope(&room_id));
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				match room {
 					ChatRoomState::Hosted { .. } => {},
@@ -368,7 +378,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 						));
 					},
 				}
-				self.connection.register_chat_user_actions(&room_id, declaration).await
+				self.connection.register_chat_user_actions(&room_id, scope).await
 			})
 			.await
 	}

@@ -1,18 +1,65 @@
 //! Installation, Worker links and registration.
 
+use core::{future::Future, pin::pin};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use truapi::{CallError, CancellationToken, ProductId, latest};
+use futures::{future, future::Either};
+use tokio::sync::Notify;
+use truapi::{CallError, ProductId, latest};
 
-use super::{ChatUserActionLink, ChatUserActions, Installed, WorkerLink, queue};
+use super::{
+	ChatUserActionLink, ChatUserActions, Installed, ProductRoomRoute, QueuedAction, WorkerLink,
+	queue,
+};
 use crate::{
 	Spawner,
-	chat_store::{SqliteChatStore, UserActionRegistration, UserActionSink},
-	host_internal::chat_store::UserActionStore,
+	chat_store::{ProductRoomRoutes, SqliteChatStore, UserActionRegistration, UserActionSink},
+	host_internal::chat_store::{ProductRequestOrigin, RegistrationScope, UserActionStore},
 	host_logic::session::SessionState,
 	runtime::RuntimeServices,
 	time::Timer,
 };
+
+impl WorkerLink {
+	/// Select a ready Worker for a room that the product stores.
+	///
+	/// Use the registered connection if ready, otherwise the latest ready connection.
+	pub fn product_room(workers: &[Self], preferred: Option<u64>) -> Option<&Self> {
+		let mut ready = workers.iter().rev().filter(|worker| worker.product_rooms_ready);
+		let latest = ready.next()?;
+		Some(ready.find(|worker| Some(worker.connection) == preferred).unwrap_or(latest))
+	}
+}
+
+impl Installed {
+	pub fn current(&self) -> bool {
+		self.store.owns_user_actions(self.owner)
+	}
+
+	pub async fn while_current<T>(&self, request: impl Future<Output = T>) -> Option<T> {
+		if !self.current() {
+			return None;
+		}
+		match future::select(self.retired.cancelled(), pin!(request)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => self.current().then_some(answer),
+		}
+	}
+
+	pub async fn while_query<T>(
+		&self,
+		origin: &ProductRequestOrigin,
+		request: impl Future<Output = T>,
+	) -> Option<T> {
+		let current = self.while_current(request);
+		let ended = future::select(origin.session.cancelled(), origin.declaration.cancelled());
+		match future::select(ended, pin!(current)).await {
+			Either::Left(_) => None,
+			Either::Right((answer, _)) => answer
+				.filter(|_| !origin.session.is_cancelled() && !origin.declaration.is_cancelled()),
+		}
+	}
+}
 
 impl ChatUserActions {
 	/// No store yet: every registration answers `Unsupported`. `timer` bounds
@@ -24,6 +71,7 @@ impl ChatUserActions {
 			timer,
 			installed: OnceLock::new(),
 			links: Mutex::default(),
+			link_changes: Notify::new(),
 			queues: Mutex::default(),
 		}
 	}
@@ -44,13 +92,21 @@ impl ChatUserActions {
 			// refuse.
 			let sink: UserActionSink = Box::new(move |action| match this.upgrade() {
 				Some(this) => {
-					queue::enqueue(this, action);
+					queue::enqueue(this, action.product_id.clone(), QueuedAction::Stored(action));
 					None
 				},
 				None => Some(action),
 			});
-			let owner = store.install_user_actions(sink, session);
-			Installed { store, owner }
+			let actions = Arc::downgrade(self);
+			let rooms = ProductRoomRoutes::new(
+				session.clone(),
+				Box::new(move |session| {
+					Arc::new(ProductRoomRoute { actions: actions.clone(), session })
+				}),
+			);
+			let retired = rooms.retired().clone();
+			let owner = store.install_user_actions(sink, session, rooms);
+			Installed { store, owner, retired }
 		});
 		installed_now
 	}
@@ -70,20 +126,20 @@ impl ChatUserActions {
 		}
 	}
 
-	/// The current declaration of `room_id` of `product_id`, for a
-	/// registration to capture before it reads the room. `None` without a
-	/// store that sends user actions.
-	pub fn room_declaration(
+	/// The current declaration of `room_id` of `product_id` and the signing
+	/// session, for a registration to capture before it reads the room.
+	/// `None` without a store that sends user actions.
+	pub fn registration_scope(
 		&self,
 		product_id: &ProductId,
 		room_id: &str,
-	) -> Option<Arc<CancellationToken>> {
-		Some(self.installed.get()?.store.room_declaration(product_id, room_id))
+	) -> Option<RegistrationScope> {
+		Some(self.installed.get()?.store.registration_scope(product_id, room_id))
 	}
 
 	/// Register `room_id` of `product_id` for user actions, for the Worker
-	/// connection `connection` that asked, while `declaration` of the room
-	/// lasts.
+	/// connection `connection` that asked, while the room declaration and
+	/// the signing session in `scope` last.
 	///
 	/// The connection that registered a room last takes its actions. A host
 	/// without a store that sends user actions answers `Unsupported`, and so
@@ -92,15 +148,15 @@ impl ChatUserActions {
 	/// registered would hold its actions for no one. A Worker that
 	/// disconnects before its registration commits also registers nothing,
 	/// even when the caller stopped waiting, and so does a registration whose
-	/// declaration of the room ended.
+	/// declaration of the room or signing session ended.
 	pub async fn register(
 		self: &Arc<Self>,
 		product_id: &ProductId,
 		connection: u64,
 		room_id: &str,
-		declaration: Option<Arc<CancellationToken>>,
+		scope: Option<RegistrationScope>,
 	) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
-		let (Some(installed), Some(declaration)) = (self.installed.get(), declaration) else {
+		let (Some(installed), Some(scope)) = (self.installed.get(), scope) else {
 			return Err(CallError::Unsupported);
 		};
 		let actions = self.clone();
@@ -110,7 +166,7 @@ impl ChatUserActions {
 			.register_worker(
 				product_id,
 				room_id,
-				declaration,
+				scope,
 				installed.owner,
 				Some(connection),
 				move || actions.is_linked(&product, connection),
@@ -129,8 +185,27 @@ impl ChatUserActions {
 	/// Send the actions of `product_id` through the Worker connection
 	/// `connection` once it registers their room.
 	pub fn link(&self, product_id: &ProductId, connection: u64, link: Arc<dyn ChatUserActionLink>) {
-		let worker = WorkerLink { connection, link };
+		let worker = WorkerLink { connection, link, product_rooms_ready: false };
 		self.lock_links().entry(product_id.clone()).or_default().push(worker);
+	}
+
+	/// Allow product-room calls after the Worker is ready. A report arriving
+	/// after unlink cannot bring a disconnected socket back.
+	pub fn product_rooms_ready(
+		&self,
+		product_id: &ProductId,
+		connections: impl IntoIterator<Item = u64>,
+	) {
+		let mut links = self.lock_links();
+		let Some(workers) = links.get_mut(product_id) else { return };
+		for connection in connections {
+			if let Some(worker) = workers.iter_mut().find(|worker| worker.connection == connection)
+			{
+				worker.product_rooms_ready = true;
+			}
+		}
+		drop(links);
+		self.link_changes.notify_waiters();
 	}
 
 	/// Stop sending through the Worker connection `connection`, which ended.

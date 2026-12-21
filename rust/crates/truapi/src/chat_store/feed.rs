@@ -1,12 +1,14 @@
 //! Feed decisions and writes in one transaction.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use truapi::latest::{ChatFeedUpdate, ChatMessage, GenericError, HostChatUpdateFeedRequest};
+use truapi::latest::{
+	ChatFeedUpdate, ChatMessage, GenericError, HostChatUpdateFeedError, HostChatUpdateFeedRequest,
+};
 
-use super::{ChatStoreError, RoomRow, SqliteChatStore, dao, database, error};
+use super::{ChatStoreError, ProductRoomKey, RoomRow, SqliteChatStore, dao, database, error};
 use crate::{
 	ProductId,
-	host_internal::chat_store::PreparedChatFeedUpdateExt,
+	host_internal::chat_store::{PreparedChatFeedUpdateExt, UserActionStore},
 	host_logic::{
 		chat_rooms,
 		chat_rooms::{
@@ -26,30 +28,51 @@ impl SqliteChatStore {
 	) -> Result<ChatFeedOutcome, GenericError> {
 		let product_id = product.product_id.clone();
 		let HostChatUpdateFeedRequest { room_id, update } = request;
-		self.write(move |conn| {
-			let prepared = chat_rooms::prepare_chat_feed_update(update);
-			let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
-			match chat_rooms::chat_feed_decision(&prepared, snapshot.as_ref()) {
-				Err(_) => Err(ChatStoreError::InvalidData {
-					reason: format!(
-						"the store read messages that room {room_id} was not asked for"
-					),
-				}),
-				Ok(ChatFeedDecision::Refuse { error }) => Ok(ChatFeedOutcome::Refused { error }),
-				Ok(ChatFeedDecision::Apply { write: ChatFeedWrite::Nothing }) => {
-					Ok(ChatFeedOutcome::Applied)
-				},
-				Ok(ChatFeedDecision::Apply { write }) => {
-					let room = dao::load_room(conn, &product_id, &room_id)?
-						.ok_or(ChatStoreError::UnknownRoom)?;
-					apply_feed_write(conn, &room, write, prepared.update())?;
-					database::bump_revision(conn)?;
-					Ok(ChatFeedOutcome::Applied)
-				},
-			}
-		})
-		.await
-		.map_err(error::store_error)
+		let rooms = self.product_rooms();
+		let declaration = self.product_declaration(&product_id, &room_id);
+		let _order = self.user_action_order.lock().await;
+		if declaration.is_cancelled() || rooms.ended() {
+			return Ok(ChatFeedOutcome::Refused { error: HostChatUpdateFeedError::UnknownRoom });
+		}
+		let key = ProductRoomKey { product_id: product_id.clone(), room_id: room_id.clone() };
+		let (outcome, product_kept) = self
+			.write(move |conn| {
+				let prepared = chat_rooms::prepare_chat_feed_update(update);
+				let snapshot = read_feed_snapshot(conn, &product_id, &room_id, prepared.read())?;
+				// The product keeps the messages of this room: the update goes
+				// to its open screens, never to the database.
+				let product_kept = snapshot
+					.as_ref()
+					.is_some_and(|room| !room.persist)
+					.then(|| prepared.update().clone());
+				let outcome = match chat_rooms::chat_feed_decision(&prepared, snapshot.as_ref()) {
+					Err(_) => {
+						return Err(ChatStoreError::InvalidData {
+							reason: format!(
+								"the store read messages that room {room_id} was not asked for"
+							),
+						});
+					},
+					Ok(ChatFeedDecision::Refuse { error }) => ChatFeedOutcome::Refused { error },
+					Ok(ChatFeedDecision::Apply { write: ChatFeedWrite::Nothing }) => {
+						ChatFeedOutcome::Applied
+					},
+					Ok(ChatFeedDecision::Apply { write }) => {
+						let room = dao::load_room(conn, &product_id, &room_id)?
+							.ok_or(ChatStoreError::UnknownRoom)?;
+						apply_feed_write(conn, &room, write, prepared.update())?;
+						database::bump_revision(conn)?;
+						ChatFeedOutcome::Applied
+					},
+				};
+				Ok((outcome, product_kept))
+			})
+			.await
+			.map_err(error::store_error)?;
+		if let (ChatFeedOutcome::Applied, Some(update)) = (&outcome, product_kept) {
+			rooms.publish_feed(&key, update);
+		}
+		Ok(outcome)
 	}
 }
 

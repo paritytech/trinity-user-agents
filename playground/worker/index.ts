@@ -22,17 +22,26 @@ import {
 } from "./diagnosis";
 import { HOST_STORE_FOOTER_TYPE, HostStoreTest } from "./host-store-test";
 import { servePocket } from "./pocket";
-import { relayPeerLink } from "./relay-peer-link";
+import { ProductKeptRoom } from "./product-kept-room";
+import { peerChannel, relayPeerLink } from "./relay-peer-link";
 import { UserActionsRoom } from "./user-actions-room";
 
 // Set by the worker bundle build to the commit it was built from.
 declare const __PLAYGROUND_REVISION__: string | undefined;
 // Set by a development worker build to the relay its conversation room uses.
 declare const __PLAYGROUND_PEER_RELAY__: string | undefined;
+// Set by a development worker build to who keeps the messages of its
+// conversation room: `product` for the worker, anything else for the host.
+declare const __PLAYGROUND_PEER_STORE__: string | undefined;
 const PEER_RELAY_URL =
   typeof __PLAYGROUND_PEER_RELAY__ === "string"
     ? __PLAYGROUND_PEER_RELAY__
     : "";
+const PEER_STORE =
+  typeof __PLAYGROUND_PEER_STORE__ === "string" &&
+  __PLAYGROUND_PEER_STORE__ === "product"
+    ? "product"
+    : "host";
 
 const ROOM_ID_SOURCE = "truapi-playground";
 const ROOM_NAME = "TrUAPI Playground";
@@ -172,6 +181,18 @@ if (PEER_RELAY_URL) {
 
 async function startConversation(): Promise<void> {
   await playgroundRoom;
+  if (PEER_STORE === "product") {
+    const conversation = new ProductKeptRoom({
+      chat,
+      peer: relayPeerLink(peerChannel(PEER_RELAY_URL, "product")),
+    });
+    if ((await conversation.start()) === "unsupported") {
+      console.warn(
+        "product conversation room: the host does not show rooms whose product keeps their messages",
+      );
+    }
+    return;
+  }
   const conversation = new UserActionsRoom({
     chat,
     peer: relayPeerLink(PEER_RELAY_URL),

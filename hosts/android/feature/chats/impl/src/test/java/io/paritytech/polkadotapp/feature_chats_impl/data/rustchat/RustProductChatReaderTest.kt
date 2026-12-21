@@ -12,6 +12,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigi
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.productChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageRefusedError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatMessageSearchHit
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,7 @@ import uniffi.truapi.ImportedChatReaction
 import uniffi.truapi.ImportedProductRoom
 import uniffi.truapi.LegacyRoomOwnership
 import uniffi.truapi.NativeChatMessage
+import uniffi.truapi.NativeChatRoom
 import uniffi.truapi.NativeChatStore
 import uniffi.truapi.ProductId
 import uniffi.truapi.openChatStore
@@ -379,6 +381,25 @@ class RustProductChatReaderTest {
         val access = mockk<ProductChatStoreAccess> { coEvery { awaitStore() } returns null }
 
         assertEquals(MessageNotSentError::class to MessageNotSentError::class, sendAndEdit(access))
+    }
+
+    // No screen has the room open, so the product never received the text. It must read as refused so the screen
+    // gives the text back, while a room the store keeps still goes on to the store.
+    @Test
+    fun `a message or edit no open screen could send is refused, and a room the store keeps is not touched`() = runTest {
+        val store = mockk<NativeChatStore>()
+        coEvery { store.room(productId, roomId) } returns mockk<NativeChatRoom> { every { config.productSource } returns true }
+        val reader = RustProductChatReader(FakeAccess(store))
+        val ref = checkNotNull(reader.ref(chatId))
+
+        val send = runCatching { reader.sendToProductKeptRoom(ref, "hello", replyTo = null) }
+        val edit = runCatching { reader.editInProductKeptRoom(ref, "user-1", "second") }
+        coEvery { store.room(productId, roomId) } returns mockk<NativeChatRoom> { every { config.productSource } returns false }
+
+        assertEquals(
+            Triple(MessageRefusedError::class, MessageRefusedError::class, false),
+            Triple(send.exceptionOrNull()?.let { it::class }, edit.exceptionOrNull()?.let { it::class }, reader.sendToProductKeptRoom(ref, "hello", null)),
+        )
     }
 
     private suspend fun sendAndEdit(access: ProductChatStoreAccess): Pair<KClass<*>?, KClass<*>?> {

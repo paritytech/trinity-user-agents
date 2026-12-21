@@ -58,11 +58,7 @@ extension ChatPresenter: ChatPresenterProtocol {
     }
 
     func send(text: String, replyToMessageId: String? = nil) {
-        interactor.send(
-            text: text,
-            attachments: nil,
-            replyToMessageId: replyToMessageId
-        )
+        interactor.send(text: text, attachments: nil, replyToMessageId: replyToMessageId)
     }
 
     func sendEdit(messageId: String, newText: String) {
@@ -185,6 +181,9 @@ private extension ChatPresenter {
             edit: { [weak self] messageId in
                 self?.handleEditAction(for: messageId)
             },
+            delete: { [weak self] messageId in
+                self?.interactor.deleteMessage(messageId: messageId)
+            },
             toggleReaction: { [weak self] messageId, emoji in
                 self?.interactor.toggleReaction(messageId: messageId, emoji: emoji)
             },
@@ -232,12 +231,13 @@ private extension ChatPresenter {
             }
         )
 
-        let viewModel = viewModelFactory.viewModel(
+        var viewModel = viewModelFactory.viewModel(
             model: listModel,
             metadata: metadata,
             actions: contextActions,
             footerConfiguration: footer
         )
+        viewModel.paging = ChatViewLayout.ViewModel.Paging(paging: listModel.paging)
         view?.didReceive(viewModel: viewModel)
     }
 

@@ -8,8 +8,16 @@
 //! Worker has registered the room. The verdict on each answer goes back to the
 //! store.
 //!
+//! A room whose product keeps its messages needs no registration: since v0.2,
+//! declaring it with `product_source` means the product answers its user
+//! actions and pages, so a product built before `register_user_actions` keeps
+//! working. The open screen of the room hands its actions to the same queue.
+//! They, its pages and its reaction queries go to the Worker that registered
+//! the room, else the product's latest ready Worker. The answer goes back to the
+//! screen, and the store keeps nothing of it.
+//!
 //! One runtime at a time owns the store's user actions: the one that installed
-//! itself last, until it stops. A room takes the user-action route only while
+//! itself last, until it stops. A host-stored room takes the user-action route while
 //! the owner that registered it holds the store, so a runtime that replaces
 //! another takes a room once its own Worker registers the room again, and an
 //! action never reaches a Worker of the runtime it replaced. The replaced
@@ -20,6 +28,7 @@
 //! still moves on; an edit or a reaction whose answer is lost stays. The log
 //! names the outcome, never what the user wrote.
 
+mod product_rooms;
 mod queue;
 mod workers;
 
@@ -30,21 +39,31 @@ use std::{
 };
 
 use futures::{
+	channel::oneshot,
 	future,
 	future::{BoxFuture, Either},
 };
+use tokio::sync::Notify;
+use tracing::warn;
 use truapi::{CallError, CancellationToken, ProductId, latest};
 
 use crate::{
 	Spawner,
-	chat_store::{PendingChatUserAction, SqliteChatStore},
-	runtime::RuntimeServices,
+	chat_store::{PendingChatUserAction, ProductRoomActionAnswer, SqliteChatStore},
+	host_internal::chat_store::ProductRequestOrigin,
+	platform::ChatFieldError,
+	runtime::{RuntimeServices, WorkerHold},
 	time::Timer,
 };
 
-/// How long an action waits for a Worker of its product that registered its
-/// room. An action no Worker takes in that time was never sent.
+/// How long an action waits for a Worker of its product that can take it:
+/// the one that registered its room, or for a room the product keeps, any.
+/// An action no Worker takes in that time was never sent.
 const WORKER_READY_LIMIT: Duration = Duration::from_secs(30);
+
+const SEND_LIMIT: Duration = Duration::from_secs(30);
+
+const ACTION_LIMIT: Duration = Duration::from_secs(10);
 
 /// Sends user actions to one product Worker.
 pub trait ChatUserActionLink: Send + Sync {
@@ -61,6 +80,27 @@ pub trait ChatUserActionLink: Send + Sync {
 			CallError<latest::ProductChatUserActionError>,
 		>,
 	>;
+
+	/// Ask the Worker for one page of a room its product keeps, and await its
+	/// one answer.
+	fn messages_query(
+		&self,
+		request: latest::ProductChatMessagesQueryRequest,
+		session: CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatMessagesQueryResponse, CallError<latest::ProductChatQueryError>>,
+	>;
+
+	/// Ask the Worker who reacted to one message, and await its one answer.
+	fn reactions_query(
+		&self,
+		request: latest::ProductChatReactionsQueryRequest,
+		session: CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
+	>;
 }
 
 /// The user actions of every product, on their way to the product Workers.
@@ -71,9 +111,10 @@ pub struct ChatUserActions {
 	installed: OnceLock<Installed>,
 	/// Live connections by product. The store selects the registered one.
 	links: Mutex<HashMap<ProductId, Vec<WorkerLink>>>,
+	link_changes: Notify,
 	/// The actions of each product not yet sent, in the order the user made
 	/// them. A product has an entry while a task sends its actions.
-	queues: Mutex<HashMap<ProductId, VecDeque<PendingChatUserAction>>>,
+	queues: Mutex<HashMap<ProductId, VecDeque<QueuedAction>>>,
 }
 
 /// The store whose user actions this runtime sends, and its ownership of
@@ -81,12 +122,39 @@ pub struct ChatUserActions {
 struct Installed {
 	store: Arc<SqliteChatStore>,
 	owner: i64,
+	retired: CancellationToken,
 }
 
 /// The Worker connection of one product.
 struct WorkerLink {
 	connection: u64,
 	link: Arc<dyn ChatUserActionLink>,
+	product_rooms_ready: bool,
+}
+
+/// One action of the user on its way to a product.
+enum QueuedAction {
+	/// An action the store made in a room the host stores. Its verdict goes
+	/// back to the store.
+	Stored(PendingChatUserAction),
+	/// An action in a room the product stores. Its answer goes back to the
+	/// screen that sent it.
+	ProductRoom(ProductRoomAction),
+}
+
+struct ProductRoomAction {
+	origin: ProductRequestOrigin,
+	/// The configuration generation of the room when the user acted.
+	generation: u32,
+	request: latest::ProductChatUserActionRequest,
+	answer: oneshot::Sender<ProductRoomActionAnswer>,
+}
+
+/// Reaches the products of the rooms that keep their messages, through the
+/// same Workers and the same order of actions as the rooms the host stores.
+struct ProductRoomRoute {
+	actions: Weak<ChatUserActions>,
+	session: CancellationToken,
 }
 
 impl ChatUserActions {
@@ -106,6 +174,22 @@ impl ChatUserActions {
 			.expect("an action reaches the queue only from an installed store")
 	}
 
+	/// Keep the Worker of `product_id` up while the result is held.
+	fn hold(&self, product_id: &ProductId) -> Option<WorkerHold> {
+		let services = self.services.upgrade()?;
+		WorkerHold::acquire(&services, product_id)
+			.inspect_err(|error| warn!(%error, "chat user action for an unserved product"))
+			.ok()
+	}
+
+	/// The HOP nodes a media item of a product message may name.
+	fn hop_nodes(&self) -> Vec<String> {
+		self.services
+			.upgrade()
+			.map(|services| services.stack().hop_nodes().to_vec())
+			.unwrap_or_default()
+	}
+
 	/// `future`'s output, or `None` once `limit` passed on the timer first.
 	async fn within<T>(&self, limit: Duration, future: impl Future<Output = T>) -> Option<T> {
 		match future::select(pin!(future), self.timer.sleep(limit)).await {
@@ -115,9 +199,13 @@ impl ChatUserActions {
 	}
 }
 
-/// How long the core waits for the answer to one action before it treats the
-/// outcome as unknown.
-const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+fn answer_timed_out<E>() -> CallError<E> {
+	CallError::HostFailure { reason: "the product did not answer in time".to_owned() }
+}
+
+fn malformed<E>(error: ChatFieldError) -> CallError<E> {
+	CallError::MalformedFrame { reason: error.to_string() }
+}
 
 #[cfg(test)]
 mod tests;

@@ -11,9 +11,30 @@
     private let workerURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .appendingPathComponent("../../../../playground/out/worker/index.js").standardizedFileURL
+    private let peerWorkerURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("../../../../playground/.next/product-worker/index.js").standardizedFileURL
 
     @MainActor
     struct HostStoredRoomWorkerTests {
+        @Test(.enabled(if: ProcessInfo.processInfo.environment["PLAYGROUND_PRODUCT_PEERS"] == "1"), .timeLimit(.minutes(1)))
+        func productRoomRoundTrip() async throws {
+            let worker = try String(contentsOf: peerWorkerURL, encoding: .utf8)
+            let sender = try await WorkerRun.peer(seed: 7)
+            let receiver = try await WorkerRun.peer(seed: 8)
+            do {
+                try await sender.start(script: worker)
+                try await receiver.start(script: worker)
+                try await sender.exchangeMessages(with: receiver)
+            } catch {
+                await receiver.stop()
+                await sender.stop()
+                throw error
+            }
+            await receiver.stop()
+            await sender.stop()
+        }
+
         @Test(.timeLimit(.minutes(1)))
         func playgroundRoundTrip() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -68,13 +89,13 @@
 
         init(
             product: ProductId, provider: ProductChatStoreProvider, store: RustNativeProductRoomStore,
-            directory: URL, facade: UserDataStorageTestFacade
+            directory: URL, facade: UserDataStorageTestFacade, seed: UInt8 = 7
         ) throws {
             self.product = product
             self.store = store
             self.provider = provider
             self.facade = facade
-            let secret = Data(repeating: 7, count: 32)
+            let secret = Data(repeating: seed, count: 32)
             let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
                 secret: secret, liteUsername: nil, databaseDirectory: directory.path,
                 deviceEncryptionKey: nil, materialsEnabled: false
@@ -173,13 +194,13 @@
             let stream = try await engine.subscribe()
             var iterator = stream.makeAsyncIterator()
             let snapshot = try await iterator.next()
-            let before = try #require(snapshot).count
+            let before = try #require(snapshot).messages.count
             let screen = Task { try await iterator.next() }
             defer { screen.cancel() }
             try await engine.sendUserMessage(with: content)
             if target != nil {
                 let refreshed = try await screen.value
-                #expect(refreshed?.contains { $0.content == content } == true)
+                #expect(refreshed?.messages.contains { $0.content == content } == true)
             }
             screen.cancel()
             for _ in 0 ..< 200 {
@@ -290,6 +311,62 @@
             #expect(fresh.roomMetadata?.placeholder == nil)
             #expect(fresh.roomFooter == .textInput)
             #expect(try await messages(#require(fresh.chatId.roomId)).isEmpty)
+        }
+    }
+
+    private extension WorkerRun {
+        static func peer(seed: UInt8) async throws -> WorkerRun {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let facade = UserDataStorageTestFacade()
+            let provider = ProductChatStoreProvider(
+                makeStore: {
+                    try RustNativeProductRoomStore(handle: openChatStore(path: directory.appendingPathComponent("chat.sqlite3").path))
+                },
+                importer: LegacyProductRoomImporter(databaseService: facade.databaseService)
+            )
+            let store = try await provider.prepare().store
+            return try WorkerRun(
+                product: ProductId("test-\(UUID().uuidString.lowercased()).testnet"), provider: provider,
+                store: store, directory: directory, facade: facade, seed: seed
+            )
+        }
+
+        func conversation() async throws -> ProductKeptRoom {
+            let name = "TrUAPI Playground · product conversation"
+            for _ in 0 ..< 250 {
+                let rooms = try await store.roomModels(productId: product.rawValue)
+                if let id = rooms.first(where: { $0.roomMetadata?.name == name })?.chatId.roomId {
+                    let opened = try await store.openProductKeptRoom(productId: product.rawValue, roomId: id)
+                    let room = try #require(opened)
+                    let initial = await room.windows.first { $0.readiness == .ready }
+                    try #require(initial?.messages.isEmpty == true)
+                    return room
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw ChatEngineError.missingChat
+        }
+
+        func exchangeMessages(with peer: WorkerRun) async throws {
+            let left = try await conversation()
+            defer { left.close() }
+            let right = try await peer.conversation()
+            defer { right.close() }
+            let sent = await left.send(text: "original", replyTo: nil)
+            try #require(sent == .done)
+            let incoming = await right.windows.first { $0.messages.count == 1 }
+            let message = try #require(incoming?.messages.first)
+            #expect(message.unread)
+            right.markSeen([message.message.messageId])
+            let read = await left.windows.first { $0.messages.first?.message.status == .read }
+            #expect(read?.messages.first?.message.messageId == message.message.messageId)
+            let replied = await right.send(text: "reply", replyTo: message.message.messageId)
+            try #require(replied == .done)
+            let reply = await left.windows.first { $0.messages.count == 2 }
+            #expect(reply?.messages.last?.message.reply?.messageId == message.message.messageId)
+            #expect(try await messages(left.ref.roomId).isEmpty)
+            #expect(try await peer.messages(right.ref.roomId).isEmpty)
         }
     }
 

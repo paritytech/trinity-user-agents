@@ -224,6 +224,9 @@ data class ReplyPreview(
         data class Video(val thumbnailUri: Uri?, val caption: String?) : Content
         data class File(val fileName: String, val caption: String?) : Content
         data class Payment(val amount: TokenAmountModel, val direction: ChatMessageUiModel.Direction) : Content
+
+        /** The room does not hold the quoted message and its product gave no quote: it no longer has the message. */
+        data object Unavailable : Content
     }
 }
 
@@ -287,6 +290,7 @@ sealed interface MessageAction {
     data class ShowReactionDetails(val message: ChatMessageUiModel) : MessageAction
     data class ReplyPreviewTap(val messageId: ChatMessageId) : MessageAction
     data class ViewEditHistory(val message: ChatMessageUiModel) : MessageAction
+    data class Delete(val message: ChatMessageUiModel) : MessageAction
     data class ReclaimPayment(val message: ChatMessageUiModel.CoinagePayment) : MessageAction
     data object DismissActionMenu : MessageAction
 }
@@ -296,4 +300,5 @@ sealed interface AllowedMessageMenuAction {
     data class Copy(val text: String) : AllowedMessageMenuAction
     data class Edit(val text: String) : AllowedMessageMenuAction
     data object ViewEditHistory : AllowedMessageMenuAction
+    data object Delete : AllowedMessageMenuAction
 }

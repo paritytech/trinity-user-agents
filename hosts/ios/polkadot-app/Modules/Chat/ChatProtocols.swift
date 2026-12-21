@@ -13,6 +13,10 @@ protocol ChatViewProtocol: ControllerBackedProtocol {
     func showReply(messageId: String, username: String, text: String)
     func showEdit(messageId: String, currentText: String)
     func showReactionDetails(viewModel: ReactionDetailsViewModel)
+    /// Scrolls to the message now, or when it arrives in the window.
+    func scrollToMessage(_ messageId: String)
+    /// Stops waiting for a message the room does not hold.
+    func cancelScroll(toMessage messageId: String)
     func restoreUnsentText(_ text: String)
     /// Whether the input holds no text, reply or edit, as a send leaves it.
     var isInputClear: Bool { get }
@@ -35,6 +39,12 @@ protocol ChatPresenterProtocol: AnyObject {
     func onReply(for messageId: String)
     func onScrollToBottom()
     func onScrollToReaction()
+    /// The user scrolled near the oldest message of the window.
+    func loadOlderMessages()
+    /// The user scrolled near the newest message of the window.
+    func loadNewerMessages()
+    /// The user tapped a reply quote whose message is not in the window.
+    func jumpToMessage(_ messageId: String)
 }
 
 protocol ChatInteractorInputProtocol: AnyObject {
@@ -53,6 +63,8 @@ protocol ChatInteractorInputProtocol: AnyObject {
     /// chat also reads messages the user scrolled past to the newest and messages the screen cannot draw.
     func readMessages(_ identifiers: [Chat.MessageId], visible: Bool)
     func toggleReaction(messageId: String, emoji: String)
+    /// Deletes a message of the user in a room whose product keeps its messages.
+    func deleteMessage(messageId: String)
     func leaveChat()
     func blockUser()
     func unblockUser()
@@ -62,6 +74,12 @@ protocol ChatInteractorInputProtocol: AnyObject {
     func processAction(_ action: Chat.Action)
     func isMicrophoneDenied() -> Bool
     func reclaimTransfer(messageId: Chat.MessageId, coinKeys: [Data])
+    /// Asks for the page before the window of a room that pages.
+    func loadOlderMessages()
+    /// Asks for the pages after the window of a room that pages.
+    func loadNewerMessages()
+    /// Asks for pages until the message is in the window.
+    func jump(to messageId: Chat.MessageId)
 }
 
 @MainActor
@@ -86,14 +104,16 @@ protocol ChatInteractorOutputProtocol: AnyObject {
 
     func didFailSendToLeftChat()
 
+    /// A jump ended. `found` is false when the room does not hold the message.
+    func didJump(to messageId: Chat.MessageId, found: Bool)
     /// The product deleted the message a reply quoted, so the reply was not sent.
     func didFailSendForUnavailableQuote(text: String)
 
-    /// The store refused the message before it kept anything.
-    func didFailSendBeforeStored(text: String, replyToMessageId: String?)
+    /// The message was not sent: nothing of it was kept, or the host cannot tell whether the product took it.
+    func didFailSend(_ error: ProductRoomStoreError, text: String, replyToMessageId: String?)
 
-    /// The store refused the edit before it changed anything.
-    func didFailEditBeforeStored(messageId: String, text: String)
+    /// The edit was not saved: nothing of it was kept, or the host cannot tell whether the product took it.
+    func didFailEdit(_ error: ProductRoomStoreError, messageId: String, text: String)
 }
 
 @MainActor

@@ -25,12 +25,20 @@ mod feed;
 mod import;
 mod migration;
 mod native;
+mod product_rooms;
 mod queries;
 mod registration;
 mod rooms;
 mod user_actions;
 
 pub use migration::CHAT_SCHEMA_VERSION;
+pub use product_rooms::{
+	NativeProductRoom, NativeProductRoomActionOutcome, NativeProductRoomEdge,
+	NativeProductRoomMessage, NativeProductRoomObserver, NativeProductRoomPage,
+	NativeProductRoomReactions, NativeProductRoomReadiness, NativeProductRoomWindow,
+	ProductRoomActionAnswer, ProductRoomHub, ProductRoomLink, ProductRoomPageAnswer,
+	ProductRoomReactionsAnswer, ProductRoomRoutes,
+};
 
 use std::{
 	collections::HashMap,
@@ -47,10 +55,14 @@ use truapi::latest::{
 
 use crate::{
 	CancellationToken, NativeSubscription, ProductId,
-	host_logic::{chat_rooms::ChatMessageAuthor, session::SessionState},
+	host_logic::{
+		chat_rooms::{ChatHostRoomSupport, ChatMessageAuthor},
+		session::SessionState,
+	},
 	store::Db,
 };
 use error::OperationError;
+use product_rooms::{ProductRoomEvent, ProductRoomKey};
 
 /// A user action the core sends to the product of a room registered for user
 /// actions, with what the store undoes when the product refuses it.
@@ -161,13 +173,15 @@ enum EditVerdict {
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum ChatStoreError {
-	/// The chat database could not be opened or read.
+	/// Database access or the task serving it failed.
 	#[error("chat database: {reason}")]
 	Database {
 		/// Why the database operation failed.
 		reason: String,
 	},
-	/// The host configured no chat database.
+	/// The chat database is not configured for this operation.
+	///
+	/// This includes a room, owner or session that expired while waiting.
 	#[error("chat database is not configured")]
 	NotConfigured,
 	/// The chat file has a schema version this build does not serve.
@@ -200,6 +214,14 @@ pub enum ChatStoreError {
 		/// What conflicted.
 		reason: String,
 	},
+	/// The host stores the messages of this room: read and write them
+	/// through the store.
+	#[error("the host stores the messages of this chat room")]
+	HostStoredRoom,
+	/// The product keeps the messages of this room: open it with
+	/// `open_product_room`.
+	#[error("the product keeps the messages of this chat room")]
+	ProductStoredRoom,
 }
 
 /// What a light check reports about a chat database file.
@@ -392,6 +414,9 @@ pub enum NativeChatRefusedAction {
 	Edit,
 	/// A reaction placed or removed, now undone.
 	Reaction,
+	/// A delete of a message of the user in a room whose product keeps its
+	/// messages. The message stays.
+	Delete,
 }
 
 /// A refusal of the product to show the user of the room while it is open.
@@ -723,6 +748,24 @@ impl NativeChatStore {
 		native::observe_refusals(self, product_id, room_id, observer)
 	}
 
+	/// Open the screen of a room whose product keeps its messages, and show
+	/// `observer` its window: the page kept from the last open at once, then
+	/// the newest page the product gives. The host keeps none of these
+	/// messages in its database. Close the room when the screen goes.
+	///
+	/// Fails with `UnknownRoom` for a room the product does not host,
+	/// `HostStoredRoom` for a room whose messages the host stores, and
+	/// `NotConfigured` until the runtime reaches the products of this store.
+	pub async fn open_product_room(
+		&self,
+		product_id: ProductId,
+		room_id: String,
+		observer: Arc<dyn NativeProductRoomObserver>,
+	) -> Result<Arc<NativeProductRoom>, ChatStoreError> {
+		let key = ProductRoomKey { product_id, room_id };
+		product_rooms::open_product_room(&self.store, key, observer).await
+	}
+
 	/// Import one existing native product room with its history into the
 	/// store, in one transaction.
 	///
@@ -831,6 +874,7 @@ struct RevisionWatch {
 #[derive(Clone)]
 pub struct SqliteChatStore {
 	shared: Arc<Shared>,
+	room_support: ChatHostRoomSupport,
 	/// Only Worker handles expire on takeover. Native writes and verdicts
 	/// on already sent actions use the shared store directly.
 	worker_owner: Option<i64>,
@@ -846,13 +890,19 @@ struct Shared {
 	/// The runtime the store hands its user actions to: the one that
 	/// installed itself last, until it stops. Without one, no room takes the
 	/// user-action route.
-	user_actions: Mutex<Option<UserActionOwner>>,
-	/// The current declaration of each room a write or registration waits
-	/// on. Each declaration or deletion of the room cancels it, so a write
-	/// that began before cannot enter the room declared after it.
-	declarations: Mutex<HashMap<(ProductId, String), Weak<CancellationToken>>>,
+	routes: Mutex<ChatRoutes>,
 	/// Who hears the refusals of each room while the user has it open.
 	refusals: Mutex<Vec<RefusalSubscription>>,
+}
+
+/// Replace the sender and the product rooms together. A screen or feed
+/// already in flight keeps its original hub, never the next owner's cache.
+#[derive(Default)]
+struct ChatRoutes {
+	owner: Option<UserActionOwner>,
+	declarations: HashMap<ProductRoomKey, Weak<CancellationToken>>,
+	/// The rooms whose product keeps their messages, in memory only.
+	product_rooms: ProductRoomRoutes,
 }
 
 struct RefusalSubscription {
@@ -883,6 +933,7 @@ struct UserActionOwner {
 struct RegisteredRoom {
 	config_generation: u32,
 	worker: watch::Sender<Option<u64>>,
+	preference_session: Option<CancellationToken>,
 }
 
 /// What a registration of a room for user actions did.
@@ -944,10 +995,14 @@ impl SqliteChatStore {
 		database::observe_revisions(self)
 	}
 
+	fn lock_routes(&self) -> std::sync::MutexGuard<'_, ChatRoutes> {
+		self.shared.routes.lock().expect("chat user action owner lock poisoned")
+	}
+
 	/// The ownership a room must have registered under to take the
 	/// user-action route now.
 	fn user_action_owner(&self) -> Option<i64> {
-		self.lock_owner().as_ref().map(|owner| owner.id)
+		self.lock_routes().owner.as_ref().map(|owner| owner.id)
 	}
 
 	async fn write<T, F>(&self, f: F) -> Result<T, ChatStoreError>
@@ -959,8 +1014,8 @@ impl SqliteChatStore {
 	}
 
 	fn action_origin(&self, product: &ProductId, room: &str) -> Option<UserActionOrigin> {
-		let owner = self.lock_owner();
-		let owner = owner.as_ref()?;
+		let routes = self.lock_routes();
+		let owner = routes.owner.as_ref()?;
 		Some(UserActionOrigin {
 			owner: owner.id,
 			session: owner.session.lifetime(),
@@ -974,42 +1029,6 @@ impl SqliteChatStore {
 		T: Send + 'static,
 	{
 		self.shared.db.read_interactive(f).await
-	}
-
-	/// The current declaration of `room` of `product`. Capture it before
-	/// waiting for the order lock, and check it once the lock is held.
-	fn declaration(&self, product: &ProductId, room: &str) -> Arc<CancellationToken> {
-		let mut declarations = self.lock_declarations();
-		let key = (product.clone(), room.to_owned());
-		if let Some(current) = declarations.get(&key).and_then(Weak::upgrade) {
-			return current;
-		}
-		declarations.retain(|_, declaration| declaration.strong_count() > 0);
-		let declaration = Arc::new(CancellationToken::default());
-		declarations.insert(key, Arc::downgrade(&declaration));
-		declaration
-	}
-
-	/// End the current declaration of `room` of `product`, under the order
-	/// lock once the room changed.
-	fn end_declaration(&self, product: ProductId, room: String) {
-		let ended = self
-			.lock_declarations()
-			.remove(&(product, room))
-			.and_then(|ended| ended.upgrade());
-		if let Some(ended) = ended {
-			ended.cancel();
-		}
-	}
-
-	fn lock_declarations(
-		&self,
-	) -> std::sync::MutexGuard<'_, HashMap<(ProductId, String), Weak<CancellationToken>>> {
-		self.shared.declarations.lock().expect("chat room declarations lock poisoned")
-	}
-
-	fn lock_owner(&self) -> std::sync::MutexGuard<'_, Option<UserActionOwner>> {
-		self.shared.user_actions.lock().expect("chat user action owner lock poisoned")
 	}
 }
 

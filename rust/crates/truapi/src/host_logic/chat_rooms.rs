@@ -14,7 +14,8 @@
 //! - [`prepare_chat_feed_update`] and [`chat_feed_decision`] apply one `ChatFeedUpdate` inside the
 //!   store's write transaction.
 //! - [`chat_user_action_verdict`] reads the answer of a product to a user action, and
-//!   [`chat_status_advances`] keeps the status of a message of the user moving forward.
+//!   [`chat_status_advances`] keeps the status of a message of the user moving forward;
+//!   [`chat_product_room_action_verdict`] reads it for a room the product stores.
 //!
 //! The fact and decision types are host-internal: no product sees them.
 

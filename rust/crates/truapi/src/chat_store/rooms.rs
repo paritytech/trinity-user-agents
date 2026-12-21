@@ -14,7 +14,9 @@ use truapi::latest::{
 	HostChatUpdateFeedRequest,
 };
 
-use super::{ChatStoreError, SqliteChatStore, dao, database, error, import};
+use super::{
+	ChatStoreError, ProductRoomEvent, ProductRoomKey, SqliteChatStore, dao, database, error, import,
+};
 use crate::{
 	ProductId,
 	host_logic::{
@@ -66,29 +68,41 @@ impl SqliteChatStore {
 		.await
 	}
 
-	/// A successful declaration or deletion ends the old registration, and
-	/// the declaration that waiting writes and registrations captured, before
-	/// another write, registration or dispatch can use the room.
+	/// A successful declaration or deletion ends the old registration before
+	/// another write, registration or dispatch can use the room. `write`
+	/// answers the event that tells the open screens what it committed.
 	async fn write_room_declaration<T: Send + 'static>(
 		&self,
 		product: ProductId,
 		room_id: String,
-		write: impl FnOnce(&Connection) -> Result<T, ChatStoreError> + Send + 'static,
+		write: impl FnOnce(&Connection) -> Result<(T, ProductRoomEvent), ChatStoreError>
+		+ Send
+		+ 'static,
 	) -> Result<T, ChatStoreError> {
 		let order = self.user_action_order.lock_arc().await;
 		let store = self.clone();
 		database::complete_write(async move {
 			let _order = order;
-			let value = store.write(write).await?;
-			if let Some(owner) = store.lock_owner().as_mut() &&
-				let Some(rooms) = owner.rooms.get_mut(&product)
-			{
-				rooms.remove(&room_id);
-				if rooms.is_empty() {
-					owner.rooms.remove(&product);
+			let (value, event) = store.write(write).await?;
+			let key = ProductRoomKey { product_id: product, room_id };
+			let (hub, declaration) = {
+				let mut routes = store.lock_routes();
+				if let Some(owner) = routes.owner.as_mut() &&
+					let Some(rooms) = owner.rooms.get_mut(&key.product_id)
+				{
+					rooms.remove(&key.room_id);
+					if rooms.is_empty() {
+						owner.rooms.remove(&key.product_id);
+					}
 				}
+				let declaration =
+					routes.declarations.remove(&key).and_then(|entry| entry.upgrade());
+				(routes.product_rooms.hub(), declaration)
+			};
+			if let Some(declaration) = declaration {
+				declaration.cancel();
 			}
-			store.end_declaration(product, room_id);
+			event.end_declaration(&hub, &key);
 			Ok(value)
 		})
 		.await
@@ -111,7 +125,7 @@ impl SqliteChatStore {
 			if deleted > 0 {
 				database::bump_revision(conn)?;
 			}
-			Ok(deleted > 0)
+			Ok((deleted > 0, ProductRoomEvent::Deleted))
 		})
 		.await
 	}
@@ -127,6 +141,7 @@ impl ChatPlatform for SqliteChatStore {
 	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
 		let product_id = product.product_id.clone();
 		let HostChatCreateRoomRequest { name, icon, config, .. } = request;
+		let support = self.room_support;
 		let result = self
 			.write_room_declaration(product_id.clone(), room_id.clone(), move |conn| {
 				if import::legacy_room_blocked(conn, &product_id, &room_id)? {
@@ -140,11 +155,8 @@ impl ChatPlatform for SqliteChatStore {
 				let icon_bytes = icon.as_ref().map(Encode::encode);
 				let existing = dao::load_room(conn, &product_id, &room_id)?;
 				let stored_config = existing.as_ref().and_then(|room| room.config.clone());
-				let decision = chat_rooms::chat_room_config_decision(
-					stored_config,
-					config,
-					database::CHAT_HOST_SUPPORT,
-				);
+				let decision =
+					chat_rooms::chat_room_config_decision(stored_config, config, support);
 				let status = if let Some(existing) = existing {
 					let (config_bytes, config_generation, discard_history) = match decision {
 						ChatRoomConfigDecision::Unsupported => {
@@ -230,7 +242,14 @@ impl ChatPlatform for SqliteChatStore {
 					database::bump_revision(conn)?;
 					ChatRoomRegistrationStatus::New
 				};
-				Ok(status)
+				let product_source = dao::load_room(conn, &product_id, &room_id)?
+					.is_some_and(|room| dao::room_config(&room).product_source);
+				let event = if product_source {
+					ProductRoomEvent::Reset
+				} else {
+					ProductRoomEvent::HostStored
+				};
+				Ok((status, event))
 			})
 			.await;
 		match result {
@@ -281,8 +300,7 @@ impl ChatPlatform for SqliteChatStore {
 		let room_id = request.room_id;
 		let result = self
 			.write(move |conn| {
-				let room = dao::load_room(conn, &product_id, &room_id)?
-					.ok_or(ChatStoreError::UnknownRoom)?;
+				let room = dao::host_stored_room(conn, &product_id, &room_id)?;
 				let stored_id = dao::new_message_id();
 				let (body_bytes, body_kind, searchable) = dao::encode_body_parts(&body);
 				let order = dao::next_order(conn)?;
@@ -441,11 +459,14 @@ impl ChatPlatform for SqliteChatStore {
 		request: HostChatSetRoomPreviewRequest,
 	) -> Result<ChatRoomChangeOutcome, GenericError> {
 		let product_id = product.product_id.clone();
-		let (badge_kind, badge_count) = badge_columns(&request.preview);
-		let preview = chat_rooms::encode_chat_room_preview(request.preview);
 		self.write(move |conn| {
 			let room = dao::load_room(conn, &product_id, &request.room_id)?
 				.ok_or(ChatStoreError::UnknownRoom)?;
+			if !dao::room_config(&room).product_source && request.preview.shows_the_user() {
+				return Err(ChatStoreError::HostStoredRoom);
+			}
+			let (badge_kind, badge_count) = badge_columns(&request.preview);
+			let preview = chat_rooms::encode_chat_room_preview(request.preview);
 			if room.preview.as_deref() != Some(preview.as_slice()) ||
 				room.badge_kind != badge_kind ||
 				room.badge_count != badge_count

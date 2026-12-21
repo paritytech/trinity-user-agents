@@ -14,26 +14,20 @@ use crate::host_logic::chat_rooms::{ChatUserActionVerdict, ProductReason};
 
 const PRODUCT: &str = "actions.dot";
 
-fn signed_in() -> Arc<SessionState> {
-	let session = SessionState::new();
-	session.set_session(crate::test_support::session_info());
-	session
-}
-
 /// A store that hands its user actions to the receiver, with a room of
 /// `PRODUCT` registered for them.
 fn registered_room()
 -> (tempfile::TempDir, SqliteChatStore, ProductContext, UnboundedReceiver<PendingChatUserAction>) {
 	let (dir, _path, store) = open_store();
 	let (sender, actions) = mpsc::unbounded();
-	let owner = store.install_user_actions(sink(sender), signed_in());
+	let owner = store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(
 		block_on(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(1),
 			|| true
@@ -243,7 +237,7 @@ fn a_send_the_app_stopped_during_fails_when_the_app_opens_the_store_again() {
 
 	let (dir, path, store) = open_store();
 	let (sender, _actions) = mpsc::unbounded();
-	store.install_user_actions(sink(sender), signed_in());
+	store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
@@ -441,7 +435,7 @@ fn a_local_edit_keeps_the_accepted_revision_when_the_previous_owner_refuses() {
 		.unwrap();
 	let pending = handed(&mut actions).pop().unwrap();
 	let (sender, mut later) = mpsc::unbounded();
-	store.install_user_actions(sink(sender), signed_in());
+	store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	block_on(store.edit_user_message(&ctx.product_id, ROOM, "m1", text("local"), Some(11)))
 		.unwrap();
 	let mut refusals = store.subscribe_refusals(&ctx.product_id, ROOM);
@@ -474,7 +468,7 @@ fn two_owners_refusing_their_edits_keep_the_last_local_body() {
 		};
 		edit("second", 10);
 		let (sender, mut later) = mpsc::unbounded();
-		store.install_user_actions(sink(sender), signed_in());
+		store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 		if expected == "local" {
 			edit("local", 10);
 		}
@@ -501,7 +495,7 @@ fn an_older_refusal_leaves_the_reaction_the_next_owner_took() {
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
 	let previous = handed(&mut earlier).pop().unwrap();
 	let (sender, mut later) = mpsc::unbounded();
-	store.install_user_actions(sink(sender), signed_in());
+	store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 	block_on(store.remove_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
 	block_on(store.place_user_reaction(&ctx.product_id, ROOM, "p1", "👍")).unwrap();
@@ -636,7 +630,7 @@ fn a_file_of_the_first_schema_migrates_with_its_rooms_unregistered() {
 	}
 	let store = block_on(SqliteChatStore::open(&path)).unwrap();
 	let (sender, mut actions) = mpsc::unbounded();
-	store.install_user_actions(sink(sender), signed_in());
+	store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 	let ctx = product_ctx(PRODUCT);
 
 	let sent = send(&store, &ctx, "m1");
@@ -705,7 +699,8 @@ fn a_room_routes_only_under_the_owner_that_registered_it() {
 	// and the new runtime's Worker has not said it takes them.
 	let (_dir, store, ctx, mut earlier) = registered_room();
 	let (sender, mut later) = mpsc::unbounded();
-	let later_owner = store.install_user_actions(sink(sender), signed_in());
+	let later_owner =
+		store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 
 	let before = send(&store, &ctx, "m1");
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
@@ -790,7 +785,7 @@ fn an_append_behind_the_first_registration_uses_its_worker_even_if_the_registrar
 		let mut registration = Box::pin(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(9),
 			|| true,
@@ -838,7 +833,7 @@ fn a_worker_that_disconnects_during_commit_keeps_the_last_registration_or_none()
 			let mut registration = Box::pin(store.register_worker(
 				&ctx.product_id,
 				ROOM,
-				store.declaration(&ctx.product_id, ROOM),
+				store.registration_scope(&ctx.product_id, ROOM),
 				owner,
 				Some(2),
 				move || !linked.is_cancelled(),
@@ -881,7 +876,7 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 		let mut registration = Box::pin(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(2),
 			move || !linked.is_cancelled(),
@@ -890,7 +885,7 @@ fn a_worker_that_disconnects_as_its_runtime_is_replaced_leaves_no_registration()
 		started.recv_timeout(COMMIT_TIMEOUT).expect("the registration reached COMMIT");
 		link.cancel();
 		let (sender, _later) = mpsc::unbounded();
-		store.install_user_actions(sink(sender), signed_in());
+		store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 		release.send(()).unwrap();
 		assert_eq!(registration.await, Ok(UserActionRegistration::NotOwner));
 	});
@@ -934,7 +929,7 @@ fn a_registration_whose_restore_fails_does_not_route_the_room() {
 	let registration = block_on(store.register_worker(
 		&ctx.product_id,
 		ROOM,
-		store.declaration(&ctx.product_id, ROOM),
+		store.registration_scope(&ctx.product_id, ROOM),
 		owner,
 		Some(8),
 		move || connected.swap(false, Ordering::SeqCst),
@@ -965,6 +960,34 @@ impl crate::runtime::ChatUserActionLink for RecordingWorker {
 		self.0.lock().unwrap().push(request.action);
 		Box::pin(future::ready(Ok(truapi::latest::ProductChatUserActionResponse::Acknowledged)))
 	}
+
+	fn messages_query(
+		&self,
+		_request: truapi::latest::ProductChatMessagesQueryRequest,
+		_session: CancellationToken,
+	) -> futures::future::BoxFuture<
+		'static,
+		Result<
+			truapi::latest::ProductChatMessagesQueryResponse,
+			truapi::CallError<truapi::latest::ProductChatQueryError>,
+		>,
+	> {
+		Box::pin(future::ready(Err(truapi::CallError::Unsupported)))
+	}
+
+	fn reactions_query(
+		&self,
+		_request: truapi::latest::ProductChatReactionsQueryRequest,
+		_session: CancellationToken,
+	) -> futures::future::BoxFuture<
+		'static,
+		Result<
+			truapi::latest::ProductChatReactionsQueryResponse,
+			truapi::CallError<truapi::latest::ProductChatQueryError>,
+		>,
+	> {
+		Box::pin(future::ready(Err(truapi::CallError::Unsupported)))
+	}
 }
 
 #[test]
@@ -986,7 +1009,7 @@ fn a_worker_that_disconnects_while_its_registration_waits_cannot_displace_the_li
 			&ctx.product_id,
 			connection,
 			ROOM,
-			actions.room_declaration(&ctx.product_id, ROOM),
+			actions.registration_scope(&ctx.product_id, ROOM),
 		)
 	};
 	assert_eq!(block_on(register(1)), Ok(()));
@@ -1008,6 +1031,18 @@ fn a_worker_that_disconnects_while_its_registration_waits_cannot_displace_the_li
 		"the Worker that registered the room takes the send",
 	);
 	assert!(leaving.0.lock().unwrap().is_empty(), "the disconnected Worker took nothing");
+}
+
+#[test]
+fn a_room_declaration_outlives_the_runtime_but_not_the_next_declaration() {
+	let (_dir, store, ctx, _) = registered_room();
+	let declaration = store.product_declaration(&ctx.product_id, ROOM);
+	let owner =
+		store.install_user_actions(Box::new(Some), signed_in(), ProductRoomRoutes::default());
+	store.release_user_actions(owner);
+	assert!(!declaration.is_cancelled(), "ownership did not change the room");
+	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
+	assert!(declaration.is_cancelled(), "the original declaration must no longer admit writes");
 }
 
 #[test]
@@ -1058,7 +1093,7 @@ fn a_registration_waiting_behind_a_redeclaration_cannot_register_the_new_room() 
 		let mut registration = core::pin::pin!(store.register_worker(
 			&ctx.product_id,
 			ROOM,
-			store.declaration(&ctx.product_id, ROOM),
+			store.registration_scope(&ctx.product_id, ROOM),
 			owner,
 			Some(2),
 			|| true
@@ -1130,9 +1165,9 @@ fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 			));
 			assert!(futures::poll!(&mut write).is_pending(), "the store is still busy");
 			if replace_runtime {
-				store.install_user_actions(sink(sender), signed_in());
+				store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 			} else {
-				let session = store.lock_owner().as_ref().unwrap().session.clone();
+				let session = store.lock_routes().owner.as_ref().unwrap().session.clone();
 				session.clear_session();
 				session.set_session(crate::test_support::session_info());
 			}
@@ -1149,7 +1184,7 @@ fn a_waiting_write_cannot_be_redirected_to_a_new_runtime_or_session() {
 fn a_late_refusal_settles_the_send_without_notifying_the_next_session() {
 	let (_dir, store, ctx, mut actions) = registered_room();
 	send(&store, &ctx, "m1");
-	let session = store.lock_owner().as_ref().unwrap().session.clone();
+	let session = store.lock_routes().owner.as_ref().unwrap().session.clone();
 	session.clear_session();
 	session.set_session(crate::test_support::session_info());
 	let mut notices = store.subscribe_refusals(&ctx.product_id, ROOM);
@@ -1163,7 +1198,8 @@ fn an_owner_that_was_replaced_neither_registers_nor_releases_the_store() {
 	let (_dir, store, ctx, _earlier) = registered_room();
 	let earlier_owner = store.user_action_owner().unwrap();
 	let (sender, mut later) = mpsc::unbounded();
-	let later_owner = store.install_user_actions(sink(sender), signed_in());
+	let later_owner =
+		store.install_user_actions(sink(sender), signed_in(), ProductRoomRoutes::default());
 
 	let registration = block_on(store.register_user_actions(&ctx.product_id, ROOM, earlier_owner));
 	store.release_user_actions(earlier_owner);
@@ -1184,7 +1220,7 @@ fn an_action_its_stopped_owner_hands_back_is_refused() {
 	let ctx = product_ctx(PRODUCT);
 	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
 	update(&store, &ctx, ROOM, new_message("p1", "contact", "hello")).unwrap();
-	store.install_user_actions(Box::new(Some), signed_in());
+	store.install_user_actions(Box::new(Some), signed_in(), ProductRoomRoutes::default());
 	assert_eq!(register(&store, &ctx, ROOM), REGISTERED);
 
 	let sent = send(&store, &ctx, "m1");

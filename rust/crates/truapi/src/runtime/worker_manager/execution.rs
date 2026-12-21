@@ -150,6 +150,20 @@ pub fn live_socket(execution: &WorkerExecution) -> Option<Arc<WorkerSocket>> {
 		.find_map(|connection| connection.socket.upgrade())
 }
 
+/// Every handshaken socket can own a product room, not only the latest one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn live_sockets(execution: &WorkerExecution) -> Vec<Arc<WorkerSocket>> {
+	execution
+		.endpoint
+		.lock()
+		.expect("worker endpoint mutex poisoned")
+		.connections
+		.iter()
+		.filter(|connection| connection.live())
+		.filter_map(|connection| connection.socket.upgrade())
+		.collect()
+}
+
 /// Bind Chat to the host session and share the execution's action queues across connections.
 pub fn prepare_actions(
 	execution: &WorkerExecution,

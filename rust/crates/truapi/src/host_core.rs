@@ -2060,6 +2060,16 @@ pub struct WorkerSocket {
 }
 
 impl WorkerSocket {
+	/// Make all live sockets of a running Worker available for product rooms.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_rooms_ready(sockets: &[Arc<Self>]) {
+		let connections = sockets
+			.iter()
+			.filter(|socket| !socket.control.is_disposed())
+			.map(|socket| socket.control.connection.as_ref());
+		ProductConnection::product_rooms_ready(connections);
+	}
+
 	/// Select this socket for funding calls, returning the connection if the route changed.
 	pub fn select_funding(&self) -> Option<Arc<ProductConnection>> {
 		let connection = &self.control.connection;
@@ -2354,6 +2364,70 @@ impl crate::runtime::ChatUserActionLink for WorkerChatLink {
 				&subscriptions,
 				transport,
 				ProductChatUserActionRequest::V2(request),
+			)
+			.await
+			.map(truapi::versioned::IntoLatest::into_latest)
+			.map_err(crate::interrupt::interrupt_into_latest)
+		})
+	}
+
+	fn messages_query(
+		&self,
+		request: latest::ProductChatMessagesQueryRequest,
+		session: truapi::CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<
+			latest::ProductChatMessagesQueryResponse,
+			truapi::CallError<latest::ProductChatQueryError>,
+		>,
+	> {
+		use truapi::versioned::chat::ProductChatMessagesQueryRequest;
+		let connection = self.connection.clone();
+		let subscriptions = self.host_subscriptions.for_session(session);
+		let transport: Arc<dyn Transport> = self.transport.clone();
+		Box::pin(async move {
+			connection
+				.upgrade()
+				.ok_or(truapi::CallError::Denied)?
+				.chat_user_actions_allowed()
+				.map_err(|_| truapi::CallError::Denied)?;
+			crate::generated::dispatcher::chat_messages_query(
+				&subscriptions,
+				transport,
+				ProductChatMessagesQueryRequest::V2(request),
+			)
+			.await
+			.map(truapi::versioned::IntoLatest::into_latest)
+			.map_err(crate::interrupt::interrupt_into_latest)
+		})
+	}
+
+	fn reactions_query(
+		&self,
+		request: latest::ProductChatReactionsQueryRequest,
+		session: truapi::CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<
+			latest::ProductChatReactionsQueryResponse,
+			truapi::CallError<latest::ProductChatQueryError>,
+		>,
+	> {
+		use truapi::versioned::chat::ProductChatReactionsQueryRequest;
+		let connection = self.connection.clone();
+		let subscriptions = self.host_subscriptions.for_session(session);
+		let transport: Arc<dyn Transport> = self.transport.clone();
+		Box::pin(async move {
+			connection
+				.upgrade()
+				.ok_or(truapi::CallError::Denied)?
+				.chat_user_actions_allowed()
+				.map_err(|_| truapi::CallError::Denied)?;
+			crate::generated::dispatcher::chat_reactions_query(
+				&subscriptions,
+				transport,
+				ProductChatReactionsQueryRequest::V2(request),
 			)
 			.await
 			.map(truapi::versioned::IntoLatest::into_latest)
@@ -2757,10 +2831,10 @@ impl ConnectionActivity {
 			handle.abort();
 		}
 		let connection = &control.connection;
-		connection.worker_disconnected();
-		connection.detach_chat();
 		#[cfg(not(target_arch = "wasm32"))]
 		connection.unlink_chat_user_actions();
+		connection.worker_disconnected();
+		connection.detach_chat();
 		connection.detach_renderer();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);

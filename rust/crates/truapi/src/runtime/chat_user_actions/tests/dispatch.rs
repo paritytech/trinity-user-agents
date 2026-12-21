@@ -1,9 +1,9 @@
 //! Dispatch, ownership changes and answer ordering.
 
 use super::{
-	ANSWER_LIMIT, Arc, CallError, ChatMessageBody, ChatMessageStatus, ChatUserAction,
-	ChatUserActions, Duration, NativeChatSendRoute, ROOM, ScriptedWorker, Spawner,
-	WORKER_READY_LIMIT, Weak, block_on, fixture, latest, register_in, wait_until,
+	Arc, CallError, ChatMessageBody, ChatMessageStatus, ChatUserAction, ChatUserActions, Duration,
+	NativeChatSendRoute, ROOM, SEND_LIMIT, ScriptedWorker, Spawner, WORKER_READY_LIMIT, Weak,
+	block_on, fixture, latest, register_in, wait_until,
 };
 
 #[test]
@@ -62,7 +62,7 @@ fn an_unanswered_send_fails_and_is_not_sent_again() {
 	wait_until(|| worker.sent().len() == 1, "the Worker receives the send");
 
 	wait_until(|| fixture.timer.sleeps() >= 2, "the core waits for the answer");
-	fixture.timer.advance(ANSWER_LIMIT);
+	fixture.timer.advance(SEND_LIMIT);
 	fixture.send("m2");
 	wait_until(|| worker.sent().len() == 2, "the next action goes out after the timeout");
 
@@ -147,7 +147,7 @@ fn only_a_worker_registers_a_room_of_its_product_in_a_host_with_a_store() {
 			&fixture.ctx.product_id,
 			connection,
 			room_id,
-			actions.room_declaration(&fixture.ctx.product_id, room_id),
+			actions.registration_scope(&fixture.ctx.product_id, room_id),
 		))
 	};
 

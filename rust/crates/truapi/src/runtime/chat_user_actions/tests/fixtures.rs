@@ -4,7 +4,7 @@ use super::{
 	Answer, Arc, BoxFuture, CallError, CancellationToken, ChatMessageBody, ChatMessageStatus,
 	ChatPlatform, ChatRoomConfig, ChatUserAction, ChatUserActionLink, ChatUserActions, Fixture,
 	ManualTimer, NativeChatSendRoute, ProductContext, ProductId, ROOM, ScriptedWorker,
-	SessionState, Spawner, SqliteChatStore, UserActionRegistration, Weak, block_on, latest,
+	SessionState, Spawner, SqliteChatStore, UserActionRegistration, Weak, block_on, future, latest,
 	oneshot,
 };
 
@@ -24,6 +24,28 @@ impl ChatUserActionLink for ScriptedWorker {
 				Err(CallError::HostFailure { reason: "the worker went away".into() })
 			})
 		})
+	}
+
+	fn messages_query(
+		&self,
+		_request: latest::ProductChatMessagesQueryRequest,
+		_session: CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatMessagesQueryResponse, CallError<latest::ProductChatQueryError>>,
+	> {
+		Box::pin(future::ready(Err(CallError::Unsupported)))
+	}
+
+	fn reactions_query(
+		&self,
+		_request: latest::ProductChatReactionsQueryRequest,
+		_session: CancellationToken,
+	) -> BoxFuture<
+		'static,
+		Result<latest::ProductChatReactionsQueryResponse, CallError<latest::ProductChatQueryError>>,
+	> {
+		Box::pin(future::ready(Err(CallError::Unsupported)))
 	}
 }
 
@@ -127,12 +149,13 @@ impl Fixture {
 }
 
 /// Register the room for `connection` through `actions`, under the room
-/// declaration captured first, as the registration handler does.
+/// declaration and signing session captured first, as the registration
+/// handler does.
 pub async fn register_in(
 	actions: &Arc<ChatUserActions>,
 	product_id: &ProductId,
 	connection: u64,
 ) -> Result<(), CallError<latest::HostChatRegisterUserActionsError>> {
-	let declaration = actions.room_declaration(product_id, ROOM);
-	actions.register(product_id, connection, ROOM, declaration).await
+	let scope = actions.registration_scope(product_id, ROOM);
+	actions.register(product_id, connection, ROOM, scope).await
 }

@@ -1,14 +1,21 @@
 //! Shared rooms, messages and database handles.
 
 use super::{
-	ChatFeedOutcome, ChatFeedUpdate, ChatMessage, ChatMessageAuthor, ChatMessageBody,
+	Arc, ChatFeedOutcome, ChatFeedUpdate, ChatMessage, ChatMessageAuthor, ChatMessageBody,
 	ChatMessageOrigin, ChatMessageStatus, ChatPlatform, ChatReply, ChatRoomBadge, ChatRoomConfig,
 	ChatRoomFooter, ChatRoomPreview, ChatRoomRegistrationStatus, GenericError,
 	HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatUpdateFeedRequest,
 	ImportedChatMessage, ImportedProductRoom, NativeChatMessage, NativeChatRoom, PathBuf,
-	ProductContext, ProductId, ROOM, SqliteChatStore, block_on, chat_stored_message_id,
-	product_chat_key,
+	ProductContext, ProductId, ROOM, SessionState, SqliteChatStore, block_on,
+	chat_stored_message_id, product_chat_key,
 };
+
+/// Start an independent signed-in session for a store owner.
+pub fn signed_in() -> Arc<SessionState> {
+	let session = SessionState::new();
+	session.set_session(crate::test_support::session_info());
+	session
+}
 
 /// Identify the product that owns the test rooms.
 pub fn product_ctx(id: &str) -> ProductContext {

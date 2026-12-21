@@ -85,6 +85,45 @@ fn only_an_acknowledgement_accepts_an_action() {
 	);
 }
 
+// The product keeps the messages of its room, so the message it created is the
+// message the user sent, while every error means what it means in a room the
+// host stores.
+#[test]
+fn a_created_message_accepts_an_action_in_a_room_the_product_stores() {
+	let created = ChatMessage {
+		message_id: "m1".into(),
+		origin: ChatMessageOrigin { participant_id: "user".into() },
+		timestamp: 1,
+		body: ChatMessageBody::Text { text: "hi".into() },
+		status: ChatMessageStatus::Sent,
+		reply: None,
+		edited_at: None,
+		reactions: vec![],
+		request: false,
+	};
+	let verdicts: Vec<ChatUserActionVerdict> = vec![
+		Ok(ProductChatUserActionResponse::Acknowledged),
+		Ok(ProductChatUserActionResponse::MessageCreated(created)),
+		Err(CallError::Domain(ProductChatUserActionError::NotAvailable)),
+		Err(CallError::HostFailure { reason: "worker stopped".into() }),
+	]
+	.into_iter()
+	.map(chat_product_room_action_verdict)
+	.collect();
+	assert_eq!(
+		verdicts,
+		[
+			ChatUserActionVerdict::Accepted,
+			ChatUserActionVerdict::Accepted,
+			ChatUserActionVerdict::Refused {
+				reason: "the product takes no such action here",
+				product_reason: None,
+			},
+			ChatUserActionVerdict::Unknown { reason: "the call failed before an answer" },
+		]
+	);
+}
+
 #[test]
 fn a_reason_to_show_is_trimmed_bounded_and_kept_out_of_the_log() {
 	let long = "x".repeat(SHOWN_REASON_LIMIT + 10);

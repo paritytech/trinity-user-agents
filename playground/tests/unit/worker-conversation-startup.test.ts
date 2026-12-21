@@ -7,9 +7,17 @@ import type {
   HostPocketListSubscribeItem,
 } from "@parity/truapi";
 import { USER_ACTIONS_ROOM_SOURCE } from "../../worker/user-actions-room";
+import { PRODUCT_KEPT_ROOM_SOURCE } from "../../worker/product-kept-room";
 
-for (const startup of ["bound", "pocket-first", "unbind-at-registration"]) {
+for (const startup of [
+  "bound",
+  "pocket-first",
+  "product-pocket-first",
+  "unbind-at-registration",
+]) {
   test(`conversation startup: ${startup}`, async () => {
+    const product = startup === "product-pocket-first";
+    const pocketFirst = startup.endsWith("pocket-first");
     const rooms = new ReplaySubject<HostChatListSubscribeItem>(1);
     const cards = new Subject<HostPocketListSubscribeItem>();
     const sources: string[] = [];
@@ -17,6 +25,7 @@ for (const startup of ["bound", "pocket-first", "unbind-at-registration"]) {
     const actions = new Subject();
     const opened: string[] = [];
     let handlers = 0;
+    let pageHandlers = 0;
     let active = 0;
     const relay = "ws://127.0.0.1:9977/test";
     const originalSocket = globalThis.WebSocket;
@@ -38,6 +47,10 @@ for (const startup of ["bound", "pocket-first", "unbind-at-registration"]) {
         setRoomPreview: () => okAsync(undefined),
         updateFeed: () => okAsync(undefined),
         deleteRoom: () => okAsync(undefined),
+        onMessagesQuery() {
+          pageHandlers++;
+          return { unsubscribe() {} };
+        },
         onUserAction() {
           handlers++;
           active++;
@@ -59,6 +72,8 @@ for (const startup of ["bound", "pocket-first", "unbind-at-registration"]) {
       getClientSync: () => client,
     }));
     Reflect.set(globalThis, "__PLAYGROUND_PEER_RELAY__", relay);
+    if (product)
+      Reflect.set(globalThis, "__PLAYGROUND_PEER_STORE__", "product");
     class TestSocket {
       constructor(url: string) {
         opened.push(url);
@@ -66,10 +81,10 @@ for (const startup of ["bound", "pocket-first", "unbind-at-registration"]) {
     }
     Reflect.set(globalThis, "WebSocket", TestSocket);
     try {
-      if (startup !== "pocket-first") rooms.next({ rooms: [] });
+      if (!pocketFirst) rooms.next({ rooms: [] });
       await import(`../../worker/index.ts?conversation-${startup}`);
       expect(cards.observed).toBe(true);
-      if (startup === "pocket-first") {
+      if (pocketFirst) {
         expect(sources).toEqual([]);
         expect(opened).toEqual([]);
         rooms.next({ rooms: [] });
@@ -81,17 +96,22 @@ for (const startup of ["bound", "pocket-first", "unbind-at-registration"]) {
       expect(sources.filter((id) => id === "truapi-playground")).toHaveLength(
         1,
       );
-      expect(
-        sources.filter((id) => id === USER_ACTIONS_ROOM_SOURCE),
-      ).toHaveLength(1);
-      expect(registrations).toEqual([USER_ACTIONS_ROOM_SOURCE]);
+      const source = product
+        ? PRODUCT_KEPT_ROOM_SOURCE
+        : USER_ACTIONS_ROOM_SOURCE;
+      expect(sources.filter((id) => id === source)).toHaveLength(1);
+      expect(registrations).toEqual(product ? [] : [USER_ACTIONS_ROOM_SOURCE]);
+      expect(pageHandlers).toBe(product ? 1 : 0);
       expect(handlers).toBe(1);
       const denied = startup === "unbind-at-registration";
       expect(active).toBe(denied ? 0 : 1);
-      expect(opened).toEqual(denied ? [] : [relay]);
+      expect(opened).toEqual(
+        denied ? [] : [product ? `${relay}/product` : relay],
+      );
     } finally {
       Reflect.set(globalThis, "WebSocket", originalSocket);
       Reflect.deleteProperty(globalThis, "__PLAYGROUND_PEER_RELAY__");
+      Reflect.deleteProperty(globalThis, "__PLAYGROUND_PEER_STORE__");
     }
   });
 }

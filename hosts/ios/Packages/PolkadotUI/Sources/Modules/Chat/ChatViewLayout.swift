@@ -37,6 +37,12 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
     public var onReplyMessage: ((_ identifier: String) -> Void)?
     public var onScrollToBottomTap: (() -> Void)?
     public var onScrollToReactionTap: (() -> Void)?
+    /// The user scrolled near the oldest message of the window.
+    public var onLoadOlder: (() -> Void)?
+    /// The user scrolled near the newest message of the window.
+    public var onLoadNewer: (() -> Void)?
+    /// The user tapped a reply quote whose message is not in the window.
+    public var onJumpToMessage: ((_ identifier: String) -> Void)?
 
     var viewModel: ViewModel?
 
@@ -50,6 +56,12 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
     private var scrollDownButtonVisible = false
     private var scrollToReactionButtonVisible = false
     private var dismissedReactionTargetId: String?
+    private var olderPageRequested = false
+    private var newerPageRequested = false
+    /// The message that the chat shows when it arrives in the window, after a jump.
+    private var pendingScrollTarget: String?
+    /// The window paged before the last bind, so the page that ends paging keeps the visible message in place too.
+    private var pagedBeforeBind = false
 
     override public func baseSetup() {
         dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
@@ -203,7 +215,9 @@ extension ChatViewLayout {
 public extension ChatViewLayout {
     // General model binding
     func bind(viewModel: ViewModel) {
+        pagedBeforeBind = self.viewModel.map { $0.paging != .complete } ?? false
         self.viewModel = viewModel
+        resetPageRequests(for: viewModel.paging)
 
         if let inputConfiguration = viewModel.chatInputConfiguration {
             attachInputHostIfNeeded()
@@ -269,7 +283,24 @@ public extension ChatViewLayout {
 
         guard shouldAutoScroll else { return }
         scrollToBottom(animated: isInitialScrollDone)
-        isInitialScrollDone = true
+        markInitialScrollDone()
+    }
+
+    /// Scrolls to the message now, or when it arrives in the window.
+    func scrollToMessage(_ identifier: ItemIdentifierType) {
+        if dataSource.indexPath(for: identifier) != nil {
+            pendingScrollTarget = nil
+            scrollTo(itemIdentifier: identifier, animated: true, position: .centeredVertically)
+        } else {
+            pendingScrollTarget = identifier
+        }
+    }
+
+    /// Stops waiting for a message the room does not hold, so it never scrolls there later.
+    func cancelScroll(to identifier: ItemIdentifierType) {
+        if pendingScrollTarget == identifier {
+            pendingScrollTarget = nil
+        }
     }
 }
 
@@ -345,12 +376,40 @@ private extension ChatViewLayout {
         sections: [Section],
         footer: (any HashableContentConfiguration)?
     ) {
+        if let target = pendingScrollTarget, sections.contains(where: { $0.contains(target) }) {
+            // A jump brought the message into the window. The chat shows it instead of the bottom.
+            pendingScrollTarget = nil
+            pendingSendScroll = false
+            UIView.performWithoutAnimation {
+                updateSectionProviders(sections: sections, footer: footer)
+            }
+            collectionView.layoutIfNeeded()
+            scrollTo(itemIdentifier: target, animated: false, position: .centeredVertically)
+            isInitialScrollDone = true
+            return
+        }
+
         let autoScroll = makeAutoScrollResult()
+
+        // When the user reads older messages of a room that pages, the visible message stays in place while
+        // pages arrive above it.
+        let pages = pagedBeforeBind || viewModel?.paging != .complete
+        if autoScroll.closure == nil, pages, let anchor = captureScrollAnchor() {
+            UIView.performWithoutAnimation {
+                updateSectionProviders(sections: sections, footer: footer)
+            }
+            restore(anchor)
+            evaluatePaging()
+            return
+        }
 
         updateSectionProviders(
             sections: sections,
             footer: footer,
-            completion: autoScroll.closureForUpdateScrolling
+            completion: { [weak self] in
+                autoScroll.closureForUpdateScrolling?()
+                self?.evaluatePaging()
+            }
         )
 
         autoScroll.closureForInitialScrolling?()
@@ -477,7 +536,7 @@ private extension ChatViewLayout {
         let closure: () -> Void = { [weak self] in
             guard let self else { return }
             performScrollToBottom(animated: animated)
-            isInitialScrollDone = true
+            markInitialScrollDone()
             updateScrollDownButtonVisibility()
         }
 
@@ -485,6 +544,14 @@ private extension ChatViewLayout {
             closure: closure,
             isInitialScrolling: !isInitialScrollDone
         )
+    }
+
+    /// A cached window must not consume the initial scroll to the first unread message.
+    private func markInitialScrollDone() {
+        guard let viewModel, viewModel.isReady,
+              viewModel.paging == .complete || !viewModel.sections.isEmpty else { return }
+
+        isInitialScrollDone = true
     }
 
     private func performScrollToBottom(animated: Bool) {
@@ -744,6 +811,7 @@ extension ChatViewLayout: UICollectionViewDelegate {
         updateScrollDownButtonVisibility()
         updateScrollToReactionButtonVisibility()
         updateDayHeadersPinnedState(insideOf: scrollView)
+        evaluatePaging()
     }
 
     public func scrollViewDidEndScrollingAnimation(_: UIScrollView) {
@@ -776,7 +844,7 @@ extension ChatViewLayout: UICollectionViewDelegate {
                 self?.onReplyMessage?(identifier)
             }
             containerView.onQuoteTap = { [weak self] messageId in
-                self?.scrollTo(itemIdentifier: messageId, animated: true, position: .centeredVertically)
+                self?.showQuotedMessage(messageId)
             }
         }
     }
@@ -893,5 +961,116 @@ extension ChatViewLayout {
             }
             return identifier
         }
+    }
+}
+
+// MARK: - Paging
+
+private extension ChatViewLayout {
+    /// A request for a page ends when its end stops loading.
+    func resetPageRequests(for paging: ViewModel.Paging) {
+        if paging.older != .loading {
+            olderPageRequested = false
+        }
+
+        if paging.newer != .loading {
+            newerPageRequested = false
+        }
+    }
+
+    /// Asks for a page when the user scrolls near an end of the window that has more messages.
+    func evaluatePaging() {
+        guard isInitialScrollDone, !isAutoScrolling, let paging = viewModel?.paging else {
+            return
+        }
+
+        let trigger = ChatPagingTrigger(
+            contentOffsetY: collectionView.contentOffset.y,
+            topInset: collectionView.adjustedContentInset.top,
+            bottomInset: collectionView.adjustedContentInset.bottom,
+            contentHeight: collectionView.contentSize.height,
+            boundsHeight: collectionView.bounds.height
+        )
+
+        if trigger.loadsOlder, paging.older == .more, !olderPageRequested {
+            olderPageRequested = true
+            onLoadOlder?()
+        }
+
+        if trigger.loadsNewer, paging.newer == .more, !newerPageRequested {
+            newerPageRequested = true
+            onLoadNewer?()
+        }
+    }
+
+    /// The top visible message.
+    func captureScrollAnchor() -> ChatScrollAnchor? {
+        guard isInitialScrollDone else {
+            return nil
+        }
+
+        let contentOffsetY = collectionView.contentOffset.y
+        let topInset = collectionView.adjustedContentInset.top
+        let visibleTop = contentOffsetY + topInset
+
+        let candidates: [(String, CGFloat)] = collectionView.indexPathsForVisibleItems.compactMap { indexPath in
+            guard
+                let identifier = dataSource.itemIdentifier(for: indexPath),
+                identifier != Self.footerCellIdentifier,
+                let attributes = collectionView.layoutAttributesForItem(at: indexPath),
+                attributes.frame.maxY > visibleTop
+            else {
+                return nil
+            }
+
+            return (identifier, attributes.frame.minY)
+        }
+
+        guard let top = candidates.min(by: { $0.1 < $1.1 }) else {
+            return nil
+        }
+
+        return ChatScrollAnchor(
+            itemIdentifier: top.0,
+            itemMinY: top.1,
+            contentOffsetY: contentOffsetY,
+            topInset: topInset
+        )
+    }
+
+    func restore(_ anchor: ChatScrollAnchor) {
+        collectionView.layoutIfNeeded()
+
+        guard
+            let indexPath = dataSource.indexPath(for: anchor.itemIdentifier),
+            let attributes = collectionView.layoutAttributesForItem(at: indexPath)
+        else {
+            return
+        }
+
+        let offsetY = anchor.contentOffsetY(
+            itemMinY: attributes.frame.minY,
+            topInset: collectionView.adjustedContentInset.top,
+            bottomInset: collectionView.adjustedContentInset.bottom,
+            contentHeight: collectionView.contentSize.height,
+            boundsHeight: collectionView.bounds.height
+        )
+        collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: offsetY), animated: false)
+    }
+
+    /// Scrolls to the quoted message, or asks for the pages that hold it.
+    func showQuotedMessage(_ identifier: String) {
+        if dataSource.indexPath(for: identifier) != nil {
+            scrollTo(itemIdentifier: identifier, animated: true, position: .centeredVertically)
+        } else if viewModel?.paging != .complete {
+            pendingScrollTarget = identifier
+            onJumpToMessage?(identifier)
+        }
+    }
+}
+
+private extension ChatViewLayout.Section {
+    func contains(_ identifier: String) -> Bool {
+        messages.contains { $0.id == identifier }
     }
 }

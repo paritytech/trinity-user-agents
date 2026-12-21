@@ -65,6 +65,22 @@ pub fn message_row_from(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
 	})
 }
 
+/// The room `room_id` of `product_id`, when the host stores its messages. The
+/// user's messages, edits, reactions and seen marks of a room whose product
+/// keeps its messages never reach the database: they go to the product
+/// through its open screen.
+pub fn host_stored_room(
+	conn: &Connection,
+	product_id: &ProductId,
+	room_id: &str,
+) -> Result<RoomRow, ChatStoreError> {
+	let room = load_room(conn, product_id, room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+	if room_config(&room).product_source {
+		return Err(ChatStoreError::ProductStoredRoom);
+	}
+	Ok(room)
+}
+
 /// Read the current declaration, if this product owns the room.
 pub fn load_room(
 	conn: &Connection,

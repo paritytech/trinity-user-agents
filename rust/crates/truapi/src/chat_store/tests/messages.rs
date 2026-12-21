@@ -3,12 +3,13 @@
 use super::{
 	Arc, ChatCustomBody, ChatCustomMessage, ChatFeedOutcome, ChatFeedUpdate, ChatFile,
 	ChatIconChange, ChatMessageAuthor, ChatMessageBody, ChatMessageContent, ChatMessageStatus,
-	ChatPlatform, ChatReactionSummary, ChatRoomConfig, ChatRoomMetadata,
-	ChatRoomRegistrationStatus, ChatStoreError, Encode, GenericError, HostChatPostMessageError,
-	HostChatPostMessageRequest, HostChatSetRoomMetadataRequest, HostChatUpdateFeedError,
-	HostChatUpdateFeedRequest, Mutex, NativeChatStore, ProductId, ROOM, block_on, create_room,
-	deleted, edited, messages, new_message, new_reply, open_store, params, placed,
-	product_chat_key, product_ctx, removed, replaced, room, stored_id, update,
+	ChatPlatform, ChatReactionSummary, ChatRoomBadge, ChatRoomConfig, ChatRoomMetadata,
+	ChatRoomRegistrationStatus, ChatStoreError, GenericError, HostChatPostMessageError,
+	HostChatPostMessageRequest, HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest,
+	HostChatUpdateFeedError, HostChatUpdateFeedRequest, Mutex, NativeChatStore, ProductId, ROOM,
+	block_on, chat_store_badge_projection, create_room, deleted, edited, messages, new_message,
+	new_reply, open_store, placed, product_ctx, removed, replaced, room, room_preview, stored_id,
+	update,
 };
 
 #[test]
@@ -343,20 +344,10 @@ fn feed_replies_edits_replacements_reactions_status_and_delete() {
 
 #[test]
 fn a_product_sourced_room_shows_updates_without_storing_them() {
-	let (_dir, _path, store) = open_store();
+	let (_dir, path, store) = open_store();
 	let ctx = product_ctx("source.dot");
-	create_room(&store, &ctx, ROOM, ChatRoomConfig::default()).unwrap();
-	// Seed a product-sourced configuration as an imported row.
-	let config = ChatRoomConfig { product_source: true, reaction_details: false }.encode();
-	let room_key = product_chat_key(&ctx.product_id, ROOM);
-	block_on(store.shared.db.write(move |tx| {
-		tx.execute(
-			"UPDATE chat_rooms SET config = ?1 WHERE chat_key = ?2",
-			params![config, room_key],
-		)?;
-		Ok(())
-	}))
-	.unwrap();
+	let config = ChatRoomConfig { product_source: true, reaction_details: false };
+	create_room(&store, &ctx, ROOM, config).unwrap();
 	let before = block_on(store.commit_revision()).unwrap();
 	assert_eq!(
 		update(&store, &ctx, ROOM, new_message("m1", "product", "shown only")),
@@ -364,6 +355,20 @@ fn a_product_sourced_room_shows_updates_without_storing_them() {
 	);
 	assert!(messages(&store, &ctx, ROOM).is_empty());
 	assert_eq!(block_on(store.commit_revision()).unwrap(), before);
+	let badge = || chat_store_badge_projection(path.to_string_lossy().into_owned()).unwrap().total;
+	assert_eq!(badge(), 0, "a live update alone contributes nothing to the notification badge");
+	for count in [1, 0] {
+		block_on(ChatPlatform::set_chat_room_preview(
+			&store,
+			&ctx,
+			HostChatSetRoomPreviewRequest {
+				room_id: ROOM.into(),
+				preview: room_preview(Some(ChatRoomBadge::UnreadCount { count })),
+			},
+		))
+		.unwrap();
+		assert_eq!(badge(), u64::from(count), "the product supplies the count after reading");
+	}
 }
 
 #[test]

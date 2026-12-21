@@ -6,10 +6,13 @@ import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.computeChatId
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageNotSentError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageOutcomeUnknownError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MessageRefusedError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.QuotedMessageUnavailableError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.MessageNotSentPresentationError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.MessageUnconfirmedPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.QuotedMessageUnavailablePresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatSendMessageInputState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
@@ -56,6 +59,12 @@ internal class ChatFeedComposer(
                 } catch (error: MessageNotSentError) {
                     restoreUnsent(text, relation)
                     showError(MessageNotSentPresentationError(error))
+                } catch (error: MessageRefusedError) {
+                    // The refusal notice already told the user.
+                    restoreUnsent(text, relation)
+                } catch (error: MessageOutcomeUnknownError) {
+                    // The product may have taken it, so the text does not come back to send again.
+                    showError(MessageUnconfirmedPresentationError(error))
                 } catch (error: ChatStoreException) {
                     // The store may have kept the message, so the text does not come back to send again.
                     showError(UnexpectedPresentationError(error))

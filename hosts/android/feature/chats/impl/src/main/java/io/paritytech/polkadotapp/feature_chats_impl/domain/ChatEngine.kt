@@ -461,6 +461,12 @@ class ChatEngine @Inject constructor(
         val postToSubscribers = savedMessagesFlow.currentSubscribers()
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) {
+            val text = (content as? ChatMessage.Content.Text)?.text
+            if (text != null && rustProductChatReader.sendToProductKeptRoom(roomRef, text, replyToMessageId)) {
+                // The window shows the message once the product created it; the store keeps nothing of it.
+                onSaved()
+                return message
+            }
             val result = rustProductChatReader.appendUserMessage(chatId, roomRef, message) { saved ->
                 if (saved.hostPostsToProduct) postToSubscribers(saved.message)
                 messagesChangedFlow.tryEmit(Unit)
@@ -691,6 +697,7 @@ class ChatEngine @Inject constructor(
         checkNotReadOnlyRoom(chatId)
         val roomRef = rustProductChatReader.ref(chatId)
         if (roomRef != null) {
+            if (rustProductChatReader.editInProductKeptRoom(roomRef, messageId, newText)) return
             rustProductChatReader.editUserMessage(chatId, roomRef, messageId, newText)
             messagesChangedFlow.tryEmit(Unit)
             return

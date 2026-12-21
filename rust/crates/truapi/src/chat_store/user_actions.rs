@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
 	CancellationToken, ProductId,
+	host_internal::chat_store::UserActionStore,
 	host_logic::{
 		chat_rooms,
 		chat_rooms::{ChatMessageAuthor, ChatUserActionVerdict, ProductReason},
@@ -315,12 +316,12 @@ impl SqliteChatStore {
 	/// or a reaction is undone.
 	async fn submit(&self, pending: &mut PendingUndos, actions: Vec<PendingChatUserAction>) {
 		let unsent: Vec<PendingChatUserAction> = {
-			let owner = self.lock_owner();
+			let routes = self.lock_routes();
 			actions
 				.into_iter()
 				.filter_map(|action| pending.track(action))
 				.filter_map(|action| {
-					let Some(current) = owner.as_ref() else { return Some(action) };
+					let Some(current) = routes.owner.as_ref() else { return Some(action) };
 					let Some(origin) = action.origin.as_ref() else { return Some(action) };
 					if current.id != origin.owner {
 						return Some(action);
@@ -347,7 +348,7 @@ impl SqliteChatStore {
 			product: product.clone(),
 			room_id: room_id.to_owned(),
 			origin: self.action_origin(product, room_id),
-			declaration: self.declaration(product, room_id),
+			declaration: self.product_declaration(product, room_id),
 		}
 	}
 
@@ -379,8 +380,11 @@ impl SqliteChatStore {
 		if let Some(origin) = &mut origin &&
 			origin.worker.is_none()
 		{
-			origin.worker =
-				self.lock_owner().as_ref().and_then(|owner| owner.worker(&product, &room_id));
+			origin.worker = self
+				.lock_routes()
+				.owner
+				.as_ref()
+				.and_then(|owner| owner.worker(&product, &room_id));
 		}
 		let store = self.clone();
 		database::complete_write(async move {
@@ -416,8 +420,7 @@ impl SqliteChatStore {
 		let room_id = room_id.to_owned();
 		let message_id = message_id.to_owned();
 		self.write_user_action(route, move |conn, origin| {
-			let room =
-				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room = dao::host_stored_room(conn, &product, &room_id)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let current = dao::load_message_row(conn, &room.chat_key, &stored_id)?
 				.ok_or(ChatStoreError::UnknownMessage)?;
@@ -490,8 +493,7 @@ impl SqliteChatStore {
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self.write_user_action(route, move |conn, origin| {
-			let room =
-				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room = dao::host_stored_room(conn, &product, &room_id)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let inserted = conn.execute(INSERT_REACTION, params![stored_id, emoji])?;
 			if inserted == 0 {
@@ -523,8 +525,7 @@ impl SqliteChatStore {
 		let message_id = message_id.to_owned();
 		let emoji = emoji.to_owned();
 		self.write_user_action(route, move |conn, origin| {
-			let room =
-				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room = dao::host_stored_room(conn, &product, &room_id)?;
 			let stored_id = dao::resolve_message_id(conn, &room.chat_key, &message_id)?;
 			let deleted = conn.execute(DELETE_REACTION, params![stored_id, emoji])?;
 			if deleted == 0 {
@@ -558,8 +559,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.write_user_action(route, move |conn, origin| {
-			let room =
-				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room = dao::host_stored_room(conn, &product, &room_id)?;
 			let stored_id = match message_id {
 				Some(id) if !id.is_empty() => id,
 				Some(_) => {
@@ -648,8 +648,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.write_user_action(route, move |conn, origin| {
-			let room =
-				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room = dao::host_stored_room(conn, &product, &room_id)?;
 			let seen = unread_from_others(conn, &room.chat_key, through_order)?;
 			let messages = conn.execute(
 				r#"UPDATE chat_messages
@@ -695,8 +694,7 @@ impl SqliteChatStore {
 		let product = product_id.clone();
 		let room_id = room_id.to_owned();
 		self.write_user_action(route, move |conn, origin| {
-			let room =
-				dao::load_room(conn, &product, &room_id)?.ok_or(ChatStoreError::UnknownRoom)?;
+			let room = dao::host_stored_room(conn, &product, &room_id)?;
 			let resolve = |ids: Vec<String>| -> Result<Vec<String>, ChatStoreError> {
 				let mut stored = Vec::new();
 				for id in ids {

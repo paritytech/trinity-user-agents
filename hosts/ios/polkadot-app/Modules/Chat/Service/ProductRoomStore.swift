@@ -92,6 +92,13 @@ protocol ProductRoomStoring: Sendable {
     /// quote what the user wrote: show it, never log it.
     func refusals(productId: String, roomId: String) -> AsyncStream<NativeChatRefusal>
 
+    /// Opens the window of a room whose product keeps its messages, or answers nil for a room whose messages the
+    /// host stores. The store holds none of the window's messages.
+    func openProductKeptRoom(productId: String, roomId: String) async throws -> ProductKeptRoom?
+
+    /// Whether the product of the room keeps its messages, as the room's configuration says now.
+    func keepsMessagesInProduct(productId: String, roomId: String) async throws -> Bool
+
     /// What the store's rooms add to the app badge, excluding rooms the caller already counts.
     func badgeContribution(excludingRoomIdentifiers: Set<String>) async throws -> Int
 
@@ -114,6 +121,11 @@ enum ProductRoomStoreError: Error, Equatable {
     case unknownMessage
     /// The store refused a message or an edit of the user before it kept anything.
     case notSent
+    /// The product did not take a message or an edit of the user, or never received it. A refusal notice already
+    /// said so.
+    case refused
+    /// The host cannot tell whether the product took a message or an edit of the user. Nothing sends it again.
+    case outcomeUnknown
     /// The operation belongs to the Rust store's platform side.
     case rustOwnedOperationUnsupported
     case unsupportedUserContent
@@ -124,14 +136,15 @@ enum ProductRoomStoreError: Error, Equatable {
 }
 
 extension ProductRoomStoreError {
-    /// Whether a message or edit of the user failed before the store wrote anything: there was no open
-    /// store, or the store refused the write before it began. Other failures can follow a commit.
+    /// Whether nothing of a message or edit of the user was kept: there was no open store, the store refused the
+    /// write before it began, or the product refused it. Other failures can follow a commit.
     var keptNothingOfUserWrite: Bool {
         switch self {
         case .notSent,
              .unknownRoom,
              .failedToOpen,
-             .shuttingDown:
+             .shuttingDown,
+             .refused:
             true
         default:
             false
