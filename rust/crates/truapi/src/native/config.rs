@@ -88,24 +88,26 @@ impl BundledStack {
 	/// their chains included.
 	///
 	/// They come from the copy a runtime on `database_directory` would start
-	/// from, or from the bundled copy when the database does not open. A host
-	/// reads them once and passes them to each runtime as
-	/// [`HostRuntimeConfig::launch_services`].
+	/// from, or from the bundled copy when the database does not open or the
+	/// host has no `database_directory`. A host reads them once and passes
+	/// them to each runtime as [`HostRuntimeConfig::launch_services`].
 	///
 	/// Blocks while it opens the database. Fails with `Invalid` when the config
 	/// or the bundled copy is refused, or when neither copy names a service the
 	/// host needs.
 	pub fn launch_services(
 		&self,
-		database_directory: String,
+		database_directory: Option<String>,
 	) -> Result<StackServices, NativeRuntimeConfigError> {
 		use crate::platform::StackRecords;
 
-		let core_db = open_core_db(Path::new(&database_directory))
-			.inspect_err(|error| {
-				tracing::warn!("taking the host's services from the bundled stack: {error}");
-			})
-			.ok();
+		let core_db = database_directory.and_then(|directory| {
+			open_core_db(Path::new(&directory))
+				.inspect_err(|error| {
+					tracing::warn!("taking the host's services from the bundled stack: {error}");
+				})
+				.ok()
+		});
 		let config = BuildConfig::parse(&self.config)?;
 		let services = futures::executor::block_on(StackRefresh::launch_services_on(
 			config.pointer().clone(),
