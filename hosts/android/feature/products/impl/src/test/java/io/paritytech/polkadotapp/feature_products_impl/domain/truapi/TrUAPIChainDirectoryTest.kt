@@ -12,6 +12,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInt
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import uniffi.truapi.HostChain
 import uniffi.truapi.StackServices
@@ -72,6 +73,19 @@ class TrUAPIChainDirectoryTest {
             ASSET_HUB.hexKey() to listOf("wss://asset-hub.stack.example"),
         )
         assertEquals(expected, directory.resolve().endpoints)
+    }
+
+    // CoreChainConnections dials a chain's endpoints in list order. Handed the stack's order, every user would start
+    // on the stack's first node and the others would idle.
+    @Test
+    fun `spreads dials over a stack chain's nodes`() = runTest {
+        val rpc = List(64) { "wss://asset-hub-$it.stack.example" }
+        val directory = directory(registry = emptyMap(), stack = listOf(stackChain("AssetHub", ASSET_HUB, rpc = rpc)))
+
+        val dialOrders = List(20) { directory.resolve().endpoints.getValue(ASSET_HUB.hexKey()) }
+
+        assertEquals(setOf(rpc.sorted()), dialOrders.map { it.sorted() }.toSet())
+        assertNotEquals("every resolve put the same endpoint first", 1, dialOrders.map { it.first() }.distinct().size)
     }
 
     private fun directory(registry: Map<ByteArray, List<String>>, stack: List<HostChain>): TrUAPIChainDirectory {

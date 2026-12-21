@@ -41,12 +41,15 @@ class TrUAPIChainDirectory @Inject constructor(
         return TrUAPIChains(endpoints = endpoints + stackEndpoints)
     }
 
-    // As `chainNodes` treats a registered chain's nodes, so `canDial` promises no chain a socket cannot reach.
+    // Treated as `chainNodes` treats a registered chain's nodes. Only those a socket can dial are kept, so `canDial`
+    // promises no chain it cannot reach. They are shuffled rather than kept in the descriptor's order:
+    // CoreChainConnections dials in list order, so the stack's first node would carry every user.
     private fun dialUrls(chain: HostChain): List<String> =
         chain.rpc.mapIndexed { order, url -> Chain.Node(chain.chainId, url, name = url, orderId = order) }
             .filter { it.isWs }
             .saturateNodeUrls(connectionSecrets)
             .map { it.saturatedUrl }
+            .shuffled()
 }
 
 class TrUAPIChains(
