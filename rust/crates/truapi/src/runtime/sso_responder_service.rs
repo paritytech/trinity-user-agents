@@ -34,6 +34,7 @@ use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
 
 use crate::{
+	display_text::sanitize_for_display,
 	host_internal::{
 		sso_messages::{
 			IncomingSsoRequest, RemoteMessage, RemoteMessageData, SsoResponseCode,
@@ -283,7 +284,7 @@ impl From<VersionedHandshakeProposal> for PairingProposal {
 		let VersionedHandshakeProposal::V2(proposal) = proposal;
 		let mut metadata = PairingProposalMetadata::default();
 		for v2::MetadataEntry(key, value) in proposal.metadata {
-			let value = sanitize_pairing_metadata(value);
+			let value = sanitize_for_display(&value, MAX_PAIRING_METADATA_CHARS);
 			match key {
 				v2::MetadataKey::HostName => metadata.host_name = value,
 				v2::MetadataKey::HostVersion => metadata.host_version = value,
@@ -301,28 +302,6 @@ impl From<VersionedHandshakeProposal> for PairingProposal {
 			metadata,
 		}
 	}
-}
-
-/// Make one peer-supplied metadata value safe to render.
-///
-/// Control characters and the bidirectional overrides drop out, because a
-/// prompt that concatenates this value with its own text is otherwise a
-/// surface for reordering what the user reads. The cap bounds what an
-/// unbounded field can push into that prompt.
-fn sanitize_pairing_metadata(value: String) -> Option<String> {
-	let value = value
-		.trim()
-		.chars()
-		.filter(|character| {
-			!character.is_control() &&
-				!matches!(
-					character,
-					'\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-				)
-		})
-		.take(MAX_PAIRING_METADATA_CHARS)
-		.collect::<String>();
-	(!value.is_empty()).then_some(value)
 }
 
 /// Incoming SSO for one signing host: pairing answers, served sessions and

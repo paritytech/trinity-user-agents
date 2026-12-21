@@ -3,14 +3,19 @@ use std::{
 	sync::Arc,
 };
 
-use super::{callbacks::NativeDubCheckCallbacks, platform::DubCheckCallbackHost};
+use trinity_stack::Pointer;
+
+use super::{
+	callbacks::{NativeDubCheckCallbacks, NativeStackFetcher},
+	platform::{DubCheckCallbackHost, StackFetcherHost},
+};
 use crate::{
 	platform::{
-		BuildConfig, BuildConfigError, DubCheckError, ExecutableKind, HostChain, HostIdentity,
-		HostInfo, PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError,
-		StackError, StackRefresh, StackServices,
+		BuildConfig, BuildConfigError, DubCheckError, ExecutableKind, HostIdentity, HostInfo,
+		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
+		StackImport, StackImportError, StackRefresh, StackServices,
 	},
-	stack,
+	stack::{self, AppIds},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -36,9 +41,10 @@ pub struct HostRuntimeConfig {
 	/// Optional platform/browser version shown by the wallet during SSO pairing.
 	#[uniffi(default)]
 	pub platform_version: Option<String>,
-	/// The stack the host build runs. Every chain the core uses, the network
-	/// `get_chain_info` reports and the TLD the wallet's identities derive
-	/// under come from it.
+	/// The stack the host runs: the bundled one, or the one the person
+	/// imported. Every chain the core uses, the network `get_chain_info`
+	/// reports and the TLD the wallet's identities derive under come from it.
+	/// `database_directory` is that stack's own.
 	pub stack: BundledStack,
 	/// Existing, writable directory for core-owned databases, kept out of
 	/// device backups. The runtime opens its database there at startup.
@@ -68,10 +74,12 @@ pub struct HostRuntimeConfig {
 	pub launch_services: Option<StackServices>,
 }
 
-/// The stack a host build ships: the bytes of its build config and of the
-/// descriptor copy the config names, as the build ships them. The core reads
-/// the stack's link, the build's policy on reserved values and the ids its
-/// apps keep the stack's chains and payment asset under from the config, as
+/// The stack a host runs: the bytes of its build config and of the
+/// descriptor copy the config names, as the build ships them, and the link
+/// of a stack the person imported, when they picked one. The core reads the
+/// bundled stack's link, the build's policy on reserved values, whether it
+/// accepts imports and the ids its apps keep the stack's chains and payment
+/// asset under from the config, as
 /// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
@@ -80,6 +88,13 @@ pub struct BundledStack {
 	/// The bundled descriptor's bytes, as served. When the config's link
 	/// carries a key, they are a signed envelope that verifies under it.
 	pub descriptor: Vec<u8>,
+	/// The link of the stack the person imported, which [`import_stack`]
+	/// imported, or `None` to run the bundled stack. A link to the build's
+	/// own stack runs the bundled stack too. Every entry point that takes
+	/// this value refuses another stack's link in a build that does not
+	/// accept imports.
+	#[uniffi(default)]
+	pub imported: Option<String>,
 }
 
 #[uniffi::export]
@@ -88,19 +103,32 @@ impl BundledStack {
 	/// their chains included.
 	///
 	/// They come from the copy a runtime on `database_directory` would start
-	/// from, or from the bundled copy when the database does not open or the
-	/// host has no `database_directory`. A host reads them once and passes
-	/// them to each runtime as [`HostRuntimeConfig::launch_services`].
+	/// from. For the bundled stack that is the bundled copy when the database
+	/// does not open or the host has no `database_directory`. For an imported
+	/// stack it is the copy [`import_stack`] stored there, and nothing else. A
+	/// host reads them once and passes them to each runtime as
+	/// [`HostRuntimeConfig::launch_services`].
 	///
 	/// Blocks while it opens the database. Fails with `Invalid` when the config
-	/// or the bundled copy is refused, or when neither copy names a service the
-	/// host needs.
+	/// is refused. For the bundled stack it also fails with `Invalid` when the
+	/// bundled copy is refused or neither copy names a service the host
+	/// needs. For an imported stack, whose start never reads the bundled copy,
+	/// it fails with `ImportsNotAccepted` when the build does not accept
+	/// imports, with `NotImported` when no copy is stored, with
+	/// `DatabaseUnavailable` when the database does not open or its record
+	/// cannot be read, and with `Invalid` when the link does not read, when the
+	/// host gives no `database_directory` or when the stored copy lacks a
+	/// service.
 	pub fn launch_services(
 		&self,
 		database_directory: Option<String>,
 	) -> Result<StackServices, NativeRuntimeConfigError> {
 		use crate::platform::StackRecords;
 
+		let config = BuildConfig::parse(&self.config)?;
+		if let Some(pointer) = config.imported_pointer(self.imported.as_deref())? {
+			return Ok(open_imported(&config, pointer, database_directory)?.next_start_services()?);
+		}
 		let core_db = database_directory.and_then(|directory| {
 			open_core_db(Path::new(&directory))
 				.inspect_err(|error| {
@@ -108,7 +136,6 @@ impl BundledStack {
 				})
 				.ok()
 		});
-		let config = BuildConfig::parse(&self.config)?;
 		let services = futures::executor::block_on(StackRefresh::launch_services_on(
 			config.pointer().clone(),
 			&self.descriptor,
@@ -121,18 +148,92 @@ impl BundledStack {
 		Ok(services)
 	}
 
-	/// The id the build's apps keep the stack's chain in `role` under, such
-	/// as `release-people` for `People`, as [`HostChain::chain_id`] gives it.
-	/// It holds for every copy of the stack, so a host can read it before it
-	/// reads the launch services.
+	/// The id the host's apps keep the stack's chain in `role` under, as
+	/// [`HostChain::chain_id`](crate::platform::HostChain::chain_id) gives
+	/// it. For the bundled stack that is the build config's `chainIds` entry,
+	/// such as `release-people` for `People`, or else `<stack id>/<role>`. An
+	/// imported stack has no `chainIds`, and its stack id may be a URL, so its
+	/// ids are [`stack_storage_name`](crate::platform::stack_storage_name) of
+	/// its stack id, a NUL and the role, safe in a file name. The id holds for
+	/// every copy of the stack, so a host can read it before it reads the
+	/// launch services.
 	///
-	/// Fails with `Invalid` when the config is refused.
+	/// Fails with `Invalid` when the config is refused or the imported link
+	/// does not read, and with `ImportsNotAccepted` when the build does not
+	/// accept imports.
 	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
-		let stack_id = config.pointer().stack_id();
 		let role: &str = role.into();
-		Ok(HostChain::chain_id_of(&stack_id, role, config.app_ids().chains()))
+		Ok(match config.imported_pointer(self.imported.as_deref())? {
+			Some(pointer) => AppIds::for_imports().chain_id(&pointer.stack_id(), role),
+			None => config.app_ids().chain_id(&config.pointer().stack_id(), role),
+		})
 	}
+
+	/// The name a host keeps this stack's core storage, product storage,
+	/// encrypted store and core database apart under, such as the name of a
+	/// directory, as [`stack_storage_name`](crate::platform::stack_storage_name)
+	/// gives it. `None` for the bundled stack, whose data stays where the host
+	/// has always kept it.
+	///
+	/// A host reads it before [`import_stack`], to create the database
+	/// directory it passes there, and to find the storage it deletes when the
+	/// person declines a stack they never confirmed, as [`StackImport`]
+	/// describes. It depends on the link alone, so it still names that
+	/// storage in a build that no longer accepts imports.
+	///
+	/// Fails with `Invalid` when the config is refused or the imported link is
+	/// not a stack link.
+	pub fn storage_name(&self) -> Result<Option<String>, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let pointer = config.other_stack_pointer(self.imported.as_deref())?;
+		Ok(pointer.map(|pointer| stack::stack_storage_name(&pointer.stack_id())))
+	}
+}
+
+/// Imports the stack `stack.imported` links to, before a host first runs it,
+/// and returns what the host shows the person before it does.
+///
+/// A link to the build's own stack, or no link, returns
+/// [`StackImport::Bundled`] and touches nothing: the host runs the bundled
+/// stack. For any other link the core fetches the descriptor through
+/// `fetcher`, checks it and stores it in the core database in
+/// `database_directory`. When that database already holds a copy, the core
+/// checks it again, and fetches the descriptor again only if it would refuse
+/// that copy, in case the publisher has renewed the stack. Later starts take
+/// `stack` with the same link and open the stored copy, and the runtime keeps
+/// it current as it does every stack.
+///
+/// The host creates `database_directory` first, under the name
+/// [`BundledStack::storage_name`] gives. Without it the import fails with
+/// `StorageUnavailable`.
+///
+/// The stack is refused when the core could not run it, when it is past its
+/// `expiresAt`, and when it lacks a service the host's own features need,
+/// so the app could not launch on it. A refused import stores no record,
+/// though the database it opened stays in `database_directory`. When the
+/// person declines a stack they never confirmed, the host deletes that
+/// directory, as [`StackImport`] describes.
+///
+/// Fails with the [`StackImportError`] that says why.
+#[uniffi::export]
+pub async fn import_stack(
+	stack: BundledStack,
+	database_directory: String,
+	fetcher: Arc<dyn NativeStackFetcher>,
+) -> Result<StackImport, StackImportError> {
+	let config = BuildConfig::parse(&stack.config)
+		.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
+	let Some(pointer) = config.imported_pointer(stack.imported.as_deref())? else {
+		return Ok(StackImport::Bundled);
+	};
+	let core_db = open_core_db_in(Path::new(&database_directory))
+		.await
+		.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
+	let prompt = config
+		.import(&stack.descriptor, pointer, &core_db, &StackFetcherHost { fetcher })
+		.await?;
+	Ok(StackImport::Imported { prompt })
 }
 
 /// Checks the DUB of `services`, which the host's own features took at launch,
@@ -156,11 +257,11 @@ pub async fn check_stack_dub_for_claim(
 	callbacks: Arc<dyn NativeDubCheckCallbacks>,
 ) -> Result<Bytes32, DubCheckError> {
 	let host = DubCheckCallbackHost { callbacks };
-	let directory = Path::new(&database_directory);
-	let refresh = match Db::open(core_db_config(directory)).await {
-		Ok(core_db) => stack.start_on(core_db).await,
-		Err(error) => Err(NativeRuntimeConfigError::database_unavailable(directory, error)),
+	let refresh = async {
+		let core_db = open_core_db_in(Path::new(&database_directory)).await?;
+		stack.start_on(core_db).await
 	};
+	let refresh = refresh.await;
 	let refresh = refresh
 		.inspect_err(|error| {
 			tracing::warn!("checking the DUB without a fetch of the stack: {error}")
@@ -170,11 +271,17 @@ pub async fn check_stack_dub_for_claim(
 }
 
 impl BundledStack {
-	/// Starts this stack from the newer copy in `core_db`, or else from the
-	/// bundled one.
+	/// Starts this stack from `core_db`: the bundled stack from the newer copy
+	/// there, or else from the bundled one, and an imported stack from the
+	/// copy [`import_stack`] stored there.
 	///
 	/// Blocks while it reads `core_db`. Fails with `Invalid` when the build
-	/// config or the bundled copy is refused.
+	/// config is refused, for the bundled stack when the bundled copy is
+	/// refused, and for an imported stack, whose start never reads the
+	/// bundled copy, when its link does not read. An imported stack also fails
+	/// with `ImportsNotAccepted` when the build does not accept imports, with
+	/// `NotImported` when no copy is stored and with `DatabaseUnavailable` when
+	/// its record cannot be read.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		futures::executor::block_on(self.start_on(core_db))
 	}
@@ -182,6 +289,9 @@ impl BundledStack {
 	/// [`Self::load`] without blocking.
 	async fn start_on(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
+		if let Some(pointer) = config.imported_pointer(self.imported.as_deref())? {
+			return Ok(config.open_imported(pointer, Box::new(core_db)).await?);
+		}
 		let stack_refresh = StackRefresh::load(
 			config.pointer().clone(),
 			&self.descriptor,
@@ -196,13 +306,39 @@ impl BundledStack {
 	}
 }
 
+/// Opens the imported stack at `pointer` from the copy [`import_stack`] stored
+/// in `database_directory`.
+///
+/// Blocks while it reads the database. Fails with `Invalid` when the host gave
+/// no directory, with `NotImported` when no copy is stored there, and with
+/// `DatabaseUnavailable` when the database does not open or its record cannot
+/// be read.
+pub fn open_imported(
+	config: &BuildConfig,
+	pointer: Pointer,
+	database_directory: Option<String>,
+) -> Result<StackRefresh, NativeRuntimeConfigError> {
+	let directory = database_directory.ok_or_else(|| NativeRuntimeConfigError::Invalid {
+		reason: "an imported stack opens from its database directory, and none was given"
+			.to_owned(),
+	})?;
+	let records = Box::new(open_core_db(Path::new(&directory))?);
+	Ok(futures::executor::block_on(config.open_imported(pointer, records))?)
+}
+
 /// Opens the core database in `directory`, creating it and running pending
 /// migrations.
 ///
 /// Blocks the calling thread. Fails with `DatabaseUnavailable`, naming the
 /// directory.
 pub fn open_core_db(directory: &Path) -> Result<Db, NativeRuntimeConfigError> {
-	futures::executor::block_on(Db::open(core_db_config(directory)))
+	futures::executor::block_on(open_core_db_in(directory))
+}
+
+/// [`open_core_db`] without blocking.
+async fn open_core_db_in(directory: &Path) -> Result<Db, NativeRuntimeConfigError> {
+	Db::open(core_db_config(directory))
+		.await
 		.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
 }
 
@@ -219,8 +355,8 @@ pub struct ProductExecutionConfig {
 pub struct NativeResolvedHostRuntimeConfig {
 	/// The host the wallet and products see.
 	pub host: HostIdentity,
-	/// The stack the host build ships. The runtime resolves it when it is
-	/// built, and refreshes it while it runs.
+	/// The stack the host runs. The runtime resolves it when it is built,
+	/// and refreshes it while it runs.
 	pub stack: BundledStack,
 	/// Whether the host draws materials.
 	pub materials_enabled: bool,
@@ -251,12 +387,22 @@ pub enum NativeRuntimeConfigError {
 		/// Why the runtime failed to start.
 		reason: String,
 	},
-	/// The core database could not be opened in `database_directory`.
+	/// The core database could not be opened in `database_directory`, or a
+	/// record the start needs could not be read from it.
 	#[error("core database unavailable: {reason}")]
 	DatabaseUnavailable {
-		/// Which directory, and why opening it failed.
+		/// What could not be opened or read, and why.
 		reason: String,
 	},
+	/// The imported stack has no stored copy the core can run. The host calls
+	/// [`import_stack`] before it starts the stack.
+	#[error("the imported stack has no stored copy the core can run; import it first")]
+	NotImported,
+	/// `imported` names another stack than the build's own, and the build does
+	/// not accept imported stacks, as after an update that stopped accepting
+	/// them. The host runs the bundled stack instead.
+	#[error("this build does not accept imported stacks")]
+	ImportsNotAccepted,
 	/// Local signing-host session activation failed.
 	#[error("failed to activate local signing session: {reason}")]
 	LocalSessionActivation {
@@ -286,7 +432,28 @@ impl From<RuntimeConfigValidationError> for NativeRuntimeConfigError {
 
 impl From<StackError> for NativeRuntimeConfigError {
 	fn from(err: StackError) -> Self {
-		Self::Invalid { reason: err.to_string() }
+		match err {
+			StackError::RecordUnreadable { .. } => {
+				Self::DatabaseUnavailable { reason: err.to_string() }
+			},
+			StackError::NotImported => Self::NotImported,
+			StackError::ImportsNotAccepted => Self::ImportsNotAccepted,
+			StackError::Pointer(_) |
+			StackError::Unsigned |
+			StackError::Unreachable { .. } |
+			StackError::Descriptor(_) |
+			StackError::MissingChain { .. } |
+			StackError::ZeroGenesis { .. } |
+			StackError::EmptyIdentity { .. } |
+			StackError::InvalidTld { .. } |
+			StackError::TakenTld { .. } |
+			StackError::AllowedWithExtras |
+			StackError::UnsupportedReservedTld { .. } |
+			StackError::ReservedTld { .. } |
+			StackError::ReservedGenesis { .. } |
+			StackError::PinnedFieldChanged { .. } |
+			StackError::MissingService { .. } => Self::Invalid { reason: err.to_string() },
+		}
 	}
 }
 

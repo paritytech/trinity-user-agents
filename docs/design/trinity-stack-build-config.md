@@ -62,8 +62,8 @@ flowchart LR
 
 The design has five parts:
 
-- A config is a JSON file with the stack's name, its link, its reserved-values policy and, optionally, the ids the
-  build's apps keep its chains under.
+- A config is a JSON file with the stack's name, its link, its reserved-values policy and, optionally, whether the
+  build accepts imported stacks and the ids the build's apps keep its chains under.
 - The refresh commits each descriptor copy, and an app build downloads nothing.
 - Each build system has one setting that holds the path to a config.
 - A host copies the config and its descriptor into the app and passes their bytes to the core, which reads the config.
@@ -82,6 +82,7 @@ The design has five parts:
     "extraGenesisHashes": [],
     "extraTlds": []
   },
+  "imports": true,
   "chainIds": {
     "Relay": "nightly-relay",
     "AssetHub": "nightly-ah",
@@ -102,6 +103,12 @@ The design has five parts:
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
+- `imports` is optional, false when absent, and says whether the build runs a stack a person imports from a link, as
+  [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. An imported stack never uses reserved
+  values and gets none of the config's `chainIds` or `paymentAssetIds`, which describe the build's own stack. Its
+  chains are kept under `stack_storage_name` of the stack's id, a NUL and the role, a `stack-` name that is safe in a
+  file name, since an unsigned stack's id is its URL. A link to the build's own stack opens that stack in every build,
+  whatever `imports` says.
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
   their chain config and stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
@@ -133,13 +140,13 @@ changed in its pull request's body.
 
 The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
 
-| Build               | Config                    | `name`          | `reservedValues.allowed` |
-| ------------------- | ------------------------- | --------------- | ------------------------ |
-| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`                  |
-| Parity preview      | `preview.build.json`      | `previewnet`    | `false`                  |
-| Parity release      | `release.build.json`      | `polkadot`      | `true`                   |
-| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`                   |
-| PCF production      | `production.build.json`   | `polkadot`      | `true`                   |
+| Build               | Config                    | `name`          | `reservedValues.allowed` | `imports` |
+| ------------------- | ------------------------- | --------------- | ------------------------ | --------- |
+| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`                  | `true`    |
+| Parity preview      | `preview.build.json`      | `previewnet`    | `false`                  | `true`    |
+| Parity release      | `release.build.json`      | `polkadot`      | `true`                   | `false`   |
+| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`                   | `false`   |
+| PCF production      | `production.build.json`   | `polkadot`      | `true`                   | `false`   |
 
 Parity's configs live in `stacks/` next to the descriptor copies. Each names a signed stack from `known-stacks.json`
 with the link it has there. The Release config gives the reserved-values permission to the key PCF signs `polkadot`
@@ -152,7 +159,7 @@ includes the configs and every copy the core pins a stack to, such as `polkadot.
 The mainnet-fork build is Safetynet ([#2424](https://github.com/paritytech/trinity-user-agents/issues/2424)). Its stack,
 polkadot-test, is a Polkadot fork that the PreviewNet Engine publishes at `polkadot-test.substrate.dev`. We add its
 config once [#2442](https://github.com/paritytech/trinity-user-agents/pull/2442) adds polkadot-test to
-`known-stacks.json`, and until then Safetynet uses the nightly config.
+`known-stacks.json`, and until then Safetynet uses the nightly config, so it accepts imported stacks.
 
 The setting and its default config in each build system:
 
@@ -179,8 +186,8 @@ refresh goes through a review is up to PCF.
 ## What each host does
 
 The core takes the config and the descriptor as byte arrays in `BundledStack`, which a host passes in its runtime config
-and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
-([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
+and to `Stack.openBundled`. Once a person imports a stack, the same value also carries that stack's link. It reads the
+config with `BuildConfig` in `truapi` ([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
@@ -191,21 +198,21 @@ the bundled stack.
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
 
-On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, and the core reads the config in the
-worker. A dotli deployment that offers one network has its bundler read `TRINITY_STACK_BUILD_CONFIG` and import that
-config and its descriptor as bytes. dotli's descriptor copies are committed in `.trinity/`, and someone refreshes them
-by hand with `npm run stacks:update`.
+On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, with the link of a stack the person
+imported as `imported`, and the core reads the config in the worker. A dotli deployment that offers one network has its
+bundler read `TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor as bytes. dotli's descriptor copies
+are committed in `.trinity/`, and someone refreshes them by hand with `npm run stacks:update`.
 
-`ProductRuntimeConfig.stack` takes only those two byte arrays. dotli therefore cannot move to the `@parity/truapi-host`
-release that takes a config until every network it offers has one. That includes each network of a deployment that
-offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs and lets the
-person pick a network is up to dotli.
+`ProductRuntimeConfig.stack` takes no descriptor without a config. dotli therefore cannot move to the
+`@parity/truapi-host` release that takes a config until every network it offers has one. That includes each network of a
+deployment that offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs
+and lets the person pick a network is up to dotli.
 
 polkadot-desktop uses the same web runtime as dotli. Once it moves to a release that takes a config, it passes one in
 `ProductRuntimeConfig.stack` the same way.
 
-An app update can ship a different config while the device still stores a descriptor from the old one. The core handles
-three cases:
+An app update can ship a different config while the device still stores a descriptor from the old one. For the build's
+own stack the core handles three cases:
 
 - If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's key.
   It stores an unsigned stack's record under its URL, so changing that URL also starts a new record.
@@ -213,6 +220,17 @@ three cases:
   copy.
 - If only a signed stack's URL changed, the core reads the stored record, starts from whichever of the stored and
   bundled copies has the higher `sequence`, and fetches from the new URL.
+
+A stack a person imported has its own link and its own stored copy, so an update changes only whether it runs:
+
+- If the new config no longer sets `imports`, a start fails with `ImportsNotAccepted` and the host runs the bundled
+  stack. The imported stack's storage stays until the host deletes it.
+- If the new config names the stack the person imported, its link runs the bundled stack, on the bundled stack's
+  storage.
+- If the new config reserves a value the stored copy names, the stack no longer starts, and importing it again fails
+  too. The host runs the bundled stack.
+- If a native app now needs a service the stored copy lacks, `launch_services` fails. The host imports the stack again,
+  which fetches a newer copy, or runs the bundled stack.
 
 ## Checking a config
 

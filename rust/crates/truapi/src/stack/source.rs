@@ -45,7 +45,7 @@ const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 pub struct StackFetchRequest {
 	/// The URL to fetch.
 	pub url: String,
-	/// The `ETag` to send as `If-None-Match`, when the core holds one.
+	/// The `ETag` to send as `If-None-Match`, or `None` to fetch without one.
 	pub if_none_match: Option<String>,
 	/// The largest body the core takes. Stop reading once a body passes it:
 	/// the core refuses a longer body, so the rest only costs memory.
@@ -319,6 +319,10 @@ pub struct StackSource {
 	/// What the host's own features launched with, once the host says.
 	#[cfg(not(target_arch = "wasm32"))]
 	host_launched_with: Option<StackServices>,
+	/// Whether a fetched copy has to name every service the host's own features
+	/// need, once [`Self::requiring_host_services`] says so.
+	#[cfg(not(target_arch = "wasm32"))]
+	requires_host_services: bool,
 	/// Whether the copy the next start reads gives the host other services than
 	/// it launched with, which only a host restart fixes.
 	host_must_restart: bool,
@@ -397,7 +401,7 @@ impl StackSource {
 				Err(error)
 			},
 			Err(error) => {
-				tracing::warn!("fetching the stack descriptor again: {error}");
+				tracing::warn!("the stored stack descriptor cannot run: {error}");
 				Ok(None)
 			},
 		}
@@ -470,9 +474,19 @@ impl StackSource {
 			needs_a_new_build: false,
 			#[cfg(not(target_arch = "wasm32"))]
 			host_launched_with: None,
+			#[cfg(not(target_arch = "wasm32"))]
+			requires_host_services: false,
 			host_must_restart: false,
 			warned_of_pinned_change: None,
 		}
+	}
+
+	/// This source, refusing each fetched copy that lacks a service the host's
+	/// own features need. An imported stack has no bundled copy to fill the
+	/// gap, so the host could not launch on such a copy.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn requiring_host_services(self) -> Self {
+		Self { requires_host_services: true, ..self }
 	}
 
 	/// The descriptor of the copy the core runs.
@@ -731,8 +745,9 @@ impl StackSource {
 	/// fetch. The record goes back to [`Self::load`] as `stored`.
 	///
 	/// A copy the core cannot run, or that changes a pinned field, is refused
-	/// and not stored. After a refused or failed fetch the record holds the
-	/// copy the core already had, without its `ETag`.
+	/// and not stored. So is one that lacks a service the host needs, when the
+	/// source is [`Self::requiring_host_services`]. After a refused or failed fetch the record
+	/// holds the copy the core already had, without its `ETag`.
 	#[must_use = "the record is the copy the next start reads"]
 	pub fn fetched(
 		&mut self,
@@ -858,7 +873,15 @@ impl StackSource {
 		let Served::Document { bytes, .. } = served else { return None };
 		let verified = open(bytes, self.rules.pointer()).ok()?;
 		let sequence = verified.descriptor.sequence;
-		self.rules.hold(verified).err().map(|error| (error, sequence))
+		let taken = self.rules.hold(verified);
+		#[cfg(not(target_arch = "wasm32"))]
+		let taken = taken.and_then(|copy| {
+			if self.requires_host_services {
+				StackServices::try_from(&copy)?;
+			}
+			Ok(copy)
+		});
+		taken.err().map(|error| (error, sequence))
 	}
 }
 

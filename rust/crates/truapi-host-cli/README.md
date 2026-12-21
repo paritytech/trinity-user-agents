@@ -1079,10 +1079,11 @@ by `sha256`; the script passes it for each stack with a
 `stacks/light-specs/<name>.json`, which the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
-A host build config names the one stack a build runs, the build's policy on
-reserved values and the ids the build's apps keep the stack's chains and
-payment asset under, and sits next to that stack's descriptor copy. `stacks/` holds
-Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
+A host build config names the stack a build ships, the build's policy on
+reserved values, whether the build accepts imported stacks and the ids its apps
+keep the stack's chains and payment asset under, and sits next to that stack's
+descriptor copy. `stacks/` holds Parity's: `nightly.build.json`,
+`preview.build.json` and `release.build.json`.
 
 ```json
 {
@@ -1090,16 +1091,19 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
   "name": "paseo-next-v2",
   "link": "polkadotapp://stack?key=0x…&url=…",
   "reservedValues": { "allowed": false },
+  "imports": true,
   "chainIds": { "People": "nightly-people" }
 }
 ```
 
 `name` is the copy's file name without `.json`, and `reservedValues` takes the
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
-`extraGenesisHashes` and `extraTlds`. The optional `chainIds` maps a chain's
-role to the id the build's apps keep that chain under, and the optional
-`paymentAssetIds` maps it to the `assetId` they keep the payment asset under
-in that chain's entry, which may not be 0, the chain's native token. `truapi-host stack verify --config
+`extraGenesisHashes` and `extraTlds`. The optional `imports`, false when absent,
+says whether the build also runs a stack a person imports from a link. The
+optional `chainIds` maps a chain's role to the id the build's apps keep that
+chain under, and the optional `paymentAssetIds` maps it to the `assetId` they
+keep the payment asset under in that chain's entry, which may not be 0, the
+chain's native token. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.

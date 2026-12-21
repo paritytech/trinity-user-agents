@@ -85,11 +85,12 @@ export interface ReservedValuesPolicy {
 }
 
 /**
- * The Trinity stack a host build bundles: the bytes of its build config and
- * of the descriptor copy the config names, as the build ships them. The core
- * reads the stack's link and the build's policy on reserved values from the
- * config, and refuses a config it cannot read. `BuildConfig` in
- * `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ * The Trinity stack a host runs: the bytes of its build config and of the
+ * descriptor copy the config names, as the build ships them, and the link of
+ * a stack the person imported, when they picked one. The core reads the
+ * stack's link, the build's policy on reserved values and whether it accepts
+ * imports from the config, and refuses a config it cannot read. `BuildConfig`
+ * in `rust/crates/truapi/src/stack/build_config.rs` has the format.
  */
 export interface BundledStack {
   /** The build config's bytes, a `*.build.json` file. */
@@ -99,13 +100,79 @@ export interface BundledStack {
    * a key, they are a signed envelope that verifies under it.
    */
   descriptor: Uint8Array;
+  /**
+   * The link of the stack the person imported, which the module's
+   * `importStack` imported first, or absent to run the bundled stack. A link
+   * to the build's own stack runs the bundled stack too. A runtime on an
+   * imported stack opens the copy the import stored in its core storage, and
+   * fails without one. Another stack's link is refused in a build whose
+   * config does not set `imports`.
+   */
+  imported?: string;
+}
+
+/** What a host shows a person before it first runs a stack they imported. */
+export interface StackImportPrompt {
+  /**
+   * The descriptor's `name`, whatever the stack calls itself, without control
+   * characters, bidirectional overrides or zero width spaces and cut to 128
+   * characters. Empty when nothing remains.
+   */
+  name: string;
+  /** The link carries no key, so whoever serves the descriptor decides it. */
+  unsigned: boolean;
+  /**
+   * The link or a URL the descriptor names, such as a chain RPC endpoint, a spec
+   * file or a service, is `http` or `ws`, so it is reached without TLS. A
+   * fork's source does not count, since it is another stack's descriptor.
+   * Someone on the same network can then change what the URL serves, and for an
+   * unsigned stack that includes the descriptor itself.
+   */
+  localUnencrypted: boolean;
+  /**
+   * The stack uses the TLD of the stack the build ships, so it sees the same
+   * accounts.
+   */
+  sharesBundledTld: boolean;
+}
+
+/**
+ * What `importStack` comes to: the build's own stack, which runs with no
+ * prompt, or an imported stack that is stored and runs once the person confirms
+ * `prompt`. Importing a stack again gives the same answer, so a host deletes the
+ * storage of a declined stack only when the person never confirmed it before.
+ */
+export type StackImport =
+  | { kind: "bundled" }
+  | { kind: "imported"; prompt: StackImportPrompt };
+
+/**
+ * Why `importStack` rejected: what the host passed is refused, the link is not
+ * a stack link, the build does not accept imports, the descriptor could not be
+ * fetched, the stack cannot run, it is past its `expiresAt` and the core got no
+ * renewed copy, the copy it fetched was not stored, or core storage could not
+ * be read.
+ */
+export type StackImportErrorKind =
+  | "invalid"
+  | "invalidLink"
+  | "importsNotAccepted"
+  | "unreachable"
+  | "refused"
+  | "expired"
+  | "notStored"
+  | "storageUnavailable";
+
+/** The `Error` `importStack` rejects with, its message starting `importStack:`. */
+export interface StackImportError extends Error {
+  kind: StackImportErrorKind;
 }
 
 /** What the host fetches: the stack's descriptor or its DUB's attester. */
 export interface StackFetchRequest {
   /** The URL to fetch. Send a `GET` and do not follow redirects. */
   url: string;
-  /** The `ETag` to send as `If-None-Match`, when the core holds one. */
+  /** The `ETag` to send as `If-None-Match`, absent to fetch without one. */
   ifNoneMatch?: string;
   /**
    * The largest body the core takes. Stop reading once a body passes it: the

@@ -20,3 +20,4 @@ export const deriveProductAccountPublicKey: WasmModuleShape["deriveProductAccoun
 export const productAccountAddress: WasmModuleShape["productAccountAddress"];
 export const wireSchemaHash: () => string;
 export const parseProductId: WasmModuleShape["parseProductId"];
+export const importStack: NonNullable<WasmModuleShape["importStack"]>;

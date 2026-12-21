@@ -35,7 +35,8 @@ use super::{
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeDubCheckCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
-		NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
+		NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher,
+		NativeTopUpCallbacks,
 	},
 	engine_follow::{BalanceFollower, StatusFollower},
 	errors::HostRejection,
@@ -138,6 +139,22 @@ impl StackFetcher for DubCheckCallbackHost {
 impl PeopleStorage for DubCheckCallbackHost {
 	async fn storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, latest::GenericError> {
 		Ok(self.callbacks.people_storage(key).await?)
+	}
+}
+
+/// [`StackFetcher`] over a host's [`NativeStackFetcher`].
+pub struct StackFetcherHost {
+	/// Host HTTP client.
+	pub fetcher: Arc<dyn NativeStackFetcher>,
+}
+
+#[async_trait::async_trait]
+impl StackFetcher for StackFetcherHost {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, latest::GenericError> {
+		Ok(self.fetcher.fetch_stack_descriptor(request).await?)
 	}
 }
 

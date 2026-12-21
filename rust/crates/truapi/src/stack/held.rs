@@ -2,6 +2,8 @@
 //!
 //! A [`HeldCopy`] is a copy that passed [`CopyRules`]. Start, fetch and the
 //! record store all ask the same rules, so they agree on which copies count.
+//! A fetch for a stack a native host imported asks one more: the copy has to
+//! name every service the host needs.
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
@@ -35,7 +37,7 @@ impl HeldCopy {
 
 	/// The chains of this copy as a host's own features keep them.
 	pub fn host_chains(&self) -> Vec<HostChain> {
-		HostChain::of_stack(self.stack.id(), &self.descriptor, self.app_ids.chains())
+		HostChain::of_stack(self.stack.id(), &self.descriptor, &self.app_ids)
 	}
 }
 
@@ -81,7 +83,8 @@ impl CopyRules {
 
 	/// The rules for `pointer`'s stack, pinned to `first`, the copy the core
 	/// first held of a stack its build ships no copy of, under
-	/// `reserved_values`, a policy already checked.
+	/// `reserved_values`, a policy already checked. Each copy held keeps its
+	/// chains under [`AppIds::for_imports`].
 	///
 	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot
 	/// run it.
@@ -95,7 +98,7 @@ impl CopyRules {
 			reserved_values,
 			pinned: Pinned::new(first),
 			bundled_services: None,
-			app_ids: AppIds::default(),
+			app_ids: AppIds::for_imports(),
 		}
 	}
 

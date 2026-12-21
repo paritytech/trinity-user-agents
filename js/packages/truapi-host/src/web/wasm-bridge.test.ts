@@ -17,6 +17,7 @@ import type {
   StackCallbacks,
   StackFetchAnswer,
   StackFetchRequest,
+  StackImportError,
   StackStatus,
 } from "../runtime.js";
 import { bundledTestStack } from "../test-support.js";
@@ -423,7 +424,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         pointer: "polkadotapp://stack",
       } as unknown as BundledStack),
     ).rejects.toThrow(
-      "runtimeConfig.stack.pointer is not a field; runtimeConfig.stack takes config, descriptor",
+      "runtimeConfig.stack.pointer is not a field; runtimeConfig.stack takes config, descriptor, imported",
     );
   });
 
@@ -458,6 +459,188 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       expect.stringContaining(
         "runtimeConfig.stack.config: build config is malformed: missing field `allowed`",
       ),
+    ]);
+  });
+
+  it("imports a stack only once and only where the build accepts it", async () => {
+    // A runtime that fetched a stack on first use would run it before the
+    // person confirmed it. The import is a step of its own: it stores the
+    // first copy and gives the prompt's facts, and a runtime on that link
+    // only opens what was stored. A link to the build's own stack is no
+    // import, and a build that does not accept imports refuses the rest.
+    const { initSync, WasmPairingHostRuntime, importStack } = await import(
+      glueUrl.href
+    );
+    const { createWasmRawCallbacks } =
+      await import("../generated/host-callbacks-adapter.js");
+    initSync({ module: readFileSync(wasmUrl) });
+    const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
+    const stacks = new URL("../../../../../stacks/", import.meta.url);
+    const paseo = readFileSync(new URL("paseo-next-v2.json", stacks));
+    const paseoLink = readFileSync(new URL("paseo-next-v2.link", stacks))
+      .toString("utf8")
+      .trim();
+    const ownLink = JSON.parse(
+      new TextDecoder().decode(hostConfig.stack.config),
+    ).link;
+    const paseoUrl = new URL(paseoLink).searchParams.get("url");
+    const fetched: string[] = [];
+    const mock = createMockHost();
+    const callbacks = {
+      ...createWasmRawCallbacks(mock.callbacks),
+      startWorker: () => ({ stop() {} }),
+      fetchStackDescriptor: async (asked: StackFetchRequest) => {
+        // The runtime also asks the stack's DUB through this callback.
+        if (asked.url !== paseoUrl) throw new Error("no DUB here");
+        fetched.push(asked.url);
+        return { status: 200, body: new Uint8Array(paseo) };
+      },
+    };
+    const outcome = (attempt: Promise<unknown>) =>
+      attempt.then(
+        (value) => value,
+        (error) => String(error),
+      );
+    const imported = { ...hostConfig.stack, imported: paseoLink };
+    const release = withConfig(imported, (config) => delete config.imports);
+
+    const beforeTheImport = await outcome(
+      WasmPairingHostRuntime.create(callbacks, {
+        ...hostConfig,
+        stack: imported,
+      }),
+    );
+    const outcomes = [
+      await outcome(
+        importStack(callbacks, { ...hostConfig.stack, imported: ownLink }),
+      ),
+      await outcome(importStack(callbacks, release)),
+      await outcome(importStack(callbacks, imported)),
+    ];
+    const runtime = await WasmPairingHostRuntime.create(callbacks, {
+      ...hostConfig,
+      stack: imported,
+    });
+
+    try {
+      expect([beforeTheImport, outcomes, fetched.length]).toEqual([
+        "runtimeConfig.stack: the imported stack has no stored copy the core can run; import it first",
+        [
+          { kind: "bundled" },
+          "Error: importStack: this build does not accept imported stacks",
+          {
+            kind: "imported",
+            prompt: {
+              name: "Paseo Next v2",
+              unsigned: false,
+              localUnencrypted: false,
+              sharesBundledTld: false,
+            },
+          },
+        ],
+        1,
+      ]);
+      expect(JSON.parse(runtime.stackStatus().descriptor).id).toBe(
+        "paseo-next-v2",
+      );
+    } finally {
+      runtime.free();
+    }
+  });
+
+  it("rejects each refused import with the kind of refusal", async () => {
+    // A host tells the person what to do from why the import failed: fix the
+    // link, try later, or pick another stack. It reads that from `kind`, never
+    // from the message.
+    const { initSync, importStack } = await import(glueUrl.href);
+    const { createWasmRawCallbacks } =
+      await import("../generated/host-callbacks-adapter.js");
+    initSync({ module: readFileSync(wasmUrl) });
+    const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
+    const stacks = new URL("../../../../../stacks/", import.meta.url);
+    const paseoLink = readFileSync(new URL("paseo-next-v2.link", stacks))
+      .toString("utf8")
+      .trim();
+    const signed = JSON.parse(
+      readFileSync(new URL("paseo-next-v2.json", stacks)).toString("utf8"),
+    );
+    const runnable = JSON.parse(
+      Buffer.from(signed.payload, "base64").toString("utf8"),
+    );
+    const expired = { ...runnable, expiresAt: 1 };
+    const runnableUrl = "https://unsigned.test.invalid/runnable.json";
+    const unsignedLink = (url: string) => {
+      const link = new URL(paseoLink);
+      link.searchParams.delete("key");
+      link.searchParams.set("url", url);
+      return link.href;
+    };
+    const served: Record<string, unknown> = {
+      [runnableUrl]: runnable,
+      "https://unsigned.test.invalid/expired.json": expired,
+      "https://unsigned.test.invalid/broken.json": {},
+    };
+    const callbacks = {
+      ...createWasmRawCallbacks(createMockHost().callbacks),
+      startWorker: () => ({ stop() {} }),
+      fetchStackDescriptor: async (asked: StackFetchRequest) => {
+        const descriptor = served[asked.url];
+        if (descriptor === undefined) throw new Error("connection refused");
+        const body = new TextEncoder().encode(JSON.stringify(descriptor));
+        return { status: 200, body };
+      },
+    };
+    const kindOf = (stack: BundledStack, replaced = {}) =>
+      importStack({ ...callbacks, ...replaced }, stack).then(
+        () => "imported",
+        (error: StackImportError) => [error.kind, error.message.split(":")[0]],
+      );
+    const failing = async () => {
+      throw new Error("storage failed");
+    };
+    const importing = (imported: string) => ({
+      ...hostConfig.stack,
+      imported,
+    });
+    const release = withConfig(importing(paseoLink), (config) => {
+      delete config.imports;
+    });
+
+    expect(
+      await Promise.all([
+        kindOf({ ...importing(paseoLink), descriptor: new Uint8Array() }),
+        // The host passed no fetch, so trying again later cannot help.
+        kindOf(importing(unsignedLink(runnableUrl)), {
+          fetchStackDescriptor: undefined,
+        }),
+        kindOf(importing("not a link")),
+        kindOf(release),
+        kindOf(
+          importing(unsignedLink("https://unsigned.test.invalid/down.json")),
+        ),
+        kindOf(
+          importing(unsignedLink("https://unsigned.test.invalid/broken.json")),
+        ),
+        kindOf(
+          importing(unsignedLink("https://unsigned.test.invalid/expired.json")),
+        ),
+        kindOf(importing(unsignedLink(runnableUrl)), {
+          writeCoreStorage: failing,
+        }),
+        kindOf(importing(unsignedLink(runnableUrl)), {
+          readCoreStorage: failing,
+        }),
+      ]),
+    ).toEqual([
+      ["invalid", "importStack"],
+      ["invalid", "importStack"],
+      ["invalidLink", "importStack"],
+      ["importsNotAccepted", "importStack"],
+      ["unreachable", "importStack"],
+      ["refused", "importStack"],
+      ["expired", "importStack"],
+      ["notStored", "importStack"],
+      ["storageUnavailable", "importStack"],
     ]);
   });
 

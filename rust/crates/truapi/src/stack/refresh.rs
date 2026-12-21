@@ -21,8 +21,8 @@ use truapi::latest::GenericError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse,
-	StackRecords, StackStatus,
+	AppIds, ReplaceCheck, ReservedValuesPolicy, Stack, StackError, StackFetchRequest,
+	StackFetchResponse, StackRecords, StackStatus,
 	dub_attester::{self, DubReadError, PeopleStorage},
 	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
@@ -51,9 +51,10 @@ const DUB_RECHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// start.
 const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long building a runtime waits for the stored record. A host whose
-/// storage never answers would otherwise keep the runtime from starting, so
-/// past this the core starts as if it stored none.
+/// How long the core waits for the stored record. A host whose storage never
+/// answers would otherwise keep the runtime from starting. Past this,
+/// [`StackRefresh::load`] and [`StackRefresh::import`] go on as if it stored
+/// none, and a stack a person imported fails to import or open.
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a host does for the stack the core runs: fetch its descriptor and its
@@ -227,12 +228,14 @@ impl StackRefresh {
 		{
 			Some(source) => source,
 			None => {
-				let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
-				let response =
-					fetcher::ask(host, descriptor_request(request), timer.as_ref()).await;
-				let now = unix_now(clock.as_ref());
-				let (mut source, record) =
-					StackSource::first_fetched(pointer, reserved_values, served(&response), now)?;
+				let (mut source, record) = fetch_first_copy(
+					pointer,
+					reserved_values,
+					host,
+					timer.as_ref(),
+					clock.as_ref(),
+				)
+				.await?;
 				let check = source.replace_check(&record);
 				let write = records.write_stack_record(&stack_id, record, check);
 				if let Err(reason) = within_store_timeout(write, timer.as_ref()).await {
@@ -242,6 +245,33 @@ impl StackRefresh {
 				source
 			},
 		};
+		Ok(Self::running(source, records, timer, clock))
+	}
+
+	/// Opens a stack its build ships no copy of from the copy `records` holds,
+	/// which an import stored. Nothing is fetched before it starts. On native
+	/// the refresh refuses a newer copy that lacks a service the host's own
+	/// features need, as the import does.
+	///
+	/// Fails with [`StackError::RecordUnreadable`] when the record cannot be
+	/// read, or is not read within a few seconds, with
+	/// [`StackError::NotImported`] when `records` holds no copy the core can
+	/// run, and as [`Self::import`] does for a stored copy that names a
+	/// reserved value.
+	pub async fn open_imported(
+		pointer: Pointer,
+		reserved_values: ReservedValuesPolicy,
+		records: Box<dyn StackRecords>,
+		timer: Arc<dyn Timer>,
+		clock: Box<dyn Clock>,
+	) -> Result<Self, StackError> {
+		reserved_values.refuse_extras_that_reserve_nothing()?;
+		let stored = read_record(records.as_ref(), &pointer.stack_id(), &*timer).await?;
+		let now = unix_now(clock.as_ref());
+		let source = StackSource::import(&pointer, stored.as_deref(), &reserved_values, now)?
+			.ok_or(StackError::NotImported)?;
+		#[cfg(not(target_arch = "wasm32"))]
+		let source = source.requiring_host_services();
 		Ok(Self::running(source, records, timer, clock))
 	}
 
@@ -336,6 +366,12 @@ impl StackRefresh {
 	pub fn stack(&self) -> Stack {
 		let stack = self.shared.source().stack().clone();
 		Stack { checks: Some(StackChecks { shared: self.shared.clone() }), ..stack }
+	}
+
+	/// The stack the core runs, without the checks of its chains, so it
+	/// holds nothing of this refresh once the refresh drops.
+	pub fn stack_alone(&self) -> Stack {
+		self.shared.source().stack().clone()
 	}
 
 	/// What the host is told about the stack.
@@ -640,17 +676,74 @@ async fn stored_record(
 	stack_id: &str,
 	timer: &dyn Timer,
 ) -> Option<Vec<u8>> {
+	read_record(records, stack_id, timer)
+		.await
+		.inspect_err(|error| tracing::warn!("{error}"))
+		.ok()
+		.flatten()
+}
+
+/// The record `records` holds for `stack_id`, or `None` when there is none.
+///
+/// Fails with [`StackError::RecordUnreadable`] when it cannot be read, or is
+/// not read within [`RECORD_READ_TIMEOUT`].
+pub async fn read_record(
+	records: &dyn StackRecords,
+	stack_id: &str,
+	timer: &dyn Timer,
+) -> Result<Option<Vec<u8>>, StackError> {
 	let read = records.read_stack_record(stack_id);
 	// Started only if the read is still out, so a read that answers at once
 	// leaves no wait behind.
 	let read_timeout = Box::pin(async { timer.sleep(RECORD_READ_TIMEOUT).await });
-	let reason = match select(read, read_timeout).await {
-		Either::Left((Ok(stored), _)) => return stored,
-		Either::Left((Err(error), _)) => error.reason,
-		Either::Right(_) => format!("no answer within {}s", RECORD_READ_TIMEOUT.as_secs()),
-	};
-	tracing::warn!("stored stack descriptor could not be read: {reason}");
-	None
+	match select(read, read_timeout).await {
+		Either::Left((stored, _)) => {
+			stored.map_err(|error| StackError::RecordUnreadable { reason: error.reason })
+		},
+		Either::Right(_) => Err(StackError::RecordUnreadable {
+			reason: format!("no answer within {}s", RECORD_READ_TIMEOUT.as_secs()),
+		}),
+	}
+}
+
+/// Fetches the descriptor of `pointer`'s stack, which its build ships no copy
+/// of, for the first time. Returns the stack running that copy and the record
+/// to store.
+///
+/// Fails as [`StackSource::first_fetched`] does.
+pub async fn fetch_first_copy(
+	pointer: Pointer,
+	reserved_values: ReservedValuesPolicy,
+	fetcher: &dyn StackFetcher,
+	timer: &dyn Timer,
+	clock: &dyn Clock,
+) -> Result<(StackSource, Vec<u8>), StackError> {
+	let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
+	let response = fetcher::ask(fetcher, descriptor_request(request), timer).await;
+	StackSource::first_fetched(pointer, reserved_values, served(&response), unix_now(clock))
+}
+
+/// Fetches the copy the publisher of `source`'s stack serves now, held to
+/// `source`'s rules. Returns the record to store and the check for storing it,
+/// or `None` when the fetch leaves the stored record as it is.
+///
+/// Leaves the stored copy's `ETag` out of the request. A browser fails a
+/// request with `If-None-Match` when the server's CORS does not allow that
+/// header, and an import that then fails stores nothing, so every retry would
+/// fail the same way.
+#[must_use = "the record is the copy the next start reads"]
+pub async fn fetch_newer_copy(
+	source: &mut StackSource,
+	fetcher: &dyn StackFetcher,
+	timer: &dyn Timer,
+	clock: &dyn Clock,
+) -> Option<(Vec<u8>, ReplaceCheck)> {
+	let FetchRequest { url, .. } = source.forced_fetch(unix_now(clock))?;
+	let request = FetchRequest { url, if_none_match: None };
+	let response = fetcher::ask(fetcher, descriptor_request(request), timer).await;
+	let record = source.fetched(served(&response), unix_now(clock))?;
+	let check = source.replace_check(&record);
+	Some((record, check))
 }
 
 /// The host's fetch for the descriptor `request` names.
@@ -671,7 +764,7 @@ fn served(response: &Result<StackFetchResponse, String>) -> Result<Served<'_>, S
 }
 
 /// `write`'s outcome, or a failure once [`STORE_TIMEOUT`] passes without one.
-async fn within_store_timeout(
+pub async fn within_store_timeout(
 	write: impl Future<Output = Result<(), GenericError>>,
 	timer: &dyn Timer,
 ) -> Result<(), String> {
@@ -681,7 +774,8 @@ async fn within_store_timeout(
 	}
 }
 
-fn unix_now(clock: &dyn Clock) -> i64 {
+/// The time `clock` tells, in the seconds the descriptor reader takes.
+pub fn unix_now(clock: &dyn Clock) -> i64 {
 	i64::try_from(clock.unix_secs()).unwrap_or(i64::MAX)
 }
 

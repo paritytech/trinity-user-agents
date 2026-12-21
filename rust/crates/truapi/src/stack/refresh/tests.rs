@@ -27,7 +27,7 @@ use crate::{
 		published_test_descriptor, published_test_descriptor_at, recorded_rpc_method_count,
 		redeployed_reserved_test_descriptor, refused_for_its_tld, reserved_test_descriptor,
 		sign_test_descriptor, stack_status, stored_test_record, wait_until, with_dub,
-		without_bulletin,
+		with_host_services, without_bulletin,
 	},
 	time::ManualTimer,
 };
@@ -86,6 +86,8 @@ struct MemoryRecords {
 	stuck: AtomicBool,
 	/// Whether a read never finishes.
 	read_stuck: AtomicBool,
+	/// Whether a read fails, as a corrupt database makes it.
+	read_fails: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -93,6 +95,9 @@ impl StackRecords for Arc<MemoryRecords> {
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
 		if self.read_stuck.load(Ordering::SeqCst) {
 			return core::future::pending().await;
+		}
+		if self.read_fails.load(Ordering::SeqCst) {
+			return Err("database is corrupt".to_string().into());
 		}
 		Ok(self.records.lock().expect("records mutex poisoned").get(stack_id).cloned())
 	}
@@ -1462,6 +1467,102 @@ fn an_imported_stack_with_no_stored_copy_is_fetched_first_and_stored() {
 	assert_eq!(
 		(refresh.status(), fetches.load(Ordering::SeqCst), stored(&records).is_some()),
 		(stack_status(&bundled(), Some(StackRefreshOutcome::Current)), 1, true)
+	);
+}
+
+/// Later starts open the copy the import stored, without a fetch, so a
+/// stack whose server is down still runs. With no copy stored they fail
+/// rather than run a stack the person never confirmed. A record that cannot
+/// be read, or is not read in time, says nothing about whether the person
+/// imported the stack, so it fails on its own error, and the host does not
+/// ask them to import it again.
+#[test]
+fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
+	let timer = Arc::new(ManualTimer::default());
+	let open = |records: Arc<MemoryRecords>| {
+		let (link, _) = sign_test_descriptor(&bundled());
+		let mut open = Box::pin(StackRefresh::open_imported(
+			Pointer::from_link(&link).expect("test link is a stack link"),
+			ReservedValuesPolicy::default(),
+			Box::new(records),
+			timer.clone(),
+			Box::new(manual_clock()),
+		));
+		if let Some(opened) = open.as_mut().now_or_never() {
+			return opened.map(|refresh| refresh.status());
+		}
+		timer.advance(RECORD_READ_TIMEOUT);
+		open.now_or_never()
+			.expect("the open ends once the wait is over")
+			.map(|refresh| refresh.status())
+	};
+	let stored_copy = stored_test_record(&published_test_descriptor_at(2), START as i64);
+	let unreadable = holding(stored_copy.clone());
+	unreadable.read_fails.store(true, Ordering::SeqCst);
+	let stuck = holding(stored_copy.clone());
+	stuck.read_stuck.store(true, Ordering::SeqCst);
+
+	assert_eq!(
+		[open(holding(stored_copy)), open(Arc::default()), open(unreadable), open(stuck)],
+		[
+			Ok(stack_status(&published_test_descriptor_at(2), None)),
+			Err(StackError::NotImported),
+			Err(StackError::RecordUnreadable { reason: "database is corrupt".to_owned() }),
+			Err(StackError::RecordUnreadable { reason: "no answer within 5s".to_owned() }),
+		]
+	);
+}
+
+/// An app launches only on a copy that names every service its own features
+/// need, and an imported stack has no bundled copy to fill a gap. A newer copy
+/// that drops one would ask the host to restart into a launch that fails, so
+/// the refresh refuses it and the next start still launches. The CLI needs none
+/// of those services, so a stack it imported follows its publisher.
+#[test]
+fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
+	let held = with_host_services(published_test_descriptor_at(2), TEST_STACK_DUB);
+	let mut without_gateway = with_host_services(published_test_descriptor_at(3), TEST_STACK_DUB);
+	without_gateway["services"]
+		.as_array_mut()
+		.expect("the test descriptor lists services")
+		.retain(|service| service["kind"] != "ipfs-gateway");
+	let (link, _) = sign_test_descriptor(&held);
+	let hour_ago = START as i64 - 3600;
+	let open = |records: Arc<MemoryRecords>| {
+		futures::executor::block_on(StackRefresh::open_imported(
+			Pointer::from_link(&link).expect("test link is a stack link"),
+			ReservedValuesPolicy::default(),
+			Box::new(records),
+			Arc::new(ManualTimer::default()),
+			Box::new(manual_clock()),
+		))
+		.expect("the stored copy opens")
+	};
+	let after_the_fetch = |refresh: StackRefresh, records: Arc<MemoryRecords>| {
+		let served = vec![published(&without_gateway)];
+		let started = start_loaded(refresh, Arc::default(), manual_clock(), served);
+		let _at_start = started.next_status();
+		let StackStatus { restart_required, last_refresh, .. } = started.next_status();
+		let next_start = open(records);
+		(restart_required, last_refresh, next_start.next_start_services().is_ok())
+	};
+	let hosts = holding(stored_test_record(&held, hour_ago));
+	let clis = holding(stored_test_record(&held, hour_ago));
+	let cli = import(&link, clis.clone(), &fetching_host(vec![]).0).expect("the stored copy runs");
+
+	assert_eq!(
+		[after_the_fetch(open(hosts.clone()), hosts), after_the_fetch(cli, clis)],
+		[
+			(
+				false,
+				Some(StackRefreshOutcome::Refused {
+					reason: StackError::MissingService { service: "ipfs-gateway service" }
+						.to_string(),
+				}),
+				true
+			),
+			(true, Some(StackRefreshOutcome::Current), false),
+		]
 	);
 }
 

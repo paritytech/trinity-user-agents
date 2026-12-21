@@ -106,6 +106,11 @@ impl StackServices {
 	/// `parentId` naming it is changed to that entry's id. Other entries stay
 	/// as they are.
 	///
+	/// No entry is added for a chain `config` does not list; the core logs a
+	/// warning instead. An app's config lists no chain of a stack a person
+	/// imported, whose ids come from its link, so the result has none of that
+	/// stack's chains and no payment asset.
+	///
 	/// Each stack chain's entry takes the native token its spec names as the
 	/// `symbol` and `precision` of its asset with `assetId` 0, and an entry
 	/// without that asset gets none. Each takes as `addressPrefix` the address

@@ -4,15 +4,17 @@
 //! [`StackRefresh::load`] starts a stack its build bundles, checked against the
 //! key in its link, when the link carries one, and the build's
 //! [`ReservedValuesPolicy`].
-//! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
-//! the descriptor current while the core runs, and refuses a copy that changes
-//! a field the first copy pins: the TLD on every stack, and more on a stack
-//! the policy allows reserved values. A runtime built on the resulting
-//! [`Stack`] checks the genesis hash of each chain it connects to and, on a
-//! signing host, People's `NetworkSuffix`. The refresh can also check that the
-//! DUB's attester holds attestations on People, and a native host runs that
-//! check before a username claim. The refresh reports what differs from the
-//! descriptor.
+//! [`StackRefresh::import`] starts one the build ships no copy of, for a tool.
+//! For a stack a person picks from a link, a host calls
+//! [`BuildConfig::import`] once and [`BuildConfig::open_imported`] on each
+//! start. Each start keeps the descriptor current while the core runs, and
+//! refuses a copy that changes a field the first copy pins: the TLD on every
+//! stack, and more on a stack the policy allows reserved values. A runtime
+//! built on the resulting [`Stack`] checks the genesis hash of each chain it
+//! connects to and, on a signing host, People's `NetworkSuffix`. The refresh
+//! can also check that the DUB's attester holds attestations on People, and a
+//! native host runs that check before a username claim. The refresh reports
+//! what differs from the descriptor.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod address_prefix;
@@ -31,6 +33,7 @@ mod fetcher;
 mod fixtures;
 mod held;
 mod host_chain;
+mod import;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_token;
 mod payment_asset;
@@ -41,6 +44,7 @@ mod records;
 mod refresh;
 mod services;
 mod source;
+mod storage_name;
 
 use parity_scale_codec::{Decode, Encode};
 use trinity_stack::{Chain, Descriptor, Pointer, open};
@@ -60,6 +64,7 @@ pub use claim_check::{DubCheckError, check_dub_for_claim};
 pub use dub_attester::PeopleStorage;
 pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
+pub use import::{StackImport, StackImportError, StackImportPrompt};
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use payment_asset_reads::AssetLocation;
@@ -73,6 +78,7 @@ pub use source::{
 	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
 	StackRefreshOutcome, StackStatus,
 };
+pub use storage_name::stack_storage_name;
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
 	0x91, 0xb1, 0x71, 0xbb, 0x15, 0x8e, 0x2d, 0x38, 0x48, 0xfa, 0x23, 0xa9, 0xf1, 0xc2, 0x51, 0x82,
@@ -168,7 +174,7 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
 /// `network` or `generation` makes the host restart, and a copy past
 /// `expiresAt` marks the stack expired. It can change `name` too, which the
-/// core only shows. The core reads none of the other fields, such as `id`.
+/// core only shows.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
@@ -176,9 +182,9 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// TLD whose names already mean something else. It refuses the policy before
 /// it reads the stack.
 ///
-/// The pins hold for a stack the core resolves with [`StackRefresh::load`] or
-/// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
-/// and fetches newer copies itself has to refuse such a copy itself.
+/// The pins hold for a stack the core resolves with [`StackRefresh::load`],
+/// [`StackRefresh::import`] or [`StackRefresh::open_imported`]. A host that builds its stack with
+/// [`Stack::new`] and fetches newer copies itself has to refuse such a copy itself.
 #[derive(Clone, Default)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
@@ -196,6 +202,16 @@ impl ReservedValuesPolicy {
 	/// Allows the stack every reserved value and reserves no extra ones.
 	pub const ALLOWED: Self =
 		Self { allowed: true, extra_genesis_hashes: Vec::new(), extra_tlds: Vec::new() };
+
+	/// The policy a stack a person imports runs under in a build with this
+	/// one: never allowed reserved values, and held to the build's extra
+	/// ones. If it ever returns a policy that allows reserved values, the host
+	/// import path must also refuse unsigned pointers, as
+	/// [`StackRefresh::load`] does.
+	#[must_use]
+	pub fn for_imports(&self) -> Self {
+		Self { allowed: false, ..self.clone() }
+	}
 
 	/// Refuses extra values that would reserve nothing: any at all when the
 	/// stack is allowed reserved values, and a TLD no stack can have.
@@ -462,6 +478,22 @@ pub enum StackError {
 		/// What differs: a top-level field by the name the descriptor gives
 		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
+	},
+	/// A link names another stack than the build's own, and the build
+	/// config does not accept imported stacks.
+	#[display("this build does not accept imported stacks")]
+	ImportsNotAccepted,
+	/// An imported stack has no stored copy the core can run. A host imports
+	/// the stack before it first runs it.
+	#[display("the imported stack has no stored copy the core can run; import it first")]
+	NotImported,
+	/// A stack's record could not be read, or was not read within a few
+	/// seconds. For an imported stack the core then cannot tell whether it was
+	/// imported.
+	#[display("the stack's stored copy could not be read: {reason}")]
+	RecordUnreadable {
+		/// The store's error, or the wait that passed.
+		reason: String,
 	},
 	/// Neither the starting copy nor the bundled copy names a service or
 	/// contract the host needs.

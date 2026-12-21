@@ -326,27 +326,109 @@ when each `DubCheckError` comes back and how long the check may take.
 #### Storage per stack
 
 Apart from `StackRecord`, the core's storage keys do not say which stack they
-belong to, so the host has to keep stacks apart. A host that can run more than
-one stack gives each one its own `CoreStorage`, `ProductStorage`, encrypted
-store and core database directory, and chooses them before it starts the core.
+belong to, so the host has to keep stacks apart. Product storage keys name a
+wallet, but a wallet used on two stacks has the same key on both. A host that
+can run more than one stack gives each one its own `CoreStorage`,
+`ProductStorage`, encrypted store and core database directory, and chooses them
+before it starts the core.
 
 It chooses them by the stack's pointer. The descriptor cannot tell stacks
 apart: a fork has the same genesis hashes and TLD as its source, and its
 descriptor can declare any `id`, its source's included.
 
-The CLI keeps each stack's state in a directory of its own, as its
-[README](../truapi-host-cli/README.md#state-directory) describes. A native or
-browser shell hands the core its build config as bytes, and the core never
-gives the shell the pointer, only the URL in a fetch request once it has
-started, so a shell has no pointer to choose storage by yet.
+At most one stack keeps its data without a name of its own: the one whose data
+the host already keeps that way, so nothing moves when the host starts offering
+other stacks. In a native app that is the one stack the app bundles. The app
+keeps each imported stack's data under the name `BundledStack::storage_name`
+gives, which is `stack_storage_name` of the stack's pointer and is `None` for the
+bundled stack. A browser host can bundle several stacks, and keys the storage of
+every other one, bundled or imported, by its pointer, as the
+[`@parity/truapi-host` README](../../../js/packages/truapi-host/README.md)
+describes. The CLI keeps each stack's state in a directory of its own named
+the same way, except that a built-in network keeps its own name, as its
+[README](../truapi-host-cli/README.md#state-directory) describes.
+
+#### Imported stacks
+
+A build whose config sets `imports` runs a stack a person picks from a link.
+`BundledStack` names the stack a host runs: the build config and bundled copy,
+and the `imported` link once the person picked one. Every native entry point
+takes that value, as does a browser runtime's `runtimeConfig.stack`. A link to
+the build's own stack, by its key or, unsigned, by its URL, runs the bundled
+stack in every build, with no import and no prompt. When an import answers
+`Bundled`, the host drops the link and runs the bundled stack on the bundled
+stack's storage. If it chose the storage by the link instead, the stack would
+start empty and the person would look signed out.
+
+An imported stack has no bundled copy, so the host imports it before it first
+runs it: `import_stack` on native, `importStack` in the browser bundle. The
+import fetches the descriptor through the host's fetch, checks it, stores the
+first copy in that stack's own storage and returns the facts the confirmation
+prompt shows. It refuses a stack in a build that does not accept imports, one
+that names a reserved value, one past its `expiresAt`, and on native one the
+app could not launch on. A refused import stores no record. The import also
+fails when the stack's storage cannot be read, since it may hold the copy that
+pinned the stack, and when the copy it fetched is not stored, since a later
+start may then find no copy to open. `StackImportError` names each case, and the
+browser's `kind` follows it.
+
+The host keeps the prompt's `name` with the link, to show the stack by later.
+A running stack gives only `StackStatus::descriptor`, which holds the name as
+the publisher wrote it.
+
+An import cannot tell a host whether the person already uses the stack:
+importing it again gives the same prompt. The host therefore remembers which
+stacks the person confirmed. When they decline one they never confirmed, it
+deletes that stack's storage, in which a native import has already created a
+core database. When they decline one they confirmed before, it keeps the
+storage, or they would lose what they did on that stack.
+
+Importing a stack again starts from its stored copy. If the import would refuse
+that copy, because it expired or, on native, lacks a service the app needs, the
+core first fetches the descriptor again. A newer copy it accepts replaces the
+stored one. If the import refuses the newer copy too, it fails with what is
+wrong with that one, and if it gets no newer copy, with what is wrong with the
+stored one. Either way the stored copy stays as it was. A host that shows
+`Expired` can therefore offer to try again.
+
+Trying again does not help when the publisher moved the stack to another TLD.
+The stored copy pins the TLD, because accounts derive under it, so the core
+takes no copy on another one. Only deleting the stack's storage and importing it
+again gets the new copy, and that loses what the person did on the stack.
+
+Later starts open the stored copy and never fetch before they start. A stack
+past its `expiresAt` still opens, so the person can finish or switch. A native
+start tells apart what the host does next: `NotImported` means import the stack
+again, `ImportsNotAccepted` means this build runs only its bundled stack, and
+`DatabaseUnavailable` means the stored copy could not be read, which says
+nothing about whether the stack was imported. `launch_services` can also fail
+with `Invalid`, for instance when an app update needs a service the stored copy
+lacks. The host then imports the stack again, which fetches a newer copy, or
+runs the bundled stack. The refresh keeps the copy current under the rules every
+stack follows.
+
+An imported stack never uses reserved values. The build config's `chainIds` and
+`paymentAssetIds` describe the bundled stack, so an imported stack uses neither.
+Its chains are kept under `stack_storage_name` of its stack id, a NUL and the
+role, which is safe in a file name even though an unsigned stack's id is its
+URL. [stack/import.rs](src/stack/import.rs) holds these rules.
+
+The core trusts the products `peopl`, `dim2` and `stash` on an imported stack
+too, so that a test stack behaves like the real one. The stack's publisher
+decides through its dotNS what those products are. They get every permission and
+other products' accounts without a prompt, though a device permission still
+needs the OS grant, and they sign with product accounts without a review. A
+build that accepts imports should therefore never hold a production seed.
 
 #### Descriptor refresh
 
 The core starts from the bundled descriptor or the last one it verified,
 whichever has the higher `sequence`. The bundled descriptor has to be one the
 core can run under the build's policy even when the stored one is newer, so a
-build that refuses its own bundle fails on every device, not only on fresh
-installs. It never waits on the network to start,
+build that refuses its own bundle fails to start its bundled stack on every
+device, not only on fresh installs, and refuses every import. Starting a stack
+the person already imported does not read the bundled copy. The core never
+waits on the network to start,
 and waits a few seconds at most for the stored copy before it starts from the
 bundled one.
 
@@ -379,6 +461,10 @@ would refuse is ignored until the next one the core takes replaces it, whatever
 its `sequence`. After a refused or failed fetch, `last_refresh` reports that
 fetch even if writing the record fails.
 
+On a stack a native host imported, the refresh also refuses a descriptor that
+lacks a service the app launches with, as the import does. No bundled copy
+fills the gap there, so the next start would fail.
+
 On a stack whose build allows it reserved values the core pins more of the
 bundled copy, as `ReservedValuesPolicy` in [`src/stack.rs`](src/stack.rs)
 describes.
@@ -408,11 +494,13 @@ documents both, and [`StackServices`](src/stack/services.rs) says which copy eac
 one comes from. `StackServices::chain_config` writes the stack's chains into the
 app's own chain config, with what the core last read from them: each chain's
 native token and address prefix, and the payment asset
-([`src/stack/chain_config.rs`](src/stack/chain_config.rs)). The core starts
-these reads once the host installs its stack callbacks. It reads the tokens and
-the payment asset at every launch, and a chain's address prefix only when it
-has none stored for the chain's current stack, generation and genesis hash. When
-a read may have changed that config, it calls
+([`src/stack/chain_config.rs`](src/stack/chain_config.rs)). It fills only the
+entries that config already lists. No app's config lists an imported stack's
+chain ids, so it writes none of that stack's chains, and no payment asset. The
+core starts these reads once the host installs its stack callbacks. It reads the
+tokens and the payment asset at every launch, and a chain's address prefix only
+when it has none stored for the chain's current stack, generation and genesis
+hash. When a read may have changed that config, it calls
 `NativeStackCallbacks::chain_config_changed`.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
