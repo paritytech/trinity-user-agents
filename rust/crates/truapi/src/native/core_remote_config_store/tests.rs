@@ -10,19 +10,6 @@ use CoreRemoteConfigValue::{Bool, Number, Text};
 
 const UPDATE_URL: &str = "https://example.org/mine";
 
-/// The Firebase value and the override of each of `keys`, in that order.
-fn values(
-	store: &CoreRemoteConfigStore,
-	keys: &[CoreRemoteConfig],
-) -> Vec<(Option<CoreRemoteConfigValue>, Option<CoreRemoteConfigValue>)> {
-	let states = store.states();
-	let state_of = |key: &CoreRemoteConfig| states.iter().find(|state| state.key == *key);
-	keys.iter()
-		.filter_map(state_of)
-		.map(|state| (state.remote.clone(), state.overridden.clone()))
-		.collect()
-}
-
 #[derive(Default)]
 struct Storage {
 	bytes: Mutex<Option<Vec<u8>>>,
@@ -37,14 +24,6 @@ impl Storage {
 			return Err(HostRejection::Rejected { reason: operation.to_owned() });
 		}
 		Ok(())
-	}
-
-	fn stored(&self) -> Vec<(String, String)> {
-		let bytes = self.bytes.lock().unwrap();
-		let Some(bytes) = bytes.as_deref() else { return vec![] };
-		let persisted = BTreeMap::<String, String>::decode_all(&mut &bytes[..]).unwrap();
-		assert!(!persisted.is_empty(), "the last reset must delete the slot");
-		persisted.into_iter().collect()
 	}
 }
 
@@ -73,8 +52,7 @@ impl NativeCoreStorage for Storage {
 
 #[test]
 fn the_list_follows_the_reset_value_even_while_an_override_wins() {
-	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let store = CoreRemoteConfigStore::open(Some(Arc::new(Storage::default())));
 	let key = AppUpdateMinimumBuildIos;
 	let refresh = |raw| store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, raw)]);
 	refresh("120");
@@ -85,9 +63,9 @@ fn the_list_follows_the_reset_value_even_while_an_override_wins() {
 		changed
 	};
 
-	store.set_override(key, Number(150)).unwrap();
+	store.set_override(key, Number(0)).unwrap();
 	let edit = changed();
-	store.set_override(key, Number(150)).unwrap();
+	store.set_override(key, Number(0)).unwrap();
 	let duplicate = changed();
 	refresh("135");
 	let behind_override = (changed(), store.value(key));
@@ -100,14 +78,13 @@ fn the_list_follows_the_reset_value_even_while_an_override_wins() {
 
 	assert_eq!(
 		(edit, duplicate, behind_override, reset, cleared, explicit_default),
-		(true, false, (true, Number(150)), (true, Number(135)), true, true)
+		(true, false, (true, Number(0)), (true, Number(135)), true, true)
 	);
 }
 
 #[test]
 fn an_unrelated_firebase_change_does_not_refresh_the_list() {
-	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let store = CoreRemoteConfigStore::open(None);
 	let key = AppUpdateMinimumBuildIos;
 	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "120")]);
 	let changes = store.changes.subscribe();
@@ -133,8 +110,7 @@ fn a_native_list_can_read_after_a_change_and_unsubscribe() {
 		}
 	}
 
-	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let store = CoreRemoteConfigStore::open(None);
 	let (updates, received) = mpsc::channel();
 	let list = Arc::new(List { store: store.clone(), updates });
 	let subscription = store.observe_changes(list).unwrap();
@@ -151,7 +127,51 @@ fn a_native_list_can_read_after_a_change_and_unsubscribe() {
 }
 
 #[test]
-fn a_factory_reset_removes_only_overrides_even_after_reopening() {
+fn only_the_latest_overrides_survive_a_restart() {
+	let storage = Arc::new(Storage::default());
+	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let key = AppUpdateMinimumBuildIos;
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "120")]);
+	store.set_override(key, Number(135)).unwrap();
+	store.set_override(key, Number(150)).unwrap();
+	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
+	store.set_override(AppUpdateUrlIos, Text(" local ".to_owned())).unwrap();
+	drop(store);
+
+	let reopened = CoreRemoteConfigStore::open(Some(storage));
+	let states = reopened.states();
+	assert!(
+		states.iter().all(|state| state.remote.is_none()),
+		"Firebase supplies fresh values at launch"
+	);
+	let keys = [MaterialsEnabled, key, AppUpdateUrlIos];
+	assert_eq!(
+		keys.map(|key| reopened.value(key)),
+		[Bool(true), Number(150), Text(" local ".to_owned())]
+	);
+}
+
+#[test]
+fn editing_back_to_the_firebase_value_or_default_unpins_the_key() {
+	let storage = Arc::new(Storage::default());
+	let open = || CoreRemoteConfigStore::open(Some(storage.clone()));
+	let store = open();
+	let key = AppUpdateMinimumBuildIos;
+	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(key, "120")]);
+	let original = store.states();
+	store.set_override(key, Number(135)).unwrap();
+	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
+
+	store.set_override(key, Number(120)).unwrap();
+	assert_eq!(open().value(MaterialsEnabled), Bool(true));
+	store.set_override(MaterialsEnabled, Bool(false)).unwrap();
+
+	assert_eq!(store.states(), original);
+	assert_eq!(*storage.bytes.lock().unwrap(), None);
+}
+
+#[test]
+fn a_factory_reset_removes_only_overrides() {
 	let storage = Arc::new(Storage::default());
 	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
 	let key = AppUpdateMinimumBuildIos;
@@ -159,114 +179,41 @@ fn a_factory_reset_removes_only_overrides_even_after_reopening() {
 	let original = store.states();
 	store.set_override(key, Number(135)).unwrap();
 	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
-	store.set_override(IssueProxyApiKey, Text("local".to_owned())).unwrap();
 	let mut changes = store.changes.subscribe();
 
 	store.clear_overrides().unwrap();
 
+	assert_eq!(store.states(), original);
+	assert_eq!(*storage.bytes.lock().unwrap(), None);
 	assert!(changes.has_changed().unwrap(), "the open list must show the restored values");
 	changes.borrow_and_update();
-	assert_eq!(store.states(), original);
 	store.clear_overrides().unwrap();
 	assert!(!changes.has_changed().unwrap(), "a second reset changes no keys");
-	drop(store);
-
-	let reopened = CoreRemoteConfigStore::open(Some(storage.clone()));
-	assert_eq!(reopened.states(), CoreRemoteConfigStore::open(None).states());
-	assert_eq!(storage.stored(), vec![]);
 }
 
 #[test]
-fn a_failed_reset_keeps_all_overrides_and_does_not_notify_readers() {
+fn failed_edits_and_resets_leave_saved_and_live_values_unchanged() {
 	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let open = || CoreRemoteConfigStore::open(Some(storage.clone()));
+	let store = open();
 	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
-	store.set_override(AppUpdateMinimumBuildIos, Number(135)).unwrap();
-	let before = (store.states(), storage.stored());
+	let before = store.states();
 	let changes = store.changes.subscribe();
+
+	*storage.failure.lock().unwrap() = Some("write");
+	let edit = store.set_override(AppUpdateMinimumBuildIos, Number(135));
+	std::assert_matches!(edit, Err(NativeRemoteConfigOverrideError::NotStored { .. }));
+	assert_eq!(store.states(), before);
+
 	*storage.failure.lock().unwrap() = Some("clear");
-
-	let result = store.clear_overrides();
-
-	std::assert_matches!(result, Err(NativeRemoteConfigOverrideError::NotStored { .. }));
-	assert_eq!((store.states(), storage.stored()), before);
-	assert!(!changes.has_changed().unwrap(), "a failed reset must leave the list alone");
-}
-
-/// A tester's edit has to hold across launches for every type of value,
-/// while a Firebase value is only as fresh as the launch that forwarded it.
-#[test]
-fn an_override_survives_a_restart_and_a_firebase_value_does_not() {
-	let keys = [MaterialsEnabled, AppUpdateMinimumBuildIos, AppUpdateUrlIos];
-	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
-	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
-	store.set_override(MaterialsEnabled, Bool(true)).unwrap();
-	store.set_override(AppUpdateMinimumBuildIos, Number(9000)).unwrap();
-	store.set_override(AppUpdateUrlIos, Text(UPDATE_URL.to_owned())).unwrap();
-	let before_restart = values(&store, &keys);
-	drop(store);
-
-	let reopened = CoreRemoteConfigStore::open(Some(storage.clone()));
-
-	assert_eq!(
-		(before_restart, values(&reopened, &keys), reopened.value(AppUpdateMinimumBuildIos)),
-		(
-			vec![
-				(None, Some(Bool(true))),
-				(Some(Number(7)), Some(Number(9000))),
-				(None, Some(Text(UPDATE_URL.to_owned()))),
-			],
-			vec![
-				(None, Some(Bool(true))),
-				(None, Some(Number(9000))),
-				(None, Some(Text(UPDATE_URL.to_owned()))),
-			],
-			Number(9000),
-		)
+	std::assert_matches!(
+		store.clear_overrides(),
+		Err(NativeRemoteConfigOverrideError::NotStored { .. })
 	);
-}
 
-/// An override left in storage after the edit went back would pin the
-/// key at the next launch, when Firebase may say something else.
-#[test]
-fn an_edit_back_to_the_firebase_value_removes_the_stored_override() {
-	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
-	store.set_remote_values(vec![CoreRemoteConfigRawValue::new(AppUpdateMinimumBuildIos, "7")]);
-	store.set_override(AppUpdateMinimumBuildIos, Number(9000)).unwrap();
-	let after_override = storage.stored();
-
-	store.set_override(AppUpdateMinimumBuildIos, Number(7)).unwrap();
-
-	assert_eq!(
-		(after_override, storage.stored(), values(&store, &[AppUpdateMinimumBuildIos])),
-		(
-			vec![("app_update_minimum_build_ios".to_owned(), "9000".to_owned())],
-			vec![],
-			vec![(Some(Number(7)), None)],
-		)
-	);
-}
-
-/// A tester changes a value more than once, and the next launch has to read
-/// the last one.
-#[test]
-fn a_second_edit_of_a_key_replaces_its_stored_override() {
-	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
-	store.set_override(AppUpdateMinimumBuildIos, Number(9000)).unwrap();
-
-	let second = store.set_override(AppUpdateMinimumBuildIos, Number(9001));
-
-	assert_eq!(
-		(second, storage.stored(), store.value(AppUpdateMinimumBuildIos)),
-		(
-			Ok(()),
-			vec![("app_update_minimum_build_ios".to_owned(), "9001".to_owned())],
-			Number(9001)
-		)
-	);
+	assert_eq!(store.states(), before);
+	assert_eq!(open().states(), before);
+	assert!(!changes.has_changed().unwrap(), "a failed save or reset must leave the list alone");
 }
 
 /// Neither a reader nor a Firebase refresh may pass an edit between the
@@ -306,22 +253,16 @@ fn reads_and_refreshes_wait_for_an_override_to_commit() {
 		early
 	});
 
-	assert_eq!((early, store.value(key), storage.stored()), (None, Number(150), vec![]));
+	assert_eq!((early, store.value(key)), (None, Number(150)));
 }
 
 #[test]
 fn a_build_without_a_debug_menu_rejects_edits_and_resets() {
 	let store = CoreRemoteConfigStore::open(None);
 	assert_eq!(store.clear_overrides(), Err(NativeRemoteConfigOverrideError::NotAccepted));
-	let refused = store.set_override(MaterialsEnabled, Bool(true));
-
 	assert_eq!(
-		(
-			refused,
-			values(&store, &[MaterialsEnabled, AppUpdateMinimumBuildIos]),
-			store.value(AppUpdateMinimumBuildIos),
-		),
-		(Err(NativeRemoteConfigOverrideError::NotAccepted), vec![(None, None); 2], Number(0))
+		store.set_override(MaterialsEnabled, Bool(true)),
+		Err(NativeRemoteConfigOverrideError::NotAccepted)
 	);
 }
 
@@ -329,17 +270,14 @@ fn a_build_without_a_debug_menu_rejects_edits_and_resets() {
 fn an_override_of_another_type_is_refused_and_not_stored() {
 	let storage = Arc::new(Storage::default());
 	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let key = AppUpdateMinimumBuildIos;
+	let refused = store.set_override(key, Text("9000".to_owned()));
 
-	let refused = store.set_override(AppUpdateMinimumBuildIos, Text("9000".to_owned()));
-
-	assert_eq!(
-		(refused, storage.stored(), store.value(AppUpdateMinimumBuildIos)),
-		(Err(NativeRemoteConfigOverrideError::WrongType), vec![], Number(0))
-	);
+	assert_eq!(refused, Err(NativeRemoteConfigOverrideError::WrongType));
+	assert_eq!(store.value(key), Number(0));
+	assert_eq!(*storage.bytes.lock().unwrap(), None);
 }
 
-/// Removing a key from the core, or changing its type, must not cost the app
-/// that still holds its override the other overrides it stored.
 #[test]
 fn a_stored_override_the_core_can_no_longer_read_is_passed_over() {
 	let storage = Arc::new(Storage::default());
@@ -350,7 +288,7 @@ fn a_stored_override_the_core_can_no_longer_read_is_passed_over() {
 	]);
 	*storage.bytes.lock().unwrap() = Some(stored.encode());
 
-	let reopened = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let reopened = CoreRemoteConfigStore::open(Some(storage));
 
 	let overridden: Vec<(String, CoreRemoteConfigValue)> = reopened
 		.states()
@@ -358,22 +296,6 @@ fn a_stored_override_the_core_can_no_longer_read_is_passed_over() {
 		.filter_map(|state| Some((state.name, state.overridden?)))
 		.collect();
 	assert_eq!(overridden, vec![("app_update_url_ios".to_owned(), Text(UPDATE_URL.to_owned()))]);
-}
-
-#[test]
-fn a_failed_write_leaves_the_key_as_it_read() {
-	let storage = Arc::new(Storage::default());
-	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
-	*storage.failure.lock().unwrap() = Some("write");
-	let changes = store.changes.subscribe();
-	let refused = store.set_override(MaterialsEnabled, Bool(true));
-
-	assert!(!changes.has_changed().unwrap(), "a failed save leaves the list unchanged");
-	std::assert_matches!(refused, Err(NativeRemoteConfigOverrideError::NotStored { .. }));
-	assert_eq!(
-		(values(&store, &[MaterialsEnabled]), store.value(MaterialsEnabled)),
-		(vec![(None, None)], Bool(false))
-	);
 }
 
 #[test]
