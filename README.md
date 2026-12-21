@@ -683,6 +683,12 @@ The SDK fetches the changes. Each app activates them and sends Rust all
 the declared keys that Firebase holds. A missing or malformed value clears
 that key's Firebase value. An override stays in effect until you clear it.
 
+On iOS, the chain registry reads `chains_v2` from Rust after the app
+applies its first valid configuration. It syncs again when the value it
+reads changes, including when you edit or clear an override. A factory
+reset waits for pending chain writes and rebuilds the list after the
+next valid fetch, even if the chain data is unchanged.
+
 Remote Config and the runtime share UserDefaults on iOS and
 EncryptedPreferences on Android. Rust saves all overrides in one slot
 and reads it synchronously through `NativeCoreStorage` before the runtime

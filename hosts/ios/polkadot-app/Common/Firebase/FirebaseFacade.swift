@@ -1,5 +1,4 @@
 import Foundation
-import Operation_iOS
 import Combine
 import AsyncExtensions
 import ChainRegistry
@@ -24,7 +23,7 @@ final class FirebaseFacade {
     private let appConfigProvider: AppConfigProvider
     private let activationQueue = SerialOperationQueue()
     private let logger: LoggerProtocol?
-    private var chainRegistry: ChainRegistryProtocol?
+    @Published private(set) var hasAppliedConfig = false
     private let pathMonitor: NetworkPathMonitoring
 
     private let remoteConfigSubject = AsyncCurrentValueSubject<RemoteConfigOutcome?>(nil)
@@ -55,10 +54,6 @@ final class FirebaseFacade {
         foregroundTask?.cancel()
     }
 
-    func set(chainRegistry registry: ChainRegistryProtocol) {
-        chainRegistry = registry
-    }
-
     /// Waits for cached or fetched Remote Config before reading the reporting credentials.
     func asyncWaitIssueProxyConfiguration() async throws -> IssueProxyConfiguration {
         _ = try await asyncWaitRemoteConfig()
@@ -66,7 +61,7 @@ final class FirebaseFacade {
     }
 }
 
-extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
+extension FirebaseFacade: RemoteConfigManaging {
     func fetchRemoteConfigValues() {
         if requiresFreshFetch {
             clearPreviousFailure()
@@ -74,10 +69,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
             applyCachedConfigIfValid()
         }
         scheduleRemoteFetch()
-    }
-
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
-        firebaseService.asyncWaitChainsForRemoteConfigValues()
     }
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
@@ -116,6 +107,7 @@ extension FirebaseFacade: AppliedConfigDiscarding {
         fetchTask?.cancel()
         fetchTask = nil
         requiresFreshFetch = true
+        hasAppliedConfig = false
         remoteConfigSubject.send(nil)
     }
 }
@@ -190,17 +182,15 @@ private extension FirebaseFacade {
         return Date().timeIntervalSince(lastRemoteFetchAt) >= foregroundRefreshInterval
     }
 
-    func applyConfig(_ config: RemoteAppConfig, syncChains: Bool = true) {
+    func applyConfig(_ config: RemoteAppConfig) {
         appConfigProvider.apply(config)
-        if syncChains { chainRegistry?.syncUp() }
+        hasAppliedConfig = true
         remoteConfigSubject.send(.valid(config))
     }
 
     @MainActor
     func activateUpdate() async {
         guard !requiresFreshFetch else { return }
-        let store = firebaseService.coreRemoteConfig
-        let previousChains = store.text(.chainsV2)
         do {
             guard try await firebaseService.activateRemoteConfig(), !requiresFreshFetch else { return }
         } catch {
@@ -209,16 +199,9 @@ private extension FirebaseFacade {
         }
 
         let config = firebaseService.syncedAppConfig()
-        guard case let .valid(applied) = remoteConfigSubject.value else {
-            if config.isValid { applyConfig(config) }
-            return
-        }
-        if previousChains != store.text(.chainsV2) {
-            chainRegistry?.syncUp()
-        }
-        if config.isValid, config != applied {
-            applyConfig(config, syncChains: false)
-        }
+        guard config.isValid else { return }
+        if case let .valid(applied) = remoteConfigSubject.value, applied == config { return }
+        applyConfig(config)
     }
 
     func performFetchAttempt() async throws {

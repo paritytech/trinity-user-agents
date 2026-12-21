@@ -1,5 +1,4 @@
 import Foundation
-import Operation_iOS
 import FirebaseCore
 import FirebaseInstallations
 import FirebaseRemoteConfig
@@ -101,10 +100,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         let status = try await remoteConfig.fetchAndActivate()
         forwardRemoteValues()
         handleRemoteConfigStatus(status)
-    }
-
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
-        asyncWaitForRemoteConfigValues(for: .chainsV2)
     }
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
@@ -285,27 +280,6 @@ private extension FirebaseApplicationService {
     func coinageInstanceId() -> UInt32? {
         guard let value = nonEmptyString(for: .coinageInstanceId) else { return nil }
         return UInt32(value)
-    }
-
-    func asyncWaitForRemoteConfigValues<T: Decodable>(for key: CoreRemoteConfig) -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper(targetOperation: AsyncClosureOperation<T>(
-            operationClosure: { [logger, weak self] closure in
-                guard let self else {
-                    return
-                }
-
-                let data = utf8Data(for: key)
-                do {
-                    let models = try JSONDecoder().decode(T.self, from: data)
-
-                    closure(.success(models))
-                } catch {
-                    logger.error("Failed to decode remote config: \(error) \(key)")
-                    closure(.failure(error))
-                }
-            },
-            cancelationClosure: {}
-        ))
     }
 }
 

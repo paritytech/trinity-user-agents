@@ -22,3 +22,11 @@ extension CoreRemoteConfigStoreProtocol {
         if case let .text(text) = value(key: key) { text } else { "" }
     }
 }
+
+final class RemoteConfigChanges: NativeRemoteConfigObserver {
+    let updates = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+    func onChange() {
+        updates.continuation.yield()
+    }
+}

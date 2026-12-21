@@ -78,9 +78,8 @@ private extension BackgroundTaskBootstrapperTests {
         let initializer = AppSharedInitializer(
             dependencies: AppSharedInitializerDependencies(
                 migrator: migrator,
-                chainRegistryClosure: { chainRegistry },
-                remoteConfigManager: remoteConfigManager,
-                chainRegistryConfigurator: MockChainRegistryConfigurator()
+                startChainSync: {},
+                remoteConfigManager: remoteConfigManager
             ),
             logger: StubLogger()
         )

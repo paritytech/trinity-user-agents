@@ -4,5 +4,7 @@ import ChainRegistry
 typealias ChainRegistryLazyClosure = () -> ChainRegistryProtocol
 
 enum ChainRegistryFacade {
-    static let sharedRegistry: ChainRegistryProtocol = ChainRegistryFactory.createDefaultRegistry()
+    private static let services = ChainRegistryFactory.createDefaultRegistry()
+    static let sharedRegistry = services.registry
+    static let chainSync = services.chainSync
 }

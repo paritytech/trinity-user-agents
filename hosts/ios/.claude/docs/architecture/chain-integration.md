@@ -41,7 +41,7 @@ Convenience helpers (from `ChainRegistry+ChainAsset`, `+ChainStore`, `+AsyncWait
 
 ### Rules
 - **Inject `ChainRegistryProtocol`, not `ChainRegistry` (concrete)** — keeps modules testable with `MockChainRegistry`
-- **Use the facade in app code, the factory in tests** — `ChainRegistryFactory.createDefaultRegistry(from:)` with an in-memory facade is the test entry point
+- **Use the facade in app code, the factory in tests.** Use `ChainRegistryFactory.createDefaultRegistry(from:).registry` with an in-memory facade and call `syncUp()` explicitly in tests.
 - **Don't recreate ChainRegistry per feature** — `ChainRegistryFacade.sharedRegistry` is the single live instance
 
 ### Connection retention (background)

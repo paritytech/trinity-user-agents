@@ -1,22 +1,14 @@
 import Foundation
-import Operation_iOS
 import ChainRegistry
 
 protocol RemoteConfigManaging: AnyObject {
     func fetchRemoteConfigValues()
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]>
 
     /// Per-chain transaction-extension version, keyed by chain id, from the standalone
     /// `transaction_extension_versions` remote-config key.
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8]
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig
-}
-
-/// Registry wiring that only the facade owns, kept off RemoteConfigManaging because that protocol's other conformer has
-/// no registry.
-protocol ChainRegistryConfiguring: AnyObject {
-    func set(chainRegistry: ChainRegistryProtocol)
 }
 
 /// Lets an in-process restart wait for a config fetched after it, instead of resolving with the one already applied

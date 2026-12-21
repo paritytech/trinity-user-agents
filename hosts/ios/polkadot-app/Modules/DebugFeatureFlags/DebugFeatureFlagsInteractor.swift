@@ -85,11 +85,3 @@ private extension DebugFeatureFlagsInteractor {
         }
     }
 }
-
-private final class RemoteConfigChanges: NativeRemoteConfigObserver {
-    let updates = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-
-    func onChange() {
-        updates.continuation.yield()
-    }
-}

@@ -15,6 +15,7 @@
         private let tldProvider: DotNsTldProviding
         private let remoteConfig: AppliedConfigDiscarding
         private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
+        private let chainSync: ChainSyncService
         private let initializer: AppSharedInitializing
         private let mnemonicBackupHelper: MnemonicBackupHelperProtocol
         private let notificationCenter: UNUserNotificationCenter
@@ -24,6 +25,7 @@
             tldProvider: DotNsTldProviding,
             remoteConfig: AppliedConfigDiscarding,
             coreRemoteConfig: CoreRemoteConfigStoreProtocol,
+            chainSync: ChainSyncService,
             initializer: AppSharedInitializing,
             mnemonicBackupHelper: MnemonicBackupHelperProtocol,
             notificationCenter: UNUserNotificationCenter = .current(),
@@ -32,6 +34,7 @@
             self.tldProvider = tldProvider
             self.remoteConfig = remoteConfig
             self.coreRemoteConfig = coreRemoteConfig
+            self.chainSync = chainSync
             self.initializer = initializer
             self.mnemonicBackupHelper = mnemonicBackupHelper
             self.notificationCenter = notificationCenter
@@ -49,6 +52,7 @@
             eraseAllUserDefaults()
             tldProvider.reset()
             await remoteConfig.discardAppliedConfig()
+            await chainSync.waitForPendingWrites()
             do {
                 try coreRemoteConfig.clearOverrides()
             } catch {

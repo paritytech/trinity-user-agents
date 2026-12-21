@@ -10,70 +10,40 @@ import TrUAPIHost
 struct FirebaseLiveUpdateTests {
     private let firebase = TestFirebaseConfig()
     private let store = CoreRemoteConfigStore.open(storage: nil)
-    private let chains = MockChainRegistry()
     private let provider = AppConfigProvider()
 
-    @Test("A flag alone reaches Rust without another fetch, app config publication or chain sync")
+    @Test("A flag alone reaches Rust without another fetch or app config publication")
     func flagOnly() async throws {
         let facade = try await start()
         var configs = facade.remoteConfigStream().makeAsyncIterator()
         #expect(try await configs.next()?.appUpdate.minimumBuild == 120)
-        let presenter = DebugFeatureFlagsObservationTests.RecordingPresenter()
-        let list = DebugFeatureFlagsInteractor(
-            coreRemoteConfig: store,
-            installationInfo: DebugFeatureFlagsObservationTests.InstallationInfo()
-        )
-        list.presenter = presenter
-        list.setup()
-        defer { withExtendedLifetime(list) {} }
-        var updates = presenter.updates.stream.makeAsyncIterator()
-        #expect(await updates.next() == store.states())
-
         firebase.values["materials_enabled"] = "true"
         await firebase.notify()
-        let flag = await updates.next()?.first { $0.key == .materialsEnabled }
-        #expect(flag?.value == .bool(true))
+        #expect(store.isOn(.materialsEnabled))
         firebase.values["unknown_key"] = "true"
         await firebase.notify()
         await firebase.notify()
 
         firebase.values["app_update_minimum_build_ios"] = "135"
         await firebase.notify()
-        let build = await updates.next()?.first { $0.key == .appUpdateMinimumBuildIos }
-        #expect(build?.value == .number(135))
         #expect(try await configs.next()?.appUpdate.minimumBuild == 135)
         #expect(provider.getRemoteConfig()?.appUpdate.minimumBuild == 135)
         #expect(firebase.fetchCount == 1)
-        #expect(chains.syncCount == 1)
     }
 
-    @Test("Only a change to the effective chain data resyncs the registry")
-    func chainsChange() async throws {
-        let facade = try await start()
-        defer { withExtendedLifetime(facade) {} }
-        firebase.values["chains_v2"] = "[]"
-        await firebase.notify()
-        await firebase.notify()
-        #expect(chains.syncCount == 2)
-        firebase.values.removeValue(forKey: "chains_v2")
-        await firebase.notify()
-        #expect(chains.syncCount == 3)
-    }
-
-    @Test("The first valid app config starts chain sync even when Firebase already had the chains")
+    @Test("Repairing an invalid configuration makes the app ready for chain sync")
     func repairInvalidConfig() async throws {
         let facade = makeFacade()
-        firebase.values["chains_v2"] = "[]"
         firebase.values.removeValue(forKey: "coinage_instance_id")
         facade.fetchRemoteConfigValues()
         await #expect(throws: polkadot_app.RemoteConfigError.invalidConfig) {
             _ = try await facade.asyncWaitRemoteConfig()
         }
-        #expect(chains.syncCount == 0)
+        #expect(!facade.hasAppliedConfig)
         firebase.values["coinage_instance_id"] = "1"
         await firebase.notify()
         #expect(try await facade.asyncWaitRemoteConfig().coinageInstanceId == 1)
-        #expect(chains.syncCount == 1)
+        #expect(facade.hasAppliedConfig)
     }
 
     @Test("Failed activation preserves the last good config and the listener can recover")
@@ -140,11 +110,11 @@ struct FirebaseLiveUpdateTests {
         firebase.values["app_update_minimum_build_ios"] = "135"
         firebase.onActivate = nil
         facade.fetchRemoteConfigValues()
-        let syncsBeforeResume = chains.syncCount
+        #expect(!facade.hasAppliedConfig)
         await pause.resume.signal()
         #expect(try await facade.asyncWaitRemoteConfig().appUpdate.minimumBuild == 135)
         #expect(firebase.fetchCount == 3)
-        #expect(chains.syncCount == syncsBeforeResume + 1)
+        #expect(facade.hasAppliedConfig)
     }
 
     @Test("A failed first sync leaves the listener off until retry succeeds")
@@ -164,14 +134,12 @@ struct FirebaseLiveUpdateTests {
 
     private func makeFacade() -> FirebaseFacade {
         let service = FirebaseApplicationService(coreRemoteConfig: store, remoteConfig: firebase)
-        let facade = FirebaseFacade(
+        return FirebaseFacade(
             firebaseService: service,
             appConfigProvider: provider,
             logger: nil,
             pathMonitor: MockNetworkPathMonitor()
         )
-        facade.set(chainRegistry: chains)
-        return facade
     }
 
     private func start() async throws -> FirebaseFacade {
