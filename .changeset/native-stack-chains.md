@@ -1,5 +1,6 @@
 ---
 "@parity/truapi-host": major
+"@parity/truapi": minor
 ---
 
 Native hosts get the stack's chains along with their launch services. `StackServices` has `chains`, one `HostChain`
@@ -16,4 +17,6 @@ a role's chain without reading the launch services.
 
 A native host that passed `launchServices` gets `restartRequired` once the core stores a copy whose chains differ from
 the ones the host launched with. That includes a copy the core itself runs at once, such as one that only moves a
-chain's endpoints.
+chain's endpoints. `truapi-host stack bundle --skip-same-projection` rewrites the bundled copy when a published copy
+moves any chain's endpoints, the relay's included, or the HOP nodes, so a fresh install launches with the ones the stack
+serves.
