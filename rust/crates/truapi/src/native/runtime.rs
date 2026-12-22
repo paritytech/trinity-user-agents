@@ -683,8 +683,8 @@ impl NativeTrUApiHostRuntime {
 	///
 	/// Also starts reading the payment asset of the
 	/// [`HostRuntimeConfig::launch_services`] from its chains, which tells
-	/// `callbacks` through [`NativeStackCallbacks::chain_config_changed`]
-	/// when the chain config [`StackServices::chain_config`] writes changes.
+	/// `callbacks` through [`NativeStackCallbacks::chain_facts_changed`]
+	/// when the facts [`StackServices::chain_facts`] gives change.
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
 	/// them stays on the copy it started from, and reads no payment asset.
@@ -694,7 +694,7 @@ impl NativeTrUApiHostRuntime {
 	/// its refresh, running after the host builds a new one.
 	///
 	/// [`HostRuntimeConfig::launch_services`]: super::HostRuntimeConfig::launch_services
-	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
 		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
 		let people = self.runtime.people_storage();
@@ -702,9 +702,8 @@ impl NativeTrUApiHostRuntime {
 			return false;
 		}
 		let read = self.stack_refresh.host_launched_with().and_then(|services| {
-			self.runtime.read_payment_asset(&services, move || {
-				tell_chain_config_changed(callbacks.as_ref())
-			})
+			self.runtime
+				.read_payment_asset(&services, move || tell_chain_facts_changed(callbacks.as_ref()))
 		});
 		if let Some(read) = read {
 			assert!(
@@ -1580,16 +1579,16 @@ impl From<crate::WorkerOpenError> for HostRejection {
 	}
 }
 
-/// Tells the host that the chain config [`StackServices::chain_config`]
-/// writes changed, and logs it.
+/// Tells the host that the facts [`StackServices::chain_facts`] gives
+/// changed, and logs it.
 ///
-/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
-fn tell_chain_config_changed(callbacks: &dyn NativeStackCallbacks) {
+/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
+fn tell_chain_facts_changed(callbacks: &dyn NativeStackCallbacks) {
 	tracing::info!(
-		target: markers::STACK_CHAIN_CONFIG_CHANGED.target,
-		"the stack's chain config changed"
+		target: markers::STACK_CHAIN_FACTS_CHANGED.target,
+		"what the core read of the stack's chains changed"
 	);
-	callbacks.chain_config_changed();
+	callbacks.chain_facts_changed();
 }
 
 #[cfg(test)]

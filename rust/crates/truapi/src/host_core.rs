@@ -1157,14 +1157,14 @@ impl HostRuntime<SigningHost> {
 	/// Starts reading the facts of the payment asset of `services`, the
 	/// services the host launched with, from its chains into the core
 	/// database. The read tries again until it has the facts or a failure
-	/// that is permanent, and calls `changed` from its task when the facts it
-	/// keeps change the chain config [`StackServices::chain_config`] writes.
+	/// that is permanent, and calls `changed` from its task when that changes
+	/// the facts [`StackServices::chain_facts`] gives.
 	///
 	/// The read stops when the returned task drops. `None`, and nothing is
 	/// read, without a core database or when `services` names no payment
 	/// asset.
 	///
-	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	#[cfg(not(target_arch = "wasm32"))]
 	#[must_use = "dropping the task stops the read"]
 	pub fn read_payment_asset(

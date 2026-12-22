@@ -31,8 +31,8 @@ pub struct BuildConfig {
 /// The ids a build's apps keep the stack's chains and payment asset under, by
 /// the chain's role in the descriptor.
 ///
-/// The apps keep them in their chain config and stored data. Empty without a
-/// build config, as for a stack its build ships no copy of.
+/// The apps keep them in their stored data. Empty without a build config, as
+/// for a stack its build ships no copy of.
 #[derive(Clone, Default)]
 pub struct AppIds {
 	chains: BTreeMap<String, String>,
