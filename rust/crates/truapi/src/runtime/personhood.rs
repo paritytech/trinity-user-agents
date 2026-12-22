@@ -10,9 +10,7 @@ mod personhood_collection;
 mod personhood_prover;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod testing;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub use testing::{fixed_prover, lone_membership};
+pub use personhood_prover::testing::{fixed_prover, lone_membership, membership_with_signer};
 
 pub use personhood_collection::PersonhoodCollection;
 pub use personhood_prover::{

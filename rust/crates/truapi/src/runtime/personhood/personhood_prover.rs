@@ -15,7 +15,7 @@ use crate::runtime::{
 };
 
 /// Why a personhood membership could not be found or proved.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, derive_more::From)]
 #[must_use]
 pub enum PersonhoodProofError {
 	/// The keys hold no secret for `collection`.
@@ -26,13 +26,8 @@ pub enum PersonhoodProofError {
 	},
 	/// The collection's ring could not be read or proved in.
 	#[error(transparent)]
-	Membership(#[from] MembershipProofError),
-}
-
-impl From<RingVrfSignerError> for PersonhoodProofError {
-	fn from(error: RingVrfSignerError) -> Self {
-		Self::Membership(MembershipProofError::Signer(error))
-	}
+	#[from(MembershipProofError, RingVrfSignerError)]
+	Membership(MembershipProofError),
 }
 
 impl PersonhoodProofError {
@@ -74,14 +69,13 @@ pub struct PersonhoodProver<'a> {
 
 /// A personhood collection the person can prove membership in: the ring
 /// that holds the key, and the signer of that key.
+///
+/// Only [`PersonhoodProver`] builds one, so the ring always belongs to the
+/// collection and holds the signer's key.
 pub struct PersonhoodMembership<'a> {
-	/// The collection the person proves membership in, which callers name in
-	/// the extrinsic they build from this membership.
-	pub collection: PersonhoodCollection,
-	/// The ring of the collection whose root holds the key.
-	pub ring: RingSnapshot,
-	/// The signer of the key.
-	pub signer: Box<dyn RingVrfSigner + 'a>,
+	collection: PersonhoodCollection,
+	ring: RingSnapshot,
+	signer: Box<dyn RingVrfSigner + 'a>,
 }
 
 impl<'a> PersonhoodProver<'a> {
@@ -95,9 +89,9 @@ impl<'a> PersonhoodProver<'a> {
 	/// best head, holds the person's key, in the order given.
 	///
 	/// A collection the person is not in, or one the chain does not run, is
-	/// left out. A collection that cannot be read is left out too, unless
-	/// every collection fails, which returns the first failure. A session
-	/// that ends returns at once.
+	/// left out. A collection that cannot be read, or whose ring does not
+	/// commit to the key yet, is left out too, unless every collection fails,
+	/// which returns the first failure. A session that ends returns at once.
 	pub async fn memberships(
 		&self,
 		collections: &[PersonhoodCollection],
@@ -148,9 +142,7 @@ fn shows_no_membership(error: &MembershipProofError) -> bool {
 	matches!(
 		error,
 		MembershipProofError::NotMember { .. } |
-			MembershipProofError::Read(
-				MembersReadError::RingNotFound { .. } | MembersReadError::PalletMissing { .. }
-			)
+			MembershipProofError::Read(MembersReadError::PalletMissing { .. })
 	)
 }
 
@@ -196,6 +188,22 @@ impl<'m> MembershipSearch<'m> {
 }
 
 impl PersonhoodMembership<'_> {
+	/// The collection the person proves membership in, which callers name in
+	/// the extrinsic they build from this membership.
+	pub fn collection(&self) -> PersonhoodCollection {
+		self.collection
+	}
+
+	/// The ring of the collection whose root holds the key.
+	pub fn ring(&self) -> &RingSnapshot {
+		&self.ring
+	}
+
+	/// The signer of the key.
+	pub fn signer(&self) -> &dyn RingVrfSigner {
+		self.signer.as_ref()
+	}
+
 	/// The proof over `message` in `context` that the person's key is in
 	/// [`Self::ring`].
 	pub fn create_proof(
@@ -243,5 +251,7 @@ impl PersonhoodKeys for FixedPersonhoodKeys {
 	}
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub mod testing;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

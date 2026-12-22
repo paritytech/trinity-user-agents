@@ -17,11 +17,11 @@ pub struct RingCollectionId(pub [u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DecodeAsType)]
 pub enum RingExponent {
 	/// Rings of up to 255 keys.
-	R2e9,
+	R2e9 = 9,
 	/// Rings of up to 767 keys.
-	R2e10,
+	R2e10 = 10,
 	/// Rings of up to 16,127 keys.
-	R2e14,
+	R2e14 = 14,
 }
 
 impl RingExponent {
@@ -36,15 +36,13 @@ impl RingExponent {
 
 	/// The power of two that names this size class: 9 for [`Self::R2e9`].
 	pub fn power(self) -> u32 {
-		match self {
-			Self::R2e9 => 9,
-			Self::R2e10 => 10,
-			Self::R2e14 => 14,
-		}
+		self as u32
 	}
 
 	/// How many keys a ring of this size holds: `2^e - 257`, as the pallet's
-	/// `RingExponent::ring_capacity` computes it.
+	/// `RingExponent::ring_capacity` computes it. The 257 is the padding the
+	/// ring-VRF implementation needs:
+	/// <https://github.com/paritytech/individuality-community/blob/9a964d1a3d6346a4e15bdfd352fc43a877b95d1d/support/src/traits/reality.rs#L56-L57>
 	pub fn ring_capacity(self) -> u32 {
 		(1 << self.power()) - 257
 	}

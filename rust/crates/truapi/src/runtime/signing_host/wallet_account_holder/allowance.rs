@@ -32,20 +32,24 @@ use crate::{
 const BULLETIN_AUTHORIZATION_WAIT: std::time::Duration = std::time::Duration::from_mins(4);
 
 /// Failure while deriving or allocating a Statement Store/Bulletin allowance.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, derive_more::From)]
 pub enum AllowanceAllocationError {
 	/// Signing host session or authority state was unavailable.
 	#[error("{0}")]
-	Authority(#[from] AuthorityError),
+	#[from(AuthorityError)]
+	Authority(#[source] AuthorityError),
 	/// Product-account key derivation failed.
 	#[error("{0}")]
-	ProductAccount(#[from] ProductAccountError),
+	#[from(ProductAccountError)]
+	ProductAccount(#[source] ProductAccountError),
 	/// Chain state, metadata, ring, slot, proof, or extrinsic allocation failed.
 	#[error("{0}")]
-	StatementAllowance(#[from] StatementAllowanceError),
+	#[from(StatementAllowanceError, PersonhoodProofError)]
+	StatementAllowance(#[source] StatementAllowanceError),
 	/// Runtime service could not open the required Statement Store RPC client.
 	#[error("{0}")]
-	StatementStoreRpcClient(#[from] StatementStoreRpcClientError),
+	#[from(StatementStoreRpcClientError)]
+	StatementStoreRpcClient(#[source] StatementStoreRpcClientError),
 	/// Runtime service could not open the required Bulletin RPC client.
 	#[error("{context}: {source}")]
 	ChainRpcClient {
@@ -61,12 +65,6 @@ pub enum AllowanceAllocationError {
 		/// Resource name.
 		resource: &'static str,
 	},
-}
-
-impl From<PersonhoodProofError> for AllowanceAllocationError {
-	fn from(error: PersonhoodProofError) -> Self {
-		Self::StatementAllowance(error.into())
-	}
 }
 
 impl From<AllowanceAllocationError> for AuthorityError {
@@ -472,7 +470,7 @@ impl WalletAccountHolder {
 		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
 		let membership = memberships
 			.iter()
-			.find(|membership| membership.collection == PersonhoodCollection::LitePeople)
+			.find(|membership| membership.collection() == PersonhoodCollection::LitePeople)
 			.or_else(|| memberships.first())
 			.ok_or(AllowanceAllocationError::MissingPersonhoodMembership {
 				resource: "Bulletin",

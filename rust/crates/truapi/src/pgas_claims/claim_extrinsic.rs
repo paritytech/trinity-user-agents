@@ -58,8 +58,8 @@ async fn wait_until_ring_revision_imported(
 	params: &PgasClaim<'_>,
 ) -> Result<(), StatementAllowanceError> {
 	let PgasClaim { asset_hub_rpc, asset_hub_metadata, membership, .. } = *params;
-	let ring = &membership.ring;
-	let collection = membership.collection;
+	let ring = membership.ring();
+	let collection = membership.collection();
 	await_ring_revision(
 		asset_hub_rpc,
 		asset_hub_metadata,
@@ -80,8 +80,8 @@ async fn free_slot_index(
 	scan_pgas_slot_excluding(
 		asset_hub_rpc,
 		asset_hub_metadata,
-		membership.collection,
-		membership.signer.as_ref(),
+		membership.collection(),
+		membership.signer(),
 		network_suffix,
 		day,
 		excluded,

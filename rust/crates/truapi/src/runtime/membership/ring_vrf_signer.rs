@@ -61,7 +61,7 @@ pub struct RingVrfMultiContextProof {
 const SINGLE_CONTEXT_PROOF_LEN: usize = 785;
 
 /// Why a signer could not use its secret.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, derive_more::From)]
 #[must_use]
 pub enum RingVrfSignerError {
 	/// The wallet session or grant that holds the secret ended while the
@@ -70,6 +70,7 @@ pub enum RingVrfSignerError {
 	SessionEnded,
 	/// The ring-VRF operation failed, or its module did not load.
 	#[error("the ring-VRF operation failed: {0}")]
+	#[from(RingVrfError)]
 	Vrf(RingVrfError),
 	/// The proof is not as long as a proof over its contexts, which a
 	/// ring-VRF module that does not match the runtime produces.
@@ -80,12 +81,6 @@ pub enum RingVrfSignerError {
 		/// The length a proof over its contexts has.
 		expected: usize,
 	},
-}
-
-impl From<RingVrfError> for RingVrfSignerError {
-	fn from(error: RingVrfError) -> Self {
-		Self::Vrf(error)
-	}
 }
 
 /// A secret the caller holds directly: a coinage voucher, the CLI's keys or

@@ -8,7 +8,9 @@
 //! bytes and judges them: an extrinsic it cannot decode fails the dry run
 //! itself.
 
-use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership};
+use crate::runtime::personhood::{
+	PersonhoodCollection, PersonhoodMembership, membership_with_signer,
+};
 use std::sync::Arc;
 
 use subxt::{tx::ValidationResult, utils::H256};
@@ -129,8 +131,7 @@ fn lite_people_membership() -> PersonhoodMembership<'static> {
 		members: vec![UNVERIFIABLE_MEMBER],
 		at: H256::zero(),
 	};
-	let signer = Box::new(UnverifiableProofs);
-	PersonhoodMembership { collection: PersonhoodCollection::LitePeople, ring, signer }
+	membership_with_signer(PersonhoodCollection::LitePeople, ring, Box::new(UnverifiableProofs))
 }
 
 /// Dry-runs `extrinsic` at the best block and returns the runtime's verdict.

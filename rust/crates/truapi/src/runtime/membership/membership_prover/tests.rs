@@ -55,9 +55,10 @@ fn a_key_in_no_ring_is_not_a_member() {
 }
 
 /// A key placed in a ring but past the keys its root commits to cannot be
-/// proved yet: the chain verifies against the root.
+/// proved yet, since the chain verifies against the root. It will be once
+/// the root is rebuilt, so callers can retry rather than give up.
 #[test]
-fn a_key_past_the_included_keys_is_not_a_member() {
+fn a_key_past_the_included_keys_waits_for_the_root() {
 	let chain = MembersChain::empty();
 	let keys = entropy_keys(&[1, 2, 3]);
 	let mut entries = ring(RING_INDEX, &keys, 2);
@@ -66,7 +67,24 @@ fn a_key_past_the_included_keys_is_not_a_member() {
 
 	let error = block_on(chain.prover().member_ring(&entropy_signer(3), selector_for_block(None)));
 
-	assert!(matches!(error, Err(MembershipProofError::NotMember { .. })), "{error:?}");
+	let pending =
+		matches!(error, Err(MembershipProofError::RootPending { ring_index: RING_INDEX, .. }));
+	assert!(pending, "{error:?}");
+}
+
+/// A key placed in a ring that has no root yet also waits for the root,
+/// rather than reading as a key in no ring.
+#[test]
+fn a_key_in_a_ring_without_a_root_waits_for_the_root() {
+	let chain = MembersChain::empty();
+	let keys = entropy_keys(&[1]);
+	chain.store(BEST_BLOCK, vec![included_member(keys[0], RING_INDEX)]);
+
+	let error = block_on(chain.prover().member_ring(&entropy_signer(1), selector_for_block(None)));
+
+	let pending =
+		matches!(error, Err(MembershipProofError::RootPending { ring_index: RING_INDEX, .. }));
+	assert!(pending, "{error:?}");
 }
 
 /// The verifier needs the ring index and revision the proof was made in.
@@ -182,6 +200,8 @@ fn a_missing_member_or_ring_keeps_its_ring_vrf_variant() {
 	let session_ended = MembershipProofError::from(RingVrfSignerError::SessionEnded);
 
 	assert_eq!(RingVrfError::from(not_member), RingVrfError::NotMember);
+	let root_pending = MembershipProofError::RootPending { collection: COLLECTION, ring_index: 3 };
+	assert_eq!(RingVrfError::from(root_pending), RingVrfError::NotMember);
 	let unknown_location = MembershipProofError::UnknownRingLocation;
 	assert_eq!(RingVrfError::from(unknown_location), RingVrfError::RingNotFound);
 	let pallet_missing = MembershipProofError::from(pallet_missing);

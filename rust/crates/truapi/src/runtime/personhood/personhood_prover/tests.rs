@@ -50,7 +50,7 @@ fn fixed_prover_on_chain(
 }
 
 fn membership_collections(memberships: &[PersonhoodMembership<'_>]) -> Vec<PersonhoodCollection> {
-	memberships.iter().map(|membership| membership.collection).collect()
+	memberships.iter().map(|membership| membership.collection()).collect()
 }
 
 /// Callers choose a collection by order: Bulletin asks for LitePeople
@@ -131,6 +131,30 @@ fn every_collection_failing_is_an_error() {
 			Err(PersonhoodProofError::Membership(MembershipProofError::Read(
 				MembersReadError::IncompleteRing { .. }
 			)))
+		),
+		"{error:?}"
+	);
+}
+
+/// A key the pallet placed in a ring that has no root yet will be provable
+/// once the root is built. Reporting "no membership" would make a PGAS
+/// claim give up on the person instead of retrying.
+#[test]
+fn a_key_waiting_for_its_root_is_an_error_not_a_missing_membership() {
+	let chain = MembersChain::empty();
+	let id = PersonhoodCollection::People.ring_collection();
+	let placed = included_member_in_collection(id, member_key(PEOPLE_ENTROPY), 0);
+	chain.store(BEST_BLOCK, vec![placed]);
+	let people_only = vec![candidate(PersonhoodCollection::People, PEOPLE_ENTROPY)];
+	let prover = fixed_prover_on_chain(&chain, people_only);
+
+	let error =
+		block_on(prover.memberships(&[PersonhoodCollection::People])).map(|found| found.len());
+
+	assert!(
+		matches!(
+			error,
+			Err(PersonhoodProofError::Membership(MembershipProofError::RootPending { .. }))
 		),
 		"{error:?}"
 	);

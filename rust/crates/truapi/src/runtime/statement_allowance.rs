@@ -12,7 +12,6 @@ pub mod extension;
 pub mod extrinsic;
 mod personhood_errors;
 pub mod pgas;
-pub mod proof;
 pub mod renewal;
 pub mod rpc;
 pub mod slot;
@@ -54,7 +53,7 @@ use crate::{
 	chain::ExtrinsicService,
 	runtime::{
 		key_hash::blake2_128_concat,
-		membership::MembershipProofError,
+		membership::{MembershipProofError, RingVrfSignerError},
 		personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver},
 	},
 };
@@ -88,9 +87,10 @@ pub enum StatementAllowanceError {
 	/// Slot context, alias, or free-slot selection failed.
 	#[error(transparent)]
 	Slot(#[from] slot::SlotError),
-	/// Ring-VRF proof construction failed.
+	/// The signer could not make the ring-VRF proof or alias. An ended
+	/// session is [`Self::Authority`] instead.
 	#[error(transparent)]
-	Proof(#[from] proof::ProofError),
+	Proof(RingVrfSignerError),
 	/// Asset Hub PGAS claim failed.
 	#[error(transparent)]
 	Pgas(#[from] pgas::PgasError),
@@ -524,7 +524,7 @@ async fn register_statement_account(
 	params: RegistrationParams<'_>,
 ) -> Result<RegistrationOutcome, StatementAllowanceError> {
 	let membership = params.membership;
-	let (collection, signer) = (membership.collection, membership.signer.as_ref());
+	let (collection, signer) = (membership.collection(), membership.signer());
 	let mut skipped_duplicate_slots = Vec::new();
 	let mut preselected = params.preselected;
 	// One registration revokes at most one allowance. The duplicate-submit retry
@@ -632,7 +632,7 @@ async fn register_statement_account(
 				return Ok(RegistrationOutcome::Registered {
 					block_hash,
 					seq,
-					ring_index: membership.ring.ring_index,
+					ring_index: membership.ring().ring_index,
 					collection,
 				});
 			},
@@ -821,7 +821,7 @@ pub async fn register_statement_account_pooled(
 	let mut budget: u32 = 0;
 	let mut usable = 0;
 	for (index, membership) in memberships.iter().enumerate() {
-		let collection = membership.collection;
+		let collection = membership.collection();
 		let Some(scan) = scans.iter().find(|scan| scan.collection == collection) else {
 			continue;
 		};
@@ -862,7 +862,7 @@ pub async fn register_statement_account_pooled(
 			let chain_now = slot::read_chain_now_seconds(rpc).await?;
 			let mut oldest: Option<(usize, u32, u64)> = None;
 			for (index, occupied) in &full {
-				let protected = protected_in(memberships[*index].collection);
+				let protected = protected_in(memberships[*index].collection());
 				let Some(seq) = slot::replaceable_slot(
 					occupied,
 					params.target,
@@ -893,7 +893,7 @@ pub async fn register_statement_account_pooled(
 	};
 
 	let membership = &memberships[index];
-	let protected = protected_in(membership.collection);
+	let protected = protected_in(membership.collection());
 	register_statement_account(
 		rpc,
 		metadata,
@@ -986,7 +986,7 @@ pub async fn claim_long_term_storage(
 		period,
 		membership,
 	} = params;
-	let (ring, signer) = (&membership.ring, membership.signer.as_ref());
+	let (ring, signer) = (membership.ring(), membership.signer());
 	let revision = ring.revision;
 	let mut skipped_duplicate_counters = Vec::new();
 	loop {

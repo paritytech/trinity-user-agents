@@ -747,8 +747,10 @@ fn show_ring_wait(detail: String) {
 
 /// The collections of `memberships`, comma separated.
 fn comma_separated_collections(memberships: &[PersonhoodMembership<'_>]) -> String {
-	let collections: Vec<String> =
-		memberships.iter().map(|membership| membership.collection.to_string()).collect();
+	let collections: Vec<String> = memberships
+		.iter()
+		.map(|membership| membership.collection().to_string())
+		.collect();
 	collections.join(", ")
 }
 

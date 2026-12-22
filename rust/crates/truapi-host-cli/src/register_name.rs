@@ -127,8 +127,8 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 			 is a recognized person, and retry once its ring's next root revision is built"
 		);
 	};
-	let (ring_index, revision) = (membership.ring.ring_index, membership.ring.revision);
-	let members = membership.ring.members.len();
+	let (ring_index, revision) = (membership.ring().ring_index, membership.ring().revision);
+	let members = membership.ring().members.len();
 	debug!(ring_index, revision, members, "full-person ring resolved");
 
 	let chains = CliChainProvider::new(&config.network);

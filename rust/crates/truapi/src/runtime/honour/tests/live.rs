@@ -2,7 +2,7 @@
 //! `TRUAPI_LIVE_HONOUR_ENTROPY` (32 bytes, hex), such as a previewnet-engine
 //! fork after `DummyDim.recognize_personhood`. `TRUAPI_LIVE_PEOPLE_WS` and
 //! `TRUAPI_LIVE_PEOPLE_GENESIS` pick the node. Run with
-//! `cargo test -p truapi --lib honour::live -- --ignored --nocapture`.
+//! `cargo test -p truapi --lib honour::tests::live -- --ignored --nocapture`.
 
 use crate::runtime::personhood::{
 	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
@@ -12,16 +12,17 @@ use std::{sync::Arc, time::Duration};
 use subxt::utils::H256;
 use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem};
 
-use super::{
-	BESTOW_CALL, BestowCallArgs, HONOUR_PALLET, HonourAuthExtension, HonourChain, HonourLedger,
-	HonourRecord, PointInfo, UserPoints, point_context, subject_context, subject_id, with_honour,
-};
 use crate::{
 	ProductId,
 	chain::{ExtrinsicService, FixedExtensionVersions, live_chain},
 	durable::{DurableRegistry, live_engine},
 	platform::HonourNotice,
 	runtime::{
+		honour::{
+			BESTOW_CALL, BestowCallArgs, HONOUR_PALLET, HonourAuthExtension, HonourChain,
+			HonourLedger, HonourRecord, PointInfo, UserPoints, point_context, subject_context,
+			subject_id, with_honour,
+		},
 		membership::MembershipProver,
 		statement_allowance::{self as alloc, rpc::RpcClient},
 	},

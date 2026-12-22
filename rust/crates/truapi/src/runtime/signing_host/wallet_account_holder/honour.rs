@@ -10,7 +10,7 @@ use truapi::latest::{HonourAction, HonourSubject, HostHonourStatusSubscribeItem}
 
 use super::WalletAccountHolder;
 use crate::{
-	chain::ExtrinsicBuildError,
+	chain::{ExtrinsicBuildError, StorageWatchError},
 	chain_runtime::RuntimeFailureKind,
 	host_internal::sso_messages::{HonourError, HonourOperation},
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
@@ -22,6 +22,7 @@ use crate::{
 			HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, HonourRuntime,
 			RegisterError, UserPoints, point_context, subject_context, subject_id,
 		},
+		membership::{MembersReadError, MembershipProofError},
 		statement_allowance::{StatementAllowanceError, rpc::RpcError},
 	},
 };
@@ -43,11 +44,37 @@ impl From<StatementAllowanceError> for HonourError {
 			{
 				Self::Unreachable
 			},
+			StatementAllowanceError::Membership(MembershipProofError::Read(error)) => {
+				people_read_failure(error)
+			},
 			StatementAllowanceError::Authority(error) => error.into(),
 			error => Self::HostFailure { reason: error.to_string() },
 		}
 	}
 }
+
+/// What the product learns when the People members pallet could not be
+/// read: that the chain is out of reach, or a reason that names no storage
+/// key, since a key there holds the person's member key.
+fn people_read_failure(error: MembersReadError) -> HonourError {
+	match error {
+		MembersReadError::Chain(StorageWatchError::Chain(failure))
+			if failure.kind() == RuntimeFailureKind::Unavailable =>
+		{
+			HonourError::Unreachable
+		},
+		MembersReadError::PalletMissing { .. } |
+		MembersReadError::RingNotFound { .. } |
+		MembersReadError::IncompleteRing { .. } |
+		MembersReadError::Chain(_) => {
+			HonourError::HostFailure { reason: PEOPLE_MEMBERS_UNREADABLE.to_owned() }
+		},
+	}
+}
+
+/// The reason a product receives when the People members pallet could not be
+/// read while the chain was reachable.
+const PEOPLE_MEMBERS_UNREADABLE: &str = "the People chain's members pallet could not be read";
 
 impl From<PersonhoodProofError> for HonourError {
 	fn from(error: PersonhoodProofError) -> Self {

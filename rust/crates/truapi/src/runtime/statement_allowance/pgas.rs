@@ -203,7 +203,7 @@ pub async fn claim_pgas(
 ) -> Result<PgasClaimOutcome, StatementAllowanceError> {
 	let PgasClaim { asset_hub_rpc, asset_hub_metadata, network_suffix, membership, .. } = params;
 	let (collection, signer, ring) =
-		(membership.collection, membership.signer.as_ref(), &membership.ring);
+		(membership.collection(), membership.signer(), membership.ring());
 	// The day is Asset Hub's, because its runtime checks the claim against its
 	// own clock. Periods are a UTC day here as they are for statement store.
 	let day = slot::current_period(slot::read_chain_now_seconds(asset_hub_rpc).await?);

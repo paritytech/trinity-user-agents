@@ -2,7 +2,9 @@
 //! extensions whose value proves ring membership over the extrinsic's
 //! implication. Their values encode against the runtime's types by name.
 
-use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership};
+use crate::runtime::personhood::{
+	PersonhoodCollection, PersonhoodMembership, PersonhoodProofError,
+};
 use subxt::{ext::scale_encode::EncodeAsType, utils::H256};
 
 use super::StatementAllowanceError;
@@ -96,8 +98,8 @@ impl TransactionExtension for AsResourcesExtension<'_> {
 	) -> Result<Option<AsResourcesInfo>, ExtensionError> {
 		let proof = self.proof.prove(implication)?;
 		let membership = self.proof.membership;
-		let (ring_index, revision) = (membership.ring.ring_index, membership.ring.revision);
-		let collection = membership.collection;
+		let (ring_index, revision) = (membership.ring().ring_index, membership.ring().revision);
+		let collection = membership.collection();
 		let info = match self.claim {
 			ResourcesClaim::StatementStoreAllowance => {
 				AsResourcesInfo::RegisterStatementStoreAllowance(
@@ -167,9 +169,9 @@ impl TransactionExtension for AsPgasExtension<'_> {
 		let membership = self.proof.membership;
 		Ok(Some(AsPgasInfo::Claim {
 			proof: self.proof.prove(implication)?,
-			ring_index: membership.ring.ring_index,
-			revision: membership.ring.revision,
-			collection: membership.collection,
+			ring_index: membership.ring().ring_index,
+			revision: membership.ring().revision,
+			collection: membership.collection(),
 			day: self.day,
 		}))
 	}
@@ -181,9 +183,10 @@ impl From<ExtrinsicBuildError> for StatementAllowanceError {
 		let ExtrinsicBuildError::Extension { extension, source } = error else {
 			return Self::Extrinsic(error);
 		};
-		source.downcast::<StatementAllowanceError>().unwrap_or_else(|source| {
-			Self::Extrinsic(ExtrinsicBuildError::Extension { extension, source })
-		})
+		match source.downcast::<PersonhoodProofError>() {
+			Ok(proof_failure) => proof_failure.into(),
+			Err(source) => Self::Extrinsic(ExtrinsicBuildError::Extension { extension, source }),
+		}
 	}
 }
 

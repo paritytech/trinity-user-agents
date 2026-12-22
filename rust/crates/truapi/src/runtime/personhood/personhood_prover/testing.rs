@@ -33,5 +33,15 @@ pub fn lone_membership(
 		members: vec![member],
 		at: H256::zero(),
 	};
-	PersonhoodMembership { collection, ring, signer: Box::new(signer) }
+	membership_with_signer(collection, ring, Box::new(signer))
+}
+
+/// A membership in `collection` that proves with `signer` in `ring`, for a
+/// test whose signer or ring no chain holds.
+pub fn membership_with_signer<'a>(
+	collection: PersonhoodCollection,
+	ring: RingSnapshot,
+	signer: Box<dyn RingVrfSigner + 'a>,
+) -> PersonhoodMembership<'a> {
+	PersonhoodMembership { collection, ring, signer }
 }

@@ -831,7 +831,7 @@ async fn run_pgas_check(
 		bail!("member is in no ring of any collection (onboarding pending)");
 	};
 
-	let (collection, ring) = (membership.collection, &membership.ring);
+	let (collection, ring) = (membership.collection(), membership.ring());
 	let revision = ring.revision;
 	println!("people ring revision={revision}");
 	match pgas::await_ring_revision(
@@ -859,7 +859,7 @@ async fn run_pgas_check(
 		&asset_hub_rpc,
 		&asset_hub_metadata,
 		collection,
-		membership.signer.as_ref(),
+		membership.signer(),
 		&network_suffix,
 		day,
 		&[],
@@ -1073,10 +1073,10 @@ fn print_member_keys(personhood: &PersonhoodProver<'_>) -> Result<()> {
 /// Prints the ring of each of `memberships`.
 fn print_memberships(memberships: &[PersonhoodMembership<'_>]) {
 	for membership in memberships {
-		let ring = &membership.ring;
+		let ring = membership.ring();
 		println!(
 			"member INCLUDED in {} ring_index={} exponent={} members={}",
-			membership.collection,
+			membership.collection(),
 			ring.ring_index,
 			ring.exponent.power(),
 			ring.members.len()

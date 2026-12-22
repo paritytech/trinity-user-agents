@@ -42,11 +42,17 @@ fn proof_failures_keep_their_proof_variant() {
 	let too_short =
 		signer_failure(RingVrfSignerError::InvalidProofLength { actual: 1, expected: 785 });
 
-	assert!(matches!(failed, StatementAllowanceError::Proof(ProofError::Vrf(_))), "{failed:?}");
+	assert!(
+		matches!(
+			failed,
+			StatementAllowanceError::Proof(RingVrfSignerError::Vrf(RingVrfError::Unknown { .. }))
+		),
+		"{failed:?}"
+	);
 	assert!(
 		matches!(
 			too_short,
-			StatementAllowanceError::Proof(ProofError::InvalidProofLength {
+			StatementAllowanceError::Proof(RingVrfSignerError::InvalidProofLength {
 				actual: 1,
 				expected: 785
 			})

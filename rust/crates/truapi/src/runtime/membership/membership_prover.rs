@@ -38,6 +38,13 @@ pub struct RingSelector {
 	pub at: Option<H256>,
 }
 
+/// A key the members pallet placed in a ring, at the block it was read at.
+struct PlacedMember {
+	at: H256,
+	member: RingVrfPublicKey,
+	ring_index: u32,
+}
+
 /// A membership proof with the ring it was made in, which a verifier needs.
 #[derive(Debug)]
 pub struct RingVrfMembershipProof {
@@ -61,6 +68,15 @@ pub enum MembershipProofError {
 		/// The collection looked in.
 		collection: RingCollectionId,
 	},
+	/// The members pallet placed the key in ring `ring_index`, but the
+	/// ring's root does not commit to it yet. A later attempt can succeed.
+	#[error("ring {ring_index} of collection {collection:?} has no root that holds the key yet")]
+	RootPending {
+		/// The collection the key is placed in.
+		collection: RingCollectionId,
+		/// The ring the key is placed in.
+		ring_index: u32,
+	},
 	/// The ring location names no collection, or a pallet other than the
 	/// chain's members pallet.
 	#[error("the ring location names no collection of the chain's members pallet")]
@@ -77,7 +93,7 @@ impl From<MembershipProofError> for RingVrfError {
 	fn from(error: MembershipProofError) -> Self {
 		use MembershipProofError::*;
 		match error {
-			NotMember { .. } => Self::NotMember,
+			NotMember { .. } | RootPending { .. } => Self::NotMember,
 			UnknownRingLocation => Self::RingNotFound,
 			Read(error) => error.into(),
 			Signer(RingVrfSignerError::Vrf(error)) => error,
@@ -163,8 +179,10 @@ impl MembershipProver {
 	/// The ring of `ring` whose root commits to the signer's key, to prove
 	/// in once or many times.
 	///
-	/// Fails with [`MembershipProofError::NotMember`] when no ring holds the
-	/// key, or the root does not commit to it yet.
+	/// Fails with [`MembershipProofError::NotMember`] when the members pallet
+	/// places the key in no ring, and with
+	/// [`MembershipProofError::RootPending`] when it places the key in a ring
+	/// whose root does not commit to it yet.
 	pub async fn member_ring(
 		&self,
 		signer: &dyn RingVrfSigner,
@@ -174,12 +192,27 @@ impl MembershipProver {
 		let at = self.block_to_read(ring).await?;
 		let not_member = MembershipProofError::NotMember { member, collection: ring.collection };
 		let found = self.members.member_ring_index(ring.chain, at, ring.collection, member).await?;
-		let ring_index = found.ok_or(not_member)?;
-		let snapshot = self
-			.members
-			.read_ring_snapshot(ring.chain, at, ring.collection, ring_index)
-			.await?;
-		snapshot.require_member(member)?;
+		let placed = PlacedMember { at, member, ring_index: found.ok_or(not_member)? };
+		self.ring_committing_to(ring, placed).await
+	}
+
+	/// The ring the members pallet placed `placed.member` in, once its root
+	/// commits to the key.
+	async fn ring_committing_to(
+		&self,
+		ring: RingSelector,
+		placed: PlacedMember,
+	) -> Result<RingSnapshot, MembershipProofError> {
+		let PlacedMember { at, member, ring_index } = placed;
+		let pending = MembershipProofError::RootPending { collection: ring.collection, ring_index };
+		let read = self.members.read_ring_snapshot(ring.chain, at, ring.collection, ring_index);
+		let snapshot = match read.await {
+			Err(MembersReadError::RingNotFound { .. }) => return Err(pending),
+			read => read?,
+		};
+		if !snapshot.members.contains(&member) {
+			return Err(pending);
+		}
 		Ok(snapshot)
 	}
 

@@ -348,7 +348,7 @@ impl TransactionExtension for HonourAuthExtension<'_> {
 			.membership
 			.create_multi_context_proof(self.contexts, &implication.hash())
 			.map_err(ExtensionError::new)?;
-		let ring = &self.membership.ring;
+		let ring = self.membership.ring();
 		Ok(Some(VoterAuthData { proof, ring_index: ring.ring_index, revision: ring.revision }))
 	}
 }
