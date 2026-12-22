@@ -24,8 +24,15 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
@@ -58,20 +65,49 @@ private fun List<JsModifier>.keepingFixedSize(): Modifier {
     val height = fixedHeight()
     if (!width && !height) return Modifier
 
-    val placement = LocalJsPlacement.current
     val screen = LocalContext.current.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
-    return Modifier.layout { measurable, constraints ->
+    return Modifier.then(FixedSizeElement(width, height, LocalJsPlacement.current, screen))
+}
+
+private data class FixedSizeElement(
+    val width: Boolean,
+    val height: Boolean,
+    val placement: Alignment,
+    val screen: Int,
+) : ModifierNodeElement<FixedSizeNode>() {
+    override fun create() = FixedSizeNode(this)
+
+    override fun update(node: FixedSizeNode) {
+        node.element = this
+    }
+}
+
+private class FixedSizeNode(var element: FixedSizeElement) : Modifier.Node(), LayoutModifierNode {
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
         val content = measurable.measure(
             constraints.copy(
-                maxWidth = if (width) maxOf(constraints.maxWidth, screen) else constraints.maxWidth,
-                maxHeight = if (height) maxOf(constraints.maxHeight, screen) else constraints.maxHeight,
+                maxWidth = if (element.width) maxOf(constraints.maxWidth, element.screen) else constraints.maxWidth,
+                maxHeight = if (element.height) maxOf(constraints.maxHeight, element.screen) else constraints.maxHeight,
             ),
         )
         val space = IntSize(constraints.constrainWidth(content.width), constraints.constrainHeight(content.height))
-        layout(space.width, space.height) {
-            content.place(placement.align(IntSize(content.width, content.height), space, layoutDirection))
+        return layout(space.width, space.height) {
+            content.place(element.placement.align(IntSize(content.width, content.height), space, layoutDirection))
         }
     }
+
+    // The room a node is placed in is not the size its content is asked about, which its fixed size decides.
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) =
+        measurable.minIntrinsicWidth(height)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) =
+        measurable.maxIntrinsicWidth(height)
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) =
+        measurable.minIntrinsicHeight(width)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) =
+        measurable.maxIntrinsicHeight(width)
 }
 
 /**
