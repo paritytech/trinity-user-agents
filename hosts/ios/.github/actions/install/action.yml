@@ -9,7 +9,7 @@ inputs:
   xcode-version:
     description: "The Xcode version to install"
     required: true
-    default: "26.4.1"
+    default: "27.3"
   match_repository_pat:
     description: "Fine-grained GitHub PAT for the private Match repository"
     required: false

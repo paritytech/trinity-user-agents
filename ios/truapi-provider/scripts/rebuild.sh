@@ -28,6 +28,11 @@ CARGO_FLAGS=(-p truapi-provider --lib --no-default-features --features uniffi)
 
 rustup target add "${SLICES[@]}" >/dev/null 2>&1 || true
 
+# Matches the platforms entry in Package.swift. Without it rustc and cc stamp
+# the objects with the SDK's version, and every consumer link warns that they
+# were built for a newer iOS than the one it targets.
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+
 # One invocation carrying every slice, so the target graphs are scheduled
 # together rather than one draining before the next starts.
 echo "==> building ${SLICES[*]} ($PROFILE)"
