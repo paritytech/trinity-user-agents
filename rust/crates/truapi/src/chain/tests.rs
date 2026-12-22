@@ -108,6 +108,18 @@ impl Node {
 		}
 	}
 
+	/// Stores `entries` at block `number`, for storage reads at that block to
+	/// answer.
+	pub fn store_at_block(&mut self, number: u64, entries: Vec<(Vec<u8>, Vec<u8>)>) {
+		let at = self.block(number).hash;
+		self.storage.entry(at).or_default().extend(entries);
+	}
+
+	/// The hash of block `number`.
+	pub fn block_hash(&self, number: u64) -> H256 {
+		self.block(number).hash
+	}
+
 	fn block(&self, number: u64) -> HashAndNumber {
 		HashAndNumber {
 			hash: header_hash(
