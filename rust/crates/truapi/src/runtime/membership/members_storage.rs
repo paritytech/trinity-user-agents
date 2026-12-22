@@ -3,20 +3,14 @@
 use std::sync::Arc;
 
 use futures::future::try_join3;
-use subxt::{
-	ArcMetadata,
-	client::OnlineClientAtBlock,
-	config::SubstrateConfig,
-	ext::{frame_decode::constants::decode_constant, scale_decode::IntoVisitor},
-	storage::Address,
-	utils::H256,
-};
+use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, storage::Address, utils::H256};
 
 use super::{
 	RingCollectionId, RingExponent, RingSnapshot, RingVrfPublicKey,
 	members_entries::{
 		MEMBERS_PALLET, MemberPosition, PAGE_EXPONENT_CONSTANT, collection_entry,
-		member_position_entry, ring_keys_page_entry, ring_root_entry, ring_status_entry,
+		member_position_entry, page_exponent_constant, ring_keys_page_entry, ring_root_entry,
+		ring_status_entry,
 	},
 };
 use crate::chain::{StorageEntryName, StorageWatchError, WatchedStorage};
@@ -172,7 +166,7 @@ impl MembersStorage {
 		if included == 0 {
 			return Ok(Vec::new());
 		}
-		let page_size = self.page_size(ring).await?;
+		let page_size = self.page_size(ring.chain).await?;
 		let pages: Vec<([u8; 32], u32, u32)> = (0..included.div_ceil(page_size))
 			.map(|page| (ring.collection.0, ring.ring_index, page))
 			.collect();
@@ -182,27 +176,14 @@ impl MembersStorage {
 		cut_to_included(ring, keys.collect(), included)
 	}
 
-	/// How many keys one `RingKeys` page of `ring` holds, under the runtime
-	/// of the block the ring is read at.
-	async fn page_size(&self, ring: RingAtBlock) -> Result<u32, MembersReadError> {
-		let metadata = self.metadata_at(ring.chain, ring.at).await?;
-		let exponent = decode_constant(
-			MEMBERS_PALLET,
-			PAGE_EXPONENT_CONSTANT,
-			&*metadata,
-			metadata.types(),
-			RingExponent::into_visitor(),
-		)
-		.map_err(|error| page_exponent_mismatch(error.to_string()))?;
+	/// How many keys one `RingKeys` page holds on `chain`.
+	async fn page_size(&self, chain: H256) -> Result<u32, MembersReadError> {
+		let client = self.client_at_finalized_head(chain).await?;
+		let exponent = client
+			.constants()
+			.entry(page_exponent_constant())
+			.map_err(|error| page_exponent_mismatch(error.to_string()))?;
 		Ok(exponent.ring_capacity())
-	}
-
-	/// The metadata of the runtime that produced block `at`, which a read of
-	/// no storage keys returns.
-	async fn metadata_at(&self, chain: H256, at: H256) -> Result<ArcMetadata, MembersReadError> {
-		let no_keys = Vec::new();
-		let snapshot = self.storage.read_raw_keys_at(chain, at, no_keys).await;
-		Ok(snapshot.map_err(StorageWatchError::from)?.metadata)
 	}
 
 	async fn client_at_finalized_head(

@@ -2,6 +2,7 @@
 //! reader needs, decoded by field name.
 
 use subxt::{
+	constants,
 	ext::scale_decode::DecodeAsType,
 	storage::{DynamicAddress, dynamic},
 };
@@ -39,6 +40,11 @@ pub fn ring_keys_page_entry() -> DynamicAddress<([u8; 32], u32, u32), RingKeysPa
 /// The name of the constant whose ring capacity is the size of a `RingKeys`
 /// page.
 pub const PAGE_EXPONENT_CONSTANT: &str = "MaxFlexibleRingExponent";
+
+/// The constant whose ring capacity is the size of a `RingKeys` page.
+pub fn page_exponent_constant() -> constants::DynamicAddress<RingExponent> {
+	constants::dynamic(MEMBERS_PALLET, PAGE_EXPONENT_CONSTANT)
+}
 
 /// Where a key stands in its collection, decoded from `Members.Members`.
 #[derive(Debug, DecodeAsType)]
