@@ -1,4 +1,5 @@
 use std::{
+	collections::HashMap,
 	path::{Path, PathBuf},
 	sync::Arc,
 };
@@ -15,7 +16,7 @@ use crate::{
 		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
 		StackImport, StackImportError, StackRefresh, StackServices,
 	},
-	stack::{self, AppIds},
+	stack::{self, AppIds, ChainFacts},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -306,6 +307,33 @@ impl BundledStack {
 	}
 }
 
+#[uniffi::export]
+impl StackServices {
+	/// What the core last read of the stack's chains from the chains
+	/// themselves, by [`HostChain::chain_id`].
+	///
+	/// It comes from the core database in `database_directory`. A chain has an
+	/// entry once the core has read something from it. Facts read before a
+	/// chain restarted from genesis, or before its stack started a new
+	/// generation, are not given.
+	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
+	/// result changes.
+	///
+	/// Blocks while it opens and reads the database. Fails with
+	/// `DatabaseUnavailable` when it cannot.
+	///
+	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
+	pub fn chain_facts(
+		&self,
+		database_directory: String,
+	) -> Result<HashMap<String, ChainFacts>, NativeRuntimeConfigError> {
+		let directory = Path::new(&database_directory);
+		let db = open_core_db(directory)?;
+		futures::executor::block_on(self.stored_chain_facts(&db))
+			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
+	}
+}
+
 /// Opens the imported stack at `pointer` from the copy [`import_stack`] stored
 /// in `database_directory`.
 ///
@@ -387,8 +415,8 @@ pub enum NativeRuntimeConfigError {
 		/// Why the runtime failed to start.
 		reason: String,
 	},
-	/// The core database could not be opened in `database_directory`, or a
-	/// record the start needs could not be read from it.
+	/// The core database in `database_directory` could not be opened, or what
+	/// the core keeps in it could not be read.
 	#[error("core database unavailable: {reason}")]
 	DatabaseUnavailable {
 		/// What could not be opened or read, and why.
@@ -418,7 +446,7 @@ pub enum NativeRuntimeConfigError {
 }
 
 impl NativeRuntimeConfigError {
-	/// The core database in `directory` failed to open with `error`.
+	/// The core database in `directory` failed with `error`.
 	pub fn database_unavailable(directory: &Path, error: DbError) -> Self {
 		Self::DatabaseUnavailable { reason: format!("{}: {error}", directory.display()) }
 	}

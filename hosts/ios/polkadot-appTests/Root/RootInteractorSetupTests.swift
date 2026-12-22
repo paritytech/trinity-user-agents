@@ -358,21 +358,13 @@ struct RootInteractorSetupTests {
         )
     }
 
+    /// The chains come from the stack's services, so a fresh install without them has no chains either. Waiting for the
+    /// chains would end at the deadline and blame them.
     @Test("setup fails at the services stage without the stack's services", .timeLimit(.minutes(1)))
     @MainActor
     func setupFailsWithoutTheStacksServices() async throws {
         let spy = RootSetupOutputSpy()
-        let chainRegistry = MockChainRegistry()
-        chainRegistry.chainsOnSubscribe = [
-            makeChain(id: AppConfig.Chains.peopleChain),
-            makeChain(id: AppConfig.Chains.bulletInChain),
-            makeChain(id: AppConfig.Chains.assethubChain)
-        ]
-
-        let interactor = makeInteractor(
-            chainRegistry: chainRegistry,
-            stackServices: StubStackServices(nil)
-        )
+        let interactor = makeInteractor(stackServices: StubStackServices(nil))
         interactor.presenter = spy
 
         interactor.setup()

@@ -1155,10 +1155,10 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// Starts reading into the core database what
-	/// [`StackServices::chain_config`] takes from the chains of `services`, the
+	/// [`StackServices::chain_facts`] gives of the chains of `services`, the
 	/// services the host launched with: the payment asset's facts and each
 	/// chain's native token and address prefix. Calls `changed` from the
-	/// read's task when what it keeps may change that chain config.
+	/// read's task when what it keeps changes those facts.
 	///
 	/// The reads run at once, each asking again on its own schedule: the
 	/// payment asset until it has the facts or a failure that is permanent,
@@ -1167,7 +1167,7 @@ impl HostRuntime<SigningHost> {
 	/// this answers `None`. When `services` names no payment asset, only the
 	/// tokens and prefixes are read.
 	///
-	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	#[cfg(not(target_arch = "wasm32"))]
 	#[must_use = "dropping the task stops the read"]
 	pub fn read_from_chains(

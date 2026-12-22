@@ -20,7 +20,7 @@
 mod address_prefix;
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
-mod chain_config;
+mod chain_facts;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_property;
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,7 +59,7 @@ use crate::{
 
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
-pub use chain_config::ChainConfigError;
+pub use chain_facts::{ChainFacts, HeldAsset, Token};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_property_reads::ChainPropertyReads;
 #[cfg(not(target_arch = "wasm32"))]

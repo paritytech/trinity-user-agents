@@ -64,14 +64,14 @@ struct StackCallbackAdapterTests {
         #expect(StubServer.requests().map(\.url?.absoluteString) == [Self.descriptorURL])
     }
 
-    /// The bridge's default ignores the call, so an adapter that dropped it would leave the app's chain config as it
-    /// was until the next launch with nothing failing.
+    /// The bridge's default ignores the call, so an adapter that dropped it would leave the app with the old facts
+    /// until the next launch with nothing failing.
     @Test
-    func aChangedChainConfigReachesTheBridge() {
-        let bridge = ChainConfigChanges()
+    func changedChainFactsReachTheBridge() {
+        let bridge = ChainFactsChanges()
         let adapter = StackCallbackAdapter(bridge: bridge)
 
-        adapter.chainConfigChanged()
+        adapter.chainFactsChanged()
 
         #expect(bridge.count.withLock { $0 } == 1)
     }
@@ -90,12 +90,12 @@ private final class IgnoredStatus: StackHostBridge {
     func stackChanged(status _: StackStatus) {}
 }
 
-private final class ChainConfigChanges: StackHostBridge {
+private final class ChainFactsChanges: StackHostBridge {
     let count = OSAllocatedUnfairLock(initialState: 0)
 
     func stackChanged(status _: StackStatus) {}
 
-    func chainConfigChanged() {
+    func chainFactsChanged() {
         count.withLock { $0 += 1 }
     }
 }

@@ -495,17 +495,15 @@ for the next start. `StackStatus::restart_required` in
 once and when such a host is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
-one comes from. `StackServices::chain_config` writes the stack's chains into the
-app's own chain config, with what the core last read from them: each chain's
-native token and address prefix, and the payment asset
-([`src/stack/chain_config.rs`](src/stack/chain_config.rs)). It fills only the
-entries that config already lists. No app's config lists an imported stack's
-chain ids, so it writes none of that stack's chains, and no payment asset. The
-core starts these reads once the host installs its stack callbacks. It reads the
-tokens and the payment asset at every launch, and a chain's address prefix only
-when it has none stored for the chain's current stack, generation and genesis
-hash. When a read may have changed that config, it calls
-`NativeStackCallbacks::chain_config_changed`.
+one comes from. `StackServices::chain_facts` gives what the core last read from
+those chains: each one's native token and address prefix, and the payment asset
+([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). An imported stack has
+no payment asset, because no build config lists the ids an app keeps it under.
+The core starts these reads once the host installs its stack callbacks. Each
+runtime reads the tokens and the payment asset once, and a chain's address
+prefix only when it has none stored for the chain's current stack, generation
+and genesis hash. When a read changes those facts, it calls
+`NativeStackCallbacks::chain_facts_changed`.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.

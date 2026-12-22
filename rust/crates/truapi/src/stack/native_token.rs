@@ -1,13 +1,9 @@
 //! A chain's native token, as the chain's spec names it.
 
 use parity_scale_codec::{Decode, Encode};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use super::{
-	AppIds,
-	chain_config::{self, Token},
-	chain_property::ChainProperty,
-};
+use super::{chain_facts::Token, chain_property::ChainProperty};
 
 /// The token a chain's balances are in, as the chain's spec names it.
 #[derive(Encode, Decode, PartialEq)]
@@ -34,16 +30,11 @@ impl NativeToken {
 		};
 		Token::try_new(symbol.to_owned(), decimals).map(Self)
 	}
+}
 
-	/// Writes the token's symbol and decimals into the native asset of
-	/// `entry`, a chain's entry in the apps' `chains_v2` format: the asset
-	/// with `assetId` 0. Everything else the asset carries, such as its name,
-	/// icon and price id, stays. An entry without that asset is left as it
-	/// is, so the app still shows no native token for that chain.
-	pub fn write_into(&self, entry: &mut Map<String, Value>) {
-		if let Some(asset) = chain_config::asset_mut(entry, AppIds::NATIVE_ASSET_ID) {
-			chain_config::write_token(asset, &self.0);
-		}
+impl From<NativeToken> for Token {
+	fn from(NativeToken(token): NativeToken) -> Self {
+		token
 	}
 }
 
