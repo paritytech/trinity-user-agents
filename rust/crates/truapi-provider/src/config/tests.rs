@@ -1,13 +1,19 @@
 use super::ChainSource;
 
 #[test]
-fn light_client_enables_statement_protocol_by_default() {
-	let statement_protocol = match ChainSource::light_client("{}").build() {
-		ChainSource::LightClient { statement_protocol, .. } => statement_protocol,
-		#[cfg(feature = "ws")]
-		ChainSource::RpcNode { .. } => panic!("expected a LightClient source"),
-	};
-	assert!(statement_protocol);
+fn custom_chains_can_disable_statement_gossip() {
+	for (source, expected) in [
+		(ChainSource::light_client("{}").build(), true),
+		(ChainSource::light_client("{}").statement_protocol(false).build(), false),
+	] {
+		match source {
+			ChainSource::LightClient { statement_protocol, .. } => {
+				assert_eq!(statement_protocol, expected);
+			},
+			#[cfg(feature = "ws")]
+			ChainSource::RpcNode { .. } => panic!("expected a LightClient source"),
+		}
+	}
 }
 
 #[test]
