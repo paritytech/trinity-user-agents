@@ -102,8 +102,9 @@ Rust reuses an archive if its CID has a valid file index. Concurrent launches sh
 
 #### Download and unpack a missing archive
 
-Rust requests the archive by CID from the configured IPFS gateway. For a directory, it requests a
-[CAR v1 archive](https://ipld.io/specs/transport/car/carv1/). Rust starts at the selected root CID, verifies
+Rust builds the request for the configured IPFS gateway from the archive CID and sends it through the
+host’s [HTTP API](http-api.md#2-execute-one-request). For a directory, Rust requests a
+[CAR v1 archive](https://ipld.io/specs/transport/car/carv1/). Starting at the selected root CID, Rust verifies
 each block against its CID and follows [UnixFS](https://specs.ipfs.tech/unixfs/) links to reconstruct the files.
 
 Rust rejects the archive if any file has an absolute path or a path that escapes the archive directory, such as
