@@ -9,13 +9,16 @@ use rusqlite::Connection;
 use super::{
 	dao,
 	keys::{ItemKey, ItemSecret},
-	ledger::{InstallationNotActive, SessionEnded},
+	ledger::SessionEnded,
 	purse::PurseId,
 	revoke_hint::RevokeDetectionHint,
 	scarcity::MoveBudget,
 	standing::{IdleItem, ItemRefusal, idle_items},
 };
-use crate::{chain::StorageWatchError, runtime::AuthorityError, store::DbError};
+use crate::{
+	chain::StorageWatchError, installation::InstallationNotActive, runtime::AuthorityError,
+	store::DbError,
+};
 
 /// Opaque bytes naming one handoff, shared by every key handed off together.
 #[derive(Clone, Debug, PartialEq, Eq)]

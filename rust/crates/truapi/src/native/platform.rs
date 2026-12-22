@@ -28,7 +28,7 @@ use crate::{
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationId, InstallationProvider, InstallationStatus},
-	installation_status_feed::InstallationStatusFeed,
+	reported_value::ReportedValue,
 	time::{RealTimer, Timer, retry},
 };
 
@@ -130,7 +130,7 @@ pub struct CallbackPlatform {
 	pub storage_events: Arc<NativeEventBus>,
 	/// Whether this phone is the active installation, shared by the whole
 	/// runtime.
-	pub installation_status: Arc<InstallationStatusFeed>,
+	pub installation_status: Arc<ReportedValue<InstallationStatus>>,
 }
 
 impl WorkerCrashObserver for CallbackPlatform {

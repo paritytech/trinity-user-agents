@@ -11,12 +11,11 @@ use futures::{
 	stream::{self, BoxStream},
 };
 
-use self::readiness::require_active;
 pub use self::{
-	readiness::{InstallationNotActive, LedgerReadError, SessionEnded},
+	readiness::{LedgerReadError, SessionEnded},
 	transferred_state::{
-		ApplyTransferError, ReadTransferError, TransferredHandoff, TransferredIndex,
-		TransferredLedger,
+		ApplyDeviceTransferError, HighestItemIndex, ReadDeviceTransferError, TransferredHandoff,
+		TransferredLedger, TransferredPurse,
 	},
 };
 use super::{
@@ -60,8 +59,8 @@ use crate::{
 pub struct NftLedgerDeps {
 	/// The core database.
 	pub db: Db,
-	/// The installation items are allocated under, which serves products only
-	/// while it is the active one.
+	/// The installation new items belong to. Products are served only while it
+	/// is the active one.
 	pub installation: Arc<dyn InstallationProvider>,
 	/// Derives the keys of new items.
 	pub keys: Arc<dyn ItemKeyDeriver>,
@@ -73,7 +72,7 @@ pub struct NftLedgerDeps {
 	pub imported: ImportedSecretStore,
 	/// Backup recovery, which every product call waits for.
 	pub recovery: Arc<NftRecovery>,
-	/// The session product calls run in, which ends their wait.
+	/// The session product calls run in. A waiting call fails when it ends.
 	pub session_state: Arc<SessionState>,
 	/// The fee-less move budget, which decides whether a move is paid.
 	pub budget: Arc<dyn MoveBudgetSource>,
@@ -126,8 +125,8 @@ impl NftLedger {
 	}
 
 	/// Records a purse under the next free id, one past the largest below
-	/// [`PurseId::MAIN`], in one write. Recovery has finished by then, so it can
-	/// no longer recreate a purse at that id.
+	/// [`PurseId::MAIN`], in one write. Waits for recovery first, because
+	/// recovery could recreate an old purse at that id.
 	pub async fn create_purse(
 		&self,
 		name: String,
@@ -137,7 +136,7 @@ impl NftLedger {
 		let installation = self.installation.clone();
 		self.db
 			.write_interactive(move |tx| {
-				require_active(installation.as_ref())?;
+				installation.require_active()?;
 				dao::insert_purse(tx, &name, &tag)?.ok_or(CreatePurseError::IdsExhausted)
 			})
 			.await
@@ -174,7 +173,7 @@ impl NftLedger {
 		let provider = self.installation.clone();
 		self.db
 			.write_interactive(move |tx| {
-				require_active(provider.as_ref())?;
+				provider.require_active()?;
 				allocate_items_in(tx, allocation, keys.as_ref())?
 			})
 			.await
@@ -329,7 +328,7 @@ impl NftLedger {
 		let deriver = self.keys.clone();
 		let provider = self.installation.clone();
 		DurableRequest::deferred_in(nft_domain(), Some(group), move |tx| {
-			require_active(provider.as_ref())?;
+			provider.require_active()?;
 			plan(tx, DestinationKeys { installation, deriver: deriver.as_ref() })
 		})
 	}
@@ -398,7 +397,7 @@ impl NftLedger {
 		let import = request.import.clone();
 		let provider = self.installation.clone();
 		let planned = DurableRequest::deferred_in(nft_domain(), Some(group), move |tx| {
-			require_active(provider.as_ref())?;
+			provider.require_active()?;
 			plan_returns(tx, &request, &payments)
 		});
 		self.durable
@@ -491,7 +490,7 @@ impl NftLedger {
 		let installation = self.installation.clone();
 		self.db
 			.write_interactive(move |tx| {
-				require_active(installation.as_ref())?;
+				installation.require_active()?;
 				record_handoff(tx, &request, &budget, &items)?;
 				record(tx, &sealed)?;
 				Ok(sealed)

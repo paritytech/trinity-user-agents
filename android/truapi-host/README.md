@@ -54,8 +54,8 @@ one the wallet's reserved identities derive under. A config the core cannot
 read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
 constructor throw `NativeRuntimeConfigException.Invalid`.
 
-`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation, the
-one phone that may use NFT purses, as the app last saved it, or `Unknown` when it saved nothing. Report each change with
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
+active phone can use NFT purses. Pass the status the app last saved, or `Unknown` if it saved none. Report each change with
 `notifyInstallationStatusChanged(status)`:
 
 | Status | When the app reports it | What the core does |
@@ -65,13 +65,15 @@ one phone that may use NFT purses, as the app last saved it, or `Unknown` when i
 | `HandingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
 | `Inactive(active)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
 
-A runtime that starts as `Inactive` has saved the need for that scan when its constructor returns, so create the runtime
-before the app makes this phone the active one.
+Create the runtime before the app makes this phone the active one. A runtime that starts as `Inactive` saves the need for that
+scan before its constructor returns.
 
-During a device transfer the old phone calls `exportDeviceTransferData(key)` for each kind of core data after it reported
-`HandingOver`, and the new phone calls `applyDeviceTransferData(batch)` with what arrives while it is not the active one. The
-app may split a batch over several messages, as long as purses arrive before the indices and cheques that refer to them. Applying a batch twice changes
-nothing. `nftMovesInFlight()` counts the NFT moves a transfer leaves behind, for a warning before it starts.
+In a device transfer, the old phone first reports `HandingOver`. It then calls `exportDeviceTransferData(key)` once for each
+kind of core data. The new phone passes what it receives to `applyDeviceTransferData(batch)` before it becomes the active one.
+The app may split a batch into several messages. Each purse must arrive before or together with its cheques. Applying a
+batch twice changes nothing.
+
+`nftMovesInFlight()` counts the NFT moves that a transfer does not carry. Warn the user about them before it starts.
 
 ### Compatibility
 

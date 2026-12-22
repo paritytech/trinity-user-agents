@@ -723,34 +723,34 @@ The host's only obligation during backup recovery is to recover all assets. In a
 - The host MAY recover the cheque records `list_cheques` returns. A cheque whose record is not recovered is no longer
   listed.
 
-A host SHOULD hold every call that reads or changes purses back until recovery has finished, so a product never sees
-part of its purses. A held call ends with `Denied` when the user signs out. `static_receive_key` and
-`listen_payment_inbox` touch no purse, so they do not wait.
+Every call that reads or changes purses SHOULD wait until recovery has finished. Otherwise a product could see only some
+of its purses. If the user signs out during the wait, the call returns `Denied`. `static_receive_key` and
+`listen_payment_inbox` use no purse, so they do not wait.
 
 ### Device transfer
 
 A device transfer moves the user's purses to a new phone while the old one is at hand. The old phone SHOULD send:
 
-- the id, name and owning product of every purse except the main one;
-- the highest item index of each purse and installation, from which the new phone derives every key it has to watch;
-- the handoff marks, so items handed off in undeposited cheques stay `InUse` and `revoke_cheque` still finds them;
-- the records `list_cheques` returns.
+- every purse with its id, name and owning product;
+- the highest item index of each purse under each installation. The new phone derives every key up to it and watches them;
+- the items handed off in cheques. They stay `InUse` on the new phone, and `revoke_cheque` still finds them;
+- the records that `list_cheques` returns.
 
 It does not send the secrets of one-time receive keys or the history of operations. A cheque sent to a receive key of
 the old phone cannot be deposited on the new one, and an operation started on the old phone cannot be observed or
-refunded there. A move that is not final yet still settles, but the new phone does not know of it, so the host SHOULD warn
-the user about such moves before the transfer.
+refunded there. A move that is not final yet can still finish, but the new phone does not know about it. The host SHOULD
+warn the user about such moves before the transfer.
 
 Purses belong to one active phone at a time:
 
-- Purse calls on the old phone wait from the moment the user confirms the transfer, so nothing changes after its data
-  was read. They continue when the transfer fails.
-- Purse calls on the new phone wait until it is the active one and has finished backup recovery, which finds the NFTs
-  themselves.
+- Once the user confirms the transfer, purse calls on the old phone wait. Its purses then cannot change after their data
+  was read. If the transfer fails, the calls continue.
+- Purse calls on the new phone wait until it is the active one and has finished backup recovery. Recovery finds the NFTs
+  that the purses hold.
 - A phone that becomes active again runs backup recovery again, because the other phone can have received NFTs since.
 
-When both phones have a purse with the same id, the received name and owner win. A received purse without an owner
-does not replace one that has an owner.
+When both phones have a purse with the same id, the new phone keeps the received name and owner. If the received purse has
+no owner, the new phone keeps its own name and owner.
 
 ## Drawbacks
 

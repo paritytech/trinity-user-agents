@@ -13,7 +13,7 @@ use super::{
 	dao,
 	item::{AllocateItemsError, Allocation, allocate_items_in},
 	keys::{ItemKey, ItemKeyDeriver},
-	ledger::{InstallationNotActive, SessionEnded},
+	ledger::SessionEnded,
 	paid_moves::{MovePayments, PaidMoveError, UnplannedSource},
 	purse::PurseId,
 	scarcity::{SourceRevision, TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
@@ -25,7 +25,7 @@ use crate::{
 		DeferredSubmission, DomainId, DurableTxId, DurableTxState, DurableTxStatus, GroupId,
 		group_exists,
 	},
-	installation::InstallationId,
+	installation::{InstallationId, InstallationNotActive},
 	store::DbError,
 	unix_time::current_unix_secs,
 };

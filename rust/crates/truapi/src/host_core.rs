@@ -56,12 +56,11 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
 	device_transfer::{
-		CoreDeviceTransferBatch, CoreDeviceTransferEntityKey, DeviceTransferError, apply_core_data,
-		export_core_data,
+		CoreDeviceTransferBatch, CoreDeviceTransferEntityKey, DeviceTransferError,
+		TransferrableFeatures, apply_core_data, export_core_data,
 	},
 	installation::InstallationStatus,
-	nft::ReadTransferError,
-	nft_purse::NftPurses,
+	nft::ReadDeviceTransferError,
 };
 
 /// Outgoing frame sink owned by a host adapter.
@@ -1133,9 +1132,11 @@ impl HostRuntime<SigningHost> {
 	/// [`Self::set_installation_provider`], [`Self::set_encrypted_storage`]
 	/// and [`Self::set_durable_work_observer`]. NFT transfers and purses need
 	/// the encrypted storage. A part whose inputs are missing
-	/// is skipped and logged. A second call does nothing. Returns once a phone
-	/// that is not the active installation has saved that its NFT purses need a
-	/// new scan, so the host reports it active only after that.
+	/// is skipped and logged. A second call does nothing.
+	///
+	/// If this phone is not the active installation, this saves that NFT
+	/// recovery needs a new scan before it returns. Await it before you report
+	/// this phone as active.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.start_core_services"))]
 	pub async fn start_core_services(&self) {
@@ -1256,49 +1257,51 @@ impl HostRuntime<SigningHost> {
 		Some(crate::nft::NftLedger::new(deps))
 	}
 
-	/// The core data `key` names, for the phone that replaces this one. Refused
-	/// unless this installation is handing over.
+	/// Reads the core data that `key` names, for the phone that replaces this
+	/// one. Fails unless this installation is handing over.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.export_device_transfer_data"))]
 	pub async fn export_device_transfer_data(
 		&self,
 		key: CoreDeviceTransferEntityKey,
 	) -> Result<CoreDeviceTransferBatch, DeviceTransferError> {
-		let (status, purses) = self.installation_status_and_purses()?;
-		export_core_data(status, &purses, key).await
+		let (status, features) = self.installation_status_with_transferrable_features()?;
+		export_core_data(status, &features, key).await
 	}
 
-	/// Stores core data received from the phone this one replaces. Refused
-	/// while this installation is active or handing over. Storing the same
-	/// batch again changes nothing.
+	/// Stores core data that the phone this one replaces sent. Fails while this
+	/// installation is active or handing over. Storing the same batch again
+	/// changes nothing.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.apply_device_transfer_data"))]
 	pub async fn apply_device_transfer_data(
 		&self,
 		batch: CoreDeviceTransferBatch,
 	) -> Result<(), DeviceTransferError> {
-		let (status, purses) = self.installation_status_and_purses()?;
-		apply_core_data(status, &purses, batch).await
+		let (status, features) = self.installation_status_with_transferrable_features()?;
+		apply_core_data(status, &features, batch).await
 	}
 
-	/// How many moves of NFTs are waiting to be sent or not final yet, which a
-	/// device transfer does not carry.
+	/// How many NFT moves are not final yet, including those not sent yet. A
+	/// device transfer does not carry them.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn nft_moves_in_flight(&self) -> Result<u32, DeviceTransferError> {
-		let (_, purses) = self.installation_status_and_purses()?;
-		Ok(purses.count_moves_in_flight().await.map_err(ReadTransferError::from)?)
+		let (_, features) = self.installation_status_with_transferrable_features()?;
+		let count = features.nft_purses.count_moves_in_flight().await;
+		Ok(count.map_err(ReadDeviceTransferError::from)?)
 	}
 
-	/// The status of this installation and its NFT purses.
+	/// The status of this installation, and the features whose data a device
+	/// transfer carries.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn installation_status_and_purses(
+	fn installation_status_with_transferrable_features(
 		&self,
-	) -> Result<(InstallationStatus, NftPurses), DeviceTransferError> {
+	) -> Result<(InstallationStatus, TransferrableFeatures), DeviceTransferError> {
 		let installation = self.services.installation_provider();
-		let purses = self.services.nft_purses();
-		let (installation, purses) =
-			installation.zip(purses).ok_or(DeviceTransferError::PursesOff)?;
-		Ok((installation.current_status(), purses))
+		let nft_purses = self.services.nft_purses();
+		let (installation, nft_purses) =
+			installation.zip(nft_purses).ok_or(DeviceTransferError::PursesOff)?;
+		Ok((installation.current_status(), TransferrableFeatures { nft_purses }))
 	}
 
 	/// Install the host observer told whether durable transactions are

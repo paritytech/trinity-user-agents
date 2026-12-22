@@ -36,7 +36,7 @@ pub use keys::{
 	ImportedItemKey, ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSigner, ItemSlot,
 };
 pub use ledger::{
-	ApplyTransferError, LedgerReadError, NftLedger, NftLedgerDeps, ReadTransferError,
+	ApplyDeviceTransferError, LedgerReadError, NftLedger, NftLedgerDeps, ReadDeviceTransferError,
 	TransferredLedger,
 };
 pub use operation::{

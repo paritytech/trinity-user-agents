@@ -16,7 +16,7 @@ use crate::{
 
 const INACTIVE: InstallationStatus = InstallationStatus::Inactive { active: None };
 
-/// The purse calls of one phone of the test user.
+/// One phone of the test user.
 struct Phone {
 	_dir: TempDir,
 	purses: NftPurses,
@@ -43,9 +43,9 @@ impl Phone {
 	}
 
 	/// What this phone sends when it hands over.
-	fn exported(&self) -> NftTransferBatch {
+	fn exported(&self) -> DeviceTransferNftBatch {
 		self.installation.report(InstallationStatus::HandingOver);
-		block_on(self.purses.transfer_batch()).unwrap()
+		block_on(self.purses.read_device_transfer_batch()).unwrap()
 	}
 
 	fn watched_keys(&self) -> Vec<ItemKey> {
@@ -55,8 +55,8 @@ impl Phone {
 	}
 }
 
-/// A phone with a product's purse, keys in it and in the main purse, and a
-/// cheque over one of its items.
+/// A phone with items in the main purse and in a product's purse, and a cheque
+/// for one of the product's items.
 fn used_phone() -> Phone {
 	let phone = phone(0x01);
 	let product = ProductId::for_test("tickets.dot");
@@ -71,26 +71,27 @@ fn used_phone() -> Phone {
 	phone
 }
 
-/// A phone that waits for the data of the active one.
+/// A phone that is not active yet and will receive the data.
 fn receiving_phone() -> Phone {
 	let phone = phone(0x02);
 	phone.installation.report(INACTIVE);
 	phone
 }
 
-/// Whatever the export leaves out or the import misreads is lost for good, so
-/// the new phone must be able to send on exactly what it received.
+/// The user loses anything the export omits or the import misreads. A phone that
+/// stored everything exports the same batch again.
 #[test]
 fn a_phone_that_received_a_batch_exports_the_same_batch() {
 	let old = used_phone();
 	let new = receiving_phone();
 	let batch = old.exported();
-	assert_eq!(batch.ledger.purses.len(), 1);
-	assert_eq!(batch.ledger.highest_indices.len(), 2);
+	let index_counts: Vec<usize> =
+		batch.ledger.purses.iter().map(|purse| purse.highest_indices.len()).collect();
+	assert_eq!(index_counts, [1, 1]);
 	assert_eq!(batch.ledger.handoffs.len(), 1);
 	assert_eq!(batch.cheques.len(), 1);
 
-	block_on(new.purses.apply_transfer_batch(batch.clone())).unwrap();
+	block_on(new.purses.apply_device_transfer_batch(batch.clone())).unwrap();
 
 	assert_eq!(new.watched_keys(), old.watched_keys());
 	assert_eq!(new.exported(), batch);
@@ -102,55 +103,54 @@ fn storing_a_batch_twice_changes_nothing() {
 	let batch = used_phone().exported();
 	let new = receiving_phone();
 
-	block_on(new.purses.apply_transfer_batch(batch.clone())).unwrap();
-	block_on(new.purses.apply_transfer_batch(batch.clone())).unwrap();
+	block_on(new.purses.apply_device_transfer_batch(batch.clone())).unwrap();
+	block_on(new.purses.apply_device_transfer_batch(batch.clone())).unwrap();
 
 	assert_eq!(new.exported(), batch);
 }
 
-/// The other cheques, and the handoffs that keep given away items from being
-/// spent, are stored even when one cheque is broken.
+/// One broken cheque must not block the rest. The other cheques stay listed, and
+/// the handoffs stop the purse from spending items it gave away.
 #[test]
 fn a_cheque_that_does_not_decode_is_skipped_and_the_rest_is_stored() {
 	let batch = used_phone().exported();
 	let new = receiving_phone();
 	let broken = TransferredCheque { cheque: vec![0xff], ..batch.cheques[0].clone() };
-	let with_broken = NftTransferBatch {
+	let with_broken = DeviceTransferNftBatch {
 		cheques: [vec![broken], batch.cheques.clone()].concat(),
 		..batch.clone()
 	};
 
-	block_on(new.purses.apply_transfer_batch(with_broken)).unwrap();
+	block_on(new.purses.apply_device_transfer_batch(with_broken)).unwrap();
 
 	assert_eq!(new.exported(), batch);
 }
 
-/// The host splits a batch over several messages and stores each when it
-/// arrives, purses first.
+/// The host can split a batch into several messages, and stores each one when it
+/// arrives. Only cheques need their purse to be there first.
 #[test]
 fn a_batch_split_over_several_messages_is_stored_whole() {
 	let batch = used_phone().exported();
 	let new = receiving_phone();
-	let empty = TransferredLedger { purses: vec![], highest_indices: vec![], handoffs: vec![] };
-	let TransferredLedger { purses, highest_indices, handoffs } = batch.ledger.clone();
+	let empty = TransferredLedger { purses: vec![], handoffs: vec![] };
+	let TransferredLedger { purses, handoffs } = batch.ledger.clone();
 	let ledger_parts = [
-		TransferredLedger { purses, ..empty.clone() },
 		TransferredLedger { handoffs, ..empty.clone() },
-		TransferredLedger { highest_indices, ..empty.clone() },
+		TransferredLedger { purses, ..empty.clone() },
 	];
 
 	for ledger in ledger_parts {
-		let part = NftTransferBatch { ledger, cheques: vec![] };
-		block_on(new.purses.apply_transfer_batch(part)).unwrap();
+		let part = DeviceTransferNftBatch { ledger, cheques: vec![] };
+		block_on(new.purses.apply_device_transfer_batch(part)).unwrap();
 	}
-	let cheques = NftTransferBatch { ledger: empty, cheques: batch.cheques.clone() };
-	block_on(new.purses.apply_transfer_batch(cheques)).unwrap();
+	let cheques = DeviceTransferNftBatch { ledger: empty, cheques: batch.cheques.clone() };
+	block_on(new.purses.apply_device_transfer_batch(cheques)).unwrap();
 
 	assert_eq!(new.exported(), batch);
 }
 
-/// The data comes from another phone, and a panic would end the app on every
-/// retry instead of failing the import.
+/// The data comes from another phone. If a bad value caused a panic, the app
+/// would crash each time it tried the import again.
 #[test]
 fn a_revision_the_database_cannot_hold_is_an_error() {
 	let mut batch = used_phone().exported();
@@ -158,7 +158,7 @@ fn a_revision_the_database_cannot_hold_is_an_error() {
 	revision.state_nonce = u64::MAX;
 	let new = receiving_phone();
 
-	let stored = block_on(new.purses.apply_transfer_batch(batch));
+	let stored = block_on(new.purses.apply_device_transfer_batch(batch));
 
-	std::assert_matches!(stored, Err(ApplyTransferError::Db(_)));
+	std::assert_matches!(stored, Err(ApplyDeviceTransferError::Db(_)));
 }

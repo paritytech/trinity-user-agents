@@ -65,8 +65,8 @@ pub fn insert_cheque(
 const INSERT_MISSING_CHEQUE: &str =
 	concatcp!(INSERT_CHEQUE, " ON CONFLICT (creator, id) DO NOTHING");
 
-/// Records each cheque with its creator, unless the creator already has one
-/// with the same id.
+/// Records each cheque with its creator. Skips a cheque whose creator already
+/// has one with the same id.
 pub fn insert_missing_cheques(
 	tx: &Transaction<'_>,
 	cheques: &[(ProductId, NftPurseChequeRecord)],
@@ -115,7 +115,8 @@ const ALL_CHEQUES: &str = r#"
 	ORDER BY rowid
 "#;
 
-/// Every cheque any product made, oldest first, as another phone receives it.
+/// The cheques of all products, oldest first, in the form the next phone
+/// receives.
 pub fn transferred_cheques(conn: &Connection) -> Result<Vec<TransferredCheque>, DbError> {
 	let mut statement = conn.prepare_cached(ALL_CHEQUES)?;
 	let rows = statement.query_map([], transferred_cheque)?;

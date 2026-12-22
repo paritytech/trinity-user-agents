@@ -1,4 +1,5 @@
-//! Queries that read the ledger for another phone and store what one sent.
+//! Queries that read the ledger for the next phone, and that store what the
+//! previous phone sent.
 
 use const_format::concatcp;
 use rusqlite::{Connection, Row, Transaction, named_params};
@@ -10,41 +11,39 @@ use crate::{
 	nft::{
 		handoff::HandoffTag,
 		keys::{ItemIndex, ItemKey},
-		ledger::{TransferredHandoff, TransferredIndex},
+		ledger::{HighestItemIndex, TransferredHandoff, TransferredPurse},
 		purse::{PurseId, PurseRecord},
 	},
 	store::DbError,
 };
 
-const PURSES_EXCEPT_MAIN: &str = r#"
-	SELECT id, name, tag
-	FROM nft_purse
-	WHERE id != :main
-	ORDER BY id
-"#;
+const PURSES: &str = "SELECT id, name, tag FROM nft_purse ORDER BY id";
 
-/// Every purse but the main one, which every phone has.
-pub fn purses_except_main(conn: &Connection) -> Result<Vec<PurseRecord>, DbError> {
-	let mut statement = conn.prepare_cached(PURSES_EXCEPT_MAIN)?;
-	let rows = statement.query_map(named_params! { ":main": PurseId::MAIN.0 }, purse_record)?;
+/// Every purse, the main one included.
+pub fn purses(conn: &Connection) -> Result<Vec<PurseRecord>, DbError> {
+	let mut statement = conn.prepare_cached(PURSES)?;
+	let rows = statement.query_map([], purse_record)?;
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
-const HIGHEST_INDICES: &str = r#"
-	SELECT purse, installation, MAX(idx) AS highest_index
+const HIGHEST_ITEM_INDICES: &str = r#"
+	SELECT installation, MAX(idx) AS highest_index
 	FROM nft_item
-	GROUP BY purse, installation
-	ORDER BY purse, installation
+	WHERE purse = :purse
+	GROUP BY installation
+	ORDER BY installation
 "#;
 
-/// The highest index recorded for each purse and installation with items.
-pub fn highest_indices(conn: &Connection) -> Result<Vec<TransferredIndex>, DbError> {
-	let mut statement = conn.prepare_cached(HIGHEST_INDICES)?;
-	let rows = statement.query_map([], |row| {
-		Ok(TransferredIndex {
-			purse: PurseId(row.get("purse")?),
+/// The highest index in `purse` under each installation that has items there.
+pub fn highest_item_indices(
+	conn: &Connection,
+	purse: PurseId,
+) -> Result<Vec<HighestItemIndex>, DbError> {
+	let mut statement = conn.prepare_cached(HIGHEST_ITEM_INDICES)?;
+	let rows = statement.query_map(named_params! { ":purse": purse.0 }, |row| {
+		Ok(HighestItemIndex {
 			installation: InstallationId(row.get("installation")?),
-			highest_index: ItemIndex(row.get("highest_index")?),
+			index: ItemIndex(row.get("highest_index")?),
 		})
 	})?;
 	Ok(rows.collect::<Result<_, _>>()?)
@@ -80,34 +79,18 @@ const UPSERT_RECEIVED_PURSE: &str = r#"
 	WHERE excluded.tag != x''
 "#;
 
-/// Records each of `purses`. A purse already at its id takes the received
-/// name and owner, unless the received one has no owner.
-pub fn upsert_received_purses(tx: &Transaction<'_>, purses: &[PurseRecord]) -> Result<(), DbError> {
+/// Records each of `purses`. A purse that already exists gets the received name
+/// and owner, unless the received purse has no owner.
+pub fn upsert_received_purses(
+	tx: &Transaction<'_>,
+	purses: &[TransferredPurse],
+) -> Result<(), DbError> {
 	let mut statement = tx.prepare_cached(UPSERT_RECEIVED_PURSE)?;
 	for purse in purses {
-		let PurseRecord { id, name, tag } = purse;
+		let PurseRecord { id, name, tag } = &purse.record;
 		statement.execute(named_params! { ":id": id.0, ":name": name, ":tag": tag.0 })?;
 	}
 	Ok(())
-}
-
-const RECORDED_INDICES: &str = r#"
-	SELECT idx FROM nft_item
-	WHERE purse = :purse AND installation = :installation AND idx <= :highest
-	ORDER BY idx
-"#;
-
-/// The indices recorded for the purse and installation of `up_to`, in order,
-/// up to its highest index.
-pub fn recorded_indices(conn: &Connection, up_to: &TransferredIndex) -> Result<Vec<u32>, DbError> {
-	let mut statement = conn.prepare_cached(RECORDED_INDICES)?;
-	let params = named_params! {
-		":purse": up_to.purse.0,
-		":installation": up_to.installation.0,
-		":highest": up_to.highest_index.0,
-	};
-	let rows = statement.query_map(params, |row| row.get("idx"))?;
-	Ok(rows.collect::<Result<_, _>>()?)
 }
 
 const INSERT_MISSING_HANDOFF: &str = r#"
@@ -118,8 +101,8 @@ const INSERT_MISSING_HANDOFF: &str = r#"
 	)
 "#;
 
-/// Records that `key` was handed off as `handoff` says, unless a handoff of
-/// it is recorded already.
+/// Records `handoff`, whose item has the key `key`, unless a handoff of that key
+/// is already recorded.
 pub fn insert_missing_handoff(
 	tx: &Transaction<'_>,
 	key: &ItemKey,
@@ -136,7 +119,8 @@ const LIVE_TRANSACTION_COUNT: &str = concatcp!(
 	LIVE_STATUSES
 );
 
-/// How many transactions of `domain` are waiting to be sent or not final yet.
+/// How many transactions of `domain` are not final yet, including those not sent
+/// yet.
 pub fn count_live_transactions(conn: &Connection, domain: &DomainId) -> Result<u32, DbError> {
 	let mut statement = conn.prepare_cached(LIVE_TRANSACTION_COUNT)?;
 	Ok(statement.query_row(named_params! { ":domain": domain.as_str() }, |row| row.get(0))?)

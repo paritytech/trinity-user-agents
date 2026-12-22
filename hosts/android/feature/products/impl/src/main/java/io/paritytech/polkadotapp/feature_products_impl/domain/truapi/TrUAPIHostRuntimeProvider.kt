@@ -167,7 +167,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
-            // The app does not report its installation status to the core yet, so purses stay open.
+            // The app does not report its installation status to the core yet. Any other status would block purse calls.
             installationStatus = InstallationStatus.Active,
             deviceEncryptionKey = deviceEncryptionKey,
             materialsEnabled = materialsSwitch.isOn(),

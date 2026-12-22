@@ -1,39 +1,41 @@
-//! What the core hands over when the user moves to another phone.
+//! The core data that moves to the user's next phone in a device transfer.
 //!
-//! The host carries the data between the phones. The old phone's core answers
-//! [`export_core_data`] once per kind of data, and the new phone's core takes
-//! what arrives through [`apply_core_data`]. Each kind of data is one variant
-//! of [`CoreDeviceTransferEntityKey`] and [`CoreDeviceTransferBatch`], so a
-//! new kind fails to compile here and in the hosts until each handles it.
+//! The host carries the data between the phones. On the old phone it calls
+//! [`export_core_data`] once for each kind of data. On the new phone it passes
+//! what arrives to [`apply_core_data`].
+//!
+//! Each kind of data has a variant in [`CoreDeviceTransferEntityKey`] and one in
+//! [`CoreDeviceTransferBatch`]. After a new variant is added, this module and
+//! the hosts do not compile until they handle it.
 
 use crate::{
 	installation::InstallationStatus,
-	nft::{ApplyTransferError, ReadTransferError},
-	nft_purse::{NftPurses, NftTransferBatch},
+	nft::{ApplyDeviceTransferError, ReadDeviceTransferError},
+	nft_purse::{DeviceTransferNftBatch, NftPurses},
 };
 
-/// Names one kind of core data to export.
+/// A kind of core data to export.
 #[derive(uniffi::Enum)]
 pub enum CoreDeviceTransferEntityKey {
 	/// NFT purses, answered with [`CoreDeviceTransferBatch::Nft`].
 	Nft,
 }
 
-/// One kind of core data, or a part of it, on its way to another phone.
+/// All or some of one kind of core data, for the user's next phone.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum CoreDeviceTransferBatch {
 	/// NFT purses.
-	Nft(NftTransferBatch),
+	Nft(DeviceTransferNftBatch),
 }
 
 /// Why core data was not exported or applied.
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceTransferError {
-	/// Data leaves only a phone that is handing over.
+	/// Only a phone that is handing over can export data.
 	#[error("cannot export while this installation is {0:?}, expected HandingOver")]
 	ExportRefused(InstallationStatus),
-	/// Data is stored only while product calls wait.
+	/// Data can be stored only while product calls wait.
 	#[error("cannot apply while this installation is {0:?}, expected Inactive or Unknown")]
 	ApplyRefused(InstallationStatus),
 	/// This host runs no NFT purses.
@@ -41,16 +43,23 @@ pub enum DeviceTransferError {
 	PursesOff,
 	/// The data could not be read.
 	#[error(transparent)]
-	Read(#[from] ReadTransferError),
+	Read(#[from] ReadDeviceTransferError),
 	/// The data could not be stored.
 	#[error(transparent)]
-	Apply(#[from] ApplyTransferError),
+	Apply(#[from] ApplyDeviceTransferError),
 }
 
-/// The data `key` names, from a phone whose installation is `status`.
+/// The features whose data a device transfer carries.
+pub struct TransferrableFeatures {
+	/// The NFT purses of this phone.
+	pub nft_purses: NftPurses,
+}
+
+/// Reads the data that `key` names. `status` is the status of this phone's
+/// installation.
 pub async fn export_core_data(
 	status: InstallationStatus,
-	purses: &NftPurses,
+	features: &TransferrableFeatures,
 	key: CoreDeviceTransferEntityKey,
 ) -> Result<CoreDeviceTransferBatch, DeviceTransferError> {
 	if status != InstallationStatus::HandingOver {
@@ -58,16 +67,17 @@ pub async fn export_core_data(
 	}
 	match key {
 		CoreDeviceTransferEntityKey::Nft => {
-			Ok(CoreDeviceTransferBatch::Nft(purses.transfer_batch().await?))
+			let batch = features.nft_purses.read_device_transfer_batch().await?;
+			Ok(CoreDeviceTransferBatch::Nft(batch))
 		},
 	}
 }
 
-/// Stores `batch` on a phone whose installation is `status`. Storing the same
-/// batch again changes nothing.
+/// Stores `batch`. `status` is the status of this phone's installation. Storing
+/// the same batch again changes nothing.
 pub async fn apply_core_data(
 	status: InstallationStatus,
-	purses: &NftPurses,
+	features: &TransferrableFeatures,
 	batch: CoreDeviceTransferBatch,
 ) -> Result<(), DeviceTransferError> {
 	match status {
@@ -77,6 +87,8 @@ pub async fn apply_core_data(
 		InstallationStatus::Unknown | InstallationStatus::Inactive { .. } => {},
 	}
 	match batch {
-		CoreDeviceTransferBatch::Nft(batch) => Ok(purses.apply_transfer_batch(batch).await?),
+		CoreDeviceTransferBatch::Nft(batch) => {
+			Ok(features.nft_purses.apply_device_transfer_batch(batch).await?)
+		},
 	}
 }

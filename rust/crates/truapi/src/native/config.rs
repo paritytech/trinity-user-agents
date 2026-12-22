@@ -33,8 +33,9 @@ pub struct HostRuntimeConfig {
 	/// Existing, writable directory for core-owned databases, kept out of
 	/// device backups. The runtime opens its database there at startup.
 	pub database_directory: String,
-	/// Whether this phone is the user's active installation, as the host last
-	/// saved it, or `Unknown` when it saved none. Later changes go to
+	/// Whether this phone is the user's active installation. Pass the status
+	/// the host last saved, or `Unknown` if it saved none. Report later changes
+	/// with
 	/// [`NativeTrUApiHostRuntime::notify_installation_status_changed`](super::NativeTrUApiHostRuntime::notify_installation_status_changed).
 	pub installation_status: InstallationStatus,
 	/// Whether the host draws materials. Off by default, which draws every

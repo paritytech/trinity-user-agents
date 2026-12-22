@@ -8,10 +8,14 @@ use truapi::latest::GenericError;
 use super::{
 	dao,
 	keys::{ItemIndex, ItemKey, ItemKeyDeriver, ItemSlot},
-	ledger::{InstallationNotActive, SessionEnded},
+	ledger::SessionEnded,
 	purse::{PurseId, UnknownPurse},
 };
-use crate::{installation::InstallationId, runtime::AuthorityError, store::DbError};
+use crate::{
+	installation::{InstallationId, InstallationNotActive},
+	runtime::AuthorityError,
+	store::DbError,
+};
 
 /// Why items could not be allocated.
 #[derive(Debug, thiserror::Error)]
@@ -128,8 +132,8 @@ pub fn derive_keyed_slots(
 	pair_slots_with_keys(slots, derived)
 }
 
-/// Each of `slots` with the key derived for it, or an error when a deriver
-/// answered another number of keys.
+/// Pairs each of `slots` with its key from `derived`, in order. Fails when the
+/// two have different lengths.
 pub fn pair_slots_with_keys(
 	slots: Vec<ItemSlot>,
 	derived: Vec<ItemKey>,

@@ -5,6 +5,7 @@ use super::*;
 use crate::{
 	PairedSsoPeer,
 	native::tests::*,
+	nft::PurseId,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
 };
 use futures::stream::StreamExt;
@@ -562,13 +563,15 @@ fn host_with_status(status: InstallationStatus) -> Arc<NativeTrUApiHostRuntime> 
 }
 
 fn empty_nft_batch() -> CoreDeviceTransferBatch {
-	let ledger =
-		crate::nft::TransferredLedger { purses: vec![], highest_indices: vec![], handoffs: vec![] };
-	CoreDeviceTransferBatch::Nft(crate::nft_purse::NftTransferBatch { ledger, cheques: vec![] })
+	let ledger = crate::nft::TransferredLedger { purses: vec![], handoffs: vec![] };
+	CoreDeviceTransferBatch::Nft(crate::nft_purse::DeviceTransferNftBatch {
+		ledger,
+		cheques: vec![],
+	})
 }
 
-/// Purses can change on any phone but one that is handing over, so an export
-/// there would miss what comes after it.
+/// Unless a phone is handing over, its purses can still change. An export would
+/// miss the later changes.
 #[test]
 fn core_data_is_exported_only_while_handing_over() {
 	let inactive = InstallationStatus::Inactive { active: None };
@@ -585,11 +588,13 @@ fn core_data_is_exported_only_while_handing_over() {
 		assert!(export().is_err());
 	}
 	host.notify_installation_status_changed(InstallationStatus::HandingOver);
-	assert_eq!(export().expect("a phone that hands over exports"), empty_nft_batch());
+	let CoreDeviceTransferBatch::Nft(batch) = export().expect("a phone that hands over exports");
+	let purses: Vec<PurseId> = batch.ledger.purses.iter().map(|purse| purse.record.id).collect();
+	assert_eq!(purses, [PurseId::MAIN]);
 }
 
-/// Stored while products use the purses, received data would change them
-/// under a product.
+/// On an active phone, products use the purses. Received data must not change
+/// them at that time.
 #[test]
 fn core_data_is_not_applied_on_a_phone_that_is_active_or_handing_over() {
 	let host = host_with_status(InstallationStatus::Active);
@@ -606,8 +611,8 @@ fn core_data_is_not_applied_on_a_phone_that_is_active_or_handing_over() {
 	assert!(while_inactive.is_ok());
 }
 
-/// Whether no other connection to the database at `path` is open. SQLite leaves
-/// write-ahead logging only for a connection that has the database to itself.
+/// Whether no other connection to the database at `path` is open. SQLite turns
+/// off write-ahead logging only when no other connection is open.
 fn is_unused_database(path: &std::path::Path) -> bool {
 	let connection = rusqlite::Connection::open(path).unwrap();
 	let journal_mode: Result<String, _> =
@@ -615,8 +620,8 @@ fn is_unused_database(path: &std::path::Path) -> bool {
 	journal_mode.is_ok_and(|mode| mode == "delete")
 }
 
-/// A transfer screen builds a runtime of its own and releases it before the
-/// app builds the next one, and two cores must not run over one database.
+/// A transfer screen creates its own runtime and releases it before the app
+/// creates the next one. Two cores must never use one database at once.
 #[test]
 fn releasing_a_signed_in_runtime_closes_its_database() {
 	let dir = tempfile::tempdir().unwrap();

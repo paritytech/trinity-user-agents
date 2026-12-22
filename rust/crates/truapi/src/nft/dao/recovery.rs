@@ -1,5 +1,5 @@
-//! Queries backup recovery follows its progress with and records what it finds
-//! through.
+//! Queries that backup recovery uses to track its progress and to record what
+//! it finds.
 
 use futures::stream::BoxStream;
 use rusqlite::{Connection, Transaction, named_params};
@@ -33,8 +33,8 @@ pub fn insert_recovered_purse(tx: &Transaction<'_>, id: PurseId) -> Result<(), D
 const INSERT_PENDING_RECOVERY: &str =
 	"INSERT INTO nft_recovery (installation) VALUES (:installation) ON CONFLICT DO NOTHING";
 
-/// Records that backup recovery has to scan `installation`, unless it is
-/// already recorded, pending or finished.
+/// Records that backup recovery must scan `installation`. Does nothing if the
+/// installation is already recorded.
 pub fn insert_pending_recovery(
 	tx: &Transaction<'_>,
 	installation: InstallationId,
@@ -47,8 +47,7 @@ pub fn insert_pending_recovery(
 const MARK_RECOVERY_DONE: &str = "INSERT INTO nft_recovery (installation, done)
 	VALUES (:installation, 1) ON CONFLICT (installation) DO UPDATE SET done = 1";
 
-/// Records that backup recovery has nothing more to scan under
-/// `installation`.
+/// Records that backup recovery has finished scanning `installation`.
 pub fn mark_recovery_done(
 	tx: &Transaction<'_>,
 	installation: InstallationId,
@@ -60,8 +59,7 @@ pub fn mark_recovery_done(
 
 const MARK_ALL_RECOVERIES_PENDING: &str = "UPDATE nft_recovery SET done = 0";
 
-/// Records that backup recovery has to scan every recorded installation
-/// again.
+/// Records that backup recovery must scan every recorded installation again.
 pub fn mark_all_recoveries_pending(tx: &Transaction<'_>) -> Result<(), DbError> {
 	tx.prepare_cached(MARK_ALL_RECOVERIES_PENDING)?.execute([])?;
 	Ok(())
@@ -70,7 +68,7 @@ pub fn mark_all_recoveries_pending(tx: &Transaction<'_>) -> Result<(), DbError> 
 const PENDING_RECOVERIES: &str =
 	"SELECT installation FROM nft_recovery WHERE done = 0 ORDER BY installation";
 
-/// The installations backup recovery has recorded but not finished.
+/// The recorded installations that backup recovery has not finished scanning.
 pub fn pending_recoveries(conn: &Connection) -> Result<Vec<InstallationId>, DbError> {
 	let mut statement = conn.prepare_cached(PENDING_RECOVERIES)?;
 	let rows = statement.query_map([], |row| Ok(InstallationId(row.get("installation")?)))?;
@@ -80,9 +78,8 @@ pub fn pending_recoveries(conn: &Connection) -> Result<Vec<InstallationId>, DbEr
 const RECOVERY_FINISHED: &str = "SELECT EXISTS (SELECT 1 FROM nft_recovery)
 	AND NOT EXISTS (SELECT 1 FROM nft_recovery WHERE done = 0)";
 
-/// Whether backup recovery has read the installation registry on this
-/// install and finished every installation it found there, now and after
-/// each change.
+/// Whether backup recovery has finished, now and after each change. It has
+/// finished when at least one installation is recorded and none is pending.
 pub fn observe_recovery_finished(db: &Db) -> BoxStream<'static, Result<bool, DbError>> {
 	db.observe(RECOVERY_FINISHED, |statement| statement.query_row([], |row| row.get(0)))
 }
@@ -102,9 +99,11 @@ const INSERT_RECOVERED_HOLDING: &str = r#"
 	ON CONFLICT (key) DO NOTHING
 "#;
 
-/// Records what backup recovery found at each key, without the revision and
-/// the fee-less moves, which the tracker adds. Keeps what is already recorded
-/// for a key, which the tracker read at a later block.
+/// Records what backup recovery found at each key. The holding tracker adds the
+/// revision and the fee-less moves later.
+///
+/// Skips a key that already has a holding. The tracker recorded that one, and
+/// read it at a later block.
 pub fn insert_recovered_holdings(
 	tx: &Transaction<'_>,
 	holdings: &[(ItemKey, HeldItem)],

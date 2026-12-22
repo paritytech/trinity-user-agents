@@ -2,8 +2,8 @@
 
 use parity_scale_codec::{Decode, Encode};
 
-use super::ledger::{InstallationNotActive, SessionEnded};
-use crate::store::DbError;
+use super::ledger::SessionEnded;
+use crate::{installation::InstallationNotActive, store::DbError};
 
 /// A purse's id. Ids are allocated in order from 0 and never reused, because
 /// each one becomes part of its items' key derivation and recovery walks them

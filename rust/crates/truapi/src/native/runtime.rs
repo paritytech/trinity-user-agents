@@ -39,8 +39,8 @@ use crate::{
 	},
 	host_logic::root_entropy::RootEntropy,
 	installation::InstallationStatus,
-	installation_status_feed::InstallationStatusFeed,
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
+	reported_value::ReportedValue,
 	runtime::{
 		AnnouncedPairing, SsoAccountHolderService,
 		sso_remote::sso_message_id,
@@ -98,7 +98,7 @@ pub struct NativeTrUApiHostRuntime {
 	runtime: Arc<HostRuntime<SigningHost>>,
 	events: Arc<NativeEventBus>,
 	/// Whether this phone is the active installation, as the host reports it.
-	installation_status: Arc<InstallationStatusFeed>,
+	installation_status: Arc<ReportedValue<InstallationStatus>>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
 	/// The host's top-up engine, once installed, which later statuses are
@@ -182,8 +182,7 @@ impl NativeTrUApiHostRuntime {
 			materials_enabled: runtime_config.materials_enabled,
 		};
 		let events = Arc::new(NativeEventBus::default());
-		let installation_status =
-			Arc::new(InstallationStatusFeed::new(runtime_config.installation_status));
+		let installation_status = Arc::new(ReportedValue::new(runtime_config.installation_status));
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
 			events: events.clone(),
@@ -1038,9 +1037,11 @@ impl NativeTrUApiHostRuntime {
 		.map_err(Into::into)
 	}
 
-	/// The core data `key` names, for the phone that replaces this one. The host
-	/// may split a batch over several messages, purses first. Refused unless
-	/// this installation is handing over.
+	/// Reads the core data that `key` names, for the phone that replaces this
+	/// one. Fails unless this installation is handing over.
+	///
+	/// The host may split the batch into several messages. Each purse must
+	/// arrive before or together with its cheques.
 	pub async fn export_device_transfer_data(
 		&self,
 		key: CoreDeviceTransferEntityKey,
@@ -1048,9 +1049,11 @@ impl NativeTrUApiHostRuntime {
 		Ok(self.runtime.export_device_transfer_data(key).await?)
 	}
 
-	/// Stores core data received from the phone this one replaces, and returns
-	/// once it is saved. Storing the same batch again changes nothing. Refused
-	/// while this installation is active or handing over, and without a session.
+	/// Stores core data that the phone this one replaces sent, and returns once
+	/// it is saved. Storing the same batch again changes nothing.
+	///
+	/// Fails while this installation is active or handing over, and when no user
+	/// is signed in.
 	pub async fn apply_device_transfer_data(
 		&self,
 		batch: CoreDeviceTransferBatch,
@@ -1058,8 +1061,8 @@ impl NativeTrUApiHostRuntime {
 		Ok(self.runtime.apply_device_transfer_data(batch).await?)
 	}
 
-	/// How many moves of NFTs are waiting to be sent or not final yet. A device
-	/// transfer does not carry them, so the host warns the user first.
+	/// How many NFT moves are not final yet, including those not sent yet. A
+	/// device transfer does not carry them, so warn the user before it starts.
 	pub async fn nft_moves_in_flight(&self) -> Result<u32, HostRejection> {
 		Ok(self.runtime.nft_moves_in_flight().await?)
 	}
@@ -1207,10 +1210,12 @@ impl NativeTrUApiHostRuntime {
 		.encode()
 	}
 
-	/// Reports whether this phone is the user's active installation, on every
-	/// change after [`HostRuntimeConfig::installation_status`]. NFT purses
-	/// are available only while it is. When it becomes the active one again,
-	/// the core scans the user's other installations again.
+	/// Reports whether this phone is the user's active installation. Call it
+	/// each time the status differs from the last one reported, starting from
+	/// [`HostRuntimeConfig::installation_status`].
+	///
+	/// NFT purses work only while this phone is active. When it becomes active
+	/// again, the core scans the user's other installations again.
 	pub fn notify_installation_status_changed(&self, status: InstallationStatus) {
 		self.installation_status.report(status);
 	}

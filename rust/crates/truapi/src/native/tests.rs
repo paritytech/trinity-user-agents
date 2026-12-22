@@ -21,7 +21,7 @@ use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationStatus},
-	installation_status_feed::InstallationStatusFeed,
+	reported_value::ReportedValue,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
@@ -707,8 +707,8 @@ impl NativeChatCallbacks for EventCallbacks {
 }
 
 /// The status of a phone that is the user's active installation.
-fn active_installation() -> Arc<InstallationStatusFeed> {
-	Arc::new(InstallationStatusFeed::new(InstallationStatus::Active))
+fn active_installation() -> Arc<ReportedValue<InstallationStatus>> {
+	Arc::new(ReportedValue::new(InstallationStatus::Active))
 }
 
 pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPlatform) {

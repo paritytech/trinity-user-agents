@@ -402,9 +402,10 @@ fn a_refused_cheque_is_not_listed() {
 	assert_eq!(listed_cheque_ids(&purses, "tickets.dot"), vec![cheque.id]);
 }
 
-/// The user can confirm a cheque after the state for the new phone was read.
-/// Its items would look free to spend there, so the cheque is made only once
-/// this phone is the active one again.
+/// The user can confirm a cheque after the old phone read its purses for the
+/// transfer. The new phone would not know of the cheque and could spend its
+/// items. The cheque is therefore created only if this phone becomes active
+/// again.
 #[test]
 fn a_cheque_confirmed_during_a_handover_waits_until_the_handover_ends() {
 	let (_dir, mut purses, keys) = purses_holding(1);

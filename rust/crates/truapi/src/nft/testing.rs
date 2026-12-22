@@ -30,10 +30,10 @@ use crate::{
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::{root_entropy::RootEntropy, session::SessionState},
 	installation::{InstallationId, InstallationProvider, InstallationStatus},
-	installation_status_feed::InstallationStatusFeed,
 	pgas_claims::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims, with_pgas_claims,
 	},
+	reported_value::ReportedValue,
 	runtime::AuthorityError,
 	store::Db,
 	test_support::session_info,
@@ -135,17 +135,16 @@ pub fn signed_in_session() -> Arc<SessionState> {
 /// An installation whose id never changes and whose status the test reports.
 pub struct TestInstallation {
 	id: InstallationId,
-	status: InstallationStatusFeed,
+	status: ReportedValue<InstallationStatus>,
 }
 
 impl TestInstallation {
-	/// The installation `id`, which is the active one until
-	/// [`Self::report`] says otherwise.
+	/// The installation `id`, active until [`Self::report`] changes that.
 	pub fn active(id: InstallationId) -> Self {
-		Self { id, status: InstallationStatusFeed::new(InstallationStatus::Active) }
+		Self { id, status: ReportedValue::new(InstallationStatus::Active) }
 	}
 
-	/// Changes the status as a host's report does.
+	/// Changes the status, like a report from a host.
 	pub fn report(&self, status: InstallationStatus) {
 		self.status.report(status);
 	}

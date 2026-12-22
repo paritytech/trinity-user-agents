@@ -383,8 +383,8 @@ fn completes_now(call: impl Future + Unpin) -> bool {
 	matches!(first, futures::future::Either::Left(_))
 }
 
-// The old phone's purses are closed during a transfer, and the product that
-// asked meanwhile gets its answer when the transfer fails.
+// Purse calls on the old phone wait during a transfer. If the transfer fails,
+// the waiting product gets its answer.
 #[test]
 fn listing_purses_waits_during_a_handover_and_continues_when_it_ends() {
 	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
@@ -400,8 +400,8 @@ fn listing_purses_waits_during_a_handover_and_continues_when_it_ends() {
 	assert_eq!(futures::executor::block_on(listing), Ok(listed(vec![purse(0, "Tickets")])));
 }
 
-// Recovery needs a session, so a call that kept waiting after a sign-out
-// would never answer.
+// Recovery runs only while a user is signed in. A call that kept waiting after
+// the sign-out would never return.
 #[test]
 fn a_waiting_purse_call_is_denied_when_the_user_signs_out() {
 	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));

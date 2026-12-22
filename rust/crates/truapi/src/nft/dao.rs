@@ -10,8 +10,8 @@ use futures::stream::BoxStream;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Value};
 
 pub use device_transfer::{
-	count_live_transactions, handoffs, highest_indices, insert_missing_handoff, purses_except_main,
-	recorded_indices, upsert_received_purses,
+	count_live_transactions, handoffs, highest_item_indices, insert_missing_handoff, purses,
+	upsert_received_purses,
 };
 pub use recovery::{
 	insert_pending_recovery, insert_recovered_holdings, insert_recovered_purse,
@@ -115,8 +115,8 @@ pub fn insert_items(tx: &Transaction<'_>, items: &[(ItemSlot, ItemKey)]) -> Resu
 const INSERT_MISSING_ITEM: &str = "INSERT INTO nft_item (key, purse, installation, idx)
 	VALUES (:key, :purse, :installation, :idx) ON CONFLICT DO NOTHING";
 
-/// Records each key at its slot, keeping any key or slot already recorded as
-/// it is.
+/// Records each key at its slot. Skips an item whose key or slot is already
+/// recorded.
 pub fn insert_missing_items(
 	tx: &Transaction<'_>,
 	items: &[(ItemSlot, ItemKey)],

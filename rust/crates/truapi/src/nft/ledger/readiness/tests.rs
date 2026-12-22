@@ -5,6 +5,7 @@ use futures::{
 	FutureExt,
 	executor::block_on,
 	future::{BoxFuture, join_all},
+	stream::BoxStream,
 };
 use tempfile::TempDir;
 use truapi::latest::GenericError;
@@ -13,7 +14,7 @@ use super::*;
 use crate::{
 	durable::DurableTxId,
 	host_logic::session::SessionInfo,
-	installation::InstallationId,
+	installation::{InstallationId, InstallationProvider},
 	nft::{
 		HandoffRequest, HandoffTag, ImportRequest, ItemKey, NftLedgerDeps, OperationKey,
 		PageRequest, PurseId, PurseTag, ReclaimRequest, ReturnRequest, TransferRequest,
@@ -33,8 +34,8 @@ const PURSE: PurseId = PurseId(0);
 /// How long a test watches calls that must not complete.
 const IDLE_WATCH: Duration = Duration::from_millis(200);
 
-/// A database on which every ledger call could succeed: purse 0 holds two
-/// idle items, one item handed off and one landed deposit.
+/// A database on which every ledger call can succeed. Purse 0 has two idle
+/// items, one item that was handed off and one finished deposit.
 struct UsedPurse {
 	_dir: TempDir,
 	db: Db,
@@ -69,7 +70,7 @@ fn import_request(key_index: u32, operation: OperationKey) -> ImportRequest {
 	ImportRequest { operation, into: PURSE, items }
 }
 
-/// A ledger call by name, with its error as text.
+/// The name of a ledger call, and the call with its error as text.
 type NamedCall<'a> = (&'static str, BoxFuture<'a, Result<(), String>>);
 
 fn named<'a, T, E: ToString>(
@@ -141,8 +142,9 @@ async fn completed(calls: Vec<NamedCall<'_>>) -> Vec<&'static str> {
 	join_all(watched).await.into_iter().flatten().collect()
 }
 
-/// A call that does not wait answers from purses that are still missing
-/// items, owners and names, or changes what the new phone already received.
+/// A read that did not wait would return purses without some of their items,
+/// names and owners. A write that did not wait would change purses that the new
+/// phone already received.
 #[tokio::test]
 async fn every_product_call_waits_while_another_installation_is_active() {
 	let purse = used_purse();
@@ -155,31 +157,37 @@ async fn every_product_call_waits_while_another_installation_is_active() {
 	assert_eq!(completed(writes(&ledger, &purse)).await, Vec::<&str>::new());
 }
 
-/// An installation that starts handing over right after every wait for it to
-/// be active completed.
-struct HandsOverAfterWait;
+/// An installation whose status stream yields `streamed` and ends, while its
+/// current status is `current`.
+struct EndedStatusStream {
+	streamed: InstallationStatus,
+	current: InstallationStatus,
+}
 
 #[async_trait::async_trait]
-impl InstallationProvider for HandsOverAfterWait {
+impl InstallationProvider for EndedStatusStream {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
 		Ok(TEST_INSTALLATION)
 	}
 
 	fn current_status(&self) -> InstallationStatus {
-		InstallationStatus::HandingOver
+		self.current.clone()
 	}
 
 	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
-		stream::once(future::ready(InstallationStatus::Active)).boxed()
+		stream::once(future::ready(self.streamed.clone())).boxed()
 	}
 }
 
-/// The state for the new phone is read once. A write that commits after that
-/// is missing there: a cheque's items would look free to spend.
+/// The old phone reads its purses for the transfer once. A later write would be
+/// missing on the new phone, which could then spend the items of a cheque.
 #[test]
 fn a_write_whose_installation_stops_being_active_after_its_wait_is_refused() {
 	let purse = used_purse();
-	let installation = Arc::new(HandsOverAfterWait);
+	let installation = Arc::new(EndedStatusStream {
+		streamed: InstallationStatus::Active,
+		current: InstallationStatus::HandingOver,
+	});
 	let ledger =
 		NftLedger::new(NftLedgerDeps { installation, ..test_ledger_deps(purse.db.clone()) });
 
@@ -190,8 +198,8 @@ fn a_write_whose_installation_stops_being_active_after_its_wait_is_refused() {
 	}
 }
 
-/// How a wait that starts during a handover ends when the session becomes
-/// `session` and the handover then ends.
+/// Starts a wait during a handover, changes the session to `session`, ends the
+/// handover, and returns the result of the wait.
 async fn wait_across_session_change(session: SessionInfo) -> Result<(), SessionEnded> {
 	let (_dir, db) = open_temporary_core_db();
 	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
@@ -208,8 +216,8 @@ async fn wait_across_session_change(session: SessionInfo) -> Result<(), SessionE
 	waiting.await
 }
 
-/// Without this a call would wait for a recovery that cannot run, or continue
-/// with the purses of the user who signed in next.
+/// Recovery cannot run after the user signs out, so the call would never return.
+/// If another user signs in, the call would continue with that user's purses.
 #[tokio::test]
 async fn a_wait_ends_with_the_session_it_started_in() {
 	let another_user = SessionInfo { public_key: [0x99; 32], ..session_info() };
@@ -217,8 +225,8 @@ async fn a_wait_ends_with_the_session_it_started_in() {
 	std::assert_matches!(wait_across_session_change(another_user).await, Err(SessionEnded));
 }
 
-/// The dotNS lookup can find the username at any time, which must not fail
-/// the calls of a user who is still signed in.
+/// The dotNS lookup can find the username at any time. The user is still signed
+/// in then, so their calls must not fail.
 #[tokio::test]
 async fn a_username_found_during_a_wait_does_not_end_it() {
 	let renamed = SessionInfo { lite_username: Some("renamed".to_owned()), ..session_info() };
@@ -226,15 +234,17 @@ async fn a_username_found_during_a_wait_does_not_end_it() {
 	std::assert_matches!(wait_across_session_change(renamed).await, Ok(()));
 }
 
-/// A provider may end its stream once its status can no longer change. An
-/// inactive installation that never becomes active must not count as ready.
+/// A provider may end its stream once the status can no longer change. That
+/// must not make the purses of an inactive installation ready.
 #[tokio::test]
 async fn an_inactive_status_that_can_no_longer_change_is_never_ready() {
+	let (_dir, db) = open_temporary_core_db();
 	let inactive = InstallationStatus::Inactive { active: None };
-	let statuses = stream::once(future::ready(inactive)).boxed();
-	let recovered = stream::once(future::ready(true)).boxed();
+	let installation =
+		Arc::new(EndedStatusStream { streamed: inactive.clone(), current: inactive });
+	let ledger = NftLedger::new(NftLedgerDeps { installation, ..test_ledger_deps(db) });
 
-	let waited = wait_until_active_and_recovered(statuses, recovered);
+	let waited = ledger.wait_until_purses_ready();
 
 	assert!(tokio::time::timeout(IDLE_WATCH, waited).await.is_err());
 }

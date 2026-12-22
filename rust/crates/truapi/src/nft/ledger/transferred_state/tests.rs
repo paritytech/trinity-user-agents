@@ -29,18 +29,24 @@ fn recovered_purse() -> PurseRecord {
 	PurseRecord { id: PURSE, name: "Recovered purse 0".to_owned(), tag: PurseTag::default() }
 }
 
-fn only_purses(purses: Vec<PurseRecord>) -> TransferredLedger {
-	TransferredLedger { purses, highest_indices: vec![], handoffs: vec![] }
+/// A received state with one purse, whose highest indices are
+/// `highest_indices`.
+fn state_with_purse(
+	record: PurseRecord,
+	highest_indices: Vec<HighestItemIndex>,
+) -> TransferredLedger {
+	let purse = TransferredPurse { record, highest_indices };
+	TransferredLedger { purses: vec![purse], handoffs: vec![] }
 }
 
-/// A user who skipped a transfer and then goes back by one meets the same
-/// purse on both phones. The product finds its purse only by the owner, so the
-/// owner survives whichever phone sends, and the later owner wins.
+/// Both phones can have the same purse, for example when the user activates a
+/// new phone without a transfer and later transfers back. A product finds its
+/// purse only by the owner, so a purse without an owner must not erase one.
 #[test]
 fn a_received_purse_replaces_the_one_at_its_id_unless_it_has_no_owner() {
 	let (_dir, _db, ledger) = ledger_over_fresh_db();
 	let purse_after = |received: PurseRecord| {
-		block_on(ledger.apply_transferred_state(only_purses(vec![received]))).unwrap();
+		block_on(ledger.apply_transferred_state(state_with_purse(received, vec![]))).unwrap();
 		block_on(ledger.purse(PURSE)).unwrap()
 	};
 
@@ -50,22 +56,18 @@ fn a_received_purse_replaces_the_one_at_its_id_unless_it_has_no_owner() {
 	assert_eq!(purse_after(owned_purse("Renamed")), Some(owned_purse("Renamed")));
 }
 
-/// After a skip, recovery recorded only the keys that held something. The
-/// others are filled in, because an NFT can still arrive at any of them, and
-/// the recorded key keeps its row.
+/// Recovery records only keys that hold an NFT. An NFT can still arrive at any
+/// other key up to the highest index, so all of them must be recorded. A key
+/// that is already recorded stays as it is.
 #[test]
 fn every_key_up_to_the_highest_index_is_recorded_around_those_already_there() {
 	let (_dir, db, ledger) = ledger_over_fresh_db();
-	block_on(ledger.apply_transferred_state(only_purses(vec![owned_purse("Tickets")]))).unwrap();
+	block_on(ledger.create_purse("Tickets".to_owned(), PurseTag::default())).unwrap();
 	let already_recorded = ItemKey([0x07; 32]);
 	insert_item_row(&db, already_recorded, 2);
-	let highest = TransferredIndex {
-		purse: PURSE,
-		installation: TEST_INSTALLATION,
-		highest_index: ItemIndex(4),
-	};
-	let state = TransferredLedger { highest_indices: vec![highest], ..only_purses(vec![]) };
+	let highest = HighestItemIndex { installation: TEST_INSTALLATION, index: ItemIndex(4) };
 
+	let state = state_with_purse(owned_purse("Tickets"), vec![highest]);
 	block_on(ledger.apply_transferred_state(state)).unwrap();
 
 	let slot =
@@ -78,8 +80,8 @@ fn every_key_up_to_the_highest_index_is_recorded_around_those_already_there() {
 	assert_eq!(watched, expected);
 }
 
-/// The user is warned about moves the transfer leaves behind, and a final one
-/// is not left behind.
+/// The host warns the user about moves that the transfer does not carry. A final
+/// move needs no warning.
 #[test]
 fn only_moves_that_are_not_final_are_in_flight() {
 	let (_dir, db, ledger) = ledger_over_fresh_db();
@@ -98,9 +100,9 @@ fn only_moves_that_are_not_final_are_in_flight() {
 	assert_eq!(block_on(ledger.count_moves_in_flight()).unwrap(), 1);
 }
 
-/// The dispatch checks the status before it calls the ledger, and a transfer
-/// can fail between the two. Writes commit again then, so the state would be
-/// incomplete.
+/// `export_core_data` checks the status before it calls the ledger. If the
+/// transfer fails in between, writes are allowed again, and the state that the
+/// ledger reads could be incomplete.
 #[test]
 fn the_state_is_not_read_once_the_handover_ended() {
 	let (_dir, _db, ledger) = ledger_over_fresh_db();
@@ -109,6 +111,6 @@ fn the_state_is_not_read_once_the_handover_ended() {
 
 	std::assert_matches!(
 		refused,
-		Err(ReadTransferError::NotHandingOver(InstallationStatus::Active))
+		Err(ReadDeviceTransferError::NotHandingOver(InstallationStatus::Active))
 	);
 }

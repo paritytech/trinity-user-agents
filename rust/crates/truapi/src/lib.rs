@@ -461,6 +461,9 @@ cfg_select! {
 		pub mod native_debug;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod reported_value;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		pub mod store;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -476,9 +479,6 @@ cfg_select! {
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod installation;
-
-		#[cfg(not(target_arch = "wasm32"))]
-		mod installation_status_feed;
 
 		#[cfg(not(target_arch = "wasm32"))]
 		mod installation_registry;

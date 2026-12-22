@@ -24,7 +24,7 @@ use truapi::latest::{
 };
 
 pub use deposit::DepositRefusal;
-pub use device_transfer::NftTransferBatch;
+pub use device_transfer::DeviceTransferNftBatch;
 pub use operation::drain_needs_confirmation;
 #[cfg(test)]
 pub use payment::{ENVELOPE_VERSION, EnvelopeContents};

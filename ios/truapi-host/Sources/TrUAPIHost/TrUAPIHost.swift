@@ -1700,24 +1700,26 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.disconnectPairedHost(peer: peer)
     }
 
-    /// The core data `key` names, for the phone that replaces this one. The
-    /// app may split a batch over several messages, purses first. Throws
-    /// unless this phone reported `.handingOver`.
+    /// Reads the core data that `key` names, for the phone that replaces this
+    /// one. Throws unless this phone reported `.handingOver`.
+    ///
+    /// The app may split the batch into several messages. Each purse must
+    /// arrive before or together with its cheques.
     public func exportDeviceTransferData(
         key: CoreDeviceTransferEntityKey
     ) async throws -> CoreDeviceTransferBatch {
         try await inner.exportDeviceTransferData(key: key)
     }
 
-    /// Stores core data received from the phone this one replaces, and returns
-    /// once it is saved. Storing the same batch again changes nothing. Throws
-    /// while this phone is `.active` or `.handingOver`, and without a session.
+    /// Stores core data that the phone this one replaces sent, and returns once
+    /// it is saved. Storing the same batch again changes nothing. Throws while
+    /// this phone is `.active` or `.handingOver`, and when no user is signed in.
     public func applyDeviceTransferData(batch: CoreDeviceTransferBatch) async throws {
         try await inner.applyDeviceTransferData(batch: batch)
     }
 
-    /// How many moves of NFTs are waiting to be sent or not final yet. A device
-    /// transfer does not carry them, so warn the user first.
+    /// How many NFT moves are not final yet, including those not sent yet. A
+    /// device transfer does not carry them, so warn the user before it starts.
     public func nftMovesInFlight() async throws -> UInt32 {
         try await inner.nftMovesInFlight()
     }
@@ -1816,10 +1818,12 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.runDurableRecovery()
     }
 
-    /// Reports whether this phone is the user's active installation, on every
-    /// change after `HostRuntimeConfig.installationStatus`. NFT purses
-    /// are available only while it is. When it becomes the active one again,
-    /// the core scans the user's other installations again.
+    /// Reports whether this phone is the user's active installation. Call it
+    /// each time the status differs from the last one reported, starting from
+    /// `HostRuntimeConfig.installationStatus`.
+    ///
+    /// NFT purses work only while this phone is active. When it becomes active
+    /// again, the core scans the user's other installations again.
     public func notifyInstallationStatusChanged(status: InstallationStatus) {
         inner.notifyInstallationStatusChanged(status: status)
     }
