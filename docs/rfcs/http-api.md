@@ -12,8 +12,19 @@ Rust builds HTTP requests and handles responses. The host executes each request 
 
 ## Motivation
 
-Features that need network access can share one host interface. Rust can change URLs, headers and retry rules
-without changing each host.
+On a network that requires a proxy, a direct connection to the archive gateway can fail. The host can reuse
+[system proxy settings on iOS][ios-proxy] and [proxy selection on Android][android-proxy]. It also keeps
+certificate validation consistent with the app’s trust settings on [iOS][ios-trust] and [Android][android-trust].
+A separate Rust client would need to integrate with each platform to honor those settings.
+
+Archive downloads and stack updates can share the same interface. As in [Crux HTTP][crux], Rust describes the
+request and the host sends it. Rust decides when to follow redirects or retry.
+
+[ios-proxy]: https://developer.apple.com/documentation/foundation/urlsessionconfiguration/connectionproxydictionary
+[android-proxy]: https://developer.android.com/reference/android/net/ProxyInfo
+[ios-trust]: https://developer.apple.com/documentation/Foundation/performing-manual-server-trust-authentication
+[android-trust]: https://developer.android.com/privacy-and-security/security-config
+[crux]: https://github.com/redbadger/crux/tree/master/crux_http
 
 ## Vocabulary
 
