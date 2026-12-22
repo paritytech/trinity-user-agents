@@ -57,6 +57,13 @@ impl HostChain {
 			.collect()
 	}
 
+	/// Whether this is a chain of the stack `stack_id`, which its
+	/// [`Self::cache_key`] starts with.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn is_of_stack(&self, stack_id: &str) -> bool {
+		self.cache_key.strip_prefix(stack_id).is_some_and(|rest| rest.starts_with(':'))
+	}
+
 	/// The id the chain in `role` of the stack `stack_id` is kept under, with
 	/// the ids `chain_ids` gives by role, as [`Self::chain_id`] says.
 	pub fn chain_id_of(stack_id: &str, role: &str, chain_ids: &BTreeMap<String, String>) -> String {

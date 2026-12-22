@@ -7,6 +7,7 @@ use std::{
 use anyhow::bail;
 use serde_json::{Value, json};
 use trinity_stack::{DEFAULT_LINK_BASE, known_stack};
+use truapi::platform::BundledChainFacts;
 
 use super::*;
 
@@ -48,6 +49,18 @@ fn check_known(path: &Path) -> Result<Known> {
 	})
 }
 
+/// Every host build config in `stacks/`, by name.
+fn committed_configs() -> Vec<PathBuf> {
+	let stacks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../stacks");
+	let mut configs: Vec<PathBuf> = fs::read_dir(stacks)
+		.expect("stacks/ is unreadable")
+		.map(|entry| entry.expect("stacks/ is unreadable").path())
+		.filter(|path| path.to_string_lossy().ends_with(".build.json"))
+		.collect();
+	configs.sort();
+	configs
+}
+
 /// Each of Parity's configs has to pass the check a build runs, and name the
 /// stack its build already runs. The daily refresh rewrites the copies from
 /// the links in `known-stacks.json`, and a config repeats its stack's link, so
@@ -60,15 +73,7 @@ fn check_known(path: &Path) -> Result<Known> {
 /// fail on the day a copy expires.
 #[test]
 fn test_stacks_build_configs() {
-	let stacks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../stacks");
-	let mut configs: Vec<PathBuf> = fs::read_dir(stacks)
-		.expect("stacks/ is unreadable")
-		.map(|entry| entry.expect("stacks/ is unreadable").path())
-		.filter(|path| path.to_string_lossy().ends_with(".build.json"))
-		.collect();
-	configs.sort();
-
-	let checked: Vec<(String, Result<Known, String>)> = configs
+	let checked: Vec<(String, Result<Known, String>)> = committed_configs()
 		.iter()
 		.map(|path| {
 			let file = path.file_name().expect("a file").to_string_lossy().into_owned();
@@ -121,6 +126,41 @@ fn test_stacks_build_configs() {
 		(file.to_owned(), Ok(Known { stack: stack.to_owned(), chain_ids, payment_asset_ids }))
 	});
 	assert_eq!(checked, expected);
+}
+
+/// Until the core has read the chains, a new install of Parity's apps shows
+/// balances, addresses and the payment asset from these files alone, so each
+/// has to describe every chain the apps keep and the payment asset on both of
+/// its chains.
+#[test]
+fn test_stacks_chain_facts() {
+	for path in committed_configs() {
+		let config = read(&path).expect("a build config");
+		let copy = fs::read(path.with_file_name(config.descriptor_file_name())).expect("its copy");
+		let services = launch_services(&config, &copy).expect("an app launches with the copy");
+		let file = path.with_file_name("chain-facts").join(format!("{}.json", config.name()));
+		let file = fs::read(file).unwrap_or_else(|error| {
+			panic!(
+				"{} has no chain facts, which `truapi-host stack chain-facts` writes: {error}",
+				path.display()
+			)
+		});
+		let bundled = BundledChainFacts::parse(&file);
+		let facts = bundled.expect("the facts file parses").facts_of(&services);
+
+		let undescribed: Vec<&String> = config
+			.app_ids()
+			.chains()
+			.values()
+			.filter(|chain_id| {
+				facts.get(*chain_id).is_none_or(|chain| {
+					chain.native_token.is_none() || chain.address_prefix.is_none()
+				})
+			})
+			.collect();
+		let paying_chains = facts.values().filter(|chain| chain.payment_asset.is_some()).count();
+		assert_eq!((undescribed, paying_chains), (Vec::new(), 2), "{}", path.display());
+	}
 }
 
 /// A config and copy the core would refuse together must fail before a build

@@ -6,15 +6,23 @@ use std::{
 	fs,
 	io::{IsTerminal, Write},
 	path::{Path, PathBuf},
+	sync::Arc,
+	time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
 use crossterm::style::Stylize;
+use tokio::runtime::Handle;
 use trinity_stack::{
 	DEFAULT_LINK_BASE, Descriptor, Document, Fetched, Pointer, PublishState, Rendered, Status,
 	accept, open, render,
 };
+use truapi::{
+	Spawner,
+	platform::{BuildConfig, BundledChainFacts, StackServices},
+};
+use truapi_provider::{ChainSource, EmbeddedChainProvider};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -102,6 +110,22 @@ pub enum StackCommand {
 		#[arg(long)]
 		light_specs: Option<PathBuf>,
 	},
+	/// Read what a stack's chains say of themselves, and write the file a host
+	/// build ships beside its copy of the stack.
+	///
+	/// Holds each chain's native token and address prefix, and the payment
+	/// asset's details, so that a new install has them before it has read the
+	/// chains. Reads each chain over its RPC nodes and leaves `--out` untouched
+	/// when one cannot be read.
+	ChainFacts {
+		/// The host build config, with the descriptor copy it names in the same
+		/// directory.
+		#[arg(long)]
+		config: PathBuf,
+		/// File to write the facts to.
+		#[arg(long)]
+		out: PathBuf,
+	},
 	/// Print the link that carries a pointer, and its QR code.
 	Link {
 		/// The descriptor's URL.
@@ -131,6 +155,7 @@ pub async fn run(command: StackCommand) -> Result<()> {
 		StackCommand::Bundle { stack, key, out, skip_same_projection, light_specs } => {
 			bundle(&stack, key.as_deref(), &out, skip_same_projection, light_specs.as_deref()).await
 		},
+		StackCommand::ChainFacts { config, out } => write_chain_facts(&config, &out).await,
 		StackCommand::Link { url, key } => {
 			let link =
 				Pointer::new(&url, key.as_deref()).map_err(refused)?.to_link(DEFAULT_LINK_BASE);
@@ -232,10 +257,59 @@ async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
 /// [`verify`] prints a stack.
 fn verify_config(path: &Path) -> Result<()> {
 	let config = build_config::read(path)?;
-	let copy_path = path.with_file_name(config.descriptor_file_name());
-	let copy = fs::read(&copy_path).with_context(|| format!("read {}", copy_path.display()))?;
+	let (copy_path, copy) = read_copy(path, &config)?;
 	build_config::check(&config, &copy)?;
 	print_report(&copy_path.display().to_string(), config.pointer(), &copy)
+}
+
+/// The path and bytes of the descriptor copy that `config`, the build config at `path`, names.
+fn read_copy(path: &Path, config: &BuildConfig) -> Result<(PathBuf, Vec<u8>)> {
+	let copy_path = path.with_file_name(config.descriptor_file_name());
+	let copy = fs::read(&copy_path).with_context(|| format!("read {}", copy_path.display()))?;
+	Ok((copy_path, copy))
+}
+
+/// Writes to `out` what the chains of the stack the build config at `path` names say of
+/// themselves.
+async fn write_chain_facts(path: &Path, out: &Path) -> Result<()> {
+	let config = build_config::read(path)?;
+	let (_, copy) = read_copy(path, &config)?;
+	let services = build_config::launch_services(&config, &copy)?;
+	let facts = read_chain_facts(&config.pointer().stack_id(), &services)
+		.await
+		.map_err(|error| anyhow!("{error:#}, so {} is unchanged", out.display()))?;
+	file_access::write_atomically(out, facts.to_file().as_bytes(), FileAccess::Shared)?;
+	println!("wrote {}, {} chains", out.display(), services.chains.len());
+	Ok(())
+}
+
+/// What the chains of `services`, those of the stack `stack_id`, say of themselves, read over
+/// their RPC nodes.
+///
+/// Tries three times, each time over every chain's next node, since a public node can be down.
+async fn read_chain_facts(stack_id: &str, services: &StackServices) -> Result<BundledChainFacts> {
+	const ATTEMPTS: usize = 3;
+	const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
+
+	let mut failure: anyhow::Error = anyhow!("the chains were not read");
+	for attempt in 0..ATTEMPTS {
+		let mut provider = EmbeddedChainProvider::builder();
+		for chain in &services.chains {
+			let node = chain.rpc.iter().cycle().nth(attempt);
+			let node = node.with_context(|| format!("the {} chain has no RPC node", chain.role))?;
+			provider = provider.chain(chain.genesis_hash, ChainSource::rpc_node(node.parse()?));
+		}
+		let spawner = Spawner::new(Handle::current());
+		let provider = Arc::new(provider.build());
+		let read = BundledChainFacts::read(stack_id.to_owned(), services, provider, spawner);
+		failure = match tokio::time::timeout(ATTEMPT_TIMEOUT, read).await {
+			Ok(Ok(facts)) => return Ok(facts),
+			Ok(Err(error)) => error.into(),
+			Err(_) => anyhow!("the chains did not answer within {} s", ATTEMPT_TIMEOUT.as_secs()),
+		};
+		eprintln!("warning: attempt {} of {ATTEMPTS}: {failure:#}", attempt + 1);
+	}
+	Err(failure)
 }
 
 /// Prints the descriptor in `bytes`, read under `pointer` from `stack`, with whether it is

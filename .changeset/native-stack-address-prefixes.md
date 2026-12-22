@@ -4,7 +4,7 @@
 ---
 
 Native hosts get each stack chain's address prefix. The core reads the `System::SS58Prefix` constant from each stack
-chain's runtime and keeps it in its database, and `StackServices.chainFacts(databaseDirectory:)` gives it as the chain's
+chain's runtime and keeps it in its database, and `StackServices.chainFacts(databaseDirectory:bundled:)` gives it as the chain's
 `addressPrefix`, so an app can show addresses in the format the chain declares. It is `nil` for a chain whose runtime
 declares no prefix. Reading the prefix downloads the chain's runtime metadata, so the core reads it only when it has none
 stored for the chain's current stack, generation and genesis hash. A runtime upgrade that changes the prefix therefore

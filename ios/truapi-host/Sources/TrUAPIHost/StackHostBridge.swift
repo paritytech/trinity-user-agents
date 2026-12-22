@@ -6,13 +6,13 @@ public protocol StackHostBridge: AnyObject, Sendable {
     /// Called on install and on every change, on a core thread, so don't block.
     func stackChanged(status: StackStatus)
 
-    /// The result of `StackServices.chainFacts(databaseDirectory:)` changed: call it again and use the new facts. If a
+    /// The result of `StackServices.chainFacts(databaseDirectory:bundled:)` changed: call it again and use the new facts. If a
     /// sync that called it is still running, sync again once it finishes. Called on a core thread, so don't block.
     func chainFactsChanged()
 }
 
 public extension StackHostBridge {
-    /// A host that does not call `StackServices.chainFacts(databaseDirectory:)` can ignore this.
+    /// A host that does not call `StackServices.chainFacts(databaseDirectory:bundled:)` can ignore this.
     func chainFactsChanged() {}
 }
 

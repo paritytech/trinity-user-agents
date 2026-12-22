@@ -145,8 +145,8 @@ Parity's configs live in `stacks/` next to the descriptor copies. Each names a s
 with the link it has there. The Release config gives the reserved-values permission to the key PCF signs `polkadot`
 with.
 
-In `.github/CODEOWNERS`, the testnet copies, `paseo-next-v2.json` and `previewnet.json`, can be approved without
-`@paritytech/host-sdk-team` or `@paritytech/hosts-team`. Every other file in `stacks/` needs one of the two teams. That
+In `.github/CODEOWNERS`, the testnet copies, `paseo-next-v2.json` and `previewnet.json`, and their files in
+`chain-facts/` can be approved without `@paritytech/host-sdk-team` or `@paritytech/hosts-team`. Every other file in `stacks/` needs one of the two teams. That
 includes the configs and every copy the core pins a stack to, such as `polkadot.json`.
 
 The mainnet-fork build is Safetynet ([#2424](https://github.com/paritytech/trinity-user-agents/issues/2424)). Its stack,
@@ -184,7 +184,8 @@ and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
-`stack.build.json` and its descriptor as `stack.json`, and `TrUAPIBundledStack` passes the bytes of both to the core. If
+`stack.build.json` and its descriptor as `stack.json`, and the stack's `chain-facts/` file, if it has one, as
+`stack.chain-facts.json`. `TrUAPIBundledStack` passes their bytes to the core. If
 the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from
 the bundled stack.
 
@@ -243,7 +244,14 @@ pull request. It also checks each config's stack and link against `known-stacks.
 After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
 that stack, if the config passed the same check with the committed copy before the refresh. If the new copy fails one,
 the script puts back the previous copy and its `stacks/light-specs/` file, and reports the stack as not refreshed, as it
-does for a stack it cannot fetch. The pull request then carries the other stacks, and the run goes red. The first
+does for a stack it cannot fetch.
+
+For each config that passed, the script also runs `stack chain-facts --config`, which reads the stack's chains and
+writes each one's native token and address prefix, and the payment asset's details, to `stacks/chain-facts/<name>.json`.
+An app ships that file beside its descriptor copy and passes it to the core, which uses it for what it has not read from
+the chains yet. When a chain cannot be read, the previous file stays and the stack counts as not refreshed.
+
+The pull request then carries the other stacks, and the run goes red. The first
 scheduled run after that pull request is merged or closed tries the stack again, so the stack comes in once its
 publisher fixes it.
 

@@ -1,10 +1,10 @@
 name: Refresh Stack Descriptors
 
 # Refresh the stack descriptors bundled in truapi-host (how the CLI uses them:
-# rust/crates/truapi-host-cli/SPEC.md §14.1) and the light specs they list. A descriptor that changed
-# only the light specs it lists, such as a relay's new warp-sync checkpoint, is refreshed once a week
-# like the chain specs in update-chain-specs.yml. Any other change opens the PR the day the stack
-# publishes it.
+# rust/crates/truapi-host-cli/SPEC.md §14.1), the light specs they list, and the chain facts the
+# apps ship beside them. A descriptor that changed only the light specs it lists, such as a relay's
+# new warp-sync checkpoint, is refreshed once a week like the chain specs in update-chain-specs.yml.
+# Any other change opens the PR the day the stack publishes it.
 on:
   schedule:
     # Daily at 01:00 UTC.
@@ -63,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           projection='del(.sequence) | .chains |= map(del(.lightSpec.sha256, .lightSpec.url))'
-          for copy in $(git diff --name-only --diff-filter=M -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/*.build.json'); do
+          for copy in $(git diff --name-only --diff-filter=M -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/chain-facts/*' ':(exclude)stacks/*.build.json'); do
             head_payload="$(git show "HEAD:$copy" | jq -r .payload | base64 -d | jq -S "$projection")"
             if [ "$head_payload" = "$(jq -r .payload "$copy" | base64 -d | jq -S "$projection")" ]; then
               light_specs="stacks/light-specs/$(basename "$copy")"
@@ -96,7 +96,7 @@ jobs:
           decode() { jq -r .payload | base64 -d | jq -S .; }
           section="$RUNNER_TEMP/copies.md"
           : >"$section"
-          for copy in $(git status --porcelain --untracked-files=all -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/*.build.json' | cut -c4-); do
+          for copy in $(git status --porcelain --untracked-files=all -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/chain-facts/*' ':(exclude)stacks/*.build.json' | cut -c4-); do
             {
               echo "\`$copy\`:"
               echo
@@ -148,6 +148,10 @@ jobs:
             truapi-host can check that config. Otherwise put that stack's previous copy, and
             its `stacks/light-specs/` file if it has one, back on this branch so the other
             refreshes can merge.
+
+            If `test_stacks_chain_facts` fails, a refreshed copy names another payment asset or a new
+            chain, and its chains could not be read for `stacks/chain-facts/`, as the run's log says.
+            Rerun `scripts/update-stacks.sh` once they answer.
 
             If `test_built_in_network_hosts` fails, a stack moved an endpoint: confirm the new
             host is a test network before adding it to `TEST_NETWORK_HOSTS` in

@@ -3098,7 +3098,7 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 		});
 	}
 	let mut facts = services
-		.chain_facts(config.database_directory.clone())
+		.chain_facts(config.database_directory.clone(), None)
 		.expect("the runtime's database reads");
 	*callbacks.on_chain_send.lock().unwrap() = None;
 	drop(runtime);
