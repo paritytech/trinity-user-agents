@@ -31,6 +31,7 @@ use crate::{
 	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
 	WorkerEngine, WorkerManager,
+	device_transfer::{CoreDeviceTransferBatch, CoreDeviceTransferEntityKey},
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
@@ -1034,6 +1035,32 @@ impl NativeTrUApiHostRuntime {
 				.activate_local_session_with_identity(RootEntropy::new(secret), lite_username),
 		)
 		.map_err(Into::into)
+	}
+
+	/// The core data `key` names, for the phone that replaces this one. The host
+	/// may split a batch over several messages, purses first. Refused unless
+	/// this installation is handing over.
+	pub async fn export_device_transfer_data(
+		&self,
+		key: CoreDeviceTransferEntityKey,
+	) -> Result<CoreDeviceTransferBatch, HostRejection> {
+		Ok(self.runtime.export_device_transfer_data(key).await?)
+	}
+
+	/// Stores core data received from the phone this one replaces, and returns
+	/// once it is saved. Storing the same batch again changes nothing. Refused
+	/// while this installation is active or handing over, and without a session.
+	pub async fn apply_device_transfer_data(
+		&self,
+		batch: CoreDeviceTransferBatch,
+	) -> Result<(), HostRejection> {
+		Ok(self.runtime.apply_device_transfer_data(batch).await?)
+	}
+
+	/// How many moves of NFTs are waiting to be sent or not final yet. A device
+	/// transfer does not carry them, so the host warns the user first.
+	pub async fn nft_moves_in_flight(&self) -> Result<u32, HostRejection> {
+		Ok(self.runtime.nft_moves_in_flight().await?)
 	}
 
 	/// Reports the core database's SQLite version, schema version and file

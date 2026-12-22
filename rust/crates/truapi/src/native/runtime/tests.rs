@@ -554,3 +554,88 @@ fn the_runtime_sink_drops_an_event_for_a_host_that_has_gone() {
 
 	assert!(watch.upgrade().is_none(), "the sink resurrected a host that had gone");
 }
+
+/// A host runtime whose installation is `status`.
+fn host_with_status(status: InstallationStatus) -> Arc<NativeTrUApiHostRuntime> {
+	let config =
+		HostRuntimeConfig { installation_status: status, ..native_host_runtime_config() };
+	native_host_runtime(Arc::new(EventCallbacks::new()), config)
+}
+
+fn empty_nft_batch() -> CoreDeviceTransferBatch {
+	let ledger = crate::nft::TransferredLedger {
+		purses: vec![],
+		highest_indices: vec![],
+		handoffs: vec![],
+	};
+	CoreDeviceTransferBatch::Nft(crate::nft_purse::NftTransferBatch { ledger, cheques: vec![] })
+}
+
+/// Purses can change on any phone but one that is handing over, so an export
+/// there would miss what comes after it.
+#[test]
+fn core_data_is_exported_only_while_handing_over() {
+	let inactive = InstallationStatus::Inactive { active: None };
+	let host = host_with_status(InstallationStatus::Unknown);
+	let export = || {
+		futures::executor::block_on(
+			host.export_device_transfer_data(CoreDeviceTransferEntityKey::Nft),
+		)
+	};
+
+	assert!(export().is_err());
+	for status in [InstallationStatus::Active, inactive] {
+		host.notify_installation_status_changed(status);
+		assert!(export().is_err());
+	}
+	host.notify_installation_status_changed(InstallationStatus::HandingOver);
+	assert_eq!(export().expect("a phone that hands over exports"), empty_nft_batch());
+}
+
+/// Stored while products use the purses, received data would change them
+/// under a product.
+#[test]
+fn core_data_is_not_applied_on_a_phone_that_is_active_or_handing_over() {
+	let host = host_with_status(InstallationStatus::Active);
+	let apply =
+		|| futures::executor::block_on(host.apply_device_transfer_data(empty_nft_batch()));
+
+	let while_active = apply();
+	host.notify_installation_status_changed(InstallationStatus::HandingOver);
+	let while_handing_over = apply();
+	host.notify_installation_status_changed(InstallationStatus::Inactive { active: None });
+	let while_inactive = apply();
+
+	assert!(while_active.is_err());
+	assert!(while_handing_over.is_err());
+	assert!(while_inactive.is_ok());
+}
+
+/// Whether no other connection to the database at `path` is open. SQLite leaves
+/// write-ahead logging only for a connection that has the database to itself.
+fn is_unused_database(path: &std::path::Path) -> bool {
+	let connection = rusqlite::Connection::open(path).unwrap();
+	let journal_mode: Result<String, _> =
+		connection.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0));
+	journal_mode.is_ok_and(|mode| mode == "delete")
+}
+
+/// A transfer screen builds a runtime of its own and releases it before the
+/// app builds the next one, and two cores must not run over one database.
+#[test]
+fn releasing_a_signed_in_runtime_closes_its_database() {
+	let dir = tempfile::tempdir().unwrap();
+	let host = native_host_runtime(
+		Arc::new(EventCallbacks::new()),
+		HostRuntimeConfig {
+			database_directory: dir.path().to_string_lossy().into_owned(),
+			..native_host_runtime_config()
+		},
+	);
+	let database = dir.path().join(crate::store::CORE_DB_FILE);
+	assert!(!is_unused_database(&database), "the runtime keeps its database open");
+
+	drop(host);
+
+	crate::test_support::wait_until(|| is_unused_database(&database), "the database is closed");
+}

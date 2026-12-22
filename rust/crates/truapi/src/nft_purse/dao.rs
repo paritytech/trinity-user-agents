@@ -1,10 +1,12 @@
 //! Queries over the tables Layer 2 of NFT purses owns.
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
+use const_format::concatcp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Type};
 use truapi::latest::{NftPurseChequeRecord, NftPurseId, NftPurseReceiveKey};
 
-use crate::{nft::PurseId, platform::ProductId, store::DbError};
+use super::device_transfer::TransferredCheque;
+use crate::{ProductIdError, nft::PurseId, platform::ProductId, store::DbError};
 
 const INSERT_RECEIVE_KEY: &str =
 	"INSERT INTO nft_receive_key (key, purse, creator) VALUES (:key, :purse, :creator)";
@@ -57,6 +59,29 @@ pub fn insert_cheque(
 	creator: &ProductId,
 	record: &NftPurseChequeRecord,
 ) -> Result<(), DbError> {
+	execute_cheque_insert(tx, INSERT_CHEQUE, creator, record)
+}
+
+const INSERT_MISSING_CHEQUE: &str =
+	concatcp!(INSERT_CHEQUE, " ON CONFLICT (creator, id) DO NOTHING");
+
+/// Records that `creator` made the cheque of `record`, unless a cheque of
+/// `creator` with the same id is recorded already.
+pub fn insert_missing_cheque(
+	tx: &Transaction<'_>,
+	creator: &ProductId,
+	record: &NftPurseChequeRecord,
+) -> Result<(), DbError> {
+	execute_cheque_insert(tx, INSERT_MISSING_CHEQUE, creator, record)
+}
+
+/// Runs `sql`, which records that `creator` made the cheque of `record`.
+fn execute_cheque_insert(
+	tx: &Transaction<'_>,
+	sql: &str,
+	creator: &ProductId,
+	record: &NftPurseChequeRecord,
+) -> Result<(), DbError> {
 	let params = named_params! {
 		":creator": creator.as_str(),
 		":id": record.cheque.id.0,
@@ -65,7 +90,7 @@ pub fn insert_cheque(
 		":cheque": record.cheque.encode(),
 		":created_at": record.created_at,
 	};
-	tx.prepare_cached(INSERT_CHEQUE)?.execute(params)?;
+	tx.prepare_cached(sql)?.execute(params)?;
 	Ok(())
 }
 
@@ -81,6 +106,32 @@ pub fn cheques_of(
 	let rows =
 		statement.query_map(named_params! { ":creator": creator.as_str() }, cheque_record)?;
 	Ok(rows.collect::<Result<_, _>>()?)
+}
+
+const ALL_CHEQUES: &str = r#"
+	SELECT creator, purse, created_at, destination, cheque
+	FROM nft_cheque
+	ORDER BY rowid
+"#;
+
+/// Every cheque any product made, oldest first, as another phone receives it.
+pub fn transferred_cheques(conn: &Connection) -> Result<Vec<TransferredCheque>, DbError> {
+	let mut statement = conn.prepare_cached(ALL_CHEQUES)?;
+	let rows = statement.query_map([], transferred_cheque)?;
+	Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn transferred_cheque(row: &Row<'_>) -> rusqlite::Result<TransferredCheque> {
+	let creator: String = row.get("creator")?;
+	Ok(TransferredCheque {
+		creator: creator.parse().map_err(|error: ProductIdError| {
+			rusqlite::Error::FromSqlConversionFailure(0, Type::Text, error.into())
+		})?,
+		from: PurseId(row.get("purse")?),
+		created_at: row.get("created_at")?,
+		destination: row.get("destination")?,
+		cheque: row.get("cheque")?,
+	})
 }
 
 fn cheque_record(row: &Row<'_>) -> rusqlite::Result<NftPurseChequeRecord> {

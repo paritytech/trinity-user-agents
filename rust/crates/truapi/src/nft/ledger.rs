@@ -1,6 +1,7 @@
 //! The ledger, Layer 1's entry point over purses and their items.
 
 mod readiness;
+mod transferred_state;
 
 use core::num::NonZeroU32;
 use std::sync::Arc;
@@ -10,7 +11,13 @@ use futures::{
 	stream::{self, BoxStream},
 };
 
-pub use self::readiness::{InstallationNotActive, LedgerReadError, SessionEnded};
+pub use self::{
+	readiness::{InstallationNotActive, LedgerReadError, SessionEnded},
+	transferred_state::{
+		ApplyTransferError, ReadTransferError, TransferredHandoff, TransferredIndex,
+		TransferredLedger,
+	},
+};
 use self::readiness::require_active;
 use super::{
 	dao,

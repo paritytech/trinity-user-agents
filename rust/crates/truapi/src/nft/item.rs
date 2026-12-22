@@ -111,23 +111,23 @@ pub fn allocate_items_in(
 		Ok(slots) => slots,
 		Err(refused) => return Ok(Err(refused)),
 	};
-	let items = match derive_at(keys, slots) {
+	let items = match derive_keyed_slots(keys, slots) {
 		Ok(items) => items,
-		Err(refused) => return Ok(Err(refused)),
+		Err(error) => return Ok(Err(error.into())),
 	};
 	dao::insert_items(tx, &items)?;
 	Ok(Ok(items.into_iter().map(|(_, key)| key).collect()))
 }
 
 /// Each of `slots` with the key derived at it.
-fn derive_at(
+pub fn derive_keyed_slots(
 	keys: &dyn ItemKeyDeriver,
 	slots: Vec<ItemSlot>,
-) -> Result<Vec<(ItemSlot, ItemKey)>, AllocateItemsError> {
+) -> Result<Vec<(ItemSlot, ItemKey)>, AuthorityError> {
 	let derived = keys.derive_item_keys(&slots)?;
 	if derived.len() != slots.len() {
 		let reason = format!("derived {} keys for {} slots", derived.len(), slots.len());
-		return Err(AuthorityError::Unavailable { reason }.into());
+		return Err(AuthorityError::Unavailable { reason });
 	}
 	Ok(slots.into_iter().zip(derived).collect())
 }

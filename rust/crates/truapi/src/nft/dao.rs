@@ -1,10 +1,17 @@
 //! Queries over the NFT tables, one SQL constant and one function each.
 
+mod device_transfer;
+
 use std::{collections::HashMap, rc::Rc};
 
 use const_format::concatcp;
 use futures::stream::BoxStream;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Value};
+
+pub use device_transfer::{
+	count_live_transactions, handoffs, highest_indices, insert_missing_handoff, purses_except_main,
+	recorded_indices, upsert_received_purses,
+};
 
 use super::{
 	handoff::HandoffTag,
@@ -322,6 +329,17 @@ pub fn insert_handoff(
 	revision: Option<InstanceRevision>,
 	tag: &HandoffTag,
 ) -> Result<(), DbError> {
+	execute_handoff_insert(tx, INSERT_HANDOFF, key, revision, tag)
+}
+
+/// Runs `sql`, which records that `key` is handed off under `tag`.
+fn execute_handoff_insert(
+	tx: &Transaction<'_>,
+	sql: &str,
+	key: &ItemKey,
+	revision: Option<InstanceRevision>,
+	tag: &HandoffTag,
+) -> Result<(), DbError> {
 	let instance =
 		revision.map(|revision| i64::try_from(revision.instance).expect("instance ids fit in i64"));
 	let state_nonce =
@@ -329,7 +347,7 @@ pub fn insert_handoff(
 	let params = named_params! {
 		":key": key.0, ":tag": tag.0, ":instance": instance, ":state_nonce": state_nonce,
 	};
-	tx.prepare_cached(INSERT_HANDOFF)?.execute(params)?;
+	tx.prepare_cached(sql)?.execute(params)?;
 	Ok(())
 }
 

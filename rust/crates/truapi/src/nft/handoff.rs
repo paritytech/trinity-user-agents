@@ -21,6 +21,11 @@ use crate::{chain::StorageWatchError, runtime::AuthorityError, store::DbError};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffTag(pub Vec<u8>);
 
+uniffi::custom_type!(HandoffTag, Vec<u8>, {
+	lower: |tag| tag.0,
+	try_lift: |bytes| Ok(HandoffTag(bytes)),
+});
+
 /// Keys of one purse to hand off together under one tag.
 #[derive(Clone)]
 pub struct HandoffRequest {

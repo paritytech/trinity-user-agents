@@ -35,7 +35,10 @@ pub use item::{AllocateItemsError, PageRequest};
 pub use keys::{
 	ImportedItemKey, ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSigner, ItemSlot,
 };
-pub use ledger::{LedgerReadError, NftLedger, NftLedgerDeps};
+pub use ledger::{
+	ApplyTransferError, LedgerReadError, NftLedger, NftLedgerDeps, ReadTransferError,
+	TransferredLedger,
+};
 pub use operation::{
 	OperationKey, StartOperationError, TransferProgress, TransferRequest, TransferState,
 	TransferType,

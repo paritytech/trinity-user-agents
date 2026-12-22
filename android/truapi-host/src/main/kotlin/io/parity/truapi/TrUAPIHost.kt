@@ -162,6 +162,8 @@ import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ImageSource
 import uniffi.truapi.InstallationStatus
+import uniffi.truapi.CoreDeviceTransferBatch
+import uniffi.truapi.CoreDeviceTransferEntityKey
 import uniffi.truapi.chatRoomIconText
 
 /** Package metadata. */
@@ -1701,6 +1703,30 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     fun disconnect() {
         inner.disconnect()
     }
+
+    /**
+     * The core data [key] names, for the phone that replaces this one. The app
+     * may split a batch over several messages, purses first. Throws unless
+     * this phone reported [InstallationStatus.HandingOver].
+     */
+    @Throws(HostRejection::class)
+    suspend fun exportDeviceTransferData(key: CoreDeviceTransferEntityKey): CoreDeviceTransferBatch =
+        inner.exportDeviceTransferData(key)
+
+    /**
+     * Store core data received from the phone this one replaces, and return
+     * once it is saved. Storing the same batch again changes nothing. Throws
+     * while this phone is active or handing over, and without a session.
+     */
+    @Throws(HostRejection::class)
+    suspend fun applyDeviceTransferData(batch: CoreDeviceTransferBatch) = inner.applyDeviceTransferData(batch)
+
+    /**
+     * How many moves of NFTs are waiting to be sent or not final yet. A device
+     * transfer does not carry them, so warn the user first.
+     */
+    @Throws(HostRejection::class)
+    suspend fun nftMovesInFlight(): UInt = inner.nftMovesInFlight()
 
     /** Report the core database's SQLite version, schema version and file path. */
     @Throws(NativeCoreDatabaseException::class)

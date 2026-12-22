@@ -464,6 +464,9 @@ cfg_select! {
 		pub mod store;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod device_transfer;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		pub mod durable;
 
 		#[cfg(not(target_arch = "wasm32"))]

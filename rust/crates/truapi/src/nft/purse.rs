@@ -24,6 +24,11 @@ use crate::store::DbError;
 )]
 pub struct PurseId(pub u32);
 
+uniffi::custom_type!(PurseId, u32, {
+	lower: |id| id.0,
+	try_lift: |id| Ok(PurseId(id)),
+});
+
 /// No purse has this id.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("purse {} does not exist", .0.0)]
@@ -40,11 +45,16 @@ impl PurseId {
 /// tag. Layer 1 stores and matches tags but never reads their contents. The
 /// empty tag marks a purse no caller has claimed: the main purse, and purses
 /// recovered without metadata.
-#[derive(Clone, Default, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PurseTag(pub Vec<u8>);
 
+uniffi::custom_type!(PurseTag, Vec<u8>, {
+	lower: |tag| tag.0,
+	try_lift: |bytes| Ok(PurseTag(bytes)),
+});
+
 /// A stored purse.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PurseRecord {
 	/// Its id.
 	pub id: PurseId,
