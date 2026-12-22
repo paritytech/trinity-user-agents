@@ -56,7 +56,7 @@ enum StackChainsSourceError: Error {
 }
 
 private extension StackServices {
-    /// `chain` as the registry takes it. A chain without an `entry` has its role as its name, and no assets but those
+    /// `chain` as the registry takes it. A chain without an `entry` has its role as its name, and no assets but the one
     /// in `facts`.
     func remoteChain(
         _ chain: HostChain,
@@ -93,24 +93,21 @@ private extension StackServices {
 }
 
 private extension [RemoteAssetModel] {
-    /// These assets as the chain that holds them describes them. An asset in `facts` that is not among them is added.
+    /// These assets as the chain that holds them describes them. The payment asset is added when it is not among them.
     /// The native token is not, so a chain that lists none still shows none.
     func describing(_ facts: ChainFacts?) -> [RemoteAssetModel] {
-        guard let facts else {
-            return self
-        }
-        let held = facts.assets
-        let heldIds = Set(held.map { RemoteAssetModel.Id($0.assetId) })
-        let described = held.map { asset in
-            asset.remoteAsset(lookingLike: first { $0.assetId == RemoteAssetModel.Id(asset.assetId) })
-        }
-        let others = filter { !heldIds.contains($0.assetId) }.map { asset in
-            guard asset.assetId == AssetModel.utilityAssetId, let token = facts.nativeToken else {
+        let named = map { asset in
+            guard asset.assetId == AssetModel.utilityAssetId, let token = facts?.nativeToken else {
                 return asset
             }
             return asset.named(by: token)
         }
-        return others + described
+        guard let paymentAsset = facts?.paymentAsset else {
+            return named
+        }
+        let paymentAssetId = RemoteAssetModel.Id(paymentAsset.assetId)
+        let entry = first { $0.assetId == paymentAssetId }
+        return named.filter { $0.assetId != paymentAssetId } + [paymentAsset.remoteAsset(lookingLike: entry)]
     }
 }
 
