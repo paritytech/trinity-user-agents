@@ -276,7 +276,7 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
 - `PocketCollection` — `observeCards()` and user removal, backed by the collection the core keeps in its database
   (`CorePocketCardRepository` over the runtime's `pocketCards()`, `addPocketCard`, `removePocketCard` and
   `pocketCardFace`). One pinned card, Humanity on the personhood product, is pinned by the core itself on its stack's
-  network (`PrivilegedProducts.pinnedCards` reads it from the stack's `privilegedProducts()`) and has a bundled face in `AssetPinnedPocketCards`; added cards are stored with the face they were
+  network (`PrivilegedProducts.pinnedCards` reads it from the stack's `privilegedProducts()`) and has a bundled face in `AssetPinnedPocketCards`, a copy of the blueprint the Humanity worker draws first; added cards are stored with the face they were
   approved with. Balance and Scarcity are not pinned: the products behind them publish no Pocket cards, and the host
   already draws its own native cards for that ground. The core keeps the newest face of every card, pinned ones
   included, from each Pocket card render, so a card wears what its product last drew rather than the bundled
