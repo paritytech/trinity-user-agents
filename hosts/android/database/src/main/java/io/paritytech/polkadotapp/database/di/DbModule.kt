@@ -39,7 +39,6 @@ import io.paritytech.polkadotapp.database.dao.ScheduledProductNotificationDao
 import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
 import io.paritytech.polkadotapp.database.dao.SsoSessionDao
 import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
-import io.paritytech.polkadotapp.database.dao.TokenPriceDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
 import javax.inject.Singleton
 
@@ -71,10 +70,6 @@ class DbModule {
 
     @Provides
     @Singleton
-    fun provideTokenBalanceDao(appDatabase: AppDatabase) = appDatabase.tokenBalanceDao()
-
-    @Provides
-    @Singleton
     fun provideChatMessageDao(appDatabase: AppDatabase): ChatMessageDao =
         appDatabase.chatMessageDao()
 
@@ -90,10 +85,6 @@ class DbModule {
     @Provides
     @Singleton
     fun provideContactDeviceDao(appDatabase: AppDatabase): ContactDeviceDao = appDatabase.contactDeviceDao()
-
-    @Provides
-    @Singleton
-    fun provideTokenPriceDao(appDatabase: AppDatabase): TokenPriceDao = appDatabase.tokenPriceDao()
 
     @Provides
     @Singleton
