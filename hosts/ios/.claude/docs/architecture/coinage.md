@@ -77,7 +77,7 @@ installation's scan (`resetScans()`: cursors 0, unconfirmed) in `DeviceTransferF
 finalized after an earlier scan closed the cursor. On the old phone, Transfer counts unsettled incoming
 transfers, live coinage rows of the durability ledger and open product worker operations, and warns before continuing. A scan that could not read the chain ends the phase as `.failed`: no balance is
 offered for acceptance, the app's recovery state is `failed`, and the next launch scans again. Recovered
-coins keep their absolute index; rows the store already holds are never overwritten. The contract address is the `accountDataStore` contract of the Trinity stack copy the app started from (`StackServicesStore`).
+coins keep their absolute index; rows the store already holds are never overwritten. The contract address is the `accountDataStore` contract of the Trinity stack copy the app started from (`TrUAPIBundledStack.services`).
 
 ## Key Rules
 

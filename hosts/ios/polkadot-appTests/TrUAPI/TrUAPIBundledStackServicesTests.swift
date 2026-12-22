@@ -5,45 +5,19 @@ import TrUAPIHost
 
 @testable import polkadot_app
 
-struct StackServicesStoreTests {
-    /// Features such as Coinage capture the services when they start, so the store reads once per run and every runtime
-    /// checks its copy against that read.
+struct TrUAPIBundledStackServicesTests {
+    /// The failure is reported as a critical issue, since the log line never leaves the device. The issue carries the
+    /// error's type but not its text, which can hold the stack's URLs.
     @Test
-    func theServicesAreReadOncePerRun() {
-        let reads = CallCounter()
+    func aFailedReadGivesNoServicesAndIsReported() {
         let issues = RecordingIssueReporter()
-        let store = StackServicesStore(
-            read: {
-                reads.increment()
-                return Self.services
-            },
+        let launched = TrUAPIBundledStack.readServices(
+            { throw CoreRefusal() },
             logger: StubLogger(),
             issues: issues
         )
 
-        #expect([store.services(), store.services()] == [Self.services, Self.services])
-        #expect(reads.count == 1)
-        #expect(issues.reported.isEmpty)
-    }
-
-    /// A retry would read the same stack, so a failure is kept for the run. It is reported once as a critical issue,
-    /// since the log line never leaves the device. The issue carries the error's type but not its text, which can hold
-    /// the stack's URLs.
-    @Test
-    func aFailedReadGivesNoServicesForTheRunAndIsReportedOnce() {
-        let reads = CallCounter()
-        let issues = RecordingIssueReporter()
-        let unreadable = StackServicesStore(
-            read: {
-                reads.increment()
-                throw CoreRefusal()
-            },
-            logger: StubLogger(),
-            issues: issues
-        )
-
-        #expect([unreadable.services(), unreadable.services()] == [nil, nil])
-        #expect(reads.count == 1)
+        #expect(launched == nil)
         #expect(issues.reported.map(ReportedIssue.init) == [
             ReportedIssue(
                 flow: "trinity-stack",
@@ -60,13 +34,9 @@ struct StackServicesStoreTests {
     @Test(arguments: unreadableUrls)
     func aServiceUrlFoundationCannotReadGivesNoServices(services: StackServices, unreadable: String) {
         let issues = RecordingIssueReporter()
-        let store = StackServicesStore(
-            read: { services },
-            logger: StubLogger(),
-            issues: issues
-        )
+        let launched = TrUAPIBundledStack.readServices({ services }, logger: StubLogger(), issues: issues)
 
-        #expect(store.services() == nil)
+        #expect(launched == nil)
         #expect(issues.reported.map(ReportedIssue.init) == [
             ReportedIssue(
                 flow: "trinity-stack",
@@ -105,7 +75,7 @@ private extension ReportedIssue {
     }
 }
 
-private extension StackServicesStoreTests {
+private extension TrUAPIBundledStackServicesTests {
     static let services = StackServices(
         dub: "https://dub.example/",
         turn: "https://turn.example/",

@@ -2,14 +2,14 @@ import Foundation
 
 extension RootGate {
     struct StackServices: DecisionGate {
-        private let store: StackServicesStoreProtocol
+        private let launchedServicesReader: () -> LaunchedServices?
 
-        init(store: StackServicesStoreProtocol) {
-            self.store = store
+        init(launchedServicesReader: @escaping () -> LaunchedServices?) {
+            self.launchedServicesReader = launchedServicesReader
         }
 
         func evaluate() -> LaunchReadiness? {
-            store.services() == nil ? .missingStackServices : nil
+            launchedServicesReader() == nil ? .missingStackServices : nil
         }
     }
 }

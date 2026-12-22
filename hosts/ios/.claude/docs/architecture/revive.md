@@ -44,7 +44,7 @@ decode models (`ReviveDryRunResult`, `ReviveStorageDeposit`, `ReviveExecResult`,
    as it does for empty output.
 3. **`EvmAddress` at every contract seam.** Contract addresses, `Revive.call`'s `dest`, and H160s are
    `EvmAddress`. Because it is an alias, bytes that come from outside pass `EvmAddressFormat.validate`
-   at the boundary, as in `DotNsAbi.decodeResolver`. Addresses from the Trinity stack (`StackServicesStore`)
+   at the boundary, as in `DotNsAbi.decodeResolver`. Addresses from the Trinity stack (`TrUAPIBundledStack.services`)
    arrive from the core as 20-byte `Data`, which it builds from 20-byte arrays.
 4. **Both pallet-revive namings are live.** `Revive.call` takes `weight_limit` or `gas_limit`
    (`RevivePallet.weightLimitArgument(in:)`), and the dry run reports `weight_required` or `gas_required`

@@ -5,7 +5,7 @@ import TrUAPIHost
 extension AppConfig {
     enum KnownIPFS {
         static var main: URL {
-            StackServicesStore.shared.launchedServices().urls.ipfsGateway
+            TrUAPIBundledStack.services.urls.ipfsGateway
         }
     }
 
@@ -13,7 +13,7 @@ extension AppConfig {
         static let dotNsBrowse = "browse"
 
         static func config() -> DotNsConfig {
-            let launched = StackServicesStore.shared.launchedServices()
+            let launched = TrUAPIBundledStack.services
             return DotNsConfig(
                 contractsChainId: AppConfig.Chains.assethubChain,
                 resolverContractAddress: launched.services.dotnsContentResolver,

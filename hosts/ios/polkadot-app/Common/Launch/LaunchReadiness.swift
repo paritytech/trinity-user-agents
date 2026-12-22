@@ -10,12 +10,12 @@ enum LaunchReadiness: Equatable {
 extension SequentialDecisionResolver<LaunchReadiness> {
     static func launchReadiness(
         appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
-        stackServices: StackServicesStoreProtocol = StackServicesStore.shared
+        launchedServicesReader: @escaping () -> LaunchedServices? = { TrUAPIBundledStack.openedServices }
     ) -> Self {
         Self(
             gates: [
                 RootGate.RemoteConfig(appliedConfigReader: appliedConfigReader),
-                RootGate.StackServices(store: stackServices)
+                RootGate.StackServices(launchedServicesReader: launchedServicesReader)
             ],
             fallback: .ready
         )

@@ -1,6 +1,5 @@
 import Foundation
 import IssueMonitoring
-import os
 import TrUAPIHost
 
 /// The service URLs the app opens.
@@ -37,16 +36,16 @@ extension StackServicesError: ReportableError {
     var reportCode: String { "\(self)" }
 }
 
-protocol StackServicesStoreProtocol: AnyObject, Sendable {
-    /// The services of the stack the core starts from, or `nil` when the app cannot read them.
-    func services() -> StackServices?
+struct LaunchedServices {
+    let services: StackServices
+    let urls: StackServiceUrls
 }
 
-/// Reads `BundledStack.launchServices(databaseDirectory:)` once per launch and keeps the result, since features such as
-/// Coinage capture it when they start.
-final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable {
-    static let shared = StackServicesStore(
-        read: {
+extension TrUAPIBundledStack {
+    /// The services of the stack the core starts from, read on first use and kept for the run, since features such as
+    /// Coinage capture them when they start. `nil` when the app cannot read them.
+    static let openedServices: LaunchedServices? = readServices(
+        {
             let directory: String?
             do {
                 directory = try TrUAPIHostRuntimeProvider.coreDatabaseDirectory()
@@ -54,45 +53,26 @@ final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable 
                 Logger.shared.warning("[truapi] taking the services from the bundled stack: \(error)")
                 directory = nil
             }
-            return try TrUAPIBundledStack.load().launchServices(databaseDirectory: directory)
+            return try load().launchServices(databaseDirectory: directory)
         },
         logger: Logger.shared,
         issues: IssueReportingFacade.shared
     )
 
-    private let read: () throws -> StackServices
-    private let logger: LoggerProtocol
-    private let issues: IssueReporting
-    private let lock = OSAllocatedUnfairLock()
-    private lazy var launched: LaunchedServices? = readOnce()
-
-    init(read: @escaping () throws -> StackServices, logger: LoggerProtocol, issues: IssueReporting) {
-        self.read = read
-        self.logger = logger
-        self.issues = issues
-    }
-
-    func services() -> StackServices? {
-        lock.withLock { launched?.services }
-    }
-
-    /// ``services()`` and their URLs for code that runs after the launch checked them: `RootGate.StackServices` stops
-    /// the launch when they are `nil`, and `truapi-host stack verify --config` refuses a build whose stack lacks one.
-    func launchedServices() -> LaunchedServices {
-        guard let launched = lock.withLock({ self.launched }) else {
+    /// ``openedServices`` for code that runs after the launch checked them: `RootGate.StackServices` stops the launch
+    /// when they are `nil`, and `truapi-host stack verify --config` refuses a build whose stack lacks one.
+    static let services: LaunchedServices = {
+        guard let openedServices else {
             preconditionFailure("the launch stops before this when the stack's services are unreadable")
         }
-        return launched
-    }
-}
+        return openedServices
+    }()
 
-struct LaunchedServices {
-    let services: StackServices
-    let urls: StackServiceUrls
-}
-
-private extension StackServicesStore {
-    func readOnce() -> LaunchedServices? {
+    static func readServices(
+        _ read: () throws -> StackServices,
+        logger: LoggerProtocol,
+        issues: IssueReporting
+    ) -> LaunchedServices? {
         do {
             let services = try read()
             return try LaunchedServices(services: services, urls: StackServiceUrls(services))
