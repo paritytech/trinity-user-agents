@@ -76,8 +76,8 @@ final class StackServicesStore: StackServicesStoreProtocol, @unchecked Sendable 
         lock.withLock { launched?.services }
     }
 
-    /// ``services()`` and their URLs for code that runs after the launch checked them: `MissingLaunchInput` stops the
-    /// launch when they are `nil`, and `truapi-host stack verify --config` refuses a build whose stack lacks one.
+    /// ``services()`` and their URLs for code that runs after the launch checked them: `RootGate.StackServices` stops
+    /// the launch when they are `nil`, and `truapi-host stack verify --config` refuses a build whose stack lacks one.
     func launchedServices() -> LaunchedServices {
         guard let launched = lock.withLock({ self.launched }) else {
             preconditionFailure("the launch stops before this when the stack's services are unreadable")

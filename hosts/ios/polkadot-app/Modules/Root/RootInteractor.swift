@@ -52,13 +52,12 @@ final class RootInteractor {
     let initializer: AppSharedInitializing
     let logger: LoggerProtocol
     let resolver: any DecisionResolver<RootDestination>
+    let launchReadiness: any DecisionResolver<LaunchReadiness>
     let tokenManager: JWTTokenManaging
-    let stackServices: StackServicesStoreProtocol
 
     let remoteConfigManager: RemoteConfigManaging
     let productPrewarmer: ProductContentPrewarming
     let observer: RootSetupObserver
-    let appliedConfigReader: () -> RemoteAppConfig?
     let paymentAssetBranding: PaymentAssetBranding
     let coinagePrivacyConfigStore: CoinagePrivacyConfigStore
     let clock: any Clock<Duration>
@@ -78,12 +77,11 @@ final class RootInteractor {
         initializer: AppSharedInitializing,
         logger: LoggerProtocol,
         resolver: any DecisionResolver<RootDestination>,
+        launchReadiness: any DecisionResolver<LaunchReadiness>,
         tokenManager: JWTTokenManaging,
         remoteConfigManager: RemoteConfigManaging,
         productPrewarmer: ProductContentPrewarming,
         observer: RootSetupObserver,
-        stackServices: StackServicesStoreProtocol = StackServicesStore.shared,
-        appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         paymentAssetBranding: PaymentAssetBranding = .shared,
         coinagePrivacyConfigStore: CoinagePrivacyConfigStore = .shared,
         clock: any Clock<Duration> = ContinuousClock()
@@ -93,12 +91,11 @@ final class RootInteractor {
         self.initializer = initializer
         self.logger = logger
         self.resolver = resolver
+        self.launchReadiness = launchReadiness
         self.tokenManager = tokenManager
         self.remoteConfigManager = remoteConfigManager
         self.productPrewarmer = productPrewarmer
         self.observer = observer
-        self.stackServices = stackServices
-        self.appliedConfigReader = appliedConfigReader
         self.paymentAssetBranding = paymentAssetBranding
         self.coinagePrivacyConfigStore = coinagePrivacyConfigStore
         self.clock = clock
@@ -167,10 +164,10 @@ final class RootInteractor {
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
             // prove a config was applied.
-            switch MissingLaunchInput.first(appliedConfig: appliedConfigReader(), stackServices: stackServices) {
-            case .remoteConfig: return .configurationBroken
-            case .stackServices: return .stackServicesUnavailable
-            case nil: return .ready
+            switch try launchReadiness.resolve() {
+            case .missingRemoteConfig: return .configurationBroken
+            case .missingStackServices: return .stackServicesUnavailable
+            case .ready: return .ready
             }
         } catch RemoteConfigError.invalidConfig {
             return .configurationBroken

@@ -416,12 +416,14 @@ private extension RootInteractorSetupTests {
             initializer: initializer,
             logger: StubLogger(),
             resolver: MockDecisionResolver(),
+            launchReadiness: SequentialDecisionResolver.launchReadiness(
+                appliedConfigReader: appliedConfigReader,
+                stackServices: stackServices
+            ),
             tokenManager: MockJWTTokenManager(),
             remoteConfigManager: remoteConfigManager,
             productPrewarmer: MockProductContentPrewarmer(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
-            stackServices: stackServices,
-            appliedConfigReader: appliedConfigReader,
             clock: clock
         )
     }

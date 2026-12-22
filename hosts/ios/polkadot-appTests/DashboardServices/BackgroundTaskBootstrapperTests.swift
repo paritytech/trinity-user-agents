@@ -86,8 +86,10 @@ private extension BackgroundTaskBootstrapperTests {
                 initializer: initializer,
                 chainRegistryClosure: { chainRegistry },
                 remoteConfigManager: remoteConfigManager,
-                stackServices: StubStackServices(stackServices),
-                appliedConfigReader: { appliedConfig },
+                launchReadiness: SequentialDecisionResolver.launchReadiness(
+                    appliedConfigReader: { appliedConfig },
+                    stackServices: StubStackServices(stackServices)
+                ),
                 destinationResolver: MockDecisionResolver(destination: destination)
             ),
             clock: ContinuousClock(),
