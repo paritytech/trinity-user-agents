@@ -18,8 +18,6 @@ enum AppConfig {
             static let mainAsset: ChainAssetId = SupportedAssets.pusdPPL
         #endif
 
-        static let pgasAsset: ChainAssetId = SupportedAssets.pgasAH
-
         static var all: [ChainAssetId] {
             [mainAsset]
         }

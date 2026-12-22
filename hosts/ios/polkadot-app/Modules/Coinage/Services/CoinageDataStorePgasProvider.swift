@@ -6,45 +6,35 @@ import Coinage
 import Foundation
 import Individuality
 import Operation_iOS
+import StructuredConcurrency
 import SubstrateSdk
 
-enum CoinageDataStorePgasError: Error {
-    case pgasAssetUnavailable(ChainAssetId)
-}
-
-/// The transferable PGAS balance of the data store account, read the way the product sponsor reads it.
+/// The transferable PGAS balance of the data store account. Asset Hub's runtime names the asset PGAS is.
 final class CoinageDataStorePgasProvider: PGASBalanceProviding, @unchecked Sendable {
-    private let pgasChainAssetId: ChainAssetId
+    private let assetHubId: ChainModel.Id
     private let chainResource: ChainResourceProtocol
-    private let assetQueryTypeMaker: AssetQueryTypeMaking
     private let balanceService: BalanceQueryServicing
 
     init(
-        pgasChainAssetId: ChainAssetId = AppConfig.Assets.pgasAsset,
+        assetHubId: ChainModel.Id = AppConfig.Chains.assethubChain,
         chainResource: ChainResourceProtocol,
-        assetQueryTypeMaker: AssetQueryTypeMaking = AssetQueryTypeFactory(),
         balanceService: BalanceQueryServicing
     ) {
-        self.pgasChainAssetId = pgasChainAssetId
+        self.assetHubId = assetHubId
         self.chainResource = chainResource
-        self.assetQueryTypeMaker = assetQueryTypeMaker
         self.balanceService = balanceService
     }
 
     func transferableBalance(of accountId: AccountId) async throws -> BigUInt {
-        let chain = try chainResource.getChainInterfaceOrError(for: pgasChainAssetId.chainId)
-
-        guard
-            let chainAsset = chain.chainAssetInterface(for: pgasChainAssetId.assetId),
-            let queryType = assetQueryTypeMaker.deriveQueryType(chainAsset)
-        else {
-            throw CoinageDataStorePgasError.pgasAssetUnavailable(pgasChainAssetId)
-        }
+        let runtimeProvider = try chainResource.getRuntimeCodingServiceOrError(for: assetHubId)
+        let assetId: StringCodable<UInt32> = try await runtimeProvider.fetchConstant(
+            path: PGASPallet.Constants.pgasAssetId()
+        )
 
         return try await balanceService.queryBalance(
             for: accountId,
-            chainAssetId: pgasChainAssetId,
-            assetParams: queryType
+            chainAssetId: ChainAssetId(chainId: assetHubId, assetId: AssetModel.Id(assetId.wrappedValue)),
+            assetParams: .statemine(assetId: String(assetId.wrappedValue), palletName: nil)
         ).transferable
     }
 }

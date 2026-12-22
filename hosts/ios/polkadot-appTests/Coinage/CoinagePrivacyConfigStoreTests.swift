@@ -26,7 +26,7 @@ struct CoinagePrivacyConfigStoreTests {
         store.start()
         configs.send(
             RemoteAppConfig(
-                hasChains: true,
+                isFetched: true,
                 paymentAsset: nil,
                 appSharingUrl: nil,
                 coinagePrivacyConfig: fetchedPayload

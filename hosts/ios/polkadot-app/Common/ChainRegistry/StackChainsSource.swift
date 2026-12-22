@@ -1,5 +1,6 @@
 import Foundation
 import ChainRegistry
+import SubstrateSdk
 import SubstrateSdkExt
 import TrUAPIHost
 
@@ -7,24 +8,19 @@ protocol StackChainsSourceProtocol: AnyObject {
     func chains() async throws -> [RemoteChainModel]
 }
 
-/// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
-/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core read from
-/// the chain itself, its native token, its address prefix and the payment asset, replaces what the entry says of it.
+/// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. What a chain
+/// says of itself, its native token, its address prefix and the payment asset, comes from the core.
 final class StackChainsSource: StackChainsSourceProtocol {
-    // The facade holds the chain registry that holds this source.
-    private unowned let remoteConfig: RemoteConfigManaging
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
     private let chainCaches: StackChainCachesProtocol
 
-    /// `chainFacts` gives what the core read from the stack's chains, by chain id.
+    /// `chainFacts` gives what the stack's chains say of themselves, by chain id.
     init(
-        remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
         chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
         chainCaches: StackChainCachesProtocol
     ) {
-        self.remoteConfig = remoteConfig
         self.launchServices = launchServices
         self.chainFacts = chainFacts
         self.chainCaches = chainCaches
@@ -34,15 +30,8 @@ final class StackChainsSource: StackChainsSourceProtocol {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
-        let entries = try JSONDecoder().decode([RemoteChainModel].self, from: remoteConfig.syncedChainConfig())
         let facts = try chainFacts(services)
-        let chains = services.chains.map { chain in
-            services.remoteChain(
-                chain,
-                lookingLike: entries.first { $0.chainId == chain.chainId },
-                describedBy: facts[chain.chainId]
-            )
-        }
+        let chains = services.chains.map { services.remoteChain($0, describedBy: facts[$0.chainId]) }
 
         // The sync keeps the chains it has when this read fails, so drop the caches only once the chains are read, and
         // fail the read when the drop fails.
@@ -56,31 +45,25 @@ enum StackChainsSourceError: Error {
 }
 
 private extension StackServices {
-    /// `chain` as the registry takes it. A chain without an `entry` has its role as its name, and no assets but the one
-    /// in `facts`.
-    func remoteChain(
-        _ chain: HostChain,
-        lookingLike entry: RemoteChainModel?,
-        describedBy facts: ChainFacts?
-    ) -> RemoteChainModel {
+    /// `chain` as the registry takes it, with the assets `facts` names.
+    func remoteChain(_ chain: HostChain, describedBy facts: ChainFacts?) -> RemoteChainModel {
         let relayId = chains.map(\.chainId).first { $0 == AppConfig.Chains.relayChain }
         return RemoteChainModel(
             chainId: chain.chainId,
             parentId: chain.chainId == relayId ? nil : relayId,
-            name: entry?.name ?? chain.role,
-            assets: (entry?.assets ?? []).describing(facts),
+            name: chain.role,
+            assets: facts?.remoteAssets ?? [],
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             // Each app starts at a random node, so the apps on a stack spread over them.
             nodeSelectionStrategy: ChainModel.NodeSwitchStrategy.uniform.rawValue,
-            addressPrefix: facts?.addressPrefix ?? entry?.addressPrefix
-                ?? UInt16(SNAddressType.genericSubstrate.rawValue),
+            addressPrefix: facts?.addressPrefix ?? UInt16(SNAddressType.genericSubstrate.rawValue),
             genesisHash: chain.genesisHash.toHex(),
-            types: entry?.types,
-            icon: entry?.icon,
-            options: entry?.options,
+            types: nil,
+            icon: nil,
+            options: chain.syncOptions,
             externalApi: externalApi(of: chain),
-            explorers: entry?.explorers,
-            additional: entry?.additional
+            explorers: nil,
+            additional: chain.blockTime
         )
     }
 
@@ -93,57 +76,67 @@ private extension StackServices {
     }
 }
 
-private extension [RemoteAssetModel] {
-    /// These assets as the chain that holds them describes them. The payment asset is added when it is not among them.
-    /// The native token is not, so a chain that lists none still shows none.
-    func describing(_ facts: ChainFacts?) -> [RemoteAssetModel] {
-        let named = map { asset in
-            guard asset.assetId == AssetModel.utilityAssetId, let token = facts?.nativeToken else {
-                return asset
-            }
-            return asset.named(by: token)
-        }
-        guard let paymentAsset = facts?.paymentAsset else {
-            return named
-        }
-        let paymentAssetId = RemoteAssetModel.Id(paymentAsset.assetId)
-        let entry = first { $0.assetId == paymentAssetId }
-        return named.filter { $0.assetId != paymentAssetId } + [paymentAsset.remoteAsset(lookingLike: entry)]
+private extension HostChain {
+    /// The app's own features read these chains, so it keeps their runtime metadata. To any other chain of the stack it
+    /// keeps only a connection.
+    var syncOptions: [String]? {
+        let ownChains = [
+            AppConfig.Chains.peopleChain,
+            AppConfig.Chains.assethubChain,
+            AppConfig.Chains.bulletInChain
+        ]
+        return ownChains.contains(chainId) ? [RemoteOnlyChainOptions.fullSyncByDefault.rawValue] : nil
     }
+
+    /// How long a transaction stays valid is counted in blocks, and the chains' runtimes do not say how long theirs
+    /// take.
+    var blockTime: JSON? {
+        guard let target = ChainConnectionTarget.allCases.first(where: { $0.chainId == chainId }) else {
+            return nil
+        }
+        let milliseconds = UInt64(target.fallbackBlockTime / .milliseconds(1))
+        return .dictionaryValue(["defaultBlockTime": .unsignedIntValue(milliseconds)])
+    }
+}
+
+private extension ChainFacts {
+    /// The chain's native token and the payment asset, when the chain has them.
+    var remoteAssets: [RemoteAssetModel] {
+        let native = nativeToken.map {
+            RemoteAssetModel(assetId: AssetModel.utilityAssetId, token: $0, priceId: nil, type: nil, typeExtras: nil)
+        }
+        let payment = paymentAsset.map { asset in
+            RemoteAssetModel(
+                assetId: RemoteAssetModel.Id(asset.assetId),
+                token: asset.token,
+                priceId: Self.paymentAssetPriceId,
+                type: AssetType.statemine.rawValue,
+                typeExtras: .dictionaryValue([
+                    "assetId": .stringValue(asset.key),
+                    "palletName": .stringValue(asset.pallet)
+                ])
+            )
+        }
+        return [native, payment].compactMap { $0 }
+    }
+
+    /// The payment asset is a US dollar token without a price of its own on CoinGecko, so the app shows Tether's.
+    static let paymentAssetPriceId = "tether"
 }
 
 private extension RemoteAssetModel {
-    /// This asset with the symbol and decimals of `token`.
-    func named(by token: Token) -> RemoteAssetModel {
-        RemoteAssetModel(
+    init(assetId: Id, token: Token, priceId: String?, type: String?, typeExtras: JSON?) {
+        self.init(
             assetId: assetId,
-            icon: icon,
-            name: name,
+            icon: nil,
+            name: nil,
             symbol: token.symbol,
             precision: UInt16(token.decimals),
             priceId: priceId,
-            staking: staking,
+            staking: nil,
             type: type,
             typeExtras: typeExtras,
-            buyProviders: buyProviders
-        )
-    }
-}
-
-private extension HeldAsset {
-    /// This asset as the registry takes it, with the name, icon and price of its `entry`.
-    func remoteAsset(lookingLike entry: RemoteAssetModel?) -> RemoteAssetModel {
-        RemoteAssetModel(
-            assetId: RemoteAssetModel.Id(assetId),
-            icon: entry?.icon,
-            name: entry?.name,
-            symbol: token.symbol,
-            precision: UInt16(token.decimals),
-            priceId: entry?.priceId,
-            staking: entry?.staking,
-            type: AssetType.statemine.rawValue,
-            typeExtras: .dictionaryValue(["assetId": .stringValue(key), "palletName": .stringValue(pallet)]),
-            buyProviders: entry?.buyProviders
+            buyProviders: nil
         )
     }
 }

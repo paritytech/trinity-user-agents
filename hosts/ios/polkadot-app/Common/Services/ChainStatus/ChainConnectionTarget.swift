@@ -31,8 +31,8 @@ enum ChainConnectionTarget: CaseIterable {
         }
     }
 
-    /// Used until the registry has the chain: chains sync asynchronously, and `defaultBlockTime`
-    /// is optional in the remote config.
+    /// The block time the registry keeps for the chain, used until it has the chain, since chains
+    /// sync asynchronously.
     var fallbackBlockTime: Duration {
         switch self {
         case .chat,

@@ -67,7 +67,7 @@ struct TrUAPIBundledStackTests {
     func chainIdsByRoleMatchTheAssetChains() {
         #expect(
             [AppConfig.Chains.peopleChain, AppConfig.Chains.assethubChain]
-                == [AppConfig.Assets.mainAsset.chainId, AppConfig.Assets.pgasAsset.chainId]
+                == [AppConfig.Assets.mainAsset.chainId, SupportedAssets.pas.chainId]
         )
     }
 }

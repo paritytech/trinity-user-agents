@@ -6,8 +6,6 @@ import ChainRegistry
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
     var chainsToReturn: [RemoteChainModel] = []
-    /// Bytes `syncedChainConfig` returns in place of `chainsToReturn` as JSON.
-    var chainConfigToReturn: Data?
     var errorToThrow: Error?
     var collectiblesEnabled = false
     var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
@@ -16,7 +14,7 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     private let heldChainsRelease = AsyncStream<Void>.makeStream()
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
-        hasChains: true,
+        isFetched: true,
         paymentAsset: nil,
         appSharingUrl: nil,
         coinagePrivacyConfig: nil
@@ -42,10 +40,6 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
         txExtensionVersions
-    }
-
-    func syncedChainConfig() -> Data {
-        chainConfigToReturn ?? (try? JSONEncoder().encode(chainsToReturn)) ?? Data()
     }
 
     /// Holds the next `chains()` read until `releaseHeldChainsRead()`. The held read returns the chains listed when

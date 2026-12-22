@@ -385,7 +385,7 @@ private extension RootInteractorSetupTests {
         launchedServices: LaunchedServices? = .stub,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
-                hasChains: true,
+                isFetched: true,
                 paymentAsset: nil,
                 appSharingUrl: nil,
                 coinagePrivacyConfig: nil

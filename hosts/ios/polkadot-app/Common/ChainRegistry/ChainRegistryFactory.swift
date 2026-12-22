@@ -119,7 +119,6 @@ enum ChainRegistryFactory {
                 .createChainStorageItemRepository()
         )
         return StackChainsSource(
-            remoteConfig: FirebaseFacade.shared,
             launchServices: { TrUAPIBundledStack.openedServices?.services },
             chainFacts: {
                 try $0.chainFacts(

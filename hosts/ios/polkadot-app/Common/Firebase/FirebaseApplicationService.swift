@@ -69,10 +69,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         handleRemoteConfigStatus(status)
     }
 
-    func syncedChainConfig() -> Data {
-        remoteConfig[.chains].dataValue
-    }
-
     func syncedCollectiblesEnabled() -> Bool {
         flagValue(for: .collectiblesEnabled)
     }
@@ -90,7 +86,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     func syncedAppConfig() -> RemoteAppConfig {
         RemoteAppConfig(
-            hasChains: !remoteConfig[.chains].dataValue.isEmpty,
+            isFetched: !remoteConfig.allKeys(from: .remote).isEmpty,
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
@@ -293,7 +289,6 @@ extension FirebaseApplicationService: RemoteConfigFlagsManaging {
 // See README, "Centralised dependencies" (#414).
 private extension String {
     static let latestAppVersion = "latest_ios_version"
-    static let chains = "chains_v2"
     static let collectiblesEnabled = "collectibles_enabled"
     static let txExtensionVersions = "transaction_extension_versions"
     static let fundingConfig = "funding_config"

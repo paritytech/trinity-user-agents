@@ -4,8 +4,6 @@ import ChainRegistry
 
 protocol RemoteConfigManaging: AnyObject {
     func fetchRemoteConfigValues()
-    /// The app's chain list, `chains_v2`, as the JSON Remote Config holds it.
-    func syncedChainConfig() -> Data
     func syncedCollectiblesEnabled() -> Bool
 
     /// Per-chain transaction-extension version, keyed by chain id, from the standalone

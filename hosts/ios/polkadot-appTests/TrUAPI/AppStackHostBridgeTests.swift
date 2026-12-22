@@ -29,7 +29,7 @@ struct AppStackHostBridgeTests {
     }
 
     /// The chain sync takes the chain facts again only when it hears of the change, or the wallet keeps the payment
-    /// asset Remote Config lists until the next launch.
+    /// asset the build ships until the next launch.
     @Test
     func changedChainFactsReachTheChainSync() {
         let eventCenter = MockEventCenter()

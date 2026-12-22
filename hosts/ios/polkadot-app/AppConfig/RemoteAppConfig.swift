@@ -1,13 +1,13 @@
 import Foundation
 
 // Built from individual Firebase RemoteConfig keys:
-//   chains_v2, coinage_privacy_config, payment_asset_config { symbol, iconSquareUrl, iconWideUrl },
-//   app_sharing_url, funding_config { providers }, materials_enabled, app_update_minimum_build_ios,
+//   coinage_privacy_config, payment_asset_config { symbol, iconSquareUrl, iconWideUrl }, app_sharing_url,
+//   funding_config { providers }, materials_enabled, app_update_minimum_build_ios,
 //   app_update_latest_build_ios, app_update_url_ios
 // Each field nil (or empty) if the corresponding key is missing or empty.
 struct RemoteAppConfig {
-    /// Whether `chains_v2`, the app's chain list, is set.
-    let hasChains: Bool
+    /// Whether a fetch has given this install any values.
+    let isFetched: Bool
     /// The payment asset's symbol and logo URLs from the `payment_asset_config` remote object.
     let paymentAsset: PaymentAssetConfig?
     let appSharingUrl: URL?
@@ -55,8 +55,9 @@ extension AppUpdateBuilds {
 }
 
 extension RemoteAppConfig {
-    /// Only the chain list is required. Services and contracts come from `TrUAPIBundledStack`.
+    /// No key is required, but a new install waits for its first values, or its features would start without them.
+    /// Chains, services and contracts come from `TrUAPIBundledStack`.
     var isValid: Bool {
-        hasChains
+        isFetched
     }
 }

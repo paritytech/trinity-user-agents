@@ -70,10 +70,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
         scheduleRemoteFetch()
     }
 
-    func syncedChainConfig() -> Data {
-        firebaseService.syncedChainConfig()
-    }
-
     func syncedCollectiblesEnabled() -> Bool {
         firebaseService.syncedCollectiblesEnabled()
     }

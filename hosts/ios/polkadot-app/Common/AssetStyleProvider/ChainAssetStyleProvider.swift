@@ -43,22 +43,6 @@ extension ChainAssetStyleProvider: ChainAssetStyleProviding {
                     secondaryTextColor: .black100
                 )
         #endif
-        case SupportedAssets.usdt:
-            .init(
-                displayTitle: "USDT",
-                logo: .iconUsdt,
-                brandColor: .assetUSDT,
-                mainTextColor: .black100,
-                secondaryTextColor: .black100
-            )
-        case SupportedAssets.usdc:
-            .init(
-                displayTitle: "USDC",
-                logo: .iconUsdc,
-                brandColor: .assetUSDC,
-                mainTextColor: .black100,
-                secondaryTextColor: .black100
-            )
         case SupportedAssets.pas:
             .init(
                 displayTitle: "PAS",
