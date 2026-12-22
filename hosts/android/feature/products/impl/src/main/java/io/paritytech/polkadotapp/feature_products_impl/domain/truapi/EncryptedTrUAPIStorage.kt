@@ -95,16 +95,8 @@ class EncryptedHostCoreStorage private constructor(
         fun forRemoteConfig(preferences: Lazy<EncryptedPreferences>): NativeCoreStorage =
             EncryptedHostCoreStorage(preferences, Access.REMOTE_CONFIG)
 
-        fun forRuntime(preferences: EncryptedPreferences): HostCoreStorage {
-            val storage = EncryptedHostCoreStorage({ preferences }, Access.RUNTIME)
-            return object : HostCoreStorage {
-                override suspend fun read(key: ByteArray) = storage.read(key)
-
-                override suspend fun write(key: ByteArray, value: ByteArray) = storage.write(key, value)
-
-                override suspend fun clear(key: ByteArray) = storage.clear(key)
-            }
-        }
+        fun forRuntime(preferences: EncryptedPreferences): HostCoreStorage =
+            EncryptedHostCoreStorage({ preferences }, Access.RUNTIME)
     }
 }
 

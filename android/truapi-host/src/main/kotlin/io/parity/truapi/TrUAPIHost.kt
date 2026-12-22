@@ -78,6 +78,7 @@ import uniffi.truapi.HostCallbacks
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.NativeChatCallbacks
 import uniffi.truapi.NativeCoreDatabaseException
+import uniffi.truapi.NativeCoreStorage
 import uniffi.truapi.RecoveryException
 import uniffi.truapi.ImageException
 import uniffi.truapi.ImageReference
@@ -197,19 +198,10 @@ interface HostStorage {
 /**
  * Core-owned key-value storage the host backs with its own persistence. The
  * core writes auth session, pairing identity, and persisted permission
- * decisions here; [key] is a SCALE-encoded `CoreStorageKey`. Throws
- * [HostRejection] on failure.
+ * decisions here. Keys are SCALE-encoded `CoreStorageKey` values.
+ * Throw [HostRejection] on failure.
  */
-interface HostCoreStorage {
-    @Throws(HostRejection::class)
-    suspend fun read(key: ByteArray): ByteArray?
-
-    @Throws(HostRejection::class)
-    suspend fun write(key: ByteArray, value: ByteArray)
-
-    @Throws(HostRejection::class)
-    suspend fun clear(key: ByteArray)
-}
+typealias HostCoreStorage = NativeCoreStorage
 
 /**
  * Host-side callback bundle that the Rust core invokes for capabilities the
@@ -224,7 +216,7 @@ interface HostCoreStorage {
  * Embedders render the typed request values in their own UI, then report the
  * user's decision as a `PermissionDecision`.
  *
- * The Rust core invokes callbacks on its shared background bridge executor.
+ * Callbacks can run on the shared background bridge executor.
  * Suspend callbacks while waiting for a decision; blocking their thread stalls
  * other TrUAPI traffic. Synchronous callbacks must return promptly. Run UI work
  * on the main thread, for example with `withContext(Dispatchers.Main) { ... }`.
@@ -492,7 +484,10 @@ interface HostBridge {
     /** Product-scoped key-value storage for the Rust core. */
     val storage: HostStorage
 
-    /** Core-owned key-value storage for auth session / pairing identity / permission decisions. */
+    /**
+     * Host-wide storage for sessions, pairing and permissions. Return an existing
+     * backend without I/O or exceptions. The caller may be on the main thread.
+     */
     val coreStorage: HostCoreStorage
 }
 
@@ -809,14 +804,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         }
     }
 
-    override suspend fun coreStorageRead(key: ByteArray): ByteArray? =
-        withHostRejection { bridge.coreStorage.read(key) }
-
-    override suspend fun coreStorageWrite(key: ByteArray, value: ByteArray) =
-        withHostRejection { bridge.coreStorage.write(key, value) }
-
-    override suspend fun coreStorageClear(key: ByteArray) =
-        withHostRejection { bridge.coreStorage.clear(key) }
+    override fun coreStorage(): NativeCoreStorage = bridge.coreStorage
 
     override fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }

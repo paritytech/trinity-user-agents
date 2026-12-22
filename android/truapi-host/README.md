@@ -78,7 +78,7 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 
 - `HostBridge` - callback bundle the embedding app implements. Splits device permissions, remote permissions, navigation, push, feature support, action and permission confirmations, and both storage backends.
 - `HostStorage` - product-scoped read/write/clear/keys interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
-- `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). Its methods suspend, like `HostStorage`'s.
+- `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). It aliases `NativeCoreStorage`. Implement its three methods synchronously. Rust adapts them for the async runtime.
 - `LocalhostBridgeBootstrap` - supplies the private WebSocket endpoint to the container.
 - `ContainerScriptBundle` - loads the bundled browser container for installation at document start.
 - `TrUAPIHostRuntime` - process-owned runtime whose product executions share one authentication session. Open a connection per executable with `openAppExecution` or `openWidgetExecution`, which return a `TrUAPIProductExecution` holding its own token on the runtime's shared WS bridge, permission authorization and theme/preimage/chain notifications.
@@ -93,8 +93,8 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 ## Remote Config
 
 Open one `CoreRemoteConfigStore` before starting the runtime. In builds with a debug menu, call
-`CoreRemoteConfigStore.open(storage)` off the main thread. Supply a synchronous `NativeCoreStorage`
-over the same host-global backend as `HostCoreStorage`. Rust reads one map of device overrides
+`CoreRemoteConfigStore.open(storage)` off the main thread. Supply a `NativeCoreStorage`
+backed by the same host-wide preferences as `HostBridge.coreStorage`. Rust reads one map of device overrides
 from the `RemoteConfigOverrides` slot. An unreadable slot leaves Firebase values and defaults
 available. Build variants without a debug menu pass `storage = null` to skip storage and reject
 edits with `NativeRemoteConfigOverrideException.NotAccepted`.
@@ -372,18 +372,16 @@ An account id must be exactly 32 bytes. Anything else is rejected where the bind
 
 ## Example
 
-> **Threading:** the Rust core invokes every `HostBridge` callback on a
-> background thread it owns, never the UI thread. Marshal any UI work
-> (navigation, prompts, notifications, touching the `WebView`) onto the main
-> thread with `Handler(Looper.getMainLooper())` or a `Dispatchers.Main`
-> `CoroutineScope`. The `suspend` callbacks (`navigateTo`, `pushNotification`,
-> `devicePermission`, `remotePermission`, `featureSupported`,
-> `confirmUserAction`, `confirmPermission`, `lookupPreimage`) are awaited by the core, so an
-> implementation may suspend for as long as the user takes to decide (e.g.
-> `withContext(Dispatchers.Main)` around a prompt); other TrUAPI traffic keeps
-> flowing while you wait. The remaining callbacks (auth state, storage, core
-> storage, chain, theme, and `cancelNotification`) run inline on the dispatcher
-> thread and must return promptly without blocking.
+> **Threading.** The runtime and each product execution read `HostBridge.coreStorage`
+> once on the thread that creates them, which may be the UI thread. Return
+> an existing backend without I/O or exceptions. Rust adapts its synchronous
+> methods to the runtime's async storage interface. Product storage methods
+> remain suspending.
+>
+> Bridge callbacks can run on background threads. Use `Dispatchers.Main`
+> or a main-thread `Handler` for navigation, prompts and `WebView` access.
+> A suspending callback can wait for a user's decision. Synchronous callbacks
+> such as `authStateChanged` must return promptly.
 
 ```kt
 import android.os.Handler
@@ -430,9 +428,9 @@ class MyStorage : HostStorage {
 class MyCoreStorage : HostCoreStorage {
     private val map = HashMap<String, ByteArray>()
     private fun k(key: ByteArray) = key.joinToString("") { "%02x".format(it) }
-    override suspend fun read(key: ByteArray) = map[k(key)]
-    override suspend fun write(key: ByteArray, value: ByteArray) { map[k(key)] = value }
-    override suspend fun clear(key: ByteArray) { map.remove(k(key)) }
+    override fun read(key: ByteArray) = map[k(key)]
+    override fun write(key: ByteArray, value: ByteArray) { map[k(key)] = value }
+    override fun clear(key: ByteArray) { map.remove(k(key)) }
 }
 
 class MyBridge(private val webView: WebView) : HostBridge {

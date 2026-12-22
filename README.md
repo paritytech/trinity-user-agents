@@ -689,10 +689,11 @@ reads changes, including when you edit or clear an override. A factory
 reset waits for pending chain writes and rebuilds the list after the
 next valid fetch, even if the chain data is unchanged.
 
-Remote Config and the runtime share UserDefaults on iOS and
-EncryptedPreferences on Android. Rust saves all overrides in one slot
-and reads it synchronously through `NativeCoreStorage` before the runtime
-starts. Builds without a debug menu skip that slot and reject edits.
+Remote Config and the runtime use the same `NativeCoreStorage` interface
+over UserDefaults on iOS and EncryptedPreferences on Android. Rust adapts
+it to the runtime's async `CoreStorage` trait. Remote Config reads the
+override map synchronously before the runtime starts. Builds without a
+debug menu skip that slot and reject edits.
 Both debug menus refresh when a known key's Firebase value or override
 changes. Opening the list does not fetch values.
 

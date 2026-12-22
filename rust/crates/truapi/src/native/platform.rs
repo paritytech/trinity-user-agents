@@ -7,7 +7,7 @@ use std::sync::{
 use crate::{
 	markers,
 	platform::{
-		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
+		AuthPresenter, ChainProvider, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
 		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
 		ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest, StackFetcher,
@@ -19,7 +19,6 @@ use futures::{
 	channel::mpsc,
 	stream::{self, BoxStream, StreamExt},
 };
-use parity_scale_codec::Encode;
 use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
@@ -32,6 +31,7 @@ use crate::{
 };
 
 use super::{
+	NativeCoreStorage,
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
@@ -121,6 +121,8 @@ impl StackHost for StackCallbackHost {
 pub struct CallbackPlatform {
 	/// Host callbacks this execution was opened with.
 	pub callbacks: Arc<dyn HostCallbacks>,
+	/// Core storage for the user selected by this bridge.
+	pub core_storage: Arc<dyn NativeCoreStorage>,
 	/// Events scoped to this execution.
 	pub events: Arc<NativeEventBus>,
 	/// Storage changes are product-wide rather than per-execution: a worker
@@ -376,34 +378,17 @@ impl ProductStorage for CallbackPlatform {
 	}
 }
 
-#[async_trait::async_trait]
-impl CoreStorage for CallbackPlatform {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, v01::GenericError> {
-		self.callbacks
-			.core_storage_read(key.encode())
-			.await
-			.map_err(v01::GenericError::from)
+impl NativeCoreStorage for CallbackPlatform {
+	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		self.core_storage.read(key)
 	}
 
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
-		self.callbacks
-			.core_storage_write(key.encode(), value)
-			.await
-			.map_err(v01::GenericError::from)
+	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
+		self.core_storage.write(key, value)
 	}
 
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
-		self.callbacks
-			.core_storage_clear(key.encode())
-			.await
-			.map_err(v01::GenericError::from)
+	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		self.core_storage.clear(key)
 	}
 }
 

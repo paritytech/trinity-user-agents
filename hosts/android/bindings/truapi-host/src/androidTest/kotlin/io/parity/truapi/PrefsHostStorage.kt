@@ -33,14 +33,14 @@ class PrefsHostStorage(private val prefs: SharedPreferences) : HostStorage {
  * not be lost on process death; failures surface as the declared [HostRejection].
  */
 class PrefsHostCoreStorage(private val prefs: SharedPreferences) : HostCoreStorage {
-    override suspend fun read(key: ByteArray): ByteArray? =
+    override fun read(key: ByteArray): ByteArray? =
         decodeOrNull(prefs.getString(bytesToHex(key), null))
-    override suspend fun write(key: ByteArray, value: ByteArray) {
+    override fun write(key: ByteArray, value: ByteArray) {
         if (!prefs.edit().putString(bytesToHex(key), bytesToHex(value)).commit()) {
             throw HostRejection.Rejected("failed to persist core storage key")
         }
     }
-    override suspend fun clear(key: ByteArray) {
+    override fun clear(key: ByteArray) {
         if (!prefs.edit().remove(bytesToHex(key)).commit()) {
             throw HostRejection.Rejected("failed to clear core storage key")
         }

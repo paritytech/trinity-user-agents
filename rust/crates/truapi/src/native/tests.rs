@@ -173,6 +173,25 @@ impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
 	}
 }
 
+#[derive(Default)]
+struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
+
+impl NativeCoreStorage for TestCoreStorage {
+	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		Ok(self.0.lock().unwrap().get(&key).cloned())
+	}
+
+	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
+		self.0.lock().unwrap().insert(key, value);
+		Ok(())
+	}
+
+	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		self.0.lock().unwrap().remove(&key);
+		Ok(())
+	}
+}
+
 pub struct EventCallbacks {
 	pub logs: Mutex<Vec<(String, String)>>,
 	pub events: Mutex<Vec<(String, Vec<crate::logging::CoreAttribute>)>>,
@@ -223,7 +242,7 @@ pub struct EventCallbacks {
 	pub remote_permission_reply: Mutex<
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
-	pub core_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	pub core_storage: Arc<dyn NativeCoreStorage>,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -291,7 +310,7 @@ impl EventCallbacks {
 			os_refused: None,
 			remote_permission_result: Ok(PermissionDecision::Deny),
 			remote_permission_reply: Mutex::new(None),
-			core_storage: Mutex::default(),
+			core_storage: Arc::new(TestCoreStorage::default()),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -413,16 +432,8 @@ impl HostCallbacks for EventCallbacks {
 	fn auth_state_changed(&self, state: AuthState) {
 		self.auth_states.lock().expect("auth state mutex poisoned").push(state);
 	}
-	async fn core_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-		Ok(self.core_storage.lock().unwrap().get(&key).cloned())
-	}
-	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.lock().unwrap().insert(key, value);
-		Ok(())
-	}
-	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.lock().unwrap().remove(&key);
-		Ok(())
+	fn core_storage(&self) -> Arc<dyn NativeCoreStorage> {
+		self.core_storage.clone()
 	}
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
 		self.chain_connects
@@ -714,6 +725,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 	let events = Arc::new(NativeEventBus::default());
 	let platform = CallbackPlatform {
 		callbacks: callbacks.clone(),
+		core_storage: callbacks.core_storage(),
 		events: events.clone(),
 		storage_events: events.clone(),
 	};
@@ -2902,18 +2914,8 @@ fn start_ws_bridge_twice_returns_already_running() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		async fn core_storage_read(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		async fn core_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn core_storage_clear(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-			Ok(())
+		fn core_storage(&self) -> Arc<dyn NativeCoreStorage> {
+			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
 			Ok(None)
@@ -3096,18 +3098,8 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		async fn core_storage_read(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		async fn core_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn core_storage_clear(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-			Ok(())
+		fn core_storage(&self) -> Arc<dyn NativeCoreStorage> {
+			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
 			Ok(None)
@@ -3757,11 +3749,13 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 			PermissionDecision::AllowAlways,
 			PermissionDecision::Deny,
 		] {
+			let callbacks = Arc::new(EventCallbacks {
+				permission_confirmation_result: decision,
+				..EventCallbacks::new()
+			});
 			let platform = CallbackPlatform {
-				callbacks: Arc::new(EventCallbacks {
-					permission_confirmation_result: decision,
-					..EventCallbacks::new()
-				}),
+				core_storage: callbacks.core_storage(),
+				callbacks,
 				events: Arc::default(),
 				storage_events: Arc::default(),
 			};
@@ -5073,4 +5067,25 @@ fn privileged_products_are_named_under_the_stack_tld() {
 		.collect();
 	assert_eq!(product_ids, ["peopl.testnet", "dim2.testnet", "stash.testnet"]);
 	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
+}
+
+#[test]
+fn the_runtime_and_config_store_share_the_native_backend() {
+	use crate::CoreRemoteConfigValue;
+	use crate::platform::{CoreStorage, CoreStorageKey};
+
+	let (callbacks, _, platform) = event_platform();
+	let storage: Arc<dyn NativeCoreStorage> = callbacks.core_storage();
+	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let key = CoreStorageKey::RemoteConfigOverrides;
+
+	store.set_override(CoreRemoteConfig::MaterialsEnabled, CoreRemoteConfigValue::Bool(true)).unwrap();
+	futures::executor::block_on(async {
+		let saved = platform.read_core_storage(key.clone()).await.unwrap().unwrap();
+		storage.clear_core_storage(key.clone()).await.unwrap();
+		assert_eq!(platform.read_core_storage(key.clone()).await.unwrap(), None);
+		platform.write_core_storage(key, saved).await.unwrap();
+	});
+	let reopened = CoreRemoteConfigStore::open(Some(storage));
+	assert_eq!(reopened.value(CoreRemoteConfig::MaterialsEnabled), CoreRemoteConfigValue::Bool(true));
 }

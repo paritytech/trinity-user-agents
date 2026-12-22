@@ -228,9 +228,10 @@ host would promise a chain `chainConnect` then refuses.
 `EncryptedHostStorage` scopes each product's data to that product.
 `EncryptedHostCoreStorage` keeps auth, pairing, permissions and debug overrides
 in the host-wide `truapi/core` namespace. Both use encrypted preferences.
-The `forRuntime` adapter exposes suspend methods and checks writes by reading
-the value back. `forRemoteConfig` requires a disk commit for writes and clears.
-It reports a read failure if a stored value cannot be decoded, so an edit
+Rust adapts the synchronous `EncryptedHostCoreStorage` backend to the
+runtime's async storage API. `forRuntime` checks writes by reading the value
+back. `forRemoteConfig` requires a disk commit for writes and clears and
+reports a read failure if a stored value cannot be decoded, so an edit
 cannot overwrite other overrides. The `Prefs*` pair in the binding's
 `androidTest` source set is the diagnostics test double.
 

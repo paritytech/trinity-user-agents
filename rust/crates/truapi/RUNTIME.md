@@ -523,11 +523,12 @@ the Firebase value behind an override. The signal carries no values. Several
 changes can share one signal, so the list reads `states()` again.
 
 Debug builds pass the host's core storage to `CoreRemoteConfigStore::open`.
-The synchronous `NativeCoreStorage` callbacks expose read, write and clear
-before the runtime and its asynchronous callbacks exist. They use the same
-host-global storage as the runtime. iOS uses UserDefaults and Android uses
-EncryptedPreferences. Builds without a debug menu pass `None`, skip storage
-and reject edits.
+Each native bridge supplies its `NativeCoreStorage` backend once. Rust
+implements async `CoreStorage` for these synchronous backends. During a
+storage call the native executor can hand other tasks to another worker.
+Remote Config calls the same interface directly before startup. iOS uses
+UserDefaults and Android uses EncryptedPreferences. Builds without a debug
+menu pass `None`, skip override storage and reject edits.
 
 Rust stores a SCALE-encoded map of key names to strings under
 `CoreStorageKey::RemoteConfigOverrides`. Only overrides go in this slot.

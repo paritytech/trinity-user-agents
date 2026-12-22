@@ -177,6 +177,7 @@ impl NativeTrUApiHostRuntime {
 		let events = Arc::new(NativeEventBus::default());
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: events.clone(),
 		});
@@ -260,6 +261,7 @@ impl NativeTrUApiHostRuntime {
 		let events = Arc::new(NativeEventBus::default());
 		let callback_platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
 		});

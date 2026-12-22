@@ -658,18 +658,15 @@ An account id must be exactly 32 bytes. Anything else is rejected where the bind
 
 ## Example
 
-> **Threading:** the Rust core invokes every `HostCallbacks` method on a
-> background thread it owns, never the main thread. Hop to the main thread
-> (`MainActor` / `DispatchQueue.main`) before touching UIKit, WebKit, or the
-> `WKWebView`. The `async` callbacks (`navigateTo`, `pushNotification`,
-> `devicePermission`, `remotePermission`, `featureSupported`,
-> `confirmUserAction`, `confirmPermission`, `lookupPreimage`) are awaited by the core, so an
-> implementation may suspend for as long as the user takes to decide (e.g.
-> `await MainActor.run { ... }` or an `withCheckedContinuation` around a
-> prompt); other TrUAPI traffic keeps flowing while you wait. The remaining
-> sync callbacks (auth state, storage, core storage, chain, theme,
-> `cancelNotification`) run inline on the dispatcher thread and must return
-> promptly without blocking.
+> **Threading.** The runtime and each product execution read `HostBridge.coreStorage`
+> once on the thread that creates them, which may be the main thread. Return
+> an existing backend without doing I/O. Rust adapts its synchronous methods
+> to the runtime's async storage interface.
+>
+> Bridge callbacks can run on background threads. Use `MainActor` or
+> `DispatchQueue.main` before touching UIKit or WebKit. An async callback
+> can suspend while a prompt is open. Synchronous callbacks such as
+> `authStateChanged` must return promptly.
 
 ```swift
 import Foundation

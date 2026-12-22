@@ -58,7 +58,7 @@ public typealias HostCoreStorageBackend = NativeCoreStorage
 ///   * ``remotePermission(product:request:)`` handles per-product capability
 ///     bundles.
 ///
-/// The Rust core invokes callbacks on its shared background bridge executor.
+/// Callbacks can run on the shared background bridge executor.
 /// Async callbacks must suspend while waiting for a decision; blocking their
 /// thread stalls other TrUAPI traffic. Synchronous callbacks must return promptly.
 /// Run UI work on the main actor, for example with `await MainActor.run { ... }`.
@@ -241,8 +241,8 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Scoped key-value storage for the Rust core.
     var storage: HostStorageBackend { get }
 
-    /// Core-owned host-private storage for auth session, pairing identity,
-    /// and persisted permission decisions.
+    /// Host-wide storage for sessions, pairing and permissions. Return an
+    /// existing backend without I/O. The caller may be on the main thread.
     var coreStorage: HostCoreStorageBackend { get }
 
 }
@@ -1097,22 +1097,8 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.authStateChanged(state: state)
     }
 
-    func coreStorageRead(key: Data) throws -> Data? {
-        try withHostRejection {
-            try bridge.coreStorage.read(key: key)
-        }
-    }
-
-    func coreStorageWrite(key: Data, value: Data) throws {
-        try withHostRejection {
-            try bridge.coreStorage.write(key: key, value: value)
-        }
-    }
-
-    func coreStorageClear(key: Data) throws {
-        try withHostRejection {
-            try bridge.coreStorage.clear(key: key)
-        }
+    func coreStorage() -> NativeCoreStorage {
+        bridge.coreStorage
     }
 
     func chainConnect(genesisHash: Data) throws -> UInt32? {
