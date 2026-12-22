@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use parity_scale_codec::{Decode, Encode, Input};
 
 use super::{
-	StackServices, address_prefix::AddressPrefix, chain_property::ChainProperty,
-	native_token::NativeToken, payment_asset_reads::PaymentAssetChains,
+	StackServices, address_prefix::AddressPrefix, native_token::NativeToken,
+	payment_asset_reads::PaymentAssetChains,
 };
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
@@ -65,7 +65,8 @@ pub struct ChainFacts {
 	/// [`Token`]'s limits.
 	pub native_token: Option<Token>,
 	/// The prefix of the chain's SS58 addresses, as its runtime declares it.
-	/// `None` until the core has read it, and when the runtime declares none.
+	/// `None` until the core has read it, and when the runtime declares none
+	/// SS58 can hold.
 	pub address_prefix: Option<u16>,
 	/// The stack's payment asset, on the chain that issues it and on the chain
 	/// that runs Coinage. `None` on the others, and until the core has read it.
@@ -98,6 +99,8 @@ impl StackServices {
 		&self,
 		db: &Db,
 	) -> Result<HashMap<String, ChainFacts>, DbError> {
+		use super::chain_property::ChainProperty;
+
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
 		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().native_token = Some(token.into());
