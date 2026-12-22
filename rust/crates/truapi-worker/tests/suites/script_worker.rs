@@ -11,8 +11,8 @@ use std::{
 
 use tempfile::TempDir;
 use truapi_worker::{
-	HttpFailure, HttpRequest, HttpResponse, LogLevel, RequestAnswer, ScriptWorker, StartError,
-	TimeSettings, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
+	EngineUsage, HttpFailure, HttpRequest, HttpResponse, LogLevel, RequestAnswer, ScriptWorker,
+	StartError, TimeSettings, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
 };
 
 /// How long a test waits for a worker that should report. Only a hang runs into it.
@@ -23,6 +23,7 @@ struct RecordingHost {
 	frames: mpsc::Sender<Vec<u8>>,
 	logs: mpsc::Sender<(LogLevel, String)>,
 	requests: mpsc::Sender<(HttpRequest, RequestAnswer)>,
+	usages: mpsc::Sender<EngineUsage>,
 	stops: mpsc::Sender<WorkerStop>,
 }
 
@@ -43,6 +44,10 @@ impl WorkerHost for RecordingHost {
 		let _ = self.requests.send((request, answer));
 	}
 
+	fn used(&self, usage: EngineUsage) {
+		let _ = self.usages.send(usage);
+	}
+
 	fn stopped(&self, reason: WorkerStop) {
 		let _ = self.stops.send(reason);
 	}
@@ -54,6 +59,7 @@ pub struct Running {
 	frames: mpsc::Receiver<Vec<u8>>,
 	logs: mpsc::Receiver<(LogLevel, String)>,
 	requests: mpsc::Receiver<(HttpRequest, RequestAnswer)>,
+	usages: mpsc::Receiver<EngineUsage>,
 	stops: mpsc::Receiver<WorkerStop>,
 	_folder: TempDir,
 }
@@ -63,12 +69,18 @@ impl Running {
 		self.frames.recv_timeout(WAIT).expect("a frame from the worker")
 	}
 
-	fn next_report(&self) -> String {
+	pub fn next_report(&self) -> String {
 		String::from_utf8(self.next_frame()).expect("a UTF-8 report")
 	}
 
 	fn next_request(&self) -> (HttpRequest, RequestAnswer) {
 		self.requests.recv_timeout(WAIT).expect("a request from the worker")
+	}
+
+	/// Stop the worker and return every usage reading it reported.
+	pub fn into_usages(self) -> Vec<EngineUsage> {
+		drop(self.worker);
+		self.usages.iter().collect()
 	}
 
 	pub fn stop_reason(&self) -> WorkerStop {
@@ -107,6 +119,7 @@ fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 	let (frames, frames_received) = mpsc::channel();
 	let (logs, logs_received) = mpsc::channel();
 	let (requests, requests_received) = mpsc::channel();
+	let (usages, usages_received) = mpsc::channel();
 	let (stops, stops_received) = mpsc::channel();
 	let worker = crate::start_worker(
 		WorkerScript {
@@ -115,7 +128,7 @@ fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 			time: device_time(),
 		},
 		limits,
-		RecordingHost { starts, frames, logs, requests, stops },
+		RecordingHost { starts, frames, logs, requests, usages, stops },
 	)
 	.expect("start the worker thread");
 	Running {
@@ -124,13 +137,14 @@ fn run_in(folder: TempDir, root: &Path, limits: WorkerLimits) -> Running {
 		frames: frames_received,
 		logs: logs_received,
 		requests: requests_received,
+		usages: usages_received,
 		stops: stops_received,
 		_folder: folder,
 	}
 }
 
 /// Send `text` as a frame of UTF-8 bytes, for checks reported from JavaScript.
-const REPORT: &str = r#"
+pub const REPORT: &str = r#"
 export const report = (text) => __HOST_API_TRANSPORT__.postMessage(new TextEncoder().encode(String(text)));
 "#;
 
@@ -509,6 +523,8 @@ fn time_a_turn_spends_blocked_does_not_count_against_its_budget() {
 		}
 
 		fn start_request(&self, _request: HttpRequest, _answer: RequestAnswer) {}
+
+		fn used(&self, _usage: EngineUsage) {}
 
 		fn stopped(&self, reason: WorkerStop) {
 			let _ = self.outcome.send(Some(reason));

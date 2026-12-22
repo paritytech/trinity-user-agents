@@ -237,8 +237,26 @@ sandbox* truapi_worker_sandbox_new(void* context, uint64_t max_pages) {
   wasm2c_guest_instantiate(&instance->guest, &instance->host,
                            (struct w2c_wasi__snapshot__preview1*)&instance->host);
   w2c_guest_memory(&instance->guest)->max_pages = max_pages;
+  truapi_worker_sandbox_deepest_call = 0;
   leave(WASM_RT_TRAP_NONE);
   return instance;
+}
+
+_Thread_local uint32_t truapi_worker_sandbox_deepest_call;
+
+// The most bytes the guest's memory has had, which is what it has now: a wasm
+// memory never shrinks.
+uint64_t truapi_worker_sandbox_memory_bytes(sandbox* instance) {
+  return w2c_guest_memory(&instance->guest)->size;
+}
+
+// The deepest the guest's calls have nested on this thread.
+uint32_t truapi_worker_sandbox_deepest_call_depth(void) {
+  return truapi_worker_sandbox_deepest_call;
+}
+
+uint32_t truapi_worker_sandbox_max_call_depth(void) {
+  return TRUAPI_WORKER_SANDBOX_MAX_CALL_DEPTH;
 }
 
 void truapi_worker_sandbox_free(sandbox* instance) {

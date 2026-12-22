@@ -26,9 +26,11 @@ mod linked;
 mod sandbox;
 mod script_worker;
 mod session;
+mod usage;
 
 pub use script_worker::{ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
 pub use session::RequestAnswer;
 pub use truapi_worker_guest::{
 	HttpFailure, HttpRequest, HttpResponse, LogLevel, StartError, TimeSettings,
 };
+pub use usage::EngineUsage;

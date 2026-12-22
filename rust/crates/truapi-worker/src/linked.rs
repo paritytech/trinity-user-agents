@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use truapi_worker_guest::{Guest, GuestHost, GuestLimits, HttpFailure, HttpResponse, TimeSettings};
 
-use crate::{Trap, WorkerStop, session::GuestEngine};
+use crate::{Trap, WorkerStop, session::GuestEngine, usage::EngineUsage};
 
 /// QuickJS linked into this process never traps: a fault in it is a fault of the process.
 impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
@@ -38,5 +38,10 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
 	) -> Result<(), Trap> {
 		Guest::complete_request(self, id, outcome);
 		Ok(())
+	}
+
+	/// The process bounds this engine, and it measures nothing of its own.
+	fn usage(&self) -> Option<EngineUsage> {
+		None
 	}
 }

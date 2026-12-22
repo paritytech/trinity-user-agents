@@ -29,3 +29,43 @@ fn a_script_that_recurses_without_end_ends_its_worker_with_a_trap() {
 
 	assert_eq!(running.stop_reason(), WorkerStop::Trapped(Trap::StackExhausted));
 }
+
+/// The limits on a worker's memory and on the nesting of its calls are set from what
+/// workers reach, so the readings have to follow what the script did. The module
+/// starts with under 5 MiB, and an idle turn nests under 200 calls.
+#[test]
+fn a_worker_reports_how_far_its_memory_grew_and_how_deep_its_calls_nested() {
+	let running = script_worker::run(
+		&[
+			("report.js", script_worker::REPORT),
+			(
+				"worker.js",
+				r#"
+				import { report } from "./report.js";
+				const dive = (left) => (left === 0 ? 0 : dive(left - 1) + 1);
+				setTimeout(() => {
+					dive(1000);
+					globalThis.kept = new Uint8Array(4 << 20).fill(1);
+					report("grown");
+				}, 0);
+				"#,
+			),
+		],
+		script_worker::limits(),
+	);
+	assert_eq!(running.next_report(), "grown");
+
+	let readings = running.into_usages();
+
+	let last = readings[readings.len() - 1];
+	assert_eq!(
+		(
+			(1000..1200).contains(&last.deepest_call),
+			last.call_limit,
+			last.memory_bytes >= 8 << 20,
+			last.memory_limit_bytes,
+		),
+		(true, 8000, true, 40 << 20),
+		"the readings were {readings:?}"
+	);
+}

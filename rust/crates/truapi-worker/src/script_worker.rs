@@ -15,7 +15,10 @@ use derive_more::Display;
 
 use truapi_worker_guest::{HttpRequest, LogLevel, StartError, TimeSettings};
 
-use crate::session::{self, Command, GuestEngine, RequestAnswer, Session};
+use crate::{
+	session::{self, Command, GuestEngine, RequestAnswer, Session},
+	usage::EngineUsage,
+};
 
 /// What to run.
 pub struct WorkerScript {
@@ -112,6 +115,11 @@ pub trait WorkerHost: Send + 'static {
 	/// its outcome in the end, also one whose host never responds, because a script
 	/// may have only so many unanswered.
 	fn start_request(&self, request: HttpRequest, answer: RequestAnswer);
+
+	/// The worker's memory or the nesting of its calls grew a step, on an engine that
+	/// measures them. The worker calls this once more before [`Self::stopped`] with what
+	/// it reached, if that is more than it last reported.
+	fn used(&self, usage: EngineUsage);
 
 	/// The worker ended. The worker calls this once and calls nothing after it.
 	fn stopped(&self, reason: WorkerStop);

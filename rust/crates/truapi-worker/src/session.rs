@@ -17,8 +17,11 @@ use truapi_worker_guest::{
 };
 
 use crate::{
-	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,
-	cpu_time::thread_cpu_time, script_worker::Signals,
+	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
+	archive::Archive,
+	cpu_time::thread_cpu_time,
+	script_worker::Signals,
+	usage::{EngineUsage, UsageReport},
 };
 
 /// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
@@ -74,6 +77,10 @@ pub trait GuestEngine<G: GuestHost>: Sized {
 		id: u32,
 		outcome: Result<HttpResponse, HttpFailure>,
 	) -> Result<(), Trap>;
+
+	/// What the guest has used of this engine's bounds, if the engine measures it. Safe
+	/// to ask after a trap.
+	fn usage(&self) -> Option<EngineUsage>;
 }
 
 /// Where the outcome of one request goes. Dropping it fails the request.
@@ -134,6 +141,7 @@ pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 		budget: limits.turn_budget,
 		cpu_deadline: Cell::new(None),
 		over_budget: Cell::new(false),
+		usage: RefCell::default(),
 		signals,
 	});
 	let reason = session.clone().serve::<E>(script, limits.heap_bytes, commands);
@@ -154,6 +162,7 @@ pub struct Session<H> {
 	/// The thread's CPU time at which the current turn is over its budget.
 	cpu_deadline: Cell<Option<Duration>>,
 	over_budget: Cell<bool>,
+	usage: RefCell<UsageReport>,
 	signals: Arc<Signals>,
 }
 
@@ -175,10 +184,26 @@ impl<H: WorkerHost> Session<H> {
 			Err(reason) => return reason,
 		};
 		self.host.started();
+		let reason = self.serve_commands(&guest, commands);
+		if let Some(usage) = guest.usage().and_then(|usage| self.usage.borrow_mut().last(usage)) {
+			self.host.used(usage);
+		}
+		reason
+	}
 
+	/// Serve timers, frames and request outcomes until the worker must end.
+	fn serve_commands<E: GuestEngine<Self>>(
+		&self,
+		guest: &E,
+		commands: &mpsc::Receiver<Command>,
+	) -> WorkerStop {
 		loop {
-			if let Err(reason) = self.fire_due_timers(&guest) {
+			if let Err(reason) = self.fire_due_timers(guest) {
 				return reason;
+			}
+			let grown = guest.usage().and_then(|usage| self.usage.borrow_mut().grown(usage));
+			if let Some(usage) = grown {
+				self.host.used(usage);
 			}
 			// The session holds a sender for request outcomes, so the queue never
 			// disconnects, and an owner that goes away stops the worker through `Signals`.

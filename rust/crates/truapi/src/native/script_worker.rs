@@ -20,7 +20,7 @@ use std::{
 };
 
 use truapi_worker::{
-	HttpFailure, HttpRequest, LogLevel, RequestAnswer, ScriptWorker, TimeSettings, WorkerHost,
+	EngineUsage, HttpFailure, HttpRequest, LogLevel, RequestAnswer, ScriptWorker, TimeSettings, WorkerHost,
 	WorkerLimits, WorkerScript, WorkerStop,
 };
 
@@ -323,6 +323,14 @@ impl WorkerHost for ScriptHost {
 				requests::fetch(allowed, &*http_client, request, MAX_REQUEST_BODY_BYTES).await;
 			answer.complete(outcome.map_err(|error| HttpFailure(error.to_string())));
 		});
+	}
+
+	fn used(&self, usage: EngineUsage) {
+		tracing::info!(
+			target: markers::WORKER_SCRIPT_LOG.target,
+			product = %self.product_id(),
+			"{usage}"
+		);
 	}
 
 	fn stopped(&self, reason: WorkerStop) {

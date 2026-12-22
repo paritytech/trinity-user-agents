@@ -15,7 +15,7 @@ use truapi_worker_guest::{
 };
 use truapi_worker_module::abi;
 
-use crate::{Trap, WorkerStop, session::GuestEngine};
+use crate::{Trap, WorkerStop, session::GuestEngine, usage::EngineUsage};
 
 /// Bytes in one page of wasm memory.
 const PAGE_BYTES: u64 = 64 << 10;
@@ -37,6 +37,9 @@ unsafe extern "C" {
 	fn truapi_worker_sandbox_init();
 	fn truapi_worker_sandbox_new(context: *const c_void, max_pages: u64) -> *mut Instance;
 	fn truapi_worker_sandbox_free(instance: *mut Instance);
+	fn truapi_worker_sandbox_memory_bytes(instance: *mut Instance) -> u64;
+	fn truapi_worker_sandbox_deepest_call_depth() -> u32;
+	fn truapi_worker_sandbox_max_call_depth() -> u32;
 	fn truapi_worker_sandbox_start(
 		instance: *mut Instance,
 		heap_bytes: u32,
@@ -69,6 +72,7 @@ struct Context {
 /// A started guest in its own wasm memory.
 pub struct Sandbox {
 	instance: NonNull<Instance>,
+	memory_limit_bytes: u64,
 	/// What the instance's imports reach. The instance holds its address.
 	context: Rc<Context>,
 }
@@ -108,7 +112,7 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 			let reason = "the sandbox could not be created".to_string();
 			WorkerStop::StartFailed(StartError::Engine(reason))
 		})?;
-		let sandbox = Self { instance, context };
+		let sandbox = Self { instance, memory_limit_bytes: max_pages * PAGE_BYTES, context };
 
 		let mut outcome = abi::START_ENGINE;
 		// SAFETY: the instance is live, `entry`, the time zone and `outcome` outlive the
@@ -169,6 +173,19 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 			)
 		};
 		Trap::from_code(trap).map_or(Ok(()), Err)
+	}
+
+	fn usage(&self) -> Option<EngineUsage> {
+		// SAFETY: the instance is live, and the worker's thread is the one that runs it.
+		let (memory_bytes, deepest_call, call_limit) = unsafe {
+			(
+				truapi_worker_sandbox_memory_bytes(self.instance.as_ptr()),
+				truapi_worker_sandbox_deepest_call_depth(),
+				truapi_worker_sandbox_max_call_depth(),
+			)
+		};
+		let memory_limit_bytes = self.memory_limit_bytes;
+		Some(EngineUsage { memory_bytes, memory_limit_bytes, deepest_call, call_limit })
 	}
 }
 

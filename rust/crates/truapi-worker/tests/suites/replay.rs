@@ -10,8 +10,8 @@
 use std::{fs, path::Path, sync::mpsc, time::Duration};
 
 use truapi_worker::{
-	HttpRequest, LogLevel, RequestAnswer, TimeSettings, WorkerHost, WorkerLimits, WorkerScript,
-	WorkerStop,
+	EngineUsage, HttpRequest, LogLevel, RequestAnswer, TimeSettings, WorkerHost, WorkerLimits,
+	WorkerScript, WorkerStop,
 };
 
 /// How long the test waits for a frame the worker should send. Only a hang runs into it.
@@ -97,6 +97,8 @@ impl WorkerHost for ReplayHost {
 	}
 
 	fn start_request(&self, _request: HttpRequest, _answer: RequestAnswer) {}
+
+	fn used(&self, _usage: EngineUsage) {}
 
 	fn stopped(&self, reason: WorkerStop) {
 		let _ = self.stops.send(reason);
