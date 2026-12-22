@@ -21,7 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RealRecoverUsernameUseCaseTest {
-    private val knownChains = KnownChains(people = "", assetHub = ASSET_HUB_ID, bulletIn = "", hydration = null)
+    private val knownChains = KnownChains(people = "", assetHub = ASSET_HUB_ID, bulletIn = "")
     private val chain: Chain = mockk()
     private val chainRegistry: ChainRegistry = mockk {
         coEvery { getChain(ASSET_HUB_ID) } returns chain

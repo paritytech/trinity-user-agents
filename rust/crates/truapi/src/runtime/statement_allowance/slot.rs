@@ -6,17 +6,19 @@
 //! derived from OUR bandersnatch entropy in that slot context. Mirrors
 //! signing-bot `allowance.ts` / `allowance-slots.ts`.
 
+use crate::runtime::personhood::PersonhoodCollection;
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 use sp_crypto_hashing::twox_128;
 use thiserror::Error;
 
-use crate::{host_logic::product_account::personhood_context, platform::ProductIdError};
-
-use super::{
-	PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
-	extension::Metadata, proof::ProofError, rpc::RpcClient, view,
+use crate::{
+	host_logic::product_account::personhood_context,
+	key_hash::blake2_128_concat,
+	platform::ProductIdError,
+	runtime::membership::{RingVrfSigner, RingVrfSignerError},
 };
-use crate::key_hash::blake2_128_concat;
+
+use super::{StatementAllowanceError, extension::Metadata, rpc::RpcClient, view};
 
 /// StatementStore allowance period: one UTC day, in seconds.
 pub const STATEMENT_STORE_PERIOD_SECONDS: u64 = 86_400;
@@ -218,52 +220,48 @@ pub fn derive_long_term_storage_context(
 	)
 }
 
-/// The slot alias for the selected collection at `(period, seq)`.
+/// The `signer`'s statement-store slot alias at `(period, seq)`.
 pub fn slot_alias(
-	signer: &dyn PersonhoodSigner,
-	collection: PersonhoodCollection,
+	signer: &dyn RingVrfSigner,
 	network_suffix: &[u8],
 	period: u32,
 	seq: u32,
 ) -> Result<[u8; 32], StatementAllowanceError> {
 	let context = derive_slot_context(network_suffix, period, seq)?;
-	alias_in_context(signer, collection, &context, "statement-store slot")
+	alias_in_context(signer, &context, "statement-store slot")
 }
 
-/// The PGAS claim alias for the selected collection at `(day, slot_index)`.
+/// The `signer`'s PGAS claim alias at `(day, slot_index)`.
 pub fn pgas_alias(
-	signer: &dyn PersonhoodSigner,
-	collection: PersonhoodCollection,
+	signer: &dyn RingVrfSigner,
 	network_suffix: &[u8],
 	day: u32,
 	slot_index: u32,
 ) -> Result<[u8; 32], StatementAllowanceError> {
 	let context = derive_pgas_context(network_suffix, day, slot_index)?;
-	alias_in_context(signer, collection, &context, "PGAS claim slot")
+	alias_in_context(signer, &context, "PGAS claim slot")
 }
 
 fn long_term_storage_alias(
-	signer: &dyn PersonhoodSigner,
-	collection: PersonhoodCollection,
+	signer: &dyn RingVrfSigner,
 	network_suffix: &[u8],
 	period: u32,
 	counter: u8,
 ) -> Result<[u8; 32], StatementAllowanceError> {
 	let context = derive_long_term_storage_context(network_suffix, period, counter)?;
-	alias_in_context(signer, collection, &context, "long-term-storage slot")
+	alias_in_context(signer, &context, "long-term-storage slot")
 }
 
 fn alias_in_context(
-	signer: &dyn PersonhoodSigner,
-	collection: PersonhoodCollection,
-	context: &[u8],
+	signer: &dyn RingVrfSigner,
+	context: &[u8; 32],
 	name: &'static str,
 ) -> Result<[u8; 32], StatementAllowanceError> {
-	signer.alias(collection, context).map_err(|error| match error {
-		StatementAllowanceError::Proof(ProofError::Vrf(error)) => {
-			SlotError::AliasInContext { context: name, error }.into()
+	signer.alias(context).map_err(|error| match error {
+		RingVrfSignerError::Vrf(error) => {
+			SlotError::AliasInContext { context: name, error: error.to_string() }.into()
 		},
-		other => other,
+		other => other.into(),
 	})
 }
 
@@ -461,8 +459,8 @@ pub enum SlotSelection {
 pub struct SlotScan<'a> {
 	/// Collection whose alias space and slot budget are scanned.
 	pub collection: PersonhoodCollection,
-	/// Authorizes aliases for the selected collection.
-	pub signer: &'a dyn PersonhoodSigner,
+	/// Derives aliases with the person's key in the collection.
+	pub signer: &'a dyn RingVrfSigner,
 	/// Runtime-wide suffix used for product-scoped aliases.
 	pub network_suffix: &'a [u8],
 	/// Statement-store period to scan.
@@ -487,7 +485,7 @@ pub async fn scan_slot_excluding(
 	let max = max_slots(rpc, metadata, collection).await?;
 	let mut keys = Vec::with_capacity(max as usize);
 	for seq in 0..max {
-		let alias = slot_alias(signer, collection, network_suffix, period, seq)?;
+		let alias = slot_alias(signer, network_suffix, period, seq)?;
 		keys.push(statement_store_allowance_key(period, &alias));
 	}
 	let entries = rpc.get_storage_many(&keys).await?;
@@ -543,13 +541,13 @@ pub async fn scan_pgas_slot_excluding(
 	rpc: &RpcClient,
 	metadata: &Metadata,
 	collection: PersonhoodCollection,
-	signer: &dyn PersonhoodSigner,
+	signer: &dyn RingVrfSigner,
 	network_suffix: &[u8],
 	day: u32,
 	excluded: &[u32],
 ) -> Result<u32, StatementAllowanceError> {
 	let max = max_pgas_claims(metadata, collection)?;
-	scan_pgas_slot_in(rpc, signer, collection, network_suffix, day, max, excluded).await
+	scan_pgas_slot_in(rpc, signer, network_suffix, day, max, excluded).await
 }
 
 /// The scan itself, over a known slot count.
@@ -557,8 +555,7 @@ pub async fn scan_pgas_slot_excluding(
 /// Split from the constant read so it can be exercised without Asset Hub metadata.
 async fn scan_pgas_slot_in(
 	rpc: &RpcClient,
-	signer: &dyn PersonhoodSigner,
-	collection: PersonhoodCollection,
+	signer: &dyn RingVrfSigner,
 	network_suffix: &[u8],
 	day: u32,
 	max: u32,
@@ -575,7 +572,7 @@ async fn scan_pgas_slot_in(
 		}
 		let mut keys = Vec::with_capacity(batch.len());
 		for &slot_index in &batch {
-			let alias = pgas_alias(signer, collection, network_suffix, day, slot_index)?;
+			let alias = pgas_alias(signer, network_suffix, day, slot_index)?;
 			keys.push(claimed_gas_alias_key(day, &alias));
 		}
 		let claimed = rpc.get_storage_many(&keys).await?;
@@ -611,8 +608,7 @@ pub async fn pgas_slot_is_claimed_at(
 pub async fn scan_long_term_storage_counter_excluding(
 	rpc: &RpcClient,
 	metadata: &Metadata,
-	signer: &dyn PersonhoodSigner,
-	collection: PersonhoodCollection,
+	signer: &dyn RingVrfSigner,
 	network_suffix: &[u8],
 	period: u32,
 	excluded: &[u8],
@@ -622,7 +618,7 @@ pub async fn scan_long_term_storage_counter_excluding(
 		if excluded.contains(&counter) {
 			continue;
 		}
-		let alias = long_term_storage_alias(signer, collection, network_suffix, period, counter)?;
+		let alias = long_term_storage_alias(signer, network_suffix, period, counter)?;
 		let key = spent_long_term_storage_alias_key(period, &alias);
 		if rpc.get_storage(&key).await?.is_none() {
 			return Ok(counter);
