@@ -11,23 +11,25 @@ public struct ProductPage: Sendable {
     }
 }
 
-extension ProductPage {
-    static func fromUrl(_ url: URL, tld: String) -> ProductPage? {
-        fromNavigationDestination(url.absoluteString, tld: tld)
+extension Stack {
+    func productPage(url: URL) -> ProductPage? {
+        productPage(navigationDestination: url.absoluteString)
     }
 
-    static func fromNavigationDestination(_ dest: String, tld: String) -> ProductPage? {
-        guard let link = parseProductLink(input: dest, networkSuffix: tld) else { return nil }
+    func productPage(navigationDestination: String) -> ProductPage? {
+        guard let link = parseProductLink(input: navigationDestination) else { return nil }
         return ProductPage(
             host: ProductHost(link: link),
             page: link.path == "/" ? nil : link.path
         )
     }
+}
 
+public extension ProductPage {
     /// The page's URL on the product `url` belongs to: its origin plus the page route, or the
     /// product root when there is no route. The root serves the entry file, so a page without a
     /// route always lands on the product's start no matter where `url` currently points.
-    public func applied(to url: URL) -> URL {
+    func applied(to url: URL) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return url
         }

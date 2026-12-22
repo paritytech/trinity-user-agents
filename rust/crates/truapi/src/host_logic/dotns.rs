@@ -148,6 +148,16 @@ impl ProductLink {
 		let canonical_url = format!("{HTTPS_SCHEME}://{identifier}{path}");
 		Some(Self { identifier, path, canonical_url })
 	}
+
+	/// Accept direct and share URLs under any TLD `stack` accepts, naming the
+	/// product by [`Stack::served_id`] as [`parse_navigate`] does:
+	/// `game.dot.li` on a `paseo` stack links to `game.paseo`.
+	pub fn parse_served(input: &str, stack: &Stack) -> Option<Self> {
+		let link = stack.accepted_tlds().find_map(|tld| Self::parse(input, tld))?;
+		let identifier = stack.served_id(&link.identifier).ok()?;
+		let canonical_url = format!("{HTTPS_SCHEME}://{identifier}{}", link.path);
+		Some(Self { identifier, canonical_url, ..link })
+	}
 }
 
 /// Public share domains of the TLDs `stack` accepts product names under.

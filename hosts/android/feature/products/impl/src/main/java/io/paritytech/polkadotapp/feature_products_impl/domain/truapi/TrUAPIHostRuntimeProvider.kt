@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import android.content.Context
-import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
@@ -19,11 +18,11 @@ import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIWorkerSupervisor
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WebViewWorkerHost
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerDemand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,10 +49,10 @@ import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.UserConfirmationReview
-import uniffi.truapi.WorkerTransition
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
@@ -82,14 +81,14 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
     private val materialsSwitch: RemoteConfigMaterialsSwitch,
-    // Lazy: the supervisor boots workers on this runtime, and reports back through this bridge.
-    private val workerSupervisor: Lazy<TrUAPIWorkerSupervisor>,
+    private val webViewWorkerHost: Provider<WebViewWorkerHost>,
     private val workerCrashes: WorkerCrashes,
     dispatchers: CoroutineDispatchers,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
     private val bootMutex = Mutex()
-    private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
+
+    @Volatile private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
 
     private val authState = MutableStateFlow<AuthState>(AuthState.Disconnected)
 
@@ -120,11 +119,16 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         }
     }
 
+    /** The runtime if it has booted, for a caller that cannot wait for the boot. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun currentRuntime(): TrUAPIHostRuntime? =
+        boot?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()?.getOrNull()
+
     private suspend fun build(): Result<TrUAPIHostRuntime> = runCatching {
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        TrUAPIHostRuntime(HostRuntimeBridge(), config).also {
+        TrUAPIHostRuntime(HostRuntimeBridge(), config, webViewWorkerHost.get()).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
         }
     }
@@ -227,15 +231,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             coreEventLogger.log(marker, attributes)
         }
 
-        // Runtime-wide demand from the core's worker ledger; the supervisor marshals it off this thread.
-        override fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-            val demand = when (transition) {
-                WorkerTransition.START -> WorkerDemand.START
-                WorkerTransition.STOP -> WorkerDemand.STOP
-            }
-            workerSupervisor.get().onDemandChanged(productId, demand)
-        }
-
         override fun workerCrashing(productId: ProductId, crashes: UInt) {
             Timber.w("TrUAPI worker for %s crashed %d times in a row", productId, crashes.toInt())
             workerCrashes.report(productId)
@@ -322,6 +317,8 @@ private object HostLevelStorage : HostStorage {
     override suspend fun write(key: String, value: ByteArray) = throw noProductScope()
 
     override suspend fun clear(key: String) = throw noProductScope()
+
+    override suspend fun keys(prefix: String): List<String> = emptyList()
 
     private fun noProductScope() =
         HostLocalStorageReadException.Unknown("no product scope at host level")

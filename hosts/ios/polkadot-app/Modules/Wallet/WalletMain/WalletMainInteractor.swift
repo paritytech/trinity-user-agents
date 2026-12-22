@@ -57,7 +57,7 @@ private extension WalletMainInteractor {
         resolutionTask = Task { [weak presenter, stack, hostProvider] in
             guard
                 let productId = PrivilegedProducts.collectibles(stack: stack),
-                let host = try? await hostProvider.resolveHost(rawString: productId.rawValue),
+                let host = hostProvider.host(rawString: productId.rawValue),
                 let presenter
             else { return }
 

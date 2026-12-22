@@ -221,10 +221,17 @@ is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. T
 refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
 without the check. A fork's pipeline needs the same step with its own config.
 
+Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
+TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The
+build pre-action of each app scheme reads it from the stack copy and writes it as `TRINITY_STACK_TLD` to the gitignored
+`Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when that file was written for
+another build config, which happens when a build skips the schemes' pre-action. Release claims only `dot.li`, so a fork
+that ships Release on another TLD adds `<tld>.li` to `polkadot-app/polkadotAppRelease.entitlements`.
+
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
-distributing — the bundle id, App Group, keychain access group and universal-link
-domains of every build derive from it. `Configs/brand.template.xcconfig`
+distributing. The bundle id, App Group, keychain access group and `dot.li`
+universal-link domain of every build derive from it. `Configs/brand.template.xcconfig`
 documents the key contract:
 
 | Key | Used for |
@@ -232,7 +239,7 @@ documents the key contract:
 | `BRAND_DISPLAY_NAME` | App name; some configurations append a suffix (`Configs/base.*.xcconfig`) |
 | `BRAND_BUNDLE_ROOT` | Bundle id root; per-configuration suffixes and the `NotificationServiceExtension` id derive from it |
 | `BRAND_DEEPLINK` | Custom URL scheme base; per-configuration suffixes are appended |
-| `BRAND_SHARE_ROOT`, `BRAND_SHARE_ROOT_TEST` | Universal-link (`applinks:`) domains for production and test builds — host only, no scheme |
+| `BRAND_SHARE_ROOT` | Universal-link (`applinks:`) domain every build claims, host only, no scheme |
 | `BRAND_CASH_SYMBOL`, `BRAND_FIAT_SYMBOL` | Currency symbols shown in the UI |
 | `BRAND_TERMS_HOST`, `BRAND_PRIVACY_HOST` | Terms of use / privacy policy pages — host and path, no scheme |
 | `BRAND_CONTACT_EMAIL` | Support contact shown in the app |

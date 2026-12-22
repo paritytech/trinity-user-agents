@@ -123,7 +123,8 @@ export interface TestHostPageOptions {
   /**
    * Product storage held before the product loads, by the product's own keys,
    * stored as UTF-8: what a product reads once at startup has to be there
-   * before it starts.
+   * before it starts. Held for the account signed in at boot and at each
+   * reset, or for the signed-out state when nobody is.
    */
   productStorage?: Record<string, string>;
 }
@@ -144,12 +145,7 @@ export interface AccountControl {
   getAccounts(): string[];
   /** The account the current session is activated from, if any. */
   getActiveAccount(): string | undefined;
-  /**
-   * Deliver a host-authored Chat action to the product, the way a posted
-   * message or a tapped `Actions` button reaches it.
-   *
-   * Rejects when no product is connected: there is no stream to publish into.
-   */
+  /** The test page hosts an app iframe. Only a running worker can receive Chat actions. */
   injectChatAction(action: unknown): Promise<void>;
   /** Re-activate the session as `name`. */
   switchAccount(name: string): Promise<void>;
@@ -337,7 +333,7 @@ export async function startTestHost(
         // is supplied here the way the worker runtime does. The test host runs
         // one product and starts no workers.
         ...createWasmRawCallbacks(host.callbacks),
-        requestWorkerTransition: () => {},
+        startWorker: () => ({ stop() {} }),
       },
       hostConfig,
     );
@@ -403,7 +399,6 @@ export async function startTestHost(
   // wire provider, the main thread hands back a product core -- so each is
   // normalised to the same "pipe this port" step.
   // Set when the product connects, by whichever topology is running.
-  let publishChatAction: ((action: unknown) => Promise<void>) | undefined;
   // A suite names a product as it likes, and the core opens a product only
   // under an id its stack serves: `tx-demo.dot` names `tx-demo.paseo` on the
   // mock stack. The host asks for that id once and uses it for everything it
@@ -420,21 +415,29 @@ export async function startTestHost(
       throw error;
     },
   );
+  // Under the wallet signed in when the seed is written, where the product
+  // reads its values while that wallet stays signed in.
   const seedKey = async (served: ProductId, key: string) =>
-    (await deriveHelpers()).productStorageKey(served, key);
+    (await deriveHelpers()).productStorageKey(served, key, active?.entropy);
   // Before the iframe exists, so a product that reads its storage once at
   // startup finds these entries rather than racing a seed.
-  const seeded = Object.entries(options.productStorage ?? {});
-  const bootStorage: [string, Uint8Array][] = [];
-  for (const [key, value] of seeded) {
-    bootStorage.push([
-      await seedKey(hostProduct, key),
+  const bootStorage = Object.entries(options.productStorage ?? {}).map(
+    ([key, value]): [string, Uint8Array] => [
+      key,
       new TextEncoder().encode(value),
-    ]);
-  }
+    ],
+  );
+  const bootHelpers =
+    bootStorage.length > 0 ? await deriveHelpers() : undefined;
+  // Keyed when written, so a reset after a switch of account still hands the
+  // product its boot storage.
   const writeBootStorage = () => {
-    for (const [storedKey, value] of bootStorage) {
-      host.writeProductStorage(storedKey, value);
+    if (!bootHelpers) return;
+    for (const [key, value] of bootStorage) {
+      host.writeProductStorage(
+        bootHelpers.productStorageKey(hostProduct, key, active?.entropy),
+        value,
+      );
     }
   };
   writeBootStorage();
@@ -468,13 +471,8 @@ export async function startTestHost(
             }
             provider.postMessage(frame);
           };
-          const publish = provider.publishChatAction
-            ? (action: unknown) => provider.publishChatAction!(action)
-            : undefined;
-          publishChatAction = publish;
           detach = () => {
             unsubscribe();
-            if (publishChatAction === publish) publishChatAction = undefined;
             provider.dispose();
           };
         } else {
@@ -496,22 +494,7 @@ export async function startTestHost(
             }
             void core.receiveFrame(frame);
           };
-          // The direct core takes bytes, so the value is encoded here rather
-          // than inside the provider.
-          const publish = core.publishChatAction
-            ? async (action: unknown) => {
-                const { HostChatActionSubscribeItem } =
-                  await import("@parity/truapi");
-                core.publishChatAction!(
-                  HostChatActionSubscribeItem.enc(action as never),
-                );
-              }
-            : undefined;
-          publishChatAction = publish;
-          detach = () => {
-            if (publishChatAction === publish) publishChatAction = undefined;
-            core.dispose();
-          };
+          detach = () => core.dispose();
         }
         port.start();
       })();
@@ -562,14 +545,8 @@ export async function startTestHost(
         helpers.deriveProductAccountPublicKey(subtree, encoded),
       );
     },
-    injectChatAction: async (action: unknown) => {
-      if (!publishChatAction) {
-        throw new Error(
-          "no product is connected, so there is no Chat action stream to " +
-            "publish into; wait for the product frame before injecting",
-        );
-      }
-      await publishChatAction(action);
+    async injectChatAction() {
+      throw new Error("operation denied for this execution");
     },
     async switchAccount(name: string) {
       await loginRequests.settled();
@@ -626,7 +603,11 @@ interface ProductAccountDerivation {
     derivationIndex: Uint8Array,
   ): Uint8Array;
   productAccountAddress(publicKey: Uint8Array): string;
-  productStorageKey(productId: string, key: string): string;
+  productStorageKey(
+    productId: string,
+    key: string,
+    rootEntropy?: Uint8Array,
+  ): string;
 }
 
 /** The main-thread signing runtime: hands back a product core directly. */
@@ -669,10 +650,6 @@ interface WorkerSigningRuntime {
     postMessage(frame: Uint8Array): void;
     subscribe(listener: (frame: Uint8Array) => void): () => void;
     dispose(): void;
-    // The core's inbound Chat path. Narrowing it away here is what made
-    // `injectChatAction` look unservable: `ChatPlatform` has no inbound method,
-    // but the product provider does.
-    publishChatAction?(action: unknown): Promise<void>;
   }>;
 }
 
@@ -680,6 +657,4 @@ interface WorkerSigningRuntime {
 interface ProductCore {
   receiveFrame(frame: Uint8Array): Promise<void>;
   dispose(): void;
-  /** Takes the SCALE-encoded item, where the worker provider takes the value. */
-  publishChatAction?(action: Uint8Array): void;
 }

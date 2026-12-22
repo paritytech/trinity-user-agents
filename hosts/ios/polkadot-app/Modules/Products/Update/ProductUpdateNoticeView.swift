@@ -11,7 +11,7 @@ struct ProductUpdateNoticeView: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: DSSpacings.small) {
+        TopNoticeCard(onClose: onDismiss) {
             // A UIImageView takes its loaded image's size, so the image is processed to the frame it fills.
             AsyncImageView(
                 viewModel: icon,
@@ -31,25 +31,6 @@ struct ProductUpdateNoticeView: View {
                 Text(.Products.updateNoticeAction)
             }
             .buttonStyle(.ds(style: .primary, shape: .pill, size: .small))
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Color.fgSecondary)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(Text(.Common.close))
         }
-        .padding(EdgeInsets(
-            top: DSSpacings.extraSmall,
-            leading: DSSpacings.small,
-            bottom: DSSpacings.extraSmall,
-            trailing: DSSpacings.extraSmall
-        ))
-        .frame(minHeight: 44)
-        .background(
-            Color.bgSurfaceContainer,
-            in: RoundedRectangle(cornerRadius: DSRadii.medium, style: .continuous)
-        )
     }
 }

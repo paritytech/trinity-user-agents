@@ -33,6 +33,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.notifications.Incoming
 import io.paritytech.polkadotapp.feature_chats_api.domain.sessions.ContactChatSessionRefCounter
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.GetContactsUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.UnsettledIncomingPaymentsUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.username.FallbackUsernameGenerator
 import io.paritytech.polkadotapp.feature_chats_api.presentation.TextMessageDrawer
 import io.paritytech.polkadotapp.feature_chats_api.presentation.address.ContactsAddressConverterFactory
@@ -124,6 +125,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealChatS
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealGetLocalAttachmentFileUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealMissingAttachmentFilesUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealRemoveContactUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealUnsettledIncomingPaymentsUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.CompoundExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_impl.domain.notifications.ChatPushNotificationsSender
 import io.paritytech.polkadotapp.feature_chats_impl.domain.notifications.RealChatPushNotificationsSender
@@ -142,6 +144,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.initialization.
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.initialization.ContactSessionLifecycleBinder
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.initialization.RealContactChatSessionManagerInitializer
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.transfer.MultimediaMessageStateHolder
+import io.paritytech.polkadotapp.feature_device_sync_api.di.ActiveInstallationOnly
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.ContactDeviceProvider
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushNotificationHandler
 import javax.inject.Singleton
@@ -183,6 +186,9 @@ internal interface ChatsFeatureApiModule {
     fun bindApplySyncedChatStateUseCase(impl: RealApplySyncedChatStateUseCase): ApplySyncedChatStateUseCase
 
     @Binds
+    fun bindUnsettledIncomingPaymentsUseCase(impl: RealUnsettledIncomingPaymentsUseCase): UnsettledIncomingPaymentsUseCase
+
+    @Binds
     fun bindContactDevicesRepository(impl: RealContactDevicesRepository): ContactDevicesRepository
 
     @Binds
@@ -193,22 +199,27 @@ internal interface ChatsFeatureApiModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindContactDeviceFanOutService(impl: ContactDeviceFanOutService): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindChatRequestDeliveryService(impl: ChatRequestDeliveryService): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindOutgoingChatRequestCanceller(impl: OutgoingChatRequestCanceller): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindChatAcceptanceDeliveryService(impl: ChatAcceptanceDeliveryService): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindInactiveChatSlotReleaser(impl: InactiveChatSlotReleaser): AppInitializer
 
     @Binds
@@ -388,10 +399,12 @@ internal interface ChatsFeatureApiModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindContactSessionChainBridge(impl: ContactSessionChainBridge): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindContactSessionLifecycleBinder(impl: ContactSessionLifecycleBinder): AppInitializer
 
     @Binds
@@ -400,6 +413,7 @@ internal interface ChatsFeatureApiModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindHopTransferResumeInitializer(impl: HopTransferResumeInitializer): AppInitializer
 
     @Binds

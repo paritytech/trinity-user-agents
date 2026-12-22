@@ -169,9 +169,10 @@ each product connection. Role-specific operations live only on the matching hand
 `activate_external_session`, and `reset_session_state` on the pairing handle,
 `activate_local_session` on the signing handle. Both handles expose
 `clear_product_state` to revoke one product's capability material and remove
-the values it wrote to product storage, through `ProductStorage::clear_product`,
-without touching the session or other products. Calling the wrong operation is
-a compile error, not a runtime `Unavailable`. Stop a product's executions
+the values it wrote to product storage for every wallet and the signed-out
+state, through `ProductStorage::clear_product`, and the unscoped values that
+have not moved yet, through `keys` and `clear`, without touching the session or
+other products. Calling the wrong operation is a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
 A local session's usernames come from the dotNS contracts on Asset Hub, read after activation. A session left without a username is read again when the gateway records a name for its identity account or root key in `DotnsGateway.AccountNames`, as of a finalized block, until it has one or the session ends. A read that fails then is tried again after five seconds. A name the host passes is shown until a record answers.
@@ -317,10 +318,15 @@ and waits a few seconds at most for the stored copy before it starts from the
 bundled one.
 
 The core has no HTTP client. A native host installs `NativeStackCallbacks` with
-`set_stack_callbacks` to make the fetch and receive the stack's `StackStatus`,
-and the core keeps the last descriptor it verified in its database. A browser
-host passes the `fetchStackDescriptor` and `stackChanged` raw callbacks, and the
-core keeps the descriptor in core storage under `CoreStorageKey::StackRecord`.
+`set_stack_callbacks` to send the `GET` and receive the stack's `StackStatus`,
+and the core keeps the last descriptor it verified in its database. The host
+hands back what the server answered as a `StackFetchAnswer`, and
+`StackFetchAnswer::into_response` decides what that answer serves, so every
+native host gets the same status, size and redirect rules from the core. A
+browser host passes the `fetchStackDescriptor` and `stackChanged` raw
+callbacks. Its `fetchStackDescriptor` answers with the same fields and gets
+the same rules. The core keeps that host's descriptor in core storage under
+`CoreStorageKey::StackRecord`.
 Without the callbacks the core stays on the descriptor it started from.
 
 The core fetches once the callbacks are installed, unless the last fetch was
@@ -352,6 +358,9 @@ runtime again. Any other change needs no restart. `StackStatus` shows a fetched
 descriptor once the core has stored it or failed to store it, at most 30 seconds
 after the fetch, and shows the copy from before the fetch until then. Its rustdoc
 covers the rest, including what a host keys the chain data it caches by.
+
+A native host passes each status to a `StackNoticeTracker`, which tells it what
+its stack banner shows users of a release build or testers.
 
 #### After a wipe
 
@@ -424,10 +433,13 @@ cards in the Pocket and the newest face of each side. The runtime pins the
 privileged products' cards on the stack's network (the `Pocket` usages
 `privileged_products` lists for a host), the host adds the cards the user approves with
 `add_pocket_card`, and follows the collection with `observe_pocket_cards`. A
-card no longer pinned stays only if the user added it. The core keeps the
-newest face of a card from every `RenderContext::PocketCard` render, and of its back from every `PocketCardBack`
-render, at most every two seconds and once more when the render stops, so a
-card has both sides offline and at cold start. `pocket_card_face` reads a side.
+card no longer pinned stays only if the user added it. A Rust host can install
+a `PocketFaceStore` with `set_pocket_face_store`. Its recorder receives each
+front or back redraw as the consumer polls the stream and can use the supplied
+spawner for storage I/O. Native hosts install
+their Pocket database, which keeps the newest face at most every two seconds
+and once more when the render stops. `pocket_card_face` reads a side offline
+or at cold start.
 A product connection's renderer actions leave out a press on a back that
 connection has not drawn: a product whose SDK predates `PocketCardBack` cannot
 decode one and would lose its whole action stream.
@@ -528,24 +540,53 @@ is live.
 session/SSO crypto, key derivation, and permission policy, while all I/O
 (statement-store RPC, storage, prompts, chain RPC) stays in the layers above.
 
-`host_logic::worker::WorkerLedger` holds the reference count per product
-worker from the Worker Lifecycle RFC, one per host in `RuntimeServices`. Both
-bindings expose it as `claim_worker`, one reference per claim, and the host
-reports a worker that stopped without being asked, because it crashed, failed
-to boot or the system killed it, with `worker_exited`: while references remain
-the ledger requests `Start` again, and the core hands the restarted worker its
-funding sessions once it connects. Exits less than a minute apart form a run:
-the first restart is immediate, then each waits 1 s, doubling up to 5 min, and
-a restart still waiting is dropped once nothing holds the worker or it was
-started meanwhile. On the run's third crash the host hears
-`worker_crashing(product_id, crashes)` and tells the user that product is not
-working. Every `Start` or
-`Stop` the counts produce is requested through the host's
-`request_worker_transition` callback, in the order the ledger produced it and one
-at a time, whether the host asked for the transition or the core took the
-reference itself for an open render. The host runs the executable and the core
-keeps the count; on the web `@parity/truapi-host` pushes the wanted level to
-the page.
+Each host exposes one `WorkerManager` through `host.workers()`. Its private ledger
+counts claims from the host and core operations such as funding. The first claim
+starts a worker and releasing the last claim stops it. A claim's `waitForExecution`
+returns the current ready execution or waits for the next one. Releasing the
+claim ends all its pending waits, even while another claim keeps the worker alive.
+Observing a product's state does not take a claim.
+
+The manager calls `WorkerEngine.start(attempt)` with a fresh `WorkerAttempt` and
+keeps the returned `WorkerLaunch`. The engine reads the product from the attempt,
+opens its execution, and reports module startup or failure through that same
+attempt. Swift, Kotlin and JavaScript use `attempt.openExecution(callbacks)`.
+UniFFI and wasm-bindgen export the same Rust attempt. Its issuing host checks
+that the attempt is current and accepts one open. An in-core engine calls
+`host.workers().open_execution` and creates each connection with
+`host.worker_product_runtime`. Only the issuing host accepts the execution,
+and only until the manager retires it. The execution owns the
+attached transport. Native supplies an authenticated WebSocket bridge and web a
+frame channel. On both, the product's handshake marks its connection live. On
+retirement the manager closes the execution and calls
+`stop()` on that launch after `start` returns, including during startup.
+
+Observers receive `WorkerState::Running { execution }` once the attempt's module
+has started and its execution has a live connection. UniFFI delivers this same
+`WorkerExecution` to Swift and Kotlin. Consumers render and publish actions
+through it, on every target; the engine's own handle carries only the transport.
+A native consumer passes it to the issuing host to resolve materials for a drawn
+tree.
+The execution routes renders and funding calls to its newest live connection and retains the
+action queues across a reconnect. Overlapping connections do not restart observers
+of an execution that remains available. Losing the last live connection publishes `Pending`
+and starts a 90-second deadline. Reconnecting restores the same execution.
+Reload or terminal failure retires the execution and keeps a claimed product
+pending. Retired handles return `Closed`. Every connection for the retired
+attempt stops accepting frames, including one still waiting for its handshake.
+A transport that finishes opening after retirement is closed immediately.
+
+When the host reports an exit or the engine permanently closes its current execution,
+the manager retries the worker while claims remain. The first crash in a run
+restarts the worker immediately. Later crashes in the same run wait 1 s,
+doubling up to 5 min. The crash count resets once the worker has stayed in
+`Running` for more than a minute without interruption. Reconnecting starts
+a new interval. A reconnect timeout counts as a failure. On the third
+consecutive crash, the manager notifies its optional `WorkerCrashObserver`.
+The host can tell the user which product keeps failing.
+Releasing the last claim cancels a pending retry. When the replacement
+connects, it receives its active funding sessions. Observers see the worker
+as pending while the manager retries it.
 
 ### Inter-host SSO
 
@@ -675,7 +716,7 @@ for the id first: a wasm pairing or signing host runtime's `parseProductId`, or
 host gets served ids from `parse_navigate` and `parse_product_share_host` and
 builds any other id under the stack's TLD. Every other id a host passes is
 taken as written, and a worker claim under an id the stack does not serve
-holds nothing. The subtree lookup, `HostAccounts::derive_entropy`, every key the
+returns no claim. The subtree lookup, `HostAccounts::derive_entropy`, every key the
 signing wallet derives for a product other than its contact handle key, which
 only a connection's own product reaches, the manifest readers and worker
 references refuse an id the stack does not serve.
@@ -709,7 +750,10 @@ for raw bytes signed inside the `<Bytes>` watermark.
 
 ### Host Callback Traits
 
-- `ProductStorage`: product-scoped key-value storage.
+- `ProductStorage`: product-scoped key-value storage. Each wallet and the
+  signed-out state keep their own values, under keys `ProductStorageKey`
+  describes. Values under unscoped `truapi:product-storage:v1:` keys move into
+  the scope the `UnscopedProductStorageOwner` core storage slot records.
 - `CoreStorage`: typed core-owned storage slots such as auth session, pairing
   identity, and permission authorization state.
 - `Navigation`: open URLs in the system browser.

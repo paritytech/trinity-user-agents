@@ -87,6 +87,22 @@ pub type MethodGates = Arc<Mutex<Vec<(&'static str, futures::channel::oneshot::R
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
 
+/// What a recording worker engine was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerTransition {
+	/// The manager started an attempt.
+	Start,
+	/// The manager stopped a launch.
+	Stop,
+}
+
+/// A closure serves as the launch of a test engine: stopping the launch calls it.
+impl<F: Fn() + Send + Sync> crate::WorkerLaunch for F {
+	fn stop(&self) {
+		self();
+	}
+}
+
 /// People metadata whose `Honour` pallet has no `clear` call and stores every
 /// point as a vote.
 pub const PEOPLE_METADATA: &[u8] =
@@ -371,6 +387,9 @@ pub struct StubPlatform {
 	/// manifest cache to answer while the stored permission decision is
 	/// unreadable cannot use the broad knob.
 	pub permission_storage_error: Option<&'static str>,
+	/// When set, listing product storage keys fails with this reason while
+	/// every other storage call works.
+	pub product_storage_listing_error: Mutex<Option<&'static str>>,
 }
 
 /// One product storage write as the platform saw it: namespaced key and bytes.
@@ -1479,6 +1498,15 @@ impl PlatformProductStorage for StubPlatform {
 		self.local_storage.lock().expect("local storage mutex poisoned").remove(&key);
 		self.push_storage_change(&key, None);
 		Ok(())
+	}
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		let listing_error =
+			*self.product_storage_listing_error.lock().expect("listing error mutex poisoned");
+		if let Some(reason) = self.local_storage_error.or(listing_error) {
+			return Err(v01::HostLocalStorageReadError::Unknown { reason: reason.to_string() });
+		}
+		let storage = self.local_storage.lock().expect("local storage mutex poisoned");
+		Ok(storage.keys().filter(|key| key.starts_with(&prefix)).cloned().collect())
 	}
 	async fn clear_product(
 		&self,

@@ -108,21 +108,34 @@ export interface StackFetchRequest {
   /** The `ETag` to send as `If-None-Match`, when the core holds one. */
   ifNoneMatch?: string;
   /**
-   * The largest body to read. Stop reading and throw once a body passes it.
+   * The largest body the core takes. Stop reading once a body passes it: the
+   * core refuses a longer body, so the rest only costs memory.
    */
   maxBytes: number;
 }
 
 /**
- * What a fetch of the stack's descriptor got. Anything but these two is a
- * failed fetch, which the callback throws: a transport error, a timeout, a
- * redirect, another status or a body larger than `maxBytes`.
+ * What the server answered to a `StackFetchRequest`. The core decides what it
+ * serves: a `200` within `maxBytes` is the descriptor, a `304` counts only
+ * for a request with `ifNoneMatch`, and a redirect or any other status is a
+ * failed fetch.
  */
-export type StackFetchResponse =
-  /** `200 OK`: the body as served and the response's `ETag`. */
-  | { status: "document"; bytes: Uint8Array; etag?: string }
-  /** `304 Not Modified`. */
-  | { status: "notModified" };
+export interface StackFetchAnswer {
+  /**
+   * The HTTP status code. A browser's `fetch` with `redirect: "manual"`
+   * reports a redirect as `0`, without its `Location`.
+   */
+  status: number;
+  /** The response's `ETag`. */
+  etag?: string;
+  /** The response's `Location`, where a redirect leads. */
+  location?: string;
+  /**
+   * The body of a `200`, up to where the host stopped reading. The core reads
+   * no other answer's body.
+   */
+  body?: Uint8Array;
+}
 
 /**
  * A difference between the stack's descriptor and what one of its chains
@@ -248,15 +261,16 @@ export interface StackStatus {
  */
 export interface StackCallbacks {
   /**
-   * Fetch the stack's descriptor over HTTP. Throw or reject when the server
-   * gave no usable answer: the core keeps its copy and reports
+   * Send `request` as a `GET` with `redirect: "manual"` and answer with what
+   * the server sent, whatever its status. Throw or reject only when no answer
+   * came, such as on a network error: the core keeps its copy and reports
    * `unreachable`. The core gives up after 30 seconds. It asks once its
    * copy is an hour old, which is at start unless the copy it stored was
    * fetched less than an hour ago.
    */
   fetchStackDescriptor?(
     request: StackFetchRequest,
-  ): StackFetchResponse | Promise<StackFetchResponse>;
+  ): StackFetchAnswer | Promise<StackFetchAnswer>;
   /**
    * The stack's status when the runtime starts, and on each change. For a
    * host without `fetchStackDescriptor` only `mismatches` can change. A
@@ -274,8 +288,8 @@ export interface ProductRuntimeConfig {
    * a stack with another TLD.
    */
   productId: ProductId;
-  /** Trusted executable kind selected by the host; defaults to `App`. */
-  executionKind?: ExecutableKind;
+  /** Defaults to `App`. Workers open their connection through a `WorkerAttempt`. */
+  executionKind?: Exclude<ExecutableKind, "Worker">;
   /** Metadata describing the host application. */
   host: {
     /** Human-readable host name. */
@@ -330,15 +344,35 @@ export interface RenderSink {
   onError?(error: Error): void;
 }
 
-/**
- * Demand on one product's worker crossed zero. `wanted: true` when the first
- * reference formed, so the host runs the worker; `wanted: false` when the last
- * one left, so the host may stop it.
- */
-export interface WorkerDemandChange {
-  productId: ProductId;
-  wanted: boolean;
+/** Starts one product worker and returns its launch immediately. */
+export interface WorkerEngine {
+  start(attempt: WorkerAttempt): WorkerLaunch;
 }
+
+/** Owns the platform resources for one start, including startup work still in progress. */
+export interface WorkerLaunch {
+  stop(): void;
+}
+
+/** The product and connection for one start. */
+export interface WorkerAttempt {
+  readonly productId: ProductId;
+  /** Open this attempt’s product channel once, while the attempt is current. */
+  openExecution(): Promise<TrUApiProductProvider>;
+  moduleStarted(): void;
+  failed(reason: string): void;
+}
+
+export interface WorkerClaim {
+  /** Returns the next ready execution, or undefined when the claim or host closes. */
+  waitForExecution(): Promise<WorkerExecution | undefined>;
+  release(): void;
+}
+
+/** Availability reported by the shared Rust manager. */
+export type WorkerExecutionState =
+  | { state: "idle" | "pending" }
+  | { state: "running"; execution: WorkerExecution };
 
 export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
   /**
@@ -347,33 +381,30 @@ export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
    * one-shot constructions that only accept `logLevel` up front.
    */
   setLogLevel?(level: LogLevel): void;
+}
 
+/** Operations on the worker execution published by the manager. */
+export interface WorkerExecution {
   /**
    * Publish one host-authored Chat action into the product's action stream —
    * the path a posted message, a command, or a host-drawn `Actions` button
    * takes back to the product. Buffered until the product subscribes. Rejects
    * when this connection may not reach Chat.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishChatAction?(action: HostChatActionSubscribeItem): Promise<void>;
+  publishChatAction(action: HostChatActionSubscribeItem): Promise<void>;
 
   /**
    * Publish one action triggered inside a product-rendered body. Buffered
    * until the product subscribes. Rejects when this connection may not reach
    * the product's renderer.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishRendererAction?(item: HostRendererActionSubscribeItem): Promise<void>;
+  publishRendererAction(item: HostRendererActionSubscribeItem): Promise<void>;
 
   /**
    * Ask the product to draw one body, streaming replacement trees until the
    * returned disposer is called. Reports failure through `sink.onError` rather
    * than throwing, so a dead render never takes the host's surrounding surface
    * with it.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  render?(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
+  render(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
 }

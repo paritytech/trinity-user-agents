@@ -33,18 +33,16 @@ struct MaterialsFaceFactory {
         )
     }
 
-    /// Resolves through the shared runtime unless `resolver` says otherwise. With `materials_enabled` off, `Touch`
-    /// nodes take no finger.
+    /// With `materials_enabled` off, `Touch` nodes take no finger.
     @MainActor
     func face(
         context: RenderContext,
         images: ProductImageResolver?,
-        bundledImage: (@Sendable (String) -> URL?)? = nil,
-        resolver: (any MaterialsResolving)? = nil
+        bundledImage: (@Sendable (String) -> URL?)? = nil
     ) -> MaterialsFace {
         MaterialsFace(
             context: context,
-            resolver: resolver ?? CoreMaterialsResolver(runtimeProvider: runtimeProvider),
+            resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
             gpuContext: gpuContext,
             imageLoader: ProductMaterialImageLoader(
                 runtimeProvider: runtimeProvider,

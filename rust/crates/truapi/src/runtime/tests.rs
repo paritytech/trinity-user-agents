@@ -10,7 +10,8 @@ use crate::{
 	platform::{
 		AccountAccessReview, AuthState, CoreStorage as PlatformCoreStorage, CoreStorageKey,
 		CreateTransactionReview, ExecutableKind, HostScan, LegacySigningAccount,
-		PermissionAuthorizationRequest, ProductSubtreeReview, SignRawReview,
+		PermissionAuthorizationRequest, ProductStorageKey, ProductStorageScope,
+		ProductSubtreeReview, SignRawReview,
 	},
 };
 use parity_scale_codec::{Decode, Encode};
@@ -352,11 +353,12 @@ fn get_chain_info_round_trips_through_runtime() {
 fn local_storage_read_success_preserves_the_request_version() {
 	let platform = stub_platform();
 	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
-	platform.local_storage.lock().expect("mutex").insert(
+	let key = futures::executor::block_on(
 		host.connection
 			.product_storage_key(host.connection.product_id(), "k".to_string()),
-		b"value".to_vec(),
-	);
+	)
+	.expect("the key resolves");
+	platform.local_storage.lock().expect("mutex").insert(key, b"value".to_vec());
 	let response = v01::HostLocalStorageReadResponse { value: Some(b"value".to_vec()) };
 	for (request, expected) in [
 		(
@@ -441,12 +443,12 @@ fn a_storage_key_is_namespaced_under_its_owner() {
 	// The owner is an argument, not `self`: keying off the caller would hand a
 	// granted foreign read the caller's own values under the target's name.
 	let host = ProductRuntimeHost::new_compat(stub_platform(), Spawner::for_test());
-	let key = host
-		.connection
-		.product_storage_key(&ProductId::for_test("wallet.dot"), "k".to_string());
-	let decoded = ProductStorageKey::decode(&key).expect("the key round-trips");
-	assert_eq!(decoded.product_id().as_str(), "wallet.dot");
-	assert_ne!(decoded.product_id(), host.connection.product_id());
+	let key = futures::executor::block_on(
+		host.connection
+			.product_storage_key(&ProductId::for_test("wallet.dot"), "k".to_string()),
+	)
+	.expect("the key resolves");
+	assert_eq!(ProductStorageKey::owner_of(&key), Some(ProductId::for_test("wallet.dot")));
 }
 
 #[test]
@@ -459,7 +461,12 @@ fn a_read_naming_the_caller_however_it_is_spelled_reaches_its_own_storage() {
 	let host = ProductRuntimeHost::new_compat(platform, Spawner::for_test());
 	let own = host.connection.product_id().to_string();
 	storage.local_storage.lock().expect("mutex").insert(
-		ProductStorageKey::new(host.connection.product_id().clone(), "k").encode(),
+		ProductStorageKey::new(
+			host.connection.product_id().clone(),
+			ProductStorageScope::Anonymous,
+			"k",
+		)
+		.encode(),
 		b"my own value".to_vec(),
 	);
 
@@ -507,7 +514,8 @@ fn granted_value(host: &ProductRuntimeHost<RemoteAccountHolder>, owner: &str) ->
 /// Seeds `owner`'s storage with a value only a granted read can reach.
 fn seed_owner_value(platform: &StubPlatform, owner: &str) {
 	platform.local_storage.lock().expect("mutex").insert(
-		ProductStorageKey::new(ProductId::for_test(owner), "k").encode(),
+		ProductStorageKey::new(ProductId::for_test(owner), ProductStorageScope::Anonymous, "k")
+			.encode(),
 		b"wallet's own value".to_vec(),
 	);
 }
@@ -4070,11 +4078,14 @@ impl crate::runtime::FundingFeed for GatedFundingPlatform {
 // asked of it, and is let go once the user leaves without picking one.
 #[test]
 fn provider_workers_run_while_the_overlay_is_up() {
-	use crate::host_logic::worker::WorkerTransition::{Start, Stop};
+	use WorkerTransition::{Start, Stop};
 	let services = funding_services();
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let (answer, answered) = futures::channel::oneshot::channel();
 	let platform = GatedFundingPlatform::new(&services, Some(answered));
 	assert!(services.funding().install_feed(platform.clone()));
@@ -4115,7 +4126,7 @@ fn provider_workers_run_while_the_overlay_is_up() {
 // worker that would be refused each time it connects.
 #[test]
 fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
-	use crate::host_logic::worker::WorkerTransition::{Start, Stop};
+	use WorkerTransition::{Start, Stop};
 	let tasks = HeldTasks::default();
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	let entry = |provider_id: &str| crate::host_logic::funding_providers::FundingProviderEntry {
@@ -4127,7 +4138,10 @@ fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	drop(tasks.take());
 	let offered = services.funding_providers().quote_targets();
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Dismissed,
 	)));
@@ -4159,7 +4173,10 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	offer_provider(&services, "ramp.elsewhere", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -4205,7 +4222,7 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 // the host is not asked to start it, while a provider still served is held.
 #[test]
 fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
-	use crate::host_logic::worker::WorkerTransition::Start;
+	use WorkerTransition::Start;
 	let db = crate::store::open_memory_core_db();
 	let (host_config, _) = runtime_config("funding.dot");
 	// Each session is stored by a host on its provider's TLD.
@@ -4252,7 +4269,10 @@ fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve()
 	let tasks = HeldTasks::default();
 	let after = funding_services_on(&db, tasks.spawner());
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(after.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		after.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -7196,9 +7216,11 @@ fn local_storage_subscribe_interrupts_on_a_platform_stream_failure() {
 	assert_eq!(futures::executor::block_on(subscription.next()), Some(storage_item(None)));
 
 	platform.fail_storage_subscriptions(
-		&host
-			.connection
-			.product_storage_key(&ProductId::for_test("myapp.dot"), "progress".to_string()),
+		&futures::executor::block_on(
+			host.connection
+				.product_storage_key(&ProductId::for_test("myapp.dot"), "progress".to_string()),
+		)
+		.expect("the key resolves"),
 		"store unavailable",
 	);
 
@@ -7209,28 +7231,662 @@ fn local_storage_subscribe_interrupts_on_a_platform_stream_failure() {
 	);
 }
 
-/// Records every worker-demand transition the ledger reports.
-#[derive(Default)]
-struct DemandRecorder {
-	transitions: Mutex<Vec<(String, crate::host_logic::worker::WorkerTransition)>>,
+/// `session_info` signed in as the wallet whose root public key is `wallet`.
+fn wallet_session(wallet: u8) -> SessionInfo {
+	SessionInfo { public_key: [wallet; 32], ..session_info() }
 }
 
-impl DemandRecorder {
-	fn seen(&self) -> Vec<(String, crate::host_logic::worker::WorkerTransition)> {
-		self.transitions.lock().expect("demand recorder mutex poisoned").clone()
+fn read_own_storage(host: &ProductRuntimeHost<RemoteAccountHolder>, key: &str) -> Option<Vec<u8>> {
+	let HostLocalStorageReadResponse::V2(v01::HostLocalStorageReadResponse { value }) =
+		read_storage(host, None, key).expect("an own read is served")
+	else {
+		panic!("a v2 request answers with a v2 response");
+	};
+	value
+}
+
+/// The unscoped key `product`'s value at `key` is stored under.
+fn unscoped_key(product: &str, key: &str) -> String {
+	format!("{}{key}", ProductStorageKey::unscoped_owner_prefix(&ProductId::for_test(product)))
+}
+
+#[test]
+fn each_wallet_and_the_signed_out_state_keep_their_own_values() {
+	// Product storage is per wallet: a product opened by the next wallet on a
+	// shared device must not read what it stored for the previous one, and a
+	// wallet that signs back in finds its own values again.
+	let host =
+		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
+	let sessions = host.test_session_state();
+	write_storage_key(&host, "k", b"signed out");
+	sessions.set_session(wallet_session(1));
+	write_storage_key(&host, "k", b"wallet 1");
+	sessions.set_session(wallet_session(2));
+	let wallet_2_first_read = read_own_storage(&host, "k");
+	write_storage_key(&host, "k", b"wallet 2");
+
+	sessions.set_session(wallet_session(1));
+	let wallet_1 = read_own_storage(&host, "k");
+	sessions.clear_session();
+	let signed_out = read_own_storage(&host, "k");
+
+	assert_eq!(
+		(wallet_2_first_read, wallet_1, signed_out),
+		(None, Some(b"wallet 1".to_vec()), Some(b"signed out".to_vec())),
+	);
+}
+
+/// The next item `subscription` holds, which a stubbed store always has
+/// ready.
+fn next_ready(
+	subscription: &mut Subscription<
+		HostLocalStorageChangeItem,
+		CallError<HostLocalStorageSubscribeError>,
+	>,
+) -> Option<Result<HostLocalStorageChangeItem, CallError<HostLocalStorageSubscribeError>>> {
+	futures::FutureExt::now_or_never(subscription.next())
+		.expect("the subscription has an item ready")
+}
+
+/// The key `product`'s value at `key` is stored under for `wallet`.
+fn wallet_key(product: &str, wallet: u8, key: &str) -> String {
+	ProductStorageKey::new(
+		ProductId::for_test(product),
+		ProductStorageScope::Account([wallet; 32]),
+		key,
+	)
+	.encode()
+}
+
+/// The product storage keys `platform` holds, without the core's own slots.
+fn product_storage_keys(platform: &StubPlatform) -> Vec<String> {
+	let storage = platform.local_storage.lock().expect("mutex");
+	let mut keys: Vec<String> = storage
+		.keys()
+		.filter(|key| ProductStorageKey::owner_of(key).is_some())
+		.cloned()
+		.collect();
+	keys.sort();
+	keys
+}
+
+#[test]
+fn a_storage_subscription_follows_the_wallet_signed_in() {
+	let platform = stub_platform();
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	let sessions = host.test_session_state();
+	sessions.set_session(wallet_session(1));
+	write_storage_key(&host, "k", b"wallet 1");
+	let mut subscription = subscribe_storage_key(&host, "k");
+	assert_eq!(next_ready(&mut subscription), Some(storage_item(Some(b"wallet 1"))));
+
+	sessions.set_session(wallet_session(2));
+	assert_eq!(
+		next_ready(&mut subscription),
+		Some(storage_item(None)),
+		"the next wallet sees its own, empty, value"
+	);
+	write_storage_key(&host, "k", b"wallet 2");
+	assert_eq!(next_ready(&mut subscription), Some(storage_item(Some(b"wallet 2"))));
+
+	futures::executor::block_on(crate::platform::ProductStorage::write(
+		&*platform,
+		wallet_key("myapp.dot", 1, "k"),
+		b"wallet 1 again".to_vec(),
+	))
+	.expect("stub storage accepts the write");
+	assert!(
+		futures::FutureExt::now_or_never(subscription.next()).is_none(),
+		"a change to a wallet that is not signed in never reaches the subscriber"
+	);
+}
+
+#[test]
+fn unscoped_values_move_to_the_wallet_signed_in_when_first_needed() {
+	// The first launch after the upgrade decides who owned the values: the
+	// wallet signed in then. Nobody who signs in later reads them.
+	let platform = stub_platform();
+	{
+		let mut storage = platform.local_storage.lock().expect("mutex");
+		storage.insert(unscoped_key("myapp.dot", "k"), b"from before".to_vec());
+		storage.insert(unscoped_key("other.dot", "k"), b"another product's".to_vec());
+	}
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	let sessions = host.test_session_state();
+	sessions.set_session(wallet_session(1));
+	let first_wallet = read_own_storage(&host, "k");
+	sessions.set_session(wallet_session(2));
+	let next_wallet = read_own_storage(&host, "k");
+	sessions.clear_session();
+	let signed_out = read_own_storage(&host, "k");
+
+	assert_eq!(
+		(first_wallet, next_wallet, signed_out),
+		(Some(b"from before".to_vec()), None, None),
+	);
+	assert_eq!(
+		product_storage_keys(&platform),
+		vec![unscoped_key("other.dot", "k"), wallet_key("myapp.dot", 1, "k")],
+		"the old key is gone, and another product's values wait for that product"
+	);
+}
+
+#[test]
+fn unscoped_values_stay_signed_out_when_nobody_was_signed_in() {
+	// A device whose store holds no session was used signed out, so its
+	// unscoped values stay with the signed-out state rather than go to
+	// whichever wallet signs in next.
+	let (host, pairing_host) = booting_host_with_an_unscoped_value(stub_platform(), "myapp.dot");
+	run_boot_restore(&host, &pairing_host);
+	let signed_out = read_own_storage(&host, "k");
+	host.test_session_state().set_session(wallet_session(1));
+	let wallet = read_own_storage(&host, "k");
+
+	assert_eq!((signed_out, wallet), (Some(b"from before".to_vec()), None));
+}
+
+#[test]
+fn unscoped_values_wait_for_a_wallet_while_the_core_cannot_read_the_session() {
+	// A core that could not read the stored session is signed out without
+	// knowing who uses the device. Handing the unscoped values to the
+	// signed-out state then would hide them from their wallet for good.
+	let platform =
+		Arc::new(StubPlatform { session_error: Some("store unavailable"), ..Default::default() });
+	let (host, pairing_host) = booting_host_with_an_unscoped_value(platform, "myapp.dot");
+	run_boot_restore(&host, &pairing_host);
+	let signed_out = read_own_storage(&host, "k");
+	host.test_session_state().set_session(wallet_session(1));
+	let wallet = read_own_storage(&host, "k");
+
+	assert_eq!((signed_out, wallet), (None, Some(b"from before".to_vec())));
+}
+
+#[test]
+fn every_product_moves_its_unscoped_values_to_the_same_owner() {
+	// The owner is decided once for the whole device. Another product used
+	// first under a later wallet must not hand that wallet its own old values.
+	let platform = stub_platform();
+	{
+		let mut storage = platform.local_storage.lock().expect("mutex");
+		storage.insert(unscoped_key("myapp.dot", "k"), b"my own".to_vec());
+		storage.insert(unscoped_key("other.dot", "k"), b"another product's".to_vec());
+	}
+	let first =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	first.test_session_state().set_session(wallet_session(1));
+	read_own_storage(&first, "k");
+
+	let later =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("other.dot"), Spawner::for_test());
+	let sessions = later.test_session_state();
+	sessions.set_session(wallet_session(2));
+	let later_wallet = read_own_storage(&later, "k");
+	sessions.set_session(wallet_session(1));
+	let owner = read_own_storage(&later, "k");
+
+	assert_eq!((later_wallet, owner), (None, Some(b"another product's".to_vec())));
+}
+
+/// Core storage held in memory whose reads yield to the executor once they
+/// have read, so another task runs between a read and the write after it.
+#[derive(Default)]
+struct StorageYieldingAfterReads(MemoryCoreStorage);
+
+#[async_trait::async_trait]
+impl PlatformCoreStorage for StorageYieldingAfterReads {
+	async fn read_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<Option<Vec<u8>>, truapi::latest::GenericError> {
+		let value = self.0.read_core_storage(key).await;
+		let mut yielded = false;
+		futures::future::poll_fn(|cx| {
+			if yielded {
+				return std::task::Poll::Ready(());
+			}
+			yielded = true;
+			cx.waker().wake_by_ref();
+			std::task::Poll::Pending
+		})
+		.await;
+		value
+	}
+
+	async fn write_core_storage(
+		&self,
+		key: CoreStorageKey,
+		value: Vec<u8>,
+	) -> Result<(), truapi::latest::GenericError> {
+		self.0.write_core_storage(key, value).await
+	}
+
+	async fn clear_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<(), truapi::latest::GenericError> {
+		self.0.clear_core_storage(key).await
 	}
 }
 
-impl crate::host_logic::worker::WorkerController for DemandRecorder {
-	fn request_worker_transition(
-		&self,
-		product_id: &ProductId,
-		transition: crate::host_logic::worker::WorkerTransition,
-	) {
-		self.transitions
-			.lock()
-			.expect("demand recorder mutex poisoned")
-			.push((product_id.to_string(), transition));
+#[test]
+fn owners_decided_at_the_same_time_settle_on_one() {
+	// Two products' first storage calls can be in flight together across a
+	// sign-in. Each finds no owner recorded; if both then recorded their own
+	// scope, each would move its values there and the device's old values
+	// would end up split between two people.
+	let platform = Arc::new(StubPlatform {
+		core_storage_override: Some(Arc::new(StorageYieldingAfterReads::default())),
+		..Default::default()
+	});
+	let (host_config, _) = runtime_config("myapp.dot");
+	let services = RuntimeServices::new(
+		platform as Arc<dyn Platform>,
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let signed_out = ProductStorageScope::Anonymous;
+
+	let owners = futures::executor::block_on(futures::future::join(
+		services.unscoped_storage_owner(signed_out),
+		services.unscoped_storage_owner(ProductStorageScope::Account([1; 32])),
+	));
+
+	assert_eq!(owners, (Ok(Some(signed_out)), Ok(Some(signed_out))));
+}
+
+#[test]
+fn an_unreadable_owner_leaves_unscoped_values_where_they_are() {
+	// An owner this core cannot read, such as one a later release recorded,
+	// says nothing about whose the values are. Failing storage calls over it
+	// would leave the product unable to use its storage at all.
+	let platform = stub_platform();
+	platform
+		.local_storage
+		.lock()
+		.expect("mutex")
+		.insert(unscoped_key("myapp.dot", "k"), b"from before".to_vec());
+	futures::executor::block_on(
+		platform.write_core_storage(CoreStorageKey::UnscopedProductStorageOwner, vec![9]),
+	)
+	.expect("seed an unreadable owner");
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	host.test_session_state().set_session(wallet_session(1));
+
+	let read = read_own_storage(&host, "k");
+
+	assert_eq!(
+		(read, product_storage_keys(&platform)),
+		(None, vec![unscoped_key("myapp.dot", "k")])
+	);
+}
+
+#[test]
+fn a_product_with_no_unscoped_values_leaves_their_owner_open() {
+	// A product that never stored anything says nothing about who used the
+	// device before, so it must not decide whose another product's values are.
+	let platform = stub_platform();
+	platform
+		.local_storage
+		.lock()
+		.expect("mutex")
+		.insert(unscoped_key("other.dot", "k"), b"another product's".to_vec());
+	let empty =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	empty.test_session_state().set_session(wallet_session(2));
+	read_own_storage(&empty, "k");
+
+	let owner =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("other.dot"), Spawner::for_test());
+	owner.test_session_state().set_session(wallet_session(1));
+
+	assert_eq!(read_own_storage(&owner, "k"), Some(b"another product's".to_vec()));
+}
+
+#[test]
+fn a_moved_value_never_replaces_one_the_wallet_already_stored() {
+	let platform = stub_platform();
+	{
+		let mut storage = platform.local_storage.lock().expect("mutex");
+		storage.insert(unscoped_key("myapp.dot", "k"), b"from before".to_vec());
+		storage.insert(wallet_key("myapp.dot", 1, "k"), b"written since".to_vec());
+	}
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	host.test_session_state().set_session(wallet_session(1));
+
+	assert_eq!(read_own_storage(&host, "k"), Some(b"written since".to_vec()));
+	assert_eq!(
+		product_storage_keys(&platform),
+		vec![wallet_key("myapp.dot", 1, "k")],
+		"the old key is cleared either way"
+	);
+}
+
+#[test]
+fn a_failed_move_fails_the_call_and_runs_again_on_the_next() {
+	// Serving the call anyway would let the product write over a value that
+	// has not moved yet, or decide it has no data.
+	let platform = stub_platform();
+	platform
+		.local_storage
+		.lock()
+		.expect("mutex")
+		.insert(unscoped_key("myapp.dot", "k"), b"from before".to_vec());
+	*platform.product_storage_listing_error.lock().expect("mutex") = Some("store unavailable");
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	host.test_session_state().set_session(wallet_session(1));
+
+	let failed = read_storage(&host, None, "k");
+	*platform.product_storage_listing_error.lock().expect("mutex") = None;
+
+	assert_eq!(
+		failed.unwrap_err(),
+		CallError::Domain(HostLocalStorageReadError::V2(v02::HostLocalStorageReadError::Unknown {
+			reason: "store unavailable".to_string()
+		}))
+	);
+	assert_eq!(read_own_storage(&host, "k"), Some(b"from before".to_vec()));
+}
+
+#[test]
+fn a_storage_subscription_moves_unscoped_values_first() {
+	let platform = stub_platform();
+	platform
+		.local_storage
+		.lock()
+		.expect("mutex")
+		.insert(unscoped_key("myapp.dot", "k"), b"from before".to_vec());
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	host.test_session_state().set_session(wallet_session(1));
+
+	let mut subscription = subscribe_storage_key(&host, "k");
+
+	assert_eq!(next_ready(&mut subscription), Some(storage_item(Some(b"from before"))));
+}
+
+#[test]
+fn a_storage_subscription_whose_move_fails_ends_with_the_failure() {
+	let platform = stub_platform();
+	*platform.product_storage_listing_error.lock().expect("mutex") = Some("store unavailable");
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+
+	let mut subscription = subscribe_storage_key(&host, "k");
+
+	assert_eq!(
+		(next_ready(&mut subscription), next_ready(&mut subscription)),
+		(Some(Err(CallError::HostFailure { reason: "store unavailable".to_string() })), None)
+	);
+}
+
+/// A pairing host for `product` whose core has not yet read the session
+/// `platform` keeps, as while the host boots, with `product`'s value at `k`
+/// under an unscoped key.
+fn booting_host_with_an_unscoped_value(
+	platform: Arc<StubPlatform>,
+	product: &str,
+) -> (ProductRuntimeHost<RemoteAccountHolder>, Arc<PairingHost>) {
+	platform
+		.local_storage
+		.lock()
+		.expect("mutex")
+		.insert(unscoped_key(product, "k"), b"from before".to_vec());
+	let (host_config, product) = runtime_config(product);
+	let services = RuntimeServices::new(
+		platform as Arc<dyn Platform>,
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	let host = ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	);
+	(host, pairing_host)
+}
+
+/// Runs the restore of the stored session a pairing host's core starts at
+/// boot, and waits for it to finish.
+fn run_boot_restore(host: &ProductRuntimeHost<RemoteAccountHolder>, pairing_host: &PairingHost) {
+	pairing_host.session().clone().start_session_store_sync(Spawner::for_test());
+	let sessions = host.test_session_state();
+	wait_until(
+		|| futures::FutureExt::now_or_never(sessions.restored()).is_some(),
+		"the boot restore never finished",
+	);
+}
+
+/// Restores wallet 1 as the session the host keeps.
+fn restore_wallet_1(host: &ProductRuntimeHost<RemoteAccountHolder>) {
+	let sessions = host.test_session_state();
+	sessions.set_session(wallet_session(1));
+	futures::executor::block_on(sessions.mark_restored());
+}
+
+#[test]
+fn a_storage_call_made_while_the_host_boots_reaches_the_wallet_it_restores() {
+	// Until the core has read the stored session it cannot tell a signed-out
+	// device from one whose wallet it has not restored yet. Answering early
+	// would serve the signed-out values, and fix them as the owner of the old
+	// ones.
+	let (host, _) = booting_host_with_an_unscoped_value(stub_platform(), "myapp.dot");
+	let cx = CallContext::default();
+	let mut read = Box::pin(LocalStorage::read(
+		&host,
+		&cx,
+		HostLocalStorageReadRequest::V2(v02::HostLocalStorageReadRequest {
+			product: None,
+			key: "k".to_string(),
+		}),
+	));
+	assert!(
+		futures::FutureExt::now_or_never(&mut read).is_none(),
+		"the call waits for the stored session"
+	);
+
+	restore_wallet_1(&host);
+
+	assert_eq!(
+		futures::executor::block_on(read),
+		Ok(HostLocalStorageReadResponse::V2(v01::HostLocalStorageReadResponse {
+			value: Some(b"from before".to_vec())
+		}))
+	);
+}
+
+#[test]
+fn a_storage_subscription_opened_while_the_host_boots_starts_with_the_wallet_it_restores() {
+	let (host, _) = booting_host_with_an_unscoped_value(stub_platform(), "myapp.dot");
+	let mut subscription = subscribe_storage_key(&host, "k");
+	assert!(
+		futures::FutureExt::now_or_never(subscription.next()).is_none(),
+		"the subscription waits for the stored session"
+	);
+
+	restore_wallet_1(&host);
+
+	assert_eq!(next_ready(&mut subscription), Some(storage_item(Some(b"from before"))));
+}
+
+/// The core reads the stored session itself at boot, and a host may also ask
+/// it to. Either one lets a storage call that was waiting through, to the
+/// wallet the stored session names.
+#[test]
+fn restoring_the_stored_session_lets_a_waiting_storage_call_through() {
+	let restores: [fn(&PairingHost); 2] = [
+		|pairing_host| pairing_host.session().clone().start_session_store_sync(Spawner::for_test()),
+		|pairing_host| {
+			futures::executor::block_on(pairing_host.session().activate_stored_session())
+				.expect("the stored session activates")
+		},
+	];
+	for restore in restores {
+		let stored = sso_session_info();
+		let platform = Arc::new(StubPlatform {
+			session_blob: Some(encode_persisted_session(&stored)),
+			..Default::default()
+		});
+		let (host, pairing_host) =
+			booting_host_with_an_unscoped_value(platform.clone(), "myapp.dot");
+		let cx = CallContext::default();
+		let mut read = Box::pin(LocalStorage::read(
+			&host,
+			&cx,
+			HostLocalStorageReadRequest::V2(v02::HostLocalStorageReadRequest {
+				product: None,
+				key: "k".to_string(),
+			}),
+		));
+		assert!(
+			futures::FutureExt::now_or_never(&mut read).is_none(),
+			"the call waits for the stored session"
+		);
+
+		restore(&pairing_host);
+
+		let answered = finish(ANSWER_WAIT, read);
+		let wallet_key = ProductStorageKey::new(
+			ProductId::for_test("myapp.dot"),
+			ProductStorageScope::Account(stored.public_key),
+			"k",
+		)
+		.encode();
+		assert_eq!(
+			(answered, product_storage_keys(&platform)),
+			(
+				Ok(HostLocalStorageReadResponse::V2(v01::HostLocalStorageReadResponse {
+					value: Some(b"from before".to_vec())
+				})),
+				vec![wallet_key]
+			)
+		);
+	}
+}
+
+/// The owner of unscoped product storage values `platform` records.
+fn recorded_unscoped_storage_owner(platform: &StubPlatform) -> Option<ProductStorageScope> {
+	let stored = futures::executor::block_on(
+		platform.read_core_storage(CoreStorageKey::UnscopedProductStorageOwner),
+	)
+	.expect("the stub reads its core storage");
+	stored.map(|owner| {
+		ProductStorageScope::decode(&mut owner.as_slice()).expect("the core records a scope")
+	})
+}
+
+/// What `platform` stores, without a stored session, as a pairing host finds
+/// it at the next boot after signing out.
+fn next_boot_after_sign_out(platform: &StubPlatform) -> Arc<StubPlatform> {
+	let next_boot = Arc::new(StubPlatform::default());
+	*next_boot.local_storage.lock().expect("mutex") =
+		platform.local_storage.lock().expect("mutex").clone();
+	next_boot
+}
+
+/// The wallet signed in when the update landed is the best guess of whose the
+/// old values are. Leaving the choice to the first product that reads them
+/// would hand them to the signed-out state, or to the next wallet on a shared
+/// device, if that wallet signs out first.
+#[test]
+fn unscoped_values_stay_with_the_restored_wallet_when_it_signs_out_before_a_product_reads_them() {
+	let stored = sso_session_info();
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&stored)),
+		..Default::default()
+	});
+	let (host, pairing_host) = booting_host_with_an_unscoped_value(platform.clone(), "myapp.dot");
+	run_boot_restore(&host, &pairing_host);
+	futures::executor::block_on(host.disconnect());
+
+	let (host, pairing_host) =
+		booting_host_with_an_unscoped_value(next_boot_after_sign_out(&platform), "myapp.dot");
+	run_boot_restore(&host, &pairing_host);
+	let signed_out = read_own_storage(&host, "k");
+	let sessions = host.test_session_state();
+	sessions.set_session(wallet_session(2));
+	let next_wallet = read_own_storage(&host, "k");
+	sessions.set_session(stored);
+	let restored_wallet = read_own_storage(&host, "k");
+
+	assert_eq!(
+		(signed_out, next_wallet, restored_wallet),
+		(None, None, Some(b"from before".to_vec()))
+	);
+}
+
+/// A way a pairing host's core installs the session `blob` holds.
+type InstallSession = fn(&ProductRuntimeHost<RemoteAccountHolder>, &PairingHost, &[u8]);
+
+/// However a pairing host's core gets a wallet's session, restored from the
+/// host's store at boot or when the host asks, or handed over by a host that
+/// keeps it, that wallet becomes the owner of the unscoped values.
+#[test]
+fn every_session_a_pairing_host_installs_records_its_wallet_as_the_owner_of_unscoped_values() {
+	let stored = sso_session_info();
+	let blob = encode_persisted_session(&stored);
+	let installs: [InstallSession; 3] = [
+		|host, pairing_host, _| run_boot_restore(host, pairing_host),
+		|_, pairing_host, _| {
+			futures::executor::block_on(pairing_host.session().activate_stored_session())
+				.expect("the stored session activates")
+		},
+		|_, pairing_host, blob| {
+			futures::executor::block_on(pairing_host.session().activate_external_session(blob))
+				.expect("the host's session activates")
+		},
+	];
+	let owners: Vec<Option<ProductStorageScope>> = installs
+		.into_iter()
+		.map(|install| {
+			let platform =
+				Arc::new(StubPlatform { session_blob: Some(blob.clone()), ..Default::default() });
+			let (host, pairing_host) =
+				booting_host_with_an_unscoped_value(platform.clone(), "myapp.dot");
+			install(&host, &pairing_host, &blob);
+			recorded_unscoped_storage_owner(&platform)
+		})
+		.collect();
+
+	assert_eq!(owners, vec![Some(ProductStorageScope::Account(stored.public_key)); 3]);
+}
+
+/// Records every transition the worker manager requests.
+#[derive(Default)]
+struct DemandRecorder {
+	transitions: Arc<Mutex<Vec<(String, WorkerTransition)>>>,
+	attempts: Mutex<std::collections::HashMap<String, Arc<crate::WorkerAttempt>>>,
+}
+
+impl DemandRecorder {
+	fn seen(&self) -> Vec<(String, WorkerTransition)> {
+		self.transitions.lock().expect("demand recorder mutex poisoned").clone()
+	}
+
+	fn attempt(&self, product: &str) -> Arc<crate::WorkerAttempt> {
+		self.attempts.lock().expect("demand recorder mutex poisoned")[product].clone()
+	}
+}
+
+impl crate::WorkerEngine for DemandRecorder {
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		let product = attempt.product().to_string();
+		self.attempts.lock().unwrap().insert(product.clone(), attempt);
+		let transitions = self.transitions.clone();
+		transitions.lock().unwrap().push((product.clone(), WorkerTransition::Start));
+		Arc::new(move || {
+			transitions.lock().unwrap().push((product.clone(), WorkerTransition::Stop))
+		})
 	}
 }
 
@@ -9883,14 +10539,17 @@ fn a_provider_closes_its_screen_for_a_session_it_serves() {
 // once it connects.
 #[test]
 fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
-	use crate::host_logic::worker::WorkerTransition::Start;
+	use WorkerTransition::Start;
 	let services = funding_services();
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.worker_ledger.install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -9913,12 +10572,15 @@ fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
 	services.funding().unlink(&ProductId::for_test("ramp.dot"), &crashed);
 	let before_crash = workers.seen().len();
 
-	services.worker_exited(&ProductId::for_test("ramp.dot"));
+	workers.attempt("ramp.dot").failed("provider exited");
 	let restarted = connect_provider(&services, "ramp.dot").calls(1);
 
 	assert_eq!(
 		(workers.seen().split_off(before_crash), restarted),
-		(vec![("ramp.dot".to_string(), Start)], assigned)
+		(
+			vec![("ramp.dot".to_string(), WorkerTransition::Stop), ("ramp.dot".to_string(), Start)],
+			assigned
+		)
 	);
 }
 
@@ -11265,7 +11927,7 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 		Duration::from_mins(1),
 		Duration::from_mins(10),
 	);
-	let mid_ask = eventually(5, || services.worker_ledger.count(&ramp) == 1);
+	let mid_ask = eventually(5, || services.workers().count(&ramp) == 1);
 	let pending = services
 		.funding_quotes()
 		.shown(&intent)
@@ -11274,7 +11936,7 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 	services.funding_quotes().end(&intent);
 
 	assert_eq!(
-		(pending, mid_ask, eventually(5, || services.worker_ledger.count(&ramp) == 0)),
+		(pending, mid_ask, eventually(5, || services.workers().count(&ramp) == 0)),
 		(Some(vec![crate::platform::FundingQuoteState::Pending]), true, true)
 	);
 }
@@ -11312,7 +11974,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		rows.iter()
 			.any(|row| matches!(row.state, crate::platform::FundingQuoteState::Quoted { .. }))
 	});
-	let before_taken = services.worker_ledger.count(&other);
+	let before_taken = services.workers().count(&other);
 
 	assert!(
 		futures::executor::block_on(services.select_funding_provider(
@@ -11323,10 +11985,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		.expect("selected")
 	);
 
-	assert_eq!(
-		(before_taken, eventually(5, || services.worker_ledger.count(&other) == 0)),
-		(1, true)
-	);
+	assert_eq!((before_taken, eventually(5, || services.workers().count(&other) == 0)), (1, true));
 }
 
 // Only providers whose routes carry the ask's rail are asked, and what their
@@ -11725,7 +12384,7 @@ fn a_second_cancel_ends_the_session_and_releases_the_worker() {
 	let intent = served_session(&services, 500);
 	let cancel = || futures::executor::block_on(services.cancel_funding(&intent)).expect("cancel");
 	let held_count = |count| {
-		eventually(5, || services.worker_ledger.count(&ProductId::for_test("ramp.dot")) == count)
+		eventually(5, || services.workers().count(&ProductId::for_test("ramp.dot")) == count)
 	};
 	let held = held_count(1);
 
@@ -11819,7 +12478,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
-			services.worker_ledger.count(&ProductId::for_test("ramp.dot")),
+			services.workers().count(&ProductId::for_test("ramp.dot")),
 		),
 		(
 			2,
@@ -13342,28 +14001,22 @@ fn a_cancel_offer_lapses_on_time_once_money_moved() {
 	assert_eq!((offered, lapsed), (true, true));
 }
 
-/// A worker controller that, as `ramp.dot`'s worker starts, ends session
+/// A worker engine that, as `ramp.dot`'s worker starts, ends session
 /// `ends`, the way a worker that calls back while starting can.
-struct EndingWorkerController {
+struct EndingWorkerEngine {
 	services: std::sync::Weak<RuntimeServices>,
 	ends: Mutex<Option<String>>,
 }
 
-impl crate::host_logic::worker::WorkerController for EndingWorkerController {
-	fn request_worker_transition(
-		&self,
-		product_id: &ProductId,
-		transition: crate::host_logic::worker::WorkerTransition,
-	) {
-		if product_id.as_str() != "ramp.dot" ||
-			transition != crate::host_logic::worker::WorkerTransition::Start
-		{
-			return;
+impl crate::WorkerEngine for EndingWorkerEngine {
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		if attempt.product().as_str() != "ramp.dot" {
+			return Arc::new(|| {});
 		}
 		let (Some(services), Some(intent)) =
 			(self.services.upgrade(), self.ends.lock().expect("ends mutex poisoned").take())
 		else {
-			return;
+			return Arc::new(|| {});
 		};
 		// Ended before the callback returns, on a thread of its own as the
 		// callback runs on the core's executor.
@@ -13379,6 +14032,7 @@ impl crate::host_logic::worker::WorkerController for EndingWorkerController {
 		})
 		.join()
 		.expect("ending thread");
+		Arc::new(|| {})
 	}
 }
 
@@ -13419,25 +14073,24 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 	);
 
 	let after = funding_services_on(&db, Spawner::for_test());
-	let controller = Arc::new(EndingWorkerController {
+	let engine = Arc::new(EndingWorkerEngine {
 		services: Arc::downgrade(&after),
 		ends: Mutex::new(Some(second.clone())),
 	});
-	assert!(after.worker_ledger.install_worker_controller(controller));
+	assert!(after.workers().install_engine(engine), "a host installs its worker engine once");
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let ended =
 		eventually(5, || after.funding().get(&second).is_some_and(|session| session.is_terminal()));
-	let released =
-		eventually(5, || after.worker_ledger.count(&ProductId::for_test("other.dot")) == 0);
+	let released = eventually(5, || after.workers().count(&ProductId::for_test("other.dot")) == 0);
 
 	assert_eq!(
 		(
 			after.funding().get(&first).map(|session| session.is_terminal()),
 			ended,
 			released,
-			after.worker_ledger.count(&ProductId::for_test("ramp.dot")),
+			after.workers().count(&ProductId::for_test("ramp.dot")),
 		),
 		(Some(false), true, true, 1)
 	);
@@ -13834,7 +14487,7 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 	let held = || {
 		providers
 			.iter()
-			.filter(|provider| services.worker_ledger.count(&ProductId::for_test(provider)) > 0)
+			.filter(|provider| services.workers().count(&ProductId::for_test(provider)) > 0)
 			.count()
 	};
 	assert!(eventually(5, || held() == 8), "eight asked");
