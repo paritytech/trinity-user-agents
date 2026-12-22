@@ -1,21 +1,17 @@
 import Foundation
 import SubstrateSdk
 
+/// The People and Asset Hub chain ids from the `chainIds` of the build config each environment bundles. They are
+/// repeated here for the notification extension, which has no bundled stack to read them from.
 enum KnownChainId {
     #if UNSTABLE
-        static let previewNetPeople = "preview-people"
-        static let polkadotAH = "68d56f15f85d3136970ec16946040bc1752654e906147f7e43e9d539d7c3de2f"
-        static let polkadotPeople = "67fa177a097bfa18f77ea95ab56e9bcdfeb0e5b8a40e46298bb93e16b6fc5008"
-        static let paseoBulletIn = "paseo-bulletin"
-        static let paseoAH = "paseo-asset-hub"
-        static let previewAH = "preview-ah"
+        static let people = "preview-people"
+        static let assetHub = "preview-ah"
     #elseif NIGHTLY || SAFETYNET
-        static let paseoRelay = "nightly-relay"
-        static let paseoAH = "nightly-ah"
-        static let paseoPeople = "nightly-people"
+        static let people = "nightly-people"
+        static let assetHub = "nightly-ah"
     #else
-        static let releaseRelay = "release-relay"
-        static let releaseAH = "release-ah"
-        static let releasePeople = "release-people"
+        static let people = "release-people"
+        static let assetHub = "release-ah"
     #endif
 }
