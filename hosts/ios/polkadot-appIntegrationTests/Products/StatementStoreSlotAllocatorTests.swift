@@ -52,7 +52,7 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
             keyResolver: keyResolver,
             chainRegistry: chainRegistry,
             networkSuffixProvider: ChainNetworkSuffixProvider(
-                chainId: KnownChainId.previewNetPeople,
+                chainId: AppConfig.Chains.peopleChain,
                 chainRegistry: chainRegistry,
                 storageRequestFactory: storageRequestFactory
             ),
@@ -66,11 +66,11 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
             logger: Logger.shared
         )
 
-        let chain = try chainRegistry.getChainOrError(for: KnownChainId.previewNetPeople)
+        let chain = try chainRegistry.getChainOrError(for: AppConfig.Chains.peopleChain)
         let monitorFactory = try facade.createMonitorFactory(chain: chain)
 
         let timeProvider = ChainTimeProvider(
-            chainId: KnownChainId.previewNetPeople,
+            chainId: AppConfig.Chains.peopleChain,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory
         )
@@ -79,17 +79,17 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
             .createStatementStoreRepository()
         let accounting = StatementStoreSlotAccountant(repository: allowanceRepository)
         let originPersonProvider = ChainOriginPersonProvider(
-            chainId: KnownChainId.previewNetPeople,
+            chainId: AppConfig.Chains.peopleChain,
             chainRegistry: chainRegistry,
             keyResolver: keyResolver
         )
 
         let slotInfoProvider = StatementStoreSlotInfoProvider(
-            chainId: KnownChainId.previewNetPeople,
+            chainId: AppConfig.Chains.peopleChain,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
             networkSuffixProvider: ChainNetworkSuffixProvider(
-                chainId: KnownChainId.previewNetPeople,
+                chainId: AppConfig.Chains.peopleChain,
                 chainRegistry: chainRegistry,
                 storageRequestFactory: storageRequestFactory
             ),
@@ -114,20 +114,20 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
             blockInfoProvider: BlockInfoProvider(
                 chainRegistry: chainRegistry,
                 operationQueue: operationQueue,
-                chainId: KnownChainId.previewNetPeople
+                chainId: AppConfig.Chains.peopleChain
             ),
             logger: MockLogger()
         )
 
         let allocator = StatementStoreSlotAllocator(
-            chainId: KnownChainId.previewNetPeople,
+            chainId: AppConfig.Chains.peopleChain,
             dependencies: .init(
                 originFactory: originFactory,
                 submitter: SlotAssignmentSubmitter(monitorFactory: monitorFactory),
                 slotInfoProvider: slotInfoProvider,
                 replacementValidator: replacementValidator,
                 capabilities: StatementStoreRuntimeCapabilities(
-                    chainId: KnownChainId.previewNetPeople,
+                    chainId: AppConfig.Chains.peopleChain,
                     chainRegistry: chainRegistry
                 ),
                 resourcesParameters: CachedResourcesParametersProvider(

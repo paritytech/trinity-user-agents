@@ -97,7 +97,7 @@ final class LightPersonTests: XCTestCase {
                 logger: Logger.shared
             )
 
-            let chain = try chainRegistry.getChainOrError(for: KnownChainId.previewNetPeople)
+            let chain = try chainRegistry.getChainOrError(for: AppConfig.Chains.peopleChain)
 
             let extrinsicMonitor = try ExtrinsicSubmissionMonitorFacade(
                 chainRegistry: chainRegistry,
