@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -73,7 +74,8 @@ fun JsWidgetRenderer(
     jsEventHandler: JsUiEventHandler,
 ) {
     CompositionLocalProvider(LocalJsEventHandler provides jsEventHandler) {
-        JsWidgetContent(widget, modifier)
+        // A node can be larger than the space the tree has, and only the Pocket card clips its own.
+        JsWidgetContent(widget, modifier.clipToBounds())
     }
 }
 
@@ -92,7 +94,9 @@ private fun JsWidgetContent(
         is JsWidget.TextField -> JsTextFieldRenderer(widget, modifier)
         is JsWidget.Image -> JsImageRenderer(widget, modifier)
         is JsWidget.Materials -> LocalJsMaterialsRenderer.current.Node(modifier, widget.node) {
-            widget.children.forEach { JsWidgetContent(it) }
+            CompositionLocalProvider(LocalJsPlacement provides Alignment.TopStart) {
+                widget.children.forEach { JsWidgetContent(it) }
+            }
         }
     }
 }

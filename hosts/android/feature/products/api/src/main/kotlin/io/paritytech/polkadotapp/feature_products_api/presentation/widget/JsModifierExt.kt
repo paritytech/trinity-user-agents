@@ -25,7 +25,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
@@ -49,6 +49,8 @@ fun List<JsModifier>.toComposeModifier(): Modifier =
  * Compose shrinks a fixed size to what the parent has. iOS keeps it, places the node as the parent
  * aligns it and lets the card cut off the rest, so a picture larger than its card keeps its scale.
  * The parent still sees the space it has, so the nodes around it do not move.
+ *
+ * A product can ask for any size, so nothing grows past the screen, which also bounds the pictures decoded for it.
  */
 @Composable
 private fun List<JsModifier>.keepingFixedSize(): Modifier {
@@ -57,11 +59,12 @@ private fun List<JsModifier>.keepingFixedSize(): Modifier {
     if (!width && !height) return Modifier
 
     val placement = LocalJsPlacement.current
+    val screen = LocalContext.current.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
     return Modifier.layout { measurable, constraints ->
         val content = measurable.measure(
             constraints.copy(
-                maxWidth = if (width) Constraints.Infinity else constraints.maxWidth,
-                maxHeight = if (height) Constraints.Infinity else constraints.maxHeight,
+                maxWidth = if (width) maxOf(constraints.maxWidth, screen) else constraints.maxWidth,
+                maxHeight = if (height) maxOf(constraints.maxHeight, screen) else constraints.maxHeight,
             ),
         )
         val space = IntSize(constraints.constrainWidth(content.width), constraints.constrainHeight(content.height))
