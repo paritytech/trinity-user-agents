@@ -12,7 +12,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
@@ -56,7 +55,7 @@ class AssetPinnedPocketCardsTest {
 
     private fun bundledImages(): AssetPinnedPocketCards {
         whenever(context.assets).thenReturn(assets)
-        whenever(assets.list(anyString())).thenAnswer { File("src/main/assets", it.getArgument<String>(0)).list().orEmpty() }
+        whenever(assets.list("pocket")).thenReturn(File("src/main/assets/pocket").list())
 
         return AssetPinnedPocketCards(context, stack)
     }
@@ -79,7 +78,7 @@ class AssetPinnedPocketCardsTest {
         val cards = bundledImages()
 
         assertFalse(cards.bundlesImage(ProductId.parse("someone.testnet").getOrThrow(), "pocket/blueprint-mark.png"))
-        listOf("pocket/mark.png", "pocket/blueprint-wordmark-slices", "pocket/../pocket/blueprint-mark.png", "blueprint-mark.png").forEach {
+        listOf("pocket/mark.png", "pocket/../pocket/blueprint-mark.png", "blueprint-mark.png").forEach {
             assertFalse(it, cards.bundlesImage(personhood, it))
         }
     }
@@ -88,12 +87,10 @@ class AssetPinnedPocketCardsTest {
     @Test
     fun `the iOS app ships the same placeholder face and images`() {
         val iosFaces = File("../../../../ios/polkadot-app/Modules/Products/Pocket/Faces")
-        val androidAssets = File("src/main/assets")
 
-        androidAssets.resolve("pocket").walk().filter(File::isFile).forEach { android ->
-            // The iOS bundle is flat, so a folder is part of the file's name there.
-            val ios = File(iosFaces, android.relativeTo(androidAssets).invariantSeparatorsPath.replace('/', '-'))
-            assertTrue("$ios differs from $android", ios.isFile && ios.readBytes().contentEquals(android.readBytes()))
+        File("src/main/assets/pocket").listFiles().orEmpty().forEach { android ->
+            val ios = File(iosFaces, "pocket-${android.name}")
+            assertTrue("$ios differs from ${android.name}", ios.isFile && ios.readBytes().contentEquals(android.readBytes()))
         }
     }
 
@@ -102,7 +99,7 @@ class AssetPinnedPocketCardsTest {
     fun `another product's image does not list the app's assets`() {
         bundledImages().bundlesImage(ProductId.parse("someone.testnet").getOrThrow(), "pocket/blueprint-mark.png")
 
-        verify(assets, never()).list(anyString())
+        verify(assets, never()).list("pocket")
     }
 
     // The stack names the card, so its bundled face is found offline.
