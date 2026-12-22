@@ -12,21 +12,21 @@ protocol StackChainsSourceProtocol: AnyObject {
 final class StackChainsSource: StackChainsSourceProtocol {
     // The facade holds the chain registry that holds this source.
     private unowned let remoteConfig: RemoteConfigManaging
-    private let stackServices: StackServicesStoreProtocol
+    private let launchServices: () -> StackServices?
     private let chainCaches: StackChainCachesProtocol
 
     init(
         remoteConfig: RemoteConfigManaging,
-        stackServices: StackServicesStoreProtocol,
+        launchServices: @escaping () -> StackServices?,
         chainCaches: StackChainCachesProtocol
     ) {
         self.remoteConfig = remoteConfig
-        self.stackServices = stackServices
+        self.launchServices = launchServices
         self.chainCaches = chainCaches
     }
 
     func chains() async throws -> [RemoteChainModel] {
-        guard let services = stackServices.services() else {
+        guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
         let entries = try JSONDecoder().decode([RemoteChainModel].self, from: remoteConfig.syncedChainConfig())

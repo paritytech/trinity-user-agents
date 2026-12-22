@@ -5,7 +5,7 @@ import TrUAPIHost
 extension AppConfig {
     enum Coinage {
         static var instanceId: CoinageInstanceId {
-            StackServicesStore.shared.launchedServices().services.coinageInstance
+            TrUAPIBundledStack.services.services.coinageInstance
         }
     }
 }
