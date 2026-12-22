@@ -8,9 +8,9 @@ use std::{
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
+	StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -514,6 +514,12 @@ impl HostCallbacks for EventCallbacks {
 	) -> Result<(), v01::HostLocalStorageReadError> {
 		Ok(())
 	}
+	async fn local_storage_keys(
+		&self,
+		_prefix: String,
+	) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		Ok(Vec::new())
+	}
 	async fn clear_product_storage(
 		&self,
 		_product_id: ProductId,
@@ -739,9 +745,10 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	let (_callbacks, _events, platform) = event_platform();
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
-	let mut own =
-		platform.subscribe_storage(ProductStorageKey::new(cleared.clone(), "progress").encode());
-	let mut others = platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
+	let progress =
+		|product_id| ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "progress");
+	let mut own = platform.subscribe_storage(progress(cleared.clone()).encode());
+	let mut others = platform.subscribe_storage(progress(other).encode());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -2495,8 +2502,13 @@ impl NativeStackCallbacks for PublishedStack {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
-		Ok(StackFetchResponse::Document { bytes: self.document.clone(), etag: None })
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Ok(StackFetchAnswer {
+			status: 200,
+			etag: None,
+			location: None,
+			body: self.document.clone(),
+		})
 	}
 
 	fn stack_changed(&self, status: StackStatus) {
@@ -2938,6 +2950,12 @@ fn start_ws_bridge_twice_returns_already_running() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
@@ -3125,6 +3143,12 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			_key: String,
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
+		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
 		}
 		async fn clear_product_storage(
 			&self,
@@ -4652,9 +4676,9 @@ fn share_hosts_require_a_tld_the_stack_accepts() {
 }
 
 /// A host opens the stack its build bundles before the runtime starts and
-/// takes its share hosts and trusted products from it, so it never supplies a
-/// TLD of its own. A copy the build does not allow is refused the same way the
-/// runtime refuses it.
+/// takes its network suffix, share hosts and trusted products from it, so it
+/// never supplies a TLD of its own. A copy the build does not allow is refused
+/// the same way the runtime refuses it.
 #[test]
 fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let open = |tld: &str| {
@@ -4669,11 +4693,12 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let fork = open("fork").expect("a fork's stack opens");
 	assert_eq!(
 		(
+			fork.network_suffix(),
 			fork.product_share_hosts(),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.fork")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.paseo")),
 		),
-		(vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
+		(b"fork".to_vec(), vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
 	);
 	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
 }

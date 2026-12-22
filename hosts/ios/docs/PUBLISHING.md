@@ -168,7 +168,6 @@ Optional — an absent key disables or degrades the feature it drives:
 | Parameter | Type | Used for |
 |-----------|------|----------|
 | `latest_ios_version` | string | Latest published app version; logged only. |
-| `cross_chain_transfers`, `xcm_general_config` | JSON | XCM transfer routes for the deposit flow (`XcmTransfersSyncService`). Deposits via XCM stay unavailable without them. |
 | `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
 | `coinage_privacy_config` | JSON object | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable (`CoinagePrivacyConfigStore`). `ringFillPercent` (0–100) releases it once the ring holds that share of its capacity; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so 8 unclaimed members wait 10 min and 16 wait 5 min under the Balanced defaults. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts. Every field is optional: a missing or out-of-range field takes its own default, while a value of the wrong type (`7.5`, `"abc"`) drops the whole key to the defaults. A newly activated value applies at the next readiness evaluation, without a restart. Minimum privacy is not configurable. |
 | `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
@@ -221,10 +220,17 @@ is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. T
 refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
 without the check. A fork's pipeline needs the same step with its own config.
 
+Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
+TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The
+build pre-action of each app scheme reads it from the stack copy and writes it as `TRINITY_STACK_TLD` to the gitignored
+`Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when that file was written for
+another build config, which happens when a build skips the schemes' pre-action. Release claims only `dot.li`, so a fork
+that ships Release on another TLD adds `<tld>.li` to `polkadot-app/polkadotAppRelease.entitlements`.
+
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
-distributing — the bundle id, App Group, keychain access group and universal-link
-domains of every build derive from it. `Configs/brand.template.xcconfig`
+distributing. The bundle id, App Group, keychain access group and `dot.li`
+universal-link domain of every build derive from it. `Configs/brand.template.xcconfig`
 documents the key contract:
 
 | Key | Used for |
@@ -232,7 +238,7 @@ documents the key contract:
 | `BRAND_DISPLAY_NAME` | App name; some configurations append a suffix (`Configs/base.*.xcconfig`) |
 | `BRAND_BUNDLE_ROOT` | Bundle id root; per-configuration suffixes and the `NotificationServiceExtension` id derive from it |
 | `BRAND_DEEPLINK` | Custom URL scheme base; per-configuration suffixes are appended |
-| `BRAND_SHARE_ROOT`, `BRAND_SHARE_ROOT_TEST` | Universal-link (`applinks:`) domains for production and test builds — host only, no scheme |
+| `BRAND_SHARE_ROOT` | Universal-link (`applinks:`) domain every build claims, host only, no scheme |
 | `BRAND_CASH_SYMBOL`, `BRAND_FIAT_SYMBOL` | Currency symbols shown in the UI |
 | `BRAND_TERMS_HOST`, `BRAND_PRIVACY_HOST` | Terms of use / privacy policy pages — host and path, no scheme |
 | `BRAND_CONTACT_EMAIL` | Support contact shown in the app |

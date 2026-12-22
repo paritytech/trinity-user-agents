@@ -31,10 +31,17 @@ public enum LocalhostBridgeBootstrap {
 }
 
 /// Product-scoped key-value storage provided by the embedding host.
+///
+/// Every key names the product that owns the value; a backend that keeps one
+/// store per product finds that owner with ``productStorageKeyOwner(key:)``.
 public protocol HostStorageBackend: AnyObject, Sendable {
     func read(key: String) throws -> Data?
     func write(key: String, value: Data) throws
     func clear(key: String) throws
+    /// Every stored key that starts with `prefix`, in any order. `prefix`
+    /// names one product, so a backend that keeps one store per product lists
+    /// that product's store.
+    func keys(prefix: String) throws -> [String]
 }
 
 /// Core-owned host-private storage backend. Keys are SCALE-encoded
@@ -223,13 +230,16 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Remove every value `productId` keeps in product storage. Idempotent.
     /// Runtime-wide, like `durableWorkChanged`: the core calls it from
     /// `TrUAPIHostRuntime.clearProductState`, when the product may have no
-    /// execution and so no bridge of its own. Every key the product owns
-    /// starts with
-    /// `truapi:product-storage:v1:<UTF-8 byte length of the id>:<id>:`, so a
+    /// execution and so no bridge of its own. Every key the product owns for
+    /// a wallet or the signed-out state starts with
+    /// `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`, so a
     /// shared store removes keys with that prefix and a store kept per
-    /// product drops that product's store. Defaults to a rejection, so
-    /// clearing the product's state fails on a host that has not implemented
-    /// it.
+    /// product drops that product's store. The core removes the product's
+    /// unscoped `truapi:product-storage:v1:` keys through this bridge's
+    /// `storage`, so a host whose runtime-wide `storage` holds no product
+    /// values removes those keys here as well.
+    /// Defaults to a rejection, so clearing the product's state fails on a
+    /// host that has not implemented it.
     func clearProductStorage(productId: ProductId) throws
 
     /// Scoped key-value storage for the Rust core.
@@ -774,7 +784,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
         } catch HostRejection.Rejected(let reason) {
             throw HostChatCreateRoomError.Unknown(reason: reason)
         } catch {
-            throw HostChatCreateRoomError.Unknown(reason: hostRejectionReason(error))
+            throw HostChatCreateRoomError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -906,7 +916,7 @@ private final class TopUpCallbackAdapter: NativeTopUpCallbacks, @unchecked Senda
         } catch let error as HostPaymentTopUpError {
             throw error
         } catch {
-            throw HostPaymentTopUpError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentTopUpError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -916,7 +926,7 @@ private final class TopUpCallbackAdapter: NativeTopUpCallbacks, @unchecked Senda
         } catch let error as HostPaymentTopUpStatusSubscribeError {
             throw error
         } catch {
-            throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -936,7 +946,7 @@ private final class PaymentCallbackAdapter: NativePaymentCallbacks, @unchecked S
         } catch let error as HostPaymentError {
             throw error
         } catch {
-            throw HostPaymentError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -946,7 +956,7 @@ private final class PaymentCallbackAdapter: NativePaymentCallbacks, @unchecked S
         } catch let error as HostPaymentStatusSubscribeError {
             throw error
         } catch {
-            throw HostPaymentStatusSubscribeError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentStatusSubscribeError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -966,7 +976,7 @@ private final class BalanceCallbackAdapter: NativeBalanceCallbacks, @unchecked S
         } catch let error as HostRejection {
             throw error
         } catch {
-            throw HostRejection.Rejected(reason: hostRejectionReason(error))
+            throw HostRejection.Rejected(reason: error.hostRejectionReason)
         }
     }
 }
@@ -1187,6 +1197,12 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
+    func localStorageKeys(prefix: String) throws -> [String] {
+        try withStorageError {
+            try bridge.storage.keys(prefix: prefix)
+        }
+    }
+
     func clearProductStorage(productId: ProductId) throws {
         try withStorageError {
             try bridge.clearProductStorage(productId: productId)
@@ -1199,7 +1215,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostNavigateToError {
             throw error
         } catch {
-            throw HostNavigateToError.Unknown(reason: hostRejectionReason(error))
+            throw HostNavigateToError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -1209,7 +1225,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostNavigateToError {
             throw error
         } catch {
-            throw HostNavigateToError.Unknown(reason: hostRejectionReason(error))
+            throw HostNavigateToError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -1219,7 +1235,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostLocalStorageReadError {
             throw error
         } catch {
-            throw HostLocalStorageReadError.Unknown(reason: hostRejectionReason(error))
+            throw HostLocalStorageReadError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -1268,6 +1284,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { _ in
+            inner.refreshStack()
             DispatchQueue.global().async(flags: .noQoS) {
                 inner.relistenWsBridge()
             }
@@ -1298,6 +1315,27 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         let adapter = ScannerCallbackAdapter(bridge: scanner)
         scannerRetainer = adapter
         return inner.setScannerCallbacks(callbacks: adapter)
+    }
+
+    /// Follow the stack's published descriptor, fetched on the core's schedule
+    /// and when the app returns to the foreground.
+    ///
+    /// Only the first call installs; returns whether this one did. The runtime
+    /// keeps `stack` alive, so `stack` must hold the runtime weakly.
+    @discardableResult
+    public func setStack(_ stack: StackHostBridge) -> Bool {
+        inner.setStackCallbacks(callbacks: StackCallbackAdapter(bridge: stack))
+    }
+
+    /// The current status of the stack the runtime runs.
+    public func stackStatus() -> StackStatus {
+        inner.stackStatus()
+    }
+
+    /// Fetch the descriptor now without waiting. Does nothing before
+    /// ``setStack(_:)``.
+    public func refreshStack() {
+        inner.refreshStack()
     }
 
     /// Install the host's funding overlay, which every funding session is
@@ -2022,7 +2060,7 @@ private func withHostRejection<T>(_ operation: () throws -> T) throws -> T {
     } catch let error as HostRejection {
         throw error
     } catch {
-        throw HostRejection.Rejected(reason: hostRejectionReason(error))
+        throw HostRejection.Rejected(reason: error.hostRejectionReason)
     }
 }
 
@@ -2032,31 +2070,33 @@ private func withHostRejection<T>(_ operation: () async throws -> T) async throw
     } catch let error as HostRejection {
         throw error
     } catch {
-        throw HostRejection.Rejected(reason: hostRejectionReason(error))
+        throw HostRejection.Rejected(reason: error.hostRejectionReason)
     }
 }
 
-/// Reason text for an error a host threw from a callback.
-///
-/// A value that is not a `LocalizedError` has no author-written description,
-/// and `localizedDescription` renders it as "The operation couldn't be
-/// completed. (Module.Type error 1.)" — which names the host's module and says
-/// nothing about the failure. That string reaches the product, so prefer what
-/// the host actually wrote.
-private func hostRejectionReason(_ error: Error) -> String {
-    let reason: String
-    if let described = (error as? LocalizedError)?.errorDescription {
-        reason = described
-    } else if type(of: error) is NSError.Type {
-        // Foundation writes these, and the text describes the failure rather
-        // than the host's internals.
-        reason = error.localizedDescription
-    } else {
-        // A plain value's `String(describing:)` prints its stored properties,
-        // so only the type name crosses to the product.
-        reason = String(describing: type(of: error))
+extension Error {
+    /// Reason text for an error a host threw from a callback.
+    ///
+    /// A value that is not a `LocalizedError` has no author-written description,
+    /// and `localizedDescription` renders it as "The operation couldn't be
+    /// completed. (Module.Type error 1.)" — which names the host's module and says
+    /// nothing about the failure. That string reaches the product, so prefer what
+    /// the host actually wrote.
+    var hostRejectionReason: String {
+        let reason: String
+        if let described = (self as? LocalizedError)?.errorDescription {
+            reason = described
+        } else if type(of: self) is NSError.Type {
+            // Foundation writes these, and the text describes the failure rather
+            // than the host's internals.
+            reason = localizedDescription
+        } else {
+            // A plain value's `String(describing:)` prints its stored properties,
+            // so only the type name crosses to the product.
+            reason = String(describing: type(of: self))
+        }
+        return String(reason.prefix(hostRejectionReasonMaxCharacters))
     }
-    return String(reason.prefix(hostRejectionReasonMaxCharacters))
 }
 
 /// Bounded: the reason reaches the product, and a host message can carry a
