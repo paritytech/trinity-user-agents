@@ -11,6 +11,7 @@
 //! `Included` in a People ring already propagated to Asset Hub.
 
 use std::time::Duration;
+use truapi::personhood::{CollectionCandidate, PersonhoodCollection, PersonhoodMembership};
 
 use anyhow::{Context, Result, bail};
 use subxt::{tx::Signer, utils::H256};
@@ -27,11 +28,7 @@ use truapi::{
 		},
 		root_entropy::RootEntropy,
 	},
-	statement_allowance::{
-		self as alloc, CollectionCandidate, ExtrinsicTarget, FixedPersonhoodSigner,
-		PersonhoodSigner, collection::PersonhoodCollection, extension::Metadata, ring,
-		rpc::RpcClient,
-	},
+	statement_allowance::{self as alloc, ExtrinsicTarget, extension::Metadata, rpc::RpcClient},
 };
 
 use crate::{
@@ -115,58 +112,26 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 		}
 	}
 
-	// Reading the full-person member key's ring and its members from the People
-	// chain, pinned to one finalized block.
-	let chains = CliChainProvider::new(&config.network);
-	let people_location = chains.location(config.network.genesis().people);
-	let people_rpc = RpcClient::new(
-		chains
-			.rpc_client(config.network.genesis().people)
-			.await
-			.with_context(|| format!("connect to People ({people_location})"))?,
-	);
-	let people_metadata = alloc::fetch_metadata(&people_rpc).await?;
-	let at = people_rpc.finalized_head().await?;
+	// The ring whose root holds the full-person member key, read at People's
+	// best head with its revision.
 	let full_entropy = config.entropy.derive_full_person_ring_vrf_entropy(config.network.tld());
-	let candidates =
-		[CollectionCandidate { collection: PersonhoodCollection::People, entropy: full_entropy }];
-	let signer = FixedPersonhoodSigner::new(&candidates).await?;
-	let member = signer.member(PersonhoodCollection::People)?;
-	let ring_index = ring::read_member_ring_index_at(
-		&people_rpc,
-		&people_metadata,
-		PersonhoodCollection::People,
-		&member,
-		&at,
-	)
-	.await
-	.context("resolve full-person ring membership (is the account a recognized person?)")?;
-	let members =
-		ring::read_ring_members_at(&people_rpc, PersonhoodCollection::People, ring_index, &at)
-			.await?;
-	// `Members.Members` reports a ring index as soon as the key is onboarded;
-	// the members read above is sliced to the keys already built into the
-	// ring's root, so a fresh member can be missing from it for a few blocks.
-	if !members.contains(&member) {
+	let candidates = vec![CollectionCandidate {
+		collection: PersonhoodCollection::People,
+		entropy: full_entropy,
+	}];
+	let personhood = crate::accounts::personhood_prover(&config.network, candidates).await?;
+	let memberships = personhood.memberships(&[PersonhoodCollection::People]).await?;
+	let Some(membership) = memberships.first() else {
 		bail!(
-			"the account's full-person key is onboarded into People ring {ring_index} but \
-             not yet built into its root; retry once the next root revision is built"
+			"the account's full-person key is in no People ring root; check that the account \
+			 is a recognized person, and retry once its ring's next root revision is built"
 		);
-	}
-	// The revision of the root the proof is built against, at the same pinned
-	// block as the members read, so the two cannot disagree.
-	let revision = ring::read_ring_revision(
-		&people_rpc,
-		&people_metadata,
-		PersonhoodCollection::People,
-		ring_index,
-		&at,
-	)
-	.await?;
-	debug!(ring_index, revision, members = members.len(), "full-person ring resolved");
+	};
+	let (ring_index, revision) = (membership.ring().ring_index, membership.ring().revision);
+	let members = membership.ring().members.len();
+	debug!(ring_index, revision, members, "full-person ring resolved");
 
-	// Reading Asset Hub metadata and the exponent the subscriber verifies
-	// proofs against.
+	let chains = CliChainProvider::new(&config.network);
 	let asset_hub_location = chains.location(config.network.genesis().asset_hub);
 	let ah_rpc = RpcClient::new(
 		chains
@@ -175,24 +140,14 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 			.with_context(|| format!("connect to Asset Hub ({asset_hub_location})"))?,
 	);
 	let ah_metadata = alloc::fetch_metadata(&ah_rpc).await?;
-	let exponent =
-		ring::read_subscriber_ring_exponent(&ah_rpc, &ah_metadata, PersonhoodCollection::People)
-			.await?;
 
 	// Building the ring-VRF membership proof. It is bound to the gateway context
 	// and the registration intent, not to the extrinsic, so it is built once.
 	let proof_message = build_register_proof_message(&who_public, config.label.as_bytes(), &link);
-	let ring_params = ring::RingParams {
-		collection: PersonhoodCollection::People,
-		members,
-		exponent,
-		ring_index,
-		block_hash: at,
-	};
 	let network_suffix = alloc::slot::read_network_suffix(&ah_rpc).await?;
 	let context = register_proof_context(&network_suffix)
 		.context("Asset Hub's network suffix is not a dotNS TLD")?;
-	let ring_proof = signer.prove(&ring_params, &context, &proof_message)?;
+	let ring_proof = membership.create_proof(&context, &proof_message)?;
 
 	// Asset Hub only verifies proofs against root revisions it has imported
 	// from People; wait for this one before building, so the extrinsic is born
@@ -227,10 +182,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 			asset_hub_metadata: &ah_metadata,
 			network_suffix: &network_suffix,
 			asset_hub,
-			people_rpc: &people_rpc,
-			people_metadata: &people_metadata,
-			signer: &signer,
-			ring: &ring_params,
+			membership,
 		})
 		.await?;
 	}
@@ -276,11 +228,8 @@ struct QueueClear<'a> {
 	/// Asset Hub's suffix for product-scoped proof contexts.
 	network_suffix: &'a [u8],
 	asset_hub: ExtrinsicTarget<'a>,
-	people_rpc: &'a RpcClient,
-	people_metadata: &'a Metadata,
-	signer: &'a dyn PersonhoodSigner,
-	/// The account's People ring, which a PGAS claim proves membership of.
-	ring: &'a ring::RingParams,
+	/// The account's People membership, which a PGAS claim proves.
+	membership: &'a PersonhoodMembership<'a>,
 }
 
 /// Clears the expired and emptied reservations in front of the claim with a
@@ -301,10 +250,7 @@ async fn clear_reservation_queue(clear: QueueClear<'_>) -> Result<()> {
 		asset_hub_metadata,
 		network_suffix,
 		asset_hub,
-		people_rpc,
-		people_metadata,
-		signer,
-		ring,
+		membership,
 	} = clear;
 	let who_public = who.account_id().0;
 	let controller = reader.pop_controller();
@@ -328,12 +274,9 @@ async fn clear_reservation_queue(clear: QueueClear<'_>) -> Result<()> {
 			asset_hub_rpc,
 			asset_hub_metadata,
 			asset_hub_target: asset_hub,
-			people_rpc,
-			people_metadata,
-			signer,
 			network_suffix,
 			target: &who_public,
-			ring,
+			membership,
 		})
 		.await
 		.context("claim PGAS for the reservation queue clearing")?;

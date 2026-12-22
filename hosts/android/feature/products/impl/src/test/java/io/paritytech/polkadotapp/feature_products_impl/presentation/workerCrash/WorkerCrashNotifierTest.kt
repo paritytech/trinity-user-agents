@@ -4,6 +4,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotification
+import io.paritytech.polkadotapp.common.presentation.notification.AppNotificationText
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
 import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
@@ -39,7 +40,7 @@ class WorkerCrashNotifierTest {
         advanceUntilIdle()
         showing.cancel()
 
-        assertEquals(listOf(AppNotification.Error("Ramp stopped working. Retrying…")), shown)
+        assertEquals(listOf(AppNotification.Error(AppNotificationText.Plain("Ramp stopped working. Retrying…"))), shown)
     }
 
     @Test
@@ -52,6 +53,6 @@ class WorkerCrashNotifierTest {
         advanceUntilIdle()
         showing.cancel()
 
-        assertEquals(listOf(AppNotification.Error("ramp.dot stopped working. Retrying…")), shown)
+        assertEquals(listOf(AppNotification.Error(AppNotificationText.Plain("ramp.dot stopped working. Retrying…"))), shown)
     }
 }

@@ -51,14 +51,21 @@ use truapi::{
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod announcing_watched_storage;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
 mod scripted_chain;
 mod tests;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use announcing_watched_storage::{
+	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
+};
 pub use dotns_usernames::{
-	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_responder,
+	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
+	dotns_usernames_responder, respond_to_lookup_reads,
 };
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
 pub use memory_core_storage::MemoryCoreStorage;
@@ -80,6 +87,22 @@ pub type MethodGates = Arc<Mutex<Vec<(&'static str, futures::channel::oneshot::R
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
 
+/// What a recording worker engine was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerTransition {
+	/// The manager started an attempt.
+	Start,
+	/// The manager stopped a launch.
+	Stop,
+}
+
+/// A closure serves as the launch of a test engine: stopping the launch calls it.
+impl<F: Fn() + Send + Sync> crate::WorkerLaunch for F {
+	fn stop(&self) {
+		self();
+	}
+}
+
 /// People metadata whose `Honour` pallet has no `clear` call and stores every
 /// point as a vote.
 pub const PEOPLE_METADATA: &[u8] =
@@ -94,11 +117,6 @@ pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
 pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
 
-/// A real `Members.Collections` value from the live People chain.
-/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
-/// a wrong guess would make a test pass for the wrong reason.
-pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
-
 /// The answers a People chain client needs to open on `metadata`.
 pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 	vec![
@@ -112,21 +130,6 @@ pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
 		),
 	]
-}
-
-/// A People chain whose `Honour` pallet has no `clear` call, and whose only
-/// People ring has no keys, so the signed-in user is not a full person.
-pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
-	let mut answers = people_chain(PEOPLE_METADATA);
-	answers.extend([
-		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
-		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
-		("state_getStorage", "null".to_string()),
-		("state_getStorage", "null".to_string()),
-	]);
-	answers
 }
 
 /// Block until `condition` holds, failing with `message` after two seconds.
@@ -364,6 +367,9 @@ pub struct StubPlatform {
 	/// manifest cache to answer while the stored permission decision is
 	/// unreadable cannot use the broad knob.
 	pub permission_storage_error: Option<&'static str>,
+	/// When set, listing product storage keys fails with this reason while
+	/// every other storage call works.
+	pub product_storage_listing_error: Mutex<Option<&'static str>>,
 }
 
 /// One product storage write as the platform saw it: namespaced key and bytes.
@@ -1472,6 +1478,15 @@ impl PlatformProductStorage for StubPlatform {
 		self.local_storage.lock().expect("local storage mutex poisoned").remove(&key);
 		self.push_storage_change(&key, None);
 		Ok(())
+	}
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		let listing_error =
+			*self.product_storage_listing_error.lock().expect("listing error mutex poisoned");
+		if let Some(reason) = self.local_storage_error.or(listing_error) {
+			return Err(v01::HostLocalStorageReadError::Unknown { reason: reason.to_string() });
+		}
+		let storage = self.local_storage.lock().expect("local storage mutex poisoned");
+		Ok(storage.keys().filter(|key| key.starts_with(&prefix)).cloned().collect())
 	}
 	async fn clear_product(
 		&self,

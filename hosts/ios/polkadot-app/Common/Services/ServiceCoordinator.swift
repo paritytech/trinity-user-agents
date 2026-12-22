@@ -17,7 +17,6 @@ import Individuality
 import UniqueDevice
 import ChainRegistry
 import StructuredConcurrency
-import DesignSystem
 
 protocol ServiceCoordinatorProtocol: DashboardServicesCoordinating {
     var fundingService: FundingServiceProtocol { get }
@@ -39,6 +38,7 @@ protocol ServiceCoordinatorProtocol: DashboardServicesCoordinating {
     var chainStatusProvider: ChainStatusProviding { get }
     var truapiRuntimeProvider: TrUAPIHostRuntimeProviding { get }
     var durabilityRenewal: StatementDurabilityRenewing { get }
+    var deviceTransferRequestListener: DeviceTransferRequestListening { get }
     var chatRequestCancelService: ChatRequestCancelServicing { get }
 }
 
@@ -67,10 +67,12 @@ final class ServiceCoordinator {
     let durabilityRenewal: StatementDurabilityRenewing
     let turnService: TURNCredentialsProviding
     let deviceSyncService: DeviceSyncServicing
+    let activeInstallationService: ActiveInstallationServicing
+    let deviceTransferRequestListener: DeviceTransferRequestListening
     let networkStatusService: NetworkStatusProviding
     let chainStatusProvider: ChainStatusProviding
     let truapiRuntimeProvider: TrUAPIHostRuntimeProviding
-    let tldProvider: DotNsTldProviding
+    let stackNotices: StackNoticePresenter
     /// Held rather than looked up, so the session that started the Pocket is
     /// the one that stops it. Nil in a build without the products feature.
     let pocket: ProductPocketService
@@ -113,10 +115,12 @@ final class ServiceCoordinator {
         paymentsSupport: PaymentsSupport,
         turnService: TURNCredentialsProviding,
         deviceSyncService: DeviceSyncServicing,
+        activeInstallationService: ActiveInstallationServicing,
+        deviceTransferRequestListener: DeviceTransferRequestListening,
         networkStatusService: NetworkStatusProviding,
         chainStatusProvider: ChainStatusProviding,
         truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
-        tldProvider: DotNsTldProviding,
+        stackNotices: StackNoticePresenter,
         pocket: ProductPocketService,
         logger: LoggerProtocol
     ) {
@@ -143,10 +147,12 @@ final class ServiceCoordinator {
         self.statementRenewalLoop = statementRenewalLoop
         self.durabilityRenewal = durabilityRenewal
         self.deviceSyncService = deviceSyncService
+        self.activeInstallationService = activeInstallationService
+        self.deviceTransferRequestListener = deviceTransferRequestListener
         self.networkStatusService = networkStatusService
         self.chainStatusProvider = chainStatusProvider
         self.truapiRuntimeProvider = truapiRuntimeProvider
-        self.tldProvider = tldProvider
+        self.stackNotices = stackNotices
         self.pocket = pocket
         self.logger = logger
         self.paymentsSupport = paymentsSupport
@@ -159,11 +165,10 @@ extension ServiceCoordinator: ServiceCoordinatorProtocol {}
 extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length
-    static func createDefault(spaFlowState: SPAFlowState) -> ServiceCoordinator? {
+    static func createDefault(spaFlowState: SPAFlowState, stackNotices: StackNoticeModule) -> ServiceCoordinator? {
         let walletRepo: WalletManagerRepositoryProtocol = .shared
 
-        // The dashboard is only reachable after onboarding cached the TLD, so built-in accounts
-        // resolve synchronously here.
+        // The dashboard is only reachable when the build has a TLD, which built-in accounts derive under.
         guard let mainWallet = try? walletRepo.main() else {
             return nil
         }
@@ -205,33 +210,6 @@ extension ServiceCoordinator {
             return nil
         }
 
-        // Single process-wide TrUAPI runtime provider. Registered in the root
-        // locator so the static SPA factory reaches the same instance the
-        // chat bot factory does — one shared runtime across all products.
-        // Host-level core confirmations route through an SSO-style facade whose
-        // presentation view is attached with the main tab bar; until then,
-        // host-level prompts deny.
-        let fundingService = FundingService(logger: logger)
-        let truapiRuntimeProvider = TrUAPIHostRuntimeProvider(
-            chainRegistry: ChainRegistryFacade.sharedRegistry,
-            entropyManager: RootEntropyManager.shared,
-            settingsManager: SettingsManager.shared,
-            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
-            confirmationRouterFacade: ProductRoutersFacade.sso(),
-            fundingHandler: fundingService,
-            remoteConfig: FirebaseFacade.shared,
-            logger: logger
-        )
-        RootDependencyLocator.setDependency(truapiRuntimeProvider as TrUAPIHostRuntimeProviding)
-        RootDependencyLocator.setDependency(
-            PublicProfileAvatarViewModelFactory(runtimeProvider: truapiRuntimeProvider)
-                as PublicProfileAvatarViewModelMaking
-        )
-        CoreDurableRecoveryTask.shared.attach(
-            truapiRuntimeProvider,
-            executor: ConnectionRetainingExecutor(provider: ChainRegistryFacade.sharedRegistry)
-        )
-
         let gameReminders = ProductGameReminderCenter.makeDefault()
         RootDependencyLocator.setDependency(gameReminders as ProductGameReminderScheduling)
         RootDependencyLocator.setDependency(gameReminders as ProductGamePillProviding)
@@ -242,20 +220,54 @@ extension ServiceCoordinator {
             contentHashCache: ContentHashCache.shared
         )
 
-        // Built here rather than alongside chat: every modality is served from
-        // one worker per product, and hanging the Pocket off chat's assembly
-        // would let any chat service failing take every live card face with it,
-        // silently.
+        let confirmationRouter = ProductRoutersFacade.sso()
+        let contexts = ProductWorkerContexts { [router = confirmationRouter.productsRouter] in router.presentationView }
+        let workerServices = ProductExecutionServices(
+            hostProvider: spaFlowState.hostProvider,
+            gameReminders: gameReminders,
+            logger: logger
+        )
+        let workerBuilder = TrUAPIWorkerBuilder(
+            contentLoader: spaFlowState.contentLoader,
+            dotNsResolver: spaFlowState.dotNsResolver,
+            productFileProvider: productFileProvider,
+            contexts: contexts,
+            services: workerServices
+        )
+        let fundingService = FundingService(logger: logger)
+        // The root locator lets the SPA factory and product updates reach
+        // the same dashboard session as Chat.
+        // Host-level core confirmations route through an SSO-style facade whose
+        // presentation view is attached with the main tab bar; until then,
+        // host-level prompts deny.
+        let truapiRuntimeProvider = TrUAPIHostRuntimeProvider(
+            chainRegistry: ChainRegistryFacade.sharedRegistry,
+            entropyManager: RootEntropyManager.shared,
+            settingsManager: SettingsManager.shared,
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
+            confirmationRouterFacade: confirmationRouter,
+            workerEngine: WebViewWorkerHost(builder: workerBuilder),
+            fundingHandler: fundingService,
+            remoteConfig: FirebaseFacade.shared,
+            launchServices: TrUAPIBundledStack.openedServices?.services,
+            stackNotices: stackNotices.statuses,
+            logger: logger
+        )
+        let workerRuntimeProvider = ProductWorkerRuntimeProvider(host: truapiRuntimeProvider)
+
+        RootDependencyLocator.setDependency(truapiRuntimeProvider as TrUAPIHostRuntimeProviding)
+        RootDependencyLocator.setDependency(
+            PublicProfileAvatarViewModelFactory(runtimeProvider: truapiRuntimeProvider)
+                as PublicProfileAvatarViewModelMaking
+        )
+        CoreDurableRecoveryTask.shared.attach(
+            truapiRuntimeProvider,
+            executor: ConnectionRetainingExecutor(provider: ChainRegistryFacade.sharedRegistry)
+        )
+
         let pocket = ProductPocketService.make(runtimeProvider: truapiRuntimeProvider)
         RootDependencyLocator.setDependency(pocket)
-        pocket.start(
-            runtimeProvider: truapiRuntimeProvider,
-            flowState: spaFlowState,
-            productFileProvider: productFileProvider,
-            chainRegistry: ChainRegistryFacade.sharedRegistry,
-            gameReminders: gameReminders,
-            themeManager: MainActor.assumeIsolated { ThemeManager.shared }
-        )
+        pocket.start(runtimeProvider: workerRuntimeProvider, flowState: spaFlowState)
 
         guard
             let signInHostCoordinator = createSignInHostCoordinator(
@@ -317,14 +329,13 @@ extension ServiceCoordinator {
         RootDependencyLocator.setDependency(truApiDependencies)
 
         let chatExtensionsRegistry = createChatExtensionsRegistry(
-            truapiRuntimeProvider: truapiRuntimeProvider,
             spaFlowState: spaFlowState,
             productFileProvider: productFileProvider,
-            pocket: pocket
+            runtimeProvider: workerRuntimeProvider,
+            contexts: contexts
         )
         registerProductUpdates(
             contentLoader: spaFlowState.contentLoader,
-            workerReloader: ProductWorkerReloader(truapiWorkers: { [pocket] in pocket.workers }),
             iconFactory: spaFlowState.iconViewModelFactory,
             logger: logger
         )
@@ -383,6 +394,8 @@ extension ServiceCoordinator {
         )
         RootDependencyLocator.setDependency(chainStatusProvider as ChainStatusProviding)
 
+        let activeInstallationService = createActiveInstallationService(logger: logger)
+
         return ServiceCoordinator(
             chatCoordinator: chatCoordinator,
             fundingService: fundingService,
@@ -415,10 +428,15 @@ extension ServiceCoordinator {
             paymentsSupport: paymentsSupport,
             turnService: turnService,
             deviceSyncService: deviceSyncService,
+            activeInstallationService: activeInstallationService,
+            deviceTransferRequestListener: createDeviceTransferRequestListener(
+                installationObserver: activeInstallationService,
+                logger: logger
+            ),
             networkStatusService: networkStatusService,
             chainStatusProvider: chainStatusProvider,
             truapiRuntimeProvider: truapiRuntimeProvider,
-            tldProvider: DotNsTldProviderFacade.shared,
+            stackNotices: stackNotices.presenter,
             pocket: pocket,
             logger: logger
         )

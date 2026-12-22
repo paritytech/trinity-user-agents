@@ -10,8 +10,7 @@ extension BackgroundTaskBootstrapper {
                 initializer: AppSharedInitializer.shared,
                 chainRegistryClosure: { ChainRegistryFacade.sharedRegistry },
                 remoteConfigManager: FirebaseFacade.shared,
-                tldProvider: DotNsTldProviderFacade.shared,
-                appliedConfigReader: { AppConfigProvider.shared.getRemoteConfig() },
+                launchReadiness: SequentialDecisionResolver.launchReadiness(),
                 destinationResolver: makeDestinationResolver()
             ),
             clock: ContinuousClock(),
@@ -26,7 +25,8 @@ private extension BackgroundTaskBootstrapper {
         SequentialDecisionResolver<RootDestination>(
             gates: [
                 RootGate.Wallet(entropyManager: RootEntropyManager.shared, backupHelper: MnemonicBackupHelper()),
-                RootGate.Username(usernameStorage: UsernameStorage())
+                RootGate.Username(usernameStorage: UsernameStorage()),
+                RootGate.Installation(statusStore: InstallationStatusStore(logger: Logger.shared))
             ],
             fallback: .dashboard
         )

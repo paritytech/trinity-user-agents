@@ -946,7 +946,7 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 	);
 	let host = runtime.admin.product_runtime().clone();
 	assert!(
-		runtime.core.session_state().current().is_none(),
+		runtime.activity.core.session_state().current().is_none(),
 		"the fixture must be signed out for this test to mean anything"
 	);
 
@@ -987,6 +987,196 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 	assert_eq!(truapi::versioned::IntoLatest::into_latest(delivered), published);
 }
 
+struct WorkerTestTransport;
+
+impl crate::WorkerTransport for WorkerTestTransport {
+	fn close(&self) {}
+}
+
+fn handshake_worker(runtime: &ProductRuntime) {
+	futures::executor::block_on(truapi::api::System::handshake(
+		runtime.admin.product_runtime().as_ref(),
+		&CallContext::default(),
+		latest::HostHandshakeRequest { codec_version: truapi::WIRE_CODEC_VERSION }.into(),
+	))
+	.unwrap();
+}
+
+#[test]
+fn funding_calls_follow_the_worker_socket_that_can_answer() {
+	let host = activated_signing_runtime(Arc::new(StubPlatform::default()));
+	let product = ProductId::for_test("ramp.testnet");
+	let (send, starts) = std::sync::mpsc::channel::<Arc<crate::WorkerAttempt>>();
+	assert!(host.workers().install_engine(Arc::new(send)), "the host needs a worker engine");
+	let _claim = host.hold_worker(&product).unwrap();
+	let attempt = starts.try_recv().unwrap();
+	let execution = host
+		.workers()
+		.open_execution::<_, WorkerOpenError>(&attempt, |execution| {
+			Ok((execution.clone(), Arc::new(WorkerTestTransport)))
+		})
+		.unwrap();
+	assert!(attempt.module_started(), "the worker is waiting for its first socket");
+	let open = || {
+		host.worker_product_runtime(&execution, Arc::new(RecordingSink::default()))
+			.unwrap()
+	};
+	let registry = host.services.funding();
+	let current = || registry.connected_link_besides(&product, None).now_or_never();
+	let wait_for_link = |besides: Option<&Arc<dyn FundingProviderLink>>| {
+		crate::test_support::finish(
+			crate::test_support::ANSWER_WAIT,
+			registry.connected_link_besides(&product, besides),
+		)
+	};
+	let first = open();
+	handshake_worker(&first);
+	let primary = wait_for_link(None);
+	let second = open();
+	assert!(
+		current().is_some_and(|link| Arc::ptr_eq(&primary, &link)),
+		"a socket cannot take funding calls until its handshake succeeds"
+	);
+	handshake_worker(&second);
+	let failed = wait_for_link(Some(&primary));
+	drop(second);
+	let retry = wait_for_link(Some(&failed));
+	assert!(Arc::ptr_eq(&primary, &retry), "a quote can retry on the surviving socket");
+	drop(first);
+	assert!(current().is_none(), "funding has no route after the last socket closes");
+}
+
+#[test]
+fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() {
+	struct Engine {
+		starts: std::sync::mpsc::Sender<Arc<crate::WorkerAttempt>>,
+		first_start: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+	}
+	impl crate::WorkerEngine for Engine {
+		fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+			self.starts.send(attempt).unwrap();
+			let gate = self.first_start.lock().unwrap().take();
+			if let Some(gate) = gate {
+				gate.recv().unwrap();
+			}
+			Arc::new(|| {})
+		}
+	}
+
+	let new_host = || {
+		let (config, _) = runtime_config("worker.dot");
+		HostRuntime::<PairingHost>::new(
+			Arc::new(StubPlatform::default()),
+			config,
+			Spawner::for_test(),
+		)
+	};
+	let host = Arc::new(new_host());
+	let (send, starts) = std::sync::mpsc::channel();
+	let (resume, gate) = std::sync::mpsc::channel();
+	assert!(
+		host.workers()
+			.install_engine(Arc::new(Engine { starts: send, first_start: Mutex::new(Some(gate)) })),
+		"a manager accepts its first engine"
+	);
+	let product = ProductId::for_test("worker.dot");
+	let start = std::thread::spawn({
+		let host = host.clone();
+		let product = product.clone();
+		move || host.hold_worker(&product).unwrap()
+	});
+	let attempt = starts.recv().unwrap();
+	let other = new_host();
+	let new_sink = || Arc::new(RecordingSink::default());
+	let connect = |execution: &Arc<crate::WorkerExecution>| {
+		let sink = new_sink();
+		let runtime = host.worker_product_runtime(execution, sink.clone()).unwrap();
+		handshake_worker(&runtime);
+		(runtime, sink)
+	};
+	let (execution, (first, first_sink)) = host
+		.workers()
+		.open_execution::<_, crate::WorkerOpenError>(&attempt, |execution| {
+			assert_eq!(
+				other.worker_product_runtime(execution, new_sink()).map(drop),
+				Err(crate::WorkerOpenError::WrongHost)
+			);
+			let socket = connect(execution);
+			assert!(attempt.module_started(), "a current attempt accepts its module start");
+			assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+			Ok(((execution.clone(), socket), Arc::new(WorkerTestTransport)))
+		})
+		.unwrap();
+	assert_eq!(
+		host.workers().state(&product),
+		crate::WorkerState::Running { execution: execution.clone() }
+	);
+	let (second, second_sink) = connect(&execution);
+	let render = || {
+		execution.render_stream(latest::ProductRendererRenderRequest {
+			context: latest::RenderContext::PocketCard { card_id: "weather".into() },
+			payload: vec![],
+		})
+	};
+	let _newest = render().unwrap();
+	assert!(
+		first_sink.frames.lock().unwrap().is_empty(),
+		"a render goes only to the newest attached socket"
+	);
+	assert_eq!(second_sink.frames.lock().unwrap().len(), 1);
+	drop(second);
+	let _remaining = render().unwrap();
+	assert_eq!(first_sink.frames.lock().unwrap().len(), 1);
+	first.dispose();
+	assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::NotConnected));
+	let pending = host.worker_product_runtime(&execution, new_sink()).unwrap();
+	let tap = Arc::new(RecordingDebugSink::default());
+	pending.set_debug_sink(ChannelId("pending".into()), tap.clone());
+	let send_frame = || {
+		deliver_render_frame(
+			&pending,
+			"old",
+			crate::frame::MESSAGE_TYPE_INTERRUPT,
+			crate::frame::encode_clean_interrupt(),
+		)
+	};
+	let received = || {
+		tap.events
+			.lock()
+			.unwrap()
+			.iter()
+			.filter(|(_, dir, _)| *dir == FrameDirection::In)
+			.count()
+	};
+	send_frame();
+	assert_eq!(received(), 1);
+	let opening = ConnectionAdapters::from_services(&host.services);
+	host.workers().reload(&product);
+	assert_eq!(
+		host.connect_worker(&execution, opening, new_sink()).map(drop),
+		Err(crate::WorkerOpenError::Closed)
+	);
+	assert_eq!(
+		host.worker_product_runtime(&execution, new_sink()).map(drop),
+		Err(crate::WorkerOpenError::Closed)
+	);
+	send_frame();
+	assert_eq!(
+		received(),
+		1,
+		"the retired socket stops serving frames while start is still returning"
+	);
+	resume.send(()).unwrap();
+	let claim = start.join().unwrap();
+	assert!(
+		pending.disposed.load(Ordering::Acquire),
+		"even a socket that never handshook was disposed"
+	);
+	drop(claim);
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::Closed));
+}
+
 #[test]
 fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	let (runtime, sink) = render_runtime();
@@ -995,7 +1185,7 @@ fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	let owner =
 		crate::WorkerHold::acquire(services, &product).expect("the test stack serves the product");
 	let mut render = start_render(&runtime, "loyalty");
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	deliver_render_frame(
 		&runtime,
@@ -1005,11 +1195,11 @@ fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	);
 	assert_eq!(poll_render(&mut render), core::task::Poll::Ready(None));
 	drop(render);
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	let _replacement = start_render(&runtime, "loyalty");
 	drop(owner);
-	assert_eq!(services.worker_ledger.count(&product), 0);
+	assert_eq!(services.workers().count(&product), 0);
 }
 
 /// A signed-out Worker runtime, which may render, and the sink holding the
@@ -1633,10 +1823,10 @@ fn retired_worker_operation_calls_cannot_create_or_release_references() {
 		};
 		let reply = sink.frames.lock().unwrap().pop();
 		assert_eq!(reply, Some(response.encode()));
-		assert_eq!(host.worker_ledger().count(&product_id), 1);
+		assert_eq!(host.workers().count(&product_id), 1);
 	}
 	drop(claim);
-	assert_eq!(host.worker_ledger().count(&product_id), 0);
+	assert_eq!(host.workers().count(&product_id), 0);
 }
 
 #[test]
@@ -2223,27 +2413,37 @@ fn a_signing_host_takes_a_manifest_miss_to_the_chain() {
 	);
 }
 
-/// Write a value for `myapp.<tld>` and for another product under `tld`, so a
-/// clear can show it removed only the cleared product's. The kept id starts
-/// with the cleared one, so matching on the bare id would remove both.
-fn seed_two_products(platform: &StubPlatform, tld: &str) -> (String, String) {
-	use crate::platform::{ProductStorage, ProductStorageKey};
+/// Write values for `myapp.<tld>` and for another product under `tld`: one
+/// signed out, one under a wallet and one under an unscoped key. A clear can
+/// then show it removed every one of the cleared product's and none of the
+/// other's. The kept id starts with the cleared one, so matching on the bare
+/// id would remove both.
+fn seed_two_products(platform: &StubPlatform, tld: &str) -> (Vec<String>, Vec<String>) {
+	use crate::platform::{ProductStorage, ProductStorageKey, ProductStorageScope};
 
 	let stored_by = |product_id: String| {
-		ProductStorageKey::new(ProductId::for_test(&product_id), "theme").encode()
+		let product_id = ProductId::for_test(&product_id);
+		let scoped = |scope| ProductStorageKey::new(product_id.clone(), scope, "theme").encode();
+		vec![
+			scoped(ProductStorageScope::Anonymous),
+			scoped(ProductStorageScope::Account([1; 32])),
+			format!("{}theme", ProductStorageKey::unscoped_owner_prefix(&product_id)),
+		]
 	};
 	let cleared = stored_by(format!("myapp.{tld}"));
 	let kept = stored_by(format!("myapp.{tld}app.{tld}"));
 	futures::executor::block_on(async {
-		platform.write(cleared.clone(), vec![1]).await.expect("seed write");
-		platform.write(kept.clone(), vec![2]).await.expect("seed write");
+		for key in cleared.iter().chain(&kept) {
+			platform.write(key.clone(), vec![1]).await.expect("seed write");
+		}
 	});
 	(cleared, kept)
 }
 
-fn stored_values(platform: &StubPlatform, keys: [&str; 2]) -> [Option<Vec<u8>>; 2] {
+/// Which of `keys` the platform still holds.
+fn still_stored(platform: &StubPlatform, keys: &[String]) -> Vec<bool> {
 	let storage = platform.local_storage.lock().expect("local storage mutex poisoned");
-	keys.map(|key| storage.get(key).cloned())
+	keys.iter().map(|key| storage.contains_key(key)).collect()
 }
 
 /// Forgetting a product on a pairing host takes the values it wrote with
@@ -2259,7 +2459,31 @@ fn forgetting_a_product_on_a_pairing_host_clears_its_storage() {
 	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
 		.expect("clear product state");
 
-	assert_eq!(stored_values(&platform, [&cleared, &kept]), [None, Some(vec![2])]);
+	assert_eq!(
+		(still_stored(&platform, &cleared), still_stored(&platform, &kept)),
+		(vec![false; 3], vec![true; 3])
+	);
+}
+
+/// A clear that fails part way must not leave an unscoped value behind in a
+/// product it emptied, or the product's next storage call would move it
+/// back. Unable to list the unscoped values, it removes nothing.
+#[test]
+fn a_clear_that_cannot_list_unscoped_values_removes_nothing() {
+	let platform = Arc::new(StubPlatform::default());
+	*platform
+		.product_storage_listing_error
+		.lock()
+		.expect("listing error mutex poisoned") = Some("store unavailable");
+	let (host_config, _) = runtime_config("myapp.dot");
+	let runtime =
+		HostRuntime::<PairingHost>::new(platform.clone(), host_config, Spawner::for_test());
+	let (cleared, _) = seed_two_products(&platform, "dot");
+
+	let result =
+		futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")));
+
+	assert_eq!((result.is_err(), still_stored(&platform, &cleared)), (true, vec![true; 3]));
 }
 
 /// The same on a signing host, whose grants live in its local activation.
@@ -2272,7 +2496,10 @@ fn forgetting_a_product_on_a_signing_host_clears_its_storage() {
 	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.testnet")))
 		.expect("clear product state");
 
-	assert_eq!(stored_values(&platform, [&cleared, &kept]), [None, Some(vec![2])]);
+	assert_eq!(
+		(still_stored(&platform, &cleared), still_stored(&platform, &kept)),
+		(vec![false; 3], vec![true; 3])
+	);
 }
 
 /// A host administers stored state under the id it names, served or not. So
@@ -2281,12 +2508,13 @@ fn forgetting_a_product_on_a_signing_host_clears_its_storage() {
 /// touches the stack's own product of that name.
 #[test]
 fn a_host_clears_what_was_stored_under_an_id_the_stack_does_not_serve() {
-	use crate::platform::{ProductStorage, ProductStorageKey};
+	use crate::platform::{ProductStorage, ProductStorageKey, ProductStorageScope};
 
 	let platform = Arc::new(StubPlatform::default());
 	let runtime = activated_signing_runtime(platform.clone());
 	let stored_by = |product_id: &str| {
-		ProductStorageKey::new(ProductId::for_test(product_id), "theme").encode()
+		let product_id = ProductId::for_test(product_id);
+		ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "theme").encode()
 	};
 	let keys = ["myapp.testnet", "myapp.dot", "left.paseo"].map(stored_by);
 	futures::executor::block_on(async {

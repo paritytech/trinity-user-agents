@@ -6,9 +6,12 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
-	collections::VecDeque,
+	collections::{HashMap, VecDeque},
 	sync::{Arc, Mutex, OnceLock},
 };
+
+use async_lock::OnceCell;
+use core::future::Future;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::durable::{DurableTxEngine, DurableWorkObserver};
@@ -20,9 +23,9 @@ use crate::{
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
-		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
-		TopUpPlatform,
+		BalancePlatform, ChatPlatform, ContactsPlatform, CoreStorageKey, GamePlatform, HostInfo,
+		PaymentPlatform, PermissionStatusHost, Platform, PocketPlatform, ProductId,
+		ProductStorageScope, ScannerPlatform, Stack, TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc,
@@ -31,7 +34,7 @@ use crate::{
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
 		statement_store_rpc::StatementStoreRpc,
-		worker_manager::WorkerLedger,
+		worker_manager::WorkerManager,
 	},
 	unix_time::current_unix_secs,
 };
@@ -170,8 +173,7 @@ pub struct RuntimeServices {
 	durable_work_observer: OnceLock<Arc<dyn DurableWorkObserver>>,
 	/// The stack the host runs, fixed for the life of the runtime.
 	stack: Stack,
-	/// Reference counts per product worker.
-	pub worker_ledger: WorkerLedger,
+	workers: Arc<WorkerManager>,
 	/// Shared chainHead-v1 runtime behind the Chain surface.
 	pub chain: ChainRuntime,
 	/// Builds the core's own extrinsics over `chain`.
@@ -194,30 +196,18 @@ pub struct RuntimeServices {
 	/// Statements products submitted, each served to its own product's new
 	/// subscriptions until the remote Statement Store reports it or it expires.
 	statement_cache: Mutex<StatementCache>,
+	/// The move of each product's unscoped product storage values into each
+	/// scope, shared by the product's connections so it runs once.
+	unscoped_storage_moves: Mutex<HashMap<UnscopedStorageMove, Arc<OnceCell<()>>>>,
+	/// Held while the core reads or fixes whose those values are, so it never
+	/// fixes them to two different scopes.
+	unscoped_storage_owner: async_lock::Mutex<()>,
 	/// Task spawner for background runtime work.
 	pub spawner: Spawner,
 	next_core_instance: AtomicU64,
 }
 
 impl RuntimeServices {
-	/// The host reports that `product_id`'s worker stopped without being
-	/// asked to. While something holds it, it is started again once the
-	/// ledger's backoff for its run of crashes has passed.
-	pub fn worker_exited(self: &Arc<Self>, product_id: &crate::platform::ProductId) {
-		let Some(wait_ms) = self.worker_ledger.exited(product_id, crate::current_unix_millis())
-		else {
-			return;
-		};
-		let services = Arc::downgrade(self);
-		let product_id = product_id.clone();
-		self.spawner.spawn(async move {
-			futures_timer::Delay::new(core::time::Duration::from_millis(wait_ms)).await;
-			if let Some(services) = services.upgrade() {
-				services.worker_ledger.restart(&product_id);
-			}
-		});
-	}
-
 	/// Build role-neutral runtime services from the platform, the host
 	/// identity reported to products, and the stack whose People chain backs
 	/// the statement store, whose Bulletin chain takes in-core preimage
@@ -305,7 +295,7 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
 			stack,
-			worker_ledger: WorkerLedger::default(),
+			workers: WorkerManager::new(spawner.clone()),
 			chain,
 			extrinsics,
 			statement_store,
@@ -315,6 +305,8 @@ impl RuntimeServices {
 			#[cfg(feature = "test-host")]
 			local_preimages: Mutex::new(std::collections::HashMap::new()),
 			statement_cache: Mutex::new(StatementCache::default()),
+			unscoped_storage_moves: Mutex::new(HashMap::new()),
+			unscoped_storage_owner: async_lock::Mutex::new(()),
 			spawner,
 			next_core_instance: AtomicU64::new(1),
 		})
@@ -349,6 +341,11 @@ impl RuntimeServices {
 			checks.people_suffix_answered(&suffix);
 		}
 		Ok(suffix)
+	}
+
+	/// The worker manager shared by host claims and core operations.
+	pub fn workers(&self) -> &Arc<WorkerManager> {
+		&self.workers
 	}
 
 	/// The stack the host runs.
@@ -708,6 +705,65 @@ impl RuntimeServices {
 		self.durable_work_observer.get().cloned()
 	}
 
+	/// Runs `move_values`, which moves `product_id`'s unscoped product storage
+	/// values into `scope`, until it succeeds once for every connection of the
+	/// product.
+	pub async fn move_unscoped_storage_once<F>(
+		&self,
+		product_id: &ProductId,
+		scope: ProductStorageScope,
+		move_values: impl FnOnce() -> F,
+	) -> Result<(), latest::HostLocalStorageWriteError>
+	where
+		F: Future<Output = Result<(), latest::HostLocalStorageWriteError>>,
+	{
+		let moved = self
+			.unscoped_storage_moves
+			.lock()
+			.expect("unscoped storage moves mutex poisoned")
+			.entry(UnscopedStorageMove { product_id: product_id.clone(), scope })
+			.or_default()
+			.clone();
+		moved.get_or_try_init(move_values).await.map(|_| ())
+	}
+
+	/// The scope the unscoped product storage values belong to, fixed to
+	/// `current` the first time the core asks. `None` when the slot holds an
+	/// owner this core cannot read, such as one a later release recorded, so
+	/// those values stay where they are.
+	///
+	/// Read from [`CoreStorageKey::UnscopedProductStorageOwner`] on each call
+	/// rather than kept in memory, so a host that keeps core storage apart
+	/// per user answers from the store it has selected.
+	pub async fn unscoped_storage_owner(
+		&self,
+		current: ProductStorageScope,
+	) -> Result<Option<ProductStorageScope>, latest::HostLocalStorageWriteError> {
+		use parity_scale_codec::{DecodeAll, Encode};
+
+		let core_storage_failed =
+			|reason: String| latest::HostLocalStorageWriteError::Unknown { reason };
+		let _deciding = self.unscoped_storage_owner.lock().await;
+		let key = CoreStorageKey::UnscopedProductStorageOwner;
+		let stored = self
+			.platform
+			.read_core_storage(key.clone())
+			.await
+			.map_err(|error| core_storage_failed(error.reason))?;
+		if let Some(stored) = stored {
+			let owner = ProductStorageScope::decode_all(&mut stored.as_slice());
+			if let Err(error) = &owner {
+				tracing::warn!(%error, "unscoped product storage has an unreadable owner");
+			}
+			return Ok(owner.ok());
+		}
+		self.platform
+			.write_core_storage(key, current.encode())
+			.await
+			.map_err(|error| core_storage_failed(error.reason))?;
+		Ok(Some(current))
+	}
+
 	/// Allocate the next per-product-runtime id, used to scope chain follow
 	/// operation ids within the shared host runtime.
 	pub fn next_core_instance(&self) -> u64 {
@@ -810,6 +866,13 @@ impl PreimageCache {
 			.find(|(existing, _)| existing == key)
 			.map(|(_, value)| value.clone())
 	}
+}
+
+/// One product's unscoped product storage values, moving into one scope.
+#[derive(PartialEq, Eq, Hash)]
+struct UnscopedStorageMove {
+	product_id: ProductId,
+	scope: ProductStorageScope,
 }
 
 /// A statement and the product that submitted it.

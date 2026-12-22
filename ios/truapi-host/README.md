@@ -111,8 +111,23 @@ as a `BundledStack` of two byte arrays, each a file the build ships as is:
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
-`TrUAPIHostRuntime(bridge:runtimeConfig:)` throw
+`TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
+
+Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
+descriptor the stack's operator publishes. The runtime fetches the descriptor
+again on the core's schedule and whenever the app returns to the foreground.
+It passes the bridge a `StackStatus` when the bridge is installed and each time
+the status changes. A `StackNoticeTracker` made for users or testers turns each
+status into what the app's stack banner shows. Without a bridge, the runtime
+keeps the copy it started from. `StackStatus` in
+[source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
+Before building the runtime, read the services and contracts the app's own
+features use, such as the DUB and the dotNS contracts, with
+`BundledStack.launchServices(databaseDirectory:)`, and pass them to each runtime
+as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -121,11 +136,16 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 ./ios/truapi-host/scripts/test.sh
 ```
 
+## Shared product workers
+
+Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
+
+`claimWorker(productId:)` returns a claim for a product the stack serves, or `nil` for an unserved product and for any product after `shutdownProductWorkers()`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Pending and future waits on a released claim return `nil`, even when another consumer keeps the worker running. Rust calls `stop()` on that launch after the final reference ends.
+
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` and passes it
-when it opens the product's `.worker` execution. Hosts without it pass nothing
-and Chat calls answer unsupported.
+A host serving Chat passes a `ChatHostBridge` when its WebView host opens
+the worker attempt. Chat requires an active session.
 
 The bridge carries the requests of Chat Extension v2. `registerBot`,
 `postMessage`, `setRoomFooter` and `listRooms` have no default, and a host
@@ -203,21 +223,8 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     }
 }
 
-let runtime = try TrUAPIHostRuntime(
-    bridge: bridge,
-    runtimeConfig: HostRuntimeConfig(
-        hostName: "My Chat Host",
-        stack: bundledStack
-    )
-)
-// Chat needs an active session; without one every Chat call answers denied.
-try runtime.activateLocalSession(secret: secret)
-
-let execution = try runtime.openProductExecution(
-    bridge: bridge,
-    configuration: ProductExecutionConfig(productId: try ProductId("chat.paseo"), executionKind: .worker),
-    chat: MyChatBridge(store: store)
-)
+// In the WebView host's start(attempt:) callback.
+let execution = try attempt.openExecution(bridge: bridge, chat: MyChatBridge(store: store))
 let endpoint = try execution.startWsBridge()
 ```
 
@@ -263,11 +270,13 @@ card has one to show while its worker is down and at cold start.
 With `HostRuntimeConfig.materialsEnabled`, the core resolves the `Materials`
 nodes of any tree: for each, in order, whether it loads, draws its layers (each with
 its Metal shaders and where each value and texture goes) or draws plain and
-why. Resolve a saved face or a preview on the runtime, and a body a product
-rendered on its execution, which also reports what falls back to the product.
+why. Pass the execution that drew a worker body so the runtime can report material
+fallbacks to the product. For a saved face or a preview, call the overload that takes the tree alone.
 
 ```swift
-let resolution = execution.resolveMaterials(tree: face, context: .pocketCard(cardId: "loyalty"), floatFilterable: false)
+let resolution = try runtime.resolveMaterials(
+    for: execution, tree: face, context: .pocketCard(cardId: "loyalty"), floatFilterable: false
+)
 for await materials in resolution.resolved { draw(materials) }
 
 // A shader that did not compile, or an image argument that could not be used.
@@ -279,16 +288,16 @@ let noise = materialNoise(seed: materials.noiseSeed)
 Start resolving a new tree before cancelling the old one, so the materials
 they share keep their fetch.
 
-On the execution: `publishChatAction` delivers a user's action back to the
-product, buffering up to 64 before it subscribes; `notifyChatRoomsChanged`
-republishes the room list; `render` returns a stream of `RendererNode` trees
-for one render context; `publishRendererAction` delivers a renderer action
-back to the product; and `sessionChatIdentityKey` reads the session's X25519
+On the observed worker execution, `publishChatAction` delivers a user's action
+to the product and buffers up to 64 actions before it subscribes. `notifyChatRoomsChanged`
+republishes the room list. `render` streams `RendererNode` trees for one render
+context. `runtime.publishWorkerRendererAction(productId:action:)` delivers a
+press to the product's running worker, whichever execution that is. On the
+owning product connection, `sessionChatIdentityKey` reads the session's X25519
 chat identity private key, which must not be logged or persisted. A feature calls
 `runtime.claimWorker(productId:)` when it needs the worker and calls `release()`
-on that claim when its work ends. Starting, replacing or ending a render stream
-leaves the reference count unchanged. The first claim and final release reach
-the runtime bridge through `requestWorkerTransition`. Two rules the core
+on that claim when its work ends. The first claim starts the worker on the
+runtime's worker engine and the last release stops it. Two rules the core
 cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
@@ -364,8 +373,8 @@ that runs no durable work.
 
 ## Game
 
-A host that can hold reminders implements `GameHostBridge`, passed as `game:`
-to `openProductExecution`. Hosts without the bridge pass nothing and Game
+A host that can hold reminders implements `GameHostBridge` and passes it
+as `game:` when opening the execution. Hosts without the bridge pass nothing and Game
 calls answer unsupported, as they do for every product but the game product,
 `dim2`.
 
@@ -385,11 +394,8 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
     }
 }
 
-let execution = try runtime.openProductExecution(
-    bridge: bridge,
-    configuration: ProductExecutionConfig(productId: try ProductId("dim2.paseo"), executionKind: .worker),
-    game: MyGameBridge(reminders: reminderStore)
-)
+// In the WebView host's start(attempt:) callback for dim2.
+let execution = try attempt.openExecution(bridge: bridge, game: MyGameBridge(reminders: reminderStore))
 ```
 
 The host holds one reminder per product: a `scheduleReminder` replaces the
@@ -559,6 +565,8 @@ The core keeps this device's X25519 encryption key. Chat and device sync encrypt
 
 A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
 
+A device that takes over another device's key in a device transfer calls `replaceDeviceEncryptionKey(secret:)` while it runs. The core stores the key, `deviceEncryptionKey()` returns it from then on, and an active session's `AuthState.connected` is announced again with the new public key. The core keeps no copy of the previous secret, and the host app has to unregister hosts paired under the previous key so they pair again. Hosts paired with the device it replaces keep that device's key, which this device now holds.
+
 ## Statement-store allowance renewal
 
 Statement-store allowances are granted per period, so a host has to re-register the accounts it wants to keep writing. They are not revoked the moment the period ends: `Resources.StmtStoreGraceWindow` keeps an ended period's allowances active until cleanup catches up, 48 hours on `paseo-next-v2`. The runtime owns the ledger and the registration; the app owns only the schedule.
@@ -645,6 +653,7 @@ final class MyStorage: HostStorageBackend, @unchecked Sendable {
     func read(key: String) throws -> Data? { values[key] }
     func write(key: String, value: Data) throws { values[key] = value }
     func clear(key: String) throws { values.removeValue(forKey: key) }
+    func keys(prefix: String) throws -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
 }
 
 final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
@@ -735,6 +744,13 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 
 }
 
+// This host runs no workers. One that does boots each worker in `start`, as
+// "Shared product workers" describes.
+final class NoWorkers: WorkerEngine, WorkerLaunch, Sendable {
+    func start(attempt: WorkerAttempt) -> any WorkerLaunch { self }
+    func stop() {}
+}
+
 let bridge = MyBridge()
 let configURL = Bundle.main.url(forResource: "stack.build", withExtension: "json")!
 let descriptorURL = Bundle.main.url(forResource: "stack", withExtension: "json")!
@@ -746,15 +762,12 @@ let runtimeConfig = HostRuntimeConfig(
         descriptor: try Data(contentsOf: descriptorURL)
     )
 )
-let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
+let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: NoWorkers())
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
-let execution = try runtime.openProductExecution(
+let execution = try runtime.openAppExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(
-        // An id the bundled stack serves: a name under the stack's TLD.
-        productId: try ProductId("my-product.paseo"),
-        executionKind: .app
-    )
+    // An id the bundled stack serves: a name under the stack's TLD.
+    productId: ProductId("my-product.paseo")
 )
 // The endpoint stays valid across backgrounding: iOS reclaims a suspended
 // app's listening socket, and the runtime rebinds it on the same port when

@@ -8,11 +8,15 @@
 
 BASE_SWIFT_FLAGS = "-DF_DEV" "-DUNSTABLE" "-DTESTNET_FEATURE" "-DFEATURE_SIGN_IN"
 
-APP_NAME        = $(BRAND_DISPLAY_NAME) Dev
-ICON_SUFFIX     = Dev
+APP_NAME        = Debug Parity
+ICON_SUFFIX     = Debug
 APP_MAIN_BUNDLE = $(BRAND_BUNDLE_ROOT).develop
 DEEPLINK        = $(BRAND_DEEPLINK)dev
 
 // The build config this build ships, relative to the repository root. The "Bundle Trinity stacks"
 // build phase copies it and the descriptor it names into the app. A value passed to xcodebuild wins.
 TRINITY_STACK_BUILD_CONFIG = stacks/preview.build.json
+
+// Sets TRINITY_STACK_TLD, the TLD of the stack that config names, for the <tld>.li share domain the
+// entitlements claim. The schemes' build pre-action writes it with Runscripts/generate_stack_xcconfig.sh.
+#include? "stack.generated.xcconfig"

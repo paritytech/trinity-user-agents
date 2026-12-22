@@ -17,6 +17,9 @@ import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -82,6 +85,29 @@ class RealDotNsResolverTest {
         resolver.resolveToLocalUri(domain)
 
         verify(contractApi, times(2)).resolveContentHash(domain)
+    }
+
+    // A failure stays on record until an attempt reports past it, and a new attempt can wait a whole download of
+    // another domain for the resolver. A screen reading progress meanwhile would show the product failed while it loads.
+    @Test
+    fun `a new attempt for a domain that failed does not report the old failure while it waits`() = runTest {
+        val otherDomainRead = CompletableDeferred<Result<ByteArray?>>()
+        val contractApi = mockk<DotNsContractApi> {
+            coEvery { resolveContentHash(domain) } returns Result.failure(IllegalStateException("no node"))
+            coEvery { resolveContentHash(OTHER_DOMAIN) } coAnswers { otherDomainRead.await() }
+        }
+        val resolver = resolver(contractApi = contractApi)
+        resolver.resolveToLocalUri(domain)
+        val other = async { resolver.resolveToLocalUri(OTHER_DOMAIN) }
+        runCurrent()
+        val retry = async { resolver.resolveToLocalUri(domain) }
+        runCurrent()
+
+        val progressWhileWaiting = resolver.getProgressByDomain(domain).first()
+        otherDomainRead.complete(Result.success(null))
+        listOf(other, retry).awaitAll()
+
+        assertEquals(DotNsLoadProgress.Resolving, progressWhileWaiting)
     }
 
     // A gateway can reset the stream of a large archive midway while the next download completes.
@@ -221,7 +247,7 @@ class RealDotNsResolverTest {
         val stalledFetcher: CarFetcher = mockk {
             coEvery { fetchCarToFile(any(), any()) } coAnswers { awaitCancellation() }
         }
-        val resolver = resolver(stalledFetcher)
+        val resolver = resolver(carFetcher = stalledFetcher)
 
         backgroundScope.launch { resolver.prefetch(domain) }
         runCurrent()
@@ -242,11 +268,18 @@ class RealDotNsResolverTest {
         every { Uri.fromFile(any()) } returns mockk()
     }
 
-    private fun TestScope.resolver(carFetcher: CarFetcher = this@RealDotNsResolverTest.carFetcher) = RealDotNsResolver(
+    private fun TestScope.resolver(
+        contractApi: DotNsContractApi = this@RealDotNsResolverTest.contractApi,
+        carFetcher: CarFetcher = this@RealDotNsResolverTest.carFetcher,
+    ) = RealDotNsResolver(
         contractApi = contractApi,
         carFetcher = carFetcher,
         contentStorage = contentStorage,
         contentHashOverrides = contentHashOverrides,
         dispatchers = testDispatchers(),
     )
+
+    private companion object {
+        const val OTHER_DOMAIN = "other.testnet"
+    }
 }

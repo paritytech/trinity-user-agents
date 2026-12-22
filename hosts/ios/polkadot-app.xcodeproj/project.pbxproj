@@ -90,8 +90,6 @@
 /* Begin PBXFileReference section */
 		0C6EC9592EC629FB00C9B292 /* NotificationServiceExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		65E2C5D62E971DC0004FBA34 /* polkadot-appIntegrationTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "polkadot-appIntegrationTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
-		A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "Foundation-iOS.xcodeproj"; sourceTree = "<group>"; };
-		A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */ = {isa = PBXFileReference; path = _Pods.xcodeproj; sourceTree = "<group>"; };
 		A5EDAAD52E93ECAF005DDA62 /* polkadot-app.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "polkadot-app.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A5EDAAE32E93ECB0005DDA62 /* polkadot-appTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "polkadot-appTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -221,6 +219,9 @@
 				"Modules/IncomingChatRequest/Model/CDChatRequest+TouchParent.swift",
 				Modules/IncomingChatRequest/Model/ChatRequestMapper.swift,
 				Modules/IncomingChatRequest/Model/RemoteChatRequestMessage.swift,
+				Modules/PolkadotSignIn/Services/DeviceTransfer/ActiveInstallation/ActiveInstallation.swift,
+				Modules/PolkadotSignIn/Services/DeviceTransfer/ActiveInstallation/InstallationStatus.swift,
+				Modules/PolkadotSignIn/Services/DeviceTransfer/ActiveInstallation/InstallationStatusStore.swift,
 			);
 			target = 0C6EC9582EC629FB00C9B292 /* NotificationServiceExtension */;
 		};
@@ -386,27 +387,6 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
-		A52CFAA030C1955D0070E4DA /* Products */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			name = Products;
-			sourceTree = "<group>";
-		};
-		A52CFAA230C1955D0070E4DA /* Products */ = {
-			isa = PBXGroup;
-			name = Products;
-			sourceTree = "<group>";
-		};
-		A5C94F8830C1956E00524435 /* Recovered References */ = {
-			isa = PBXGroup;
-			children = (
-				A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */,
-				A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */,
-			);
-			name = "Recovered References";
-			sourceTree = "<group>";
-		};
 		A5EDAACC2E93ECAF005DDA62 = {
 			isa = PBXGroup;
 			children = (
@@ -418,7 +398,6 @@
 				0C6EC95A2EC629FB00C9B292 /* NotificationServiceExtension */,
 				0CEC59AA2F08EBFC0009CC37 /* Frameworks */,
 				A5EDAAD62E93ECAF005DDA62 /* Products */,
-				A5C94F8830C1956E00524435 /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -613,16 +592,6 @@
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A5EDAAD62E93ECAF005DDA62 /* Products */;
 			projectDirPath = "";
-			projectReferences = (
-				{
-					ProductGroup = A52CFAA230C1955D0070E4DA /* Products */;
-					ProjectRef = A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */;
-				},
-				{
-					ProductGroup = A52CFAA030C1955D0070E4DA /* Products */;
-					ProjectRef = A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */;
-				},
-			);
 			projectRoot = "";
 			targets = (
 				A5EDAAD42E93ECAF005DDA62 /* polkadot-app */,
@@ -761,7 +730,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\n\nconfig=\"${TRINITY_STACK_BUILD_CONFIG:-}\"\nif [ -z \"${config}\" ]; then\n    echo \"error: TRINITY_STACK_BUILD_CONFIG is empty. Pass the path of the build config this build ships, such as stacks/release.build.json.\" >&2\n    exit 1\nfi\ncase \"${config}\" in\n    /*) ;;\n    *) config=\"${SRCROOT}/../../${config}\" ;;\nesac\n\nname=\"$(plutil -extract name raw -o - \"${config}\")\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${config}\" \"${resources}/stack.build.json\"\ncp \"$(dirname \"${config}\")/${name}.json\" \"${resources}/stack.json\"\n";
+			shellScript = "set -eu\n\nconfig=\"${TRINITY_STACK_BUILD_CONFIG:-}\"\nif [ -z \"${config}\" ]; then\n    echo \"error: TRINITY_STACK_BUILD_CONFIG is empty. Pass the path of the build config this build ships, such as stacks/release.build.json.\" >&2\n    exit 1\nfi\nif [ -z \"${TRINITY_STACK_TLD:-}\" ] || [ \"${TRINITY_STACK_TLD_BUILD_CONFIG:-}\" != \"${config}\" ]; then\n    echo \"error: Configs/stack.generated.xcconfig was not written for ${config}. Build through one of the app's schemes, whose build pre-action runs Runscripts/generate_stack_xcconfig.sh.\" >&2\n    exit 1\nfi\ncase \"${config}\" in\n    /*) ;;\n    *) config=\"${SRCROOT}/../../${config}\" ;;\nesac\n\nname=\"$(plutil -extract name raw -o - \"${config}\")\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${config}\" \"${resources}/stack.build.json\"\ncp \"$(dirname \"${config}\")/${name}.json\" \"${resources}/stack.json\"\ncopy=\"${resources}/stack.json\"\nif payload=\"$(plutil -extract payload raw -o - \"${copy}\" 2>/dev/null)\"; then\n    descriptor=\"$(printf '%s' \"${payload}\" | base64 -D)\"\nelse\n    descriptor=\"$(cat \"${copy}\")\"\nfi\nfor kind in dub turn ipfs-gateway; do\n    if ! printf '%s' \"${descriptor}\" | plutil -extract services json -o - - | grep -q '\"kind\":\"'\"${kind}\"'\"'; then\n        echo \"error: ${config} names a stack without the ${kind} service, which the app needs.\" >&2\n        exit 1\n    fi\ndone\nfor field in dotns.contentResolver coinage.instance; do\n    if ! printf '%s' \"${descriptor}\" | plutil -extract \"${field}\" raw -o - - > /dev/null 2>&1; then\n        echo \"error: ${config} names a stack without ${field}, which the app needs.\" >&2\n        exit 1\n    fi\ndone\n";
 		};
 		B57AC5000000000000000002 /* Bundle Trinity test stacks */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -773,6 +742,8 @@
 			inputPaths = (
 				"$(SRCROOT)/../../stacks/nightly.build.json",
 				"$(SRCROOT)/../../stacks/paseo-next-v2.json",
+				"$(SRCROOT)/../../stacks/release.build.json",
+				"$(SRCROOT)/../../stacks/polkadot.json",
 			);
 			name = "Bundle Trinity test stacks";
 			outputFileListPaths = (
@@ -780,10 +751,12 @@
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nightly.build.json",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/paseo-next-v2.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/release.build.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/polkadot.json",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\n\nstacks=\"${SRCROOT}/../../stacks\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${stacks}/nightly.build.json\" \"${resources}/nightly.build.json\"\ncp \"${stacks}/paseo-next-v2.json\" \"${resources}/paseo-next-v2.json\"\n";
+			shellScript = "set -eu\n\nstacks=\"${SRCROOT}/../../stacks\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${stacks}/nightly.build.json\" \"${resources}/nightly.build.json\"\ncp \"${stacks}/paseo-next-v2.json\" \"${resources}/paseo-next-v2.json\"\ncp \"${stacks}/release.build.json\" \"${resources}/release.build.json\"\ncp \"${stacks}/polkadot.json\" \"${resources}/polkadot.json\"\n";
 		};
 		F06E600066544128849BC813 /* Upload Debug Symbols to Sentry */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1485,7 +1458,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon$(ICON_SUFFIX)";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppRelease.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppNightly.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
@@ -1671,7 +1644,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon$(ICON_SUFFIX)";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppRelease.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "$(PROJECT_DIR)/$(TARGET_NAME)/polkadotAppNightly.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";

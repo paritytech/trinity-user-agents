@@ -32,7 +32,8 @@ fn stderr(output: &Output) -> String {
 /// 2020-01-01T00:00:00Z, long past.
 const LONG_AGO: u32 = 1_577_836_800;
 
-/// A stack model the CLI can run on: every role, a `dub` service and a `popController`.
+/// A stack model the CLI can run on: every role, every service a native app
+/// launches with and a `popController`.
 fn write_model(dir: &Path, name: &str, expires_at: Option<u32>) -> String {
 	let chain = |role: &str, byte: &str, para_id: Option<u32>| {
 		let mut chain = serde_json::json!({
@@ -47,8 +48,16 @@ fn write_model(dir: &Path, name: &str, expires_at: Option<u32>) -> String {
 	};
 	let mut model = serde_json::json!({
 		"id": "local", "name": name, "network": "local", "tld": "paseo",
-		"services": [{ "kind": "dub", "urls": ["http://127.0.0.1:8080/"] }],
-		"dotns": { "popController": format!("0x{}", "ab".repeat(20)) },
+		"services": [
+			{ "kind": "dub", "urls": ["http://127.0.0.1:8080/"] },
+			{ "kind": "turn", "urls": ["http://127.0.0.1:8081/"] },
+			{ "kind": "ipfs-gateway", "urls": ["http://127.0.0.1:8082/ipfs/"] },
+		],
+		"dotns": {
+			"popController": format!("0x{}", "ab".repeat(20)),
+			"contentResolver": format!("0x{}", "cd".repeat(20)),
+		},
+		"coinage": { "chain": "People", "instance": 0 },
 		"chains": [
 			chain("Relay", "01", None),
 			chain("People", "02", Some(1004)),

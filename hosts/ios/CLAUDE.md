@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Polkadot iOS — a production-grade iOS wallet and social app for the Polkadot blockchain ecosystem. Features include wallet management, cross-chain transfers (XCM), real-time chat with WebRTC calls, identity/username claiming, and QR-based interactions.
+Polkadot iOS — a production-grade iOS wallet and social app for the Polkadot blockchain ecosystem. Features include wallet management, real-time chat with WebRTC calls, identity/username claiming, and QR-based interactions.
 
 ### Key Technologies
 - **UIKit** — Primary UI framework, programmatic layout (no Storyboards)
@@ -73,6 +73,17 @@ set -o pipefail && xcodebuild test -project polkadot-app.xcodeproj -scheme polka
 swiftlint lint
 swiftformat .
 ```
+
+## Always-on rules
+
+These apply to all code writing. The detailed rules and their rationale are in `.claude/docs/`.
+
+1. **Load the docs first.** Read `.claude/docs/README.md` and load what its routing table names for the task. Any change to a VIPER module needs `.claude/docs/architecture/viper.md`.
+2. **A new feature gets its own VIPER module** under `polkadot-app/Modules/`, created with `./generate-viper-module.sh ModuleName`.
+3. **Reuse before writing.** Look in `Packages/` and the existing modules for a helper before adding one.
+4. **The Interactor owns state and subscriptions.** Observers, streams and the values they depend on live in the Interactor, which reports results through `InteractorOutputProtocol` callbacks. The Presenter decides from those results what the view shows.
+5. **Only the Wireframe changes what is on screen.** Presenting, dismissing and showing a `UIWindow` happen in the Wireframe, which the Presenter calls. See `RootWireframe` and `AppUpdatePromptWireframe`.
+6. **The Interactor is not `@MainActor`.** `InteractorOutputProtocol` and the Presenter are. The Interactor reaches the main actor by awaiting the presenter call, not by marking a whole `Task` `@MainActor` or using `DispatchQueue.main.async`.
 
 ## Architecture
 

@@ -39,7 +39,8 @@ fn a_link_or_url_breaking_a_rule_says_which_instead_of_reading_a_file() {
 
 /// A server that answers with an error status gives no descriptor, and the
 /// reason names the status, so a moved descriptor reads apart from a server
-/// that does not answer.
+/// that does not answer. This server never sends the rest of its error page,
+/// so the test also shows that the fetch does not wait for it.
 #[tokio::test]
 async fn test_fetch_http_status_error() {
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,8 +51,9 @@ async fn test_fetch_http_status_error() {
 		let (mut socket, _) = listener.accept().await.unwrap();
 		let mut request = [0; 1024];
 		let _ = socket.read(&mut request).await;
-		let response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		let response = "HTTP/1.1 404 Not Found\r\nContent-Length: 1000\r\n\r\n<html>";
 		socket.write_all(response.as_bytes()).await.unwrap();
+		std::future::pending::<()>().await;
 	});
 	let error = fetch(&url, FETCH_TIMEOUT).await.expect_err("404 accepted");
 	let closed_port_error = fetch("http://127.0.0.1:9/stack.json", FETCH_TIMEOUT)
@@ -59,11 +61,12 @@ async fn test_fetch_http_status_error() {
 		.expect_err("closed port accepted");
 	assert_eq!(
 		(error.to_string(), closed_port_error.to_string().contains("404")),
-		("HTTP 404 Not Found".to_string(), false)
+		("HTTP 404".to_string(), false)
 	);
 }
 
-/// A descriptor with every role, a `dub` service and a `popController`, edited.
+/// A descriptor with every role, the `dub`, `turn` and `ipfs-gateway` services and a
+/// `popController`, edited.
 fn stack_descriptor(edit: impl FnOnce(&mut serde_json::Value)) -> Descriptor {
 	let chain = |role: &str, byte: &str, para_id: Option<u32>| {
 		let mut chain = serde_json::json!({
@@ -79,7 +82,11 @@ fn stack_descriptor(edit: impl FnOnce(&mut serde_json::Value)) -> Descriptor {
 	let mut document = serde_json::json!({
 		"$v": 1, "sequence": 1, "generation": "g1", "id": "local", "name": "Local",
 		"network": "local", "tld": "paseo",
-		"services": [{ "kind": "dub", "urls": ["http://127.0.0.1:8080/"] }],
+		"services": [
+			{ "kind": "dub", "urls": ["http://127.0.0.1:8080/"] },
+			{ "kind": "turn", "urls": ["http://127.0.0.1:8090/"] },
+			{ "kind": "ipfs-gateway", "urls": ["http://127.0.0.1:8100/ipfs/"] },
+		],
 		"dotns": { "popController": format!("0x{}", "ab".repeat(20)) },
 		"chains": [
 			chain("Relay", "01", None),
@@ -112,7 +119,7 @@ fn test_reads_same_by_field() {
 	let people = |edit: fn(&mut serde_json::Value)| {
 		move |descriptor: &mut serde_json::Value| edit(&mut descriptor["chains"][1])
 	};
-	let differs: [(&str, DescriptorEdit); 9] = [
+	let differs: [(&str, DescriptorEdit); 11] = [
 		("id", Box::new(|descriptor| descriptor["id"] = "other".into())),
 		("tld", Box::new(|descriptor| descriptor["tld"] = "testnet".into())),
 		("generation", Box::new(|descriptor| descriptor["generation"] = "g2".into())),
@@ -120,6 +127,19 @@ fn test_reads_same_by_field() {
 			"dub",
 			Box::new(|descriptor| {
 				descriptor["services"][0]["urls"] = serde_json::json!(["http://127.0.0.1:8081/"]);
+			}),
+		),
+		(
+			"turn",
+			Box::new(|descriptor| {
+				descriptor["services"][1]["urls"] = serde_json::json!(["http://127.0.0.1:8091/"]);
+			}),
+		),
+		(
+			"ipfs-gateway",
+			Box::new(|descriptor| {
+				descriptor["services"][2]["urls"] =
+					serde_json::json!(["http://127.0.0.1:8101/ipfs/"]);
 			}),
 		),
 		(
@@ -175,6 +195,8 @@ fn test_reads_same_by_field() {
 			("tld", true, true),
 			("generation", true, true),
 			("dub", true, true),
+			("turn", true, true),
+			("ipfs-gateway", true, true),
 			("popController", true, true),
 			("contracts", true, true),
 			("role genesis", true, true),

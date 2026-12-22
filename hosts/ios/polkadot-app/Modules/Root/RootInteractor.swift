@@ -16,6 +16,7 @@ final class RootInteractor {
         case deadlineExpired
         case chainsIncomplete
         case configurationBroken
+        case stackServicesUnavailable
 
         /// The failure to report for this outcome, or nil when setup may continue.
         var failureFallback: RootSetupFailureKind? {
@@ -24,6 +25,7 @@ final class RootInteractor {
             case .deadlineExpired: .unknown
             case .chainsIncomplete: .configuration(.chains)
             case .configurationBroken: .configuration(.config)
+            case .stackServicesUnavailable: .configuration(.services)
             }
         }
     }
@@ -35,13 +37,6 @@ final class RootInteractor {
         /// Applied when the path is already unsatisfied: locally-served chains and a cached config
         /// still resolve well inside it, so only a genuinely blocked wait is cut short.
         static let offlineSetupDeadlineSeconds: TimeInterval = 3
-        /// TLD resolution waits on the contracts chain's runtime metadata sync (~1.25 MB on the wire,
-        /// roughly 27s on 3G and 85s on EDGE). The 30s single-attempt timeout and 3-attempt budget
-        /// allow ~93 seconds total, preventing failures on slow but working connections. Concurrent
-        /// TLD reads are coalesced, so retries only matter after a genuinely failed read.
-        static let tldTimeoutSeconds: TimeInterval = 30
-        static let tldRetryMaxAttempts = 3
-        static let tldRetryInitialDelay: Duration = .seconds(1)
     }
 
     private static let requiredChainIds: Set<ChainModel.Id> = [
@@ -57,13 +52,12 @@ final class RootInteractor {
     let initializer: AppSharedInitializing
     let logger: LoggerProtocol
     let resolver: any DecisionResolver<RootDestination>
+    let launchReadiness: any DecisionResolver<LaunchReadiness>
     let tokenManager: JWTTokenManaging
-    let tldProvider: DotNsTldProviding
 
     let remoteConfigManager: RemoteConfigManaging
     let productPrewarmer: ProductContentPrewarming
     let observer: RootSetupObserver
-    let appliedConfigReader: () -> RemoteAppConfig?
     let paymentAssetBranding: PaymentAssetBranding
     let coinagePrivacyConfigStore: CoinagePrivacyConfigStore
     let clock: any Clock<Duration>
@@ -83,12 +77,11 @@ final class RootInteractor {
         initializer: AppSharedInitializing,
         logger: LoggerProtocol,
         resolver: any DecisionResolver<RootDestination>,
+        launchReadiness: any DecisionResolver<LaunchReadiness>,
         tokenManager: JWTTokenManaging,
         remoteConfigManager: RemoteConfigManaging,
         productPrewarmer: ProductContentPrewarming,
         observer: RootSetupObserver,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
-        appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         paymentAssetBranding: PaymentAssetBranding = .shared,
         coinagePrivacyConfigStore: CoinagePrivacyConfigStore = .shared,
         clock: any Clock<Duration> = ContinuousClock()
@@ -98,12 +91,11 @@ final class RootInteractor {
         self.initializer = initializer
         self.logger = logger
         self.resolver = resolver
+        self.launchReadiness = launchReadiness
         self.tokenManager = tokenManager
         self.remoteConfigManager = remoteConfigManager
         self.productPrewarmer = productPrewarmer
         self.observer = observer
-        self.tldProvider = tldProvider
-        self.appliedConfigReader = appliedConfigReader
         self.paymentAssetBranding = paymentAssetBranding
         self.coinagePrivacyConfigStore = coinagePrivacyConfigStore
         self.clock = clock
@@ -158,34 +150,9 @@ final class RootInteractor {
 
         setupJWTManager()
 
-        do {
-            try await resolveTldIfNeeded()
-        } catch {
-            await reportFailure(fallback: .configuration(.tld))
-            return
-        }
-
         guard !Task.isCancelled, claimOutcome() else { return }
 
         await completeSetup()
-    }
-
-    /// Caches the DotNs TLD once chains and remote config are ready. Resolving here covers
-    /// every onboarding path (username claim, iCloud recovery), so downstream built-in
-    /// account derivation can read the TLD synchronously. A TLD persisted by a previous
-    /// run is enough, so startup is not blocked offline; currentTld() kicks a background
-    /// refresh on its own.
-    private func resolveTldIfNeeded() async throws {
-        guard tldProvider.currentTld() == nil else { return }
-
-        _ = try await withRetry(
-            maxAttempts: Constants.tldRetryMaxAttempts,
-            initialDelay: Constants.tldRetryInitialDelay
-        ) { [tldProvider, clock] in
-            try await withTimeout(.seconds(Constants.tldTimeoutSeconds), clock: clock) {
-                try await tldProvider.resolveTld()
-            }
-        }
     }
 
     /// Waits for remote config first, bounded only by the offline deadline, so a fetch still retrying never
@@ -196,13 +163,12 @@ final class RootInteractor {
             try await waitForChains(chainRegistry)
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
-            // prove a config was applied. If no valid config landed, the force-unwrapping accessors
-            // would trap, so verify the invariant here before setup continues.
-            guard appliedConfigReader()?.isValid == true else {
-                return .configurationBroken
+            // prove a config was applied.
+            switch try launchReadiness.resolve() {
+            case .missingRemoteConfig: return .configurationBroken
+            case .missingStackServices: return .stackServicesUnavailable
+            case .ready: return .ready
             }
-
-            return .ready
         } catch RemoteConfigError.invalidConfig {
             return .configurationBroken
         } catch {

@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine
 
 import io.novasama.substrate_sdk_android.extensions.toHexString
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.compareTo
@@ -49,6 +50,7 @@ class DeviceSyncEngine(
     private val applier: SyncEntityApplier,
     private val localSyncTrigger: LocalSyncTrigger,
     private val fileTransferFactory: SyncFileTransfer.Factory,
+    private val databaseWriteLock: DatabaseWriteLock,
     private val scope: CoroutineScope,
 ) {
     private companion object {
@@ -66,6 +68,7 @@ class DeviceSyncEngine(
         collectors = collectors,
         applier = applier,
         localSyncTrigger = localSyncTrigger,
+        databaseWriteLock = databaseWriteLock,
     )
 
     @Volatile

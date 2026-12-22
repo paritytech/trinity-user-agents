@@ -1,4 +1,5 @@
 use super::*;
+use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
@@ -7,9 +8,9 @@ use std::{
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
+	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -19,7 +20,6 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
-	host_logic::worker::WorkerTransition,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
@@ -100,6 +100,74 @@ pub fn text_chat_action(text: &str) -> v01::HostChatActionSubscribeItem {
 	}
 }
 
+/// Claim a product's worker and take the attempt its engine was asked to start.
+pub fn claimed_attempt(
+	config: HostRuntimeConfig,
+	product: &str,
+) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<WorkerAttempt>) {
+	let (starts, attempts) = mpsc::channel();
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		config,
+		Arc::new(starts),
+	)
+	.unwrap();
+	let claim = host.claim_worker(ProductId::for_test(product)).unwrap();
+	(host, claim, attempts.try_recv().unwrap())
+}
+
+/// Open a worker through the attempt for its claim, with the product's own callbacks.
+pub fn claimed_worker(
+	config: HostRuntimeConfig,
+	product: &str,
+	callbacks: Arc<EventCallbacks>,
+	chat: Option<Arc<dyn NativeChatCallbacks>>,
+) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
+	let (host, claim, attempt) = claimed_attempt(config, product);
+	let worker = attempt
+		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None })
+		.unwrap();
+	(host, claim, worker)
+}
+
+/// The handle observers call an opened attempt's worker through.
+pub fn worker_calls(attempt: &WorkerAttempt) -> Arc<crate::WorkerExecution> {
+	attempt.reserved_execution().expect("an opened attempt has its execution")
+}
+
+/// A product handshake that names `codec_version` as the codec the product speaks.
+pub fn handshake_frame(codec_version: u8) -> tokio_tungstenite::tungstenite::Message {
+	use crate::frame::{MESSAGE_TYPE_REQUEST, Payload, ProtocolMessage, request_ids};
+
+	let ids = request_ids("system_handshake").expect("known request method");
+	let request = truapi::versioned::system::HostHandshakeRequest::V1(v01::HostHandshakeRequest {
+		codec_version,
+	});
+	let frame = ProtocolMessage {
+		request_id: "handshake".into(),
+		payload: Payload {
+			trait_id: ids.trait_id,
+			method_id: ids.method_id,
+			message_type: MESSAGE_TYPE_REQUEST,
+			value: request.encode(),
+		},
+	};
+	tokio_tungstenite::tungstenite::Message::Binary(frame.encode())
+}
+
+/// A worker engine that drops every attempt it is asked to start, for a test that needs no
+/// worker.
+pub fn no_workers() -> Arc<dyn WorkerEngine> {
+	Arc::new(mpsc::channel().0)
+}
+
+impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		let _ = self.send(attempt);
+		Arc::new(|| {})
+	}
+}
+
 pub struct EventCallbacks {
 	pub logs: Mutex<Vec<(String, String)>>,
 	pub events: Mutex<Vec<(String, Vec<crate::logging::CoreAttribute>)>>,
@@ -139,8 +207,6 @@ pub struct EventCallbacks {
 	pub chain_sends: Mutex<Vec<(u32, String)>>,
 	pub chain_send_rejection: Mutex<Option<String>>,
 	pub chain_closes: Mutex<Vec<u32>>,
-	/// Worker demand transitions, in arrival order.
-	pub worker_demand: Mutex<Vec<(ProductId, WorkerTransition)>>,
 	/// Devices reported as paired, in arrival order.
 	pub paired_devices: Mutex<Vec<PairedSsoPeer>>,
 	/// Every `durable_work_changed` report, in order.
@@ -215,7 +281,6 @@ impl EventCallbacks {
 			chain_sends: Mutex::new(Vec::new()),
 			chain_send_rejection: Mutex::new(None),
 			chain_closes: Mutex::new(Vec::new()),
-			worker_demand: Mutex::new(Vec::new()),
 			paired_devices: Mutex::new(Vec::new()),
 			durable_work: Mutex::new(Vec::new()),
 			os_refused: None,
@@ -251,13 +316,6 @@ impl HostCallbacks for EventCallbacks {
 	fn on_core_event(&self, marker: String, attributes: Vec<crate::logging::CoreAttribute>) {
 		self.events.lock().expect("events mutex poisoned").push((marker, attributes));
 	}
-	fn request_worker_transition(&self, product_id: ProductId, transition: WorkerTransition) {
-		self.worker_demand
-			.lock()
-			.expect("worker demand mutex poisoned")
-			.push((product_id, transition));
-	}
-
 	fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 
 	fn device_paired(&self, device: PairedSsoPeer) {
@@ -455,6 +513,12 @@ impl HostCallbacks for EventCallbacks {
 		_key: String,
 	) -> Result<(), v01::HostLocalStorageReadError> {
 		Ok(())
+	}
+	async fn local_storage_keys(
+		&self,
+		_prefix: String,
+	) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		Ok(Vec::new())
 	}
 	async fn clear_product_storage(
 		&self,
@@ -681,9 +745,10 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	let (_callbacks, _events, platform) = event_platform();
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
-	let mut own =
-		platform.subscribe_storage(ProductStorageKey::new(cleared.clone(), "progress").encode());
-	let mut others = platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
+	let progress =
+		|product_id| ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "progress");
+	let mut own = platform.subscribe_storage(progress(cleared.clone()).encode());
+	let mut others = platform.subscribe_storage(progress(other).encode());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -718,6 +783,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
+		launch_services: None,
 	}
 }
 
@@ -741,11 +807,35 @@ pub fn native_bundled_stack(
 	crate::native::BundledStack { config, descriptor }
 }
 
-pub fn native_execution_config(
+/// A host runtime on `config` that reports to `callbacks` and starts no worker.
+pub fn native_host_runtime(
+	callbacks: Arc<dyn HostCallbacks>,
+	config: HostRuntimeConfig,
+) -> Arc<NativeTrUApiHostRuntime> {
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config, no_workers())
+		.expect("host runtime config should be valid")
+}
+
+/// An App execution of `product_id` on `host`, with no Chat or game adapter.
+pub fn open_app(
+	host: &NativeTrUApiHostRuntime,
+	callbacks: Arc<dyn HostCallbacks>,
 	product_id: &str,
-	execution_kind: ExecutableKind,
-) -> ProductExecutionConfig {
-	ProductExecutionConfig { product_id: ProductId::for_test(product_id), execution_kind }
+) -> Arc<NativeProductExecution> {
+	let callbacks = ExecutionCallbacks { host: callbacks, chat: None, game: None };
+	host.open_app_execution(ProductId::for_test(product_id), callbacks)
+		.expect("open app execution")
+}
+
+/// A Widget execution of `product_id` on `host`, with no Chat or game adapter.
+pub fn open_widget(
+	host: &NativeTrUApiHostRuntime,
+	callbacks: Arc<dyn HostCallbacks>,
+	product_id: &str,
+) -> Arc<NativeProductExecution> {
+	let callbacks = ExecutionCallbacks { host: callbacks, chat: None, game: None };
+	host.open_widget_execution(ProductId::for_test(product_id), callbacks)
+		.expect("open widget execution")
 }
 
 pub fn native_product_execution(
@@ -755,15 +845,8 @@ pub fn native_product_execution(
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
-		.expect("host runtime config should be valid");
-	host.open_product_execution(
-		callbacks,
-		None,
-		None,
-		native_execution_config(product_id, ExecutableKind::App),
-	)
-	.expect("product execution config should be valid")
+	let host = native_host_runtime(callbacks.clone(), config);
+	open_app(&host, callbacks, product_id)
 }
 
 /// A deeplink that is not hex at all, and one that is hex but not a
@@ -953,33 +1036,6 @@ fn a_paired_device_reaches_the_host_callbacks() {
 	);
 }
 
-#[test]
-fn process_runtime_counts_worker_references_per_product() {
-	let callbacks = Arc::new(EventCallbacks::new());
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let product = || ProductId::for_test("shared.dot");
-
-	let first = host.claim_worker(product());
-	let second = host.claim_worker(product());
-	first.release();
-	first.release();
-	drop(first);
-	assert_eq!(
-		*callbacks.worker_demand.lock().expect("worker demand mutex poisoned"),
-		vec![(product(), WorkerTransition::Start)]
-	);
-	drop(second);
-
-	assert_eq!(
-		*callbacks.worker_demand.lock().expect("worker demand mutex poisoned"),
-		vec![(product(), WorkerTransition::Start), (product(), WorkerTransition::Stop),]
-	);
-}
-
 #[derive(Default)]
 struct RecordingGameCallbacks {
 	calls: Mutex<Vec<Option<u64>>>,
@@ -1040,8 +1096,7 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let config =
 		HostRuntimeConfig { device_encryption_key: Some([9; 32]), ..native_host_runtime_config() };
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
-		.expect("host runtime config should be valid");
+	let host = native_host_runtime(callbacks.clone(), config);
 
 	let first_connected_key = callbacks
 		.auth_states
@@ -1057,6 +1112,23 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 	assert_eq!(
 		(host.device_encryption_key().expect("device key should read"), first_connected_key),
 		([9; 32], Some(Some(handed_over_public_key)))
+	);
+}
+
+#[test]
+fn publishing_chat_actions_requires_a_chat_adapter() {
+	let (_host, _claim, attempt) =
+		claimed_attempt(native_host_runtime_config(), "chat-product.dot");
+	let _owner = attempt
+		.open_execution(ExecutionCallbacks {
+			host: Arc::new(EventCallbacks::new()),
+			chat: None,
+			game: None,
+		})
+		.expect("open worker execution");
+	std::assert_matches!(
+		worker_calls(&attempt).publish_chat_action(text_chat_action("worker")),
+		Err(crate::ProductRuntimeError::Unsupported)
 	);
 }
 
@@ -1080,9 +1152,7 @@ fn the_runtime_pins_humanity_on_the_network_of_the_stack_it_runs() {
 		&crate::test_support::test_descriptor("testnet", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
 		serde_json::json!({ "allowed": false }),
 	);
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
 
 	let _subscription = host.observe_pocket_cards(recorder.clone());
@@ -1095,27 +1165,6 @@ fn the_runtime_pins_humanity_on_the_network_of_the_stack_it_runs() {
 		*recorder.0.lock().unwrap(),
 		vec![("peopl.testnet".to_string(), "humanity".to_string(), true)]
 	);
-}
-
-#[test]
-fn native_chat_entrypoint_is_unsupported_without_an_adapter() {
-	let mut config = native_host_runtime_config();
-	config.local_session_secret = Some(vec![7; 32]);
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("chat-product.dot", ExecutableKind::Worker),
-		)
-		.expect("Chat execution should open");
-
-	let result = execution.publish_chat_action(text_chat_action("hello"));
-
-	std::assert_matches!(result, Err(crate::ProductRuntimeError::Unsupported));
 }
 
 #[test]
@@ -1553,6 +1602,8 @@ fn a_key_that_is_not_32_bytes_is_a_miss_without_asking_the_host() {
 
 #[test]
 fn native_chat_room_subscription_emits_current_then_notified_replacement() {
+	use crate::runtime::worker_manager::WorkerChatRooms;
+
 	let (callbacks, events, _platform) = event_platform();
 	let platform = ChatCallbackPlatform { chat: callbacks, events: events.clone() };
 	let product =
@@ -1560,7 +1611,7 @@ fn native_chat_room_subscription_emits_current_then_notified_replacement() {
 	let mut stream = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
 
 	let first = ready_rooms(stream.as_mut(), "initial room list");
-	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
+	events.notify_rooms_changed(vec![v01::ChatRoom {
 		room_id: "support".to_string(),
 		participating_as: v01::ChatRoomParticipation::Bot,
 	}]);
@@ -1834,6 +1885,8 @@ fn native_chat_adapter_surfaces_a_bot_registration_rejection() {
 
 #[test]
 fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
+	use crate::runtime::worker_manager::WorkerChatRooms;
+
 	let callbacks = Arc::new(EventCallbacks::new());
 	let events = Arc::new(NativeEventBus::default());
 	let platform = ChatCallbackPlatform { chat: callbacks.clone(), events: events.clone() };
@@ -1882,7 +1935,7 @@ fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
 	std::assert_matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending);
 
 	// Still live for genuine room changes.
-	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
+	events.notify_rooms_changed(vec![v01::ChatRoom {
 		room_id: "support".to_string(),
 		participating_as: v01::ChatRoomParticipation::Bot,
 	}]);
@@ -2450,8 +2503,13 @@ impl NativeStackCallbacks for PublishedStack {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
-		Ok(StackFetchResponse::Document { bytes: self.document.clone(), etag: None })
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Ok(StackFetchAnswer {
+			status: 200,
+			etag: None,
+			location: None,
+			body: self.document.clone(),
+		})
 	}
 
 	fn stack_changed(&self, status: StackStatus) {
@@ -2491,11 +2549,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 			.clone()
 	};
 
-	let first = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		config.clone(),
-	)
-	.expect("host runtime config should be valid");
+	let first = native_host_runtime(Arc::new(EventCallbacks::new()), config.clone());
 	assert!(
 		first.set_stack_callbacks(Arc::new(published)),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
@@ -2503,9 +2557,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let at_start = next_status();
 	let after_fetch = next_status();
 	drop(first);
-	let rebuilt =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let rebuilt = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 
 	let rebuilt_status = rebuilt.stack_status();
 	assert_eq!(
@@ -2517,6 +2569,115 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 			rebuilt_status.generation.as_str(),
 		),
 		(1.into(), 1.into(), true, 2.into(), "second")
+	);
+}
+
+/// The app's own features start before its runtime and must use the stack it
+/// will run. After a wipe the runtime starts from the stored copy, so the app
+/// must too, or it would call the old DUB while the core runs the new chains.
+/// Gaps still come from the bundled copy, and a database that does not open
+/// or a host without a database directory gets the bundled services so the
+/// app can start. A second runtime in the same process that starts from a copy
+/// with other services asks for a restart.
+#[test]
+fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut bundled =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	bundled["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.bundled.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.bundled.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.bundled.invalid/ipfs/"] },
+	]);
+	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
+	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let config = HostRuntimeConfig {
+		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let mut wiped = crate::test_support::published_test_descriptor(
+		2,
+		"second",
+		crate::test_support::TEST_STACK_WIPED_PEOPLE,
+	);
+	wiped["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.wiped.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.wiped.invalid/"] },
+	]);
+	let (told, statuses) = mpsc::channel();
+	let published = PublishedStack {
+		document: crate::test_support::sign_test_descriptor(&wiped).1,
+		statuses: told,
+	};
+	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let launch_services = |directory: Option<&str>| {
+		config
+			.stack
+			.launch_services(directory.map(str::to_owned))
+			.expect("the bundled stack opens")
+	};
+	let before_any_runtime = launch_services(Some(&config.database_directory));
+	let first = build_runtime(config.clone()).expect("host runtime config should be valid");
+	assert!(
+		first.set_stack_callbacks(Arc::new(published)),
+		"a fresh runtime has no stack callbacks yet, so this install is the first"
+	);
+	std::iter::repeat_with(|| {
+		statuses
+			.recv_timeout(std::time::Duration::from_secs(10))
+			.expect("the host is told the stack's status")
+	})
+	.find(|status| status.restart_required)
+	.expect("the fetched copy waits for the next start");
+	drop(first);
+
+	let after_the_fetch = launch_services(Some(&config.database_directory));
+	let without_a_database = launch_services(Some(&not_a_directory.path().to_string_lossy()));
+	let without_a_directory = launch_services(None);
+	let next_runtime_keeping = |launch_services: &StackServices| {
+		let runtime = build_runtime(HostRuntimeConfig {
+			launch_services: Some(launch_services.clone()),
+			..config.clone()
+		})
+		.expect("host runtime config should be valid");
+		let status = runtime.stack_status();
+		(status.generation, status.restart_required)
+	};
+	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
+	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
+
+	let bundled_services = StackServices {
+		dub: "https://dub.bundled.invalid/".to_owned(),
+		turn: "https://turn.bundled.invalid/".to_owned(),
+		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
+		dotns_content_resolver: [0xb2; 20],
+		dotns_registry: None,
+		account_data_store: None,
+		coinage_instance: 3,
+	};
+	assert_eq!(
+		(
+			before_any_runtime,
+			after_the_fetch,
+			without_a_database,
+			without_a_directory,
+			keeping_the_services_from_before,
+			keeping_the_services_read_again,
+		),
+		(
+			bundled_services.clone(),
+			StackServices {
+				dub: "https://dub.wiped.invalid/".to_owned(),
+				turn: "https://turn.wiped.invalid/".to_owned(),
+				..bundled_services.clone()
+			},
+			bundled_services.clone(),
+			bundled_services,
+			("second".to_owned(), true),
+			("second".to_owned(), false),
+		)
 	);
 }
 
@@ -2587,6 +2748,7 @@ fn build_runtime(
 			local_session_lite_username: None,
 			..config
 		},
+		no_workers(),
 	)
 }
 
@@ -2759,9 +2921,6 @@ fn start_ws_bridge_twice_returns_already_running() {
 		fn on_core_log(&self, _marker: String, _detail: String) {}
 
 		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
-		fn request_worker_transition(&self, _product_id: ProductId, _transition: WorkerTransition) {
-		}
-
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
 		fn device_paired(&self, _device: PairedSsoPeer) {}
@@ -2901,6 +3060,12 @@ fn start_ws_bridge_twice_returns_already_running() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
@@ -2948,9 +3113,6 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		fn on_core_log(&self, _marker: String, _detail: String) {}
 
 		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
-		fn request_worker_transition(&self, _product_id: ProductId, _transition: WorkerTransition) {
-		}
-
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
 		fn device_paired(&self, _device: PairedSsoPeer) {}
@@ -3092,6 +3254,12 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
@@ -3224,14 +3392,7 @@ fn closing_an_execution_releases_its_callbacks_while_the_host_lives() {
 	let host = native_host_runtime_no_session();
 	let callbacks = Arc::new(EventCallbacks::new());
 	let weak_callbacks = Arc::downgrade(&callbacks);
-	let execution = host
-		.open_product_execution(
-			callbacks,
-			None,
-			None,
-			native_execution_config("first.dot", ExecutableKind::App),
-		)
-		.expect("open execution");
+	let execution = open_app(&host, callbacks, "first.dot");
 	execution.start_ws_bridge(0).expect("start bridge");
 
 	execution.shutdown();
@@ -3258,11 +3419,7 @@ fn starting_a_host_proves_the_core_log_channel_reaches_it() {
 	let mut last = Vec::new();
 	for _ in 0..8 {
 		let callbacks = Arc::new(EventCallbacks::new());
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.expect("create host");
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 		let seen = callbacks.logs.lock().expect("logs mutex poisoned").clone();
 		drop(host);
 		if seen.iter().any(|(marker, _)| marker == "truapi.core.started") {
@@ -3280,11 +3437,7 @@ fn starting_a_host_proves_the_core_log_channel_reaches_it() {
 fn the_core_log_sink_does_not_retain_a_dropped_host() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let weak = Arc::downgrade(&callbacks);
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
+	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	drop(host);
 	drop(callbacks);
@@ -3303,16 +3456,15 @@ fn the_core_log_sink_does_not_retain_a_dropped_host() {
 #[test]
 fn a_failed_host_start_leaves_the_running_host_logging() {
 	let callbacks = Arc::new(EventCallbacks::new());
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
+	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	let mut doomed = native_host_runtime_config();
 	doomed.database_directory = "/truapi-probe-that-cannot-be-opened".to_string();
-	let failed =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), doomed);
+	let failed = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		doomed,
+		no_workers(),
+	);
 	assert!(failed.is_err(), "the probe config was supposed to fail");
 
 	assert!(
@@ -3332,20 +3484,9 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 		Arc::new(EventCallbacks::new()),
 		Arc::new(EventCallbacks::new()),
 	];
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks[0].clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
-	let executions = [(1, "first.dot"), (2, "second.dot")].map(|(index, product_id)| {
-		host.open_product_execution(
-			callbacks[index].clone(),
-			None,
-			None,
-			native_execution_config(product_id, ExecutableKind::App),
-		)
-		.expect("open execution")
-	});
+	let host = native_host_runtime(callbacks[0].clone(), native_host_runtime_config());
+	let executions = [(1, "first.dot"), (2, "second.dot")]
+		.map(|(index, product_id)| open_app(&host, callbacks[index].clone(), product_id));
 	executions[0].start_ws_bridge(0).expect("start first");
 	let endpoint = executions[1].start_ws_bridge(0).expect("start second");
 	let client = tokio::runtime::Builder::new_current_thread()
@@ -3405,29 +3546,14 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 
 	use crate::frame::{Payload, ProtocolMessage, request_ids};
 
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let app = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("shared.dot", ExecutableKind::App),
-		)
-		.expect("App execution should open");
 	let chat_host = Arc::new(EventCallbacks::new());
-	let chat = host
-		.open_product_execution(
-			chat_host.clone(),
-			Some(chat_host),
-			None,
-			native_execution_config("shared.dot", ExecutableKind::Worker),
-		)
-		.expect("Chat execution should open");
-
+	let (host, _claim, chat) = claimed_worker(
+		native_host_runtime_config(),
+		"shared.dot",
+		chat_host.clone(),
+		Some(chat_host),
+	);
+	let app = open_app(&host, Arc::new(EventCallbacks::new()), "shared.dot");
 	let app_endpoint = app.start_ws_bridge(0).expect("start app bridge");
 	let chat_endpoint = chat.start_ws_bridge(0).expect("start chat bridge");
 	assert_eq!(
@@ -3519,8 +3645,7 @@ pub fn native_host_runtime_no_session() -> Arc<NativeTrUApiHostRuntime> {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-		.expect("host runtime config should be valid")
+	native_host_runtime(Arc::new(EventCallbacks::new()), config)
 }
 
 #[test]
@@ -3543,11 +3668,8 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 			.is_err()
 	);
 	for replacement in [vec![8; 32], entropy.to_vec()] {
-		let runtime = NativeTrUApiHostRuntime::with_runtime_config(
-			Arc::new(EventCallbacks::new()),
-			native_host_runtime_config(),
-		)
-		.unwrap();
+		let runtime =
+			native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 		assert_eq!(
 			(
 				runtime.open_sso_service([0; 32], encryption).is_err(),
@@ -3689,21 +3811,10 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 		(Ok(PermissionDecision::Deny), false),
 		(Err(HostRejection::Rejected { reason: "permission UI unavailable".to_string() }), false),
 	] {
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			Arc::new(EventCallbacks::new()),
-			native_host_runtime_config(),
-		)
-		.unwrap();
 		let callbacks =
 			Arc::new(EventCallbacks { remote_permission_result: answer, ..EventCallbacks::new() });
-		let execution = host
-			.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config("fetch.dot", ExecutableKind::Worker),
-			)
-			.unwrap();
+		let (_host, _claim, execution) =
+			claimed_worker(native_host_runtime_config(), "fetch.dot", callbacks.clone(), None);
 		let request = truapi::latest::RemotePermissionRequest {
 			permission: truapi::latest::RemotePermission::Remote {
 				domains: vec!["api.example.com".to_string()],
@@ -3759,20 +3870,8 @@ fn native_remote_authorization_reuses_stored_product_decisions() {
 			remote_permission_result: Ok(decision),
 			..EventCallbacks::new()
 		});
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.unwrap();
-		let open = |product_id| {
-			host.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config(product_id, ExecutableKind::App),
-			)
-			.unwrap()
-		};
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
+		let open = |product_id| open_app(&host, callbacks.clone(), product_id);
 		let first_execution = open("fetch.dot");
 		let next_execution = open("fetch.dot");
 		let other_product = open("other.dot");
@@ -3808,19 +3907,8 @@ fn native_remote_authorization_rejects_closed_and_closing_executions() {
 			remote_permission_reply: Mutex::new(Some(response)),
 			..EventCallbacks::new()
 		});
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.unwrap();
-		let execution = host
-			.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config("fetch.dot", ExecutableKind::App),
-			)
-			.unwrap();
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
+		let execution = open_app(&host, callbacks.clone(), "fetch.dot");
 		futures::executor::block_on(async {
 			let request =
 				execution.authorize_remote_permission(truapi::latest::RemotePermissionRequest {
@@ -3852,19 +3940,12 @@ fn native_remote_authorization_rejects_closed_and_closing_executions() {
 /// would silently answer from the wrong object.
 #[test]
 fn a_native_status_read_follows_the_os_gate() {
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::refusing(v01::HostDevicePermissionRequest::Camera)),
-			None,
-			None,
-			native_execution_config("gated.dot", ExecutableKind::App),
-		)
-		.expect("execution should open");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
+	let execution = open_app(
+		&host,
+		Arc::new(EventCallbacks::refusing(latest::HostDevicePermissionRequest::Camera)),
+		"gated.dot",
+	);
 
 	let camera = futures::executor::block_on(execution.permission_authorization_status(
 		PermissionAuthorizationRequest::Device(v01::HostDevicePermissionRequest::Camera),
@@ -4217,9 +4298,7 @@ fn the_host_reads_back_what_the_core_says_changed() {
 	use super::funding_feed::FundingChangeKind;
 	let config = native_host_runtime_config();
 	let database_directory = config.database_directory.clone();
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(funding.host.set(Arc::downgrade(&host)).is_ok());
 	assert!(host.set_funding_callbacks(funding.clone()));
@@ -4273,11 +4352,7 @@ fn the_host_reads_back_what_the_core_says_changed() {
 #[test]
 fn providers_change_is_announced_only_when_the_list_changes() {
 	use super::funding_feed::FundingChangeKind;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(host.set_funding_callbacks(funding.clone()));
 	let configure = |names: &[&str]| {
@@ -4378,26 +4453,35 @@ fn the_exported_map_keeps_severity_the_hosts_cannot_see_today() {
 	assert_eq!(exported.get(NATIVE_PUSH_NOTIFICATION.target), Some(&MarkerClass::Local));
 }
 
-/// A worker execution with its bridge started, the callbacks that receive its
-/// bridge lines, and the URL a product dials.
-fn worker_bridge() -> (Arc<EventCallbacks>, Arc<NativeProductExecution>, String) {
+struct WorkerBridge {
+	_host: Arc<NativeTrUApiHostRuntime>,
+	_claim: Arc<crate::WorkerHold>,
+	callbacks: Arc<EventCallbacks>,
+	execution: Arc<NativeProductExecution>,
+	worker: Arc<crate::WorkerExecution>,
+	url: String,
+}
+
+fn worker_bridge() -> WorkerBridge {
 	let callbacks = Arc::new(EventCallbacks::new());
-	let execution = native_host_runtime_no_session()
-		.open_product_execution(
-			callbacks.clone(),
-			None,
-			None,
-			native_execution_config("draw.dot", ExecutableKind::Worker),
-		)
-		.expect("open execution");
+	let config = HostRuntimeConfig {
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let (host, claim, attempt) = claimed_attempt(config, "draw.dot");
+	let execution = attempt
+		.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
+		.expect("open worker execution");
+	let worker = worker_calls(&attempt);
 	let endpoint = execution.start_ws_bridge(0).expect("start bridge");
 	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
-	(callbacks, execution, url)
+	WorkerBridge { _host: host, _claim: claim, callbacks, execution, worker, url }
 }
 
 struct IgnoredRender;
 
-impl super::NativeRendererObserver for IgnoredRender {
+impl crate::RendererObserver for IgnoredRender {
 	fn on_update(&self, _node: truapi::latest::ProductRendererRenderItem) {}
 
 	fn on_complete(&self) {}
@@ -4405,7 +4489,7 @@ impl super::NativeRendererObserver for IgnoredRender {
 	fn on_error(&self, _reason: String) {}
 }
 
-fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::ProductRuntimeError> {
+fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductRuntimeError> {
 	let request = truapi::latest::ProductRendererRenderRequest {
 		context: truapi::latest::RenderContext::ChatMessage {
 			room_id: "room".into(),
@@ -4414,10 +4498,10 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 		},
 		payload: Vec::new(),
 	};
-	execution.render(request, Arc::new(IgnoredRender)).map(drop)
+	worker.render(request, Arc::new(IgnoredRender)).map(drop)
 }
 
-fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
+pub fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
 	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
 		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
 			attributes.iter().any(|attribute| {
@@ -4430,11 +4514,16 @@ fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
 fn dial_until_rendering(
 	client: &tokio::runtime::Runtime,
 	url: &str,
-	execution: &NativeProductExecution,
+	worker: &crate::WorkerExecution,
 ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
-	let (ws, _) = client.block_on(tokio_tungstenite::connect_async(url)).expect("dial");
+	use futures::SinkExt;
+
+	let (mut ws, _) = client.block_on(tokio_tungstenite::connect_async(url)).expect("dial");
+	client
+		.block_on(ws.send(handshake_frame(truapi::WIRE_CODEC_VERSION)))
+		.expect("handshake");
 	crate::test_support::wait_until(
-		|| render_outcome(execution).is_ok(),
+		|| render_outcome(worker).is_ok(),
 		"the dialled connection never served a render",
 	);
 	ws
@@ -4445,20 +4534,21 @@ fn dial_until_rendering(
 /// A worker that reconnects can open several connections and keep an early one.
 #[test]
 fn render_uses_an_open_connection_when_the_newest_hung_up() {
-	let (callbacks, execution, url) = worker_bridge();
+	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let _first = dial_until_rendering(&client, &url, &execution);
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
 	client.block_on(async {
-		let (mut second, _) = tokio_tungstenite::connect_async(&url).await.expect("dial second");
+		let (mut second, _) =
+			tokio_tungstenite::connect_async(&bridge.url).await.expect("dial second");
 		second.close(None).await.expect("close second");
 	});
 	crate::test_support::wait_until(
-		|| bridge_closed_leaving(&callbacks, 1),
+		|| bridge_closed_leaving(&bridge.callbacks, 1),
 		"the second connection never closed",
 	);
 
-	let outcome = render_outcome(&execution);
+	let outcome = render_outcome(&bridge.worker);
 	assert!(outcome.is_ok(), "a connection is still open, got {outcome:?}");
 }
 
@@ -4467,18 +4557,18 @@ fn render_uses_an_open_connection_when_the_newest_hung_up() {
 /// Hosts wait out `NotConnected` and give up on `Closed`.
 #[test]
 fn a_product_that_hung_up_reads_as_not_connected_until_one_dials_in() {
-	let (_callbacks, execution, url) = worker_bridge();
+	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let mut first = dial_until_rendering(&client, &url, &execution);
+	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
 	client.block_on(first.close(None)).expect("close first");
 	drop(first);
 	crate::test_support::wait_until(
-		|| matches!(render_outcome(&execution), Err(crate::ProductRuntimeError::NotConnected)),
+		|| matches!(render_outcome(&bridge.worker), Err(crate::ProductRuntimeError::NotConnected)),
 		"a hung up product did not read as not connected",
 	);
 
-	let _again = dial_until_rendering(&client, &url, &execution);
+	let _again = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 }
 
 /// A stopped bridge and a closed execution give different answers.
@@ -4487,19 +4577,19 @@ fn a_product_that_hung_up_reads_as_not_connected_until_one_dials_in() {
 /// again, so the hosts must keep telling them apart.
 #[test]
 fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
-	let (_callbacks, execution, url) = worker_bridge();
+	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let _first = dial_until_rendering(&client, &url, &execution);
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
-	execution.stop_ws_bridge();
-	let stopped = render_outcome(&execution);
+	bridge.execution.stop_ws_bridge();
+	let stopped = render_outcome(&bridge.worker);
 	std::assert_matches!(
 		stopped, Err(crate::ProductRuntimeError::NotConnected),
 		"a stopped bridge answered {stopped:?}"
 	);
 
-	execution.shutdown();
-	let closed = render_outcome(&execution);
+	bridge.execution.shutdown();
+	let closed = render_outcome(&bridge.worker);
 	std::assert_matches!(
 		closed, Err(crate::ProductRuntimeError::Closed),
 		"a closed execution answered {closed:?}"
@@ -4541,19 +4631,21 @@ where
 /// and only the newest belongs to the worker that is running now.
 #[test]
 fn render_uses_the_newest_open_connection() {
-	let (_callbacks, execution, url) = worker_bridge();
+	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let _first = dial_until_rendering(&client, &url, &execution);
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
-	let (mut second, _) =
-		client.block_on(tokio_tungstenite::connect_async(&url)).expect("dial second");
+	let (mut second, _) = client
+		.block_on(tokio_tungstenite::connect_async(&bridge.url))
+		.expect("dial second");
+	client
+		.block_on(futures::SinkExt::send(&mut second, handshake_frame(truapi::WIRE_CODEC_VERSION)))
+		.expect("handshake");
 	let reached_second = (0..40).any(|_| {
-		let outcome = render_outcome(&execution);
+		let outcome = render_outcome(&bridge.worker);
 		assert!(outcome.is_ok(), "both connections are open, got {outcome:?}");
-		client.block_on(next_frame_starts_a_render(
-			&mut second,
-			std::time::Duration::from_millis(50),
-		))
+		client
+			.block_on(next_frame_starts_a_render(&mut second, std::time::Duration::from_millis(50)))
 	});
 	assert!(reached_second, "no render reached the newest connection");
 }
@@ -4618,8 +4710,9 @@ where
 						frame.payload.message_type, MESSAGE_TYPE_RECEIVE,
 						"the press subscription ended"
 					);
-					let item = HostRendererActionSubscribeItem::decode(&mut &frame.payload.value[..])
-						.expect("decode press");
+					let item =
+						HostRendererActionSubscribeItem::decode(&mut &frame.payload.value[..])
+							.expect("decode press");
 					return item.into_latest().action_id;
 				},
 				Some(Ok(_)) => {},
@@ -4640,27 +4733,33 @@ where
 fn presses_reach_an_open_connection_after_another_one_closes() {
 	use futures::SinkExt;
 
-	let (callbacks, execution, url) = worker_bridge();
+	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
 	let wait = std::time::Duration::from_secs(5);
-	let mut first = dial_until_rendering(&client, &url, &execution);
-	client.block_on(first.send(start_renderer_actions("presses"))).expect("subscribe");
-	execution.publish_renderer_action(card_press("subscribed")).expect("publish");
+	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
+	client
+		.block_on(first.send(start_renderer_actions("presses")))
+		.expect("subscribe");
+	bridge
+		.worker
+		.publish_renderer_action(card_press("subscribed"))
+		.expect("publish");
 	assert_eq!(
 		client.block_on(next_press(&mut first, "presses", wait)),
 		Some("subscribed".to_string())
 	);
 
 	client.block_on(async {
-		let (mut second, _) = tokio_tungstenite::connect_async(&url).await.expect("dial second");
+		let (mut second, _) =
+			tokio_tungstenite::connect_async(&bridge.url).await.expect("dial second");
 		second.close(None).await.expect("close second");
 	});
 	crate::test_support::wait_until(
-		|| bridge_closed_leaving(&callbacks, 1),
+		|| bridge_closed_leaving(&bridge.callbacks, 1),
 		"the second connection never closed",
 	);
 
-	execution.publish_renderer_action(card_press("after")).expect("publish");
+	bridge.worker.publish_renderer_action(card_press("after")).expect("publish");
 	assert_eq!(client.block_on(next_press(&mut first, "presses", wait)), Some("after".to_string()));
 }
 
@@ -4687,9 +4786,9 @@ fn share_hosts_require_a_tld_the_stack_accepts() {
 }
 
 /// A host opens the stack its build bundles before the runtime starts and
-/// takes its share hosts and trusted products from it, so it never supplies a
-/// TLD of its own. A copy the build does not allow is refused the same way the
-/// runtime refuses it.
+/// takes its network suffix, share hosts and trusted products from it, so it
+/// never supplies a TLD of its own. A copy the build does not allow is refused
+/// the same way the runtime refuses it.
 #[test]
 fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let open = |tld: &str| {
@@ -4704,11 +4803,12 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let fork = open("fork").expect("a fork's stack opens");
 	assert_eq!(
 		(
+			fork.network_suffix(),
 			fork.product_share_hosts(),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.fork")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.paseo")),
 		),
-		(vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
+		(b"fork".to_vec(), vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
 	);
 	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
 }
