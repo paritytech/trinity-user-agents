@@ -41,7 +41,7 @@ class RealConsumerRegistrationFormatRepositoryTest {
         }
         val runtimeProvider = mockk<RuntimeProvider> { coEvery { get() } returns runtime }
         val chainRegistry = mockk<ChainRegistry> { coEvery { getRuntimeProvider(peopleChainId) } returns runtimeProvider }
-        val knownChains = KnownChains(people = peopleChainId, assetHub = "assetHub", bulletIn = "bulletIn", hydration = null)
+        val knownChains = KnownChains(people = peopleChainId, assetHub = "assetHub", bulletIn = "bulletIn")
 
         return RealConsumerRegistrationFormatRepository(chainRegistry, knownChains)
     }

@@ -2514,7 +2514,6 @@ truapi-host alloc-check \
   --mnemonic <BIP-39> \
   [--network paseo-next-v2] \
   [--target <32-byte-hex>] \
-  [--lookback 8] \
   [--submit]
 ```
 
@@ -2523,10 +2522,9 @@ It prints:
 - runtime spec version;
 - transaction version;
 - genesis hash;
-- per personhood collection, the derived bandersnatch member key and that
-  collection's current ring index;
-- per collection, matching ring details, or a single onboarding-pending line when
-  no collection includes the member key;
+- per personhood collection, the derived bandersnatch member key;
+- per collection, the ring whose root holds the member key, or a single
+  onboarding-pending line when no collection's ring holds it;
 - current allowance period;
 - target account;
 - per collection, the free or already-allocated slot, a scan error, or a note that
