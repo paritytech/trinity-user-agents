@@ -127,7 +127,8 @@ enum ChainRegistryFactory {
                     bundled: TrUAPIBundledStack.chainFacts()
                 )
             },
-            chainCaches: chainCaches
+            chainCaches: chainCaches,
+            logger: Logger.shared
         )
     }
 

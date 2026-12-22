@@ -152,6 +152,30 @@ struct StackChainsSourceTests {
         #expect(chains.map(\.addressPrefix) == [2, 7])
     }
 
+    /// An entry of another network gives the chain that network's assets and address prefix, which only the log shows.
+    /// The chain is still listed, since a testnet wipe changes the genesis hash too.
+    @Test
+    func anEntryWithAnotherGenesisHashIsLoggedAndStillUsed() async throws {
+        let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
+        let otherGenesis = String(repeating: "cd", count: 32)
+        let remoteConfig = Self.remoteConfig(listing: [
+            ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "Other People", genesisHash: otherGenesis),
+            ChainMock.makeRemoteChain(id: bulletin.chainId, name: "Bulletin", genesisHash: bulletin.genesisHash.toHex())
+        ])
+        let logger = RecordingLogger()
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople, bulletin], logger: logger)
+
+        let chains = try await source.chains()
+
+        #expect(chains.map(\.name) == ["Other People", "Bulletin"])
+        #expect(logger.lines == [
+            .warning(
+                "[ChainSync] Remote Config's \(Self.stackPeople.chainId) has genesis \(otherGenesis), "
+                    + "the stack's has \(Self.stackPeople.genesisHash.toHex())"
+            )
+        ])
+    }
+
     /// The app looks for the HOP nodes on the Bulletin chain, and takes a chain without a parent for a relay chain.
     @Test
     func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() async throws {
@@ -304,7 +328,8 @@ private extension StackChainsSourceTests {
         stackChains: [HostChain]?,
         hopNodes: [String] = [],
         chainFacts: [String: ChainFacts] = [:],
-        chainCaches: RecordingChainCaches = RecordingChainCaches()
+        chainCaches: RecordingChainCaches = RecordingChainCaches(),
+        logger: LoggerProtocol = StubLogger()
     ) -> StackChainsSource {
         let services = stackChains.map { chains in
             var services = LaunchedServices.stub.services
@@ -316,7 +341,8 @@ private extension StackChainsSourceTests {
             remoteConfig: remoteConfig,
             launchServices: { services },
             chainFacts: { _ in chainFacts },
-            chainCaches: chainCaches
+            chainCaches: chainCaches,
+            logger: logger
         )
     }
 }
