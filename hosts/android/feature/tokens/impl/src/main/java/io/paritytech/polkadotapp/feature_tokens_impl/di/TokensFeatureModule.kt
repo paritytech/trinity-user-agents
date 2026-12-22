@@ -11,7 +11,6 @@ import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetPr
 import io.paritytech.polkadotapp.feature_tokens_api.domain.AssetDisplayMapper
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.amountinput.AmountInputMixin
-import io.paritytech.polkadotapp.feature_tokens_api.presentation.fee.FeeLoaderMixin
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.ConversionFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.KnownTokenFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.TokenAmountFormatter
@@ -21,7 +20,6 @@ import io.paritytech.polkadotapp.feature_tokens_impl.data.paymentAsset.RemoteCon
 import io.paritytech.polkadotapp.feature_tokens_impl.domain.RealAssetDisplayMapper
 import io.paritytech.polkadotapp.feature_tokens_impl.domain.RealDigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_impl.presentation.amountinput.AmountInputMixinFactory
-import io.paritytech.polkadotapp.feature_tokens_impl.presentation.fee.FeeLoaderMixinFactory
 import io.paritytech.polkadotapp.feature_tokens_impl.presentation.formatter.RealConversionFormatter
 import io.paritytech.polkadotapp.feature_tokens_impl.presentation.formatter.RealKnownTokenFormatter
 import io.paritytech.polkadotapp.feature_tokens_impl.presentation.formatter.RealTokenAmountFormatter
@@ -46,9 +44,6 @@ internal interface TokensFeatureApiModule {
 
     @Binds
     fun bindAmountInputMixinFactory(impl: AmountInputMixinFactory): AmountInputMixin.Factory
-
-    @Binds
-    fun bindFeeLoaderMixinFactory(impl: FeeLoaderMixinFactory): FeeLoaderMixin.Factory
 
     @Binds
     fun bindTokenAmountMapper(impl: RealTokenAmountMapper): TokenAmountMapper
