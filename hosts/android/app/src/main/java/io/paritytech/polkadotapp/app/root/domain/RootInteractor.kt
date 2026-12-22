@@ -18,7 +18,6 @@ import io.paritytech.polkadotapp.feature_coinage_api.data.updaters.CoinageUpdate
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageAccountBackupObserver
 import io.paritytech.polkadotapp.feature_dotns_gateway_api.data.updaters.DotNsGatewayUpdateSystem
 import io.paritytech.polkadotapp.feature_people_api.data.updaters.PeopleUpdateSystem
-import io.paritytech.polkadotapp.feature_prices_api.domain.SyncPricesUseCase
 import io.paritytech.polkadotapp.feature_splash_api.domain.DevResetCoordinator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.merge
@@ -26,8 +25,6 @@ import timber.log.Timber
 import javax.inject.Inject
 
 interface RootInteractor {
-    suspend fun syncPrices()
-
     fun startUpdateSystems(): Flow<*>
 
     suspend fun printAccountAddresses()
@@ -46,7 +43,6 @@ interface RootInteractor {
 class RealRootInteractor @Inject constructor(
     private val walletBalancesUpdateSystem: WalletBalancesUpdateSystem,
     private val candidateBalancesUpdateSystem: CandidateBalancesUpdateSystem,
-    private val syncPricesUseCase: SyncPricesUseCase,
     private val peopleUpdateSystem: PeopleUpdateSystem,
     private val dotNsGatewayUpdateSystem: DotNsGatewayUpdateSystem,
     private val coinageUpdateSystem: CoinageUpdateSystem,
@@ -71,11 +67,6 @@ class RealRootInteractor @Inject constructor(
 
         return updateSystems.merge().wrapIntoResult()
             .logFailure("Unexpected failure when syncing balances")
-    }
-
-    override suspend fun syncPrices() {
-        syncPricesUseCase.syncPrices()
-            .logFailure("Failed to sync prices")
     }
 
     override suspend fun printAccountAddresses() {
