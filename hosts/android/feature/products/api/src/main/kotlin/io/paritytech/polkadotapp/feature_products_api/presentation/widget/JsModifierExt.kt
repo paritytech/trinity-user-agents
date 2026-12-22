@@ -63,10 +63,12 @@ fun List<JsModifier>.toComposeModifier(): Modifier =
 private fun List<JsModifier>.keepingFixedSize(): Modifier {
     val width = fixedWidth()
     val height = fixedHeight()
-    if (!width && !height) return Modifier
-
-    val screen = LocalContext.current.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
-    return Modifier.then(FixedSizeElement(width, height, LocalJsPlacement.current, screen))
+    return if (width || height) {
+        val screen = LocalContext.current.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
+        Modifier.then(FixedSizeElement(width, height, LocalJsPlacement.current, screen))
+    } else {
+        Modifier
+    }
 }
 
 private data class FixedSizeElement(
