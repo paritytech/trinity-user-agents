@@ -328,35 +328,35 @@ struct ChainSyncServiceTests {
         #expect(stored.count == 2)
     }
 
-    // MARK: - Stack Chain Config
+    // MARK: - Stack Chain Facts
 
     /// The core usually reads the payment asset after the launch sync ended, and nothing else syncs the chains again
     /// before the next launch, so the change has to start a sync itself.
-    @Test("Syncs at once when the stack's chain config changes between syncs")
-    func syncsAChainConfigChangeBetweenSyncs() async throws {
+    @Test("Syncs at once when the stack's chain facts change between syncs")
+    func syncsAChainFactsChangeBetweenSyncs() async throws {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
         let sut = try await makeSUT(remoteChains: [before])
         sut.service.syncUpChains()
         try await sut.awaitSyncStopped()
 
         sut.remoteConfig.chainsToReturn = [after]
-        sut.eventCenter.notify(with: StackChainConfigChanged())
+        sut.eventCenter.notify(with: StackChainFactsChanged())
 
         _ = await sut.awaitSyncComplete(saving: after)
         #expect(try await sut.fetchAll().map(\.name) == [after.name])
     }
 
-    /// A sync that read the chain config before the change saves the old one. The chains sync again once it ends,
+    /// A sync that read the chain facts before the change saves the old ones. The chains sync again once it ends,
     /// or the change would wait for the next launch.
-    @Test("Syncs again after a running sync when the stack's chain config changes during it")
-    func syncsAChainConfigChangeAfterTheRunningSync() async throws {
+    @Test("Syncs again after a running sync when the stack's chain facts change during it")
+    func syncsAChainFactsChangeAfterTheRunningSync() async throws {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
         let sut = try await makeSUT(remoteChains: [before])
         sut.remoteConfig.holdNextChainsRead()
         sut.service.syncUpChains()
 
         sut.remoteConfig.chainsToReturn = [after]
-        sut.eventCenter.notify(with: StackChainConfigChanged())
+        sut.eventCenter.notify(with: StackChainFactsChanged())
         sut.remoteConfig.releaseHeldChainsRead()
 
         _ = await sut.awaitSyncComplete(saving: after)

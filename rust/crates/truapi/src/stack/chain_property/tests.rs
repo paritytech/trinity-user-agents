@@ -30,9 +30,8 @@ impl ChainProperty for WideHeight {
 /// A property's type can change shape between builds, and the bytes kept for
 /// it then no longer decode. The core can ask the chain again, so such a
 /// value counts as none: reading leaves out only that chain, and the next
-/// store replaces the value. An error would leave everything the core read
-/// from the chains out of the chain config, and the bad value would never be
-/// replaced.
+/// store replaces the value. An error would keep everything the core read
+/// from the chains from the app, and the bad value would never be replaced.
 #[test]
 fn a_value_that_no_longer_decodes_counts_as_none() {
 	let db = open_memory_core_db();
@@ -65,10 +64,10 @@ fn a_value_that_no_longer_decodes_counts_as_none() {
 /// A chain restarted from genesis, a new generation of its stack, or a fork
 /// that shares its genesis hash may answer differently, and the stack RFC
 /// has a host start its chain caches fresh for each, so what was read before
-/// is not taken for them. Storing answers whether the host's chain config
-/// changes, since taking it again costs the host a chain sync. The same
-/// value stored under a new cache key is a change, because until then the
-/// config held no value read from the chain.
+/// is not taken for them. Storing answers whether the chain facts the host
+/// takes change, since taking them again costs the host a chain sync. The
+/// same value stored under a new cache key is a change, because until then
+/// the facts held no value read from the chain.
 #[test]
 fn a_value_is_kept_for_the_chain_it_was_read_from() {
 	let db = open_memory_core_db();

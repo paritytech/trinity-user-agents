@@ -58,9 +58,9 @@ fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 }
 
 /// The core database outlives a build. A row written by a build with other
-/// limits, or changed on disk, must not put a token into the chain config
-/// that the same token read from a spec would not, so decoding a stored
-/// token applies the limits a spec's token gets.
+/// limits, or changed on disk, must not give the app a token that the same
+/// token read from a spec would not, so decoding a stored token applies the
+/// limits a spec's token gets.
 #[test]
 fn a_stored_token_outside_the_limits_does_not_decode() {
 	let stored = |symbol: &str, decimals: u8| {
@@ -71,51 +71,4 @@ fn a_stored_token_outside_the_limits_does_not_decode() {
 		[stored("DOT", 10), stored("DOT", 255), stored("", 10), stored(&"D".repeat(51), 10)],
 		[Some(token("DOT", 10)), None, None, None]
 	);
-}
-
-/// A Release build on Polkadot whose config still describes another
-/// network's token shows the chain's own symbol and decimals, so balances
-/// are not off by a power of ten. The rest of the asset is the app's.
-#[test]
-fn the_token_goes_into_the_native_asset_and_nothing_else() {
-	let mut entry = json!({
-		"chainId": "release-ah",
-		"assets": [
-			{ "assetId": 0, "symbol": "PAS", "precision": 12, "name": "Paseo", "icon": "pas.svg" },
-			{ "assetId": 1, "symbol": "USDT", "precision": 6 },
-		],
-	});
-	let Value::Object(object) = &mut entry else { unreachable!("the entry is an object") };
-
-	token("DOT", 10).write_into(object);
-
-	assert_eq!(
-		entry,
-		json!({
-			"chainId": "release-ah",
-			"assets": [
-				{ "assetId": 0, "symbol": "DOT", "precision": 10, "name": "Paseo", "icon": "pas.svg" },
-				{ "assetId": 1, "symbol": "USDT", "precision": 6 },
-			],
-		})
-	);
-}
-
-/// An entry that lists no native asset is one the app shows no token for,
-/// and writing the token must not add one.
-#[test]
-fn an_entry_without_a_native_asset_gets_none() {
-	let entries = [
-		json!({ "chainId": "release-bulletin", "assets": [] }),
-		json!({ "chainId": "release-bulletin", "assets": [{ "assetId": 1, "symbol": "X" }] }),
-		json!({ "chainId": "release-bulletin" }),
-	];
-
-	let written = entries.clone().map(|mut entry| {
-		let Value::Object(object) = &mut entry else { unreachable!("each entry is an object") };
-		token("DOT", 10).write_into(object);
-		entry
-	});
-
-	assert_eq!(written, entries);
 }

@@ -1,7 +1,7 @@
 //! Reads the native token of each of a stack's chains, and keeps it in the
-//! core database, where [`StackServices::chain_config`] reads it.
+//! core database, where [`StackServices::chain_facts`] reads it.
 //!
-//! [`StackServices::chain_config`]: super::StackServices::chain_config
+//! [`StackServices::chain_facts`]: super::StackServices::chain_facts
 
 use core::{future::Future, ops::ControlFlow, time::Duration};
 

@@ -49,7 +49,7 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     }
 
     /// Holds the next `chains()` read until `releaseHeldChainsRead()`. The held read returns the chains listed when
-    /// the hold was set, as a sync that read the chain config before a change does.
+    /// the hold was set, as a sync that read the chain facts before a change does.
     func holdNextChainsRead() {
         heldChains = chainsToReturn
     }

@@ -28,25 +28,25 @@ struct AppStackHostBridgeTests {
         #expect(presenter.statuses.map(\.generation) == ["1", "2", "3"])
     }
 
-    /// The chain sync takes the chain config again only when it hears of the change, or the wallet keeps the payment
+    /// The chain sync takes the chain facts again only when it hears of the change, or the wallet keeps the payment
     /// asset Remote Config lists until the next launch.
     @Test
-    func aChangedChainConfigReachesTheChainSync() {
+    func changedChainFactsReachTheChainSync() {
         let eventCenter = MockEventCenter()
-        let syncs = ChainConfigChanges()
+        let syncs = ChainFactsChanges()
         eventCenter.add(observer: syncs, dispatchIn: nil)
         let bridge = AppStackHostBridge(notices: makeStackNoticeInteractor(), eventCenter: eventCenter)
 
-        bridge.chainConfigChanged()
+        bridge.chainFactsChanged()
 
         #expect(syncs.count == 1)
     }
 }
 
-private final class ChainConfigChanges: AppEventVisiting {
+private final class ChainFactsChanges: AppEventVisiting {
     private(set) var count = 0
 
-    func processStackChainConfigChanged(event _: StackChainConfigChanged) {
+    func processStackChainFactsChanged(event _: StackChainFactsChanged) {
         count += 1
     }
 }

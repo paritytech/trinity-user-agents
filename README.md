@@ -678,8 +678,8 @@ conformance vectors. The plan for it and the tools on top of it is in
 [docs/design/trinity-stack-library.md](docs/design/trinity-stack-library.md).
 
 The core takes all of its chain configuration from one stack, and fetches newer copies of its descriptor through the
-host while it runs. On native hosts it also writes the stack's chains, their native tokens and the payment asset into
-the app's own chain config, and reads each token's symbol and decimals from the chains. See
+host while it runs. It also gives a native host's own features the stack's chains, their native tokens and the payment
+asset, with each token's symbol and decimals read from the chains. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack) for both.
 
 ### Wire debugger

@@ -405,13 +405,11 @@ for the next start. `StackStatus::restart_required` in
 once and when such a host is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
-one comes from. `StackServices::chain_config` writes the stack's chains into the
-app's own chain config, with each chain's native token and the payment asset as
-the core last read them from the stack's chains, as
-[`src/stack/chain_config.rs`](src/stack/chain_config.rs) describes. The core
-reads them once per launch, after the host installs its stack callbacks, and
-calls `NativeStackCallbacks::chain_config_changed` when a read may have changed
-that config.
+one comes from. `StackServices::chain_facts` gives what the core last read from
+those chains, each one's native token and the payment asset, as
+[`src/stack/chain_facts.rs`](src/stack/chain_facts.rs) describes. The core reads
+them once per launch, after the host installs its stack callbacks, and calls
+`NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.
