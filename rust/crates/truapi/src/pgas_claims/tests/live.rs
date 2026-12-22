@@ -7,6 +7,9 @@
 //! slots for the day. The chains are the Asset Hub and People chain of the
 //! bundled `paseo-next-v2` stack.
 
+use crate::runtime::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
+};
 use core::time::Duration;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -24,11 +27,12 @@ use crate::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims,
 		build_claim_in_free_slot, with_pgas_claims,
 	},
-	runtime::statement_allowance::{
-		self as alloc, CollectionCandidate, FixedPersonhoodSigner, StatementAllowanceError,
-		collection::PersonhoodCollection,
-		pgas::{PgasClaim, holds_a_full_claim},
-		ring::RingParams,
+	runtime::{
+		membership::MembershipProver,
+		statement_allowance::{
+			self as alloc, StatementAllowanceError,
+			pgas::{PgasClaim, holds_a_full_claim},
+		},
 	},
 	store::open_temporary_core_db,
 };
@@ -39,8 +43,7 @@ pub struct LivePerson {
 	network_suffix: Vec<u8>,
 	asset_hub: alloc::rpc::RpcClient,
 	asset_hub_metadata: alloc::extension::Metadata,
-	people: alloc::rpc::RpcClient,
-	people_metadata: alloc::extension::Metadata,
+	people_genesis: H256,
 	extrinsics: ExtrinsicService,
 	/// The one runtime over the stack's Asset Hub and People chain.
 	pub chain: ChainRuntime,
@@ -56,16 +59,14 @@ impl LivePerson {
 		let people_chain = stack.chain("People").expect("the stack has a People chain");
 		let chain = live_chains([asset_hub_chain, people_chain]);
 		let asset_hub = allowance_rpc(&chain, asset_hub_chain).await;
-		let people = allowance_rpc(&chain, people_chain).await;
 		let genesis = H256(asset_hub_chain.genesis());
 		let versions = FixedExtensionVersions::one_chain(genesis, ASSET_HUB_PIPELINE);
 		Self {
 			entropy,
 			network_suffix: alloc::slot::read_network_suffix(&asset_hub).await.unwrap(),
 			asset_hub_metadata: alloc::fetch_metadata(&asset_hub).await.unwrap(),
-			people_metadata: alloc::fetch_metadata(&people).await.unwrap(),
 			asset_hub,
-			people,
+			people_genesis: H256(people_chain.genesis()),
 			extrinsics: ExtrinsicService::over_chain(chain.clone(), Arc::new(versions)),
 			chain,
 			genesis,
@@ -93,9 +94,11 @@ impl LivePerson {
 		target: AccountId32,
 		excluded: &BTreeSet<ClaimSlot>,
 	) -> Result<BuiltClaim, StatementAllowanceError> {
-		let candidates = self.candidates();
-		let signer = FixedPersonhoodSigner::new(&candidates).await?;
-		let ring = self.strongest_ring(&signer).await?;
+		let keys = FixedPersonhoodKeys::load(self.candidates().to_vec()).await?;
+		let rings = MembershipProver::over_chain(&self.chain);
+		let personhood = PersonhoodProver::new(rings, self.people_genesis, Box::new(keys));
+		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
+		let membership = memberships.first().expect("the person is in a People ring");
 		let claim = PgasClaim {
 			asset_hub_rpc: &self.asset_hub,
 			asset_hub_metadata: &self.asset_hub_metadata,
@@ -103,32 +106,11 @@ impl LivePerson {
 				extrinsics: &self.extrinsics,
 				genesis: self.genesis,
 			},
-			people_rpc: &self.people,
-			people_metadata: &self.people_metadata,
-			signer: &signer,
 			network_suffix: &self.network_suffix,
 			target: &target.0,
-			ring: &ring,
+			membership,
 		};
 		build_claim_in_free_slot(&claim, excluded).await
-	}
-
-	/// The strongest People ring `signer` proves the person in.
-	async fn strongest_ring(
-		&self,
-		signer: &FixedPersonhoodSigner<'_>,
-	) -> Result<RingParams, StatementAllowanceError> {
-		let collections = &PersonhoodCollection::ALL;
-		let people = &self.people;
-		let rings = alloc::find_including_rings(
-			people,
-			&self.people_metadata,
-			signer,
-			collections,
-			u32::MAX,
-		)
-		.await?;
-		Ok(rings.into_iter().next().expect("the person is in a People ring"))
 	}
 }
 

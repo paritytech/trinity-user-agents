@@ -2,25 +2,29 @@
 //! `TRUAPI_LIVE_HONOUR_ENTROPY` (32 bytes, hex), such as a previewnet-engine
 //! fork after `DummyDim.recognize_personhood`. `TRUAPI_LIVE_PEOPLE_WS` and
 //! `TRUAPI_LIVE_PEOPLE_GENESIS` pick the node. Run with
-//! `cargo test -p truapi --lib honour::live -- --ignored --nocapture`.
+//! `cargo test -p truapi --lib honour::tests::live -- --ignored --nocapture`.
 
+use crate::runtime::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
+};
 use std::{sync::Arc, time::Duration};
 
 use subxt::utils::H256;
 use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem};
 
-use super::{
-	BESTOW_CALL, BestowCallArgs, HONOUR_PALLET, HonourAuthExtension, HonourChain, HonourLedger,
-	HonourRecord, PointInfo, UserPoints, point_context, subject_context, subject_id, with_honour,
-};
 use crate::{
 	ProductId,
 	chain::{ExtrinsicService, FixedExtensionVersions, live_chain},
 	durable::{DurableRegistry, live_engine},
 	platform::HonourNotice,
-	runtime::statement_allowance::{
-		self as alloc, CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
-		collection::PersonhoodCollection, ring, rpc::RpcClient,
+	runtime::{
+		honour::{
+			BESTOW_CALL, BestowCallArgs, HONOUR_PALLET, HonourAuthExtension, HonourChain,
+			HonourLedger, HonourRecord, PointInfo, UserPoints, point_context, subject_context,
+			subject_id, with_honour,
+		},
+		membership::MembershipProver,
+		statement_allowance::{self as alloc, rpc::RpcClient},
 	},
 	store::open_temporary_core_db,
 };
@@ -55,20 +59,21 @@ async fn live_vote_finality_and_point_record() {
 	let (_dir, db) = open_temporary_core_db();
 	let ledger =
 		HonourLedger::new(live_engine(&people, db, with_honour(DurableRegistry::new(), genesis)));
-	let signer = FixedPersonhoodSigner::new(&candidates).await.unwrap();
-	let rings = alloc::find_including_rings(&rpc, &metadata, &signer, &[PEOPLE], u32::MAX)
-		.await
-		.unwrap();
-	let Some(ring) = rings.into_iter().next() else {
-		panic!("no People ring includes member 0x{}", hex::encode(signer.member(PEOPLE).unwrap()));
+	let keys = FixedPersonhoodKeys::load(candidates.to_vec()).await.unwrap();
+	let personhood =
+		PersonhoodProver::new(MembershipProver::over_chain(&people), genesis, Box::new(keys));
+	let signer = personhood.signer(PEOPLE).unwrap();
+	let memberships = personhood.memberships(&[PEOPLE]).await.unwrap();
+	let Some(membership) = memberships.first() else {
+		panic!("no People ring includes member 0x{}", hex::encode(signer.member_key().unwrap().0));
 	};
 
 	let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
 	let name = format!("honour-live-{}.dot", now.as_secs());
 	let subject_id = subject_id(&HonourSubject::DotNs(name.parse().unwrap())).unwrap();
-	let subject_alias = signer.alias(PEOPLE, &subject_context(&subject_id)).unwrap();
+	let subject_alias = signer.alias(&subject_context(&subject_id)).unwrap();
 	let point_aliases = (0..=u8::MAX)
-		.map(|point| signer.alias(PEOPLE, &point_context(point)).unwrap())
+		.map(|point| signer.alias(&point_context(point)).unwrap())
 		.collect::<Vec<_>>();
 	let read_points = || async {
 		let stored = chain.read_points(&point_aliases).await.unwrap();
@@ -85,10 +90,6 @@ async fn live_vote_finality_and_point_record() {
 	let point = choice.point;
 	println!("{name}: {choice:?}, {:?}", chain.pallet);
 
-	let revision =
-		ring::read_ring_revision(&rpc, &metadata, PEOPLE, ring.ring_index, &ring.block_hash)
-			.await
-			.unwrap();
 	let call_valid_from = chain.read_now().await.unwrap();
 	let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, 1));
 	let extrinsics = ExtrinsicService::over_chain(people.clone(), versions);
@@ -100,12 +101,7 @@ async fn live_vote_finality_and_point_record() {
 			BESTOW_CALL,
 			BestowCallArgs::new(subject_id, point, HonourDirection::Up, call_valid_from),
 		)
-		.with_extension(HonourAuthExtension {
-			signer: &signer,
-			ring: &ring,
-			revision,
-			contexts: &contexts,
-		})
+		.with_extension(HonourAuthExtension { membership, contexts: &contexts })
 		.build()
 		.await
 		.unwrap();

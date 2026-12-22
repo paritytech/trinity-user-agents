@@ -71,7 +71,10 @@ private extension StatusStripContainerView {
             return
         }
 
-        pageSampler = StatusStripPageSampler(webView: webView) { [weak self, weak webView] color in
+        pageSampler = StatusStripPageSampler(
+            webView: webView,
+            applicationState: UIApplication.shared
+        ) { [weak self, weak webView] color in
             guard let webView else { return }
             self?.applyPageColor(color, to: webView)
         }
