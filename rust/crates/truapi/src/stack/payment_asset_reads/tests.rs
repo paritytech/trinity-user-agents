@@ -277,11 +277,11 @@ fn metadata_outside_a_tokens_limits_is_refused_and_not_retried() {
 	);
 }
 
-/// Facts outside a token's limits would write a symbol the app cannot show,
-/// or amounts it cannot hold, into the chain config. The core database
-/// outlives a build, so a row a build with other limits wrote, or one changed
-/// on disk, counts as none, and the asset stays as the host's config lists it
-/// until a read stores facts within them.
+/// Facts outside a token's limits would give the app a symbol it cannot show,
+/// or amounts it cannot hold. The core database outlives a build, so a row a
+/// build with other limits wrote, or one changed on disk, counts as none, and
+/// the app keeps what its own config says of the asset until a read stores
+/// facts within them.
 #[test]
 fn stored_facts_outside_a_tokens_limits_count_as_none() {
 	let db = open_memory_core_db();
@@ -338,8 +338,8 @@ fn facts_are_kept_for_the_chains_they_were_read_from() {
 	);
 }
 
-/// The host takes the chain config again only when it would change, so the
-/// same facts read again change nothing, and different ones do.
+/// The host takes the facts again only when they changed, so the same facts
+/// read again change nothing, and different ones do.
 #[test]
 fn storing_facts_answers_whether_they_changed() {
 	let db = open_memory_core_db();
@@ -376,8 +376,8 @@ fn run(chains: AssetChains, db: &Db) -> Run {
 }
 
 /// Chains connect after the core starts, so a read waits and tries again
-/// until they answer, then keeps the facts and tells the host, whose chain
-/// config changes with them.
+/// until they answer, then keeps the facts and tells the host, which takes
+/// them from there.
 #[test]
 fn a_read_tries_again_until_the_chains_answer_and_tells_the_host() {
 	let db = open_memory_core_db();
@@ -389,7 +389,7 @@ fn a_read_tries_again_until_the_chains_answer_and_tells_the_host() {
 }
 
 /// Every launch reads the facts again, and the host is told only when they
-/// changed, since taking the chain config again costs a chain sync.
+/// changed, since taking them again costs a chain sync.
 #[test]
 fn a_read_of_unchanged_facts_does_not_tell_the_host() {
 	let db = open_memory_core_db();
@@ -414,8 +414,8 @@ fn a_read_gives_up_when_a_chain_does_not_hold_the_asset() {
 	);
 }
 
-/// Facts kept from an earlier launch would go on writing an asset the chains
-/// no longer hold into the config, over any fix to the host's own config, so
+/// Facts kept from an earlier launch would go on describing an asset the
+/// chains no longer hold, over any fix to the host's own config, so
 /// a read that finds the asset gone drops them and tells the host.
 #[test]
 fn facts_the_chains_no_longer_confirm_are_dropped() {
@@ -443,114 +443,6 @@ fn the_location_is_the_key_the_chains_hold_the_copy_under() {
 		],
 		["0x010300711704320576c8eb0b", "0x010300a10f043205057b"]
 	);
-}
-
-/// The chains decide what names the asset and how its amounts read: a config
-/// that names another asset or the wrong decimals sends payments to the wrong
-/// asset or shows amounts off by orders of magnitude. How the app shows the
-/// asset, and every other asset and chain, stay as the config has them.
-#[test]
-fn the_asset_takes_what_the_chains_say_and_keeps_how_the_app_shows_it() {
-	let mut config: Vec<Map<String, Value>> = serde_json::from_value(json!([
-		{
-			"chainId": "nightly-ah",
-			"assets": [
-				{ "assetId": 0, "symbol": "PAS", "precision": 12, "type": "native" },
-				{
-					"assetId": 3,
-					"symbol": "pUSD",
-					"precision": 18,
-					"name": "Digital dollar",
-					"type": "statemine",
-					"typeExtras": { "assetId": "50000413", "isSufficient": true, "other": 1 },
-				},
-			],
-		},
-		{
-			"chainId": "nightly-people",
-			"assets": [{
-				"assetId": 1,
-				"symbol": "pUSD",
-				"precision": 6,
-				"icon": "https://icons.test.invalid/pusd.svg",
-				"type": "statemine",
-				"typeExtras": { "assetId": "0x0102", "palletName": "Assets", "isSufficient": true },
-			}],
-		},
-		{ "chainId": "other", "assets": [{ "assetId": 3, "symbol": "OTH", "precision": 10 }] },
-	]))
-	.expect("a chain list");
-	pusd_facts().write_into(&fixtures::nightly_pusd(), &mut config);
-
-	let expected = json!([
-		{
-			"chainId": "nightly-ah",
-			"assets": [
-				{ "assetId": 0, "symbol": "PAS", "precision": 12, "type": "native" },
-				{
-					"assetId": 3,
-					"symbol": "pUSD",
-					"precision": 6,
-					"name": "Digital dollar",
-					"type": "statemine",
-					"typeExtras": {
-						"assetId": "50000413",
-						"palletName": "Assets",
-						"isSufficient": true,
-						"other": 1,
-					},
-				},
-			],
-		},
-		{
-			"chainId": "nightly-people",
-			"assets": [{
-				"assetId": 1,
-				"symbol": "pUSD",
-				"precision": 6,
-				"icon": "https://icons.test.invalid/pusd.svg",
-				"type": "statemine",
-				"typeExtras": {
-					"assetId": format!("0x{PUSD_LOCATION}"),
-					"palletName": "Assets",
-					"isSufficient": false,
-				},
-			}],
-		},
-		{ "chainId": "other", "assets": [{ "assetId": 3, "symbol": "OTH", "precision": 10 }] },
-	]);
-	assert_eq!(Value::from(config), expected);
-}
-
-/// Without the asset under its kept id the app has nothing to pay in, so a
-/// chain's entry that lacks it gets it. A chain the config has no entry for
-/// gets none, since the app would not reach it.
-#[test]
-fn an_entry_without_the_asset_gets_it() {
-	let mut config: Vec<Map<String, Value>> = serde_json::from_value(json!([
-		{ "chainId": "nightly-people", "assets": [{ "assetId": 0, "symbol": "PAS", "precision": 10 }] },
-	]))
-	.expect("a chain list");
-	pusd_facts().write_into(&fixtures::nightly_pusd(), &mut config);
-
-	let expected = json!([{
-		"chainId": "nightly-people",
-		"assets": [
-			{ "assetId": 0, "symbol": "PAS", "precision": 10 },
-			{
-				"assetId": 1,
-				"symbol": "pUSD",
-				"precision": 6,
-				"type": "statemine",
-				"typeExtras": {
-					"assetId": format!("0x{PUSD_LOCATION}"),
-					"palletName": "Assets",
-					"isSufficient": false,
-				},
-			},
-		],
-	}]);
-	assert_eq!(Value::from(config), expected);
 }
 
 /// What [`pusd`] holds without People's copy of the asset.

@@ -608,20 +608,20 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// blocking.
 	fn stack_changed(&self, status: StackStatus);
 
-	/// The result of [`StackServices::chain_config`] changed: call it again
-	/// and use the new config.
+	/// The result of [`StackServices::chain_facts`] changed: call it again
+	/// and use the new facts.
 	///
 	/// This happens at most once per runtime: when the core has read the
 	/// payment asset from the stack's chains and what it read differs from
 	/// what it had stored, or when it drops what it had stored because the
 	/// chains cannot give the asset, as when a chain does not hold it.
 	///
-	/// If a sync that called `chain_config` is still running, sync again once
-	/// it finishes, since it may have used the old config. Arrives on a core
+	/// If a sync that called `chain_facts` is still running, sync again once
+	/// it finishes, since it may have used the old facts. Arrives on a core
 	/// thread: hand it off rather than blocking.
 	///
-	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
-	fn chain_config_changed(&self);
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
+	fn chain_facts_changed(&self);
 }
 
 /// Native funding overlay. A host with a funding modality passes an

@@ -1,4 +1,4 @@
-//! Services the stack module's tests build.
+//! Chains the stack module's tests build.
 
 use super::{HostChain, KeptAsset, PaymentAsset, StackServices};
 
