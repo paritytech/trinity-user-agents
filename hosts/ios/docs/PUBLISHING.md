@@ -232,8 +232,8 @@ build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nigh
 Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
 `truapi-host stack verify --config stacks/release.build.json` before it builds, so a copy that expired after the last
-refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
-without the check. A fork's pipeline needs the same step with its own config.
+refresh fails the run. When the installed `truapi-host` cannot check a build config, or is too old to know one of its
+fields, the pipeline warns and builds without the check. A fork's pipeline needs the same step with its own config.
 
 The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
 config. A fork writes that file for its own stack with
