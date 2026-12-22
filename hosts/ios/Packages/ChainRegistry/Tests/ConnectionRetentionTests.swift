@@ -152,14 +152,19 @@ struct ConnectionRetentionTests {
 
     // MARK: - Chain sockets
 
-    @Test func chainSocketUsesCallerAttempt() throws {
-        let factory = StubConnectionFactory()
+    @Test func chainSocketAttemptsFollowConnectionNodeOrder() throws {
+        let nodeUrls = try ["b", "c", "a"].map { try #require(URL(string: "wss://\($0).example")) }
+        let factory = StubConnectionFactory(connectionUrls: nodeUrls)
         let pool = makePool(factory: factory)
+        let connection = try register(in: pool, id: "chain-1")
 
-        _ = try pool.makeChainSocket(for: makeChain(id: "chain-1"), attempt: 3)
-        _ = try pool.makeChainSocket(for: makeChain(id: "chain-1"), attempt: 3)
+        try withExtendedLifetime(connection) {
+            for attempt in 0 ... 3 {
+                _ = try pool.makeChainSocket(for: makeChain(id: "chain-1"), attempt: attempt)
+            }
+        }
 
-        #expect(factory.socketAttempts == ["chain-1": [3, 3]])
+        #expect(factory.socketUrls == nodeUrls + [nodeUrls[0]])
     }
 }
 
@@ -207,6 +212,8 @@ private extension ConnectionPool {
 }
 
 private final class RecordingChainConnection: ChainConnection {
+    let urls: [URL]
+
     private(set) var connectCallCount = 0
     private(set) var disconnectCallCount = 0
 
@@ -215,7 +222,10 @@ private final class RecordingChainConnection: ChainConnection {
 
     var state: WebSocketEngine.State { .notConnected(url: nil) }
 
-    var urls: [URL] { [] }
+    init(urls: [URL]) {
+        self.urls = urls
+    }
+
     func changeUrls(_: [URL]) {}
 
     func callMethod<T: Decodable>(
@@ -249,13 +259,18 @@ private final class RecordingChainConnection: ChainConnection {
 }
 
 private final class StubConnectionFactory: ConnectionFactoryProtocol {
-    private(set) var socketAttempts: [ChainModel.Id: [Int]] = [:]
+    private let connectionUrls: [URL]
+    private(set) var socketUrls: [URL] = []
+
+    init(connectionUrls: [URL] = []) {
+        self.connectionUrls = connectionUrls
+    }
 
     func createConnection(
         for _: ChainNodeConnectable,
         delegate _: WebSocketEngineDelegate?
     ) throws -> ChainConnection {
-        RecordingChainConnection()
+        RecordingChainConnection(urls: connectionUrls)
     }
 
     func createConnection(
@@ -263,7 +278,7 @@ private final class StubConnectionFactory: ConnectionFactoryProtocol {
         chain _: ChainNodeConnectable,
         delegate _: WebSocketEngineDelegate?
     ) throws -> ChainConnection {
-        RecordingChainConnection()
+        RecordingChainConnection(urls: connectionUrls)
     }
 
     func updateConnection(_: ChainConnection, chain _: ChainNodeConnectable) {}
@@ -273,12 +288,8 @@ private final class StubConnectionFactory: ConnectionFactoryProtocol {
         throw NSError(domain: "ConnectionRetentionTests", code: 0)
     }
 
-    func createChainSocket(for chain: ChainNodeConnectable, attempt: Int) throws -> ChainSocketProtocol {
-        guard let url = URL(string: "wss://\(chain.chainId).example") else {
-            throw NSError(domain: "ConnectionRetentionTests", code: 1)
-        }
-
-        socketAttempts[chain.chainId, default: []].append(attempt)
+    func createChainSocket(url: URL) -> ChainSocketProtocol {
+        socketUrls.append(url)
 
         return ChainSocket(url: url, transportFactory: RecordingTransportFactory(), logger: SilentLogger())
     }
