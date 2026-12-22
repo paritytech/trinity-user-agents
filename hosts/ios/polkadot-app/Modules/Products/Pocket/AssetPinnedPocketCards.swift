@@ -8,9 +8,9 @@ import TrUAPIHost
 /// Keep in step with Humanity: `Faces/` is an exact copy of `blueprint.json`
 /// (here `pocket-humanity.json`) and the `blueprint-*` images in
 /// `apps/humanity-worker/public/pocket/` of paritytech/individuality-apps, the
-/// first face its worker draws, so the card does not change when the worker
-/// takes over. Copy them again when they change there, into the Android app's
-/// `assets/pocket/` too.
+/// face its worker draws until the card is ready, so the card does not change
+/// when the worker takes over. Copy them again when they change there, into the
+/// Android app's `assets/pocket/` too.
 struct AssetPinnedPocketCards: PinnedPocketCards {
     private let stack: Stack?
 

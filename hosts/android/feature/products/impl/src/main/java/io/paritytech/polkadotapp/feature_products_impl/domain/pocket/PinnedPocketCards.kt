@@ -27,8 +27,8 @@ interface PinnedPocketCards {
  *
  * Keep in step with Humanity: `assets/pocket/` is an exact copy of `blueprint.json` (here
  * `humanity.json`) and the `blueprint-*` images in `apps/humanity-worker/public/pocket/` of
- * paritytech/individuality-apps, the first face its worker draws, so the card does not change when
- * the worker takes over. Copy them again when they change there, into the iOS app's `Pocket/Faces` too.
+ * paritytech/individuality-apps, the face its worker draws until the card is ready, so the card does
+ * not change when the worker takes over. Copy them again when they change there, into the iOS app's `Pocket/Faces` too.
  */
 @Singleton
 class AssetPinnedPocketCards @Inject constructor(
