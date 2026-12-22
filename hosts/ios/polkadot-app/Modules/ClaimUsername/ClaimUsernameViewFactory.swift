@@ -67,7 +67,7 @@ enum ClaimUsernameViewFactory {
         )
         let attesterProvider = StackDubAttesterProvider(
             stackProvider: BundledStackProvider(),
-            services: StackServicesStore.shared,
+            services: TrUAPIBundledStack.services.services,
             people: AppDubCheckHostBridge(
                 chainId: AppConfig.Chains.chatChain,
                 chainRegistry: ChainRegistryFacade.sharedRegistry
