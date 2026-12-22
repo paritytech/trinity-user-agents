@@ -307,6 +307,12 @@ markers! {
 	/// carry the error the script threw, so it stays on the device.
 	WORKER_SCRIPT_ENDED = "truapi.worker.script_ended" => Local;
 
+	/// One frame a product worker's script and the core exchanged. Detail names the
+	/// product, the method, the leg, the outcome, the payload's size and the request id
+	/// the script chose. A frame refused as malformed or failed in the host carries its
+	/// reason, which the script may have written, so it stays on the device.
+	WORKER_SCRIPT_FRAME = "truapi.worker.script_frame" => Local;
+
 	// --------------------------------------------------------------- session
 
 	/// A pairing host cleared its stored session because it reached its

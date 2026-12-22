@@ -76,7 +76,7 @@ Three things follow from that.
 
 **It grows with the host count.** Two hosts mean two copies. Desktop and dot.li make four, in three languages. Nothing in CI notices them diverging.
 
-**Prefix matching exports by default.** Matching `truapi.chain.` and three sibling prefixes exports a marker added under one of them later, with no review and no test change. The table holds 82 markers today, 36 of them exported, and it grows every time the core learns to say something new.
+**Prefix matching exports by default.** Matching `truapi.chain.` and three sibling prefixes exports a marker added under one of them later, with no review and no test change. The table holds 85 markers today, 36 of them exported, and it grows every time the core learns to say something new.
 
 **Collapsing severity at the boundary loses the alert.** A host that logs every exported marker at info makes `truapi.wire.undecodable_frame` and `truapi.chain.follow_budget_reached` arrive identically, so a core error cannot be alerted on. Severity has to belong to the marker for either to be worth sending.
 

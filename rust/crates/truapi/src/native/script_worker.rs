@@ -6,6 +6,7 @@
 //! that execution's product connection. A request the script makes with `fetch` goes
 //! out through the host's [`WorkerHttpClient`], to the addresses the product may reach.
 
+mod frame_log;
 mod requests;
 
 use core::time::Duration;
@@ -23,6 +24,7 @@ use truapi_worker::{
 	WorkerLimits, WorkerScript, WorkerStop,
 };
 
+use self::frame_log::Direction;
 pub use self::requests::{
 	WorkerHttpClient, WorkerHttpError, WorkerHttpHeader, WorkerHttpRequest, WorkerHttpResponse,
 };
@@ -114,7 +116,7 @@ fn launch(
 	limits: WorkerLimits,
 	http_client: Arc<dyn WorkerHttpClient>,
 ) -> Result<ScriptLaunch, LaunchError> {
-	let inbound = Arc::new(Inbound::default());
+	let inbound = Arc::new(Inbound::new(attempt.product().clone()));
 	let core = Arc::new(execution.connect(inbound.clone()).ok_or(LaunchError::Closed)?);
 	let host = ScriptHost {
 		attempt: attempt.clone(),
@@ -181,12 +183,18 @@ impl Default for Delivery {
 ///
 /// The product connection needs this sink before the worker exists, because the worker
 /// needs the connection. Frames sent in between are held for it.
-#[derive(Default)]
-struct Inbound(Mutex<Delivery>);
+struct Inbound {
+	product: ProductId,
+	delivery: Mutex<Delivery>,
+}
 
 impl Inbound {
+	fn new(product: ProductId) -> Self {
+		Self { product, delivery: Mutex::default() }
+	}
+
 	fn delivery(&self) -> MutexGuard<'_, Delivery> {
-		self.0.lock().expect("worker frame channel mutex poisoned")
+		self.delivery.lock().expect("worker frame channel mutex poisoned")
 	}
 
 	fn attach(&self, worker: ScriptWorker) {
@@ -211,6 +219,9 @@ impl Inbound {
 impl FrameSink for Inbound {
 	fn emit_frame(&self, frame: Vec<u8>) {
 		let mut delivery = self.delivery();
+		if !matches!(*delivery, Delivery::Closed) {
+			frame_log::log(Direction::ToScript, &self.product, &frame);
+		}
 		match &mut *delivery {
 			Delivery::Held(frames) => frames.push(frame),
 			Delivery::Worker(worker) => worker.deliver(frame),
@@ -274,6 +285,7 @@ impl WorkerHost for ScriptHost {
 			self.inbound.close();
 			return;
 		};
+		frame_log::log(Direction::ToCore, self.product_id(), &frame);
 		let core = self.core.clone();
 		self.execution.spawn(async move {
 			if let Err(error) = core.receive_frame(frame).await {
