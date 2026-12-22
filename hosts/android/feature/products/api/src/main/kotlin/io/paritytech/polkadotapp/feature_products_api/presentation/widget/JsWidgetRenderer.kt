@@ -131,7 +131,7 @@ private fun JsImageRenderer(
     // Loading and failure both fill the space the node reserves, so a missing file costs the card
     // one node rather than its layout.
     Box(
-        modifier = modifier.then(widget.modifiers.toComposeModifier()),
+        modifier = modifier.then(widget.modifiers.toComposeModifier(proportional = true)),
         contentAlignment = Alignment.Center,
         propagateMinConstraints = true,
     ) {
@@ -303,9 +303,9 @@ internal fun List<JsModifier>.fixedWidth() = any { it is JsModifier.Size && it.w
 internal fun List<JsModifier>.fixedHeight() = any { it is JsModifier.Size && it.height != null }
 
 /** A fixed or filled width, which a minimum alone is not. */
-private fun List<JsModifier>.hasWidth() = fixedWidth() || any { it is JsModifier.FillMaxWidth }
+internal fun List<JsModifier>.hasWidth() = fixedWidth() || any { it is JsModifier.FillMaxWidth }
 
-private fun List<JsModifier>.hasHeight() = fixedHeight() || any { it is JsModifier.FillMaxHeight }
+internal fun List<JsModifier>.hasHeight() = fixedHeight() || any { it is JsModifier.FillMaxHeight }
 
 private fun JsWidget.fillsHeight(): Boolean = when (this) {
     is JsWidget.Box -> modifiers
