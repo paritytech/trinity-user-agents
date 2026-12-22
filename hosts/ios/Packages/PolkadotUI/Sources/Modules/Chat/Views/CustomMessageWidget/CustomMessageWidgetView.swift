@@ -92,7 +92,8 @@ public struct CustomMessageWidgetView: View {
     var touchAreas: WidgetTouchAreas?
 
     /// Without a `materialsDrawer`, every Materials node draws as its children alone. Without `touchAreas`, every
-    /// Touch node draws as its children alone.
+    /// Touch node draws as its children alone. A host that passes a `materialsDrawer` also applies
+    /// `widgetLiftedSurfacesOverlay()`, or the Materials nodes with a bleed draw nothing.
     public init(
         node: CustomMessageWidgetNode,
         onAction: WidgetActionHandler? = nil,
@@ -113,11 +114,6 @@ public struct CustomMessageWidgetView: View {
             .environment(\.widgetImageResolver, resolveImage)
             .environment(\.widgetMaterialsDrawer, materialsDrawer)
             .environment(\.widgetTouchAreas, touchAreas)
-            .overlayPreferenceValue(WidgetLiftedSurfacesKey.self) { surfaces in
-                if !surfaces.isEmpty {
-                    WidgetLiftedSurfacesView(surfaces: surfaces)
-                }
-            }
     }
 }
 

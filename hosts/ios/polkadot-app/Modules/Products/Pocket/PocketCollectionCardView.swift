@@ -54,14 +54,17 @@ struct PocketCollectionCardView: View {
         var bundledImage: (@Sendable (String) -> URL?)?
         if card.privileged { bundledImage = { AssetPinnedPocketCards.image(at: $0) } }
         materialsFace = pocket?.materialsFaces.face(for: card.key) {
-            pocket?.materialsFaceFactory?.face(
+            let made = pocket?.materialsFaceFactory?.face(
                 context: .pocketCard(cardId: card.key.cardId.value),
                 images: pocket?.images(of: card.key.productId),
                 bundledImage: bundledImage
             )
-        }
-        if let tree = card.tree {
-            materialsFace?.show(tree)
+            // Only a new face starts from the held tree. One another copy of the card draws already follows the
+            // product, and going back to an older tree would drop its layers until the card has landed.
+            if let tree = card.tree {
+                made?.show(tree)
+            }
+            return made
         }
         guard let pocket else { return }
 

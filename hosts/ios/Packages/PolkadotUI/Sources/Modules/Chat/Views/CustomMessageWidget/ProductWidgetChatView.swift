@@ -37,6 +37,7 @@ public struct ProductWidgetChatView: View, Hashable {
                 materialsDrawer: materialsDrawer,
                 touchAreas: touchAreas
             )
+            .widgetLiftedSurfacesOverlay()
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ProgressView()

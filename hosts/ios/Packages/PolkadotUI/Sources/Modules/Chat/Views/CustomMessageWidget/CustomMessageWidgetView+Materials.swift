@@ -93,6 +93,16 @@ public extension View {
             [WidgetLiftedSurface(index: index, bounds: bounds, bleed: bleed, surface: surface)]
         }
     }
+
+    /// Draws the surfaces lifted out of the widget inside this view. Goes after any clip the host puts on the widget,
+    /// which would cut the bleed off.
+    func widgetLiftedSurfacesOverlay() -> some View {
+        overlayPreferenceValue(WidgetLiftedSurfacesKey.self) { surfaces in
+            if !surfaces.isEmpty {
+                WidgetLiftedSurfacesView(surfaces: surfaces)
+            }
+        }
+    }
 }
 
 struct WidgetLiftedSurfacesView: View {
