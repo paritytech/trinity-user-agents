@@ -322,6 +322,7 @@ impl StackServices {
 	/// Blocks while it opens and reads the database. Fails with
 	/// `DatabaseUnavailable` when it cannot.
 	///
+	/// [`HostChain::chain_id`]: crate::stack::HostChain::chain_id
 	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
 	pub fn chain_facts(
 		&self,
