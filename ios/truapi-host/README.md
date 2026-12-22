@@ -114,6 +114,25 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation, the
+one phone that may use NFT purses, as the app last saved it, or `.unknown` when it saved nothing. Report each change with
+`notifyInstallationStatusChanged(status:)`:
+
+| Status | When the app reports it | What the core does |
+| --- | --- | --- |
+| `.unknown` | It has not read which phone is active yet. | Product purse calls wait. |
+| `.active` | This phone is the active one. | Runs NFT recovery, then serves purse calls. |
+| `.handingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
+| `.inactive(active:)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
+
+A runtime that starts as `.inactive` has saved the need for that scan when its constructor returns, so create the runtime
+before the app makes this phone the active one.
+
+During a device transfer the old phone calls `exportDeviceTransferData(key:)` for each kind of core data after it reported
+`.handingOver`, and the new phone calls `applyDeviceTransferData(batch:)` with what arrives while it is not the active one. The
+app may split a batch over several messages, as long as purses arrive before what names them. Applying a batch twice changes
+nothing. `nftMovesInFlight()` counts the NFT moves a transfer leaves behind, for a warning before it starts.
+
 Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
 descriptor the stack's operator publishes. The runtime fetches the descriptor
 again on the core's schedule and whenever the app returns to the foreground.
@@ -754,7 +773,8 @@ let runtimeConfig = HostRuntimeConfig(
     stack: BundledStack(
         config: try Data(contentsOf: configURL),
         descriptor: try Data(contentsOf: descriptorURL)
-    )
+    ),
+    installationStatus: savedInstallationStatus
 )
 let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: NoWorkers())
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)

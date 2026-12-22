@@ -54,6 +54,25 @@ one the wallet's reserved identities derive under. A config the core cannot
 read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
 constructor throw `NativeRuntimeConfigException.Invalid`.
 
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation, the
+one phone that may use NFT purses, as the app last saved it, or `Unknown` when it saved nothing. Report each change with
+`notifyInstallationStatusChanged(status)`:
+
+| Status | When the app reports it | What the core does |
+| --- | --- | --- |
+| `Unknown` | It has not read which phone is active yet. | Product purse calls wait. |
+| `Active` | This phone is the active one. | Runs NFT recovery, then serves purse calls. |
+| `HandingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
+| `Inactive(active)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
+
+A runtime that starts as `Inactive` has saved the need for that scan when its constructor returns, so create the runtime
+before the app makes this phone the active one.
+
+During a device transfer the old phone calls `exportDeviceTransferData(key)` for each kind of core data after it reported
+`HandingOver`, and the new phone calls `applyDeviceTransferData(batch)` with what arrives while it is not the active one. The
+app may split a batch over several messages, as long as purses arrive before what names them. Applying a batch twice changes
+nothing. `nftMovesInFlight()` counts the NFT moves a transfer leaves behind, for a warning before it starts.
+
 ### Compatibility
 
 - **minSdk**: 29 (Android 10). Aligns with the polkadot-app-android-v2 floor.
@@ -166,6 +185,7 @@ val runtime = TrUAPIHostRuntime(
     runtimeConfig = HostRuntimeConfig(
         hostName = "My Chat Host",
         stack = bundledStack,
+        installationStatus = savedInstallationStatus,
     ),
     workerEngine = workers,
 )
@@ -486,6 +506,7 @@ val runtimeConfig = HostRuntimeConfig(
         config = webView.context.assets.open("stack.build.json").use { it.readBytes() },
         descriptor = webView.context.assets.open("stack.json").use { it.readBytes() },
     ),
+    installationStatus = savedInstallationStatus,
     // Optional: activate a local signing session from host-held BIP-39 entropy
     // (no SSO pairing). Omit for the QR pairing flow.
     localSessionSecret = null,

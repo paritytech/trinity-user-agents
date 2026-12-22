@@ -100,3 +100,18 @@ fn only_moves_that_are_not_final_are_in_flight() {
 	assert_eq!(before, 2);
 	assert_eq!(block_on(ledger.count_moves_in_flight()).unwrap(), 1);
 }
+
+/// The dispatch checks the status before it calls the ledger, and a transfer
+/// can fail between the two. Writes commit again then, so the state would be
+/// incomplete.
+#[test]
+fn the_state_is_not_read_once_the_handover_ended() {
+	let (_dir, _db, ledger) = ledger_over_fresh_db();
+
+	let refused = block_on(ledger.transferred_state());
+
+	std::assert_matches!(
+		refused,
+		Err(ReadTransferError::NotHandingOver(InstallationStatus::Active))
+	);
+}
