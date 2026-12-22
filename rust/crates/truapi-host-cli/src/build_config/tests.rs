@@ -65,12 +65,11 @@ fn committed_configs() -> Vec<PathBuf> {
 /// stack its build already runs. The daily refresh rewrites the copies from
 /// the links in `known-stacks.json`, and a config repeats its stack's link, so
 /// the two must not drift apart: a build would then fetch newer copies from
-/// another URL than the one its copy came from. Each config also keeps the
-/// chain ids its apps already store data under, which `KnownChainId` in the
-/// iOS app and `ChainIds` in the Android app name, and the ids the apps keep
-/// the payment asset under in those chains' entries, which `SupportedAssets`
-/// in the iOS app names. `expiresAt` is left out, or every pull request would
-/// fail on the day a copy expires.
+/// another URL than the one its copy came from. Every config gives the chains
+/// the ids the apps store data under, which `KnownChainId` in the iOS app
+/// repeats, and the ids the apps keep the payment asset under on those chains,
+/// which `SupportedAssets` in the iOS app names. `expiresAt` is left out, or
+/// every pull request would fail on the day a copy expires.
 #[test]
 fn test_stacks_build_configs() {
 	let checked: Vec<(String, Result<Known, String>)> = committed_configs()
@@ -81,46 +80,22 @@ fn test_stacks_build_configs() {
 		})
 		.collect();
 
-	let chain_ids = |ids: [(&str, &str); 4]| -> BTreeMap<String, String> {
-		ids.into_iter().map(|(role, id)| (role.to_owned(), id.to_owned())).collect()
-	};
+	let chain_ids: BTreeMap<String, String> = [
+		("Relay", "relay"),
+		("AssetHub", "asset-hub"),
+		("People", "people"),
+		("Bulletin", "bulletin"),
+	]
+	.into_iter()
+	.map(|(role, id)| (role.to_owned(), id.to_owned()))
+	.collect();
 	let payment_asset_ids = |people: u32| -> BTreeMap<String, u32> {
 		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), people)])
 	};
 	let expected = [
-		(
-			"nightly.build.json",
-			"paseo-next-v2",
-			chain_ids([
-				("Relay", "nightly-relay"),
-				("AssetHub", "nightly-ah"),
-				("People", "nightly-people"),
-				("Bulletin", "nightly-bulletin"),
-			]),
-			payment_asset_ids(1),
-		),
-		(
-			"preview.build.json",
-			"previewnet",
-			chain_ids([
-				("Relay", "preview-relay"),
-				("AssetHub", "preview-ah"),
-				("People", "preview-people"),
-				("Bulletin", "preview-bulletin"),
-			]),
-			payment_asset_ids(65),
-		),
-		(
-			"release.build.json",
-			"polkadot",
-			chain_ids([
-				("Relay", "release-relay"),
-				("AssetHub", "release-ah"),
-				("People", "release-people"),
-				("Bulletin", "release-bulletin"),
-			]),
-			payment_asset_ids(1),
-		),
+		("nightly.build.json", "paseo-next-v2", chain_ids.clone(), payment_asset_ids(1)),
+		("preview.build.json", "previewnet", chain_ids.clone(), payment_asset_ids(65)),
+		("release.build.json", "polkadot", chain_ids, payment_asset_ids(1)),
 	]
 	.map(|(file, stack, chain_ids, payment_asset_ids)| {
 		(file.to_owned(), Ok(Known { stack: stack.to_owned(), chain_ids, payment_asset_ids }))

@@ -83,10 +83,10 @@ The design has five parts:
     "extraTlds": []
   },
   "chainIds": {
-    "Relay": "nightly-relay",
-    "AssetHub": "nightly-ah",
-    "People": "nightly-people",
-    "Bulletin": "nightly-bulletin"
+    "Relay": "relay",
+    "AssetHub": "asset-hub",
+    "People": "people",
+    "Bulletin": "bulletin"
   },
   "paymentAssetIds": {
     "AssetHub": 3,
@@ -165,10 +165,10 @@ The setting and its default config in each build system:
 Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
 release unit tests in CI set it to `stacks/release.build.json`.
 
-The config selects only the core's stack. Other parts of the mobile apps choose their chains per Xcode configuration or
-Gradle build type, in files such as `KnownChains.swift` and `KnownChains.kt`, so a build's config has to name the same
-stack as those files, as the defaults do. Nothing checks this. The requirement goes away once those files take their
-chains by role from the stack the core runs, which is a task in
+The config selects only the core's stack. Other parts of the mobile apps name chains and assets themselves, in files
+such as `SupportedAssets.swift` and `KnownChains.kt`, some of them per Xcode configuration or Gradle build type, so a
+build's config has to give the same ids as those files. The requirement goes away once those files take their chains by
+role from the stack the core runs, which is a task in
 [#1903](https://github.com/paritytech/trinity-user-agents/issues/1903) and
 [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
 

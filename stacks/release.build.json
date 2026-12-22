@@ -6,10 +6,10 @@
     "allowed": true
   },
   "chainIds": {
-    "Relay": "release-relay",
-    "AssetHub": "release-ah",
-    "People": "release-people",
-    "Bulletin": "release-bulletin"
+    "Relay": "relay",
+    "AssetHub": "asset-hub",
+    "People": "people",
+    "Bulletin": "bulletin"
   },
   "paymentAssetIds": {
     "AssetHub": 3,

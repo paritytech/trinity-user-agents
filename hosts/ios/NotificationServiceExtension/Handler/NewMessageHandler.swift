@@ -215,10 +215,11 @@ private extension NewMessageHandler {
         )
         .asyncExecute()
 
-        let asset = chain?.assets.first(where: { $0.assetId == mainAsset.assetId })
-        let displayInfo = asset?.digitalDollarDisplayInfo ?? .usd
-
-        return displayInfo
+        // After an update that changes the chain's id, the chain is saved under it only once the app has run.
+        guard let asset = chain?.asset(for: mainAsset.assetId) else {
+            throw ChainModelFetchError.noAsset(assetId: mainAsset.assetId)
+        }
+        return asset.digitalDollarDisplayInfo
     }
 
     func makeBody(

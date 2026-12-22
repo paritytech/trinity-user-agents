@@ -123,7 +123,7 @@ impl BundledStack {
 	}
 
 	/// The id the build's apps keep the stack's chain in `role` under, such
-	/// as `release-people` for `People`, as [`HostChain::chain_id`] gives it.
+	/// as `asset-hub` for `AssetHub`, as [`HostChain::chain_id`] gives it.
 	/// It holds for every copy of the stack, so a host can read it before it
 	/// reads the launch services.
 	///

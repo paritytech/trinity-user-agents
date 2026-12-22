@@ -1084,7 +1084,7 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
   "name": "paseo-next-v2",
   "link": "polkadotapp://stack?key=0x…&url=…",
   "reservedValues": { "allowed": false },
-  "chainIds": { "People": "nightly-people" }
+  "chainIds": { "People": "people" }
 }
 ```
 

@@ -204,24 +204,13 @@ what the core read from the chains. Until its first read they come from
 `stacks/chain-facts/<name>.json`, which the build ships beside its copy of the
 stack. A chain has address prefix 42 while neither gives one.
 
-**Chain ids per environment.** The app finds its People, Asset Hub and Bulletin
-chains under the ids in its build config's `chainIds`. `SupportedAssets` names each
-asset it expects by chain id and `assetId`, and takes those chain ids from
-`KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`), which hardcodes them
-for each environment compiler flag (§4 shows which configuration sets which flag):
-
-| Environment flag | People chain | Asset Hub | Bulletin |
-|------------------|--------------|-----------|----------|
-| `UNSTABLE` | `preview-people` | `preview-ah` | `preview-bulletin` |
-| `NIGHTLY` | `nightly-people` | `nightly-ah` | `nightly-bulletin` |
-| neither (release) | `release-people` | `release-ah` | `release-bulletin` |
-
-The core takes these ids from the `chainIds` of the build config each environment ships:
-`stacks/preview.build.json` under `UNSTABLE`, `stacks/nightly.build.json` under `NIGHTLY` and Parity's
-`stacks/release.build.json` in release. The same configs name the relay chain `preview-relay`, `nightly-relay` and
-`release-relay`. A chain the config does not list gets its stack id and role joined by `/`, such as
-`<stack id>/People`. A fork that ships its own stack lists the same ids in its config's `chainIds` and
-`paymentAssetIds`, so `KnownChainId` and `SupportedAssets` need no change.
+**Chain ids.** The app finds its chains under the ids in its build config's `chainIds`. Parity's
+configs in `stacks/` give the same ones in every environment: `people`, `asset-hub`, `bulletin` and
+`relay`. `SupportedAssets` names each asset it expects by chain id and `assetId`, and takes those chain
+ids from `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`). A chain the config does not list
+gets its stack id and role joined by `/`, such as `<stack id>/People`. A fork that ships its own stack
+lists the same ids in its config's `chainIds` and `paymentAssetIds`, so `KnownChainId` and
+`SupportedAssets` need no change.
 
 A chain's native token has `assetId` `0`. The payment asset has the one the
 config's `paymentAssetIds` gives for the chain. On People, where it is the app's

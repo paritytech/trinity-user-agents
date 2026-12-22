@@ -15,7 +15,7 @@ pub struct HostChain {
 	pub role: String,
 	/// The id the host keeps the chain under. It is the id
 	/// the build config's `chainIds` gives the chain's role, such as
-	/// `release-people`, or else `<stack id>/<role>`.
+	/// `asset-hub`, or else `<stack id>/<role>`.
 	pub chain_id: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],
