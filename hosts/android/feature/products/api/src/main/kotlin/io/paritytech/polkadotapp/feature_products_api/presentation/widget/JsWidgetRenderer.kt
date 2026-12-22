@@ -94,9 +94,7 @@ private fun JsWidgetContent(
         is JsWidget.TextField -> JsTextFieldRenderer(widget, modifier)
         is JsWidget.Image -> JsImageRenderer(widget, modifier)
         is JsWidget.Materials -> LocalJsMaterialsRenderer.current.Node(modifier, widget.node) {
-            CompositionLocalProvider(LocalJsPlacement provides Alignment.TopStart) {
-                widget.children.forEach { JsWidgetContent(it) }
-            }
+            widget.children.forEach { JsWidgetContent(it) }
         }
     }
 }
