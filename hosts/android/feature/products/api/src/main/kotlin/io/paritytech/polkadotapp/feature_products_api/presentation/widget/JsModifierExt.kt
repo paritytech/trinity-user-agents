@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -22,6 +24,11 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_products_api.model.JsBlendingMode
@@ -29,11 +36,40 @@ import io.paritytech.polkadotapp.feature_products_api.model.JsColor
 import io.paritytech.polkadotapp.feature_products_api.model.JsModifier
 import io.paritytech.polkadotapp.feature_products_api.model.JsShape
 
+/** Where the parent places a node, which decides the side a node larger than its parent runs past. */
+internal val LocalJsPlacement = staticCompositionLocalOf { Alignment.TopStart }
+
 @Composable
 fun List<JsModifier>.toComposeModifier(): Modifier =
-    orderedForCompose().fold(Modifier as Modifier) { acc, modifier ->
+    orderedForCompose().fold(keepingFixedSize()) { acc, modifier ->
         acc.then(modifier.toComposeModifier())
     }
+
+/**
+ * Compose shrinks a fixed size to what the parent has. iOS keeps it, places the node as the parent
+ * aligns it and lets the card cut off the rest, so a picture larger than its card keeps its scale.
+ * The parent still sees the space it has, so the nodes around it do not move.
+ */
+@Composable
+private fun List<JsModifier>.keepingFixedSize(): Modifier {
+    val width = fixedWidth()
+    val height = fixedHeight()
+    if (!width && !height) return Modifier
+
+    val placement = LocalJsPlacement.current
+    return Modifier.layout { measurable, constraints ->
+        val content = measurable.measure(
+            constraints.copy(
+                maxWidth = if (width) Constraints.Infinity else constraints.maxWidth,
+                maxHeight = if (height) Constraints.Infinity else constraints.maxHeight,
+            ),
+        )
+        val space = IntSize(constraints.constrainWidth(content.width), constraints.constrainHeight(content.height))
+        layout(space.width, space.height) {
+            content.place(placement.align(IntSize(content.width, content.height), space, layoutDirection))
+        }
+    }
+}
 
 /**
  * Compose applies modifiers outside-in, and each one covers only what the ones after it draw.

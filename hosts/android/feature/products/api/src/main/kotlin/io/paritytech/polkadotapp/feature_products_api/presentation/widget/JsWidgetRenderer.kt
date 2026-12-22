@@ -227,12 +227,15 @@ private fun JsBoxRenderer(
     widget: JsWidget.Box,
     modifier: Modifier = Modifier,
 ) {
+    val alignment = widget.contentAlignment?.toComposeAlignment() ?: Alignment.TopStart
     Box(
         modifier = modifier.then(widget.modifiers.toComposeModifier()),
-        contentAlignment = widget.contentAlignment?.toComposeAlignment() ?: Alignment.TopStart,
+        contentAlignment = alignment,
     ) {
-        widget.children.forEach { child ->
-            JsWidgetContent(widget = child)
+        CompositionLocalProvider(LocalJsPlacement provides alignment) {
+            widget.children.forEach { child ->
+                JsWidgetContent(widget = child)
+            }
         }
     }
 }
@@ -250,10 +253,12 @@ private fun JsColumnRenderer(
             ?.toComposeVerticalArrangement()
             ?: Arrangement.Top,
     ) {
-        widget.children.forEach { child ->
-            JsWidgetContent(widget = child)
-            // After the Spacer's own minimum, so a stack short of room still gives it that.
-            if (child is JsWidget.Spacer && !child.modifiers.fixedHeight()) Spacer(Modifier.weight(1f))
+        CompositionLocalProvider(LocalJsPlacement provides widget.horizontalAlignment.atTop()) {
+            widget.children.forEach { child ->
+                JsWidgetContent(widget = child)
+                // After the Spacer's own minimum, so a stack short of room still gives it that.
+                if (child is JsWidget.Spacer && !child.modifiers.fixedHeight()) Spacer(Modifier.weight(1f))
+            }
         }
     }
 }
@@ -280,16 +285,18 @@ private fun JsRowRenderer(
             ?.toComposeHorizontalArrangement()
             ?: Arrangement.Start,
     ) {
-        widget.children.forEach { child ->
-            JsWidgetContent(widget = child)
-            if (child is JsWidget.Spacer && !child.modifiers.fixedWidth()) Spacer(Modifier.weight(1f))
+        CompositionLocalProvider(LocalJsPlacement provides widget.verticalAlignment.atStart()) {
+            widget.children.forEach { child ->
+                JsWidgetContent(widget = child)
+                if (child is JsWidget.Spacer && !child.modifiers.fixedWidth()) Spacer(Modifier.weight(1f))
+            }
         }
     }
 }
 
-private fun List<JsModifier>.fixedWidth() = any { it is JsModifier.Size && it.width != null }
+internal fun List<JsModifier>.fixedWidth() = any { it is JsModifier.Size && it.width != null }
 
-private fun List<JsModifier>.fixedHeight() = any { it is JsModifier.Size && it.height != null }
+internal fun List<JsModifier>.fixedHeight() = any { it is JsModifier.Size && it.height != null }
 
 /** A fixed or filled width, which a minimum alone is not. */
 private fun List<JsModifier>.hasWidth() = fixedWidth() || any { it is JsModifier.FillMaxWidth }
@@ -463,6 +470,20 @@ private fun JsVerticalAlignment.toComposeVerticalAlignment(): Alignment.Vertical
     JsVerticalAlignment.TOP -> Alignment.Top
     JsVerticalAlignment.CENTER -> Alignment.CenterVertically
     JsVerticalAlignment.BOTTOM -> Alignment.Bottom
+}
+
+/** Where a column places a child, which it stacks from the top. */
+private fun JsHorizontalAlignment?.atTop(): Alignment = when (this) {
+    JsHorizontalAlignment.START, null -> Alignment.TopStart
+    JsHorizontalAlignment.CENTER -> Alignment.TopCenter
+    JsHorizontalAlignment.END -> Alignment.TopEnd
+}
+
+/** Where a row places a child, which it lines up from the start. */
+private fun JsVerticalAlignment?.atStart(): Alignment = when (this) {
+    JsVerticalAlignment.TOP, null -> Alignment.TopStart
+    JsVerticalAlignment.CENTER -> Alignment.CenterStart
+    JsVerticalAlignment.BOTTOM -> Alignment.BottomStart
 }
 
 private fun JsArrangement.toComposeVerticalArrangement(): Arrangement.Vertical = when (this) {
