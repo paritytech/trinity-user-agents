@@ -24,7 +24,7 @@ const REVIVE_PALLET: &str = "Revive";
 // contracts that reject address(0).
 const VIEW_CALL_ORIGIN: [u8; 32] = [0xEE; 32];
 
-/// Why a call through [`EvmContractCaller`] failed.
+/// Why a contract read or write failed.
 #[derive(Debug, Error)]
 pub enum EvmContractError {
 	/// The chain could not be reached or failed a request before anything
@@ -123,17 +123,65 @@ pub struct PreparedEvmTransaction<'a> {
 	call: ReviveCallArgs,
 }
 
-/// Reads contracts and prepares writes on one chain.
-pub struct EvmContractCaller {
+/// One chain the core simulates on at its best block and submits extrinsics to.
+pub struct WritableChain {
 	chain: ChainRuntime,
 	extrinsics: ExtrinsicService,
 	genesis: H256,
 }
 
+/// Reads contracts over `Runtime`, and prepares and executes writes when
+/// `Runtime` is a [`WritableChain`].
+pub struct EvmContractCaller<Runtime = WritableChain> {
+	runtime: Runtime,
+}
+
+impl<Runtime: RuntimeApiCaller> EvmContractCaller<Runtime> {
+	/// Reads through `runtime`, which selects the chain and block.
+	///
+	/// Pinned transports retain their block; plain RPC transports use the
+	/// node's current state.
+	pub fn over(runtime: Runtime) -> Self {
+		Self { runtime }
+	}
+
+	/// Returns the ABI data `contract` answers `input` with.
+	pub async fn read(
+		&mut self,
+		contract: &[u8; 20],
+		input: &[u8],
+	) -> Result<Vec<u8>, EvmContractError> {
+		Ok(simulate(&mut self.runtime, &VIEW_CALL_ORIGIN, contract, input).await?.output)
+	}
+
+	/// Reads `contract` for every ABI-encoded input.
+	///
+	/// Returns ABI data or a transport, dispatch, revert or decoding error for each input,
+	/// in input order. The transport determines concurrency.
+	pub async fn read_batch(
+		&mut self,
+		contract: &[u8; 20],
+		inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, EvmContractError>> {
+		let calls = inputs
+			.iter()
+			.map(|input| ReviveApiCallArgs::new(&VIEW_CALL_ORIGIN, contract, input).encode())
+			.collect();
+		let outputs = self.runtime.call_batch("ReviveApi_call", calls).await;
+		outputs
+			.into_iter()
+			.map(|output| {
+				let output = output.map_err(|error| EvmContractError::Simulation(error.into()))?;
+				Ok(Simulation::decode(&output)?.output)
+			})
+			.collect()
+	}
+}
+
 impl EvmContractCaller {
 	/// Uses the configured chain and extrinsic builder for prepared writes.
 	pub fn new(chain: ChainRuntime, extrinsics: ExtrinsicService, genesis: H256) -> Self {
-		Self { chain, extrinsics, genesis }
+		Self { runtime: WritableChain { chain, extrinsics, genesis } }
 	}
 
 	/// Opens `genesis`'s chain through a host's `provider`, with one chain
@@ -149,18 +197,6 @@ impl EvmContractCaller {
 		Self::new(chain, extrinsics, genesis)
 	}
 
-	/// Returns ABI data over the supplied runtime's read context.
-	///
-	/// Pinned readers retain their block and follow; plain RPC readers use
-	/// the node's current state. No signing dependencies are needed.
-	pub async fn read(
-		runtime: &mut impl RuntimeApiCaller,
-		contract: &[u8; 20],
-		input: &[u8],
-	) -> Result<Vec<u8>, EvmContractError> {
-		Ok(simulate(runtime, &VIEW_CALL_ORIGIN, contract, input).await?.output)
-	}
-
 	/// Simulates as the signer and retains the exact call and required limits.
 	///
 	/// Nothing is signed or submitted. Chain state can change before execution.
@@ -174,7 +210,8 @@ impl EvmContractCaller {
 		input: &[u8],
 	) -> Result<PreparedEvmTransaction<'a>, EvmContractError> {
 		let account = signer.account_id();
-		let connection = self.chain.legacy_connection(&self.genesis.0).await?;
+		let WritableChain { chain, genesis, .. } = &self.runtime;
+		let connection = chain.legacy_connection(&genesis.0).await?;
 		let mut rpc = connection.raw_rpc_client;
 		let simulation = simulate(&mut rpc, &account.0, contract, input).await?;
 		Ok(PreparedEvmTransaction {
@@ -202,35 +239,15 @@ impl PreparedEvmTransaction<'_> {
 	/// [`EvmContractError::OutcomeUnreadable`].
 	pub async fn execute_until_finalized(self) -> Result<(), EvmContractError> {
 		let Self { caller, signer, call } = self;
-		let extrinsic = caller
-			.extrinsics
-			.build_mortal_extrinsic(caller.genesis)
+		let WritableChain { chain, extrinsics, genesis } = &caller.runtime;
+		let extrinsic = extrinsics
+			.build_mortal_extrinsic(*genesis)
 			.with_call_args(REVIVE_PALLET, "call", call)
 			.with_origin(signer)
 			.build()
 			.await?;
-		submit_until_finalized(&caller.chain, caller.genesis, extrinsic).await
+		submit_until_finalized(chain, *genesis, extrinsic).await
 	}
-}
-
-/// Reads one contract for every ABI-encoded input.
-///
-/// Returns ABI data or a transport, dispatch, revert or decoding error for each input,
-/// in input order. The runtime transport determines concurrency and the block context.
-/// The batch completes before returning an owned iterator that decodes its results.
-pub async fn read_batch<Runtime: RuntimeApiCaller>(
-	runtime: &mut Runtime,
-	contract: &[u8; 20],
-	inputs: Vec<Vec<u8>>,
-) -> impl Iterator<Item = Result<Vec<u8>, EvmContractError>> + use<Runtime> {
-	let calls = inputs
-		.iter()
-		.map(|input| ReviveApiCallArgs::new(&VIEW_CALL_ORIGIN, contract, input).encode())
-		.collect();
-	runtime.call_batch("ReviveApi_call", calls).await.into_iter().map(|output| {
-		let output = output.map_err(|error| EvmContractError::Simulation(error.into()))?;
-		Ok(Simulation::decode(&output)?.output)
-	})
 }
 
 async fn simulate(

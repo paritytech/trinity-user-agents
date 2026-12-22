@@ -180,7 +180,7 @@ impl DotnsTransport for AssetHubReader {
 	}
 
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
-		EvmContractCaller::read(&mut self.rpc, dest, &input).await
+		EvmContractCaller::over(&mut self.rpc).read(dest, &input).await
 	}
 
 	async fn views(
@@ -189,8 +189,8 @@ impl DotnsTransport for AssetHubReader {
 		inputs: Vec<Vec<u8>>,
 	) -> Vec<Result<Vec<u8>, EvmContractError>> {
 		futures::future::join_all(inputs.into_iter().map(|input| {
-			let mut rpc = self.rpc.clone();
-			async move { EvmContractCaller::read(&mut rpc, dest, &input).await }
+			let rpc = self.rpc.clone();
+			async move { EvmContractCaller::over(rpc).read(dest, &input).await }
 		}))
 		.await
 	}
