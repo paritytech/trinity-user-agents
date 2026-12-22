@@ -60,8 +60,8 @@ For background operations, prefer wrapping the whole operation in `ConnectionRet
 
 **Chain sockets** (`ChainSocket`, from `makeChainSocket(for:attempt:)`, used by the TrUAPI rust core) are
 raw, single-use sockets outside the `ChainConnection` machinery. The pool only creates them, picking the
-node at `attempt` (the caller advances it per chain so reconnects fail over); it does not track them,
-and retention and background sleep do not apply.
+node at `attempt` in the list of the chain's connection (the caller advances it per chain so reconnects
+fail over); it does not track them, and retention and background sleep do not apply.
 Their owner decides what happens across app suspension (see `host-api-products.md`, rule 9).
 
 ## Storage Queries

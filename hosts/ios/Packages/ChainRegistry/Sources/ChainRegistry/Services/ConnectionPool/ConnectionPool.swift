@@ -11,7 +11,7 @@ public protocol ConnectionPoolProtocol {
     func getOneShotConnection(for chain: ChainModel) -> JSONRPCEngine?
     func deactivateConnection(for chainId: ChainModel.Id)
 
-    /// Creates an unopened socket to the chain's node at `attempt`, wrapping around its node list.
+    /// Creates an unopened socket to the node at `attempt` in the chain connection's list, wrapping around it.
     func makeChainSocket(for chain: ChainModel, attempt: Int) throws -> ChainSocketProtocol
 }
 
@@ -173,7 +173,12 @@ extension ConnectionPool: ConnectionPoolProtocol {
     }
 
     public func makeChainSocket(for chain: ChainModel, attempt: Int) throws -> ChainSocketProtocol {
-        try connectionFactory.createChainSocket(for: chain, attempt: attempt)
+        // The connection keeps one order. Building the list again would reshuffle a `uniform` chain's nodes.
+        guard let urls = getConnection(for: chain.chainId)?.urls, !urls.isEmpty else {
+            throw ConnectionFactoryError.noNodes
+        }
+
+        return connectionFactory.createChainSocket(url: urls[attempt % urls.count])
     }
 
     public func retainConnections(_ scope: ConnectionRetainScope) -> ConnectionRetainToken {
