@@ -18,5 +18,5 @@ declines a stack they never confirmed, the host deletes its storage, which `Bund
 
 Starting an imported stack on native can fail with two new `NativeRuntimeConfigError` cases, so an exhaustive match
 needs two more arms: `NotImported` when no copy is stored, and `ImportsNotAccepted` when the build does not accept
-imports. An imported stack's chains get file-safe ids that no app's chain config lists, so
-`StackServices.chainConfig` writes none of them, and no payment asset.
+imports. An imported stack's chains get file-safe ids, and `StackServices.paymentAsset` is `nil`, since no build config
+lists the ids an app keeps that stack's payment asset under.
