@@ -10,6 +10,9 @@ plugins {
 
 val localProperties = gradleLocalProperties(rootDir, providers)
 
+// A debug build made on a developer machine is named and badged apart from the one CI distributes.
+val isCiBuild = providers.environmentVariable("CI").isPresent
+
 android {
     namespace = "io.paritytech.polkadotapp.app"
 
@@ -75,7 +78,7 @@ android {
                 ?.takeIf { Regex("^[0-9a-f]{40}$").matches(it) }
                 ?.let { "+$it" }
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("DEBUG_APPLICATION_NAME")
-                ?: "[Debug] ${localProperties.readSecretOrThrow("APPLICATION_NAME")}"
+                ?: if (isCiBuild) "Debug Parity" else "Local"
 
             buildConfigField("String", "BuildType", "\"debug\"")
         }
@@ -85,7 +88,7 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".nightly"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("NIGHTLY_APPLICATION_NAME")
-                ?: "${localProperties.readSecretOrThrow("APPLICATION_NAME")} (Nightly)"
+                ?: "Nightly Parity"
         }
         getByName("safetynet") {
             matchingFallbacks.addAll(listOf("nightly", "debug"))
@@ -93,11 +96,12 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".safetynet"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("SAFETYNET_APPLICATION_NAME")
-                ?: "[Safetynet] ${localProperties.readSecretOrThrow("APPLICATION_NAME")}"
+                ?: "Safetynet"
         }
     }
 
     sourceSets.getByName("safetynet").manifest.srcFile("src/nightly/AndroidManifest.xml")
+    sourceSets.getByName("debug").res.srcDir(if (isCiBuild) "src/debugCi/res" else "src/debugLocal/res")
 
     flavorDimensions += "distribution"
 
