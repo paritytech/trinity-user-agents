@@ -7,10 +7,7 @@
 // The function takes the place of a C one, so it reads and writes through C pointers.
 #![allow(unsafe_code)]
 
-#[link(wasm_import_module = "host")]
-unsafe extern "C" {
-	fn utc_offset_seconds(time: i64) -> i32;
-}
+use crate::imports::local_utc_offset_seconds;
 
 /// # Safety
 ///
@@ -20,15 +17,16 @@ unsafe extern "C" fn __wrap_localtime_r(
 	time: *const libc::time_t,
 	local: *mut libc::tm,
 ) -> *mut libc::tm {
-	// SAFETY: the caller passes pointers that are valid for `localtime_r`, and the
-	// import takes a plain number.
-	unsafe {
-		let offset = utc_offset_seconds(*time);
-		let shifted = (*time).saturating_add(offset.into());
-		if libc::gmtime_r(&shifted, local).is_null() {
-			return core::ptr::null_mut();
-		}
-		(*local).__tm_gmtoff = offset;
-		local
+	// SAFETY: the caller passes a `time` that is valid to read.
+	let time = unsafe { *time };
+	let offset = local_utc_offset_seconds(time);
+	let shifted = time.saturating_add(offset.into());
+	// SAFETY: `shifted` lives through the call, and the caller passes a `local` that is
+	// valid to write.
+	let filled = unsafe { libc::gmtime_r(&raw const shifted, local) };
+	if !filled.is_null() {
+		// SAFETY: `gmtime_r` returned `local`, which it has just filled.
+		unsafe { (*filled).__tm_gmtoff = offset };
 	}
+	filled
 }

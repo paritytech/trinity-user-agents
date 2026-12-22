@@ -1414,7 +1414,9 @@ fn a_script_learns_the_devices_hour_cycle_and_time_zone() {
 }
 
 /// What a formatter writes is what a user reads on a card. These are the strings a
-/// browser writes for the same options in `en-US`, so a card looks the same in a worker.
+/// browser writes for the same options in `en-US`, so a card looks the same in a worker,
+/// but for the space before `AM` and `PM`, which a browser writes as a narrow one. The
+/// `Date` methods must follow the device's hour cycle too, since a card may use those.
 #[test]
 fn a_date_is_formatted_as_a_browser_formats_it_in_english() {
 	let (host, _guest) = start(&[
@@ -1439,6 +1441,17 @@ fn a_date_is_formatted_as_a_browser_formats_it_in_english() {
 				format({ hour: "numeric", minute: "2-digit", hour12: true }, morning),
 				format({ hour: "numeric", minute: "2-digit" }, morning),
 				format({ hour: "numeric", hour12: true }, new Date(Date.UTC(2026, 0, 1, 0))),
+				format({ hour: "numeric", hourCycle: "h11" }, new Date(Date.UTC(2026, 0, 1, 0))),
+				format({ hour: "numeric", hourCycle: "h24" }, new Date(Date.UTC(2026, 0, 1, 0))),
+				format({ weekday: "short", hour: "numeric", hour12: true }),
+				format({ weekday: "short", day: "numeric" }),
+				format({ minute: "2-digit" }),
+				format({ minute: "numeric", second: "numeric" }),
+				format({ timeStyle: "long", hour12: true }),
+				format({ hour: "numeric", timeZoneName: "long" }),
+				afternoon.toLocaleTimeString("en-US", { timeZone: "UTC" }),
+				afternoon.toLocaleDateString("en-US", { timeZone: "UTC", month: "long" }),
+				afternoon.toLocaleString("en-US", { timeZone: "UTC", hour12: true }),
 				detached(afternoon),
 				new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit", hour12: true })
 					.formatToParts(afternoon),
@@ -1450,8 +1463,9 @@ fn a_date_is_formatted_as_a_browser_formats_it_in_english() {
 	assert_eq!(
 		host.take_reports(),
 		[concat!(
-			r#"["7/5/2026","Sunday, July 5, 2026, 16:07","Jul 5, 2026","7/5/26, 4:07:09 PM","July 2026","#,
-			r#""Sun, Jul 5","4:07 PM","9:00 AM","09:00","12 AM","16","#,
+			r#"["7/5/2026","Sunday, July 5, 2026 at 16:07","Jul 5, 2026","7/5/26, 4:07:09 PM","July 2026","#,
+			r#""Sun, Jul 5","4:07 PM","9:00 AM","09:00","12 AM","0 AM","24","Sun 4 PM","5 Sun","7","07:09","#,
+			r#""4:07:09 PM UTC","16 Coordinated Universal Time","16:07:09","July","7/5/2026, 4:07:09 PM","16","#,
 			r#"[{"type":"hour","value":"4"},{"type":"literal","value":":"},{"type":"minute","value":"07"},"#,
 			r#"{"type":"literal","value":" "},{"type":"dayPeriod","value":"PM"}]]"#
 		)]
@@ -1460,8 +1474,9 @@ fn a_date_is_formatted_as_a_browser_formats_it_in_english() {
 
 /// A worker has the device's time zone and UTC, and no data for any other. A library that
 /// asks for another zone must get the error the standard names for an unknown one, which
-/// it handles, and never a time in the wrong zone. The device's zone must agree with the
-/// local time of a `Date`, since a script mixes the two.
+/// it handles, and never a time in the wrong zone. The same goes for an option the
+/// worker cannot follow. The other parts of `Intl` stay undefined, so a library that
+/// looks for one before use takes the path it has for an engine without it.
 #[test]
 fn a_formatter_has_the_devices_time_zone_and_utc_and_refuses_any_other() {
 	let (host, _guest) = start(&[
@@ -1471,14 +1486,16 @@ fn a_formatter_has_the_devices_time_zone_and_utc_and_refuses_any_other() {
 			r#"
 			import { report } from "./report.js";
 			const outcome = (run) => { try { return run(); } catch (error) { return error.name; } };
-			const date = new Date(2026, 6, 5, 16, 7);
-			const local = new Intl.DateTimeFormat("en-US", { timeZone: "europe/berlin", hour: "numeric", minute: "numeric", hour12: false });
+			const local = new Intl.DateTimeFormat("en-US", { timeZone: "europe/berlin" });
 			report(JSON.stringify({
 				device: local.resolvedOptions().timeZone,
-				agreesWithDate: local.format(date),
 				utc: new Intl.DateTimeFormat("en-US", { timeZone: "Etc/UTC" }).resolvedOptions().timeZone,
 				other: outcome(() => new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo" })),
 				unknownWidth: outcome(() => new Intl.DateTimeFormat("en-US", { month: "wide" })),
+				era: outcome(() => new Intl.DateTimeFormat("en-US", { era: "short" })),
+				calendar: outcome(() => new Intl.DateTimeFormat("en-US", { calendar: "buddhist" })),
+				text: outcome(() => new Intl.DateTimeFormat().format("2026-07-05")),
+				constructor: new Intl.DateTimeFormat().constructor === Intl.DateTimeFormat,
 				invalidDate: outcome(() => new Intl.DateTimeFormat().format(new Date(NaN))),
 				otherParts: [typeof Intl.NumberFormat, typeof Intl.Collator],
 				supported: Intl.DateTimeFormat.supportedLocalesOf(["en-GB", "de", "en"]),
@@ -1490,8 +1507,9 @@ fn a_formatter_has_the_devices_time_zone_and_utc_and_refuses_any_other() {
 	assert_eq!(
 		host.take_reports(),
 		[concat!(
-			r#"{"device":"Europe/Berlin","agreesWithDate":"16:07","utc":"UTC","other":"RangeError","#,
-			r#""unknownWidth":"RangeError","invalidDate":"RangeError","#,
+			r#"{"device":"Europe/Berlin","utc":"UTC","other":"RangeError","unknownWidth":"RangeError","#,
+			r#""era":"RangeError","calendar":"RangeError","text":"RangeError","constructor":true,"#,
+			r#""invalidDate":"RangeError","#,
 			r#""otherParts":["undefined","undefined"],"supported":["en-GB","en"]}"#
 		)]
 	);

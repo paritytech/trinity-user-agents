@@ -57,7 +57,7 @@ enum LaunchError {
 }
 
 /// How the user's device shows time when a worker starts.
-#[derive(Debug, uniffi::Record)]
+#[derive(uniffi::Record)]
 pub struct WorkerTimeSettings {
 	/// The device's time zone as an IANA name, such as `Europe/Berlin`.
 	pub time_zone: String,

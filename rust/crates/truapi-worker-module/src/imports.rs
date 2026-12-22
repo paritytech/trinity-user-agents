@@ -20,6 +20,14 @@ unsafe extern "C" {
 	fn should_interrupt() -> u32;
 	fn start_error(message: *const u8, len: usize);
 	fn start_request(id: u32, request: *const u8, len: usize);
+	fn utc_offset_seconds(time: i64) -> i32;
+}
+
+/// How far the local time of the host's process is ahead of UTC at `time`, which counts
+/// seconds since 1970.
+pub fn local_utc_offset_seconds(time: i64) -> i32 {
+	// SAFETY: the import takes a plain number.
+	unsafe { utc_offset_seconds(time) }
 }
 
 /// The host on the other side of the module's imports.

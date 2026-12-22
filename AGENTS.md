@@ -86,7 +86,7 @@ rust/crates/
                          engine
   truapi-worker-guest/   QuickJS and the worker's JavaScript environment; everything else they
                          use comes through the `GuestHost` trait, where a sandbox can enforce
-                         its boundary. Without its default `quickjs` feature it is that
+                         its boundary, but for the local time QuickJS asks its C library for. Without its default `quickjs` feature it is that
                          trait alone, which is what a build for a phone links
   truapi-worker-module/  truapi-worker-guest built for wasm32-wasip1: `GuestHost` is the
                          imports of the wasm module `host` and the guest's methods are

@@ -459,7 +459,7 @@ fn a_worker_reads_local_time_in_the_zone_of_its_process() {
 					import { report } from "./report.js";
 					const winter = new Date(Date.UTC(2026, 0, 15, 12));
 					const summer = new Date(Date.UTC(2026, 6, 15, 12));
-					const formatted = new Intl.DateTimeFormat("en-US", { hour: "numeric" }).format(summer);
+					const formatted = new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZoneName: "short" }).format(summer);
 					report([
 						winter.getTimezoneOffset(), winter.getHours(), summer.getTimezoneOffset(),
 						new Date(2026, 6, 15, 9).toISOString(), formatted,
@@ -486,7 +486,7 @@ fn a_worker_reads_local_time_in_the_zone_of_its_process() {
 		.find_map(|line| line.split_once("local time: "))
 		.map(|(_, read)| read);
 
-	assert_eq!(read, Some("480 | 4 | 420 | 2026-07-15T16:00:00.000Z | 5 AM"), "{printed}");
+	assert_eq!(read, Some("480 | 4 | 420 | 2026-07-15T16:00:00.000Z | 5 AM GMT-7"), "{printed}");
 }
 
 /// A worker whose app is suspended in the middle of a turn, or whose host is slow to take

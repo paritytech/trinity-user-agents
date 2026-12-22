@@ -48,8 +48,12 @@ pub extern "C" fn guest_start(
 ) -> u32 {
 	let entry = String::from_utf8(owned(entry, len));
 	let time_zone = String::from_utf8(owned(time_zone, time_zone_len));
-	let (Ok(entry), Ok(time_zone)) = (entry, time_zone) else {
+	let Ok(entry) = entry else {
 		return abi::START_INVALID_ENTRY;
+	};
+	let Ok(time_zone) = time_zone else {
+		Imports::start_error("the name of the time zone is not text");
+		return abi::START_ENGINE;
 	};
 	let limits = GuestLimits { heap_bytes, stack_bytes };
 	let time = TimeSettings { time_zone, hour12: hour12 != 0 };

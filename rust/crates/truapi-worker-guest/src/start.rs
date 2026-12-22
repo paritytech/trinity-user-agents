@@ -15,7 +15,6 @@ pub struct GuestLimits {
 ///
 /// The local time of a `Date` is not from here. QuickJS asks the C library it is linked
 /// with, whose time zone is the process's.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeSettings {
 	/// The device's time zone as an IANA name, such as `Europe/Berlin`.
 	pub time_zone: String,

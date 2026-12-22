@@ -96,7 +96,13 @@ void w2c_host_start_error(struct w2c_host* host, uint32_t message, uint32_t len)
 // The guest's local time is this process's, which the C library here knows.
 uint32_t w2c_host_utc_offset_seconds(struct w2c_host* host, uint64_t time) {
   (void)host;
-  time_t seconds = (time_t)(int64_t)time;
+  int64_t asked = (int64_t)time;
+  // The guest counts time in 64 bits. Where this C library counts in 32, a time past
+  // what it can hold takes the offset of the nearest one it can.
+  if (sizeof(time_t) == 4) {
+    asked = asked < INT32_MIN ? INT32_MIN : asked > INT32_MAX ? INT32_MAX : asked;
+  }
+  time_t seconds = (time_t)asked;
   struct tm local;
   if (localtime_r(&seconds, &local) == NULL) {
     return 0;
