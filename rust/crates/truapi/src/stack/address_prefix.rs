@@ -1,7 +1,6 @@
 //! A chain's address prefix, as its runtime declares it.
 
 use parity_scale_codec::{Decode, Encode, Input};
-use serde_json::{Map, Value};
 
 use super::chain_property::ChainProperty;
 use crate::ss58;
@@ -19,11 +18,11 @@ impl AddressPrefix {
 	pub fn try_new(prefix: u16) -> Option<Self> {
 		(prefix <= ss58::MAX_PREFIX).then_some(Self(prefix))
 	}
+}
 
-	/// Writes the prefix as the `addressPrefix` of `entry`, a chain's entry in
-	/// the apps' `chains_v2` format.
-	pub fn write_into(&self, entry: &mut Map<String, Value>) {
-		entry.insert("addressPrefix".to_owned(), self.0.into());
+impl From<AddressPrefix> for u16 {
+	fn from(AddressPrefix(prefix): AddressPrefix) -> Self {
+		prefix
 	}
 }
 

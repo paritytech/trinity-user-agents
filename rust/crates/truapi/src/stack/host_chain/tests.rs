@@ -19,9 +19,9 @@ fn pairs(ids: [(&str, &str); 5]) -> Vec<(String, String)> {
 	ids.into_iter().map(|(role, id)| (role.to_owned(), id.to_owned())).collect()
 }
 
-/// The apps keep payment records and other data under the ids their chain
-/// config gives each chain, so a chain whose role the build config lists
-/// keeps the id given there. Any other chain, such as Web3Storage here, gets
+/// The apps already keep payment records and other data under an id for each
+/// chain, so a chain whose role the build config lists keeps the id given
+/// there. Any other chain, such as Web3Storage here, gets
 /// an id of its own with its stack's id in it, so two stacks never share one
 /// and a stack's data never shows up as another's.
 #[test]

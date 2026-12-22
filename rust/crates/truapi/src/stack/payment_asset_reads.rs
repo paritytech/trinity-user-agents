@@ -1,5 +1,5 @@
 //! Reads what a stack's chains say of its payment asset, and keeps it in the
-//! core database, where [`StackServices::chain_config`] reads it.
+//! core database, where [`StackServices::chain_facts`] reads it.
 //!
 //! [`PaymentAssetReads::run`] reads until it has the facts or a failure that
 //! [is permanent](PaymentAssetReadError::is_permanent).
@@ -8,7 +8,6 @@ use core::{fmt, time::Duration};
 
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::Connection;
-use serde_json::{Map, Value, json};
 use subxt::{
 	dynamic,
 	ext::scale_decode::DecodeAsType,
@@ -18,12 +17,13 @@ use subxt::{
 
 use super::{
 	StackServices,
-	chain_config::{self, Token},
+	chain_facts::{HeldAsset, Token},
 	host_chain::HostChain,
-	payment_asset::PaymentAsset,
+	payment_asset::{KeptAsset, PaymentAsset},
 };
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
+	chain_runtime::encode_hex,
 	store::{Db, DbError},
 };
 
@@ -115,64 +115,30 @@ pub struct PaymentAssetFacts {
 }
 
 impl PaymentAssetFacts {
-	/// Writes `asset`, as these facts say of it, into `config`, the entries
-	/// of a chain config in the apps' `chains_v2` format, as
-	/// [`StackServices::chain_config`] describes. A chain without an entry in
-	/// `config` gets nothing.
-	pub fn write_into(&self, asset: &PaymentAsset, config: &mut [Map<String, Value>]) {
-		let paid: [(&str, Value); 3] = [
-			("assetId", AssetLocation::new(asset, self.pallet_index).to_string().into()),
-			("palletName", PAID_ASSETS_PALLET.into()),
-			("isSufficient", self.sufficient_where_paid.into()),
-		];
-		let issued: [(&str, Value); 3] = [
-			("assetId", asset.id.to_string().into()),
-			("palletName", asset.pallet.clone().into()),
-			("isSufficient", self.sufficient_where_issued.into()),
-		];
-		for (kept, type_extras) in [(&asset.paid, paid), (&asset.issued, issued)] {
-			let entry = config.iter_mut().find(|entry| {
-				entry.get("chainId").and_then(Value::as_str) == Some(kept.chain_id.as_str())
-			});
-			if let Some(entry) = entry {
-				write_asset(entry, kept.asset_id, self, type_extras);
-			}
-		}
-	}
-}
-
-/// Writes the asset `asset_id` into `entry`, a chain's entry, with the
-/// symbol and decimals of `facts` and `type_extras`.
-fn write_asset(
-	entry: &mut Map<String, Value>,
-	asset_id: u32,
-	facts: &PaymentAssetFacts,
-	type_extras: [(&str, Value); 3],
-) {
-	if chain_config::asset_mut(entry, asset_id).is_none() {
-		let assets = entry.entry("assets").or_insert_with(|| json!([]));
-		if !assets.is_array() {
-			*assets = json!([]);
-		}
-		let assets = assets.as_array_mut().expect("the assets were made a list above");
-		assets.push(json!({ "assetId": asset_id }));
-	}
-	let asset = chain_config::asset_mut(entry, asset_id).expect("the asset was added above");
-	chain_config::write_token(asset, &facts.token);
-	asset.insert("type".to_owned(), "statemine".into());
-	let extras = asset.entry("typeExtras").or_insert_with(|| json!({}));
-	if !extras.is_object() {
-		*extras = json!({});
-	}
-	let extras = extras.as_object_mut().expect("the type extras were made an object above");
-	for (key, value) in type_extras {
-		extras.insert(key.to_owned(), value);
+	/// `asset` as these facts describe it on the chain that runs Coinage and
+	/// on the chain that issues it, each with the chain's id.
+	pub fn held_assets(self, asset: &PaymentAsset) -> [(String, HeldAsset); 2] {
+		let location = AssetLocation::new(asset, self.pallet_index).to_string();
+		let held = |kept: &KeptAsset, pallet: &str, key: String, is_sufficient: bool| {
+			let held = HeldAsset {
+				asset_id: kept.asset_id,
+				token: self.token.clone(),
+				pallet: pallet.to_owned(),
+				key,
+				is_sufficient,
+			};
+			(kept.chain_id.clone(), held)
+		};
+		[
+			held(&asset.paid, PAID_ASSETS_PALLET, location, self.sufficient_where_paid),
+			held(&asset.issued, &asset.pallet, asset.id.to_string(), self.sufficient_where_issued),
+		]
 	}
 }
 
 /// An XCM `Location` of the one shape a payment asset's copy is keyed by,
 /// SCALE-encoded as XCM encodes it. It displays as `0x`-prefixed hex of that
-/// encoding, as chain configs write it.
+/// encoding, as the apps key it.
 #[derive(Clone, Debug, Encode, Decode)]
 pub struct AssetLocation {
 	parents: u8,
@@ -197,7 +163,7 @@ impl AssetLocation {
 
 impl fmt::Display for AssetLocation {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(formatter, "0x{}", hex::encode(self.encode()))
+		formatter.write_str(&encode_hex(&self.encode()))
 	}
 }
 
@@ -243,11 +209,16 @@ impl PaymentAssetChains {
 		})
 	}
 
+	/// The payment asset.
+	pub fn asset(&self) -> &PaymentAsset {
+		&self.asset
+	}
+
 	/// Reads the facts from the two chains, each at its finalized block.
 	///
 	/// Fails with [`PaymentAssetReadError::Chain`] for the reasons that
-	/// variant names, and with another variant when a chain answers that it
-	/// does not hold the asset as the descriptor names it.
+	/// variant names, and with another variant when a chain does not hold the
+	/// asset as the descriptor names it, or its metadata gives no [`Token`].
 	pub async fn read<C>(&self, chain: &C) -> Result<PaymentAssetFacts, PaymentAssetReadError>
 	where
 		C: WatchedStorage + ChainHeads + 'static,
@@ -432,11 +403,10 @@ where
 	/// Reads again every thirty seconds after a failure that is not
 	/// [permanent](PaymentAssetReadError::is_permanent). After a permanent one,
 	/// such as a chain saying it does not hold the asset as the descriptor
-	/// names it, the read gives up, logging why, and keeps no facts, so the
-	/// chain config [`StackServices::chain_config`] writes lists the asset as
-	/// the host's own config does. Calls `changed` once what it kept differs
-	/// from what the database held for these chains, which changes that chain
-	/// config. A failed write to the database is logged.
+	/// names it, the read gives up, logging why, and keeps no facts, so
+	/// [`StackServices::chain_facts`] does not describe the asset. Calls
+	/// `changed` once what it kept differs from what the database held for
+	/// these chains. A failed write to the database is logged.
 	pub async fn run(self, chains: PaymentAssetChains, changed: impl FnOnce()) {
 		let facts = loop {
 			match chains.read(&self.chain).await {
