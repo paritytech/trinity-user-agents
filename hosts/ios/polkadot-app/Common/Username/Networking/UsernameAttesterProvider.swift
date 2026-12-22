@@ -10,12 +10,12 @@ protocol UsernameAttesterProviderProtocol {
 /// would refuse.
 final class StackDubAttesterProvider: UsernameAttesterProviderProtocol {
     private let stackProvider: BundledStackProviderProtocol
-    private let services: StackServicesStoreProtocol
+    private let services: StackServices
     private let people: DubCheckHostBridge
 
     init(
         stackProvider: BundledStackProviderProtocol,
-        services: StackServicesStoreProtocol,
+        services: StackServices,
         people: DubCheckHostBridge
     ) {
         self.stackProvider = stackProvider
@@ -24,10 +24,7 @@ final class StackDubAttesterProvider: UsernameAttesterProviderProtocol {
     }
 
     func attester() async throws -> AccountId {
-        guard let services = services.services() else {
-            throw StackServicesError.unavailable
-        }
-        return try await stackProvider.bundledStack().checkDubForClaim(
+        try await stackProvider.bundledStack().checkDubForClaim(
             databaseDirectory: stackProvider.coreDatabaseDirectory(),
             services: services,
             people: people

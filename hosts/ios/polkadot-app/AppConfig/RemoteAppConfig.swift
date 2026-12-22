@@ -55,7 +55,7 @@ extension AppUpdateBuilds {
 }
 
 extension RemoteAppConfig {
-    /// Only the chain list is required. Services and contracts come from `StackServicesStore`.
+    /// Only the chain list is required. Services and contracts come from `TrUAPIBundledStack`.
     var isValid: Bool {
         hasChains
     }

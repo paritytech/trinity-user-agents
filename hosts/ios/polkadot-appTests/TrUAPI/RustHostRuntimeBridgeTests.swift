@@ -168,11 +168,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
-            stackServices: StackServicesStore(
-                read: { throw CancellationError() },
-                logger: StubLogger(),
-                issues: RecordingIssueReporter()
-            ),
+            launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
             eventCenter: MockEventCenter(),
             logger: Logger.shared
