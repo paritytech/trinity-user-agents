@@ -11,6 +11,22 @@ struct UploadedTrail {
 }
 
 extension MaterialStackRenderer {
+    /// What outlives a renderer whose pixels were released: `Elapsed` keeps counting off screen, and a node that was
+    /// slow stays at the budget step it reached.
+    struct Continuation {
+        var elapsedOrigin: CFTimeInterval?
+        let budget: GPUBudgetTracker
+    }
+
+    var continuation: Continuation {
+        Continuation(elapsedOrigin: elapsedOrigin, budget: budget)
+    }
+
+    func resume(_ continuation: Continuation) {
+        elapsedOrigin = continuation.elapsedOrigin
+        budget = continuation.budget
+    }
+
     /// Starts `Elapsed` again at the next frame, for a new tree that keeps these layers.
     func restartElapsed() {
         elapsedOrigin = nil

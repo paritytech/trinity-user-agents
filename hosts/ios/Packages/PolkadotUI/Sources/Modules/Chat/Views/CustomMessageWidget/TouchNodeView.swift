@@ -96,7 +96,7 @@ private final class TouchRecognizer: UIGestureRecognizer {
         guard let tracked, touches.contains(tracked) else { return }
         let point = tracked.location(in: view)
         if state == .possible {
-            switch drag.decision(movedBy: CGVector(dx: point.x - start.x, dy: point.y - start.y)) {
+            switch decision(at: point) {
             case .undecided:
                 break
             case .begin:
@@ -114,7 +114,14 @@ private final class TouchRecognizer: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
         guard let tracked, touches.contains(tracked) else { return }
-        report(.up, at: tracked.location(in: view))
+        let point = tracked.location(in: view)
+        // A quick flick can lift before any move is reported, and from the node's edge the core reads it as a tap.
+        guard state != .possible || decision(at: point) != .fail else {
+            report(.cancel, at: point)
+            state = .failed
+            return
+        }
+        report(.up, at: point)
         state = .ended
     }
 
@@ -133,6 +140,10 @@ private final class TouchRecognizer: UIGestureRecognizer {
     /// The chat scrolls only once this recognizer failed, so a drag it keeps never moves the list.
     override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool {
         other.view is UIScrollView
+    }
+
+    private func decision(at point: CGPoint) -> WidgetDragDecision {
+        drag.decision(movedBy: CGVector(dx: point.x - start.x, dy: point.y - start.y))
     }
 
     private func report(_ phase: WidgetTouchPhase, at point: CGPoint) {

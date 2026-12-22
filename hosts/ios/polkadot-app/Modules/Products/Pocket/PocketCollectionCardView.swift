@@ -16,6 +16,8 @@ struct PocketCollectionCardView: View {
 
     @State private var streamed: CustomMessageWidgetNode?
     @State private var materialsFace: MaterialsFace?
+    /// Coming back to the Pocket tab would otherwise show the card Plain until its Materials loaded again.
+    @State private var materialsPixels: MaterialsPixelHold?
 
     var body: some View {
         PocketProductCardView(
@@ -60,6 +62,7 @@ struct PocketCollectionCardView: View {
                 bundledImage: bundledImage
             )
         }
+        materialsPixels = materialsFace?.holdPixels()
         // The row and the opened card share one face. One that already draws the card keeps its tree, because the
         // collection's face can be older and a tree without Materials drops the face's renderers.
         if let shownTree = materialsFace?.shownTree {

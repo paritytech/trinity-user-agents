@@ -1,4 +1,5 @@
 import Foundation
+import FoundationExt
 import GPURendering
 import Observation
 import os
@@ -120,6 +121,68 @@ struct MaterialsFaceTests {
         #expect(harness.face.renderer(at: 0, childrenSettled: true) == nil)
     }
 
+    /// A chat keeps the face of every message, so one off screen must hold no pixels. `Elapsed` counts on meanwhile.
+    @Test func aFaceHoldsARendererOnlyWhileItsPixelsAreHeld() async throws {
+        let harness = try makeHarness(holdingPixels: false)
+        harness.face.show(.string(text: "face"))
+        let resolution = try harness.resolution(at: 0)
+        let drawn = try drawnLayer(material: 1)
+        try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([drawn])) }
+        #expect(harness.noiseSeeds.withLock { $0 }.isEmpty)
+
+        var holds = [harness.face.holdPixels(), harness.face.holdPixels()]
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+        weak var released = harness.face.renderer(at: 0, childrenSettled: true)
+        _ = released?.elapsed(at: 5)
+        holds.removeLast()
+        #expect(released != nil)
+        holds.removeLast()
+        #expect(released == nil)
+
+        holds.append(harness.face.holdPixels())
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+        #expect(harness.face.renderer(at: 0, childrenSettled: true)?.elapsedOrigin == 5)
+        #expect(resolution.reports.isEmpty)
+    }
+
+    @Test func onlyTheFacesThatLeftTheScreenLastKeepTheirPixels() throws {
+        let faces = try (0 ..< 3).map { _ in try makeHarness(holdingPixels: false).face }
+        let recentPixels = MaterialsRecentPixels(limit: 2, clock: StructuredConcurrencyTestSupport.ManualClock())
+        func leaveScreen(_ face: MaterialsFace) -> WeakBox<MaterialsPixelHold> {
+            let hold = face.holdPixels()
+            recentPixels.keep(hold)
+            return WeakBox(hold)
+        }
+
+        let replaced = leaveScreen(faces[0])
+        let leastRecent = leaveScreen(faces[1])
+        let kept = [leaveScreen(faces[0]), leaveScreen(faces[2])]
+
+        #expect(replaced.value == nil)
+        #expect(leastRecent.value == nil)
+        #expect(kept.allSatisfy { $0.value != nil })
+    }
+
+    @Test func aFaceThatStaysOffScreenLetsItsPixelsGo() async throws {
+        let harness = try makeHarness(holdingPixels: false)
+        harness.face.show(.string(text: "face"))
+        let resolution = try harness.resolution(at: 0)
+        let drawn = try drawnLayer(material: 1)
+        try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([drawn])) }
+        var hold: MaterialsPixelHold? = harness.face.holdPixels()
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+
+        let clock = StructuredConcurrencyTestSupport.ManualClock()
+        let recentPixels = MaterialsRecentPixels(limit: 1, lifetime: .seconds(5), clock: clock)
+        try recentPixels.keep(#require(hold))
+        hold = nil
+        await clock.waitForSleep(for: .seconds(5))
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) != nil)
+
+        await clock.resumeSleep(for: .seconds(5))
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) == nil }
+    }
+
     @Test func aFaceOfLoadingAndPlainNodesMakesNoRendererAndAsksForNoNoise() async throws {
         let harness = try makeHarness()
         harness.face.show(.string(text: "face"))
@@ -139,6 +202,7 @@ private struct Harness {
     let face: MaterialsFace
     let resolver: StubMaterialsResolver
     let noiseSeeds: OSAllocatedUnfairLock<[UInt32]>
+    let pixels: MaterialsPixelHold?
 }
 
 private extension Harness {
@@ -150,7 +214,7 @@ private extension Harness {
 }
 
 @MainActor
-private func makeHarness() throws -> Harness {
+private func makeHarness(holdingPixels: Bool = true) throws -> Harness {
     let gpu = try #require(GPUContext.shared)
     let noiseSeeds = OSAllocatedUnfairLock(initialState: [UInt32]())
     let noiseCache = MaterialNoiseCache(
@@ -170,7 +234,12 @@ private func makeHarness() throws -> Harness {
         logger: SilentLogger(),
         baseScheduler: .shared
     )
-    return Harness(face: face, resolver: resolver, noiseSeeds: noiseSeeds)
+    return Harness(
+        face: face,
+        resolver: resolver,
+        noiseSeeds: noiseSeeds,
+        pixels: holdingPixels ? face.holdPixels() : nil
+    )
 }
 
 /// Runs `action`, then returns once `read` observes a change. Observation starts before `action` runs, so the change

@@ -58,6 +58,7 @@ public struct MaterialsNodeView: View {
     @State private var size: CGSize = .zero
     @State private var liveHost = LiveHost()
     @State private var windowGeneration = 0
+    @State private var isInHiddenCell = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
@@ -98,7 +99,22 @@ public struct MaterialsNodeView: View {
             .onChange(of: isVisible) { _, isNowVisible in
                 face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
             }
-            .onDisappear { face.baseScheduler.cancel(node: liveHost) }
+            .onAppear {
+                isInHiddenCell = false
+                liveHost.show(face)
+                // Leaving the screen cancelled a waiting request, and a kept renderer brings no new key to ask again.
+                updateBaseRequest()
+            }
+            .onChange(of: ObjectIdentifier(face)) {
+                // A reused chat cell keeps this view and gives it another message's face.
+                guard liveHost.isShowing else { return }
+                liveHost.show(face)
+            }
+            .onDisappear {
+                face.baseScheduler.cancel(node: liveHost)
+                isInHiddenCell = liveHost.view?.window != nil
+                liveHost.hide()
+            }
     }
 }
 
@@ -131,9 +147,26 @@ struct BaseKey: Equatable {
     let renderer: ObjectIdentifier?
 }
 
-/// Holds the hosted children's view, so the snapshot can draw it.
+/// Holds the hosted children's view, so the snapshot can draw it, and the face's pixels while the node is on screen.
+@MainActor
 private final class LiveHost {
     weak var view: UIView?
+    private var pixelHold: MaterialsPixelHold?
+
+    var isShowing: Bool { pixelHold != nil }
+
+    func show(_ face: MaterialsFace) {
+        hide()
+        let hold = face.holdPixels()
+        MaterialsRecentPixels.shared.forget(hold)
+        pixelHold = hold
+    }
+
+    func hide() {
+        guard let pixelHold else { return }
+        MaterialsRecentPixels.shared.keep(pixelHold)
+        self.pixelHold = nil
+    }
 }
 
 /// Reports when it joins or leaves a window.
@@ -235,9 +268,10 @@ private extension MaterialsNodeView {
         renderer?.markTouchChanged()
     }
 
-    /// Stays mounted once a Base exists, because the surface is what notices the window coming back.
+    /// Stays mounted once a Base exists, because the surface is what notices the window coming back. A list keeps the
+    /// cells it scrolled away in the window, so a node in one drops its surface, or it would go on drawing.
     var isSurfaceMounted: Bool {
-        (renderer?.baseRevision ?? 0) > 0
+        !isInHiddenCell && (renderer?.baseRevision ?? 0) > 0
     }
 
     var areLayersCoveringChildren: Bool {
