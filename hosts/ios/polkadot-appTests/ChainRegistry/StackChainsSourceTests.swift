@@ -51,7 +51,7 @@ struct StackChainsSourceTests {
     /// decimals sends payments to the wrong asset or shows amounts off by orders of magnitude. The entry still says how
     /// the app shows the asset, and every other asset stays as the entry has it.
     @Test
-    func anAssetTheCoreReadIsAsItsChainSays() async throws {
+    func thePaymentAssetIsAsItsChainSays() async throws {
         let native = ChainMock.makeRemoteAsset()
         let listed = Self.pusd(symbol: "OLD", precision: 18, typeExtras: nil)
         let people = Self.people(assets: [native, listed])
@@ -60,7 +60,11 @@ struct StackChainsSourceTests {
             remoteConfig: remoteConfig,
             stackChains: [Self.stackPeople],
             chainFacts: [
-                Self.stackPeople.chainId: ChainFacts(nativeToken: nil, addressPrefix: nil, assets: [Self.heldPusd])
+                Self.stackPeople.chainId: ChainFacts(
+                    nativeToken: nil,
+                    addressPrefix: nil,
+                    paymentAsset: Self.heldPusd
+                )
             ]
         )
 
@@ -72,14 +76,18 @@ struct StackChainsSourceTests {
 
     /// Without the asset under its kept id the app has nothing to pay in, so a chain whose entry lacks it gets it.
     @Test
-    func anAssetTheCoreReadIsAddedToAnEntryWithoutIt() async throws {
+    func thePaymentAssetIsAddedToAnEntryWithoutIt() async throws {
         let native = ChainMock.makeRemoteAsset()
         let remoteConfig = Self.remoteConfig(listing: [Self.people(assets: [native])])
         let source = Self.source(
             remoteConfig: remoteConfig,
             stackChains: [Self.stackPeople],
             chainFacts: [
-                Self.stackPeople.chainId: ChainFacts(nativeToken: nil, addressPrefix: nil, assets: [Self.heldPusd])
+                Self.stackPeople.chainId: ChainFacts(
+                    nativeToken: nil,
+                    addressPrefix: nil,
+                    paymentAsset: Self.heldPusd
+                )
             ]
         )
 
@@ -108,7 +116,11 @@ struct StackChainsSourceTests {
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let listed = Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
         let remoteConfig = Self.remoteConfig(listing: [Self.people(assets: [ChainMock.makeRemoteAsset(), listed])])
-        let facts = ChainFacts(nativeToken: Token(symbol: "PAS", decimals: 12), addressPrefix: nil, assets: [])
+        let facts = ChainFacts(
+            nativeToken: Token(symbol: "PAS", decimals: 12),
+            addressPrefix: nil,
+            paymentAsset: nil
+        )
         let source = Self.source(
             remoteConfig: remoteConfig,
             stackChains: [Self.stackPeople, bulletin],
@@ -132,7 +144,7 @@ struct StackChainsSourceTests {
         let source = Self.source(
             remoteConfig: remoteConfig,
             stackChains: [Self.stackPeople, bulletin],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, addressPrefix: 2, assets: [])]
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
         )
 
         let chains = try await source.chains()

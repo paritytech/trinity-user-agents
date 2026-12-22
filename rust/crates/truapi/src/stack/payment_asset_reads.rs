@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
+	chain_runtime::encode_hex,
 	store::{Db, DbError},
 };
 
@@ -162,7 +163,7 @@ impl AssetLocation {
 
 impl fmt::Display for AssetLocation {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(formatter, "0x{}", hex::encode(self.encode()))
+		formatter.write_str(&encode_hex(&self.encode()))
 	}
 }
 
@@ -216,8 +217,8 @@ impl PaymentAssetChains {
 	/// Reads the facts from the two chains, each at its finalized block.
 	///
 	/// Fails with [`PaymentAssetReadError::Chain`] for the reasons that
-	/// variant names, and with another variant when a chain answers that it
-	/// does not hold the asset as the descriptor names it.
+	/// variant names, and with another variant when a chain does not hold the
+	/// asset as the descriptor names it, or its metadata gives no [`Token`].
 	pub async fn read<C>(&self, chain: &C) -> Result<PaymentAssetFacts, PaymentAssetReadError>
 	where
 		C: WatchedStorage + ChainHeads + 'static,

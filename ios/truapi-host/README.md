@@ -131,8 +131,8 @@ runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 `StackServices.chainFacts(databaseDirectory:)` gives what the core read from the
 stack's chains, each one's native token and address prefix, and the payment
 asset, as [chain_facts.rs](../../rust/crates/truapi/src/stack/chain_facts.rs)
-describes. Pass the directory the runtime keeps its database in. When that
-changes, the bridge's `chainFactsChanged()` asks the app to take it again.
+describes. Pass the directory the runtime keeps its database in. When the facts
+change, the bridge's `chainFactsChanged()` asks the app to take them again.
 `staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
 `BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.

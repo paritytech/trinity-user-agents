@@ -3097,7 +3097,9 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 			panic!("the host is told to take the chain facts again after {read}")
 		});
 	}
-	let mut facts = services.chain_facts(config.database_directory.clone());
+	let mut facts = services
+		.chain_facts(config.database_directory.clone())
+		.expect("the runtime's database reads");
 	*callbacks.on_chain_send.lock().unwrap() = None;
 	drop(runtime);
 	chains.join().expect("the scripted chains answer without panicking");
@@ -3121,12 +3123,12 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 			Some(crate::stack::ChainFacts {
 				native_token: Some(token("DOT", 10)),
 				address_prefix: Some(0),
-				assets: vec![pusd(&asset.issued, asset.id.to_string(), true)],
+				payment_asset: Some(pusd(&asset.issued, asset.id.to_string(), true)),
 			}),
 			Some(crate::stack::ChainFacts {
 				native_token: None,
 				address_prefix: Some(0),
-				assets: vec![pusd(&asset.paid, location.to_string(), false)],
+				payment_asset: Some(pusd(&asset.paid, location.to_string(), false)),
 			}),
 		)
 	);

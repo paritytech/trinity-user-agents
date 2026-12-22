@@ -131,8 +131,8 @@ fn test_stacks_build_configs() {
 /// `paymentAssetIds` that the copy has no chain for is refused as well, since
 /// the chain it meant would lose the id the app keeps its data or the
 /// payment asset under. Payment asset ids that leave out one of the asset's
-/// two chains are refused too: the core would then write no payment asset at
-/// all. Each refused case changes one thing in a config that passes.
+/// two chains are refused too: the core would then give the app no payment
+/// asset at all. Each refused case changes one thing in a config that passes.
 #[test]
 fn check_refuses_a_config_a_build_should_not_ship() {
 	let starts =

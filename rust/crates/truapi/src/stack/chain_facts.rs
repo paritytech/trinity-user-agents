@@ -1,7 +1,7 @@
 //! What the core read of a stack's chains from the chains themselves, for a
 //! host's own features.
 
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 use parity_scale_codec::{Decode, Encode, Input};
 
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
-	store::{Db, DbError, core_db_config},
+	store::{Db, DbError},
 };
 
 /// The most Asset Hub allows for an asset's symbol.
@@ -61,13 +61,15 @@ impl Decode for Token {
 #[cfg_attr(test, derive(Debug))]
 pub struct ChainFacts {
 	/// The token the chain's balances are in, as its spec names it. `None`
-	/// when the spec names none, or none within a [`Token`]'s limits.
+	/// until the core has read it, and when the spec names none within a
+	/// [`Token`]'s limits.
 	pub native_token: Option<Token>,
 	/// The prefix of the chain's SS58 addresses, as its runtime declares it.
-	/// `None` when the runtime declares none.
+	/// `None` until the core has read it, and when the runtime declares none.
 	pub address_prefix: Option<u16>,
-	/// The assets the stack names on the chain, such as its payment asset.
-	pub assets: Vec<HeldAsset>,
+	/// The stack's payment asset, on the chain that issues it and on the chain
+	/// that runs Coinage. `None` on the others, and until the core has read it.
+	pub payment_asset: Option<HeldAsset>,
 }
 
 /// An asset as the chain that holds it describes it.
@@ -84,53 +86,30 @@ pub struct HeldAsset {
 	/// Its key in that pallet: a decimal number, or the `0x`-prefixed hex of a
 	/// SCALE-encoded XCM location.
 	pub key: String,
-	/// Whether an account that holds only this asset exists on the chain.
+	/// Whether an account on the chain can exist with only this asset.
 	pub is_sufficient: bool,
 }
 
-#[uniffi::export]
 impl StackServices {
-	/// What the core last read of the stack's chains from the chains
-	/// themselves, by [`HostChain::chain_id`](super::HostChain::chain_id).
+	/// What `db` keeps of these chains, by [`HostChain::chain_id`].
 	///
-	/// It comes from the core database in `database_directory`. A chain has no
-	/// entry until the core has read it, and after a wipe until the core has
-	/// read the new chain. The result is empty when the database does not open
-	/// or read, which is logged.
-	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
-	/// result changes.
-	///
-	/// Blocks while it opens and reads the database.
-	///
-	/// [`NativeStackCallbacks::chain_facts_changed`]: crate::native::NativeStackCallbacks::chain_facts_changed
-	pub fn chain_facts(&self, database_directory: String) -> HashMap<String, ChainFacts> {
-		futures::executor::block_on(self.stored_chain_facts(Path::new(&database_directory)))
-			.unwrap_or_else(|error| {
-				tracing::warn!("what the core read of the stack's chains does not load: {error}");
-				HashMap::new()
-			})
-	}
-}
-
-impl StackServices {
-	/// The facts the core database in `directory` keeps for these chains.
-	async fn stored_chain_facts(
+	/// [`HostChain::chain_id`]: super::HostChain::chain_id
+	pub async fn stored_chain_facts(
 		&self,
-		directory: &Path,
+		db: &Db,
 	) -> Result<HashMap<String, ChainFacts>, DbError> {
-		let db = Db::open(core_db_config(directory)).await?;
-		let mut facts = HashMap::<String, ChainFacts>::new();
-		for (chain_id, token) in NativeToken::stored(&db, &self.chains).await? {
+		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
+		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().native_token = Some(token.into());
 		}
-		for (chain_id, prefix) in AddressPrefix::stored(&db, &self.chains).await? {
+		for (chain_id, prefix) in AddressPrefix::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().address_prefix = Some(prefix.into());
 		}
 		if let Some(chains) = PaymentAssetChains::of(self) &&
-			let Some(payment_asset) = chains.stored_facts(&db).await?
+			let Some(payment_asset) = chains.stored_facts(db).await?
 		{
 			for (chain_id, asset) in payment_asset.held_assets(chains.asset()) {
-				facts.entry(chain_id).or_default().assets.push(asset);
+				facts.entry(chain_id).or_default().payment_asset = Some(asset);
 			}
 		}
 		Ok(facts)

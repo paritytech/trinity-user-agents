@@ -408,8 +408,8 @@ documents both, and [`StackServices`](src/stack/services.rs) says which copy eac
 one comes from. `StackServices::chain_facts` gives what the core last read from
 those chains: each one's native token and address prefix, and the payment asset
 ([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). The core starts these
-reads once the host installs its stack callbacks. It reads the tokens and the
-payment asset at every launch, and a chain's address prefix only when it has none
+reads once the host installs its stack callbacks. Each runtime reads the tokens
+and the payment asset once, and a chain's address prefix only when it has none
 stored for the chain's current stack, generation and genesis hash. When a read
 changes those facts, it calls `NativeStackCallbacks::chain_facts_changed`.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
