@@ -42,7 +42,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
-    private let stackServices: StackServicesStoreProtocol
+    private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
     private let eventCenter: EventCenterProtocol
     private let logger: CoreEventLoggerProtocol
@@ -68,7 +68,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
-        stackServices: StackServicesStoreProtocol,
+        launchServices: StackServices?,
         stackNotices: StackStatusReceiving,
         eventCenter: EventCenterProtocol,
         logger: CoreEventLoggerProtocol
@@ -83,7 +83,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
-        self.stackServices = stackServices
+        self.launchServices = launchServices
         self.stackNotices = stackNotices
         self.eventCenter = eventCenter
         self.logger = logger
@@ -165,7 +165,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             ),
             databaseDirectory: Self.coreDatabaseDirectory(),
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
-            launchServices: stackServices.services()
+            launchServices: launchServices
         )
 
         let chainConnections = TrUAPIV2SpecConnectionPool(

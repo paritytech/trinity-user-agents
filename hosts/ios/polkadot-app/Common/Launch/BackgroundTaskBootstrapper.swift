@@ -18,8 +18,7 @@ struct BackgroundTaskBootstrapDependencies {
     let initializer: AppSharedInitializing
     let chainRegistryClosure: ChainRegistryLazyClosure
     let remoteConfigManager: RemoteConfigManaging
-    let stackServices: StackServicesStoreProtocol
-    let appliedConfigReader: () -> RemoteAppConfig?
+    let launchReadiness: any DecisionResolver<LaunchReadiness>
     let destinationResolver: any DecisionResolver<RootDestination>
 }
 
@@ -53,18 +52,18 @@ extension BackgroundTaskBootstrapper: BackgroundTaskBootstrapping, @unchecked Se
             return evaluateReadiness()
         } catch {
             logger.warning("Background task readiness wait ended: \(error)")
-            return dependencies.appliedConfigReader()?.isValid == true ? .timedOut : .configUnavailable
+            return isLaunchReady ? .timedOut : .configUnavailable
         }
     }
 }
 
 private extension BackgroundTaskBootstrapper {
+    var isLaunchReady: Bool {
+        (try? dependencies.launchReadiness.resolve()) == .ready
+    }
+
     func evaluateReadiness() -> BackgroundTaskReadiness {
-        let missing = MissingLaunchInput.first(
-            appliedConfig: dependencies.appliedConfigReader(),
-            stackServices: dependencies.stackServices
-        )
-        guard missing == nil else {
+        guard isLaunchReady else {
             return .configUnavailable
         }
 

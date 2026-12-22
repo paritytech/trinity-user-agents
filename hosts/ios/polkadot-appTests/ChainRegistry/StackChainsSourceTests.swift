@@ -272,14 +272,14 @@ private extension StackChainsSourceTests {
         chainCaches: RecordingChainCaches = RecordingChainCaches()
     ) -> StackChainsSource {
         let services = stackChains.map { chains in
-            var services = StackServices.stub
+            var services = LaunchedServices.stub.services
             services.chains = chains
             services.hopNodes = hopNodes
             return services
         }
         return StackChainsSource(
             remoteConfig: remoteConfig,
-            stackServices: StubStackServices(services),
+            launchServices: { services },
             chainFacts: { _ in chainFacts },
             chainCaches: chainCaches
         )
