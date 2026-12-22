@@ -4,7 +4,11 @@ use std::rc::Rc;
 
 use truapi_worker_guest::{Guest, GuestHost, GuestLimits, HttpFailure, HttpResponse, TimeSettings};
 
-use crate::{Trap, WorkerStop, session::GuestEngine, usage::EngineUsage};
+use crate::{
+	Trap, WorkerStop,
+	engine_usage::EngineUsage,
+	session::{FailedStart, GuestEngine},
+};
 
 /// QuickJS linked into this process never traps: a fault in it is a fault of the process.
 impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
@@ -17,8 +21,9 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
 		limits: &GuestLimits,
 		time: &TimeSettings,
 		entry: &str,
-	) -> Result<Self, WorkerStop> {
-		Guest::start(host, limits, time, entry).map_err(WorkerStop::StartFailed)
+	) -> Result<Self, FailedStart> {
+		Guest::start(host, limits, time, entry)
+			.map_err(|error| FailedStart { reason: WorkerStop::StartFailed(error), usage: None })
 	}
 
 	fn deliver_frame(&self, frame: Vec<u8>) -> Result<(), Trap> {

@@ -15,7 +15,11 @@ use truapi_worker_guest::{
 };
 use truapi_worker_module::abi;
 
-use crate::{Trap, WorkerStop, session::GuestEngine, usage::EngineUsage};
+use crate::{
+	Trap, WorkerStop,
+	engine_usage::EngineUsage,
+	session::{FailedStart, GuestEngine},
+};
 
 /// Bytes in one page of wasm memory.
 const PAGE_BYTES: u64 = 64 << 10;
@@ -23,9 +27,10 @@ const PAGE_BYTES: u64 = 64 << 10;
 /// Most pages a 32-bit wasm memory can have.
 const MAX_PAGES: u64 = 1 << 16;
 
-/// What the module's memory holds beside the script's heap: QuickJS's code and tables,
-/// the guest's own stack and heap, and buffers in transit.
-const MEMORY_BESIDE_HEAP_BYTES: u64 = 8 << 20;
+/// What the module's memory holds beside the script's heap: the guest's own stack of
+/// 4 MiB, and 8 MiB for QuickJS's code and tables, the guest's own heap and buffers in
+/// transit.
+const MEMORY_BESIDE_HEAP_BYTES: u64 = 12 << 20;
 
 /// The instance `shim.c` allocates.
 #[repr(C)]
@@ -89,12 +94,13 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 		limits: &GuestLimits,
 		time: &TimeSettings,
 		entry: &str,
-	) -> Result<Self, WorkerStop> {
+	) -> Result<Self, FailedStart> {
 		static INIT: Once = Once::new();
 		// SAFETY: the runtime's one-time setup takes nothing, and `Once` runs it once.
 		INIT.call_once(|| unsafe { truapi_worker_sandbox_init() });
 
-		let too_large = || WorkerStop::StartFailed(StartError::InvalidEntry);
+		let unstarted = |error| FailedStart { reason: WorkerStop::StartFailed(error), usage: None };
+		let too_large = || unstarted(StartError::InvalidEntry);
 		let heap_bytes = u32::try_from(limits.heap_bytes).unwrap_or(u32::MAX);
 		let stack_bytes = u32::try_from(limits.stack_bytes).unwrap_or(u32::MAX);
 		let entry_len = u32::try_from(entry.len()).map_err(|_| too_large())?;
@@ -109,8 +115,7 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 		// address the instance stores stays valid for its whole life.
 		let instance = unsafe { truapi_worker_sandbox_new(Rc::as_ptr(&context).cast(), max_pages) };
 		let instance = NonNull::new(instance).ok_or_else(|| {
-			let reason = "the sandbox could not be created".to_string();
-			WorkerStop::StartFailed(StartError::Engine(reason))
+			unstarted(StartError::Engine("the sandbox could not be created".to_string()))
 		})?;
 		let sandbox = Self { instance, memory_limit_bytes: max_pages * PAGE_BYTES, context };
 
@@ -130,14 +135,15 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 				&raw mut outcome,
 			)
 		};
-		Trap::from_code(trap).map_or(Ok(()), |trap| Err(WorkerStop::Trapped(trap)))?;
 		let reported = sandbox.context.start_error.take().unwrap_or_default();
-		match outcome {
-			abi::STARTED => Ok(sandbox),
-			abi::START_INVALID_ENTRY => Err(WorkerStop::StartFailed(StartError::InvalidEntry)),
-			abi::START_ENTRY => Err(WorkerStop::StartFailed(StartError::Entry(reported))),
-			_ => Err(WorkerStop::StartFailed(StartError::Engine(reported))),
-		}
+		let reason = match (Trap::from_code(trap), outcome) {
+			(Some(trap), _) => WorkerStop::Trapped(trap),
+			(None, abi::STARTED) => return Ok(sandbox),
+			(None, abi::START_INVALID_ENTRY) => WorkerStop::StartFailed(StartError::InvalidEntry),
+			(None, abi::START_ENTRY) => WorkerStop::StartFailed(StartError::Entry(reported)),
+			(None, _) => WorkerStop::StartFailed(StartError::Engine(reported)),
+		};
+		Err(FailedStart { reason, usage: Some(sandbox.usage()) })
 	}
 
 	fn deliver_frame(&self, frame: Vec<u8>) -> Result<(), Trap> {
@@ -176,16 +182,21 @@ impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 	}
 
 	fn usage(&self) -> Option<EngineUsage> {
-		// SAFETY: the instance is live, and the worker's thread is the one that runs it.
-		let (memory_bytes, deepest_call, call_limit) = unsafe {
-			(
-				truapi_worker_sandbox_memory_bytes(self.instance.as_ptr()),
-				truapi_worker_sandbox_deepest_call_depth(),
-				truapi_worker_sandbox_max_call_depth(),
-			)
-		};
+		Some(Self::usage(self))
+	}
+}
+
+impl Sandbox {
+	fn usage(&self) -> EngineUsage {
+		// SAFETY: the instance is live.
+		let memory_bytes = unsafe { truapi_worker_sandbox_memory_bytes(self.instance.as_ptr()) };
+		// SAFETY: the peak is the calling thread's. A `Sandbox` is not `Send`, so this is
+		// the thread that created the instance and runs it.
+		let deepest_call = unsafe { truapi_worker_sandbox_deepest_call_depth() };
+		// SAFETY: the function takes nothing and returns a constant.
+		let call_limit = unsafe { truapi_worker_sandbox_max_call_depth() };
 		let memory_limit_bytes = self.memory_limit_bytes;
-		Some(EngineUsage { memory_bytes, memory_limit_bytes, deepest_call, call_limit })
+		EngineUsage { memory_bytes, memory_limit_bytes, deepest_call, call_limit }
 	}
 }
 

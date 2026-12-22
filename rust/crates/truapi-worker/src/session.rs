@@ -17,14 +17,13 @@ use truapi_worker_guest::{
 };
 
 use crate::{
-	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop,
-	archive::Archive,
-	cpu_time::thread_cpu_time,
-	script_worker::Signals,
-	usage::{EngineUsage, UsageReport},
+	Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive,
+	cpu_time::thread_cpu_time, engine_usage::EngineUsage, script_worker::Signals,
 };
 
-/// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
+/// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`, on the
+/// linked engine. Inside wasm QuickJS cannot measure its stack, and the sandbox ends a
+/// guest whose calls nest past the `MAX_CALL_DEPTH` of `build.rs`.
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
 
 /// Most timers a script may have pending. The table lives outside the script's heap
@@ -49,6 +48,13 @@ pub enum Command {
 	Stop,
 }
 
+/// A guest that did not start.
+pub struct FailedStart {
+	pub reason: WorkerStop,
+	/// What it used until then, if the engine got as far as measuring it.
+	pub usage: Option<EngineUsage>,
+}
+
 /// A started guest: QuickJS and the worker's environment on one engine.
 pub trait GuestEngine<G: GuestHost>: Sized {
 	/// Native stack the worker's thread needs for this engine.
@@ -60,7 +66,7 @@ pub trait GuestEngine<G: GuestHost>: Sized {
 		limits: &GuestLimits,
 		time: &TimeSettings,
 		entry: &str,
-	) -> Result<Self, WorkerStop>;
+	) -> Result<Self, FailedStart>;
 
 	/// Hand the script one frame and run the promise jobs that follow. After a trap the
 	/// guest must not be called again.
@@ -141,7 +147,6 @@ pub fn run<E: GuestEngine<Session<H>>, H: WorkerHost>(
 		budget: limits.turn_budget,
 		cpu_deadline: Cell::new(None),
 		over_budget: Cell::new(false),
-		usage: RefCell::default(),
 		signals,
 	});
 	let reason = session.clone().serve::<E>(script, limits.heap_bytes, commands);
@@ -162,7 +167,6 @@ pub struct Session<H> {
 	/// The thread's CPU time at which the current turn is over its budget.
 	cpu_deadline: Cell<Option<Duration>>,
 	over_budget: Cell<bool>,
-	usage: RefCell<UsageReport>,
 	signals: Arc<Signals>,
 }
 
@@ -176,19 +180,31 @@ impl<H: WorkerHost> Session<H> {
 		let limits = GuestLimits { heap_bytes, stack_bytes: SCRIPT_STACK_BYTES };
 		self.begin_turn();
 		let started = E::start(self.clone(), &limits, &script.time, &script.entry);
-		if let Err(reason) = self.end_turn() {
-			return reason;
-		}
+		let ended = self.end_turn();
+		let mut reported = None;
 		let guest = match started {
 			Ok(guest) => guest,
-			Err(reason) => return reason,
+			Err(failed) => {
+				self.report_usage(failed.usage, &mut reported);
+				return ended.err().unwrap_or(failed.reason);
+			},
 		};
-		self.host.started();
-		let reason = self.serve_commands(&guest, commands);
-		if let Some(usage) = guest.usage().and_then(|usage| self.usage.borrow_mut().last(usage)) {
-			self.host.used(usage);
+		if let Err(reason) = ended {
+			self.report_usage(guest.usage(), &mut reported);
+			return reason;
 		}
+		self.host.started();
+		let reason = self.serve_commands(&guest, commands, &mut reported);
+		self.report_usage(guest.usage(), &mut reported);
 		reason
+	}
+
+	/// Hand the host `usage` if it is more than the host last had in `reported`.
+	fn report_usage(&self, usage: Option<EngineUsage>, reported: &mut Option<EngineUsage>) {
+		if let Some(grown) = usage.filter(|usage| *reported != Some(*usage)) {
+			self.host.used(grown);
+			*reported = usage;
+		}
 	}
 
 	/// Serve timers, frames and request outcomes until the worker must end.
@@ -196,15 +212,13 @@ impl<H: WorkerHost> Session<H> {
 		&self,
 		guest: &E,
 		commands: &mpsc::Receiver<Command>,
+		reported_usage: &mut Option<EngineUsage>,
 	) -> WorkerStop {
 		loop {
 			if let Err(reason) = self.fire_due_timers(guest) {
 				return reason;
 			}
-			let grown = guest.usage().and_then(|usage| self.usage.borrow_mut().grown(usage));
-			if let Some(usage) = grown {
-				self.host.used(usage);
-			}
+			self.report_usage(guest.usage(), reported_usage);
 			// The session holds a sender for request outcomes, so the queue never
 			// disconnects, and an owner that goes away stops the worker through `Signals`.
 			let command = match self.next_timer() {

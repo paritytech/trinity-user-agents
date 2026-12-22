@@ -3,7 +3,8 @@
 //! A worker is a folder of ES modules with one entry module. [`ScriptWorker::start`]
 //! evaluates the entry and keeps the worker running. The script receives the frames its
 //! owner [delivers](ScriptWorker::deliver). The owner receives what the script sends and
-//! logs, the requests it makes with `fetch`, and why it ended, through [`WorkerHost`]. The script
+//! logs, the requests it makes with `fetch`, what it used of its engine's bounds, and why it
+//! ended, through [`WorkerHost`]. The script
 //! runs in the environment `truapi-worker-guest` provides, under the limits in [`WorkerLimits`].
 //!
 //! The sandboxed engine runs that environment and QuickJS as a wasm module translated to
@@ -20,17 +21,17 @@
 
 mod archive;
 mod cpu_time;
+mod engine_usage;
 #[cfg(linked_engine)]
 mod linked;
 #[cfg(sandbox_engine)]
 mod sandbox;
 mod script_worker;
 mod session;
-mod usage;
 
+pub use engine_usage::EngineUsage;
 pub use script_worker::{ScriptWorker, Trap, WorkerHost, WorkerLimits, WorkerScript, WorkerStop};
 pub use session::RequestAnswer;
 pub use truapi_worker_guest::{
 	HttpFailure, HttpRequest, HttpResponse, LogLevel, StartError, TimeSettings,
 };
-pub use usage::EngineUsage;

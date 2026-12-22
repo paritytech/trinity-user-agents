@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "call_depth.h"
 #include "guest.h"
 #include "wasm-rt-exceptions.h"
 #include "wasm-rt-impl.h"

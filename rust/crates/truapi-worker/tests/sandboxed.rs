@@ -19,7 +19,8 @@ mod script_worker;
 
 /// QuickJS cannot measure its own stack inside wasm, so the sandbox counts calls. A script
 /// that recurses without end must end its worker there, and must not overflow the stack
-/// of the app's thread.
+/// of the app's thread. The worker still reports how deep it got, which is how a limit
+/// that is too low for a real script is found.
 #[test]
 fn a_script_that_recurses_without_end_ends_its_worker_with_a_trap() {
 	let running = script_worker::run(
@@ -27,7 +28,15 @@ fn a_script_that_recurses_without_end_ends_its_worker_with_a_trap() {
 		script_worker::limits(),
 	);
 
-	assert_eq!(running.stop_reason(), WorkerStop::Trapped(Trap::StackExhausted));
+	let reason = running.stop_reason();
+	let deepest_calls: Vec<u32> =
+		running.into_usages().iter().map(|usage| usage.deepest_call).collect();
+
+	assert_eq!(
+		(reason, matches!(deepest_calls[..], [8000 | 8001])),
+		(WorkerStop::Trapped(Trap::StackExhausted), true),
+		"the deepest calls reported were {deepest_calls:?}"
+	);
 }
 
 /// The limits on a worker's memory and on the nesting of its calls are set from what
@@ -65,7 +74,7 @@ fn a_worker_reports_how_far_its_memory_grew_and_how_deep_its_calls_nested() {
 			last.memory_bytes >= 8 << 20,
 			last.memory_limit_bytes,
 		),
-		(true, 8000, true, 40 << 20),
+		(true, 8000, true, 44 << 20),
 		"the readings were {readings:?}"
 	);
 }

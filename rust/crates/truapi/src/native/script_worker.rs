@@ -8,6 +8,7 @@
 
 mod frame_log;
 mod requests;
+mod usage_log;
 
 use core::time::Duration;
 use std::{
@@ -24,7 +25,7 @@ use truapi_worker::{
 	WorkerLimits, WorkerScript, WorkerStop,
 };
 
-use self::frame_log::Direction;
+use self::{frame_log::Direction, usage_log::UsageLog};
 pub use self::requests::{
 	WorkerHttpClient, WorkerHttpError, WorkerHttpHeader, WorkerHttpRequest, WorkerHttpResponse,
 };
@@ -40,9 +41,10 @@ const DEFAULT_LIMITS: WorkerLimits = WorkerLimits {
 	queued_frames: 1024,
 };
 
-/// Most bytes the body of a script's request or of its response may have. A response is
-/// copied into the script's heap, which must have room for it beside the script itself.
-const MAX_REQUEST_BODY_BYTES: usize = DEFAULT_LIMITS.heap_bytes / 4;
+/// Most bytes the body of a script's request or of its response may have. The sandbox
+/// copies a body through its memory beside the script's heap, which has this much room
+/// for buffers in transit.
+const MAX_REQUEST_BODY_BYTES: usize = 8 << 20;
 
 /// Most frames of one worker the core may be handling at once. They are kept outside
 /// the script's heap limit, so a script that sends faster than this ends its worker.
@@ -125,6 +127,7 @@ fn launch(
 		handling: Handling::default(),
 		execution: execution.clone(),
 		http_client,
+		usage_log: Mutex::default(),
 	};
 	#[cfg(feature = "worker-sandbox")]
 	let started = ScriptWorker::start_sandboxed(script, limits, host);
@@ -265,11 +268,24 @@ struct ScriptHost {
 	/// Runs the core's handling of each frame the script sends.
 	execution: Arc<NativeProductExecution>,
 	http_client: Arc<dyn WorkerHttpClient>,
+	usage_log: Mutex<UsageLog>,
 }
 
 impl ScriptHost {
 	fn product_id(&self) -> &ProductId {
 		self.attempt.product()
+	}
+
+	fn usage_log(&self) -> MutexGuard<'_, UsageLog> {
+		self.usage_log.lock().expect("worker usage log mutex poisoned")
+	}
+
+	fn log_usage(&self, usage: EngineUsage) {
+		tracing::info!(
+			target: markers::WORKER_SCRIPT_LOG.target,
+			product = %self.product_id(),
+			"{usage}"
+		);
 	}
 }
 
@@ -326,14 +342,17 @@ impl WorkerHost for ScriptHost {
 	}
 
 	fn used(&self, usage: EngineUsage) {
-		tracing::info!(
-			target: markers::WORKER_SCRIPT_LOG.target,
-			product = %self.product_id(),
-			"{usage}"
-		);
+		let grown = self.usage_log().grown(usage);
+		if let Some(usage) = grown {
+			self.log_usage(usage);
+		}
 	}
 
 	fn stopped(&self, reason: WorkerStop) {
+		let unlogged = self.usage_log().unlogged();
+		if let Some(usage) = unlogged {
+			self.log_usage(usage);
+		}
 		if reason == WorkerStop::Stopped {
 			return;
 		}

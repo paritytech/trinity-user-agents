@@ -81,7 +81,7 @@ itself and asks the same question about every address on the way. The host makes
 `WorkerHttpClient`, with `URLSession` on iOS: without cookies, stored credentials or a cache, and without following
 redirects. The core does not rely on what the script checked: it refuses a method or a header that is not well formed,
 and leaves out the headers the Fetch standard forbids a script to set, such as `Host` and `Cookie`. A request body and
-a response body may each be a quarter of the script's heap, 8 MiB, and a worker may have 16 requests unanswered,
+a response body may each be 8 MiB, and a worker may have 16 requests unanswered,
 counting those it aborted. A response is delivered whole, so `Response.body` is `null` and there are no streams, and
 only `redirect: "follow"` is supported.
 
@@ -122,7 +122,7 @@ flowchart TB
 | Concern            | QuickJS, from inside                                                | wasm boundary, from outside                                                               |
 | ------------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Memory             | A memory limit a little below the worker's: catchable out-of-memory | Linear memory cannot grow past the worker's limit; an access past its current size traps  |
-| Stack              | A stack size limit: catchable `RangeError`                          | A call depth limit: trap                                                                  |
+| Stack              | None: QuickJS cannot measure its stack inside wasm                  | A call depth limit: trap                                                                  |
 | Time               | The interrupt handler checks the turn budget and stops the script   | None                                                                                      |
 | A fault in QuickJS | Not contained                                                       | Reads and writes only the worker's own memory; a trap ends the worker and the app runs on |
 

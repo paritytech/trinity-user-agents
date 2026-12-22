@@ -298,9 +298,9 @@ markers! {
 
 	// --------------------------------------------------------------- workers
 
-	/// A line a product worker's script logged, or one the core logged about a module
-	/// or a timer of that script. Detail is the product's own text, so it stays on the
-	/// device.
+	/// A line a product worker's script logged, or one the core logged about that script:
+	/// a module or a timer of it, or what it used of its engine's bounds. Detail can be
+	/// the product's own text, so it stays on the device.
 	WORKER_SCRIPT_LOG = "truapi.worker.script_log" => Local;
 
 	/// A product worker's script ended without being stopped. Detail says why, and can
