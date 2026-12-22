@@ -58,9 +58,7 @@ enum MainTabBarViewFactory {
             productGamePills: RootDependencyLocator.getDependency()
         )
 
-        let qrHandler = WalletQRScanResultHandler(
-            dsfinvkRouter: W3sDsfinvkRouter.createDefault(coinageService: serviceCoordinator.coinageService)
-        )
+        let qrHandler = WalletQRScanResultHandler()
 
         let chipViewModelFactory = SPATabChipViewModelFactory(
             flowStateProvider: flowStateProvider
