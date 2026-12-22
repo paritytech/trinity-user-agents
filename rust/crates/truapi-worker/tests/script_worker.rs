@@ -183,9 +183,10 @@ fn a_worker_reports_that_it_started_only_when_its_entry_ran() {
 		.recv_timeout(WAIT)
 		.expect("the worker whose entry ran reports it");
 	std::assert_matches!(failed.stop_reason(), WorkerStop::StartFailed(_));
+	// The worker's thread drops its host a moment after it reports the stop.
 	assert_eq!(
-		failed.starts.try_recv(),
-		Err(mpsc::TryRecvError::Disconnected),
+		failed.starts.recv_timeout(WAIT),
+		Err(mpsc::RecvTimeoutError::Disconnected),
 		"a worker whose entry threw never started"
 	);
 }
