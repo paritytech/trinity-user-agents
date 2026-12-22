@@ -25,7 +25,10 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -65,7 +68,7 @@ internal class PocketMaterials(
 
         LaunchedEffect(node, resolved) { materials.reportCrashed(node) }
 
-        Box(modifier, contentAlignment = Alignment.TopStart) {
+        Box(modifier.noLargerThanTheCard(), contentAlignment = Alignment.TopStart) {
             Box(
                 Modifier
                     .matchParentSize()
@@ -145,6 +148,20 @@ internal class PocketMaterials(
                 }
             }
         }
+    }
+
+    /** Only the part of a node over the card shows, yet its surface and bitmaps take its whole size. */
+    private fun Modifier.noLargerThanTheCard() = layout { measurable, constraints ->
+        val card = cardCoordinates.value?.size ?: IntSize(Constraints.Infinity, Constraints.Infinity)
+        val placeable = measurable.measure(
+            Constraints(
+                minWidth = minOf(constraints.minWidth, card.width),
+                maxWidth = minOf(constraints.maxWidth, card.width),
+                minHeight = minOf(constraints.minHeight, card.height),
+                maxHeight = minOf(constraints.maxHeight, card.height),
+            ),
+        )
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 
     /** The card under the node, at the node's size: a node can run past the card, and nothing lies behind it there. */
