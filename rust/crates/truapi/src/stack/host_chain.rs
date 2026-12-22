@@ -13,13 +13,14 @@ use crate::chain_runtime::encode_hex;
 pub struct HostChain {
 	/// The chain's role in the descriptor, such as `People`.
 	pub role: String,
-	/// The id the host and its chain config keep the chain under. It is the id
+	/// The id the host keeps the chain under. It is the id
 	/// the build config's `chainIds` gives the chain's role, such as
 	/// `release-people`, or else `<stack id>/<role>`.
 	pub chain_id: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],
-	/// The chain's WebSocket endpoints, most preferred first.
+	/// The chain's WebSocket endpoints, most preferred first. Start at a random
+	/// one, so the apps on a stack spread over them.
 	pub rpc: Vec<String>,
 	/// Keep data cached from the chain, such as metadata and storage, under
 	/// this key and drop data kept under any other. It changes when the chain

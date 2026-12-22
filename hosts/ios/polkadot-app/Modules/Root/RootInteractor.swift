@@ -160,18 +160,21 @@ final class RootInteractor {
 
     /// Waits for remote config first, bounded only by the offline deadline, so a fetch still retrying never
     /// times out and an invalid config fails at once; then waits for the required chains under the full deadline.
+    /// The chains come from the stack's services, so a launch without them fails before that wait.
     private func waitForSetupInputs(for chainRegistry: ChainRegistryProtocol) async -> SetupWaitOutcome {
         do {
             try await waitForRemoteConfig()
-            try await waitForChains(chainRegistry)
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
             // prove a config was applied.
             switch MissingLaunchInput.first(appliedConfig: appliedConfigReader(), stackServices: stackServices) {
             case .remoteConfig: return .configurationBroken
             case .stackServices: return .stackServicesUnavailable
-            case nil: return .ready
+            case nil: break
             }
+
+            try await waitForChains(chainRegistry)
+            return .ready
         } catch RemoteConfigError.invalidConfig {
             return .configurationBroken
         } catch {

@@ -219,7 +219,7 @@ fn run(nodes: Nodes, db: &Db) -> Run {
 /// Chains connect after the core starts, and a native host refuses a chain
 /// until its own chain list has it, so a chain that cannot be read is asked
 /// again, less often each time. The host is told once per token and prefix
-/// kept, since its chain config changes with each.
+/// kept, since the chain facts it takes change with each.
 #[test]
 fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_value() {
 	let db = open_memory_core_db();
@@ -238,7 +238,7 @@ fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_value() 
 }
 
 /// Every launch reads the tokens again, and the host is told only of the
-/// ones that changed, since taking the chain config again costs a chain
+/// ones that changed, since taking the chain facts again costs a chain
 /// sync. A spec that no longer names a token drops the one kept for its
 /// chain, so the host's own config applies again. A prefix kept for the
 /// chain's cache key is not read again, because reading it downloads the

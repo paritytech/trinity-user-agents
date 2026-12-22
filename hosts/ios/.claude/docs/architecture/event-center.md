@@ -13,7 +13,7 @@ Moved out of the app into its own package so packages (notably `ChainRegistry`) 
 | `EventProtocol`, `EventVisitorProtocol`, `EventCenterProtocol` | `Packages/EventCenter/Sources/EventCenter/`              |
 | `EventCenter.shared`                  | `Packages/EventCenter/`                                             |
 | Chain-related events + visitor extension | `Packages/ChainRegistry/.../EventCenter/` (`ChainSyncEvents`, `RuntimeCoderEvents`, `RuntimeSyncEvents`, `EventVisitor+ChainRegistry`) |
-| App-only events                       | `polkadot-app/Common/EventCenter/Events/` (`BackupStatusChanged`, `BalanceSyncState`, `SelectedCurrencyChanged`, `SelectedUsernameChanged`, `StackChainConfigChanged`) |
+| App-only events                       | `polkadot-app/Common/EventCenter/Events/` (`BackupStatusChanged`, `BalanceSyncState`, `SelectedCurrencyChanged`, `SelectedUsernameChanged`, `StackChainFactsChanged`) |
 | App-level visitor extension           | `polkadot-app/Common/EventCenter/AppEventVisiting.swift`            |
 
 ## Convention

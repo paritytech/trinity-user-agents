@@ -1,8 +1,8 @@
 //! Reads the native token and the address prefix of each of a stack's
 //! chains, and keeps them in the core database, where
-//! [`StackServices::chain_config`] reads them.
+//! [`StackServices::chain_facts`] reads them.
 //!
-//! [`StackServices::chain_config`]: super::StackServices::chain_config
+//! [`StackServices::chain_facts`]: super::StackServices::chain_facts
 
 use core::{future::Future, ops::ControlFlow, time::Duration};
 

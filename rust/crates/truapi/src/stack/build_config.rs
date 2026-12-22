@@ -31,8 +31,8 @@ pub struct BuildConfig {
 /// The ids a build's apps keep the stack's chains and payment asset under, by
 /// the chain's role in the descriptor.
 ///
-/// The apps keep them in their chain config and stored data. Empty without a
-/// build config, as for a stack its build ships no copy of.
+/// The apps keep them in their stored data. Empty without a build config, as
+/// for a stack its build ships no copy of.
 #[derive(Clone, Default)]
 pub struct AppIds {
 	chains: BTreeMap<String, String>,
@@ -40,8 +40,8 @@ pub struct AppIds {
 }
 
 impl AppIds {
-	/// The `assetId` the apps keep a chain's native token under in its entry,
-	/// which `paymentAssetIds` may not give the payment asset.
+	/// The `assetId` the apps keep a chain's native token under, which
+	/// `paymentAssetIds` may not give the payment asset.
 	pub const NATIVE_ASSET_ID: u32 = 0;
 
 	/// The chain ids `chains` and the payment asset ids `payment_asset`
@@ -77,7 +77,7 @@ impl AppIds {
 		&self.chains
 	}
 
-	/// The `assetId` of the payment asset in a chain's entry, from the
+	/// The `assetId` of the payment asset on a chain, from the
 	/// config's `paymentAssetIds`. The core writes the asset into the chain
 	/// config only under the ids listed here, as
 	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) says. None

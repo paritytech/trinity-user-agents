@@ -1,7 +1,7 @@
 //! What the core reads from each of a stack's chains, and where the core
-//! database keeps it for [`StackServices::chain_config`].
+//! database keeps it for [`StackServices::chain_facts`].
 //!
-//! [`StackServices::chain_config`]: super::StackServices::chain_config
+//! [`StackServices::chain_facts`]: super::StackServices::chain_facts
 
 use std::collections::BTreeMap;
 
