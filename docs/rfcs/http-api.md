@@ -1,0 +1,106 @@
+---
+title: "HTTP API"
+owner: "@pgherveou"
+status: draft
+---
+
+# RFC — HTTP API
+
+## Summary
+
+Rust builds HTTP requests and handles responses. The host executes each request through its platform HTTP client.
+
+## Motivation
+
+Features that need network access can share one host interface. Rust can change URLs, headers and retry rules
+without changing each host.
+
+## Vocabulary
+
+- **HTTP exchange.** One request and the response it receives, including a redirect or an error status.
+- **Response body.** Bytes the host makes available through the [file storage API’s byte
+  source](file-storage-api.md).
+
+## Approach
+
+### 1. Describe the request
+
+Rust supplies the method, absolute URL, headers, body and maximum response size. The host implements the following
+UniFFI interface.
+
+```rust
+/// Run one HTTP request on the host.
+#[uniffi::export(foreign)]
+#[async_trait::async_trait]
+pub trait HttpClient: Send + Sync {
+    /// Return all HTTP statuses, including redirects and errors.
+    /// Fail on transport errors or if the response exceeds the byte limit.
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HostRejection>;
+}
+
+/// HTTP request built by Rust.
+#[derive(uniffi::Record)]
+pub struct HttpRequest {
+    /// HTTP method, such as GET.
+    pub method: String,
+    /// Absolute URL, including any query parameters.
+    pub url: String,
+    /// Request headers in the order supplied by Rust.
+    pub headers: Vec<HttpHeader>,
+    /// Request bytes. Empty for a request without a body.
+    pub body: Vec<u8>,
+    /// Maximum response body size, even without a Content-Length header.
+    pub max_response_bytes: u64,
+}
+
+/// Preserve repeated headers as separate entries.
+#[derive(uniffi::Record)]
+pub struct HttpHeader {
+    /// Case-insensitive field name.
+    pub name: String,
+    /// One field value.
+    pub value: String,
+}
+
+/// Keep the response body readable until Rust releases it.
+#[derive(uniffi::Record)]
+pub struct HttpResponse {
+    /// HTTP status code, including redirects and errors.
+    pub status: u16,
+    /// Response headers, including repeated fields.
+    pub headers: Vec<HttpHeader>,
+    /// Absent for responses without a body.
+    pub body: Option<Arc<dyn ByteSource>>,
+}
+```
+
+### 2. Execute one request
+
+The host sends the request once and returns the status and headers. Rust decides whether to follow a redirect or
+retry. A response with status 404 or 500 is still an HTTP response. A timeout, connection failure or size limit
+violation fails the call.
+
+For example, [product code loading](product-code-loading-in-rust.md) requests a directory as a content-addressed
+archive (CAR). Rust sets `?format=car` and `Accept: application/vnd.ipld.car`.
+
+```rust
+// Ask the gateway for a CAR archive.
+let request: HttpRequest = gateway.archive_request(&archive_cid);
+let response: HttpResponse = http_client.send(request).await?;
+```
+
+### 3. Read the response
+
+The host enforces the byte limit as data arrives, even without a content length. It streams large bodies to
+temporary storage and discards partial data on failure or cancellation. Rust can read the body in ranges. The host
+releases temporary storage when Rust drops the last handle.
+
+## Trade-offs
+
+- Giving Rust control over redirects lets it check each destination. Each redirect adds a call across UniFFI.
+- Temporary files bound memory usage at the cost of disk space.
+
+## Open questions
+
+- Which timeout settings should the caller control?
+- Should requests share the host’s cookie store or use an isolated session?
