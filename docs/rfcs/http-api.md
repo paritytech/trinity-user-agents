@@ -36,8 +36,7 @@ request and the host sends it. Rust decides when to follow redirects or retry.
 
 ### 1. Describe the request
 
-Rust supplies the method, absolute URL, headers, body and maximum response size. The host implements the following
-UniFFI interface.
+The host implements this UniFFI interface.
 
 ```rust
 /// Run one HTTP request on the host.
@@ -60,6 +59,8 @@ pub struct HttpRequest {
     pub headers: Vec<HttpHeader>,
     /// Request bytes. Empty for a request without a body.
     pub body: Vec<u8>,
+    /// Total time allowed for one request, including connection and body transfer.
+    pub timeout: Duration,
     /// Maximum response body size, even without a Content-Length header.
     pub max_response_bytes: u64,
 }
@@ -87,8 +88,13 @@ pub struct HttpResponse {
 
 ### 2. Execute one request
 
-The host sends the request once and returns the status and headers. Rust decides whether to follow a redirect or
-retry. A response with status 404 or 500 is still an HTTP response. A timeout, connection failure or size limit
+Rust sets a positive timeout for each attempt. The host sends the request once and cancels it if the timeout
+expires before the last response byte arrives. Rust decides whether to retry or follow a redirect.
+
+The host disables automatic cookie handling. It sends only cookies Rust explicitly supplies and returns
+`Set-Cookie` headers without storing them. Requests share no cookie state with other requests or WebViews.
+
+A response with status 404 or 500 is still an HTTP response. A timeout, connection failure or size limit
 violation fails the call.
 
 For example, [product code loading](product-code-loading-in-rust.md) requests a directory as a content-addressed
@@ -110,8 +116,3 @@ releases temporary storage when Rust drops the last handle.
 
 - Giving Rust control over redirects lets it check each destination. Each redirect adds a call across UniFFI.
 - Temporary files bound memory usage at the cost of disk space.
-
-## Open questions
-
-- Which timeout settings should the caller control?
-- Should requests share the host’s cookie store or use an isolated session?

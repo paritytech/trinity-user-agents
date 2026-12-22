@@ -92,8 +92,9 @@ let revision: Revision = match cache.applied_revision(&worker_executable_id).awa
 If only the root record is missing, Rust caches it without changing the applied revision. A failed database
 read or invalid worker entrypoint stops the launch.
 
-Rust can use a configured worker URL or installed script only when dotNS confirms there is no published worker. A
-development SPA can load its configured URL directly and keeps its product identity.
+Rust can use a configured worker URL or installed script only when dotNS confirms there is no published worker.
+When the user selects a development SPA, Rust loads its URL under the same product ID. If the connection fails,
+the host shows the error and offers a retry. Switching to the published SPA requires an explicit user choice.
 
 ### 2. Load the archive
 
@@ -131,6 +132,10 @@ The host intercepts the WebView request and calls `resolve` on the SPA’s archi
 and whether the request is a main-frame navigation. For directory archives, a navigation to `/orders/42` can fall
 back to `index.html`. A missing script returns HTTP 404.
 
+For each request, Rust returns the original [byte source](file-storage-api.md#3-read-large-bodies-in-parts)
+from the host. This lets the host stream directly to the WebView without passing each chunk through Rust.
+The host releases the handle when the request finishes or is cancelled.
+
 ```rust
 /// Rust binds this handle to one archive until close or reload.
 #[uniffi::export]
@@ -153,7 +158,7 @@ pub struct ProductResource {
     /// Media type Rust selected for the resolved file.
     pub mime: String,
     /// The file stays readable while the host holds this handle.
-    pub file: Arc<dyn ByteSource>,
+    pub file: FileBody,
 }
 ```
 
@@ -168,20 +173,17 @@ A failed refresh leaves the applied revision intact.
 #### Apply the revision
 
 After host approval, Rust replaces the executable manifest and CID in one SQLite transaction. Until it commits,
-new launches use the previous pair. Running SPAs and workers keep their archive handles. Rust removes an archive
-once no applied or pending revision, open handle or unfinished read needs it.
+new launches use the previous pair. Running SPAs and workers keep their archive handles.
+
+When a legacy SPA and worker share one archive under the product’s base name, one approval covers both.
+The worker can [reload](core-owned-worker-management.md#replacement-and-recovery) with the approved revision
+while the SPA keeps its previous handle.
+
+Rust removes an archive once no applied or pending revision, open handle or unfinished read needs it.
 
 ## Trade-offs
 
 - Keeping an old revision readable costs disk space. Reopening the latest archive on every request risks mixing
   versions.
-- Returning content through the native bindings can add copies. Returning file paths would require each host to
-  enforce path restrictions.
-
-## Open questions
-
-- If a legacy SPA and worker share an archive, must the worker wait for the last SPA instance to close before
-  switching revisions?
-- Can hosts stream large assets efficiently through the file handle?
-- When a user has explicitly selected a development SPA, should a failed connection show an error or offer to
-  reopen the published SPA?
+- A file handle keeps the selected file open for the duration of a request. The host must release it even
+  when the WebView cancels the request.
