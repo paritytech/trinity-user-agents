@@ -31,12 +31,7 @@ directly.
 The host asks Rust for an SPA or worker. Rust chooses the files. The host implements the [file storage
 API](file-storage-api.md) and [HTTP API](http-api.md).
 
-1. **Load the manifest.** Read the product’s root record and the executable record for the requested SPA or
-   worker. Select the archive CID.
-2. **Load the archive.** Reuse the local archive or fetch it from Bulletin. On first launch, save the manifest and
-   CID.
-3. **Check for updates and refresh.** Prepare any new revision in the background. Apply it to future launches once
-   the host accepts it.
+![Rust resolves the manifest and CID, reuses or downloads the archive, and applies approved updates to future launches.](assets/product-code-loading-in-rust/sequence.svg)
 
 ### 1. Load the manifest
 
@@ -45,7 +40,8 @@ Rust loads the product manifest for `shop.dot`. An SPA or worker needs two [dotN
 - **Root manifest.** The `manifest` record at `shop.dot` contains the schema version, display name, description,
   icon and optional trust grants. Its CID identifies the icon.
 - **SPA or worker manifest.** Rust reads the `executable` record at `app.shop.dot` for the SPA or
-  `worker.shop.dot` for the worker. The worker manifest names its entry module.
+  `worker.shop.dot` for the worker. The worker’s `entrypoint` names the first file to run inside the
+  archive, such as `index.js`.
 
 Here’s how Rust resolves the product manifest for the worker.
 
@@ -80,8 +76,8 @@ development SPA can load its configured URL directly and keeps its product ident
 #### Read the saved CID
 
 The **applied CID** in core storage identifies the archive Rust uses for new launches of an SPA or worker. The
-**published CID** identifies the latest archive on dotNS. While an update awaits approval, new launches still use
-the previous archive.
+**published CID** identifies the latest archive in the executable’s separate `contenthash` record on dotNS.
+While an update awaits approval, new launches still use the previous archive.
 
 ```rust
 // Select the archive for this worker.
@@ -101,11 +97,13 @@ Rust reuses an archive if its CID has a valid file index. Concurrent launches sh
 
 #### Download and unpack a missing archive
 
-Rust requests the archive by CID from the configured IPFS gateway. For a directory, it asks the gateway for a
-content-addressed archive (CAR).
+Rust requests the archive by CID from the configured IPFS gateway. For a directory, it requests a
+[CAR v1 archive](https://ipld.io/specs/transport/car/carv1/). Rust starts at the selected root CID, verifies
+each block against its CID and follows [UnixFS](https://specs.ipfs.tech/unixfs/) links to reconstruct the files.
 
-Rust verifies the archive against the CID and checks each path before unpacking. It writes the index last, so an
-interrupted download cannot count as a cache hit.
+Rust rejects the archive if any file has an absolute path or a path that escapes the archive directory, such as
+`../other-product/index.js`. It checks each path before writing the file and writes the index last so an
+incomplete archive cannot count as a cache hit.
 
 #### Save the first revision
 
