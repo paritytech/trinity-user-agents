@@ -2,19 +2,8 @@ import Foundation
 import TrUAPIHost
 @testable import polkadot_app
 
-/// Reports fixed stack services, or none.
-final class StubStackServices: StackServicesStoreProtocol, @unchecked Sendable {
-    private let current: StackServices?
-
-    init(_ current: StackServices? = .stub) {
-        self.current = current
-    }
-
-    func services() -> StackServices? { current }
-}
-
-extension StackServices {
-    static let stub = StackServices(
+extension LaunchedServices {
+    static let stub = try! LaunchedServices(StackServices(
         chains: [],
         hopNodes: [],
         dub: "https://dub.example.com/",
@@ -25,5 +14,5 @@ extension StackServices {
         accountDataStore: nil,
         coinageInstance: 0,
         paymentAsset: nil
-    )
+    ))
 }
