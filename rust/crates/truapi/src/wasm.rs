@@ -1224,8 +1224,7 @@ impl WasmPairingHostRuntime {
 	}
 
 	/// Whether the host grants `productId` every `RemotePermission` without
-	/// prompting, under an id this host's stack serves: a privileged product,
-	/// or a funding provider the host lists, while it lists it.
+	/// prompting: a privileged product under an id this host's stack serves.
 	///
 	/// Trusted products bypass recorded remote permissions and their prompts.
 	/// Hosts mediating product network access can use this check before
@@ -1518,8 +1517,7 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// Whether the host grants `productId` every `RemotePermission` without
-	/// prompting, under an id this host's stack serves: a privileged product,
-	/// or a funding provider the host lists, while it lists it.
+	/// prompting: a privileged product under an id this host's stack serves.
 	///
 	/// Trusted products bypass recorded remote permissions and their prompts.
 	/// Hosts mediating product network access can use this check before

@@ -9,8 +9,8 @@ use crate::{ProductId, ProductIdError};
 /// Each is a dotNS label reserved for it on every network, so `peopl.dot` and
 /// `peopl.paseo` are the same privileged product. A privileged product gets
 /// every remote permission without a prompt; device permissions still need the
-/// OS grant. A funding provider the host lists gets the remote permissions
-/// alone, and nothing else a privileged product has.
+/// OS grant. A funding provider the host offers gets chain submission and
+/// exact hosts alone, and nothing else a privileged product has.
 ///
 /// Parses from its label, the whole dotNS name without a TLD.
 #[derive(
