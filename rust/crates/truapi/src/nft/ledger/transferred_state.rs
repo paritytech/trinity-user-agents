@@ -11,7 +11,7 @@ use crate::{
 	nft::{
 		dao,
 		handoff::HandoffTag,
-		item::derive_keyed_slots,
+		item::{derive_keyed_slots, pair_slots_with_keys},
 		keys::{ItemIndex, ItemKey, ItemKeyDeriver, ItemSlot},
 		operation::nft_domain,
 		purse::{PurseId, PurseRecord},
@@ -59,6 +59,7 @@ pub struct TransferredHandoff {
 }
 
 /// Why the state for another phone was not read.
+#[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum ReadTransferError {
 	/// This installation is not handing over, so purses can still change.
@@ -70,6 +71,7 @@ pub enum ReadTransferError {
 }
 
 /// Why received state was not stored. Nothing of it was.
+#[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyTransferError {
 	/// Deriving the received keys failed, for example without a session.
@@ -128,9 +130,7 @@ impl NftLedger {
 	/// wait for the purses to be ready, because the user is told before the
 	/// handover.
 	pub async fn count_moves_in_flight(&self) -> Result<u32, DbError> {
-		self.db
-			.read(|conn| dao::count_live_transactions(conn, &nft_domain()))
-			.await
+		self.db.read(|conn| dao::count_live_transactions(conn, &nft_domain())).await
 	}
 }
 
@@ -189,7 +189,8 @@ fn derive_slot_ranges(
 	for SlotRange { purse, installation, indices } in ranges {
 		let derived = keys.derive_item_key_range(purse, installation, indices.clone())?;
 		let slot = |index| ItemSlot { purse, installation, index: ItemIndex(index) };
-		items.extend(indices.map(slot).zip(derived));
+		let slots = indices.map(slot).collect();
+		items.extend(pair_slots_with_keys(slots, derived)?);
 	}
 	Ok(items)
 }

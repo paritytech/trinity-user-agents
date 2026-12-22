@@ -27,9 +27,8 @@ use crate::{
 	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
-	installation::{
-		InstallationId, InstallationProvider, InstallationStatus, InstallationStatusFeed,
-	},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	installation_status_feed::InstallationStatusFeed,
 	time::{RealTimer, Timer, retry},
 };
 

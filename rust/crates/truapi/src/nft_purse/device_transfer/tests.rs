@@ -28,8 +28,7 @@ fn phone(installation_byte: u8) -> Phone {
 	let (dir, db) = open_temporary_core_db();
 	let id = InstallationId([installation_byte; 32]);
 	let installation = Arc::new(TestInstallation::active(id));
-	let deps =
-		NftLedgerDeps { installation: installation.clone(), ..test_ledger_deps(db.clone()) };
+	let deps = NftLedgerDeps { installation: installation.clone(), ..test_ledger_deps(db.clone()) };
 	let purses = NftPurses { ledger: NftLedger::new(deps), ..test_purses(db) };
 	Phone { _dir: dir, purses, installation }
 }
@@ -50,8 +49,7 @@ impl Phone {
 	}
 
 	fn watched_keys(&self) -> Vec<ItemKey> {
-		let mut keys =
-			block_on(self.purses.ledger.observe_item_keys().next()).unwrap().unwrap();
+		let mut keys = block_on(self.purses.ledger.observe_item_keys().next()).unwrap().unwrap();
 		keys.sort();
 		keys
 	}
@@ -67,8 +65,9 @@ fn used_phone() -> Phone {
 	let items = phone.allocate_held(purse, 3);
 	let receive_key = X25519PrivateKey::from([3; 32]).public_key().0;
 	let to = NftPurseChequeDestination::Ephemeral(NftPurseReceiveKey(receive_key));
-	let prepared = phone.purses.prepare_cheque(&product, purse, &to, [items[1]].into());
-	block_on(block_on(prepared).unwrap().create(1_700_000_000_000)).unwrap();
+	let prepared =
+		block_on(phone.purses.prepare_cheque(&product, purse, &to, [items[1]].into())).unwrap();
+	block_on(prepared.create(1_700_000_000_000)).unwrap();
 	phone
 }
 
@@ -109,15 +108,17 @@ fn storing_a_batch_twice_changes_nothing() {
 	assert_eq!(new.exported(), batch);
 }
 
-/// One bad cheque must not cost the others, nor the handoffs that keep given
-/// away items from being spent.
+/// The other cheques, and the handoffs that keep given away items from being
+/// spent, are stored even when one cheque is broken.
 #[test]
 fn a_cheque_that_does_not_decode_is_skipped_and_the_rest_is_stored() {
 	let batch = used_phone().exported();
 	let new = receiving_phone();
 	let broken = TransferredCheque { cheque: vec![0xff], ..batch.cheques[0].clone() };
-	let with_broken =
-		NftTransferBatch { cheques: [vec![broken], batch.cheques.clone()].concat(), ..batch.clone() };
+	let with_broken = NftTransferBatch {
+		cheques: [vec![broken], batch.cheques.clone()].concat(),
+		..batch.clone()
+	};
 
 	block_on(new.purses.apply_transfer_batch(with_broken)).unwrap();
 
@@ -146,4 +147,18 @@ fn a_batch_split_over_several_messages_is_stored_whole() {
 	block_on(new.purses.apply_transfer_batch(cheques)).unwrap();
 
 	assert_eq!(new.exported(), batch);
+}
+
+/// The data comes from another phone, and a panic would end the app on every
+/// retry instead of failing the import.
+#[test]
+fn a_revision_the_database_cannot_hold_is_an_error() {
+	let mut batch = used_phone().exported();
+	let revision = batch.ledger.handoffs[0].revision.as_mut().unwrap();
+	revision.state_nonce = u64::MAX;
+	let new = receiving_phone();
+
+	let stored = block_on(new.purses.apply_transfer_batch(batch));
+
+	std::assert_matches!(stored, Err(ApplyTransferError::Db(_)));
 }

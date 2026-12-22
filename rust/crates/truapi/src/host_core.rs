@@ -37,16 +37,6 @@ use truapi::{
 	versioned::{FromLatest, IntoLatest},
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{
-	device_transfer::{
-		CoreDeviceTransferBatch, CoreDeviceTransferEntityKey, DeviceTransferError, apply_core_data,
-		export_core_data,
-	},
-	installation::InstallationStatus,
-	nft::ReadTransferError,
-	nft_purse::NftPurses,
-};
 use crate::{
 	Spawner, WorkerExecution,
 	frame::ProtocolMessage,
@@ -62,6 +52,16 @@ use crate::{
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
 	truapi_core::TrUApiCore,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+	device_transfer::{
+		CoreDeviceTransferBatch, CoreDeviceTransferEntityKey, DeviceTransferError, apply_core_data,
+		export_core_data,
+	},
+	installation::InstallationStatus,
+	nft::ReadTransferError,
+	nft_purse::NftPurses,
 };
 
 /// Outgoing frame sink owned by a host adapter.
@@ -1264,7 +1264,7 @@ impl HostRuntime<SigningHost> {
 		&self,
 		key: CoreDeviceTransferEntityKey,
 	) -> Result<CoreDeviceTransferBatch, DeviceTransferError> {
-		let (status, purses) = self.device_transfer_source()?;
+		let (status, purses) = self.installation_status_and_purses()?;
 		export_core_data(status, &purses, key).await
 	}
 
@@ -1277,7 +1277,7 @@ impl HostRuntime<SigningHost> {
 		&self,
 		batch: CoreDeviceTransferBatch,
 	) -> Result<(), DeviceTransferError> {
-		let (status, purses) = self.device_transfer_source()?;
+		let (status, purses) = self.installation_status_and_purses()?;
 		apply_core_data(status, &purses, batch).await
 	}
 
@@ -1285,14 +1285,13 @@ impl HostRuntime<SigningHost> {
 	/// device transfer does not carry.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn nft_moves_in_flight(&self) -> Result<u32, DeviceTransferError> {
-		let (_, purses) = self.device_transfer_source()?;
+		let (_, purses) = self.installation_status_and_purses()?;
 		Ok(purses.count_moves_in_flight().await.map_err(ReadTransferError::from)?)
 	}
 
-	/// The status of this installation and the NFT purses a device transfer
-	/// reads and writes.
+	/// The status of this installation and its NFT purses.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn device_transfer_source(
+	fn installation_status_and_purses(
 		&self,
 	) -> Result<(InstallationStatus, NftPurses), DeviceTransferError> {
 		let installation = self.services.installation_provider();

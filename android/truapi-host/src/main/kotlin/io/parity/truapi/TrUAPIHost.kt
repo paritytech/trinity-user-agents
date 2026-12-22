@@ -1834,9 +1834,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     /**
      * Report whether this phone is the user's active installation, on every
-     * change after `HostRuntimeConfig.installationStatus`. NFT purses open
-     * only while it is, and a phone that was not scans the user's other
-     * installations for NFTs again once it is.
+     * change after `HostRuntimeConfig.installationStatus`. NFT purses
+     * are available only while it is. When it becomes the active one again,
+     * the core scans the user's other installations again.
      */
     fun notifyInstallationStatusChanged(status: InstallationStatus) =
         inner.notifyInstallationStatusChanged(status)

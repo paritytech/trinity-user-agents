@@ -28,10 +28,7 @@ const MAX_EMPTY_PURSES: NonZeroU32 = NonZeroU32::new(10).expect("10 is not zero"
 /// hold nothing.
 pub fn recovery_passes(recorded: Vec<PurseId>) -> [PurseScanPass<PurseId>; 2] {
 	[
-		PurseScanPass {
-			purse_ids: Arc::new(ListedPurseIds::new(recorded)),
-			stop_after_gap: None,
-		},
+		PurseScanPass { purse_ids: Arc::new(ListedPurseIds::new(recorded)), stop_after_gap: None },
 		PurseScanPass {
 			purse_ids: Arc::new(SequentialPurseIds::new(0..PurseId::MAIN.0)),
 			stop_after_gap: Some(MAX_EMPTY_PURSES),

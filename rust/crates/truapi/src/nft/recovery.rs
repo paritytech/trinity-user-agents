@@ -24,8 +24,8 @@ use futures::{
 use subxt::utils::H256;
 use truapi::latest::GenericError;
 
-pub use self::{asset_hub::AssetHubRecoveryChain, recovered_purses::recovery_scan_config};
 use self::recovered_purses::{NftScannedPurses, recovery_passes};
+pub use self::{asset_hub::AssetHubRecoveryChain, recovered_purses::recovery_scan_config};
 use super::{HeldItem, ItemKey, ItemKeyDeriver, dao};
 use crate::{
 	BackgroundTask, Spawner,
@@ -142,7 +142,7 @@ impl NftRecovery {
 		if is_inactive(&deps.installation.current_status()) &&
 			let Err(error) = require_new_scans(&db).await
 		{
-			tracing::warn!(%error, "the need for a new NFT scan is not saved yet, retrying");
+			warn_new_scans_not_saved(&error);
 		}
 		let spawner = deps.spawner.clone();
 		let following = spawner.create_task(recover_while_active(deps));
@@ -157,8 +157,8 @@ impl NftRecovery {
 	/// Whether recovery has read the installation registry and finished every
 	/// installation it found there, now and after each change.
 	///
-	/// It is not finished again once an installation is registered later, or
-	/// once every installation needs a new scan, until a run scans them. A
+	/// It becomes unfinished again when an installation is registered later, or
+	/// when every installation needs a new scan. The next run finishes it. A
 	/// purse created at an id an earlier purse is recreated at would take over
 	/// that purse's NFTs, because an item's purse is also the purse its key is
 	/// derived under.
@@ -190,6 +190,10 @@ fn is_inactive(status: &InstallationStatus) -> bool {
 /// one as finished again when it starts.
 async fn require_new_scans(db: &Db) -> Result<(), DbError> {
 	db.write(dao::mark_all_recoveries_pending).await
+}
+
+fn warn_new_scans_not_saved(error: &DbError) {
+	tracing::warn!(%error, "the need for a new NFT scan is not saved yet, retrying");
 }
 
 /// One change of what a recovery run depends on.
@@ -253,7 +257,7 @@ async fn require_new_scans_until_saved(db: &Db) {
 			saved.map_or_else(ControlFlow::Continue, ControlFlow::Break)
 		},
 		|error| {
-			tracing::warn!(%error, "the need for a new NFT scan is not saved yet, retrying");
+			warn_new_scans_not_saved(&error);
 			pauses.next_pause()
 		},
 	)

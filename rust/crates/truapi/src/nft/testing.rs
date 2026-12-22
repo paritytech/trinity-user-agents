@@ -29,9 +29,8 @@ use crate::{
 	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::{root_entropy::RootEntropy, session::SessionState},
-	installation::{
-		InstallationId, InstallationProvider, InstallationStatus, InstallationStatusFeed,
-	},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	installation_status_feed::InstallationStatusFeed,
 	pgas_claims::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims, with_pgas_claims,
 	},

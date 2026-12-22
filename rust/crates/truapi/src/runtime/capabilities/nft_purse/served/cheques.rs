@@ -144,9 +144,14 @@ async fn refund_confirmation_info(
 	id: &latest::NftPurseChequeId,
 ) -> Result<Drain, CallError<latest::HostNftPurseRefundError>> {
 	let drain = purses.refund_drain(depositor, id).await.map_err(refund_refusal)?;
-	let owner = purses.owner_of(drain.from).await.map_err(owner_lookup_failure)?.ok_or_else(|| {
-		host_failure(format!("purse {} of a deposit does not exist", drain.from.0))
-	})?;
+	let owner =
+		purses
+			.owner_of(drain.from)
+			.await
+			.map_err(owner_lookup_failure)?
+			.ok_or_else(|| {
+				host_failure(format!("purse {} of a deposit does not exist", drain.from.0))
+			})?;
 	let item_count = u32::try_from(drain.item_count).map_err(host_failure)?;
 	let destination = NftPurseDrainDestination::Refund;
 	Ok(Drain { from: drain.from, owner, item_count, destination })

@@ -557,17 +557,13 @@ fn the_runtime_sink_drops_an_event_for_a_host_that_has_gone() {
 
 /// A host runtime whose installation is `status`.
 fn host_with_status(status: InstallationStatus) -> Arc<NativeTrUApiHostRuntime> {
-	let config =
-		HostRuntimeConfig { installation_status: status, ..native_host_runtime_config() };
+	let config = HostRuntimeConfig { installation_status: status, ..native_host_runtime_config() };
 	native_host_runtime(Arc::new(EventCallbacks::new()), config)
 }
 
 fn empty_nft_batch() -> CoreDeviceTransferBatch {
-	let ledger = crate::nft::TransferredLedger {
-		purses: vec![],
-		highest_indices: vec![],
-		handoffs: vec![],
-	};
+	let ledger =
+		crate::nft::TransferredLedger { purses: vec![], highest_indices: vec![], handoffs: vec![] };
 	CoreDeviceTransferBatch::Nft(crate::nft_purse::NftTransferBatch { ledger, cheques: vec![] })
 }
 
@@ -597,8 +593,7 @@ fn core_data_is_exported_only_while_handing_over() {
 #[test]
 fn core_data_is_not_applied_on_a_phone_that_is_active_or_handing_over() {
 	let host = host_with_status(InstallationStatus::Active);
-	let apply =
-		|| futures::executor::block_on(host.apply_device_transfer_data(empty_nft_batch()));
+	let apply = || futures::executor::block_on(host.apply_device_transfer_data(empty_nft_batch()));
 
 	let while_active = apply();
 	host.notify_installation_status_changed(InstallationStatus::HandingOver);

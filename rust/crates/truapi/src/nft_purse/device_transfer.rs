@@ -13,8 +13,8 @@ use crate::{
 
 /// The NFT purses of one phone, or a part of them, on their way to another.
 ///
-/// A host may split it over several batches. A purse has to arrive before, or
-/// in the same batch as, what names it.
+/// A host may split it over several batches. A purse has to arrive before the
+/// indices and cheques that refer to it, or in the same batch.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct NftTransferBatch {
 	/// Purses, how far their keys go, and what was handed off.
@@ -56,8 +56,8 @@ impl NftPurses {
 	/// unless this installation is handing over.
 	pub async fn transfer_batch(&self) -> Result<NftTransferBatch, ReadTransferError> {
 		let ledger = self.ledger.transferred_state().await?;
-		// No cheque can commit after the ledger was read, because a handover
-		// refuses every handoff.
+		// While the handover lasts, no cheque can commit after the ledger was
+		// read. When it ends early, the phones drop this batch.
 		let cheques = self.db.read(dao::transferred_cheques).await?;
 		Ok(NftTransferBatch { ledger, cheques })
 	}
@@ -66,29 +66,16 @@ impl NftPurses {
 	/// same batch again changes nothing. A cheque that does not decode is
 	/// logged and skipped.
 	///
-	/// The cheques follow in a write of their own, so a cheque that cannot be
-	/// stored never costs the handoffs that keep its items from being spent.
+	/// The cheques follow in a write of their own, so the handoffs stay stored
+	/// when a cheque cannot be.
 	pub async fn apply_transfer_batch(
 		&self,
 		batch: NftTransferBatch,
 	) -> Result<(), ApplyTransferError> {
 		self.ledger.apply_transferred_state(batch.ledger).await?;
 		let cheques = decode_cheques(batch.cheques);
-		Ok(self.insert_missing_cheques(cheques).await?)
-	}
-
-	/// Records each of `cheques` its creator has no cheque with the same id of.
-	async fn insert_missing_cheques(
-		&self,
-		cheques: Vec<(ProductId, NftPurseChequeRecord)>,
-	) -> Result<(), DbError> {
-		self.db
-			.write(move |tx| {
-				cheques
-					.iter()
-					.try_for_each(|(creator, record)| dao::insert_missing_cheque(tx, creator, record))
-			})
-			.await
+		let stored = self.db.write(move |tx| dao::insert_missing_cheques(tx, &cheques));
+		Ok(stored.await?)
 	}
 
 	/// How many moves of NFTs are waiting to be sent or not final yet.

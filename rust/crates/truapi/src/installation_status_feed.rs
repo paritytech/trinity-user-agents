@@ -8,7 +8,7 @@ use futures::{
 	stream::{self, BoxStream},
 };
 
-use super::InstallationStatus;
+use crate::installation::InstallationStatus;
 
 /// Holds the status the host reported last and passes every change on.
 pub struct InstallationStatusFeed(Mutex<FeedState>);

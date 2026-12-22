@@ -2,13 +2,9 @@
 //! whether it is the user's active one, and the trait the host provides both
 //! through.
 
-mod status_feed;
-
 use futures::stream::BoxStream;
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::GenericError;
-
-pub use status_feed::InstallationStatusFeed;
 
 /// The id of this app installation, which keys are derived under. Recovery
 /// can find it because the host registers it before handing it out.

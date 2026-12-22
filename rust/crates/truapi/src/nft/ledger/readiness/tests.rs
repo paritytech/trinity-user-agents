@@ -12,6 +12,7 @@ use truapi::latest::GenericError;
 use super::*;
 use crate::{
 	durable::DurableTxId,
+	host_logic::session::SessionInfo,
 	installation::InstallationId,
 	nft::{
 		HandoffRequest, HandoffTag, ImportRequest, ItemKey, NftLedgerDeps, OperationKey,
@@ -45,13 +46,10 @@ fn used_purse() -> UsedPurse {
 	let ledger = test_ledger(db.clone());
 	block_on(ledger.create_purse("tickets".to_owned(), PurseTag::default())).unwrap();
 	let mut idle = allocate_held_items(&ledger, PURSE, 3);
-	let handed_off = HandoffRequest {
-		from: PURSE,
-		keys: [idle.remove(2)].into(),
-		tag: handoff_tag(),
-	};
+	let handed_off =
+		HandoffRequest { from: PURSE, keys: [idle.remove(2)].into(), tag: handoff_tag() };
 	block_on(ledger.hand_off(handed_off, |_| Ok::<_, GenericError>(()), |_, _| Ok(()))).unwrap();
-	block_on(ledger.start_imports(import_of(0, operation(1)))).unwrap();
+	block_on(ledger.start_imports(import_request(0, operation(1)))).unwrap();
 	finalize_transfer(&db, DurableTxId(1));
 	let landed = stored_transfer_params(&db)[0].destination;
 	block_on(ledger.record_holdings(vec![(landed, Some(unmoved_holding(200)))])).unwrap();
@@ -66,7 +64,7 @@ fn operation(byte: u8) -> OperationKey {
 	OperationKey::new(b"product", [byte; 32])
 }
 
-fn import_of(key_index: u32, operation: OperationKey) -> ImportRequest {
+fn import_request(key_index: u32, operation: OperationKey) -> ImportRequest {
 	let items = vec![unhinted_item(imported_test_key(key_index))];
 	ImportRequest { operation, into: PURSE, items }
 }
@@ -100,13 +98,10 @@ fn writes<'a>(ledger: &'a NftLedger, purse: &UsedPurse) -> Vec<NamedCall<'a>> {
 		named("create_purse", ledger.create_purse("new".to_owned(), PurseTag::default())),
 		named("allocate_items", ledger.allocate_items(PURSE, NonZeroU32::MIN)),
 		named("start_transfers", ledger.start_transfers(transfer)),
-		named("start_imports", ledger.start_imports(import_of(1, operation(5)))),
+		named("start_imports", ledger.start_imports(import_request(1, operation(5)))),
 		named("start_reclaims", ledger.start_reclaims(reclaim)),
 		named("start_returns", ledger.start_returns(refund)),
-		named(
-			"hand_off",
-			ledger.hand_off(handoff, |_| Ok::<_, GenericError>(()), |_, _| Ok(())),
-		),
+		named("hand_off", ledger.hand_off(handoff, |_| Ok::<_, GenericError>(()), |_, _| Ok(()))),
 	]
 }
 
@@ -175,7 +170,7 @@ impl InstallationProvider for HandsOverAfterWait {
 	}
 
 	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
-		stream::once(ready(InstallationStatus::Active)).boxed()
+		stream::once(future::ready(InstallationStatus::Active)).boxed()
 	}
 }
 
@@ -195,10 +190,9 @@ fn a_write_whose_installation_stops_being_active_after_its_wait_is_refused() {
 	}
 }
 
-/// Without this a call would wait for a recovery that cannot run, or continue
-/// with the purses of the user who signed in next.
-#[tokio::test]
-async fn a_wait_ends_with_the_session_it_started_in() {
+/// How a wait that starts during a handover ends when the session becomes
+/// `session` and the handover then ends.
+async fn wait_across_session_change(session: SessionInfo) -> Result<(), SessionEnded> {
 	let (_dir, db) = open_temporary_core_db();
 	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
 	installation.report(InstallationStatus::HandingOver);
@@ -208,33 +202,39 @@ async fn a_wait_ends_with_the_session_it_started_in() {
 	let mut waiting = pin!(ledger.wait_until_purses_ready());
 	assert!(waiting.as_mut().now_or_never().is_none());
 
-	session_state.set_session(crate::host_logic::session::SessionInfo {
-		public_key: [0x99; 32],
-		..session_info()
-	});
+	session_state.set_session(session);
 	installation.report(InstallationStatus::Active);
 
-	std::assert_matches!(waiting.await, Err(SessionEnded));
+	waiting.await
+}
+
+/// Without this a call would wait for a recovery that cannot run, or continue
+/// with the purses of the user who signed in next.
+#[tokio::test]
+async fn a_wait_ends_with_the_session_it_started_in() {
+	let another_user = SessionInfo { public_key: [0x99; 32], ..session_info() };
+
+	std::assert_matches!(wait_across_session_change(another_user).await, Err(SessionEnded));
 }
 
 /// The dotNS lookup can find the username at any time, which must not fail
 /// the calls of a user who is still signed in.
 #[tokio::test]
 async fn a_username_found_during_a_wait_does_not_end_it() {
-	let (_dir, db) = open_temporary_core_db();
-	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
-	installation.report(InstallationStatus::HandingOver);
-	let deps = NftLedgerDeps { installation: installation.clone(), ..test_ledger_deps(db) };
-	let session_state = deps.session_state.clone();
-	let ledger = NftLedger::new(deps);
-	let mut waiting = pin!(ledger.wait_until_purses_ready());
-	assert!(waiting.as_mut().now_or_never().is_none());
+	let renamed = SessionInfo { lite_username: Some("renamed".to_owned()), ..session_info() };
 
-	session_state.set_session(crate::host_logic::session::SessionInfo {
-		lite_username: Some("renamed".to_owned()),
-		..session_info()
-	});
-	installation.report(InstallationStatus::Active);
+	std::assert_matches!(wait_across_session_change(renamed).await, Ok(()));
+}
 
-	std::assert_matches!(waiting.await, Ok(()));
+/// A provider may end its stream once its status can no longer change. An
+/// inactive installation that never becomes active must not count as ready.
+#[tokio::test]
+async fn an_inactive_status_that_can_no_longer_change_is_never_ready() {
+	let inactive = InstallationStatus::Inactive { active: None };
+	let statuses = stream::once(future::ready(inactive)).boxed();
+	let recovered = stream::once(future::ready(true)).boxed();
+
+	let waited = wait_until_active_and_recovered(statuses, recovered);
+
+	assert!(tokio::time::timeout(IDLE_WATCH, waited).await.is_err());
 }

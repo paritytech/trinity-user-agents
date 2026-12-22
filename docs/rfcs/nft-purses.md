@@ -723,8 +723,9 @@ The host's only obligation during backup recovery is to recover all assets. In a
 - The host MAY recover the cheque records `list_cheques` returns. A cheque whose record is not recovered is no longer
   listed.
 
-A host SHOULD hold every purse call back until recovery has finished, so a product never sees part of its purses. A
-held call ends with `Denied` when the user signs out.
+A host SHOULD hold every call that reads or changes purses back until recovery has finished, so a product never sees
+part of its purses. A held call ends with `Denied` when the user signs out. `static_receive_key` and
+`listen_payment_inbox` touch no purse, so they do not wait.
 
 ### Device transfer
 
@@ -737,7 +738,8 @@ A device transfer moves the user's purses to a new phone while the old one is at
 
 It does not send the secrets of one-time receive keys or the history of operations. A cheque sent to a receive key of
 the old phone cannot be deposited on the new one, and an operation started on the old phone cannot be observed or
-refunded there.
+refunded there. A move that is not final yet still settles, but the new phone does not know of it, so the host SHOULD warn
+the user about such moves before the transfer.
 
 Purses belong to one active phone at a time:
 

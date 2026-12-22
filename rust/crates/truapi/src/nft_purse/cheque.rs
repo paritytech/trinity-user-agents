@@ -20,8 +20,8 @@ use crate::{
 	host_logic::x25519_seal::{SealError, SealedBox, X25519PrivateKey},
 	nft::{
 		HandedOffItem, HandoffError, HandoffRequest, HandoffTag, ImportedItem, ImportedItemKey,
-		ItemKey, ItemSecret, LedgerReadError, NftLedger, OperationKey, PurseId, ReclaimRequest, RevokeDetectionHint,
-		StartOperationError,
+		ItemKey, ItemSecret, LedgerReadError, NftLedger, OperationKey, PurseId, ReclaimRequest,
+		RevokeDetectionHint, StartOperationError,
 	},
 	platform::ProductId,
 };

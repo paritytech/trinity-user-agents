@@ -16,8 +16,12 @@ use crate::{
 	store::DbError,
 };
 
-const PURSES_EXCEPT_MAIN: &str =
-	"SELECT id, name, tag FROM nft_purse WHERE id != :main ORDER BY id";
+const PURSES_EXCEPT_MAIN: &str = r#"
+	SELECT id, name, tag
+	FROM nft_purse
+	WHERE id != :main
+	ORDER BY id
+"#;
 
 /// Every purse but the main one, which every phone has.
 pub fn purses_except_main(conn: &Connection) -> Result<Vec<PurseRecord>, DbError> {
@@ -56,7 +60,7 @@ const HANDOFFS: &str = r#"
 	ORDER BY spent.rowid
 "#;
 
-/// Every item handed off, in the order they were.
+/// Every handed-off item, oldest handoff first.
 pub fn handoffs(conn: &Connection) -> Result<Vec<TransferredHandoff>, DbError> {
 	let mut statement = conn.prepare_cached(HANDOFFS)?;
 	let rows = statement.query_map([], transferred_handoff)?;
@@ -78,10 +82,7 @@ const UPSERT_RECEIVED_PURSE: &str = r#"
 
 /// Records each of `purses`. A purse already at its id takes the received
 /// name and owner, unless the received one has no owner.
-pub fn upsert_received_purses(
-	tx: &Transaction<'_>,
-	purses: &[PurseRecord],
-) -> Result<(), DbError> {
+pub fn upsert_received_purses(tx: &Transaction<'_>, purses: &[PurseRecord]) -> Result<(), DbError> {
 	let mut statement = tx.prepare_cached(UPSERT_RECEIVED_PURSE)?;
 	for purse in purses {
 		let PurseRecord { id, name, tag } = purse;
@@ -128,7 +129,10 @@ pub fn insert_missing_handoff(
 }
 
 const LIVE_TRANSACTION_COUNT: &str = concatcp!(
-	"SELECT COUNT(*) FROM durable_tx WHERE domain = :domain AND status IN ",
+	r#"
+	SELECT COUNT(*)
+	FROM durable_tx
+	WHERE domain = :domain AND status IN "#,
 	LIVE_STATUSES
 );
 

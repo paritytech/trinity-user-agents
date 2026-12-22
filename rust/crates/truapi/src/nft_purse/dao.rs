@@ -1,7 +1,7 @@
 //! Queries over the tables Layer 2 of NFT purses owns.
 
-use parity_scale_codec::{Decode, DecodeAll, Encode};
 use const_format::concatcp;
+use parity_scale_codec::{Decode, DecodeAll, Encode};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Type};
 use truapi::latest::{NftPurseChequeRecord, NftPurseId, NftPurseReceiveKey};
 
@@ -65,14 +65,15 @@ pub fn insert_cheque(
 const INSERT_MISSING_CHEQUE: &str =
 	concatcp!(INSERT_CHEQUE, " ON CONFLICT (creator, id) DO NOTHING");
 
-/// Records that `creator` made the cheque of `record`, unless a cheque of
-/// `creator` with the same id is recorded already.
-pub fn insert_missing_cheque(
+/// Records each cheque with its creator, unless the creator already has one
+/// with the same id.
+pub fn insert_missing_cheques(
 	tx: &Transaction<'_>,
-	creator: &ProductId,
-	record: &NftPurseChequeRecord,
+	cheques: &[(ProductId, NftPurseChequeRecord)],
 ) -> Result<(), DbError> {
-	execute_cheque_insert(tx, INSERT_MISSING_CHEQUE, creator, record)
+	cheques.iter().try_for_each(|(creator, record)| {
+		execute_cheque_insert(tx, INSERT_MISSING_CHEQUE, creator, record)
+	})
 }
 
 /// Runs `sql`, which records that `creator` made the cheque of `record`.

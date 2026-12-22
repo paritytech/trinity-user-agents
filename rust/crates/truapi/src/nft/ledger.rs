@@ -11,6 +11,7 @@ use futures::{
 	stream::{self, BoxStream},
 };
 
+use self::readiness::require_active;
 pub use self::{
 	readiness::{InstallationNotActive, LedgerReadError, SessionEnded},
 	transferred_state::{
@@ -18,7 +19,6 @@ pub use self::{
 		TransferredLedger,
 	},
 };
-use self::readiness::require_active;
 use super::{
 	dao,
 	handoff::{HandedOffItem, HandoffError, HandoffRequest, record_handoff, validate_handoff},
@@ -211,9 +211,7 @@ impl NftLedger {
 		&self,
 		request: TransferRequest,
 	) -> Result<(), RegistrationError<StartOperationError>> {
-		self.wait_until_purses_ready()
-			.await
-			.map_err(|ended| RegistrationError::Hook(ended.into()))?;
+		self.wait_until_moves_can_start().await?;
 		let items = request.transfer.inputs();
 		if items.is_empty() {
 			return Err(RegistrationError::Hook(StartOperationError::NoItems));
@@ -342,9 +340,7 @@ impl NftLedger {
 	/// Each move waits for its key to hold an NFT for up to an hour from now.
 	/// Returns once the moves are registered.
 	pub async fn start_imports(&self, request: ImportRequest) -> Result<(), StartImportError> {
-		self.wait_until_purses_ready()
-			.await
-			.map_err(|ended| RegistrationError::Hook(ended.into()))?;
+		self.wait_until_moves_can_start().await?;
 		let plan = request.plan();
 		self.check_imports_can_start(&plan).await.map_err(RegistrationError::Hook)?;
 		self.imported
@@ -371,9 +367,7 @@ impl NftLedger {
 		&self,
 		request: ReclaimRequest,
 	) -> Result<(), RegistrationError<StartOperationError>> {
-		self.wait_until_purses_ready()
-			.await
-			.map_err(|ended| RegistrationError::Hook(ended.into()))?;
+		self.wait_until_moves_can_start().await?;
 		let installation = self.current_installation().await?;
 		let operation = request.operation.clone();
 		let group = operation.group().clone();
@@ -395,9 +389,7 @@ impl NftLedger {
 		&self,
 		request: ReturnRequest,
 	) -> Result<StartedReturn, RegistrationError<StartOperationError>> {
-		self.wait_until_purses_ready()
-			.await
-			.map_err(|ended| RegistrationError::Hook(ended.into()))?;
+		self.wait_until_moves_can_start().await?;
 		let payments = self
 			.prepare_return_fee_payment(&request)
 			.await
@@ -465,7 +457,9 @@ impl NftLedger {
 		let ledger = self.clone();
 		let progress_once_ready =
 			async move { ledger.wait_until_purses_ready().await.map(|()| progress) };
-		stream::once(progress_once_ready.map_err(LedgerReadError::from)).try_flatten().boxed()
+		stream::once(progress_once_ready.map_err(LedgerReadError::from))
+			.try_flatten()
+			.boxed()
 	}
 
 	/// Hands the keys of `request` off: exports their secrets, lets `seal` turn

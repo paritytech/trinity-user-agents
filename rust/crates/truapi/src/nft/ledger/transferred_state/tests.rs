@@ -68,11 +68,8 @@ fn every_key_up_to_the_highest_index_is_recorded_around_those_already_there() {
 
 	block_on(ledger.apply_transferred_state(state)).unwrap();
 
-	let slot = |index| ItemSlot {
-		purse: PURSE,
-		installation: TEST_INSTALLATION,
-		index: ItemIndex(index),
-	};
+	let slot =
+		|index| ItemSlot { purse: PURSE, installation: TEST_INSTALLATION, index: ItemIndex(index) };
 	let derived = ledger.keys.derive_item_keys(&[slot(0), slot(1), slot(3), slot(4)]).unwrap();
 	let mut expected = [derived, vec![already_recorded]].concat();
 	expected.sort();

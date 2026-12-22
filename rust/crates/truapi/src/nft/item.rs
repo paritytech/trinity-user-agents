@@ -125,6 +125,15 @@ pub fn derive_keyed_slots(
 	slots: Vec<ItemSlot>,
 ) -> Result<Vec<(ItemSlot, ItemKey)>, AuthorityError> {
 	let derived = keys.derive_item_keys(&slots)?;
+	pair_slots_with_keys(slots, derived)
+}
+
+/// Each of `slots` with the key derived for it, or an error when a deriver
+/// answered another number of keys.
+pub fn pair_slots_with_keys(
+	slots: Vec<ItemSlot>,
+	derived: Vec<ItemKey>,
+) -> Result<Vec<(ItemSlot, ItemKey)>, AuthorityError> {
 	if derived.len() != slots.len() {
 		let reason = format!("derived {} keys for {} slots", derived.len(), slots.len());
 		return Err(AuthorityError::Unavailable { reason });

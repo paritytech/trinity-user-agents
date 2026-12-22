@@ -10,6 +10,7 @@ use truapi::{
 	},
 };
 
+use self::operations::{Purses, purses_with_installation};
 use super::*;
 use crate::{
 	encrypted_storage::{EncryptedStorage, MemoryEncryptedStorage},
@@ -387,7 +388,7 @@ fn completes_now(call: impl Future + Unpin) -> bool {
 #[test]
 fn listing_purses_waits_during_a_handover_and_continues_when_it_ends() {
 	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
-	let Purses { host, _dir, .. } = purses_on(installation.clone());
+	let Purses { host, dir: _dir, .. } = purses_with_installation(installation.clone());
 	create(&host, "Tickets").expect("purse is created");
 	installation.report(InstallationStatus::HandingOver);
 	let mut listing = core::pin::pin!(list_own(&host));
@@ -404,7 +405,7 @@ fn listing_purses_waits_during_a_handover_and_continues_when_it_ends() {
 #[test]
 fn a_waiting_purse_call_is_denied_when_the_user_signs_out() {
 	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
-	let Purses { host, _dir, .. } = purses_on(installation.clone());
+	let Purses { host, dir: _dir, .. } = purses_with_installation(installation.clone());
 	installation.report(InstallationStatus::HandingOver);
 	let mut listing = core::pin::pin!(list_own(&host));
 
@@ -414,8 +415,6 @@ fn a_waiting_purse_call_is_denied_when_the_user_signs_out() {
 	assert!(!answered_before_sign_out);
 	assert_eq!(futures::executor::block_on(listing), Err(CallError::Denied));
 }
-
-use operations::{Purses, purses_on};
 
 mod cheques;
 mod deposits;
@@ -447,7 +446,7 @@ mod operations {
 	/// A product host over a fresh core database, and the ledger it serves,
 	/// with purses 0 and 1 owned by [`PRODUCT`].
 	pub struct Purses {
-		pub _dir: tempfile::TempDir,
+		pub dir: tempfile::TempDir,
 		pub services: Arc<RuntimeServices>,
 		pub ledger: NftLedger,
 		pub host: ProductRuntimeHost<RemoteAccountHolder>,
@@ -463,23 +462,27 @@ mod operations {
 		platform: Arc<StubPlatform>,
 		encrypted: Arc<dyn EncryptedStorage>,
 	) -> Purses {
-		let services = payment_services_over(platform);
-		let (dir, db) = open_temporary_core_db();
-		let ledger = test_ledger(db.clone());
-		assert!(services.install_core_db(db).is_some());
-		assert!(services.install_nft_ledger(ledger.clone()));
-		assert!(services.install_encrypted_storage(encrypted));
-		assert!(services.install_static_receive_secret(test_static_secret()));
-		let host = payment_host(&services, PRODUCT, true);
-		create(&host, "Tickets").unwrap();
-		create(&host, "Spare").unwrap();
-		Purses { _dir: dir, services, ledger, host }
+		let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+		let purses = purses_over(platform, encrypted, installation);
+		create(&purses.host, "Tickets").unwrap();
+		create(&purses.host, "Spare").unwrap();
+		purses
 	}
 
 	/// A product host and ledger over a fresh core database without purses, on
 	/// `installation`, whose status the test reports.
-	pub fn purses_on(installation: Arc<TestInstallation>) -> Purses {
-		let services = payment_services_over(Arc::new(StubPlatform::default()));
+	pub fn purses_with_installation(installation: Arc<TestInstallation>) -> Purses {
+		let encrypted = Arc::new(MemoryEncryptedStorage::default());
+		purses_over(Arc::new(StubPlatform::default()), encrypted, installation)
+	}
+
+	/// A product host and ledger over a fresh core database without purses.
+	fn purses_over(
+		platform: Arc<StubPlatform>,
+		encrypted: Arc<dyn EncryptedStorage>,
+		installation: Arc<TestInstallation>,
+	) -> Purses {
+		let services = payment_services_over(platform);
 		let (dir, db) = open_temporary_core_db();
 		let host = payment_host(&services, PRODUCT, true);
 		let ledger = NftLedger::new(NftLedgerDeps {
@@ -489,9 +492,9 @@ mod operations {
 		});
 		assert!(services.install_core_db(db).is_some());
 		assert!(services.install_nft_ledger(ledger.clone()));
-		assert!(services.install_encrypted_storage(Arc::new(MemoryEncryptedStorage::default())));
+		assert!(services.install_encrypted_storage(encrypted));
 		assert!(services.install_static_receive_secret(test_static_secret()));
-		Purses { _dir: dir, services, ledger, host }
+		Purses { dir, services, ledger, host }
 	}
 
 	impl Purses {

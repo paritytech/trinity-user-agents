@@ -369,10 +369,7 @@ async fn new_purses_do_not_wait_once_every_installation_is_finished() {
 
 	let recovery = harness.start();
 
-	assert!(
-		finishes_within(&recovery, FINISH_TIMEOUT).await,
-		"recovery did not read as finished"
-	);
+	assert!(finishes_within(&recovery, FINISH_TIMEOUT).await, "recovery did not read as finished");
 }
 
 /// Keys come from the session's seed, so recovery runs once a session
@@ -499,4 +496,19 @@ fn found_items_are_available_without_the_holding_tracker() {
 	let page = PageRequest { index: 0, size: NonZeroU32::MIN };
 	let available = block_on(harness.ledger().available_items(PurseId(0), page)).unwrap();
 	assert_eq!(available.items, [in_purse_0]);
+}
+
+/// A product that listed its purses during recovery would miss the ones not
+/// found yet.
+#[test]
+fn listing_purses_waits_for_recovery_and_includes_the_recovered_ones() {
+	let harness = Harness::new(TestChain::new(&[EARLIER], [item_key(3, EARLIER, 0)]));
+	let ledger = harness.ledger();
+	let mut listed = core::pin::pin!(ledger.purses_tagged(PurseTag::default()));
+	assert!(listed.as_mut().now_or_never().is_none());
+
+	harness.recover().unwrap();
+
+	let ids: Vec<PurseId> = block_on(listed).unwrap().iter().map(|purse| purse.id).collect();
+	assert_eq!(ids, [PurseId(3), PurseId::MAIN]);
 }

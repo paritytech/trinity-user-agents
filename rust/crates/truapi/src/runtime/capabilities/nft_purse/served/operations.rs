@@ -128,7 +128,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			request;
 		let not_found = || CallError::Domain(TRANSFER_REFUSALS.item_not_found);
 		let from = purses.purse_of(item).await.map_err(read_failure)?.ok_or_else(not_found)?;
-		let owner = purses.owner_of(from).await.map_err(owner_lookup_failure)?.ok_or_else(not_found)?;
+		let owner = purses
+			.owner_of(from)
+			.await
+			.map_err(owner_lookup_failure)?
+			.ok_or_else(not_found)?;
 		let to_key = NftPurseDrainDestination::ExternalKey { key: destination.0 };
 		let drain = Drain { from, owner, item_count: 1, destination: to_key };
 		let caller = self.connection.product_id();

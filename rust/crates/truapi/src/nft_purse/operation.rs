@@ -16,8 +16,8 @@ use super::NftPurses;
 use crate::{
 	durable::RegistrationError,
 	nft::{
-		ItemKey, LedgerReadError, NftLedger, OperationKey, PurseId, StartOperationError, TransferFailure,
-		TransferProgress, TransferRequest, TransferState, TransferType,
+		ItemKey, LedgerReadError, NftLedger, OperationKey, PurseId, StartOperationError,
+		TransferFailure, TransferProgress, TransferRequest, TransferState, TransferType,
 	},
 	platform::ProductId,
 	stream_extensions::StreamExtensions,
@@ -83,7 +83,10 @@ impl NftPurses {
 	}
 
 	/// The purse `item` belongs to, if it is one of ours.
-	pub async fn purse_of(&self, item: NftPurseItemKey) -> Result<Option<PurseId>, LedgerReadError> {
+	pub async fn purse_of(
+		&self,
+		item: NftPurseItemKey,
+	) -> Result<Option<PurseId>, LedgerReadError> {
 		self.ledger.purse_of(ItemKey(item.0)).await
 	}
 

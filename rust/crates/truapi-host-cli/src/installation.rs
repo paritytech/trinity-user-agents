@@ -2,7 +2,7 @@
 //! in its state directory, created on first use. The CLI registers it
 //! nowhere, so recovery cannot find keys derived under it.
 
-use core::future::ready;
+use core::future;
 use std::{
 	io::{ErrorKind, Write},
 	path::{Path, PathBuf},
@@ -78,7 +78,7 @@ impl InstallationProvider for CliInstallation {
 	}
 
 	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
-		stream::once(ready(self.current_status())).boxed()
+		stream::once(future::ready(self.current_status())).boxed()
 	}
 }
 

@@ -35,8 +35,8 @@ use crate::{
 	encrypted_storage::EncryptedStorage,
 	host_logic::statement_store::StatementStoreApi,
 	nft::{
-		AllocateItemsError, CreatePurseError, ItemKey, LedgerReadError, NftLedger, PageRequest, PurseId,
-		PurseRecord, PurseTag,
+		AllocateItemsError, CreatePurseError, ItemKey, LedgerReadError, NftLedger, PageRequest,
+		PurseId, PurseRecord, PurseTag,
 	},
 	platform::ProductId,
 	store::Db,

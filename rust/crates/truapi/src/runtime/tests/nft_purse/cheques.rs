@@ -13,7 +13,7 @@ use truapi::versioned::nft_purse::{
 };
 
 use super::{
-	operations::{Purses, product_purses, product_purses_over, purses_on},
+	operations::{Purses, product_purses, product_purses_over, purses_with_installation},
 	*,
 };
 use crate::{
@@ -434,7 +434,7 @@ fn a_cheque_is_listed_to_its_creator_only_and_stays_listed_after_a_revoke() {
 #[test]
 fn the_new_phone_revokes_a_cheque_made_on_the_old_one() {
 	let old_installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
-	let old = purses_on(old_installation.clone());
+	let old = purses_with_installation(old_installation.clone());
 	create(&old.host, "Tickets").unwrap();
 	let items = old.held_items(PurseId(TICKETS), 1);
 	let receive_key = v01::NftPurseReceiveKey(public_key_of([3; 32]));
@@ -445,7 +445,7 @@ fn the_new_phone_revokes_a_cheque_made_on_the_old_one() {
 	let new_id = crate::installation::InstallationId([0x02; 32]);
 	let new_installation = Arc::new(TestInstallation::active(new_id));
 	new_installation.report(InstallationStatus::Inactive { active: None });
-	let new = purses_on(new_installation.clone());
+	let new = purses_with_installation(new_installation.clone());
 	block_on(new.services.nft_purses().unwrap().apply_transfer_batch(batch)).unwrap();
 	new_installation.report(InstallationStatus::Active);
 

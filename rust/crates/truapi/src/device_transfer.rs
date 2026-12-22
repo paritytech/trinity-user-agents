@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Names one kind of core data to export.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(uniffi::Enum)]
 pub enum CoreDeviceTransferEntityKey {
 	/// NFT purses, answered with [`CoreDeviceTransferBatch::Nft`].
 	Nft,
@@ -27,12 +27,13 @@ pub enum CoreDeviceTransferBatch {
 }
 
 /// Why core data was not exported or applied.
+#[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceTransferError {
 	/// Data leaves only a phone that is handing over.
 	#[error("cannot export while this installation is {0:?}, expected HandingOver")]
 	ExportRefused(InstallationStatus),
-	/// Data is stored only on a phone whose purses are closed.
+	/// Data is stored only while product calls wait.
 	#[error("cannot apply while this installation is {0:?}, expected Inactive or Unknown")]
 	ApplyRefused(InstallationStatus),
 	/// This host runs no NFT purses.

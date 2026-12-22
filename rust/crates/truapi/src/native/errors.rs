@@ -1,8 +1,6 @@
 use truapi::{latest::MaterialFailure, v01};
 
-use crate::{
-	KeepMaterialError, device_transfer::DeviceTransferError, platform::ChatFieldError,
-};
+use crate::{KeepMaterialError, device_transfer::DeviceTransferError, platform::ChatFieldError};
 
 /// Native-friendly rejection error returned by callback methods that map onto
 /// [`truapi::v01::GenericError`].

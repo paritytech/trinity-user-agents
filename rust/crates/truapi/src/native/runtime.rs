@@ -38,7 +38,8 @@ use crate::{
 		sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	},
 	host_logic::root_entropy::RootEntropy,
-	installation::{InstallationStatus, InstallationStatusFeed},
+	installation::InstallationStatus,
+	installation_status_feed::InstallationStatusFeed,
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
 	runtime::{
 		AnnouncedPairing, SsoAccountHolderService,
@@ -1207,9 +1208,9 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Reports whether this phone is the user's active installation, on every
-	/// change after [`HostRuntimeConfig::installation_status`]. NFT purses open
-	/// only while it is, and a phone that was not scans its other
-	/// installations again once it is.
+	/// change after [`HostRuntimeConfig::installation_status`]. NFT purses
+	/// are available only while it is. When it becomes the active one again,
+	/// the core scans the user's other installations again.
 	pub fn notify_installation_status_changed(&self, status: InstallationStatus) {
 		self.installation_status.report(status);
 	}

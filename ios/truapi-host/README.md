@@ -130,7 +130,7 @@ before the app makes this phone the active one.
 
 During a device transfer the old phone calls `exportDeviceTransferData(key:)` for each kind of core data after it reported
 `.handingOver`, and the new phone calls `applyDeviceTransferData(batch:)` with what arrives while it is not the active one. The
-app may split a batch over several messages, as long as purses arrive before what names them. Applying a batch twice changes
+app may split a batch over several messages, as long as purses arrive before the indices and cheques that refer to them. Applying a batch twice changes
 nothing. `nftMovesInFlight()` counts the NFT moves a transfer leaves behind, for a warning before it starts.
 
 Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
