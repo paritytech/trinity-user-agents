@@ -28,7 +28,7 @@ use crate::{
 	},
 	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
-	host_logic::root_entropy::RootEntropy,
+	host_logic::{root_entropy::RootEntropy, session::SessionState},
 	installation::{
 		InstallationId, InstallationProvider, InstallationStatus, InstallationStatusFeed,
 	},
@@ -37,6 +37,7 @@ use crate::{
 	},
 	runtime::AuthorityError,
 	store::Db,
+	test_support::session_info,
 };
 
 /// The installation every test ledger allocates under.
@@ -72,6 +73,7 @@ pub fn test_ledger_deps_with_engine(db: Db, durable: Arc<DurableTxEngine>) -> Nf
 		secrets: entropy,
 		imported: ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default())),
 		recovery: Arc::new(NftRecovery::off()),
+		session_state: signed_in_session(),
 		budget: Arc::new(FixedMoveBudget(MoveBudget::new(TEST_MAXIMUM_MOVES))),
 		claims: PgasClaims::new(durable),
 	}
@@ -122,6 +124,13 @@ impl SubmissionPolicy for NeverBuilds {
 		let waiting = Preparation::Wait(WaitCondition::AskAgain);
 		Ok(batch.iter().map(|deferred| (deferred.id, waiting.clone())).collect())
 	}
+}
+
+/// The state of a user who is signed in.
+pub fn signed_in_session() -> Arc<SessionState> {
+	let session_state = SessionState::new();
+	session_state.set_session(session_info());
+	session_state
 }
 
 /// An installation whose id never changes and whose status the test reports.

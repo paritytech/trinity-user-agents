@@ -8,6 +8,7 @@ use truapi::latest::GenericError;
 use super::{
 	dao,
 	keys::{ItemIndex, ItemKey, ItemKeyDeriver, ItemSlot},
+	ledger::{InstallationNotActive, SessionEnded},
 	purse::{PurseId, UnknownPurse},
 };
 use crate::{installation::InstallationId, runtime::AuthorityError, store::DbError};
@@ -34,6 +35,12 @@ pub enum AllocateItemsError {
 	/// Deriving a key failed, for example without a session.
 	#[error(transparent)]
 	Derive(#[from] AuthorityError),
+	/// The session ended while the call waited for the purses to be ready.
+	#[error(transparent)]
+	SessionEnded(#[from] SessionEnded),
+	/// This installation stopped being the active one before the write.
+	#[error(transparent)]
+	NotActive(#[from] InstallationNotActive),
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),

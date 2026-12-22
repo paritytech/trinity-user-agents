@@ -186,6 +186,7 @@ fn live_purses_with_budget(
 		secrets,
 		imported,
 		recovery: Arc::new(super::NftRecovery::off()),
+		session_state: super::testing::signed_in_session(),
 		budget,
 		claims: PgasClaims::new(engine.clone()),
 	};

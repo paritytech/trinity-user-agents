@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use super::{
 	dao,
 	keys::{ItemKey, ItemSecret},
+	ledger::{InstallationNotActive, SessionEnded},
 	purse::PurseId,
 	revoke_hint::RevokeDetectionHint,
 	scarcity::MoveBudget,
@@ -62,6 +63,12 @@ pub enum HandoffError<E> {
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),
+	/// The session ended while the call waited for the purses to be ready.
+	#[error(transparent)]
+	SessionEnded(#[from] SessionEnded),
+	/// This installation stopped being the active one before the write.
+	#[error(transparent)]
+	NotActive(#[from] InstallationNotActive),
 	/// These items have no fee-less move left for the recipient's import.
 	#[error("{} items have no fee-less move left, expected one for the import", .0.len())]
 	ItemsMovesExhausted(Vec<ItemKey>),

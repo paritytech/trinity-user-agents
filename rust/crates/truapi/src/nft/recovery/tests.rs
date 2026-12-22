@@ -424,8 +424,11 @@ async fn recovery_runs_only_while_this_installation_is_the_active_one() {
 /// for a new scan is saved by then.
 #[test]
 fn starting_while_another_installation_is_active_saves_that_a_new_scan_is_needed() {
-	let harness = Harness::new(TestChain::new(&[EARLIER], []));
+	let mut harness = Harness::new(TestChain::new(&[EARLIER], []));
 	harness.recover().unwrap();
+	// Tasks on this runtime never run, so only `start` itself can save it.
+	let idle_runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+	harness.deps.spawner = Spawner::new(idle_runtime.handle().clone());
 
 	harness.start_signed_in(INACTIVE);
 

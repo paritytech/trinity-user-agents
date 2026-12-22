@@ -1239,6 +1239,7 @@ impl HostRuntime<SigningHost> {
 			secrets,
 			imported,
 			recovery,
+			session_state: self.role.session_state(),
 			budget,
 			claims,
 		};

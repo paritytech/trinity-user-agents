@@ -33,11 +33,11 @@ use crate::{
 	encrypted_storage::EncryptedStorage,
 	host_logic::statement_store::StatementStoreApi,
 	nft::{
-		AllocateItemsError, CreatePurseError, ItemKey, NftLedger, PageRequest, PurseId,
+		AllocateItemsError, CreatePurseError, ItemKey, LedgerReadError, NftLedger, PageRequest, PurseId,
 		PurseRecord, PurseTag,
 	},
 	platform::ProductId,
-	store::{Db, DbError},
+	store::Db,
 };
 
 impl NftPurseOwner {
@@ -85,9 +85,9 @@ pub enum OwnerLookupError {
 		/// Its stored tag.
 		tag: Vec<u8>,
 	},
-	/// The database failed.
+	/// The purse could not be read.
 	#[error(transparent)]
-	Db(#[from] DbError),
+	Read(#[from] LedgerReadError),
 }
 
 /// Most keys one `create_items` call allocates (RFC).
@@ -189,7 +189,7 @@ impl NftPurses {
 		purse: PurseId,
 		page: u32,
 		size: PageSize,
-	) -> Result<NftPurseInfoPage, DbError> {
+	) -> Result<NftPurseInfoPage, LedgerReadError> {
 		let page = PageRequest { index: page, size: size.0 };
 		let available = self.ledger.available_items(purse, page).await?;
 		let items = available.items.into_iter().map(item_key).collect();
@@ -197,7 +197,10 @@ impl NftPurses {
 	}
 
 	/// The purses `owner` holds, by id. The caller checks [`read_grant`] first.
-	pub async fn list_purses(&self, owner: &NftPurseOwner) -> Result<Vec<NftPursePurse>, DbError> {
+	pub async fn list_purses(
+		&self,
+		owner: &NftPurseOwner,
+	) -> Result<Vec<NftPursePurse>, LedgerReadError> {
 		let records = self.ledger.purses_tagged(owner.tag()).await?;
 		Ok(records.into_iter().map(listed_purse).collect())
 	}

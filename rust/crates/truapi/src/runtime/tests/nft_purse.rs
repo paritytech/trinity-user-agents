@@ -13,7 +13,11 @@ use truapi::{
 use super::*;
 use crate::{
 	encrypted_storage::{EncryptedStorage, MemoryEncryptedStorage},
-	nft::{PurseId, test_ledger},
+	installation::InstallationStatus,
+	nft::{
+		NftLedger, NftLedgerDeps, PurseId, TEST_INSTALLATION, TestInstallation, test_ledger,
+		test_ledger_deps,
+	},
 	nft_purse::{FixedStaticSecret, TEST_STATIC_SECRET},
 	store::open_temporary_core_db,
 };
@@ -362,6 +366,75 @@ fn querying_an_unknown_purse_is_refused_without_a_prompt() {
 	assert_eq!(requested_permissions(&platform), vec![]);
 }
 
+/// A signed-in product host over a fresh core database, whose installation
+/// the test reports the status of.
+fn nft_host_on(
+	installation: Arc<TestInstallation>,
+) -> (tempfile::TempDir, ProductRuntimeHost<RemoteAccountHolder>) {
+	let services = payment_services_over(Arc::new(StubPlatform::default()));
+	let (dir, db) = open_temporary_core_db();
+	let host = payment_host(&services, PRODUCT, true);
+	let ledger = NftLedger::new(NftLedgerDeps {
+		installation,
+		session_state: host.test_session_state(),
+		..test_ledger_deps(db.clone())
+	});
+	assert!(services.install_core_db(db).is_some());
+	assert!(services.install_nft_ledger(ledger));
+	assert!(services.install_encrypted_storage(Arc::new(MemoryEncryptedStorage::default())));
+	assert!(services.install_static_receive_secret(test_static_secret()));
+	(dir, host)
+}
+
+/// `list_purses` for the product's own purses, not awaited.
+async fn list_own(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> Result<HostNftPurseListPursesResponse, CallError<HostNftPurseListPursesError>> {
+	let owner = v01::NftPurseOwner::Product(ProductId::for_test(PRODUCT));
+	let request = HostNftPurseListPursesRequest::V1(v01::HostNftPurseListPursesRequest { owner });
+	host.list_purses(&CallContext::default(), request).await
+}
+
+/// Whether `call` completes while the test watches it.
+fn completes_now(call: impl Future + Unpin) -> bool {
+	let watch = futures_timer::Delay::new(core::time::Duration::from_millis(100));
+	let first = futures::executor::block_on(futures::future::select(call, watch));
+	matches!(first, futures::future::Either::Left(_))
+}
+
+// The old phone's purses are closed during a transfer, and the product that
+// asked meanwhile gets its answer when the transfer fails.
+#[test]
+fn listing_purses_waits_during_a_handover_and_continues_when_it_ends() {
+	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+	let (_dir, host) = nft_host_on(installation.clone());
+	create(&host, "Tickets").expect("purse is created");
+	installation.report(InstallationStatus::HandingOver);
+	let mut listing = core::pin::pin!(list_own(&host));
+
+	let answered_during_handover = completes_now(listing.as_mut());
+	installation.report(InstallationStatus::Active);
+
+	assert!(!answered_during_handover);
+	assert_eq!(futures::executor::block_on(listing), Ok(listed(vec![purse(0, "Tickets")])));
+}
+
+// Recovery needs a session, so a call that kept waiting after a sign-out
+// would never answer.
+#[test]
+fn a_waiting_purse_call_is_denied_when_the_user_signs_out() {
+	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+	let (_dir, host) = nft_host_on(installation.clone());
+	installation.report(InstallationStatus::HandingOver);
+	let mut listing = core::pin::pin!(list_own(&host));
+
+	let answered_before_sign_out = completes_now(listing.as_mut());
+	host.test_session_state().clear_session();
+
+	assert!(!answered_before_sign_out);
+	assert_eq!(futures::executor::block_on(listing), Err(CallError::Denied));
+}
+
 mod cheques;
 mod deposits;
 mod payments;
@@ -382,7 +455,7 @@ mod operations {
 
 	use super::*;
 	use crate::{
-		nft::{NftLedger, PurseTag, unmoved_holding},
+		nft::{PurseTag, unmoved_holding},
 		platform::{NftPurseDrainDestination, NftPurseDrainReview},
 	};
 

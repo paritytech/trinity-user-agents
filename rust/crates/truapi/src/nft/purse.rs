@@ -2,6 +2,7 @@
 
 use parity_scale_codec::{Decode, Encode};
 
+use super::ledger::{InstallationNotActive, SessionEnded};
 use crate::store::DbError;
 
 /// A purse's id. Ids are allocated in order from 0 and never reused, because
@@ -59,6 +60,12 @@ pub enum CreatePurseError {
 	/// Every id below [`PurseId::MAIN`] is taken.
 	#[error("no purse id left: ids 0..{} are all taken", u32::MAX)]
 	IdsExhausted,
+	/// The session ended while the call waited for the purses to be ready.
+	#[error(transparent)]
+	SessionEnded(#[from] SessionEnded),
+	/// This installation stopped being the active one before the write.
+	#[error(transparent)]
+	NotActive(#[from] InstallationNotActive),
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),
