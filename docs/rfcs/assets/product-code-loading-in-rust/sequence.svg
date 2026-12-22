@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="968" height="908" viewBox="0 0 968 908" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
   <title id="title">How the Rust core loads and updates a published SPA or worker</title>
-  <desc id="desc">The host requests a launch. Rust reads the manifest and applied CID from storage, resolving missing data through dotNS. Rust reuses the archive or downloads it through the host, verifies it and saves the first revision. After a cached launch Rust checks for updates. Approval changes future launches, while running instances keep their archive.</desc>
+  <desc id="desc">The host requests a launch. Rust reads the root manifest and applied revision from SQLite. If the revision is missing, Rust retrieves both the executable manifest and the archive CID from dotNS. Rust reuses the archive or downloads it through the host, verifies it and saves the first revision. After a cached launch Rust checks for updates. Approval changes future launches, while running instances keep their archive.</desc>
   <style>
     .paper { fill: #fff }
     .card { fill: #edf2f5 }
@@ -34,11 +34,11 @@
   <path d="M108 66 V860" class="rail" stroke-width="1.5" stroke-dasharray="5 5"/>
   <rect x="260" y="8" width="196" height="58" rx="8" class="core"/>
   <text x="358" y="32" text-anchor="middle" font-size="19" font-weight="700" class="white">Rust core</text>
-  <text x="358" y="53" text-anchor="middle" font-size="15" font-weight="400" class="white">Product loader</text>
+  <text x="358" y="53" text-anchor="middle" font-size="15" font-weight="400" class="white">Loader and SQLite</text>
   <path d="M358 66 V860" class="rail" stroke-width="1.5" stroke-dasharray="5 5"/>
   <rect x="518" y="8" width="196" height="58" rx="8" class="card"/>
-  <text x="616" y="32" text-anchor="middle" font-size="19" font-weight="700" class="ink">Host storage</text>
-  <text x="616" y="53" text-anchor="middle" font-size="15" font-weight="400" class="muted">Files and core storage</text>
+  <text x="616" y="32" text-anchor="middle" font-size="19" font-weight="700" class="ink">File storage</text>
+  <text x="616" y="53" text-anchor="middle" font-size="15" font-weight="400" class="muted">Archives and indexes</text>
   <path d="M616 66 V860" class="rail" stroke-width="1.5" stroke-dasharray="5 5"/>
   <rect x="762" y="8" width="196" height="58" rx="8" class="card"/>
   <text x="860" y="32" text-anchor="middle" font-size="19" font-weight="700" class="ink">Network</text>
@@ -51,20 +51,18 @@
   <path d="M110 158 H348" class="line" stroke-width="1.8"/>
   <path d="M356 158 l-11 -5.5 v11 Z" class="arrow"/>
   <text x="233" y="149" text-anchor="middle" font-size="17" font-weight="400" class="ink">Open an SPA or worker</text>
-  <path d="M360 200 H606" class="line" stroke-width="1.8"/>
-  <path d="M614 200 l-11 -5.5 v11 Z" class="arrow"/>
-  <text x="487" y="191" text-anchor="middle" font-size="17" font-weight="400" class="ink">Read the manifest file</text>
+  <rect x="157" y="174" width="402" height="32" rx="5" class="card"/>
+  <text x="358" y="196" text-anchor="middle" font-size="16" font-weight="600" class="ink">Read root manifest and revision from SQLite</text>
   <path d="M360 242 H850" class="line" stroke-width="1.8"/>
   <path d="M858 242 l-11 -5.5 v11 Z" class="arrow"/>
   <rect x="401" y="214" width="416" height="24" rx="1" class="paper"/>
-  <text x="609" y="233" text-anchor="middle" font-size="17" font-weight="400" class="ink">Resolve missing records through dotNS</text>
-  <path d="M360 282 H606" class="line" stroke-width="1.8"/>
-  <path d="M614 282 l-11 -5.5 v11 Z" class="arrow"/>
-  <text x="487" y="273" text-anchor="middle" font-size="17" font-weight="400" class="ink">Read the saved CID</text>
-  <path d="M360 324 H850" class="line" stroke-width="1.8"/>
-  <path d="M858 324 l-11 -5.5 v11 Z" class="arrow"/>
-  <rect x="401" y="296" width="416" height="24" rx="1" class="paper"/>
-  <text x="609" y="315" text-anchor="middle" font-size="17" font-weight="400" class="ink">Read the CID from dotNS if none is saved</text>
+  <text x="609" y="233" text-anchor="middle" font-size="17" font-weight="400" class="ink">Fetch the root manifest from dotNS if missing</text>
+  <path d="M360 282 H850" class="line" stroke-width="1.8"/>
+  <path d="M858 282 l-11 -5.5 v11 Z" class="arrow"/>
+  <rect x="401" y="254" width="416" height="24" rx="1" class="paper"/>
+  <text x="609" y="273" text-anchor="middle" font-size="17" font-weight="400" class="ink">Fetch the revision from dotNS if missing</text>
+  <rect x="159" y="298" width="398" height="32" rx="5" class="card"/>
+  <text x="358" y="320" text-anchor="middle" font-size="16" font-weight="600" class="ink">Pair the executable manifest with its CID</text>
   <rect x="10" y="344" width="948" height="36" rx="6" class="stripe"/>
   <rect x="23" y="350" width="24" height="24" rx="12" class="badge"/>
   <text x="35" y="368" text-anchor="middle" font-size="16" font-weight="700" class="white">2</text>
@@ -72,15 +70,15 @@
   <path d="M360 422 H606" class="line" stroke-width="1.8"/>
   <path d="M614 422 l-11 -5.5 v11 Z" class="arrow"/>
   <text x="487" y="413" text-anchor="middle" font-size="17" font-weight="400" class="ink">Read the archive index</text>
-  <path d="M360 464 H850" class="line" stroke-width="1.8"/>
-  <path d="M858 464 l-11 -5.5 v11 Z" class="arrow"/>
-  <rect x="401" y="436" width="416" height="24" rx="1" class="paper"/>
-  <text x="609" y="455" text-anchor="middle" font-size="17" font-weight="400" class="ink">Fetch missing archives from the IPFS gateway</text>
-  <rect x="200" y="480" width="316" height="32" rx="5" class="card"/>
-  <text x="358" y="502" text-anchor="middle" font-size="16" font-weight="600" class="ink">Verify and unpack the download</text>
-  <path d="M360 552 H606" class="line" stroke-width="1.8"/>
-  <path d="M614 552 l-11 -5.5 v11 Z" class="arrow"/>
-  <text x="487" y="543" text-anchor="middle" font-size="17" font-weight="400" class="ink">Save the first revision</text>
+  <path d="M360 461 H850" class="line" stroke-width="1.8"/>
+  <path d="M858 461 l-11 -5.5 v11 Z" class="arrow"/>
+  <rect x="401" y="433" width="416" height="24" rx="1" class="paper"/>
+  <text x="609" y="452" text-anchor="middle" font-size="17" font-weight="400" class="ink">Fetch a missing archive from the IPFS gateway</text>
+  <path d="M360 507 H606" class="line" stroke-width="1.8"/>
+  <path d="M614 507 l-11 -5.5 v11 Z" class="arrow"/>
+  <text x="487" y="498" text-anchor="middle" font-size="17" font-weight="400" class="ink">Write files, then the index</text>
+  <rect x="182" y="527" width="352" height="32" rx="5" class="card"/>
+  <text x="358" y="549" text-anchor="middle" font-size="16" font-weight="600" class="ink">On first launch, commit the revision</text>
   <path d="M356 594 H118" class="line" stroke-width="1.8" stroke-dasharray="7 5"/>
   <path d="M110 594 l11 -5.5 v11 Z" class="arrow"/>
   <text x="233" y="585" text-anchor="middle" font-size="17" font-weight="400" class="muted">Return the archive handle</text>
@@ -100,9 +98,8 @@
   <path d="M110 823 H348" class="line" stroke-width="1.8"/>
   <path d="M356 823 l-11 -5.5 v11 Z" class="arrow"/>
   <text x="233" y="814" text-anchor="middle" font-size="17" font-weight="400" class="ink">Approve the update</text>
-  <path d="M360 862 H606" class="line" stroke-width="1.8"/>
-  <path d="M614 862 l-11 -5.5 v11 Z" class="arrow"/>
-  <text x="487" y="853" text-anchor="middle" font-size="17" font-weight="400" class="ink">Save the new revision</text>
+  <rect x="158" y="834" width="400" height="32" rx="5" class="card"/>
+  <text x="358" y="856" text-anchor="middle" font-size="16" font-weight="600" class="ink">Commit the approved revision to SQLite</text>
   <rect x="10" y="873" width="948" height="31" rx="5" class="stripe"/>
   <text x="484" y="894" text-anchor="middle" font-size="17" font-weight="600" class="green">New launches use the update. Running SPAs and workers keep their original archive.</text>
 </svg>

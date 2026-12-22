@@ -28,14 +28,16 @@ directly.
 
 ## Approach
 
-The host asks Rust for an SPA or worker. Rust chooses the files. The host implements the [file storage
-API](file-storage-api.md) and [HTTP API](http-api.md).
+The host asks Rust for an SPA or worker. Rust stores manifests and archive CIDs in its SQLite database.
+It uses the host’s [file storage API](file-storage-api.md) for unpacked files and their index, and the
+[HTTP API](http-api.md) to download archives.
 
-![Rust resolves the manifest and CID, reuses or downloads the archive, and applies approved updates to future launches.](assets/product-code-loading-in-rust/sequence.svg)
+![Rust loads the revision from SQLite or dotNS, prepares the archive and commits approved updates for future launches.](assets/product-code-loading-in-rust/sequence.svg)
 
 ### 1. Load the manifest
 
-Rust loads the product manifest for `shop.dot`. An SPA or worker needs two [dotNS records](product-manifest.md).
+Rust loads the product manifest for `shop.dot`. An SPA or worker needs two [manifest records](product-manifest.md)
+from dotNS.
 
 - **Root manifest.** The `manifest` record at `shop.dot` contains the schema version, display name, description,
   icon and optional trust grants. Its CID identifies the icon.
@@ -43,53 +45,55 @@ Rust loads the product manifest for `shop.dot`. An SPA or worker needs two [dotN
   `worker.shop.dot` for the worker. The worker’s `entrypoint` names the first file to run inside the
   archive, such as `index.js`.
 
-Here’s how Rust resolves the product manifest for the worker.
+The executable’s separate `contenthash` record identifies the published archive. Rust reads the executable
+manifest and `contenthash` at the same Asset Hub block so an update between reads cannot mix versions.
 
-```rust
-// Parse the product ID.
-let product_id: ProductId = "shop.dot".parse()?;
+#### Cache the root manifest and applied revision
 
-// Derive the worker executable ID.
-let worker_executable_id: ProductId = product_id.executable(ExecutableKind::Worker)?;
+The SPA and worker share a root manifest. Each has its own **applied revision**, the executable manifest and
+archive CID selected for new launches. Rust stores the manifest as JSON and the CID as bytes in the same row.
 
-// Read the root and worker records, falling back to dotNS.
-let manifest_path: String = product_id.manifest_path();
-let product_manifest: ProductManifest =
-    if let Ok(Some(records)) = file_storage.read(manifest_path.clone()).await
-        && let Ok(manifest) = ProductManifest::parse(&records)
-        && manifest.has_records_for(&worker_executable_id)
-    {
-        manifest
-    } else {
-        dotns
-            .product_manifest(&product_id, &worker_executable_id, CachePolicy::UseCache)
-            .await?
-    };
+```sql
+CREATE TABLE product_manifest (
+    product_id    TEXT PRIMARY KEY NOT NULL,
+    root_manifest TEXT NOT NULL
+);
+
+CREATE TABLE applied_revision (
+    executable_id       TEXT PRIMARY KEY NOT NULL,
+    executable_manifest TEXT NOT NULL,
+    archive_cid         BLOB NOT NULL
+);
 ```
 
-The manifest cache survives restarts. The dotNS service reuses fresh records and fetches missing or stale ones
-from Asset Hub. A failed lookup or invalid entrypoint stops loading.
+Rust records the network and its generation once for the cache. Before using it after a network switch or
+chain reset, Rust clears both tables and updates that record in one transaction.
 
-Rust can use a configured worker URL or installed script only when dotNS confirms there is no published worker. A
-development SPA can load its configured URL directly and keeps its product identity.
-
-#### Read the saved CID
-
-The **applied CID** in core storage identifies the archive Rust uses for new launches of an SPA or worker. The
-**published CID** identifies the latest archive in the executable’s separate `contenthash` record on dotNS.
-While an update awaits approval, new launches still use the previous archive.
+#### Select the worker revision
 
 ```rust
-// Select the archive for this worker.
-let cid_key = CoreStorageKey::AppliedCid { executable_id: worker_executable_id.clone() };
-let archive_cid: Vec<u8> = match callbacks.core_storage_read(cid_key.encode()).await? {
-    Some(cid) => cid,
-    // Read the contenthash record at worker.shop.dot.
-    None => dotns.read_cid(&worker_executable_id).await?,
+// Identify the product and its worker.
+let product_id: ProductId = "shop.dot".parse()?;
+let worker_executable_id: ProductId = product_id.executable(ExecutableKind::Worker)?;
+
+// Share the root manifest across executables.
+let root: RootManifest = match cache.root_manifest(&product_id).await? {
+    Some(root) => root,
+    None => dotns.root_manifest(&product_id).await?,
+};
+
+// Resolve the worker manifest and archive CID together.
+let revision: Revision = match cache.applied_revision(&worker_executable_id).await? {
+    Some(revision) => revision,
+    None => dotns.revision(&worker_executable_id).await?,
 };
 ```
 
-If the CID read fails, Rust stops the launch to avoid applying a pending update.
+If only the root record is missing, Rust caches it without changing the applied revision. A failed database
+read or invalid worker entrypoint stops the launch.
+
+Rust can use a configured worker URL or installed script only when dotNS confirms there is no published worker. A
+development SPA can load its configured URL directly and keeps its product identity.
 
 ### 2. Load the archive
 
@@ -107,16 +111,15 @@ incomplete archive cannot count as a cache hit.
 
 #### Save the first revision
 
-If the SPA or worker has no applied CID, Rust saves the matching manifest and CID before launch. The archive must
-be ready, whether Rust found it on disk or downloaded it.
+On first launch, Rust waits until the archive is ready, then saves the root manifest and applied revision in
+one SQLite transaction. If the commit fails, the launch stops.
 
 ```rust
-// Save the manifest before applying the CID.
-file_storage.write(manifest_path, product_manifest.to_bytes()?).await?;
-callbacks.core_storage_write(cid_key.encode(), archive_cid.clone()).await?;
+// Keep the first revision if two launches race.
+let applied: Revision = cache
+    .apply_first(&product_id, &root, &worker_executable_id, &revision)
+    .await?;
 ```
-
-If either write fails, Rust stops the launch.
 
 #### Read files from the selected CID
 
@@ -158,16 +161,14 @@ pub struct ProductResource {
 
 #### Compare the published CID
 
-After a cached launch, Rust refreshes the executable manifest and reads `contenthash` again. If the published CID
-matches the applied CID, Rust reuses the archive.
-
-If the CIDs differ, Rust prepares the published archive through step 2. While the update is pending, new launches
-still use the applied CID. A failed refresh leaves that revision usable.
+After a cached launch, Rust checks dotNS for a new revision in the background. If the published CID matches
+the applied revision’s CID, Rust reuses the archive. Otherwise it prepares the new archive as in step 2.
+A failed refresh leaves the applied revision intact.
 
 #### Apply the revision
 
-After host approval, Rust saves the manifest and CID in the same order as on first launch. New launches use the
-update once the CID write succeeds. Running SPAs and workers keep their archive handles. Rust removes the archive
+After host approval, Rust replaces the executable manifest and CID in one SQLite transaction. Until it commits,
+new launches use the previous pair. Running SPAs and workers keep their archive handles. Rust removes an archive
 once no applied or pending revision, open handle or unfinished read needs it.
 
 ## Trade-offs
@@ -184,4 +185,3 @@ once no applied or pending revision, open handle or unfinished read needs it.
 - Can hosts stream large assets efficiently through the file handle?
 - When a user has explicitly selected a development SPA, should a failed connection show an error or offer to
   reopen the published SPA?
-- How should Rust recover if the host stops between writing the manifest file and saving the CID in core storage?
