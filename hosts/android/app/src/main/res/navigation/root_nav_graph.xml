@@ -25,11 +25,6 @@
         android:label="ShareToChatFragment" />
 
     <fragment
-        android:id="@+id/CurrencyFragment"
-        android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.currency.CurrencyFragment"
-        android:label="CurrencyFragment" />
-
-    <fragment
         android:id="@+id/blockedUsersFragment"
         android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.blockedUsers.BlockedUsersFragment"
         android:label="BlockedUsersFragment" />
@@ -291,11 +286,6 @@
         app:exitAnim="@anim/no_op"
         app:popEnterAnim="@anim/no_op"
         app:popExitAnim="@anim/slide_out_bottom" />
-
-    <action
-        android:id="@+id/action_global_to_change_currency"
-        app:destination="@id/CurrencyFragment"
-        app:launchSingleTop="true" />
 
     <action
         android:id="@+id/action_global_to_blockedUsersFragment"
