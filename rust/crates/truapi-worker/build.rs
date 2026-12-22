@@ -27,7 +27,7 @@ mod sandbox {
 	/// level, so the worker thread's stack in `script_worker.rs` holds them all. Much
 	/// deeper, the guest's own 1 MiB stack inside its memory runs out first, which traps
 	/// as an access outside it.
-	const MAX_CALL_DEPTH: &str = "2000";
+	const MAX_CALL_DEPTH: &str = "8000";
 
 	pub fn compile() {
 		let generated = Path::new("generated");

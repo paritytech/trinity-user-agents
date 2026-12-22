@@ -76,7 +76,7 @@ pub struct Sandbox {
 impl<G: GuestHost + 'static> GuestEngine<G> for Sandbox {
 	/// The translated guest nests at most the calls `build.rs` allows, and this holds
 	/// that many of its largest frames.
-	const THREAD_STACK_BYTES: usize = 8 << 20;
+	const THREAD_STACK_BYTES: usize = 16 << 20;
 
 	/// The module's memory may grow to the script's heap limit and what the engine needs
 	/// beside it, so a guest that ignores its own heap limit is still bounded.

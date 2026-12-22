@@ -30,7 +30,7 @@ pub enum Direction {
 
 /// Log `frame` of `product`'s worker.
 pub fn log(direction: Direction, product: &ProductId, frame: &[u8]) {
-	tracing::debug!(
+	tracing::info!(
 		target: markers::WORKER_SCRIPT_FRAME.target,
 		%product,
 		"{direction}: {}",

@@ -35,7 +35,7 @@ use crate::{
 };
 
 const DEFAULT_LIMITS: WorkerLimits = WorkerLimits {
-	heap_bytes: 32 << 20,
+	heap_bytes: 128 << 20,
 	turn_budget: Duration::from_secs(10),
 	queued_frames: 1024,
 };
