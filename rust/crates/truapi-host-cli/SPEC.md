@@ -1805,7 +1805,7 @@ Every network comes from a Trinity stack descriptor
 
 | Network field | Descriptor source |
 | --- | --- |
-| People, Asset Hub, Bulletin RPC | `rpc[0]` of the chain with role `People`, `AssetHub`, `Bulletin` |
+| People, Asset Hub, Bulletin RPC | one entry of `rpc` of the chain with role `People`, `AssetHub`, `Bulletin`, picked at random once per run |
 | People, Asset Hub, Bulletin genesis | `genesisHash` of the same chain |
 | Identity backend | the `dub` service's first URL with `/api/v1` appended |
 | Reserved-identity suffix | `tld` |
@@ -1882,32 +1882,34 @@ newer one, every command fetches again. A newer copy the fetch stores is run at
 once; without one the command runs on the copy it holds, so a server that does
 not answer stops nothing. Each command also refreshes the descriptor in the
 background while it runs, and a host that runs logs when a newer copy changes a
-chain, the network or the `generation` and needs a restart, and when one moves
-an RPC URL, the `dub` service or `dotns.popController`, which the host reads only
-when it starts. A copy that changes the `tld`, one that changes a field the core
-pins on a stack allowed reserved values, or one that the CLI cannot run on (for
-instance one without a `dub` service, `dotns.popController` or People, Asset
-Hub or Bulletin, or on the light client one without those light specs), is refused
-with a warning and the copy in use stays. A copy past `expiresAt` is kept, and
-commands fail on it until a newer one is published. A copy past `validUntil` is
-used with a warning.
+chain, the network or the `generation` and needs a restart, and when one no
+longer lists the endpoint a run over RPC picked for a chain or moves the `dub`
+service or `dotns.popController`, which the host reads only when it starts. A
+copy that changes the `tld`, one that changes a field the core pins on a stack
+allowed reserved values, or one that the CLI cannot run on (for instance one
+without a `dub` service, `dotns.popController` or People, Asset Hub or Bulletin,
+or on the light client one without those light specs), is refused with a warning
+and the copy in use stays. A copy past `expiresAt` is kept, and commands fail on
+it until a newer one is published. A copy past `validUntil` is used with a
+warning.
 `scripts/update-stacks.sh` refreshes the shipped copies, and the daily
 `update-stacks.yml` workflow opens a PR with the refresh and its changeset.
 `truapi-host stack bundle` refuses a copy that changes the `tld` of the copy at
 `--out`, and a built-in network's copy the CLI cannot run on over either chain
 backend, so a shipped copy runs on both.
 
-Before a command runs, every endpoint of a stack-derived network (a built-in or a
-`--stack`) reached over RPC is asked for its genesis in parallel, and People, on
-the same connection once its genesis matches, for its `NetworkSuffix`. An
-endpoint that reports another genesis fails the checks, since its chain may have
-restarted from genesis after the descriptor in use was published. The CLI then
-fetches the descriptor once (10-second timeout), and when that brings another
-copy it starts the core on it and repeats the checks once; otherwise the first
+Before a command runs on a stack-derived network (a built-in or a `--stack`)
+reached over RPC, the CLI asks the endpoint the run picked for each chain for
+its genesis, all in parallel, and People, on the same connection once its
+genesis matches, for its `NetworkSuffix`. An endpoint that reports another
+genesis fails the checks, since its chain may have restarted from genesis after
+the descriptor in use was published. The CLI then fetches the descriptor once
+(10-second timeout), and when that brings another copy it starts the core on
+it, picks its endpoints again and repeats the checks once; otherwise the first
 error stands. A local file is not fetched again. A `NetworkSuffix` other than
-the `tld` fails the checks the same way, with an error that prints both. An endpoint that does not answer within
-3 seconds, or a People chain without the storage item, is logged and left to
-fail on first use.
+the `tld` fails the checks the same way, with an error that prints both. An
+endpoint that does not answer within 3 seconds, or a People chain without the
+storage item, is logged and left to fail on first use.
 
 With `--chain-backend light-client` the endpoints are not used, and the light
 specs are checked instead (§14.3). A spec whose bytes differ from the
@@ -1960,7 +1962,9 @@ it came from, `--stack` or `HOST_CLI_STACK`.
 descriptor before it runs as above, and prints as JSON `schema_version`, `network` (the product
 namespace), `state_directory` (the name the stack's state is kept under,
 §13.1), `namespace` (the network's TLD), `identity_backend_base`, and `ws` and
-`genesis` for `people`, `asset_hub` and `bulletin`.
+`genesis` for `people`, `asset_hub` and `bulletin`. Each run picks its own `rpc`
+entry, so where a chain lists several, a session started afterwards may connect
+to an endpoint other than the printed `ws`.
 
 #### `pcf-devnet`
 
@@ -2510,7 +2514,6 @@ truapi-host alloc-check \
   --mnemonic <BIP-39> \
   [--network paseo-next-v2] \
   [--target <32-byte-hex>] \
-  [--lookback 8] \
   [--submit]
 ```
 
@@ -2519,10 +2522,9 @@ It prints:
 - runtime spec version;
 - transaction version;
 - genesis hash;
-- per personhood collection, the derived bandersnatch member key and that
-  collection's current ring index;
-- per collection, matching ring details, or a single onboarding-pending line when
-  no collection includes the member key;
+- per personhood collection, the derived bandersnatch member key;
+- per collection, the ring whose root holds the member key, or a single
+  onboarding-pending line when no collection's ring holds it;
 - current allowance period;
 - target account;
 - per collection, the free or already-allocated slot, a scan error, or a note that

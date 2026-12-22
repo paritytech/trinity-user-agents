@@ -6195,6 +6195,7 @@ dependencies = [
  "image",
  "parity-scale-codec",
  "qrcode",
+ "rand 0.8.7",
  "ratatui",
  "reqwest",
  "rqrr",

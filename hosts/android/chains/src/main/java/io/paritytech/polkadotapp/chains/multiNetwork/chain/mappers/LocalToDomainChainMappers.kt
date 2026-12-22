@@ -20,7 +20,6 @@ import io.paritytech.polkadotapp.database.model.chain.ChainLocal.ConnectionState
 import io.paritytech.polkadotapp.database.model.chain.ChainLocal.NodeSelectionStrategyLocal
 import io.paritytech.polkadotapp.database.model.chain.JoinedChainInfo
 import timber.log.Timber
-import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.Chain.Asset.Type.Orml.SubType as OrmlSubType
 
 private const val ASSET_NATIVE = "native"
 
@@ -32,10 +31,8 @@ private const val ASSETS_IS_SUFFICIENT = "isSufficient"
 private const val ASSETS_IS_SUFFICIENT_DEFAULT = false
 
 private const val ASSET_ORML = "orml"
-private const val ASSET_ORML_HYDRATION_EVM = "orml-hydration-evm"
 private const val ORML_EXTRAS_CURRENCY_ID_SCALE = "currencyIdScale"
 private const val ORML_EXTRAS_CURRENCY_TYPE = "currencyIdType"
-private const val ORML_EXTRAS_EXISTENTIAL_DEPOSIT = "existentialDeposit"
 
 private inline fun unsupportedOnError(creator: () -> Asset.Type): Asset.Type {
     return runCatching(creator)
@@ -59,24 +56,14 @@ private fun mapChainAssetTypeFromRaw(
             Asset.Type.Assets(id, palletName, isSufficient)
         }
 
-        ASSET_ORML, ASSET_ORML_HYDRATION_EVM -> {
+        ASSET_ORML -> {
             Asset.Type.Orml(
                 currencyIdScale = typeExtras!![ORML_EXTRAS_CURRENCY_ID_SCALE] as String,
-                currencyIdType = typeExtras[ORML_EXTRAS_CURRENCY_TYPE] as String,
-                existentialDeposit = (typeExtras[ORML_EXTRAS_EXISTENTIAL_DEPOSIT] as String).toBigInteger(),
-                subType = determineOrmlSubtype(type)
+                currencyIdType = typeExtras[ORML_EXTRAS_CURRENCY_TYPE] as String
             )
         }
 
         else -> Asset.Type.Unsupported
-    }
-}
-
-private fun determineOrmlSubtype(type: String): OrmlSubType {
-    return when (type) {
-        ASSET_ORML -> OrmlSubType.DEFAULT
-        ASSET_ORML_HYDRATION_EVM -> OrmlSubType.HYDRATION_EVM
-        else -> error("Unknown orml token subtype: $type")
     }
 }
 
