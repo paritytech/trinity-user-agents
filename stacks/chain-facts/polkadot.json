@@ -1,0 +1,45 @@
+{
+  "stack": "0xdcddb708759dade2e3850368ce0add2072f424ba53f1a2128f3339d646cffe28",
+  "chains": {
+    "AssetHub": {
+      "nativeToken": {
+        "symbol": "DOT",
+        "decimals": 10
+      },
+      "addressPrefix": 0
+    },
+    "Bulletin": {
+      "nativeToken": {
+        "symbol": "DOT",
+        "decimals": 10
+      },
+      "addressPrefix": 0
+    },
+    "People": {
+      "nativeToken": {
+        "symbol": "DOT",
+        "decimals": 10
+      },
+      "addressPrefix": 0
+    },
+    "Relay": {
+      "nativeToken": {
+        "symbol": "DOT",
+        "decimals": 10
+      },
+      "addressPrefix": 0
+    }
+  },
+  "paymentAsset": {
+    "pallet": "Assets",
+    "id": 7873,
+    "issuerParaId": 1000,
+    "palletIndex": 50,
+    "token": {
+      "symbol": "dotUSD",
+      "decimals": 6
+    },
+    "sufficientWhereIssued": true,
+    "sufficientWherePaid": true
+  }
+}

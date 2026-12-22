@@ -188,8 +188,10 @@ hosts/imports.json         Source repository and imported revision per host
 e2e/host-playground/       host-playground suite run inside the native host apps; see its README
 e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
 stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
-                           host builds bundle, and in light-specs/ the light specs truapi-host ships for
-                           its built-ins; scripts/update-stacks.sh writes them from the crate's list.
+                           host builds bundle, in light-specs/ the light specs truapi-host ships for its
+                           built-ins, and in chain-facts/ each chain's token and address prefix and the
+                           payment asset, which the iOS app uses until the core has read the chains;
+                           scripts/update-stacks.sh writes them from the crate's list.
                            Also Parity's host build configs (*.build.json), each naming one of those stacks
 docs/                      Design docs, RFCs, feature proposals
 scripts/codegen.sh         Regenerate the TS client from the Rust source

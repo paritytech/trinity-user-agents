@@ -20,6 +20,8 @@
 mod address_prefix;
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
+mod bundled_chain_facts;
+#[cfg(not(target_arch = "wasm32"))]
 mod chain_facts;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_property;
@@ -55,6 +57,8 @@ use truapi::latest::{
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 #[cfg(not(target_arch = "wasm32"))]

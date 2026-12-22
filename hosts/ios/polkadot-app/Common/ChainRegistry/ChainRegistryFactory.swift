@@ -121,7 +121,12 @@ enum ChainRegistryFactory {
         return StackChainsSource(
             remoteConfig: FirebaseFacade.shared,
             launchServices: { TrUAPIBundledStack.openedServices?.services },
-            chainFacts: { try $0.chainFacts(databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory()) },
+            chainFacts: {
+                try $0.chainFacts(
+                    databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(),
+                    bundled: TrUAPIBundledStack.chainFacts()
+                )
+            },
             chainCaches: chainCaches
         )
     }

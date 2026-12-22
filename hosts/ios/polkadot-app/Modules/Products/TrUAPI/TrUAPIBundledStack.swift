@@ -7,7 +7,8 @@ import TrUAPIHost
 /// that `TRINITY_STACK_BUILD_CONFIG` names as `stack.build.json`, and the
 /// descriptor copy the config names as `stack.json`. The core reads the stack's
 /// link and the build's policy on reserved values from the config, and checks
-/// the descriptor against the link's key if the link carries one.
+/// the descriptor against the link's key if the link carries one. A stack with a
+/// file in `chain-facts/` beside its copy ships that as `stack.chain-facts.json`.
 enum TrUAPIBundledStack {
     enum Error: Swift.Error, Equatable {
         case missingResource(name: String)
@@ -55,6 +56,14 @@ enum TrUAPIBundledStack {
             config: contents(of: "stack.build", in: bundle),
             descriptor: contents(of: "stack", in: bundle)
         )
+    }
+
+    /// What the stack's chains said of themselves when its copy was written, for `StackServices.chainFacts` to give
+    /// until the core has read the chains. `nil` when `bundle` ships none.
+    static func chainFacts(from bundle: Bundle = .main) throws -> Data? {
+        let resource = "stack.chain-facts"
+        guard bundle.url(forResource: resource, withExtension: "json") != nil else { return nil }
+        return try contents(of: resource, in: bundle)
     }
 }
 

@@ -1,0 +1,52 @@
+{
+  "stack": "0x2b89d8ca74aa2e11ab55f5af1168cd6929b88d1998aecd979b42cfc1078d5377",
+  "chains": {
+    "AssetHub": {
+      "nativeToken": {
+        "symbol": "PAS",
+        "decimals": 10
+      },
+      "addressPrefix": 0
+    },
+    "Bulletin": {
+      "nativeToken": {
+        "symbol": "PAS",
+        "decimals": 10
+      },
+      "addressPrefix": 0
+    },
+    "People": {
+      "nativeToken": {
+        "symbol": "PAS",
+        "decimals": 10
+      },
+      "addressPrefix": 42
+    },
+    "Relay": {
+      "nativeToken": {
+        "symbol": "PAS",
+        "decimals": 10
+      },
+      "addressPrefix": 42
+    },
+    "SQLchain": {
+      "nativeToken": {
+        "symbol": "PAS",
+        "decimals": 10
+      },
+      "addressPrefix": 42
+    }
+  },
+  "paymentAsset": {
+    "pallet": "Assets",
+    "id": 50000413,
+    "issuerParaId": 1500,
+    "palletIndex": 50,
+    "token": {
+      "symbol": "pUSD",
+      "decimals": 6
+    },
+    "sufficientWhereIssued": true,
+    "sufficientWherePaid": true
+  }
+}

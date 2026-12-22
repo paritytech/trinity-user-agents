@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use truapi::{
-	platform::{BuildConfig, Stack, StackRefresh},
+	platform::{BuildConfig, Stack, StackRefresh, StackServices},
 	time::{RealTimer, SystemClock},
 };
 
@@ -18,6 +18,27 @@ use crate::stack_descriptor::{needs_reserved_values, refused};
 pub fn read(path: &Path) -> Result<BuildConfig> {
 	let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
 	BuildConfig::parse(&bytes).with_context(|| format!("{} is not a build config", path.display()))
+}
+
+/// The services a native app built with `config` and `copy`, the bytes of its
+/// descriptor copy, launches with on a fresh install.
+///
+/// Fails when that app would stop at launch, as when `copy` lacks a service it
+/// needs.
+pub fn launch_services(config: &BuildConfig, copy: &[u8]) -> Result<StackServices> {
+	futures::executor::block_on(StackRefresh::launch_services_on(
+		config.pointer().clone(),
+		copy,
+		config.reserved_values().clone(),
+		config.app_ids().clone(),
+		None,
+		&RealTimer,
+		&SystemClock,
+	))
+	.with_context(|| {
+		let copy_name = config.descriptor_file_name();
+		format!("a native app built with {copy_name} would stop at launch")
+	})
 }
 
 /// Checks that a build can ship `config` with `copy`, the bytes of its
@@ -43,16 +64,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
 	Stack::bundled(config.pointer(), copy, config.reserved_values())
 		.with_context(|| format!("the core refuses this config with {copy_name}"))?;
-	let services = futures::executor::block_on(StackRefresh::launch_services_on(
-		config.pointer().clone(),
-		copy,
-		config.reserved_values().clone(),
-		config.app_ids().clone(),
-		None,
-		&RealTimer,
-		&SystemClock,
-	))
-	.with_context(|| format!("a native app built with {copy_name} would stop at launch"))?;
+	let services = launch_services(config, copy)?;
 	let descriptor = trinity_stack::open(copy, config.pointer()).map_err(refused)?.descriptor;
 	if config.reserved_values().allowed &&
 		!needs_reserved_values(&config.pointer().stack_id(), &descriptor)

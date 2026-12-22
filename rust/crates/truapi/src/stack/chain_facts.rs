@@ -1,13 +1,14 @@
-//! What the core read of a stack's chains from the chains themselves, for a
-//! host's own features.
+//! What a stack's chains say of themselves, as the core read it from them or
+//! as the build ships it, for a host's own features.
 
 use std::collections::HashMap;
 
 use parity_scale_codec::{Decode, Encode, Input};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-	StackServices, address_prefix::AddressPrefix, native_token::NativeToken,
-	payment_asset_reads::PaymentAssetChains,
+	StackServices, address_prefix::AddressPrefix, bundled_chain_facts::BundledChainFacts,
+	native_token::NativeToken, payment_asset_reads::PaymentAssetChains,
 };
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
@@ -21,8 +22,9 @@ const MAX_SYMBOL_BYTES: usize = 50;
 /// shows them.
 ///
 /// Its symbol is 1 to 50 bytes long and it has at most 38 decimals, whether it
-/// was read from a chain or decoded from the core database.
-#[derive(Clone, Encode, PartialEq, uniffi::Record)]
+/// was read from a chain, decoded from the core database or parsed from the
+/// facts a build ships.
+#[derive(Clone, Encode, PartialEq, Serialize, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Token {
 	symbol: String,
@@ -55,22 +57,49 @@ impl Decode for Token {
 	}
 }
 
+impl<'de> Deserialize<'de> for Token {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		use serde::de::Error;
+
+		#[derive(Deserialize)]
+		struct Fields {
+			symbol: String,
+			decimals: u8,
+		}
+
+		let Fields { symbol, decimals } = Fields::deserialize(deserializer)?;
+		Self::try_new(symbol, decimals)
+			.ok_or_else(|| D::Error::custom("the token is outside the limits"))
+	}
+}
+
 /// What one of a stack's chains says of itself that the stack's descriptor
 /// does not.
+///
+/// A fact is what the core read from the chain, else the one the build ships.
+/// It is `None` when there is neither: the core has not read the chain yet, or
+/// the chain gave nothing the core can use.
 #[derive(Default, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct ChainFacts {
-	/// The token the chain's balances are in, as its spec names it. `None`
-	/// until the core has read it, and when the spec names none within a
-	/// [`Token`]'s limits.
+	/// The token the chain's balances are in, as its spec names it.
 	pub native_token: Option<Token>,
 	/// The prefix of the chain's SS58 addresses, as its runtime declares it.
-	/// `None` until the core has read it, and when the runtime declares none
-	/// SS58 can hold.
 	pub address_prefix: Option<u16>,
 	/// The stack's payment asset, on the chain that issues it and on the chain
-	/// that runs Coinage. `None` on the others, and until the core has read it.
+	/// that runs Coinage. `None` on the others.
 	pub payment_asset: Option<HeldAsset>,
+}
+
+impl ChainFacts {
+	/// These facts, with those of `other` for the ones that are missing.
+	pub fn or(self, other: Self) -> Self {
+		Self {
+			native_token: self.native_token.or(other.native_token),
+			address_prefix: self.address_prefix.or(other.address_prefix),
+			payment_asset: self.payment_asset.or(other.payment_asset),
+		}
+	}
 }
 
 /// An asset as the chain that holds it describes it.
@@ -92,13 +121,28 @@ pub struct HeldAsset {
 }
 
 impl StackServices {
+	/// What the core knows of these chains, by [`HostChain::chain_id`]: what
+	/// `db` keeps, and what `bundled` says where `db` keeps nothing.
+	///
+	/// [`HostChain::chain_id`]: super::HostChain::chain_id
+	pub async fn known_chain_facts(
+		&self,
+		db: &Db,
+		bundled: Option<&BundledChainFacts>,
+	) -> Result<HashMap<String, ChainFacts>, DbError> {
+		let mut facts = self.stored_chain_facts(db).await?;
+		let bundled = bundled.map(|bundled| bundled.facts_of(self)).unwrap_or_default();
+		for (chain_id, bundled) in bundled {
+			let stored = facts.remove(&chain_id).unwrap_or_default();
+			facts.insert(chain_id, stored.or(bundled));
+		}
+		Ok(facts)
+	}
+
 	/// What `db` keeps of these chains, by [`HostChain::chain_id`].
 	///
 	/// [`HostChain::chain_id`]: super::HostChain::chain_id
-	pub async fn stored_chain_facts(
-		&self,
-		db: &Db,
-	) -> Result<HashMap<String, ChainFacts>, DbError> {
+	async fn stored_chain_facts(&self, db: &Db) -> Result<HashMap<String, ChainFacts>, DbError> {
 		use super::chain_property::ChainProperty;
 
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();

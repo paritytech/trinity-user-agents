@@ -35,7 +35,9 @@ pub use product_brand::ProductBrand;
 pub mod mock;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use crate::stack::{ChainFacts, DubCheckError, HeldAsset, Token};
+pub use crate::stack::{
+	BundledChainFacts, ChainFacts, ChainFactsReadError, DubCheckError, HeldAsset, Token,
+};
 use crate::{display_text, runtime::NamesProducts};
 pub use crate::{
 	dotns_name::{MAX_DNS_LABEL_LEN, is_dns_label},

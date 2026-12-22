@@ -9,7 +9,7 @@ the core can use. The ids an app keeps the asset under on its chains come from t
 and `truapi-host stack verify --config` refuses a config whose `paymentAssetIds` names a role the stack has no chain for
 or leaves the core no payment asset to give.
 
-`StackServices.chainFacts(databaseDirectory:)` gives what the core read from the stack's chains, by chain id: the
+`StackServices.chainFacts(databaseDirectory:bundled:)` gives what the core read from the stack's chains, by chain id: the
 asset's symbol, decimals, pallet, id and sufficiency on both of its chains, once the core has read them. It throws when
 the core's database does not open. The core keeps the asset's values only when its symbol is 1 to 50 bytes long and it has at most 38 decimals. When
 the values change, the stack callbacks get `chainFactsChanged()`, which `StackHostBridge` gives an empty default.
