@@ -5,10 +5,7 @@ use std::collections::HashMap;
 
 use parity_scale_codec::{Decode, Encode, Input};
 
-use super::{
-	StackServices, chain_property::ChainProperty, native_token::NativeToken,
-	payment_asset_reads::PaymentAssetChains,
-};
+use super::{StackServices, native_token::NativeToken, payment_asset_reads::PaymentAssetChains};
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
 	store::{Db, DbError},
@@ -95,6 +92,8 @@ impl StackServices {
 		&self,
 		db: &Db,
 	) -> Result<HashMap<String, ChainFacts>, DbError> {
+		use super::chain_property::ChainProperty;
+
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
 		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().native_token = Some(token.into());

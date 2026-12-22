@@ -3,7 +3,7 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	native::NativeRuntimeConfigError,
-	stack::{fixtures, payment_asset_reads::PaymentAssetFacts},
+	stack::{chain_property::ChainProperty, fixtures, payment_asset_reads::PaymentAssetFacts},
 	store::open_memory_core_db,
 };
 
