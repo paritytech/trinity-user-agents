@@ -353,9 +353,9 @@ or a `BuildConfig` field. Mandatory ones have no fallback; optional ones list th
 |-----------------------------|-------------------------------|----------|--------------------------------|-----------------------------------------------------------------------------|
 | `APPLICATION_ID`            | `app`                         | yes      | —                              | Installed application ID; build types append `.debug` / `.nightly` / `.safetynet` |
 | `APPLICATION_NAME`          | `app`                         | yes      | —                              | Base/release launcher name                                                   |
-| `DEBUG_APPLICATION_NAME`    | `app` debug build             | no       | `[Debug] <APPLICATION_NAME>`   | Debug launcher name                                                          |
-| `NIGHTLY_APPLICATION_NAME`  | `app` nightly build           | no       | `<APPLICATION_NAME> (Nightly)` | Nightly launcher name                                                        |
-| `SAFETYNET_APPLICATION_NAME`| `app` safetynet build         | no       | `[Safetynet] <APPLICATION_NAME>` | Safetynet launcher name                                                    |
+| `DEBUG_APPLICATION_NAME`    | `app` debug build             | no       | `Debug Parity` on CI, `Local` elsewhere | Debug launcher name                                                          |
+| `NIGHTLY_APPLICATION_NAME`  | `app` nightly build           | no       | `Nightly Parity`               | Nightly launcher name                                                        |
+| `SAFETYNET_APPLICATION_NAME`| `app` safetynet build         | no       | `Safetynet`                      | Safetynet launcher name                                                    |
 | `IOS_BUNDLE_ID`             | `tools/push-notifications/impl` | yes    | —                              | Bundle ID of the iOS app, sent as the APNs topic for chat pushes to iOS peers; debug appends `.develop`, safetynet `.safety` |
 | `PRIVACY_POLICY_URL`        | `app`                         | yes      | —                              | Privacy-policy destination                                                   |
 | `TERMS_OF_USE_URL`          | `app`                         | yes      | —                              | Terms-of-use destination                                                     |
