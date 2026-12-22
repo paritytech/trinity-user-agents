@@ -44,6 +44,7 @@ import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
@@ -166,6 +167,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
+            // The app does not report its installation status to the core yet, so purses stay open.
+            installationStatus = InstallationStatus.Active,
             deviceEncryptionKey = deviceEncryptionKey,
             materialsEnabled = materialsSwitch.isOn(),
         )

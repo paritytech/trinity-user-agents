@@ -36,7 +36,7 @@ use crate::{
 		DeferredSubmission, DurableRequest, DurableTxEngine, GroupId, PolicyParams,
 		RegistrationError,
 	},
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider},
 	pgas_claims::PgasClaims,
 	store::{Db, DbError},
 };
@@ -46,7 +46,7 @@ pub struct NftLedgerDeps {
 	/// The core database.
 	pub db: Db,
 	/// The installation items are allocated under.
-	pub installation: Arc<dyn InstallationIdProvider>,
+	pub installation: Arc<dyn InstallationProvider>,
 	/// Derives the keys of new items.
 	pub keys: Arc<dyn ItemKeyDeriver>,
 	/// Registers and follows the transfers of items.
@@ -67,7 +67,7 @@ pub struct NftLedgerDeps {
 #[derive(Clone)]
 pub struct NftLedger {
 	db: Db,
-	installation: Arc<dyn InstallationIdProvider>,
+	installation: Arc<dyn InstallationProvider>,
 	keys: Arc<dyn ItemKeyDeriver>,
 	durable: Arc<DurableTxEngine>,
 	secrets: Arc<dyn ItemSecrets>,

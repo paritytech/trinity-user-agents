@@ -1100,7 +1100,7 @@ impl HostRuntime<SigningHost> {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn set_installation_provider(
 		&self,
-		provider: Arc<dyn crate::installation::InstallationIdProvider>,
+		provider: Arc<dyn crate::installation::InstallationProvider>,
 	) -> bool {
 		self.services.install_installation_provider(provider)
 	}

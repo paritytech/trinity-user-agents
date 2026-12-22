@@ -37,6 +37,7 @@ use crate::{
 		sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	},
 	host_logic::root_entropy::RootEntropy,
+	installation::{InstallationStatus, InstallationStatusFeed},
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
 	runtime::{
 		AnnouncedPairing, SsoAccountHolderService,
@@ -94,6 +95,8 @@ impl crate::logging::HostSink for CallbackSink {
 pub struct NativeTrUApiHostRuntime {
 	runtime: Arc<HostRuntime<SigningHost>>,
 	events: Arc<NativeEventBus>,
+	/// Whether this phone is the active installation, as the host reports it.
+	installation_status: Arc<InstallationStatusFeed>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
 	/// The host's top-up engine, once installed, which later statuses are
@@ -177,10 +180,13 @@ impl NativeTrUApiHostRuntime {
 			materials_enabled: runtime_config.materials_enabled,
 		};
 		let events = Arc::new(NativeEventBus::default());
+		let installation_status =
+			Arc::new(InstallationStatusFeed::new(runtime_config.installation_status));
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
 			events: events.clone(),
 			storage_events: events.clone(),
+			installation_status: installation_status.clone(),
 		});
 		let spawner = executor.spawner();
 		let runtime =
@@ -227,6 +233,7 @@ impl NativeTrUApiHostRuntime {
 		let host = Arc::new(Self {
 			runtime,
 			events,
+			installation_status,
 			spawner,
 			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
 				forward_bridge_event(callbacks.as_ref(), event);
@@ -260,6 +267,7 @@ impl NativeTrUApiHostRuntime {
 			callbacks: callbacks.clone(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
+			installation_status: self.installation_status.clone(),
 		});
 		let permission_status: Arc<dyn crate::platform::PermissionStatusHost> =
 			callback_platform.clone();
@@ -1169,6 +1177,14 @@ impl NativeTrUApiHostRuntime {
 			data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
 		}
 		.encode()
+	}
+
+	/// Reports whether this phone is the user's active installation, on every
+	/// change after [`HostRuntimeConfig::installation_status`]. NFT purses open
+	/// only while it is, and a phone that was not scans its other
+	/// installations again once it is.
+	pub fn notify_installation_status_changed(&self, status: InstallationStatus) {
+		self.installation_status.report(status);
 	}
 
 	/// Notify the shared chain adapter of one JSON-RPC response.

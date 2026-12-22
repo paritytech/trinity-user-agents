@@ -2,13 +2,18 @@
 //! in its state directory, created on first use. The CLI registers it
 //! nowhere, so recovery cannot find keys derived under it.
 
+use core::future::ready;
 use std::{
 	io::{ErrorKind, Write},
 	path::{Path, PathBuf},
 };
 
+use futures::{
+	StreamExt,
+	stream::{self, BoxStream},
+};
 use truapi::{
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
 	latest::GenericError,
 };
 
@@ -59,12 +64,21 @@ impl CliInstallation {
 }
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for CliInstallation {
+impl InstallationProvider for CliInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
 		match self.read_stored()? {
 			Some(id) => Ok(id),
 			None => self.create_unless_stored(),
 		}
+	}
+
+	/// Always active: the CLI reads no record of the user's other installations.
+	fn current_status(&self) -> InstallationStatus {
+		InstallationStatus::Active
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		stream::once(ready(self.current_status())).boxed()
 	}
 }
 

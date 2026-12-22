@@ -161,6 +161,7 @@ import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ImageSource
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.chatRoomIconText
 
 /** Package metadata. */
@@ -1804,6 +1805,15 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     @Throws(RecoveryException::class)
     suspend fun runDurableRecovery() = inner.runDurableRecovery()
+
+    /**
+     * Report whether this phone is the user's active installation, on every
+     * change after `HostRuntimeConfig.installationStatus`. NFT purses open
+     * only while it is, and a phone that was not scans the user's other
+     * installations for NFTs again once it is.
+     */
+    fun notifyInstallationStatusChanged(status: InstallationStatus) =
+        inner.notifyInstallationStatusChanged(status)
 
     /** Activate or replace the process-wide local signing session. */
     @Throws(HostRejection::class)

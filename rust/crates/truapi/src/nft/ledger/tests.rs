@@ -1,3 +1,4 @@
+use core::future::ready;
 use std::{collections::HashSet, num::NonZeroU32, sync::Arc};
 
 use futures::executor::block_on;
@@ -7,7 +8,7 @@ use truapi::latest::GenericError;
 use super::*;
 use crate::{
 	host_logic::root_entropy::RootEntropy,
-	installation::InstallationId,
+	installation::{InstallationId, InstallationStatus},
 	nft::{
 		ItemSlot, TransferType, UnknownPurse,
 		keys::ItemIndex,
@@ -242,9 +243,17 @@ impl ItemKeyDeriver for OneKeyShort {
 struct NoInstallation;
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for NoInstallation {
+impl InstallationProvider for NoInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
 		Err(GenericError { reason: "no installation".to_owned() })
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		InstallationStatus::Active
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		futures::stream::once(ready(self.current_status())).boxed()
 	}
 }
 

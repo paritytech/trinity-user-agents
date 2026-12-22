@@ -1,8 +1,13 @@
 //! A ledger for tests, over a fixed installation and fixed entropy.
 
+use core::future::ready;
 use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 
-use futures::executor::block_on;
+use futures::{
+	StreamExt,
+	executor::block_on,
+	stream::{self, BoxStream},
+};
 use truapi::latest::GenericError;
 
 use super::{
@@ -29,7 +34,7 @@ use crate::{
 	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::root_entropy::RootEntropy,
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
 	pgas_claims::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims, with_pgas_claims,
 	},
@@ -122,13 +127,21 @@ impl SubmissionPolicy for NeverBuilds {
 	}
 }
 
-/// Always the same installation.
+/// Always the same installation, which is the active one.
 pub struct FixedInstallation(pub InstallationId);
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for FixedInstallation {
+impl InstallationProvider for FixedInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
 		Ok(self.0)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		InstallationStatus::Active
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		stream::once(ready(self.current_status())).boxed()
 	}
 }
 

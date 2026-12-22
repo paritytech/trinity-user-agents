@@ -25,7 +25,7 @@ use crate::{
 	chain_runtime::RuntimeFailure,
 	gap_scan::{GapScanConfig, HoldingLookup, PurseScanError, PurseScanner},
 	host_logic::session::SessionState,
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider},
 	installation_registry::RegistryReadError,
 	store::{Db, DbError},
 	time::{Backoff, retry},
@@ -100,7 +100,7 @@ pub struct NftRecoveryDeps {
 	/// Derives item keys from the session's seed.
 	pub keys: Arc<dyn ItemKeyDeriver>,
 	/// The installation this app runs as, which is never scanned.
-	pub installation: Arc<dyn InstallationIdProvider>,
+	pub installation: Arc<dyn InstallationProvider>,
 	/// The session the runs follow.
 	pub session_state: Arc<SessionState>,
 	/// Where the task runs.
