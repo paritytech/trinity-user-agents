@@ -1,6 +1,7 @@
 package io.parity.truapi
 
 import android.content.SharedPreferences
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostLocalStorageReadException
 

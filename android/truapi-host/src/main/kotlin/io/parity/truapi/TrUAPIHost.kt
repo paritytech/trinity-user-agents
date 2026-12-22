@@ -75,10 +75,10 @@ import uniffi.truapi.DbStatus
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostCallbacks
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.NativeChatCallbacks
 import uniffi.truapi.NativeCoreDatabaseException
-import uniffi.truapi.NativeCoreStorage
 import uniffi.truapi.RecoveryException
 import uniffi.truapi.ImageException
 import uniffi.truapi.ImageReference
@@ -194,14 +194,6 @@ interface HostStorage {
     @Throws(HostLocalStorageReadException::class)
     suspend fun keys(prefix: String): List<String>
 }
-
-/**
- * Core-owned key-value storage the host backs with its own persistence. The
- * core writes auth session, pairing identity, and persisted permission
- * decisions here. Keys are SCALE-encoded `CoreStorageKey` values.
- * Throw [HostRejection] on failure.
- */
-typealias HostCoreStorage = NativeCoreStorage
 
 /**
  * Host-side callback bundle that the Rust core invokes for capabilities the
@@ -804,7 +796,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         }
     }
 
-    override fun coreStorage(): NativeCoreStorage = bridge.coreStorage
+    override fun coreStorage(): HostCoreStorage = bridge.coreStorage
 
     override fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }

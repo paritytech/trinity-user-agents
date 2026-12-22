@@ -176,7 +176,7 @@ impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
 #[derive(Default)]
 struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
 
-impl NativeCoreStorage for TestCoreStorage {
+impl HostCoreStorage for TestCoreStorage {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
 		Ok(self.0.lock().unwrap().get(&key).cloned())
 	}
@@ -242,7 +242,7 @@ pub struct EventCallbacks {
 	pub remote_permission_reply: Mutex<
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
-	pub core_storage: Arc<dyn NativeCoreStorage>,
+	pub core_storage: Arc<dyn HostCoreStorage>,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -432,7 +432,7 @@ impl HostCallbacks for EventCallbacks {
 	fn auth_state_changed(&self, state: AuthState) {
 		self.auth_states.lock().expect("auth state mutex poisoned").push(state);
 	}
-	fn core_storage(&self) -> Arc<dyn NativeCoreStorage> {
+	fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
 		self.core_storage.clone()
 	}
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
@@ -2914,7 +2914,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		fn core_storage(&self) -> Arc<dyn NativeCoreStorage> {
+		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
 			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
@@ -3098,7 +3098,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		fn core_storage(&self) -> Arc<dyn NativeCoreStorage> {
+		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
 			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
@@ -5075,7 +5075,7 @@ fn the_runtime_and_config_store_share_the_native_backend() {
 	use crate::platform::{CoreStorage, CoreStorageKey};
 
 	let (callbacks, _, platform) = event_platform();
-	let storage: Arc<dyn NativeCoreStorage> = callbacks.core_storage();
+	let storage: Arc<dyn HostCoreStorage> = callbacks.core_storage();
 	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
 	let key = CoreStorageKey::RemoteConfigOverrides;
 

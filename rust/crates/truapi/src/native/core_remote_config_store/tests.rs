@@ -27,7 +27,7 @@ impl Storage {
 	}
 }
 
-impl NativeCoreStorage for Storage {
+impl HostCoreStorage for Storage {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
 		self.check(&key, "read")?;
 		Ok(self.bytes.lock().unwrap().clone())

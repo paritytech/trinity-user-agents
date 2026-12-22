@@ -230,7 +230,7 @@ final class StubStorage: HostStorageBackend, @unchecked Sendable {
     func keys(prefix: String) throws -> [String] { store.keys.filter { $0.hasPrefix(prefix) } }
 }
 
-final class StubCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
+final class StubCoreStorage: HostCoreStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var store: [Data: Data] = [:]
 
@@ -284,7 +284,7 @@ final class NoWorkers: WorkerEngine, WorkerLaunch, Sendable {
 
 final class StubHostBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend = StubStorage()
-    let coreStorage: HostCoreStorageBackend = StubCoreStorage()
+    let coreStorage: HostCoreStorage = StubCoreStorage()
     private let logLock = NSLock()
     private var logs: [String] = []
     private var events: [String] = []

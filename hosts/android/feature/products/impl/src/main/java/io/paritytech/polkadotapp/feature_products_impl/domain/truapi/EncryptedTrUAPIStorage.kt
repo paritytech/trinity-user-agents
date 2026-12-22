@@ -1,12 +1,11 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import dagger.Lazy
-import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostRejection
-import uniffi.truapi.NativeCoreStorage
 import uniffi.truapi.ProductId
 import uniffi.truapi.productStorageKeyOwner
 
@@ -54,7 +53,7 @@ class EncryptedHostStorage(
 class EncryptedHostCoreStorage private constructor(
     private val preferences: Lazy<EncryptedPreferences>,
     private val access: Access,
-) : NativeCoreStorage {
+) : HostCoreStorage {
     private enum class Access { RUNTIME, REMOTE_CONFIG }
 
     override fun read(key: ByteArray): ByteArray? {
@@ -92,7 +91,7 @@ class EncryptedHostCoreStorage private constructor(
     private fun qualify(key: ByteArray) = "truapi/core/${key.toHex()}"
 
     companion object {
-        fun forRemoteConfig(preferences: Lazy<EncryptedPreferences>): NativeCoreStorage =
+        fun forRemoteConfig(preferences: Lazy<EncryptedPreferences>): HostCoreStorage =
             EncryptedHostCoreStorage(preferences, Access.REMOTE_CONFIG)
 
         fun forRuntime(preferences: EncryptedPreferences): HostCoreStorage =

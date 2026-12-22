@@ -4,7 +4,6 @@ import android.content.Context
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
-import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LightClient
 import io.parity.truapi.CoreChainConnections
@@ -41,6 +40,7 @@ import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.ExtensionVersionMap
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocalStorageReadException

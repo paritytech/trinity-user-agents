@@ -124,7 +124,7 @@ keeps the copy it started from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
 
 `CoreRemoteConfigStore.open(storage:)` creates an in-memory store before runtime
-startup. Pass the host's `HostCoreStorageBackend` in builds with a debug menu.
+startup. Pass the host's `HostCoreStorage` in builds with a debug menu.
 Rust restores the override map from one host-global slot before the first read.
 An unreadable slot leaves Firebase values and defaults available. Pass `nil` in
 other builds to skip storage and reject edits. Forward activated Firebase values
@@ -682,7 +682,7 @@ final class MyStorage: HostStorageBackend, @unchecked Sendable {
     func keys(prefix: String) throws -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
 }
 
-final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
+final class MyCoreStorage: HostCoreStorage, @unchecked Sendable {
     private var values: [Data: Data] = [:]
 
     func read(key: Data) throws -> Data? { values[key] }
@@ -692,7 +692,7 @@ final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
 
 final class MyBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend = MyStorage()
-    let coreStorage: HostCoreStorageBackend = MyCoreStorage()
+    let coreStorage: HostCoreStorage = MyCoreStorage()
 
     func onCoreLog(marker: String, detail: String) { /* log */ }
 

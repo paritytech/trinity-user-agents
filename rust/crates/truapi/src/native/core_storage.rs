@@ -11,7 +11,7 @@ use crate::platform::{CoreStorage, CoreStorageKey};
 /// Calls run on the caller's thread. Implementations must not re-enter a
 /// store holding its write lock.
 #[uniffi::export(foreign)]
-pub trait NativeCoreStorage: Send + Sync {
+pub trait HostCoreStorage: Send + Sync {
 	/// Returns the stored bytes, or `None` if the slot is absent.
 	///
 	/// An unreadable slot must return an error so an edit cannot overwrite it.
@@ -29,7 +29,7 @@ pub trait NativeCoreStorage: Send + Sync {
 }
 
 #[async_trait::async_trait]
-impl<T: NativeCoreStorage + ?Sized> CoreStorage for T {
+impl<T: HostCoreStorage + ?Sized> CoreStorage for T {
 	async fn read_core_storage(
 		&self,
 		key: CoreStorageKey,

@@ -78,7 +78,7 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 
 - `HostBridge` - callback bundle the embedding app implements. Splits device permissions, remote permissions, navigation, push, feature support, action and permission confirmations, and both storage backends.
 - `HostStorage` - product-scoped read/write/clear/keys interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
-- `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). It aliases `NativeCoreStorage`. Implement its three methods synchronously. Rust adapts them for the async runtime.
+- `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). Implement its three methods synchronously. Rust adapts them for the async runtime.
 - `LocalhostBridgeBootstrap` - supplies the private WebSocket endpoint to the container.
 - `ContainerScriptBundle` - loads the bundled browser container for installation at document start.
 - `TrUAPIHostRuntime` - process-owned runtime whose product executions share one authentication session. Open a connection per executable with `openAppExecution` or `openWidgetExecution`, which return a `TrUAPIProductExecution` holding its own token on the runtime's shared WS bridge, permission authorization and theme/preimage/chain notifications.
@@ -93,7 +93,7 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 ## Remote Config
 
 Open one `CoreRemoteConfigStore` before starting the runtime. In builds with a debug menu, call
-`CoreRemoteConfigStore.open(storage)` off the main thread. Supply a `NativeCoreStorage`
+`CoreRemoteConfigStore.open(storage)` off the main thread. Supply a `HostCoreStorage`
 backed by the same host-wide preferences as `HostBridge.coreStorage`. Rust reads one map of device overrides
 from the `RemoteConfigOverrides` slot. An unreadable slot leaves Firebase values and defaults
 available. Build variants without a debug menu pass `storage = null` to skip storage and reject
@@ -391,11 +391,11 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.parity.truapi.ContainerScriptBundle
 import io.parity.truapi.HostBridge
-import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
 import uniffi.truapi.BundledStack
 import uniffi.truapi.CoreRemoteConfigStore
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ExecutableKind

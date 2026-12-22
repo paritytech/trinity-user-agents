@@ -689,7 +689,7 @@ reads changes, including when you edit or clear an override. A factory
 reset waits for pending chain writes and rebuilds the list after the
 next valid fetch, even if the chain data is unchanged.
 
-Remote Config and the runtime use the same `NativeCoreStorage` interface
+Remote Config and the runtime use the same `HostCoreStorage` interface
 over UserDefaults on iOS and EncryptedPreferences on Android. Rust adapts
 it to the runtime's async `CoreStorage` trait. Remote Config reads the
 override map synchronously before the runtime starts. Builds without a

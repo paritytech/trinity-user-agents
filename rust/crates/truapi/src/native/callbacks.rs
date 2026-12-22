@@ -10,7 +10,7 @@ use crate::PairedSsoPeer;
 
 #[cfg(doc)]
 use super::NativeTrUApiHostRuntime;
-use super::{NativeCoreStorage, config::ProductExecutionConfig, errors::HostRejection};
+use super::{HostCoreStorage, config::ProductExecutionConfig, errors::HostRejection};
 
 /// Callback surface that iOS and Android implement.
 ///
@@ -128,7 +128,7 @@ pub trait HostCallbacks: Send + Sync {
 	///
 	/// Called once when creating a runtime or product execution. Return the
 	/// backend without doing I/O.
-	fn core_storage(&self) -> Arc<dyn NativeCoreStorage>;
+	fn core_storage(&self) -> Arc<dyn HostCoreStorage>;
 
 	/// Open a JSON-RPC connection for a chain. Return a host-assigned
 	/// connection id, or `None` when unsupported.

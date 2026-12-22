@@ -44,11 +44,6 @@ public protocol HostStorageBackend: AnyObject, Sendable {
     func keys(prefix: String) throws -> [String]
 }
 
-/// Core-owned host-private storage backend. Keys are SCALE-encoded
-/// `truapi::platform::CoreStorageKey` values, so embedders can persist them
-/// opaquely or decode them to choose a secure backing store per slot.
-public typealias HostCoreStorageBackend = NativeCoreStorage
-
 /// Host-side callback bundle that the Rust core invokes for capabilities the
 /// native shell owns. The permission split mirrors the Rust `Permissions`
 /// trait:
@@ -243,7 +238,7 @@ public protocol HostBridge: AnyObject, Sendable {
 
     /// Host-wide storage for sessions, pairing and permissions. Return an
     /// existing backend without I/O. The caller may be on the main thread.
-    var coreStorage: HostCoreStorageBackend { get }
+    var coreStorage: HostCoreStorage { get }
 
 }
 
@@ -1097,7 +1092,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.authStateChanged(state: state)
     }
 
-    func coreStorage() -> NativeCoreStorage {
+    func coreStorage() -> HostCoreStorage {
         bridge.coreStorage
     }
 

@@ -31,7 +31,7 @@ use crate::{
 };
 
 use super::{
-	NativeCoreStorage,
+	HostCoreStorage,
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
@@ -122,7 +122,7 @@ pub struct CallbackPlatform {
 	/// Host callbacks this execution was opened with.
 	pub callbacks: Arc<dyn HostCallbacks>,
 	/// Core storage for the user selected by this bridge.
-	pub core_storage: Arc<dyn NativeCoreStorage>,
+	pub core_storage: Arc<dyn HostCoreStorage>,
 	/// Events scoped to this execution.
 	pub events: Arc<NativeEventBus>,
 	/// Storage changes are product-wide rather than per-execution: a worker
@@ -378,7 +378,7 @@ impl ProductStorage for CallbackPlatform {
 	}
 }
 
-impl NativeCoreStorage for CallbackPlatform {
+impl HostCoreStorage for CallbackPlatform {
 	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
 		self.core_storage.read(key)
 	}

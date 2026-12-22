@@ -523,7 +523,7 @@ the Firebase value behind an override. The signal carries no values. Several
 changes can share one signal, so the list reads `states()` again.
 
 Debug builds pass the host's core storage to `CoreRemoteConfigStore::open`.
-Each native bridge supplies its `NativeCoreStorage` backend once. Rust
+Each native bridge supplies its `HostCoreStorage` backend once. Rust
 implements async `CoreStorage` for these synchronous backends. During a
 storage call the native executor can hand other tasks to another worker.
 Remote Config calls the same interface directly before startup. iOS uses

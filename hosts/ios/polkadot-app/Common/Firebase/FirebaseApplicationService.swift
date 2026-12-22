@@ -52,7 +52,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
     #if TESTNET_FEATURE
         private static let overrideStorage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage())
     #else
-        private static let overrideStorage: HostCoreStorageBackend? = nil
+        private static let overrideStorage: HostCoreStorage? = nil
     #endif
 
     // MARK: Properties
