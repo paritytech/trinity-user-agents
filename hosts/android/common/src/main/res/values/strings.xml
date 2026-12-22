@@ -941,7 +941,6 @@
     <string name="settings_legal_and_support">Legal &amp; support</string>
     <string name="settings_contact_us">Contact us</string>
     <string name="settings_email_copied">Email copied to clipboard</string>
-    <string name="settings_currency">Currency</string>
     <string name="settings_language">Language</string>
     <string name="settings_linked_devices">Linked devices</string>
     <string name="settings_app_version">App version: %1$s (%2$d)</string>
