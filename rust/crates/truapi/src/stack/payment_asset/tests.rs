@@ -46,10 +46,10 @@ fn asset(paid: KeptAsset, issued: KeptAsset) -> PaymentAsset {
 	PaymentAsset { paid, issued, pallet: "Assets".to_owned(), id: 50_000_413, issuer_para_id: 1000 }
 }
 
-/// The apps store payments and balances under the ids their chain config
-/// gives the asset, and those differ between builds: People keeps it under
-/// 1, or 65 in the previewnet build. So the asset keeps the ids its build
-/// config lists, on the chains as the build keeps them.
+/// The apps store payments and balances under the asset's ids on its chains,
+/// and those differ between builds: People keeps it under 1, or 65 in the
+/// previewnet build. So the asset keeps the ids its build config lists, on
+/// the chains as the build keeps them.
 #[test]
 fn the_asset_keeps_the_ids_its_build_config_lists() {
 	let descriptor = descriptor(|_| {});

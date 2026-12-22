@@ -9,15 +9,13 @@ use crate::{
 	store::{Db, DbError, core_db_config},
 };
 
-/// The longest symbol, in bytes, a [`Token`] can have: the most Asset Hub
-/// allows for an asset's symbol.
-pub const MAX_SYMBOL_BYTES: usize = 50;
+/// The most Asset Hub allows for an asset's symbol.
+const MAX_SYMBOL_BYTES: usize = 50;
 
 /// A token's symbol and the number of decimals of its amounts, as a host
 /// shows them.
 ///
-/// Its symbol is 1 to [`MAX_SYMBOL_BYTES`] bytes long and it has at most
-/// [`DECIMALS_LIMIT`] decimals.
+/// Its symbol is 1 to 50 bytes long and it has at most 38 decimals.
 #[derive(Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Token {
