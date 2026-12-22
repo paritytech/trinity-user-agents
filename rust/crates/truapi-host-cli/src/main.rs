@@ -62,6 +62,7 @@ use std::{
 	sync::Arc,
 	time::Duration,
 };
+use truapi::personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{
@@ -87,7 +88,7 @@ use truapi::{
 		ChatPlatform, ExecutableKind, HostInfo, PermissionStatusHost, PlatformInfo, ProductId,
 	},
 	statement_allowance as alloc,
-	statement_allowance::{ExtrinsicTarget, PersonhoodSigner, collection::PersonhoodCollection},
+	statement_allowance::ExtrinsicTarget,
 	time::{Backoff, retry},
 };
 
@@ -333,9 +334,6 @@ enum Command {
 		/// all-zero (read-only slot scan only).
 		#[arg(long)]
 		target: Option<String>,
-		/// How many rings back from the current index to scan for our member.
-		#[arg(long, default_value_t = 8)]
-		lookback: u32,
 		/// Submit the extrinsic instead of only checking membership + slot.
 		#[arg(long)]
 		submit: bool,
@@ -350,9 +348,6 @@ enum Command {
 		/// Account (hex, 32 bytes) the claim credits. Required with `--submit`.
 		#[arg(long)]
 		target: Option<String>,
-		/// How many rings back from the current index to scan for our member.
-		#[arg(long, default_value_t = 8)]
-		lookback: u32,
 		/// Submit the claim instead of only reporting what it would do.
 		#[arg(long)]
 		submit: bool,
@@ -722,13 +717,11 @@ async fn dispatch(
 			})
 			.await
 		},
-		Command::AllocCheck { mnemonic, target, lookback, submit } => {
-			run_alloc_check(mnemonic, source.resolve_checked().await?, target, lookback, submit)
-				.await
+		Command::AllocCheck { mnemonic, target, submit } => {
+			run_alloc_check(mnemonic, source.resolve_checked().await?, target, submit).await
 		},
-		Command::PgasCheck { mnemonic, target, lookback, submit } => {
-			run_pgas_check(mnemonic, source.resolve_checked().await?, target, lookback, submit)
-				.await
+		Command::PgasCheck { mnemonic, target, submit } => {
+			run_pgas_check(mnemonic, source.resolve_checked().await?, target, submit).await
 		},
 		Command::Attest { mnemonic, username } => {
 			let network = source.resolve_checked().await?;
@@ -777,7 +770,6 @@ async fn run_pgas_check(
 	mnemonic: String,
 	network: crate::network::Stack,
 	target: Option<String>,
-	lookback: u32,
 	submit: bool,
 ) -> Result<()> {
 	use truapi::statement_allowance::pgas;
@@ -790,7 +782,7 @@ async fn run_pgas_check(
 	}
 	let entropy = accounts::root_entropy_from_mnemonic(&mnemonic)?;
 	let candidates = accounts::collection_candidates(&entropy, network.tld());
-	let signer = alloc::FixedPersonhoodSigner::new(&candidates).await?;
+	let personhood = accounts::personhood_prover(&network, candidates).await?;
 
 	if submit && target.is_none() {
 		bail!("--target is required with --submit; a claim has to credit an account");
@@ -806,14 +798,6 @@ async fn run_pgas_check(
 	};
 
 	let chains = chain::CliChainProvider::new(&network);
-	let people_location = chains.location(network.genesis().people);
-	let people_rpc = alloc::rpc::RpcClient::new(
-		chains
-			.rpc_client(network.genesis().people)
-			.await
-			.with_context(|| format!("connect to People ({people_location})"))?,
-	);
-	let people_metadata = alloc::fetch_metadata(&people_rpc).await.map_err(anyhow::Error::msg)?;
 	let asset_hub_location = chains.location(network.genesis().asset_hub);
 	let asset_hub_rpc = alloc::rpc::RpcClient::new(
 		chains
@@ -837,50 +821,24 @@ async fn run_pgas_check(
 		hex::encode(genesis_hash),
 	);
 
-	for candidate in &candidates {
-		println!(
-			"{} member=0x{}",
-			candidate.collection,
-			hex::encode(signer.member(candidate.collection)?)
-		);
-	}
-	let memberships = alloc::find_including_rings(
-		&people_rpc,
-		&people_metadata,
-		&signer,
-		&PersonhoodCollection::ALL,
-		lookback,
-	)
-	.await
-	.map_err(anyhow::Error::msg)?;
-	for membership in &memberships {
-		println!(
-			"member INCLUDED in {} ring_index={} exponent={} members={}",
-			membership.collection,
-			membership.ring_index,
-			membership.exponent,
-			membership.members.len()
-		);
-	}
+	print_member_keys(&personhood)?;
+	let memberships = personhood
+		.memberships(&PersonhoodCollection::ALL)
+		.await
+		.map_err(anyhow::Error::msg)?;
+	print_memberships(&memberships);
 	// The widest membership the signer actually holds; a claim needs exactly one.
-	let Some(ring) = memberships.first() else {
-		bail!("member is not in the last {lookback} rings of any collection (onboarding pending)");
+	let Some(membership) = memberships.first() else {
+		bail!("member is in no ring of any collection (onboarding pending)");
 	};
 
-	let revision = alloc::ring::read_ring_revision(
-		&people_rpc,
-		&people_metadata,
-		ring.collection,
-		ring.ring_index,
-		&ring.block_hash,
-	)
-	.await
-	.map_err(anyhow::Error::msg)?;
+	let (collection, ring) = (membership.collection(), membership.ring());
+	let revision = ring.revision;
 	println!("people ring revision={revision}");
 	match pgas::await_ring_revision(
 		&asset_hub_rpc,
 		&asset_hub_metadata,
-		ring.collection,
+		collection,
 		ring.ring_index,
 		revision,
 	)
@@ -895,14 +853,14 @@ async fn run_pgas_check(
 			.await
 			.map_err(anyhow::Error::msg)?,
 	);
-	let max = alloc::slot::max_pgas_claims(&asset_hub_metadata, ring.collection)
+	let max = alloc::slot::max_pgas_claims(&asset_hub_metadata, collection)
 		.map_err(anyhow::Error::msg)?;
 	println!("day={day} max_claims_per_day={max} target=0x{}", hex::encode(target));
 	match alloc::slot::scan_pgas_slot_excluding(
 		&asset_hub_rpc,
 		&asset_hub_metadata,
-		ring.collection,
-		&signer,
+		collection,
+		membership.signer(),
 		&network_suffix,
 		day,
 		&[],
@@ -924,12 +882,9 @@ async fn run_pgas_check(
 		asset_hub_rpc: &asset_hub_rpc,
 		asset_hub_metadata: &asset_hub_metadata,
 		asset_hub_target,
-		people_rpc: &people_rpc,
-		people_metadata: &people_metadata,
-		signer: &signer,
 		network_suffix: &network_suffix,
 		target: &target,
-		ring,
+		membership,
 	})
 	.await
 	.map_err(|err| anyhow::anyhow!("claim failed: {err}"))?;
@@ -959,12 +914,11 @@ async fn run_alloc_check(
 	mnemonic: String,
 	network: Stack,
 	target: Option<String>,
-	lookback: u32,
 	submit: bool,
 ) -> Result<()> {
 	let entropy = accounts::root_entropy_from_mnemonic(&mnemonic)?;
 	let candidates = accounts::collection_candidates(&entropy, network.tld());
-	let signer = alloc::FixedPersonhoodSigner::new(&candidates).await?;
+	let personhood = accounts::personhood_prover(&network, candidates).await?;
 
 	if submit && target.is_none() {
 		bail!("--target is required with --submit; the all-zero default is read-only");
@@ -999,32 +953,15 @@ async fn run_alloc_check(
 		hex::encode(genesis_hash),
 	);
 
-	for candidate in &candidates {
-		println!(
-			"{} member=0x{} current_ring_index={}",
-			candidate.collection,
-			hex::encode(signer.member(candidate.collection)?),
-			alloc::ring::read_current_ring_index(&rpc, candidate.collection)
-				.await
-				.map_err(anyhow::Error::msg)?,
-		);
-	}
-	let memberships =
-		alloc::find_including_rings(&rpc, &metadata, &signer, &PersonhoodCollection::ALL, lookback)
-			.await
-			.map_err(anyhow::Error::msg)?;
+	print_member_keys(&personhood)?;
+	let memberships = personhood
+		.memberships(&PersonhoodCollection::ALL)
+		.await
+		.map_err(anyhow::Error::msg)?;
 	if memberships.is_empty() {
-		println!("member NOT in the last {lookback} rings of any collection (onboarding pending)");
+		println!("member NOT in any ring of any collection (onboarding pending)");
 	}
-	for membership in &memberships {
-		println!(
-			"member INCLUDED in {} ring_index={} exponent={} included_members={}",
-			membership.collection,
-			membership.ring_index,
-			membership.exponent,
-			membership.members.len(),
-		);
-	}
+	print_memberships(&memberships);
 
 	let now = std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
@@ -1033,18 +970,19 @@ async fn run_alloc_check(
 	let period = alloc::slot::current_period(now);
 	println!("period={period} target=0x{}", hex::encode(target));
 
-	for candidate in &candidates {
-		if !candidate.collection.is_supported(&metadata) {
-			println!("{}: not offered by this chain", candidate.collection);
+	for collection in PersonhoodCollection::ALL {
+		if !collection.is_supported(&metadata) {
+			println!("{collection}: not offered by this chain");
 			continue;
 		}
-		print!("{}: ", candidate.collection);
+		print!("{collection}: ");
+		let signer = personhood.signer(collection)?;
 		report_slot_scan(
 			&rpc,
 			&metadata,
 			alloc::slot::SlotScan {
-				collection: candidate.collection,
-				signer: &signer,
+				collection,
+				signer: signer.as_ref(),
 				network_suffix: &network_suffix,
 				period,
 				target: &target,
@@ -1063,7 +1001,7 @@ async fn run_alloc_check(
 		let scans = alloc::scan_collections(
 			&rpc,
 			&metadata,
-			&signer,
+			&personhood,
 			&PersonhoodCollection::ALL,
 			alloc::CollectionScanParams {
 				network_suffix: &network_suffix,
@@ -1081,7 +1019,6 @@ async fn run_alloc_check(
 			&rpc,
 			&metadata,
 			target_chain,
-			&signer,
 			&scans,
 			&memberships,
 			alloc::PooledRegistrationParams {
@@ -1123,6 +1060,29 @@ async fn run_alloc_check(
 	}
 
 	Ok(())
+}
+
+/// Prints the person's member key in each personhood collection.
+fn print_member_keys(personhood: &PersonhoodProver<'_>) -> Result<()> {
+	for collection in PersonhoodCollection::ALL {
+		let member = personhood.signer(collection)?.member_key()?;
+		println!("{collection} member=0x{}", hex::encode(member.0));
+	}
+	Ok(())
+}
+
+/// Prints the ring of each of `memberships`.
+fn print_memberships(memberships: &[PersonhoodMembership<'_>]) {
+	for membership in memberships {
+		let ring = membership.ring();
+		println!(
+			"member INCLUDED in {} ring_index={} exponent={} members={}",
+			membership.collection(),
+			ring.ring_index,
+			ring.exponent.power(),
+			ring.members.len()
+		);
+	}
 }
 
 /// Print one collection's slot table for `period`: the free or reusable slot, or

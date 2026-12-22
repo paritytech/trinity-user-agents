@@ -120,11 +120,6 @@ pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
 pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
 
-/// A real `Members.Collections` value from the live People chain.
-/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
-/// a wrong guess would make a test pass for the wrong reason.
-pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
-
 /// The answers a People chain client needs to open on `metadata`.
 pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 	vec![
@@ -138,21 +133,6 @@ pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
 		),
 	]
-}
-
-/// A People chain whose `Honour` pallet has no `clear` call, and whose only
-/// People ring has no keys, so the signed-in user is not a full person.
-pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
-	let mut answers = people_chain(PEOPLE_METADATA);
-	answers.extend([
-		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
-		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
-		("state_getStorage", "null".to_string()),
-		("state_getStorage", "null".to_string()),
-	]);
-	answers
 }
 
 /// Block until `condition` holds, failing with `message` after two seconds.

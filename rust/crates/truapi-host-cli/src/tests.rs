@@ -552,7 +552,7 @@ async fn responder_manager_keeps_unrelated_peers_and_replaces_only_the_same_peer
 async fn pgas_check_refuses_to_submit_on_the_light_client() {
 	let network = Network::default().bundled_stack(ChainBackend::LightClient);
 
-	let error = run_pgas_check(String::new(), network, Some("00".repeat(32)), 8, true)
+	let error = run_pgas_check(String::new(), network, Some("00".repeat(32)), true)
 		.await
 		.expect_err("a submit on the light client is refused");
 
