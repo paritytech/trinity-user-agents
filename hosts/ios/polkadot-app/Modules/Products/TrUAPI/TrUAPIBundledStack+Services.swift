@@ -2,14 +2,13 @@ import Foundation
 import IssueMonitoring
 import TrUAPIHost
 
-/// The service URLs the app opens.
-struct StackServiceUrls {
+/// The stack's services the app launched with, and the URLs among them it opens.
+struct LaunchedServices {
+    let services: StackServices
     let dub: URL
     let turn: URL
     let ipfsGateway: URL
-}
 
-extension StackServiceUrls {
     /// Throws for the first URL in `services` that Foundation cannot read.
     init(_ services: StackServices) throws {
         guard let dub = URL(string: services.dub) else {
@@ -21,7 +20,10 @@ extension StackServiceUrls {
         guard let ipfsGateway = URL(string: services.ipfsGateway) else {
             throw StackServicesError.unreadableIpfsGatewayUrl
         }
-        self.init(dub: dub, turn: turn, ipfsGateway: ipfsGateway)
+        self.services = services
+        self.dub = dub
+        self.turn = turn
+        self.ipfsGateway = ipfsGateway
     }
 }
 
@@ -34,11 +36,6 @@ enum StackServicesError: Error {
 
 extension StackServicesError: ReportableError {
     var reportCode: String { "\(self)" }
-}
-
-struct LaunchedServices {
-    let services: StackServices
-    let urls: StackServiceUrls
 }
 
 extension TrUAPIBundledStack {
@@ -74,8 +71,7 @@ extension TrUAPIBundledStack {
         issues: IssueReporting
     ) -> LaunchedServices? {
         do {
-            let services = try read()
-            return try LaunchedServices(services: services, urls: StackServiceUrls(services))
+            return try LaunchedServices(read())
         } catch {
             logger.error("[truapi] the app cannot read its services from the stack: \(error)")
             issues.report(CriticalIssue(flow: "trinity-stack", kind: "services-unreadable", error: error))

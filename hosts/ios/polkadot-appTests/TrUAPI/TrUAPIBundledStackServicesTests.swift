@@ -56,7 +56,7 @@ struct TrUAPIBundledStackServicesTests {
 
         let services = try TrUAPIBundledStack.load().launchServices(databaseDirectory: directory.path)
 
-        #expect((try? StackServiceUrls(services)) != nil, "the bundled stack names \(services)")
+        #expect((try? LaunchedServices(services)) != nil, "the bundled stack names \(services)")
     }
 }
 

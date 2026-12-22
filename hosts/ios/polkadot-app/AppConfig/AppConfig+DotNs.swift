@@ -5,7 +5,7 @@ import TrUAPIHost
 extension AppConfig {
     enum KnownIPFS {
         static var main: URL {
-            TrUAPIBundledStack.services.urls.ipfsGateway
+            TrUAPIBundledStack.services.ipfsGateway
         }
     }
 
@@ -18,7 +18,7 @@ extension AppConfig {
                 contractsChainId: AppConfig.Chains.assethubChain,
                 resolverContractAddress: launched.services.dotnsContentResolver,
                 nameRegistryContractAddress: launched.services.dotnsRegistry,
-                ipfsGatewayBaseUrl: launched.urls.ipfsGateway
+                ipfsGatewayBaseUrl: launched.ipfsGateway
             )
         }
     }
