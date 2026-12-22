@@ -1,0 +1,27 @@
+import { useNavigate } from '@tanstack/react-router';
+
+import { IconButton } from '@/shared/components';
+import { HouseIcon } from '@/shared/icons';
+import { TEST_IDS } from '@/shared/test-ids';
+import { useTranslation } from '@/shared/translation';
+import { dashboardUseCase } from '@/aggregates/browser-tabs';
+
+export const HomeButton = () => {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+
+  return (
+    <div className="ms-2 me-1">
+      <IconButton
+        label={t('feature.dashboard.home')}
+        data-testid={TEST_IDS.homeButton}
+        onClick={() => {
+          dashboardUseCase.selectDashboardTab();
+          void navigate({ to: '/dashboard' });
+        }}
+      >
+        <HouseIcon className="size-4" />
+      </IconButton>
+    </div>
+  );
+};

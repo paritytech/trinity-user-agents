@@ -1,0 +1,149 @@
+import { useEffect, useMemo, useState } from 'react';
+
+import { ScrollArea, toast } from '@/shared/components';
+import { useTranslation } from '@/shared/translation';
+import { cnTw } from '@/shared/utils';
+import { type DashboardCard, type WidgetSizeIconVariant, dashboardLayoutService } from '@/domains/application';
+import { ProductDialogHeader } from '@/widgets/ProductDialogHeader';
+import { WIDGET_SIZE_CONFIG } from '../../constants';
+import { type AddableDashboardCard } from '../../di';
+
+import { useWidgetAddedToast } from './useWidgetAddedToast';
+import { type WidgetCardDefinition } from './widgetModalConstants';
+import { AddWidgetFavoritesButton, AddWidgetModalCard } from './widgetModalParts';
+
+type AddWidgetModalNativePanelFavorites = {
+  ids: ReadonlySet<string>;
+  onAdd: (entry: AddableDashboardCard) => Promise<{ ok: boolean }>;
+};
+
+export type AddWidgetModalNativePanelProps = {
+  entry: AddableDashboardCard;
+  dashboardCards: DashboardCard[];
+  onAddNativeCard: (entry: AddableDashboardCard, size: { w: number; h: number }) => Promise<{ ok: boolean }>;
+  onViewDashboard: VoidFunction;
+  // When set and `entry.supportsFavorites`, renders the 1×1 "Add to Favorites"
+  // button. Both the Add Widget catalog modal and the AtD dialog pass this.
+  favorites?: AddWidgetModalNativePanelFavorites;
+};
+
+export const AddWidgetModalNativePanel = ({
+  entry,
+  dashboardCards,
+  onAddNativeCard,
+  onViewDashboard,
+  favorites,
+}: AddWidgetModalNativePanelProps) => {
+  const { t } = useTranslation();
+  const [selectedVariants, setSelectedVariants] = useState<Record<string, WidgetSizeIconVariant>>({});
+
+  // Detect the placed WIDGET card by its own grid id (`widgetGridId`, distinct
+  // from the favourite/identity `gridId` for coexistence entries like chat).
+  const widgetGridId = entry.widgetGridId ?? entry.gridId;
+  const dashboardCardSize = useMemo(
+    () => dashboardLayoutService.findCardSize(dashboardCards, widgetGridId),
+    [dashboardCards, widgetGridId],
+  );
+
+  const isWidgetAlreadyOnDashboard = dashboardCardSize !== null;
+
+  // Render exactly the card the entry declares — keyed by its grid id — instead
+  // of branching on hardcoded native kinds. A new addable feature works without
+  // touching this panel.
+  const widgetCards = useMemo<WidgetCardDefinition[]>(
+    () => [{ id: entry.gridId, ...entry.widgetCard }],
+    [entry.gridId, entry.widgetCard],
+  );
+
+  useEffect(() => {
+    const targetCardId = widgetCards[0]?.id;
+    if (!targetCardId) return;
+
+    if (dashboardCardSize) {
+      setSelectedVariants({
+        [targetCardId]: dashboardLayoutService.getVariantFromHeight(dashboardCardSize.h),
+      });
+      return;
+    }
+
+    setSelectedVariants({ [targetCardId]: widgetCards[0]?.sizeVariants[0] ?? 'small' });
+  }, [dashboardCardSize, widgetCards]);
+
+  const showSuccessToastWithView = useWidgetAddedToast(onViewDashboard);
+
+  const showFavorites = entry.supportsFavorites === true && favorites !== undefined;
+  const isInFavorites = favorites?.ids.has(entry.gridId) ?? false;
+
+  const handleAddToFavorites = async () => {
+    if (isInFavorites) return;
+
+    const outcome = await favorites!.onAdd(entry);
+    if (!outcome.ok) {
+      toast.error({ title: t('feature.dashboard.addWidget.toast.favoritesAddFailed') });
+      return;
+    }
+
+    showSuccessToastWithView(t('feature.dashboard.addWidget.toast.addedToFavorites', { productName: t(entry.displayNameKey) }));
+  };
+
+  const handleAddWidget = async (cardId: string) => {
+    const variant = selectedVariants[cardId];
+    if (!variant) return;
+
+    const outcome = await onAddNativeCard(entry, WIDGET_SIZE_CONFIG[variant].size);
+    if (!outcome.ok) {
+      toast.error({ title: t('feature.dashboard.addWidget.toast.widgetAddFailed') });
+      return;
+    }
+
+    const card = widgetCards.find(c => c.id === cardId);
+    if (!card) return;
+
+    showSuccessToastWithView(
+      t('feature.dashboard.addWidget.toast.widgetAddedProduct', {
+        widgetTitle: t(card.titleKey),
+        sizeLabel: t(WIDGET_SIZE_CONFIG[variant].labelKey).toLowerCase(),
+      }),
+    );
+  };
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <ProductDialogHeader
+        name={t(entry.displayNameKey)}
+        description={entry.descriptionKey ? t(entry.descriptionKey) : undefined}
+        icon={entry.icon}
+      />
+
+      {showFavorites && (
+        <div className="flex shrink-0 justify-start pt-8 pb-4">
+          <AddWidgetFavoritesButton isInFavorites={isInFavorites} onAdd={handleAddToFavorites} />
+        </div>
+      )}
+
+      <div className={cnTw('min-h-0 flex-1 overflow-hidden', showFavorites ? 'pt-4' : 'pt-8')}>
+        <ScrollArea>
+          <div className="flex flex-col gap-4">
+            {widgetCards.map(card => {
+              const selectedVariant = selectedVariants[card.id] ?? card.sizeVariants[0] ?? 'small';
+
+              return (
+                <AddWidgetModalCard
+                  key={card.id}
+                  card={card}
+                  selectedVariant={selectedVariant}
+                  isWidgetAlreadyOnDashboard={isWidgetAlreadyOnDashboard}
+                  onSelectSize={variant => {
+                    setSelectedVariants(prev => ({ ...prev, [card.id]: variant }));
+                  }}
+                  onAdd={() => handleAddWidget(card.id)}
+                  onOpen={onViewDashboard}
+                />
+              );
+            })}
+          </div>
+        </ScrollArea>
+      </div>
+    </div>
+  );
+};
