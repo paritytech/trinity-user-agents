@@ -1,0 +1,212 @@
+//! What a stack's chains say of themselves, read when a host build's copy of
+//! the stack was written, for a build to ship beside that copy.
+
+use std::{
+	collections::{BTreeMap, HashMap},
+	sync::Arc,
+};
+
+use serde::{Deserialize, Serialize};
+use subxt::utils::H256;
+
+use super::{
+	StackServices,
+	address_prefix::AddressPrefix,
+	chain_facts::{ChainFacts, Token},
+	native_token::NativeToken,
+	payment_asset::PaymentAsset,
+	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts, PaymentAssetReadError},
+};
+use crate::{
+	Spawner,
+	chain_runtime::{
+		ChainRuntime, GenesisCheck, GenesisHashes, HostChainProvider, RuntimeChainProvider,
+		RuntimeFailure,
+	},
+	platform::ChainProvider,
+	ss58,
+};
+
+/// The facts of a stack's chains that a host build ships, so that a new
+/// install has them before the core has read the chains.
+///
+/// [`Self::facts_of`] gives them for the chains of the same stack only, and
+/// for the same payment asset. They stay in use after the chains restarted
+/// from genesis: a testnet that restarts keeps its tokens, and without them a
+/// host would have no payment asset until the core has read the new chains.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub struct BundledChainFacts {
+	/// The stack's id, as its link gives it.
+	stack: String,
+	/// By the chain's role, such as `People`.
+	chains: BTreeMap<String, BundledChain>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	payment_asset: Option<BundledPaymentAsset>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct BundledChain {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	native_token: Option<Token>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	address_prefix: Option<AddressPrefix>,
+}
+
+/// The payment asset as the descriptor names it, with what the chains say of
+/// it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct BundledPaymentAsset {
+	pallet: String,
+	id: u32,
+	issuer_para_id: u32,
+	#[serde(flatten)]
+	facts: PaymentAssetFacts,
+}
+
+/// Why the facts to bundle could not be read.
+#[derive(Debug, thiserror::Error)]
+#[must_use]
+pub enum ChainFactsReadError {
+	/// A chain did not answer, or runs under another genesis hash.
+	#[error("the {role} chain cannot be read: {failure}")]
+	Chain {
+		/// The chain's role in the stack.
+		role: String,
+		/// Why it could not be read.
+		failure: RuntimeFailure,
+	},
+	/// The payment asset could not be read from its two chains.
+	#[error("the payment asset cannot be read")]
+	PaymentAsset(#[from] Box<PaymentAssetReadError>),
+}
+
+impl BundledChainFacts {
+	/// The facts in `file`, as [`Self::to_file`] writes them.
+	///
+	/// Fails when `file` is not such JSON, a token in it is outside the limits
+	/// [`Token`] names, or an address prefix in it is beyond what SS58 holds.
+	pub fn parse(file: &[u8]) -> Result<Self, serde_json::Error> {
+		serde_json::from_slice(file)
+	}
+
+	/// These facts as the JSON file a host build ships.
+	pub fn to_file(&self) -> String {
+		let json = serde_json::to_string_pretty(self);
+		json.expect("maps with string keys serialize; qed") + "\n"
+	}
+
+	/// Reads the facts of every chain of `services`, those of the stack
+	/// `stack_id`, and of its payment asset, over `provider`.
+	///
+	/// Asks each chain once and fails on the first that cannot be read. A
+	/// chain whose spec names no token, or whose runtime declares no address
+	/// prefix, is written without it.
+	pub async fn read(
+		stack_id: String,
+		services: &StackServices,
+		provider: Arc<dyn ChainProvider>,
+		spawner: Spawner,
+	) -> Result<Self, ChainFactsReadError> {
+		Self::read_over(stack_id, services, Arc::new(HostChainProvider::new(provider)), spawner)
+			.await
+	}
+
+	async fn read_over(
+		stack_id: String,
+		services: &StackServices,
+		provider: Arc<dyn RuntimeChainProvider>,
+		spawner: Spawner,
+	) -> Result<Self, ChainFactsReadError> {
+		let chain = &ChainRuntime::new(provider, spawner).checking_genesis(Arc::new(NobodyToTell));
+		let chains = services.chains.iter().map(|host_chain| async move {
+			let read = BundledChain::read(&host_chain.genesis_hash, chain).await;
+			let role = host_chain.role.clone();
+			match read {
+				Ok(read) => Ok((role, read)),
+				Err(failure) => Err(ChainFactsReadError::Chain { role, failure }),
+			}
+		});
+		let chains: BTreeMap<String, BundledChain> =
+			futures::future::try_join_all(chains).await?.into_iter().collect();
+		let payment_asset = match PaymentAssetChains::of(services) {
+			Some(chains) => {
+				let facts = chains.read(chain).await.map_err(Box::new)?;
+				let PaymentAsset { pallet, id, issuer_para_id, .. } = chains.asset().clone();
+				Some(BundledPaymentAsset { pallet, id, issuer_para_id, facts })
+			},
+			None => None,
+		};
+		Ok(Self { stack: stack_id, chains, payment_asset })
+	}
+
+	/// What these facts say of the chains of `services`, by
+	/// [`HostChain::chain_id`](super::HostChain::chain_id). The chains of another stack have none.
+	pub fn facts_of(&self, services: &StackServices) -> HashMap<String, ChainFacts> {
+		let mut facts: HashMap<String, ChainFacts> = services
+			.chains
+			.iter()
+			.filter(|chain| chain.is_of_stack(&self.stack))
+			.filter_map(|chain| {
+				Some((chain.chain_id.clone(), self.chains.get(&chain.role)?.facts()))
+			})
+			.collect();
+		if let Some(asset) = &services.payment_asset &&
+			let Some(bundled) = self.payment_asset.as_ref().filter(|bundled| bundled.is(asset))
+		{
+			for (chain_id, asset) in bundled.facts.held_assets(asset) {
+				if let Some(chain) = facts.get_mut(&chain_id) {
+					chain.payment_asset = Some(asset);
+				}
+			}
+		}
+		facts
+	}
+}
+
+/// Hears the genesis hash each chain gives. The read itself fails on a wrong
+/// one, so nothing else has to know.
+struct NobodyToTell;
+
+impl GenesisCheck for NobodyToTell {
+	fn chain_answered(&self, _: GenesisHashes) {}
+}
+
+impl BundledChain {
+	/// What the chain with `genesis_hash` says of itself, read over `chain`.
+	async fn read(genesis_hash: &[u8; 32], chain: &ChainRuntime) -> Result<Self, RuntimeFailure> {
+		use crate::chain::WatchedStorage;
+
+		let properties = chain.spec_properties("chain_spec_properties", genesis_hash).await?;
+		let client = chain.client_at_finalized_head(H256(*genesis_hash)).await?;
+		let prefix = ss58::declared_prefix(&client.metadata()).and_then(AddressPrefix::try_new);
+		Ok(Self {
+			native_token: NativeToken::from_properties(&properties).map(Token::from),
+			address_prefix: prefix,
+		})
+	}
+
+	fn facts(&self) -> ChainFacts {
+		ChainFacts {
+			native_token: self.native_token.clone(),
+			address_prefix: self.address_prefix.map(u16::from),
+			payment_asset: None,
+		}
+	}
+}
+
+impl BundledPaymentAsset {
+	/// Whether `asset` is the one these facts describe.
+	fn is(&self, asset: &PaymentAsset) -> bool {
+		(&self.pallet, self.id, self.issuer_para_id) ==
+			(&asset.pallet, asset.id, asset.issuer_para_id)
+	}
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,6 +8,7 @@ use core::{fmt, time::Duration};
 
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use subxt::{
 	dynamic,
 	ext::scale_decode::DecodeAsType,
@@ -98,7 +99,8 @@ impl PaymentAssetReadError {
 
 /// What the chains say of a stack's payment asset that its descriptor does
 /// not.
-#[derive(PartialEq)]
+#[derive(PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Clone, Debug))]
 pub struct PaymentAssetFacts {
 	/// The index of the issuing pallet in the runtime of the chain that issues
@@ -117,7 +119,7 @@ pub struct PaymentAssetFacts {
 impl PaymentAssetFacts {
 	/// `asset` as these facts describe it on the chain that runs Coinage and
 	/// on the chain that issues it, each with the chain's id.
-	pub fn held_assets(self, asset: &PaymentAsset) -> [(String, HeldAsset); 2] {
+	pub fn held_assets(&self, asset: &PaymentAsset) -> [(String, HeldAsset); 2] {
 		let location = AssetLocation::new(asset, self.pallet_index).to_string();
 		let held = |kept: &KeptAsset, pallet: &str, key: String, is_sufficient: bool| {
 			let held = HeldAsset {
@@ -404,7 +406,7 @@ where
 	/// [permanent](PaymentAssetReadError::is_permanent). After a permanent one,
 	/// such as a chain saying it does not hold the asset as the descriptor
 	/// names it, the read gives up, logging why, and keeps no facts, so
-	/// [`StackServices::chain_facts`] does not describe the asset. Calls
+	/// [`StackServices::chain_facts`] gives only those the build ships. Calls
 	/// `changed` once what it kept differs from what the database held for
 	/// these chains. A failed write to the database is logged.
 	pub async fn run(self, chains: PaymentAssetChains, changed: impl FnOnce()) {

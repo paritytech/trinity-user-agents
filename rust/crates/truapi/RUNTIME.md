@@ -497,8 +497,11 @@ once and when such a host is told to restart. The host passes them to each runti
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_facts` gives what the core last read from
 those chains: each one's native token and address prefix, and the payment asset
-([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). An imported stack has
-no payment asset, because no build config lists the ids an app keeps it under.
+([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). What it has not read
+comes from the file a build can ship beside its copy of the stack
+([`src/stack/bundled_chain_facts.rs`](src/stack/bundled_chain_facts.rs)). An
+imported stack takes nothing from that file, and it has no payment asset, because
+no build config lists the ids an app keeps it under.
 The core starts these reads once the host installs its stack callbacks. Each
 runtime reads the tokens and the payment asset once, and a chain's address
 prefix only when it has none stored for the chain's current stack, generation

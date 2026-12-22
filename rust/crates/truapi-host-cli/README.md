@@ -1109,6 +1109,12 @@ network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.
 [SPEC.md](SPEC.md#67-top-level-stack) lists every check.
 
+`truapi-host stack chain-facts --config stacks/nightly.build.json --out
+stacks/chain-facts/paseo-next-v2.json` reads each chain's native token and address
+prefix and the payment asset's details over the chains' RPC nodes. A build ships
+the file beside its copy of the stack, so a new install has them before the core
+has read the chains.
+
 ## Statement-store allowance
 
 The real statement store enforces per-account allowance. Before pairing, the

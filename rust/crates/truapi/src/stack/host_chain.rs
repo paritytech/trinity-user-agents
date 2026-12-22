@@ -55,6 +55,13 @@ impl HostChain {
 			})
 			.collect()
 	}
+
+	/// Whether this is a chain of the stack `stack_id`, which its
+	/// [`Self::cache_key`] starts with.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn is_of_stack(&self, stack_id: &str) -> bool {
+		self.cache_key.strip_prefix(stack_id).is_some_and(|rest| rest.starts_with(':'))
+	}
 }
 
 /// What a host drops from the data it cached from a stack's chains, and what
