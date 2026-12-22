@@ -46,10 +46,9 @@ import io.paritytech.polkadotapp.feature_products_api.model.JsShape
 /** Where the parent places a node, which decides the side a node larger than its parent runs past. */
 internal val LocalJsPlacement = staticCompositionLocalOf { Alignment.TopStart }
 
-/** [proportional]: the node takes a side it has no size for from the fixed one, as a picture does. */
 @Composable
-fun List<JsModifier>.toComposeModifier(proportional: Boolean = false): Modifier =
-    orderedForCompose().fold(keepingFixedSize(proportional)) { acc, modifier ->
+fun List<JsModifier>.toComposeModifier(): Modifier =
+    orderedForCompose().fold(keepingFixedSize()) { acc, modifier ->
         acc.then(modifier.toComposeModifier())
     }
 
@@ -61,9 +60,9 @@ fun List<JsModifier>.toComposeModifier(proportional: Boolean = false): Modifier 
  * A product can ask for any size, so nothing grows past the screen, which also bounds the pictures decoded for it.
  */
 @Composable
-private fun List<JsModifier>.keepingFixedSize(proportional: Boolean): Modifier {
-    val width = fixedWidth() || (proportional && fixedHeight() && !hasWidth())
-    val height = fixedHeight() || (proportional && fixedWidth() && !hasHeight())
+private fun List<JsModifier>.keepingFixedSize(): Modifier {
+    val width = fixedWidth()
+    val height = fixedHeight()
     if (!width && !height) return Modifier
 
     val screen = LocalContext.current.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
