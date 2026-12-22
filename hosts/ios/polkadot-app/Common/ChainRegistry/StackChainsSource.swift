@@ -16,18 +16,21 @@ final class StackChainsSource: StackChainsSourceProtocol {
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
     private let chainCaches: StackChainCachesProtocol
+    private let logger: LoggerProtocol
 
     /// `chainFacts` gives what the core read from the stack's chains, by chain id.
     init(
         remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
         chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
-        chainCaches: StackChainCachesProtocol
+        chainCaches: StackChainCachesProtocol,
+        logger: LoggerProtocol
     ) {
         self.remoteConfig = remoteConfig
         self.launchServices = launchServices
         self.chainFacts = chainFacts
         self.chainCaches = chainCaches
+        self.logger = logger
     }
 
     func chains() async throws -> [RemoteChainModel] {
@@ -37,17 +40,26 @@ final class StackChainsSource: StackChainsSourceProtocol {
         let entries = try JSONDecoder().decode([RemoteChainModel].self, from: remoteConfig.syncedChainConfig())
         let facts = try chainFacts(services)
         let chains = services.chains.map { chain in
-            services.remoteChain(
-                chain,
-                lookingLike: entries.first { $0.chainId == chain.chainId },
-                describedBy: facts[chain.chainId]
-            )
+            let entry = entries.first { $0.chainId == chain.chainId }
+            warnIfEntryIsOfAnotherChain(entry, than: chain)
+            return services.remoteChain(chain, lookingLike: entry, describedBy: facts[chain.chainId])
         }
 
         // The sync keeps the chains it has when this read fails, so drop the caches only once the chains are read, and
         // fail the read when the drop fails.
         try await chainCaches.dropCaches(ofChainsIn: services.chains)
         return chains
+    }
+
+    /// Only a warning, because after a testnet wipe the entry still has the old genesis hash and its looks are right.
+    private func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
+        let stackGenesis = chain.genesisHash.toHex()
+        guard let entryGenesis = entry?.genesisHash, entryGenesis != stackGenesis else {
+            return
+        }
+        logger.warning(
+            "[ChainSync] Remote Config's \(chain.chainId) has genesis \(entryGenesis), the stack's has \(stackGenesis)"
+        )
     }
 }
 
