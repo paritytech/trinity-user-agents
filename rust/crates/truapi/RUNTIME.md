@@ -169,9 +169,10 @@ each product connection. Role-specific operations live only on the matching hand
 `activate_external_session`, and `reset_session_state` on the pairing handle,
 `activate_local_session` on the signing handle. Both handles expose
 `clear_product_state` to revoke one product's capability material and remove
-the values it wrote to product storage, through `ProductStorage::clear_product`,
-without touching the session or other products. Calling the wrong operation is
-a compile error, not a runtime `Unavailable`. Stop a product's executions
+the values it wrote to product storage for every wallet and the signed-out
+state, through `ProductStorage::clear_product`, and the unscoped values that
+have not moved yet, through `keys` and `clear`, without touching the session or
+other products. Calling the wrong operation is a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
 A local session's usernames come from the dotNS contracts on Asset Hub, read after activation. A session left without a username is read again when the gateway records a name for its identity account or root key in `DotnsGateway.AccountNames`, as of a finalized block, until it has one or the session ends. A read that fails then is tried again after five seconds. A name the host passes is shown until a record answers.
@@ -317,10 +318,15 @@ and waits a few seconds at most for the stored copy before it starts from the
 bundled one.
 
 The core has no HTTP client. A native host installs `NativeStackCallbacks` with
-`set_stack_callbacks` to make the fetch and receive the stack's `StackStatus`,
-and the core keeps the last descriptor it verified in its database. A browser
-host passes the `fetchStackDescriptor` and `stackChanged` raw callbacks, and the
-core keeps the descriptor in core storage under `CoreStorageKey::StackRecord`.
+`set_stack_callbacks` to send the `GET` and receive the stack's `StackStatus`,
+and the core keeps the last descriptor it verified in its database. The host
+hands back what the server answered as a `StackFetchAnswer`, and
+`StackFetchAnswer::into_response` decides what that answer serves, so every
+native host gets the same status, size and redirect rules from the core. A
+browser host passes the `fetchStackDescriptor` and `stackChanged` raw
+callbacks. Its `fetchStackDescriptor` answers with the same fields and gets
+the same rules. The core keeps that host's descriptor in core storage under
+`CoreStorageKey::StackRecord`.
 Without the callbacks the core stays on the descriptor it started from.
 
 The core fetches once the callbacks are installed, unless the last fetch was
@@ -352,6 +358,9 @@ runtime again. Any other change needs no restart. `StackStatus` shows a fetched
 descriptor once the core has stored it or failed to store it, at most 30 seconds
 after the fetch, and shows the copy from before the fetch until then. Its rustdoc
 covers the rest, including what a host keys the chain data it caches by.
+
+A native host passes each status to a `StackNoticeTracker`, which tells it what
+its stack banner shows users of a release build or testers.
 
 #### After a wipe
 
@@ -741,7 +750,10 @@ for raw bytes signed inside the `<Bytes>` watermark.
 
 ### Host Callback Traits
 
-- `ProductStorage`: product-scoped key-value storage.
+- `ProductStorage`: product-scoped key-value storage. Each wallet and the
+  signed-out state keep their own values, under keys `ProductStorageKey`
+  describes. Values under unscoped `truapi:product-storage:v1:` keys move into
+  the scope the `UnscopedProductStorageOwner` core storage slot records.
 - `CoreStorage`: typed core-owned storage slots such as auth session, pairing
   identity, and permission authorization state.
 - `Navigation`: open URLs in the system browser.

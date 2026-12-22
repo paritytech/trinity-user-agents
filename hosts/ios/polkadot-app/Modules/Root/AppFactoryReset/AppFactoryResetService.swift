@@ -9,9 +9,8 @@
     import Products
 
     /// The scene restart that follows keeps the process, so in-memory state derived from the wiped data
-    /// (the cached TLD, the applied remote config) is torn down here alongside the storage.
+    /// (the applied remote config) is torn down here alongside the storage.
     final class AppFactoryResetService {
-        private let tldProvider: DotNsTldProviding
         private let remoteConfig: AppliedConfigDiscarding
         private let initializer: AppSharedInitializing
         private let mnemonicBackupHelper: MnemonicBackupHelperProtocol
@@ -19,14 +18,12 @@
         private let logger: LoggerProtocol
 
         init(
-            tldProvider: DotNsTldProviding,
             remoteConfig: AppliedConfigDiscarding,
             initializer: AppSharedInitializing,
             mnemonicBackupHelper: MnemonicBackupHelperProtocol,
             notificationCenter: UNUserNotificationCenter = .current(),
             logger: LoggerProtocol
         ) {
-            self.tldProvider = tldProvider
             self.remoteConfig = remoteConfig
             self.initializer = initializer
             self.mnemonicBackupHelper = mnemonicBackupHelper
@@ -43,7 +40,6 @@
             }
             deleteAllKeychainItems()
             eraseAllUserDefaults()
-            tldProvider.reset()
             await remoteConfig.discardAppliedConfig()
             clearAllNotifications()
             deleteCloudBackup()

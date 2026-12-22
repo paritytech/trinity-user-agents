@@ -22,10 +22,6 @@ public enum CoinageConstants {
     /// How long a reclaim keeps being rebuilt; until then the payment reads as being reclaimed.
     public static let reclaimRetryWindow: TimeInterval = 5 * 60
 
-    /// How long a claim from raw secret keys (top-up / recovery) keeps retrying before giving up.
-    /// Bounded because these callers await the outcome inline.
-    public static let secretKeyClaimTimeout: TimeInterval = 60
-
     /// How long an incoming top-up keeps trying before whatever it has is all it will ever have (1
     /// hour). Measured from when the operation opened, not from an individual attempt, so a resumed
     /// top-up finishes the window it was given.

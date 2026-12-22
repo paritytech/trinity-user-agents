@@ -318,6 +318,14 @@ markers! {
 	/// completed. Carries nothing.
 	SESSION_REPLACED = "truapi.session.replaced" => Local;
 
+	// ----------------------------------------------------------------- stack
+
+	/// The core told the host the status of the stack it runs, at start and on
+	/// each change. Detail carries the generation, the status flags, the
+	/// number of chain mismatches and the last fetch's outcome. Most of these
+	/// describe a stack running normally, so it stays on the device.
+	STACK_STATUS = "truapi.stack.status" => Local;
+
 	// --------------------------------------------------------- wire dispatch
 	//
 	// A frame the core could not act on. Every value is a count: a trait or

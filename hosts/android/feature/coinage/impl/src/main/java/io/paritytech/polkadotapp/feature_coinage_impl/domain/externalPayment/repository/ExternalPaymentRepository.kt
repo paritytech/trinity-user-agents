@@ -12,5 +12,7 @@ interface ExternalPaymentRepository {
 
     suspend fun getNextPending(): ExternalPayment?
 
+    suspend fun countPending(): Int
+
     fun observe(key: ExternalPaymentKey): Flow<ExternalPayment?>
 }

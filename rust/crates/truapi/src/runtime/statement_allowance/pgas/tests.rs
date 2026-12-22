@@ -1,7 +1,7 @@
 use subxt_rpcs::RpcClient as HostRpcClient;
 
 use super::{
-	super::{rpc::testing::ScriptedRpc, test_fixtures},
+	super::{fetch_metadata, rpc::testing::ScriptedRpc, test_fixtures},
 	*,
 };
 
@@ -301,4 +301,43 @@ fn a_pruned_revision_is_distinguished_from_one_still_arriving() {
 
 	assert!(pruned.to_string().contains("pruned"));
 	assert!(waiting.to_string().contains("has not imported"));
+}
+
+/// Asset Hub learns People's rings through `MembersSubscriber`. A claim can
+/// only be authorized against a revision it has imported, so this reads a
+/// People ring's revision and waits for Asset Hub to hold it.
+#[tokio::test]
+#[ignore = "needs network access to the live Asset Hub and People chain"]
+async fn live_asset_hub_has_imported_the_current_people_ring_revision() {
+	use std::sync::Arc;
+
+	use subxt::utils::H256;
+
+	use crate::{
+		chain::{ChainHeads, bundled_paseo_next_v2, live_chains},
+		runtime::membership::MembersStorage,
+	};
+
+	const RING_INDEX: u32 = 1;
+	let stack = bundled_paseo_next_v2();
+	let people = stack.chain("People").expect("the stack has a People chain");
+	let asset_hub = stack.chain("AssetHub").expect("the stack has an Asset Hub");
+	let chain = live_chains([people, asset_hub]);
+	let people_genesis = H256(people.genesis());
+	let at = chain.heads(people_genesis).await.expect("the People heads").finalized.hash;
+	let storage = MembersStorage::new(Arc::new(chain.clone()));
+	let collection = CAPTURED_COLLECTION.ring_collection();
+	let ring = storage
+		.read_ring_snapshot(people_genesis, at, collection, RING_INDEX)
+		.await
+		.unwrap();
+	println!("People ring {RING_INDEX} is at revision {}", ring.revision);
+	let rpc = chain.rpc_client("live PGAS revision", &asset_hub.genesis()).await.unwrap();
+	let rpc = RpcClient::new(HostRpcClient::new(rpc));
+	let metadata = fetch_metadata(&rpc).await.unwrap();
+
+	let imported =
+		await_ring_revision(&rpc, &metadata, CAPTURED_COLLECTION, RING_INDEX, ring.revision).await;
+
+	assert!(imported.is_ok(), "Asset Hub has not imported the revision: {imported:?}");
 }
