@@ -56,7 +56,7 @@ enum StackChainsSourceError: Error {
 }
 
 private extension StackServices {
-    /// `chain` as the registry takes it. A chain without an `entry` has its role as its name, and no assets but those
+    /// `chain` as the registry takes it. A chain without an `entry` has its role as its name, and no assets but the one
     /// in `facts`.
     func remoteChain(
         _ chain: HostChain,
@@ -68,7 +68,7 @@ private extension StackServices {
             chainId: chain.chainId,
             parentId: chain.chainId == relayId ? nil : relayId,
             name: entry?.name ?? chain.role,
-            assets: (entry?.assets ?? []).describing(facts?.assets ?? []),
+            assets: (entry?.assets ?? []).describing(facts?.paymentAsset),
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             // Each app starts at a random node, so the apps on a stack spread over them.
             nodeSelectionStrategy: ChainModel.NodeSwitchStrategy.uniform.rawValue,
@@ -93,14 +93,13 @@ private extension StackServices {
 }
 
 private extension [RemoteAssetModel] {
-    /// These assets, with each of `held` as the chain that holds it describes it. An asset that is not among them is
-    /// added.
-    func describing(_ held: [HeldAsset]) -> [RemoteAssetModel] {
-        let heldIds = Set(held.map { RemoteAssetModel.Id($0.assetId) })
-        let described = held.map { asset in
-            asset.remoteAsset(lookingLike: first { $0.assetId == RemoteAssetModel.Id(asset.assetId) })
+    /// These assets, with `asset` as the chain that holds it describes it. It is added when it is not among them.
+    func describing(_ asset: HeldAsset?) -> [RemoteAssetModel] {
+        guard let asset else {
+            return self
         }
-        return filter { !heldIds.contains($0.assetId) } + described
+        let assetId = RemoteAssetModel.Id(asset.assetId)
+        return filter { $0.assetId != assetId } + [asset.remoteAsset(lookingLike: first { $0.assetId == assetId })]
     }
 }
 

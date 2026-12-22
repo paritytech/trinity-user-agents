@@ -1,5 +1,11 @@
+use futures::executor::block_on;
+
 use super::*;
-use crate::stack::{fixtures, payment_asset_reads::PaymentAssetFacts};
+use crate::{
+	native::NativeRuntimeConfigError,
+	stack::{fixtures, payment_asset_reads::PaymentAssetFacts},
+	store::open_memory_core_db,
+};
 
 /// The nightly stack, paying in pUSD, whose chains run as `cache_key` names
 /// them.
@@ -17,17 +23,15 @@ fn nightly(cache_key: &str) -> StackServices {
 /// The host pays in the copy on People, which it finds under the asset's
 /// location there, and the core never saw either value before it read the
 /// chains. A host that got facts of chains that have since restarted would
-/// pay in an asset that is gone, so those count as none. A database that does
-/// not open leaves the host with what its own config says.
+/// pay in an asset that is gone, so those count as none.
 #[test]
 fn the_payment_asset_is_described_on_both_chains_once_the_running_chains_were_read() {
-	let directory = tempfile::tempdir().expect("a temporary directory");
-	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let db = open_memory_core_db();
 	let services = nightly("first");
-	let facts = |services: &StackServices, directory: &Path| {
-		services.chain_facts(directory.to_string_lossy().into_owned())
+	let facts = |services: &StackServices| {
+		block_on(services.stored_chain_facts(&db)).expect("the database reads")
 	};
-	let before_any_read = facts(&services, directory.path());
+	let before_any_read = facts(&services);
 	let token = Token::try_new("pUSD".to_owned(), 6).expect("pUSD is within a token's limits");
 	let read = PaymentAssetFacts {
 		pallet_index: 50,
@@ -36,28 +40,19 @@ fn the_payment_asset_is_described_on_both_chains_once_the_running_chains_were_re
 		sufficient_where_paid: false,
 	};
 	let chains = PaymentAssetChains::of(&services).expect("the services name a payment asset");
-	futures::executor::block_on(async {
-		let db = Db::open(core_db_config(directory.path())).await?;
-		chains.store_facts(&db, Some(read)).await
-	})
-	.expect("the facts are kept");
+	block_on(chains.store_facts(&db, Some(read))).expect("the facts are kept");
 
 	let pusd = |asset_id: u32, key: &str, is_sufficient: bool| ChainFacts {
-		assets: vec![HeldAsset {
+		payment_asset: Some(HeldAsset {
 			asset_id,
 			token: token.clone(),
 			pallet: "Assets".to_owned(),
 			key: key.to_owned(),
 			is_sufficient,
-		}],
+		}),
 	};
 	assert_eq!(
-		[
-			before_any_read,
-			facts(&services, directory.path()),
-			facts(&nightly("restarted"), directory.path()),
-			facts(&services, not_a_directory.path()),
-		],
+		[before_any_read, facts(&services), facts(&nightly("restarted"))],
 		[
 			HashMap::new(),
 			HashMap::from([
@@ -65,7 +60,18 @@ fn the_payment_asset_is_described_on_both_chains_once_the_running_chains_were_re
 				("nightly-people".to_owned(), pusd(1, "0x010300711704320576c8eb0b", false)),
 			]),
 			HashMap::new(),
-			HashMap::new(),
 		]
 	);
+}
+
+/// The app keeps the chains it has when it cannot take the facts. Told that
+/// there are none, it would save its chains without the payment asset, and
+/// nothing would tell it to take the facts again.
+#[test]
+fn a_database_that_does_not_open_is_a_failure_and_not_an_absence_of_facts() {
+	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+
+	let facts = nightly("first").chain_facts(not_a_directory.path().to_string_lossy().into_owned());
+
+	assert!(matches!(facts, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
 }

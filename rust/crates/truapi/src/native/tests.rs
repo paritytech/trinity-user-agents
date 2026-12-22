@@ -3089,21 +3089,23 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	changes
 		.recv_timeout(std::time::Duration::from_secs(10))
 		.expect("the host is told to take the chain facts again");
-	let facts = services.chain_facts(config.database_directory.clone());
+	let facts = services
+		.chain_facts(config.database_directory.clone())
+		.expect("the runtime's database reads");
 	*callbacks.on_chain_send.lock().unwrap() = None;
 	drop(runtime);
 	chains.join().expect("the scripted chains answer without panicking");
 
 	assert_eq!(
-		facts[&asset.paid.chain_id].assets,
-		[crate::stack::HeldAsset {
+		facts[&asset.paid.chain_id].payment_asset,
+		Some(crate::stack::HeldAsset {
 			asset_id: asset.paid.asset_id,
 			token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
 				.expect("pUSD is within a token's limits"),
 			pallet: "Assets".to_owned(),
 			key: location.to_string(),
 			is_sufficient: false,
-		}]
+		})
 	);
 }
 

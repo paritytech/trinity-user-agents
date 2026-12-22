@@ -10,8 +10,8 @@ and `truapi-host stack verify --config` refuses a config whose `paymentAssetIds`
 or leaves the core no payment asset to give.
 
 `StackServices.chainFacts(databaseDirectory:)` gives what the core read from the stack's chains, by chain id: the
-asset's symbol, decimals, pallet, id and sufficiency on both of its chains. A chain has no entry until the core has read
-it. The core keeps the asset's values only when its symbol is 1 to 50 bytes long and it has at most 38 decimals. When
+asset's symbol, decimals, pallet, id and sufficiency on both of its chains, once the core has read them. It throws when
+the core's database does not open. The core keeps the asset's values only when its symbol is 1 to 50 bytes long and it has at most 38 decimals. When
 the values change, the stack callbacks get `chainFactsChanged()`, which `StackHostBridge` gives an empty default.
 `NativeStackCallbacks` requires it, so a Kotlin host that implements that interface has to add it.
 

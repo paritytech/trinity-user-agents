@@ -316,7 +316,7 @@ fn stored_facts_outside_a_tokens_limits_count_as_none() {
 	);
 }
 
-/// The host writes the facts kept for the chains it runs now. Facts kept for
+/// The host takes the facts kept for the chains it runs now. Facts kept for
 /// chains that restarted describe chains that are gone, and storing these
 /// replaces them.
 #[test]

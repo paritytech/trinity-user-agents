@@ -68,10 +68,10 @@ impl AppIds {
 		&self.chains
 	}
 
-	/// The `assetId` of the payment asset in a chain's entry, from the
-	/// config's `paymentAssetIds`. The core writes the asset into the chain
-	/// config only under the ids listed here, as
-	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) says.
+	/// The `assetId` the apps keep the payment asset under on a chain, from
+	/// the config's `paymentAssetIds`.
+	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) needs one for
+	/// both of the asset's chains.
 	pub fn payment_asset(&self) -> &BTreeMap<String, u32> {
 		&self.payment_asset
 	}

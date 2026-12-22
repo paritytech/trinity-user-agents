@@ -689,7 +689,7 @@ impl NativeTrUApiHostRuntime {
 	/// Set-once: answers whether this call installed them. A runtime without
 	/// them stays on the copy it started from, and reads no payment asset.
 	///
-	/// The refresh and the read hold `callbacks` until this runtime drops.
+	/// The refresh holds `callbacks` until this runtime drops.
 	/// Hold the runtime weakly from them: a strong reference keeps it, and
 	/// its refresh, running after the host builds a new one.
 	///
