@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_api.presentation.widget
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -18,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import coil.imageLoader
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
+import io.paritytech.polkadotapp.feature_products_api.model.JsAlignment
 import io.paritytech.polkadotapp.feature_products_api.model.JsArrangement
 import io.paritytech.polkadotapp.feature_products_api.model.JsColor
 import io.paritytech.polkadotapp.feature_products_api.model.JsImageFit
@@ -147,19 +151,84 @@ class JsWidgetLayoutTest {
         assertTrue("decoded $decodedWidths for a screen of $screen", decodedWidths.isNotEmpty() && decodedWidths.all { it <= screen })
     }
 
+    /** iOS keeps a picture's scale and lets its card cut it off, rather than shrinking it to fit. */
+    @Test
+    fun aPictureWiderThanItsSpaceAlignedAtTheStartShowsItsStart() {
+        assertEquals(listOf(pureRed), thirdsShownOfAWidePicture(JsAlignment.TOP_START))
+    }
+
+    @Test
+    fun aPictureWiderThanItsSpaceAlignedAtTheCenterShowsItsMiddle() {
+        assertEquals(listOf(pureBlue), thirdsShownOfAWidePicture(JsAlignment.TOP_CENTER))
+    }
+
+    @Test
+    fun aPictureWiderThanItsSpaceAlignedAtTheEndShowsItsEnd() {
+        assertEquals(listOf(pureGreen), thirdsShownOfAWidePicture(JsAlignment.TOP_END))
+    }
+
+    /** A side with no size of its own is still limited by the parent, as on iOS, so the whole picture shows. */
+    @Test
+    fun aWidePictureSizedOnlyInHeightIsShrunkToItsSpace() {
+        val image = JsWidget.Image(
+            source = JsImageSource.Archive("wide.png"),
+            fit = JsImageFit.CONTAIN,
+            modifiers = listOf(JsModifier.Size(height = 20)),
+        )
+
+        val drawn = drawPicture(200, 20, image)
+
+        assertEquals(listOf(100, 10), listOf(drawn.width().inDp(), drawn.height().inDp()))
+    }
+
+    /** A `Materials` node is as large as its children, so its own parent decides which side of them shows. */
+    @Test
+    fun aPictureInsideMaterialsRunsPastTheSideTheMaterialsParentDoesNotAlignItTo() {
+        assertEquals(listOf(pureGreen), thirdsShownOfAWidePicture(JsAlignment.BOTTOM_END, inMaterials = true))
+    }
+
+    /**
+     * Draws a picture three times as wide as the space, in red, blue and green thirds, in a box that
+     * aligns it at `alignment`, and returns the thirds that show.
+     */
+    private fun thirdsShownOfAWidePicture(alignment: JsAlignment, inMaterials: Boolean = false): List<Color> {
+        val thirds = listOf(pureRed, pureBlue, pureGreen)
+        val file = pictureFile(300, 20, thirds.map { it.toArgb() })
+        val picture = JsWidget.Image(
+            source = JsImageSource.Archive("thirds.png"),
+            fit = JsImageFit.FILL,
+            modifiers = listOf(JsModifier.Size(width = 300, height = 20)),
+        )
+        val child = if (inMaterials) JsWidget.Materials(node = 0, children = listOf(picture)) else picture
+        draw(JsWidget.Box(contentAlignment = alignment, children = listOf(child)), images = JsImageResolver { Uri.fromFile(file) })
+        compose.waitUntil(timeoutMillis = 5_000) { thirds.any { boundsOf(it) != null } }
+
+        return thirds.filter { boundsOf(it) != null }
+    }
+
     /**
      * Draws `image` showing a red picture of this many pixels, read from a PNG file as a product's
      * images are, and returns where it landed.
      */
     private fun drawPicture(width: Int, height: Int, image: JsWidget.Image): android.graphics.Rect {
-        val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        picture.eraseColor(android.graphics.Color.RED)
-        val file = File(context.cacheDir, "${width}x$height.png")
-        file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val file = pictureFile(width, height)
         draw(image, images = JsImageResolver { Uri.fromFile(file) })
         compose.waitUntil(timeoutMillis = 5_000) { boundsOf(pureRed) != null }
 
         return checkNotNull(boundsOf(pureRed))
+    }
+
+    /** A PNG of this many pixels, in equal stripes of `colours` from left to right. */
+    private fun pictureFile(width: Int, height: Int, colours: List<Int> = listOf(pureRed.toArgb())): File {
+        val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(picture)
+        val stripe = width / colours.size.toFloat()
+        colours.forEachIndexed { index, colour ->
+            canvas.drawRect(stripe * index, 0f, stripe * (index + 1), height.toFloat(), Paint().apply { color = colour })
+        }
+        val file = File(context.cacheDir, "${width}x$height-${colours.joinToString("-")}.png")
+        file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return file
     }
 
     private fun draw(widget: JsWidget, images: JsImageResolver = JsImageResolver { null }) {
@@ -201,4 +270,6 @@ class JsWidgetLayoutTest {
 
     private val success = Color(red = 34, green = 197, blue = 94)
     private val pureRed = Color(red = 255, green = 0, blue = 0)
+    private val pureBlue = Color(red = 0, green = 0, blue = 255)
+    private val pureGreen = Color(red = 0, green = 255, blue = 0)
 }
