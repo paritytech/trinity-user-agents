@@ -250,7 +250,7 @@ extension ServiceCoordinator {
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
-            stackServices: StackServicesStore.shared,
+            launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackNotices.statuses,
             eventCenter: EventCenter.shared,
             logger: logger
