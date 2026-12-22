@@ -1,19 +1,26 @@
-//! Backup recovery: after a reinstall, finds the NFTs the seed's purses held
-//! under its earlier installations and records their keys, so the holding
-//! tracker picks them up.
+//! Backup recovery: finds the NFTs the seed's purses hold under its other
+//! installations, after a reinstall or a device transfer, and records their
+//! keys and what they hold.
 //!
 //! [`NftRecovery::start`] runs one task for the life of the runtime. While a
-//! session is active it reads the installations the seed registered and
-//! scans every one it has not finished, purse by purse, at one finalized
-//! block. A failed run is retried with a growing pause while the session
-//! lasts. [`NftRecovery::wait_until_finished`] is what new purse ids wait on.
+//! session is active and this installation is the user's active one, the task
+//! reads the installations the seed registered and scans every one it has not
+//! finished, purse by purse, at one finalized block. It retries a failed run
+//! with a growing pause. Once another installation is the active one, every
+//! installation needs a new scan, because the other one can receive NFTs that
+//! this one never sees. [`NftRecovery::observe_finished`] is what purse calls
+//! wait on.
 
 mod asset_hub;
 mod recovered_purses;
 
 use std::{collections::HashSet, ops::ControlFlow, sync::Arc, time::Duration};
 
-use futures::StreamExt;
+use futures::{
+	StreamExt,
+	future::{self, Either},
+	stream::{self, BoxStream},
+};
 use subxt::utils::H256;
 use truapi::latest::GenericError;
 
@@ -25,7 +32,7 @@ use crate::{
 	chain_runtime::RuntimeFailure,
 	gap_scan::{GapScanConfig, HoldingLookup, PurseScanError, PurseScanner},
 	host_logic::session::SessionState,
-	installation::{InstallationId, InstallationProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
 	installation_registry::RegistryReadError,
 	store::{Db, DbError},
 	time::{Backoff, retry},
@@ -33,6 +40,9 @@ use crate::{
 
 /// The pauses between failed runs while a session lasts.
 const RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(30), Duration::from_mins(30));
+
+/// The pauses between failed attempts to save that a new scan is needed.
+const SAVE_PAUSES: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
 
 /// Why a backup recovery run stopped before it finished.
 #[derive(Debug, thiserror::Error)]
@@ -99,7 +109,8 @@ pub struct NftRecoveryDeps {
 	pub chain: Arc<dyn RecoveryChain>,
 	/// Derives item keys from the session's seed.
 	pub keys: Arc<dyn ItemKeyDeriver>,
-	/// The installation this app runs as, which is never scanned.
+	/// The installation this app runs as, which is never scanned, and whether
+	/// it is the active one.
 	pub installation: Arc<dyn InstallationProvider>,
 	/// The session the runs follow.
 	pub session_state: Arc<SessionState>,
@@ -117,16 +128,24 @@ enum RecoveryState {
 	/// The stack names no installation registry, so there is nothing to
 	/// recover.
 	Off,
-	/// Recovery follows the sessions and records its progress in `db`.
+	/// Recovery follows the sessions and the installation status, and records
+	/// its progress in `db`.
 	Running { db: Db, _following: BackgroundTask },
 }
 
 impl NftRecovery {
-	/// Starts on the deps' spawner, recovering during each session.
-	pub fn start(deps: NftRecoveryDeps) -> Self {
-		let spawner = deps.spawner.clone();
+	/// Starts on the deps' spawner. When another installation is the active one
+	/// already, returns after saving that every installation needs a new scan,
+	/// so the need survives this one becoming active right away.
+	pub async fn start(deps: NftRecoveryDeps) -> Self {
 		let db = deps.db.clone();
-		let following = spawner.create_task(recover_during_sessions(Arc::new(deps)));
+		if is_inactive(&deps.installation.current_status()) &&
+			let Err(error) = require_new_scans(&db).await
+		{
+			tracing::warn!(%error, "the need for a new NFT scan is not saved yet, retrying");
+		}
+		let spawner = deps.spawner.clone();
+		let following = spawner.create_task(recover_while_active(deps));
 		Self(RecoveryState::Running { db, _following: following })
 	}
 
@@ -135,20 +154,21 @@ impl NftRecovery {
 		Self(RecoveryState::Off)
 	}
 
-	/// Completes once recovery has read the installation registry on this
-	/// install and finished every installation it found there, at once when
-	/// that is already so.
+	/// Whether recovery has read the installation registry and finished every
+	/// installation it found there, now and after each change.
 	///
-	/// An installation registered after that is pending again until a later
-	/// run scans it, and so is the wait. A purse created at an id an earlier
-	/// purse is recreated at would take over that purse's NFTs, because an
-	/// item's purse is also the purse its key is derived under.
-	pub async fn wait_until_finished(&self) {
-		let RecoveryState::Running { db, .. } = &self.0 else {
-			return;
-		};
-		let readings = dao::observe_recovery_finished(db);
-		readings.any(|reading| core::future::ready(reads_as_finished(reading))).await;
+	/// It is not finished again once an installation is registered later, or
+	/// once every installation needs a new scan, until a run scans them. A
+	/// purse created at an id an earlier purse is recreated at would take over
+	/// that purse's NFTs, because an item's purse is also the purse its key is
+	/// derived under.
+	pub fn observe_finished(&self) -> BoxStream<'static, bool> {
+		match &self.0 {
+			RecoveryState::Off => stream::once(future::ready(true)).boxed(),
+			RecoveryState::Running { db, .. } => {
+				dao::observe_recovery_finished(db).map(reads_as_finished).boxed()
+			},
+		}
 	}
 }
 
@@ -161,33 +181,92 @@ fn reads_as_finished(reading: Result<bool, DbError>) -> bool {
 	})
 }
 
-/// Starts a fresh run on every session change while a session is active,
-/// and drops the run when the session ends. A run derives keys from the
-/// seed loaded when it reads them, so a run never outlives its session.
-async fn recover_during_sessions(deps: Arc<NftRecoveryDeps>) {
-	let mut changes = deps.session_state.subscribe();
-	let mut run = None;
-	while changes.next().await.is_some() {
-		drop(run.take());
-		run = deps.session_state.current().map(|_| spawn_recovery_run(&deps));
+/// Whether another installation is the active one.
+fn is_inactive(status: &InstallationStatus) -> bool {
+	matches!(status, InstallationStatus::Inactive { .. })
+}
+
+/// Saves that every installation needs a new scan. A run marks the current
+/// one as finished again when it starts.
+async fn require_new_scans(db: &Db) -> Result<(), DbError> {
+	db.write(dao::mark_all_recoveries_pending).await
+}
+
+/// One change of what a recovery run depends on.
+enum RunConditionChange {
+	/// A session connected, was replaced or ended.
+	Session,
+	/// The host reported this status.
+	Status(InstallationStatus),
+}
+
+/// Runs recovery while a session is active and this installation is the
+/// active one. Each change drops the run before anything else happens, so a
+/// dropped run cannot record an installation as finished after a new scan of
+/// it became necessary, and never derives keys from the next session's seed.
+async fn recover_while_active(deps: NftRecoveryDeps) {
+	let mut changes = run_condition_changes(&deps);
+	let mut status = InstallationStatus::Unknown;
+	let mut next_change = changes.next().await;
+	while let Some(change) = next_change {
+		if let RunConditionChange::Status(reported) = change {
+			status = reported;
+		}
+		if is_inactive(&status) {
+			require_new_scans_until_saved(&deps.db).await;
+		}
+		next_change = recover_until_change(&deps, &status, &mut changes).await;
 	}
 }
 
-/// A run that retries until it succeeds.
-fn spawn_recovery_run(deps: &Arc<NftRecoveryDeps>) -> BackgroundTask {
-	deps.spawner.create_task(recover_until_done(deps.clone()))
+/// The session and the installation status, now and after each change.
+fn run_condition_changes(deps: &NftRecoveryDeps) -> BoxStream<'static, RunConditionChange> {
+	let sessions = deps.session_state.subscribe().map(|_| RunConditionChange::Session);
+	let statuses = deps.installation.active_installation_status().map(RunConditionChange::Status);
+	stream::select(sessions, statuses).boxed()
+}
+
+/// Runs recovery when `status` and the session allow it, until the next of
+/// `changes`, which it returns.
+async fn recover_until_change(
+	deps: &NftRecoveryDeps,
+	status: &InstallationStatus,
+	changes: &mut BoxStream<'static, RunConditionChange>,
+) -> Option<RunConditionChange> {
+	if *status != InstallationStatus::Active || deps.session_state.current().is_none() {
+		return changes.next().await;
+	}
+	let run = core::pin::pin!(recover_until_done(deps));
+	match future::select(changes.next(), run).await {
+		Either::Left((change, _)) => change,
+		Either::Right(((), next_change)) => next_change.await,
+	}
+}
+
+/// Saves that every installation needs a new scan, retrying until the
+/// database takes it.
+async fn require_new_scans_until_saved(db: &Db) {
+	let mut pauses = SAVE_PAUSES;
+	retry(
+		|| async {
+			let saved = require_new_scans(db).await;
+			saved.map_or_else(ControlFlow::Continue, ControlFlow::Break)
+		},
+		|error| {
+			tracing::warn!(%error, "the need for a new NFT scan is not saved yet, retrying");
+			pauses.next_pause()
+		},
+	)
+	.await;
 }
 
 /// Runs recovery until a run succeeds, pausing longer after each failure.
-async fn recover_until_done(deps: Arc<NftRecoveryDeps>) {
+async fn recover_until_done(deps: &NftRecoveryDeps) {
 	let mut pauses = RETRY_PAUSES;
 	retry(
-		|| {
-			let deps = deps.clone();
-			async move {
-				let outcome = run_recovery_once(&deps).await;
-				outcome.map_or_else(ControlFlow::Continue, ControlFlow::Break)
-			}
+		|| async {
+			let outcome = run_recovery_once(deps).await;
+			outcome.map_or_else(ControlFlow::Continue, ControlFlow::Break)
 		},
 		|error| {
 			tracing::warn!(%error, "NFT backup recovery failed, retrying");
@@ -230,9 +309,10 @@ async fn record_registered_installations(
 	.await
 }
 
-/// Walks the purse ids once across all of `installations` at `at`, then
-/// records them all as finished. Every installation shares one sequence of
-/// purse ids, so a purse counts as empty only when it is empty under each.
+/// Walks the recorded purses and then the purse ids once across all of
+/// `installations` at `at`, then records them all as finished. Every
+/// installation shares one sequence of purse ids, so a purse counts as empty
+/// only when it is empty under each.
 async fn recover_installations(
 	deps: &NftRecoveryDeps,
 	installations: Vec<InstallationId>,
@@ -251,7 +331,8 @@ async fn recover_installations(
 		store,
 		deps.scan_config,
 	);
-	scanner.scan_purse_passes(&recovery_passes()).await?;
+	let recorded = deps.db.read(dao::purse_ids).await?;
+	scanner.scan_purse_passes(&recovery_passes(recorded)).await?;
 	mark_installations_done(&deps.db, installations).await?;
 	tracing::info!("NFT backup recovery finished");
 	Ok(())

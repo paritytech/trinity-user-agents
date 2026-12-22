@@ -1,13 +1,8 @@
 //! A ledger for tests, over a fixed installation and fixed entropy.
 
-use core::future::ready;
 use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 
-use futures::{
-	StreamExt,
-	executor::block_on,
-	stream::{self, BoxStream},
-};
+use futures::{executor::block_on, stream::BoxStream};
 use truapi::latest::GenericError;
 
 use super::{
@@ -34,7 +29,9 @@ use crate::{
 	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::root_entropy::RootEntropy,
-	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	installation::{
+		InstallationId, InstallationProvider, InstallationStatus, InstallationStatusFeed,
+	},
 	pgas_claims::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims, with_pgas_claims,
 	},
@@ -69,7 +66,7 @@ pub fn test_ledger_deps_with_engine(db: Db, durable: Arc<DurableTxEngine>) -> Nf
 	let entropy = Arc::new(FixedEntropy::new(TEST_ENTROPY));
 	NftLedgerDeps {
 		db,
-		installation: Arc::new(FixedInstallation(TEST_INSTALLATION)),
+		installation: Arc::new(TestInstallation::active(TEST_INSTALLATION)),
 		keys: entropy.clone(),
 		durable: durable.clone(),
 		secrets: entropy,
@@ -127,21 +124,37 @@ impl SubmissionPolicy for NeverBuilds {
 	}
 }
 
-/// Always the same installation, which is the active one.
-pub struct FixedInstallation(pub InstallationId);
+/// An installation whose id never changes and whose status the test reports.
+pub struct TestInstallation {
+	id: InstallationId,
+	status: InstallationStatusFeed,
+}
+
+impl TestInstallation {
+	/// The installation `id`, which is the active one until
+	/// [`Self::report`] says otherwise.
+	pub fn active(id: InstallationId) -> Self {
+		Self { id, status: InstallationStatusFeed::new(InstallationStatus::Active) }
+	}
+
+	/// Changes the status as a host's report does.
+	pub fn report(&self, status: InstallationStatus) {
+		self.status.report(status);
+	}
+}
 
 #[async_trait::async_trait]
-impl InstallationProvider for FixedInstallation {
+impl InstallationProvider for TestInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
-		Ok(self.0)
+		Ok(self.id)
 	}
 
 	fn current_status(&self) -> InstallationStatus {
-		InstallationStatus::Active
+		self.status.current()
 	}
 
 	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
-		stream::once(ready(self.current_status())).boxed()
+		self.status.subscribe()
 	}
 }
 

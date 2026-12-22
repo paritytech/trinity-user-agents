@@ -215,7 +215,7 @@ impl NativeTrUApiHostRuntime {
 			runtime.set_encrypted_storage(platform.clone()),
 			"a freshly built runtime installs its encrypted storage once"
 		);
-		runtime.start_core_services();
+		futures::executor::block_on(runtime.start_core_services());
 		if let Some(secret) = runtime_config.device_encryption_key {
 			futures::executor::block_on(runtime.adopt_device_encryption_key(secret)).map_err(
 				|err| NativeRuntimeConfigError::DeviceEncryptionKeyAdoption { reason: err.reason },

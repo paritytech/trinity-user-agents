@@ -1123,10 +1123,12 @@ impl HostRuntime<SigningHost> {
 	/// [`Self::set_installation_provider`], [`Self::set_encrypted_storage`]
 	/// and [`Self::set_durable_work_observer`]. NFT transfers and purses need
 	/// the encrypted storage. A part whose inputs are missing
-	/// is skipped and logged. A second call does nothing.
+	/// is skipped and logged. A second call does nothing. Returns once a phone
+	/// that is not the active installation has saved that its NFT purses need a
+	/// new scan, so the host reports it active only after that.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.start_core_services"))]
-	pub fn start_core_services(&self) {
+	pub async fn start_core_services(&self) {
 		let Ok(db) = self.services.core_db() else {
 			tracing::warn!(
 				"no core database set, materials, durable transactions and NFT purses are off"
@@ -1143,7 +1145,7 @@ impl HostRuntime<SigningHost> {
 		let Some(engine) = start_durable_engine(&self.services, db.clone(), signers) else {
 			return;
 		};
-		self.start_nft_purses(db, engine);
+		self.start_nft_purses(db, engine).await;
 	}
 
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait
@@ -1151,12 +1153,12 @@ impl HostRuntime<SigningHost> {
 	/// cheques with, then starts tracking its holdings. Does nothing without
 	/// an installation provider or encrypted storage.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn start_nft_purses(
+	async fn start_nft_purses(
 		&self,
 		db: crate::store::Db,
 		durable: Arc<crate::durable::DurableTxEngine>,
 	) {
-		let recovery = Arc::new(self.nft_recovery(db.clone()));
+		let recovery = Arc::new(self.nft_recovery(db.clone()).await);
 		let Some(ledger) = self.nft_ledger(db, durable, recovery) else {
 			return;
 		};
@@ -1170,7 +1172,7 @@ impl HostRuntime<SigningHost> {
 	/// installation registry and an installation provider is set. Otherwise
 	/// there is nothing to recover and recovery is off.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn nft_recovery(&self, db: crate::store::Db) -> crate::nft::NftRecovery {
+	async fn nft_recovery(&self, db: crate::store::Db) -> crate::nft::NftRecovery {
 		let registry = self.services.stack().account_data_store();
 		let installation = self.services.installation_provider();
 		let (Some(contract), Some(installation)) = (registry, installation) else {
@@ -1186,6 +1188,7 @@ impl HostRuntime<SigningHost> {
 			spawner: self.services.spawner.clone(),
 			scan_config: crate::nft::recovery_scan_config(),
 		})
+		.await
 	}
 
 	/// Recovery's reads on Asset Hub, with the installation registry at

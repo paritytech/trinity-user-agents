@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, ty
 
 use super::{
 	handoff::HandoffTag,
-	holding::TrackedHolding,
+	holding::{HeldItem, TrackedHolding},
 	keys::{ItemIndex, ItemKey, ItemSlot},
 	purse::{PurseId, PurseRecord, PurseTag},
 	scarcity::InstanceRevision,
@@ -104,6 +104,15 @@ pub fn mark_recovery_done(
 	Ok(())
 }
 
+const MARK_ALL_RECOVERIES_PENDING: &str = "UPDATE nft_recovery SET done = 0";
+
+/// Records that backup recovery has to scan every recorded installation
+/// again.
+pub fn mark_all_recoveries_pending(tx: &Transaction<'_>) -> Result<(), DbError> {
+	tx.prepare_cached(MARK_ALL_RECOVERIES_PENDING)?.execute([])?;
+	Ok(())
+}
+
 const PENDING_RECOVERIES: &str =
 	"SELECT installation FROM nft_recovery WHERE done = 0 ORDER BY installation";
 
@@ -122,6 +131,15 @@ const RECOVERY_FINISHED: &str = "SELECT EXISTS (SELECT 1 FROM nft_recovery)
 /// each change.
 pub fn observe_recovery_finished(db: &Db) -> BoxStream<'static, Result<bool, DbError>> {
 	db.observe(RECOVERY_FINISHED, |statement| statement.query_row([], |row| row.get(0)))
+}
+
+const PURSE_IDS: &str = "SELECT id FROM nft_purse ORDER BY id";
+
+/// The id of every purse, the main one included.
+pub fn purse_ids(conn: &Connection) -> Result<Vec<PurseId>, DbError> {
+	let mut statement = conn.prepare_cached(PURSE_IDS)?;
+	let rows = statement.query_map([], |row| Ok(PurseId(row.get("id")?)))?;
+	Ok(rows.collect::<Result<_, _>>()?)
 }
 
 const PURSES_TAGGED: &str = "SELECT id, name, tag FROM nft_purse WHERE tag = :tag ORDER BY id";
@@ -163,16 +181,16 @@ pub fn insert_items(tx: &Transaction<'_>, items: &[(ItemSlot, ItemKey)]) -> Resu
 	execute_for_each_item(tx, INSERT_ITEM, items)
 }
 
-const INSERT_RECOVERED_ITEM: &str = "INSERT INTO nft_item (key, purse, installation, idx)
+const INSERT_MISSING_ITEM: &str = "INSERT INTO nft_item (key, purse, installation, idx)
 	VALUES (:key, :purse, :installation, :idx) ON CONFLICT DO NOTHING";
 
-/// Records each key backup recovery found at its slot, keeping any key or
-/// slot already recorded as it is.
-pub fn insert_recovered_items(
+/// Records each key at its slot, keeping any key or slot already recorded as
+/// it is.
+pub fn insert_missing_items(
 	tx: &Transaction<'_>,
 	items: &[(ItemSlot, ItemKey)],
 ) -> Result<(), DbError> {
-	execute_for_each_item(tx, INSERT_RECOVERED_ITEM, items)
+	execute_for_each_item(tx, INSERT_MISSING_ITEM, items)
 }
 
 /// Runs `sql` once for each item, with its key and slot as parameters.
@@ -426,6 +444,28 @@ pub fn upsert_holding(
 		":state_nonce": i64::try_from(holding.state_nonce).expect("revisions fit in i64"),
 		":moves": holding.moves,
 	})?;
+	Ok(())
+}
+
+const INSERT_RECOVERED_HOLDING: &str = "INSERT INTO nft_holding (key, collection, item, instance)
+	VALUES (:key, :collection, :item, :instance) ON CONFLICT (key) DO NOTHING";
+
+/// Records what backup recovery found at each key, without the revision and
+/// the fee-less moves, which the tracker adds. Keeps what is already recorded
+/// for a key, which the tracker read at a later block.
+pub fn insert_recovered_holdings(
+	tx: &Transaction<'_>,
+	holdings: &[(ItemKey, HeldItem)],
+) -> Result<(), DbError> {
+	let mut statement = tx.prepare_cached(INSERT_RECOVERED_HOLDING)?;
+	for (key, held) in holdings {
+		statement.execute(named_params! {
+			":key": key.0,
+			":collection": held.collection,
+			":item": held.item,
+			":instance": i64::try_from(held.instance).expect("instance ids fit in i64"),
+		})?;
+	}
 	Ok(())
 }
 

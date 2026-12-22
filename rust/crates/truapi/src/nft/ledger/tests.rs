@@ -13,7 +13,7 @@ use crate::{
 		ItemSlot, TransferType, UnknownPurse,
 		keys::ItemIndex,
 		testing::{
-			FixedInstallation, TEST_ENTROPY, TEST_INSTALLATION, insert_item_row, test_ledger_deps,
+			TEST_ENTROPY, TEST_INSTALLATION, TestInstallation, insert_item_row, test_ledger_deps,
 			test_ledger_deps_with_engine, nft_engine_with_policy, unmoved_holding,
 		},
 	},
@@ -97,7 +97,7 @@ fn another_installation_starts_its_own_indices() {
 	allocate(&ledger, 2).expect("first installation allocates");
 	let other = InstallationId([0x2e; 32]);
 	let other_ledger = NftLedger::new(NftLedgerDeps {
-		installation: Arc::new(FixedInstallation(other)),
+		installation: Arc::new(TestInstallation::active(other)),
 		..test_ledger_deps(ledger.db.clone())
 	});
 	let allocated = allocate(&other_ledger, 1).expect("second installation allocates");

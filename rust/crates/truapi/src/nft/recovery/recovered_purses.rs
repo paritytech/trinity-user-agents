@@ -23,12 +23,13 @@ const KEYS_PER_READ: NonZeroU32 = NonZeroU32::new(500).expect("500 is not zero")
 /// The walk over purse ids ends after this many empty purses in a row.
 const MAX_EMPTY_PURSES: NonZeroU32 = NonZeroU32::new(10).expect("10 is not zero");
 
-/// The purses scanned: the main purse first, then purse ids from 0 until
-/// [`MAX_EMPTY_PURSES`] in a row hold nothing.
-pub fn recovery_passes() -> [PurseScanPass<PurseId>; 2] {
+/// The purses scanned: every one of `recorded` first, however many empty ids
+/// lie between them, then purse ids from 0 until [`MAX_EMPTY_PURSES`] in a row
+/// hold nothing.
+pub fn recovery_passes(recorded: Vec<PurseId>) -> [PurseScanPass<PurseId>; 2] {
 	[
 		PurseScanPass {
-			purse_ids: Arc::new(ListedPurseIds::new(vec![PurseId::MAIN])),
+			purse_ids: Arc::new(ListedPurseIds::new(recorded)),
 			stop_after_gap: None,
 		},
 		PurseScanPass {
@@ -44,8 +45,8 @@ pub fn recovery_scan_config() -> GapScanConfig {
 	GapScanConfig { gap_size: MAX_EMPTY_KEYS, batch_size: KEYS_PER_READ }
 }
 
-/// Records each recovered purse and its item keys in the core database, in
-/// one write per purse and installation.
+/// Records each recovered purse, its item keys and what they hold in the core
+/// database, in one write per purse and installation.
 pub struct NftScannedPurses(Db);
 
 impl NftScannedPurses {
@@ -65,10 +66,12 @@ impl ScannedPursesStore<PurseId, ItemKey, HeldItem> for NftScannedPurses {
 	) -> Result<(), DbError> {
 		let purse = *purse;
 		let items = found_item_slots(purse, installation, found);
+		let holdings: Vec<_> = found.iter().map(|hit| (hit.key, hit.holding)).collect();
 		self.0
 			.write(move |tx| {
 				dao::insert_recovered_purse(tx, purse)?;
-				dao::insert_recovered_items(tx, &items)
+				dao::insert_missing_items(tx, &items)?;
+				dao::insert_recovered_holdings(tx, &holdings)
 			})
 			.await
 	}

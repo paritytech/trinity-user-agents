@@ -1921,7 +1921,7 @@ fn build_signing_runtime(
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	runtime.start_statement_allowance_renewal();
 	Ok((runtime, platform))
 }

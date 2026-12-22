@@ -6,19 +6,20 @@ use std::sync::{
 
 use futures::{FutureExt, executor::block_on};
 use tempfile::TempDir;
+use tokio::sync::Semaphore;
 
 use super::*;
 use crate::{
 	host_logic::root_entropy::RootEntropy,
 	nft::{
-		ItemSlot, NftLedger, NftLedgerDeps, PurseId, PurseRecord, PurseTag,
+		ItemSlot, NftLedger, NftLedgerDeps, PageRequest, PurseId, PurseRecord, PurseTag,
 		keys::ItemIndex,
 		test_ledger,
-		testing::{FixedInstallation, TEST_ENTROPY, TEST_INSTALLATION, test_ledger_deps},
+		testing::{TEST_ENTROPY, TEST_INSTALLATION, TestInstallation, test_ledger_deps},
 	},
 	runtime::AuthorityError,
 	store::open_temporary_core_db,
-	test_support::session_info,
+	test_support::{session_info, wait_until},
 };
 
 /// An installation the seed ran as before the reinstall.
@@ -66,16 +67,31 @@ impl ItemKeyDeriver for TestSeed {
 }
 
 /// A chain on which the seed registered `registered` and the keys in `held`
-/// hold an NFT.
+/// hold an NFT. Each read of holdings waits for a permit of `reads`.
 struct TestChain {
 	registered: Mutex<HashSet<InstallationId>>,
 	held: HashSet<ItemKey>,
+	reads: Semaphore,
 }
 
 impl TestChain {
 	fn new(registered: &[InstallationId], held: impl IntoIterator<Item = ItemKey>) -> Self {
 		let registered = registered.iter().copied().collect();
-		Self { registered: Mutex::new(registered), held: held.into_iter().collect() }
+		Self {
+			registered: Mutex::new(registered),
+			held: held.into_iter().collect(),
+			reads: Semaphore::new(Semaphore::MAX_PERMITS),
+		}
+	}
+
+	/// [`Self::new`] on which no read of holdings completes before
+	/// [`Self::resume_reads`].
+	fn stalled(registered: &[InstallationId]) -> Self {
+		Self { reads: Semaphore::new(0), ..Self::new(registered, []) }
+	}
+
+	fn resume_reads(&self) {
+		self.reads.add_permits(Semaphore::MAX_PERMITS);
 	}
 }
 
@@ -97,6 +113,7 @@ impl RecoveryChain for TestChain {
 		_at: H256,
 		keys: &[ItemKey],
 	) -> anyhow::Result<Vec<Option<HeldItem>>> {
+		drop(self.reads.acquire().await?);
 		let held = HeldItem { collection: 1, item: 2, instance: 3 };
 		Ok(keys.iter().map(|key| self.held.contains(key).then_some(held)).collect())
 	}
@@ -115,6 +132,7 @@ struct Harness {
 	deps: NftRecoveryDeps,
 	chain: Arc<TestChain>,
 	seed: Arc<TestSeed>,
+	installation: Arc<TestInstallation>,
 }
 
 impl Harness {
@@ -125,22 +143,23 @@ impl Harness {
 	fn with_seed(chain: TestChain, seed: TestSeed) -> Self {
 		let (dir, db) = open_temporary_core_db();
 		let (chain, seed) = (Arc::new(chain), Arc::new(seed));
+		let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
 		let deps = NftRecoveryDeps {
 			db,
 			chain: chain.clone(),
 			keys: seed.clone(),
-			installation: Arc::new(FixedInstallation(TEST_INSTALLATION)),
+			installation: installation.clone(),
 			session_state: SessionState::new(),
 			spawner: Spawner::for_test(),
 			scan_config: shallow_scan_config(),
 		};
-		Self { _dir: dir, deps, chain, seed }
+		Self { _dir: dir, deps, chain, seed, installation }
 	}
 
 	/// Recovery started over the harness's deps, which runs once a session
 	/// connects.
 	fn start(&self) -> NftRecovery {
-		NftRecovery::start(NftRecoveryDeps {
+		block_on(NftRecovery::start(NftRecoveryDeps {
 			db: self.deps.db.clone(),
 			chain: self.deps.chain.clone(),
 			keys: self.deps.keys.clone(),
@@ -148,7 +167,18 @@ impl Harness {
 			session_state: self.deps.session_state.clone(),
 			spawner: self.deps.spawner.clone(),
 			scan_config: self.deps.scan_config,
-		})
+		}))
+	}
+
+	/// Recovery started with a session connected and the installation `status`.
+	fn start_signed_in(&self, status: InstallationStatus) -> NftRecovery {
+		self.installation.report(status);
+		self.deps.session_state.set_session(session_info());
+		self.start()
+	}
+
+	fn pending(&self) -> Vec<InstallationId> {
+		block_on(self.deps.db.read(dao::pending_recoveries)).unwrap()
 	}
 
 	/// A ledger whose new purses wait for recovery over the harness's deps.
@@ -169,6 +199,18 @@ impl Harness {
 		block_on(self.deps.db.read(move |conn| dao::purse(conn, PurseId(id)))).unwrap()
 	}
 }
+
+/// Whether `recovery` reads as finished before `wait` has passed.
+async fn finishes_within(recovery: &NftRecovery, wait: Duration) -> bool {
+	let finished = recovery.observe_finished().any(future::ready);
+	tokio::time::timeout(wait, finished).await.unwrap_or(false)
+}
+
+/// How long a test waits for a recovery that has to finish.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a test watches a recovery that must not finish.
+const IDLE_WATCH: Duration = Duration::from_millis(100);
 
 /// The end-to-end promise of the RFC's backup recovery: what the earlier
 /// installation's purses held comes back under the purse it was in, and a
@@ -220,7 +262,7 @@ fn a_failed_run_leaves_the_installation_pending_and_the_retry_finds_its_items() 
 		harness.recover(),
 		Err(NftRecoveryError::Scan(PurseScanError::Scan { .. }))
 	);
-	let pending = block_on(harness.deps.db.read(dao::pending_recoveries)).unwrap();
+	let pending = harness.pending();
 	let recorded_before_the_failure = harness.purse_of(in_main);
 	harness.recover().unwrap();
 
@@ -326,10 +368,11 @@ async fn new_purses_do_not_wait_once_every_installation_is_finished() {
 	harness.recover().unwrap();
 
 	let recovery = harness.start();
-	let finished =
-		tokio::time::timeout(Duration::from_secs(5), recovery.wait_until_finished()).await;
 
-	assert!(finished.is_ok(), "recovery did not read as finished");
+	assert!(
+		finishes_within(&recovery, FINISH_TIMEOUT).await,
+		"recovery did not read as finished"
+	);
 }
 
 /// Keys come from the session's seed, so recovery runs once a session
@@ -339,15 +382,13 @@ async fn recovery_runs_once_a_session_connects() {
 	let in_purse_0 = item_key(0, EARLIER, 0);
 	let harness = Harness::new(TestChain::new(&[EARLIER], [in_purse_0]));
 	let recovery = harness.start();
-	let before_session =
-		tokio::time::timeout(Duration::from_millis(100), recovery.wait_until_finished()).await;
+	let before_session = finishes_within(&recovery, IDLE_WATCH).await;
 
 	harness.deps.session_state.set_session(session_info());
-	let after_session =
-		tokio::time::timeout(Duration::from_secs(5), recovery.wait_until_finished()).await;
+	let after_session = finishes_within(&recovery, FINISH_TIMEOUT).await;
 
-	assert!(before_session.is_err(), "recovery ran before a session connected");
-	assert!(after_session.is_ok(), "recovery did not finish once a session connected");
+	assert!(!before_session, "recovery ran before a session connected");
+	assert!(after_session, "recovery did not finish once a session connected");
 	assert_eq!(harness.purse_of(in_purse_0), Some(PurseId(0)));
 }
 
@@ -357,5 +398,102 @@ async fn recovery_runs_once_a_session_connects() {
 fn recovery_that_is_off_is_always_finished() {
 	let recovery = NftRecovery::off();
 
-	assert!(recovery.wait_until_finished().now_or_never().is_some());
+	assert_eq!(recovery.observe_finished().next().now_or_never(), Some(Some(true)));
+}
+
+const INACTIVE: InstallationStatus = InstallationStatus::Inactive { active: None };
+
+/// The old phone can still receive NFTs until the transfer ends, so a scan
+/// before this one is the active installation would miss them.
+#[tokio::test]
+async fn recovery_runs_only_while_this_installation_is_the_active_one() {
+	for status in [InstallationStatus::Unknown, InstallationStatus::HandingOver, INACTIVE] {
+		let harness = Harness::new(TestChain::new(&[EARLIER], []));
+
+		let recovery = harness.start_signed_in(status.clone());
+		let finished_before = finishes_within(&recovery, IDLE_WATCH).await;
+		harness.installation.report(InstallationStatus::Active);
+
+		assert!(!finished_before, "recovery ran while {status:?}");
+		assert!(finishes_within(&recovery, FINISH_TIMEOUT).await, "recovery never ran");
+	}
+}
+
+/// The active phone can receive NFTs this one never sees. This one can become
+/// active right after recovery starts, even in another process, so the need
+/// for a new scan is saved by then.
+#[test]
+fn starting_while_another_installation_is_active_saves_that_a_new_scan_is_needed() {
+	let harness = Harness::new(TestChain::new(&[EARLIER], []));
+	harness.recover().unwrap();
+
+	harness.start_signed_in(INACTIVE);
+
+	assert_eq!(harness.pending(), [TEST_INSTALLATION, EARLIER]);
+}
+
+/// The same need arises while the runtime lives, and a restart as the active
+/// installation must not lose it.
+#[tokio::test]
+async fn an_installation_that_was_inactive_scans_finished_installations_again() {
+	let harness = Harness::new(TestChain::new(&[EARLIER], []));
+	let recovery = harness.start_signed_in(InstallationStatus::Active);
+	assert!(finishes_within(&recovery, FINISH_TIMEOUT).await);
+	harness.installation.report(INACTIVE);
+	wait_until(|| harness.pending().contains(&EARLIER), "the new scan is saved");
+	drop(recovery);
+	harness.seed.installations_scanned.lock().unwrap().clear();
+
+	let restarted = harness.start_signed_in(InstallationStatus::Active);
+
+	assert!(finishes_within(&restarted, FINISH_TIMEOUT).await);
+	let scanned = harness.seed.installations_scanned.lock().unwrap().clone();
+	assert_eq!(scanned, HashSet::from([EARLIER]));
+}
+
+/// A run that outlived the status would record its installations as finished
+/// after the new scan became necessary, and the new scan would be skipped.
+#[tokio::test]
+async fn a_run_stopped_by_another_active_installation_finishes_nothing() {
+	let harness = Harness::new(TestChain::stalled(&[EARLIER]));
+	let recovery = harness.start_signed_in(InstallationStatus::Active);
+	wait_until(
+		|| !harness.seed.installations_scanned.lock().unwrap().is_empty(),
+		"the run reads holdings",
+	);
+
+	harness.installation.report(INACTIVE);
+	wait_until(|| harness.pending().contains(&TEST_INSTALLATION), "the new scan is saved");
+	harness.chain.resume_reads();
+
+	assert!(!finishes_within(&recovery, IDLE_WATCH).await, "the stopped run went on");
+	assert_eq!(harness.pending(), [TEST_INSTALLATION, EARLIER]);
+}
+
+/// The walk over purse ids stops after ten empty purses, so a purse received
+/// from another phone is scanned because it is recorded.
+#[test]
+fn a_recorded_purse_is_scanned_past_any_number_of_empty_ones() {
+	let in_purse_50 = item_key(50, EARLIER, 0);
+	let harness = Harness::new(TestChain::new(&[EARLIER], [in_purse_50]));
+	let recorded = harness.deps.db.write(|tx| dao::insert_recovered_purse(tx, PurseId(50)));
+	block_on(recorded).unwrap();
+
+	harness.recover().unwrap();
+
+	assert_eq!(harness.purse_of(in_purse_50), Some(PurseId(50)));
+}
+
+/// Purse calls continue as soon as recovery finishes, which can be before the
+/// holding tracker read the found keys. The purses must not look empty then.
+#[test]
+fn found_items_are_available_without_the_holding_tracker() {
+	let in_purse_0 = item_key(0, EARLIER, 3);
+	let harness = Harness::new(TestChain::new(&[EARLIER], [in_purse_0]));
+
+	harness.recover().unwrap();
+
+	let page = PageRequest { index: 0, size: NonZeroU32::MIN };
+	let available = block_on(harness.ledger().available_items(PurseId(0), page)).unwrap();
+	assert_eq!(available.items, [in_purse_0]);
 }

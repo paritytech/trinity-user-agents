@@ -37,7 +37,7 @@ use super::{
 	ImportedSecretStore, ItemKey, NftLedger, NftLedgerDeps, PurseId, ScarcityMoveBudget,
 	ScarcityTransfersDeps,
 	scarcity::{ASSET_HUB_PIPELINE, FixedMoveBudget, MoveBudget, MoveBudgetSource},
-	testing::{FixedEntropy, FixedInstallation, TEST_INSTALLATION},
+	testing::{FixedEntropy, TEST_INSTALLATION, TestInstallation},
 	with_scarcity_transfers,
 };
 use crate::{
@@ -176,7 +176,7 @@ fn live_purses_with_budget(
 		budget: budget.clone(),
 	};
 	let engine = live_engine(chain, db.clone(), with_scarcity_transfers(registry, transfers));
-	let installation = Arc::new(FixedInstallation(TEST_INSTALLATION));
+	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
 	let secrets = keys.clone();
 	let deps = NftLedgerDeps {
 		db: db.clone(),

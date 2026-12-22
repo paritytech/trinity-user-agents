@@ -102,7 +102,7 @@ impl NftLedger {
 		name: String,
 		tag: PurseTag,
 	) -> Result<PurseId, CreatePurseError> {
-		self.recovery.wait_until_finished().await;
+		self.recovery.observe_finished().any(core::future::ready).await;
 		let created = self.db.write(move |tx| dao::insert_purse(tx, &name, &tag)).await?;
 		created.ok_or(CreatePurseError::IdsExhausted)
 	}
