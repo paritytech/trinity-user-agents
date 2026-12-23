@@ -9,9 +9,9 @@ use crate::{
 	platform::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-		PeopleStorage, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
-		ProductStorage, ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest,
-		StackFetcher, StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
+		ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest, StackFetcher,
+		StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 };
 use futures::{
@@ -34,9 +34,8 @@ use crate::{
 use super::{
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
-		NativeDubCheckCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
-		NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher,
-		NativeTopUpCallbacks,
+		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
+		NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher, NativeTopUpCallbacks,
 	},
 	engine_follow::{BalanceFollower, StatusFollower},
 	errors::HostRejection,
@@ -114,31 +113,6 @@ impl StackFetcher for StackCallbackHost {
 impl StackHost for StackCallbackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		self.stack.stack_changed(status);
-	}
-}
-
-/// [`StackFetcher`] and [`PeopleStorage`] served by host-provided
-/// [`NativeDubCheckCallbacks`], for the check of the DUB before a username
-/// claim.
-pub struct DubCheckCallbackHost {
-	/// Host HTTP client and People storage reader.
-	pub callbacks: Arc<dyn NativeDubCheckCallbacks>,
-}
-
-#[async_trait::async_trait]
-impl StackFetcher for DubCheckCallbackHost {
-	async fn fetch_stack_descriptor(
-		&self,
-		request: StackFetchRequest,
-	) -> Result<StackFetchAnswer, latest::GenericError> {
-		Ok(self.callbacks.fetch_stack_descriptor(request).await?)
-	}
-}
-
-#[async_trait::async_trait]
-impl PeopleStorage for DubCheckCallbackHost {
-	async fn storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, latest::GenericError> {
-		Ok(self.callbacks.people_storage(key).await?)
 	}
 }
 

@@ -1,26 +1,21 @@
-//! Reads what a stack's chains say of its payment asset, and keeps it in the
-//! core database, where [`StackServices::chain_facts`] reads it.
+//! Reads what the chain that issues a stack's payment asset says of it, and
+//! keeps it in the core database, where [`StackServices::chain_facts`] reads it.
 //!
 //! [`PaymentAssetReads::run`] reads until it has the facts or a failure that
 //! [is permanent](PaymentAssetReadError::is_permanent).
 
 use core::{fmt, time::Duration};
 
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::Encode;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use subxt::{
-	dynamic,
-	ext::scale_decode::DecodeAsType,
-	storage::Address,
-	utils::{H256, Static},
-};
+use subxt::{dynamic, ext::scale_decode::DecodeAsType, utils::H256};
 
 use super::{
 	StackServices,
 	chain_facts::{HeldAsset, Token},
 	host_chain::HostChain,
-	payment_asset::{KeptAsset, PaymentAsset},
+	payment_asset::PaymentAsset,
 };
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
@@ -40,10 +35,10 @@ const RETRY_DELAY: Duration = Duration::from_secs(30);
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum PaymentAssetReadError {
-	/// A chain did not answer, answered with a value that does not decode as
-	/// the entry's type, or its runtime does not declare an entry the read
-	/// needs with the keys it reads. Only the first may pass: the other two
-	/// hold until the chain's runtime changes.
+	/// The chain did not answer, answered with a value that does not decode as
+	/// the entry's type, or its runtime does not declare the entry the read
+	/// needs with the key it reads. Only the first may pass: the other two hold
+	/// until the chain's runtime changes.
 	#[error(transparent)]
 	Chain(#[from] StorageWatchError),
 	/// The runtime of the chain that issues the asset has no such pallet.
@@ -68,12 +63,6 @@ pub enum PaymentAssetReadError {
 	/// names.
 	#[error("the payment asset's symbol or decimals are outside a token's limits")]
 	OutsideLimits,
-	/// The chain that runs Coinage holds no copy of the asset.
-	#[error("the chain that runs Coinage holds no copy of the payment asset at {location}")]
-	NoCopy {
-		/// The location the copy would be keyed by.
-		location: AssetLocation,
-	},
 }
 
 impl PaymentAssetReadError {
@@ -91,57 +80,40 @@ impl PaymentAssetReadError {
 			Self::NoPallet { .. } |
 			Self::NotIssued { .. } |
 			Self::Symbol |
-			Self::OutsideLimits |
-			Self::NoCopy { .. } => true,
+			Self::OutsideLimits => true,
 		}
 	}
 }
 
-/// What the chains say of a stack's payment asset that its descriptor does
-/// not.
+/// What the chain that issues a stack's payment asset says of it that the
+/// stack's descriptor does not.
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Clone, Debug))]
 pub struct PaymentAssetFacts {
-	/// The index of the issuing pallet in the runtime of the chain that issues
-	/// the asset, which the asset's location names.
+	/// The index of the issuing pallet in the chain's runtime, which the
+	/// asset's location names.
 	pub pallet_index: u8,
-	/// The asset's symbol and decimals, from its metadata on the chain that
-	/// issues it.
+	/// The asset's symbol and decimals, from its metadata.
 	pub token: Token,
-	/// Whether the chain that issues it counts it as sufficient, so an
-	/// account holding only this asset exists.
-	pub sufficient_where_issued: bool,
-	/// Whether the chain that runs Coinage counts its copy as sufficient.
-	pub sufficient_where_paid: bool,
 }
 
 impl PaymentAssetFacts {
-	/// `asset` as these facts describe it on the chain that runs Coinage and
-	/// on the chain that issues it, each with the chain's id.
-	pub fn held_assets(&self, asset: &PaymentAsset) -> [(String, HeldAsset); 2] {
-		let location = AssetLocation::new(asset, self.pallet_index).to_string();
-		let held = |kept: &KeptAsset, pallet: &str, key: String, is_sufficient: bool| {
-			let held = HeldAsset {
-				asset_id: kept.asset_id,
-				token: self.token.clone(),
-				pallet: pallet.to_owned(),
-				key,
-				is_sufficient,
-			};
-			(kept.chain_id.clone(), held)
-		};
-		[
-			held(&asset.paid, PAID_ASSETS_PALLET, location, self.sufficient_where_paid),
-			held(&asset.issued, &asset.pallet, asset.id.to_string(), self.sufficient_where_issued),
-		]
+	/// The copy of `asset` a host pays in, as these facts describe it.
+	pub fn held_asset(&self, asset: &PaymentAsset) -> HeldAsset {
+		HeldAsset {
+			asset_id: asset.asset_id,
+			token: self.token.clone(),
+			pallet: PAID_ASSETS_PALLET.to_owned(),
+			key: AssetLocation::new(asset, self.pallet_index).to_string(),
+		}
 	}
 }
 
 /// An XCM `Location` of the one shape a payment asset's copy is keyed by,
 /// SCALE-encoded as XCM encodes it. It displays as `0x`-prefixed hex of that
 /// encoding, as the apps key it.
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Encode)]
 pub struct AssetLocation {
 	parents: u8,
 	interior: Junctions,
@@ -170,7 +142,7 @@ impl fmt::Display for AssetLocation {
 }
 
 /// The `Junctions` of an [`AssetLocation`], under XCM's variant index.
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Encode)]
 enum Junctions {
 	#[codec(index = 3)]
 	X3([Junction; 3]),
@@ -178,7 +150,7 @@ enum Junctions {
 
 /// The XCM `Junction`s an [`AssetLocation`] uses, under XCM's variant
 /// indices.
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Encode)]
 enum Junction {
 	#[codec(index = 0)]
 	Parachain(#[codec(compact)] u32),
@@ -188,27 +160,19 @@ enum Junction {
 	GeneralIndex(#[codec(compact)] u128),
 }
 
-/// A stack's payment asset with the chain that issues it and the chain that
-/// runs Coinage.
-pub struct PaymentAssetChains {
+/// A stack's payment asset with the chain that issues it.
+pub struct IssuedPaymentAsset {
 	asset: PaymentAsset,
-	issuing: HostChain,
-	paying: HostChain,
+	issuer: HostChain,
 }
 
-impl PaymentAssetChains {
-	/// The payment asset of `services` with its two chains, `None` when the
-	/// stack names no payment asset [`PaymentAsset`] describes.
+impl IssuedPaymentAsset {
+	/// The payment asset of `services` with the chain that issues it, `None`
+	/// when the stack names no payment asset [`PaymentAsset`] describes.
 	pub fn of(services: &StackServices) -> Option<Self> {
 		let asset = services.payment_asset.clone()?;
-		let chain = |chain_id: &str| {
-			services.chains.iter().find(|chain| chain.chain_id == chain_id).cloned()
-		};
-		Some(Self {
-			issuing: chain(&asset.issued.chain_id)?,
-			paying: chain(&asset.paid.chain_id)?,
-			asset,
-		})
+		let issuer = services.chains.iter().find(|chain| chain.chain_id == asset.issuer_chain_id);
+		Some(Self { issuer: issuer?.clone(), asset })
 	}
 
 	/// The payment asset.
@@ -216,64 +180,48 @@ impl PaymentAssetChains {
 		&self.asset
 	}
 
-	/// Reads the facts from the two chains, each at its finalized block.
+	/// Reads the facts from the chain that issues the asset, at its finalized
+	/// block.
 	///
 	/// Fails with [`PaymentAssetReadError::Chain`] for the reasons that
-	/// variant names, and with another variant when a chain does not hold the
+	/// variant names, and with another variant when the chain does not hold the
 	/// asset as the descriptor names it, or its metadata gives no [`Token`].
 	pub async fn read<C>(&self, chain: &C) -> Result<PaymentAssetFacts, PaymentAssetReadError>
 	where
 		C: WatchedStorage + ChainHeads + 'static,
 	{
-		let asset = &self.asset;
-		let issuing = H256(self.issuing.genesis_hash);
-		let at = chain.finalized_block(issuing).await.map_err(StorageWatchError::from)?;
-		let client = chain.client_at(issuing, at).await.map_err(StorageWatchError::from)?;
+		let PaymentAsset { pallet, id, .. } = &self.asset;
+		let genesis = H256(self.issuer.genesis_hash);
+		let at = chain.finalized_block(genesis).await.map_err(StorageWatchError::from)?;
+		let client = chain.client_at(genesis, at).await.map_err(StorageWatchError::from)?;
 		let pallet_index = client
 			.metadata()
-			.pallet_by_name(&asset.pallet)
-			.ok_or_else(|| PaymentAssetReadError::NoPallet { pallet: asset.pallet.clone() })?
+			.pallet_by_name(pallet)
+			.ok_or_else(|| PaymentAssetReadError::NoPallet { pallet: pallet.clone() })?
 			.call_index();
-		let metadata = dynamic::storage::<(u32,), AssetMetadata>(&asset.pallet, "Metadata");
-		let issued = dynamic::storage::<(u32,), AssetDetails>(&asset.pallet, "Asset");
-		let not_issued =
-			|| PaymentAssetReadError::NotIssued { pallet: asset.pallet.clone(), id: asset.id };
-		let metadata = read_entry(chain, issuing, at.hash, &metadata, (asset.id,)).await?;
-		let metadata =
-			metadata.filter(|metadata| !metadata.symbol.is_empty()).ok_or_else(not_issued)?;
-		let issued = read_entry(chain, issuing, at.hash, &issued, (asset.id,))
-			.await?
-			.ok_or_else(not_issued)?;
-
-		let paying = H256(self.paying.genesis_hash);
-		let at = chain.finalized_block(paying).await.map_err(StorageWatchError::from)?;
-		let copy = dynamic::storage::<(Static<_>,), AssetDetails>(PAID_ASSETS_PALLET, "Asset");
-		let location = AssetLocation::new(asset, pallet_index);
-		let copy = read_entry(chain, paying, at.hash, &copy, (Static(location.clone()),))
-			.await?
-			.ok_or(PaymentAssetReadError::NoCopy { location })?;
-		let symbol =
-			String::from_utf8(metadata.symbol).map_err(|_| PaymentAssetReadError::Symbol)?;
-		let token = Token::try_new(symbol, metadata.decimals)
-			.ok_or(PaymentAssetReadError::OutsideLimits)?;
-		Ok(PaymentAssetFacts {
-			pallet_index,
-			token,
-			sufficient_where_issued: issued.is_sufficient,
-			sufficient_where_paid: copy.is_sufficient,
-		})
+		let metadata = dynamic::storage::<(u32,), AssetMetadata>(pallet, "Metadata");
+		let storage: &dyn WatchedStorage = chain;
+		let mut entries = storage.read_entries_at(genesis, at.hash, &metadata, &[(*id,)]).await?;
+		let AssetMetadata { symbol, decimals } = entries
+			.pop()
+			.flatten()
+			.filter(|metadata| !metadata.symbol.is_empty())
+			.ok_or_else(|| PaymentAssetReadError::NotIssued { pallet: pallet.clone(), id: *id })?;
+		let symbol = String::from_utf8(symbol).map_err(|_| PaymentAssetReadError::Symbol)?;
+		let token = Token::try_new(symbol, decimals).ok_or(PaymentAssetReadError::OutsideLimits)?;
+		Ok(PaymentAssetFacts { pallet_index, token })
 	}
 
-	/// The facts `db` holds for these chains, `None` when it holds none read
-	/// from them, or only facts outside the limits [`Token`] names.
+	/// The facts `db` holds for this asset, `None` when it holds none read from
+	/// its chain, or only facts outside the limits [`Token`] names.
 	pub async fn stored_facts(&self, db: &Db) -> Result<Option<PaymentAssetFacts>, DbError> {
 		let read_for = self.read_for();
 		db.read(move |conn| Ok(stored_facts(conn, &read_for)?)).await
 	}
 
-	/// Replaces any facts `db` holds with `facts`, read for these chains, or
+	/// Replaces any facts `db` holds with `facts`, read for this asset, or
 	/// with none when `facts` is `None`, and answers whether that differs
-	/// from what it held for these chains.
+	/// from what it held for the asset.
 	pub async fn store_facts(
 		&self,
 		db: &Db,
@@ -291,8 +239,6 @@ impl PaymentAssetChains {
 						facts.pallet_index,
 						facts.token.symbol(),
 						facts.token.decimals(),
-						facts.sufficient_where_issued,
-						facts.sufficient_where_paid,
 					],
 				)?;
 			}
@@ -301,19 +247,12 @@ impl PaymentAssetChains {
 		.await
 	}
 
-	/// What facts read over these chains are kept under. It changes with the
-	/// asset and with either chain's `cache_key`, so facts read from a chain
+	/// What facts read for this asset are kept under. It changes with the
+	/// asset and with the `cache_key` of its chain, so facts read from a chain
 	/// that restarted are never taken for the chain that runs now.
 	fn read_for(&self) -> String {
-		let asset = &self.asset;
-		format!(
-			"{} {} {}:{}:{}",
-			self.issuing.cache_key,
-			self.paying.cache_key,
-			asset.pallet,
-			asset.id,
-			asset.issuer_para_id,
-		)
+		let Self { asset, issuer } = self;
+		format!("{} {}:{}:{}", issuer.cache_key, asset.pallet, asset.id, asset.issuer_para_id)
 	}
 }
 
@@ -322,14 +261,12 @@ const DELETE_FACTS: &str = r#"
 "#;
 
 const STORE_FACTS: &str = r#"
-	INSERT INTO payment_asset_facts (
-		read_for, pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
-	)
-	VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+	INSERT INTO payment_asset_facts (read_for, pallet_index, symbol, decimals)
+	VALUES (?1, ?2, ?3, ?4)
 "#;
 
 const STORED_FACTS: &str = r#"
-	SELECT pallet_index, symbol, decimals, sufficient_where_issued, sufficient_where_paid
+	SELECT pallet_index, symbol, decimals
 	FROM payment_asset_facts
 	WHERE read_for = ?1
 "#;
@@ -343,34 +280,10 @@ fn stored_facts(conn: &Connection, read_for: &str) -> rusqlite::Result<Option<Pa
 		let Some(token) = Token::try_new(row.get(1)?, row.get(2)?) else {
 			return Ok(None);
 		};
-		Ok(Some(PaymentAssetFacts {
-			pallet_index: row.get(0)?,
-			token,
-			sufficient_where_issued: row.get(3)?,
-			sufficient_where_paid: row.get(4)?,
-		}))
+		Ok(Some(PaymentAssetFacts { pallet_index: row.get(0)?, token }))
 	})
 	.optional()
 	.map(Option::flatten)
-}
-
-/// The value of the entry `address` names under `key`, at the block `at` of
-/// `genesis`. `None` when the entry is absent and has no default.
-async fn read_entry<C, A>(
-	chain: &C,
-	genesis: H256,
-	at: H256,
-	address: &A,
-	key: A::KeyParts,
-) -> Result<Option<A::Value>, StorageWatchError>
-where
-	C: WatchedStorage + 'static,
-	A: Address,
-	A::KeyParts: Clone,
-{
-	let storage: &dyn WatchedStorage = chain;
-	let mut values = storage.read_entries_at(genesis, at, address, &[key]).await?;
-	Ok(values.pop().flatten())
 }
 
 /// What a read keeps of an asset's `AssetMetadata`.
@@ -378,12 +291,6 @@ where
 struct AssetMetadata {
 	symbol: Vec<u8>,
 	decimals: u8,
-}
-
-/// What a read keeps of an asset's `AssetDetails`.
-#[derive(DecodeAsType)]
-struct AssetDetails {
-	is_sufficient: bool,
 }
 
 /// What reading a payment asset's facts reads from and writes to.
@@ -399,19 +306,19 @@ impl<C> PaymentAssetReads<C>
 where
 	C: WatchedStorage + ChainHeads + 'static,
 {
-	/// Reads the facts of the payment asset over `chains`, the chains of the
-	/// services the host launched with, and keeps them in the database.
+	/// Reads the facts of `asset`, the payment asset of the services the host
+	/// launched with, and keeps them in the database.
 	///
 	/// Reads again every thirty seconds after a failure that is not
 	/// [permanent](PaymentAssetReadError::is_permanent). After a permanent one,
-	/// such as a chain saying it does not hold the asset as the descriptor
+	/// such as the chain saying it does not hold the asset as the descriptor
 	/// names it, the read gives up, logging why, and keeps no facts, so
 	/// [`StackServices::chain_facts`] gives only those the build ships. Calls
-	/// `changed` once what it kept differs from what the database held for
-	/// these chains. A failed write to the database is logged.
-	pub async fn run(self, chains: PaymentAssetChains, changed: impl FnOnce()) {
+	/// `changed` once what it kept differs from what the database held for the
+	/// asset. A failed write to the database is logged.
+	pub async fn run(self, asset: IssuedPaymentAsset, changed: impl FnOnce()) {
 		let facts = loop {
-			match chains.read(&self.chain).await {
+			match asset.read(&self.chain).await {
 				Ok(facts) => break Some(facts),
 				Err(error) if error.is_permanent() => {
 					tracing::warn!("the payment asset's facts cannot be read: {error}");
@@ -423,7 +330,7 @@ where
 				},
 			}
 		};
-		match chains.store_facts(&self.db, facts).await {
+		match asset.store_facts(&self.db, facts).await {
 			Ok(true) => changed(),
 			Ok(false) => {},
 			Err(error) => tracing::warn!("the payment asset's facts cannot be kept: {error}"),

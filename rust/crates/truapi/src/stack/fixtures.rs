@@ -1,6 +1,6 @@
 //! Chains the stack module's tests build.
 
-use super::{HostChain, KeptAsset, PaymentAsset, StackServices};
+use super::{HostChain, PaymentAsset, StackServices};
 
 /// The services of a stack with these chains and HOP nodes, paying in no
 /// asset.
@@ -35,10 +35,11 @@ pub fn chain(role: &str, chain_id: &str, genesis_hash: [u8; 32], cache_key: &str
 /// the nightly build keeps it.
 pub fn nightly_pusd() -> PaymentAsset {
 	PaymentAsset {
-		paid: KeptAsset { chain_id: "nightly-people".to_owned(), asset_id: 1 },
-		issued: KeptAsset { chain_id: "nightly-ah".to_owned(), asset_id: 3 },
+		chain_id: "nightly-people".to_owned(),
+		asset_id: 1,
+		issuer_chain_id: "nightly-ah".to_owned(),
+		issuer_para_id: 1500,
 		pallet: "Assets".to_owned(),
 		id: 50_000_413,
-		issuer_para_id: 1500,
 	}
 }

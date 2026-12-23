@@ -16,8 +16,10 @@ use super::{
 use crate::{
 	chain::{Node, serve},
 	chain_runtime::ChainRuntime,
-	key_hash::{blake2_128_concat, twox_64_concat},
-	runtime::vrf,
+	runtime::{
+		key_hash::{blake2_128_concat, twox_64_concat},
+		vrf,
+	},
 	test_support::PEOPLE_METADATA_WITH_CLEAR,
 };
 

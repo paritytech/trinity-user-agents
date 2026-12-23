@@ -434,7 +434,6 @@ cfg_select! {
 		pub mod host_logic;
 		mod host_rpc_client;
 		mod interrupt;
-		mod key_hash;
 		pub mod logging;
 		pub mod platform;
 		mod protocol_error;

@@ -6,15 +6,12 @@ use std::{
 
 use trinity_stack::Pointer;
 
-use super::{
-	callbacks::{NativeDubCheckCallbacks, NativeStackFetcher},
-	platform::{DubCheckCallbackHost, StackFetcherHost},
-};
+use super::{callbacks::NativeStackFetcher, platform::StackFetcherHost};
 use crate::{
 	platform::{
-		BuildConfig, BuildConfigError, DubCheckError, ExecutableKind, HostIdentity, HostInfo,
-		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
-		StackImport, StackImportError, StackRefresh, StackServices,
+		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
+		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackImport,
+		StackImportError, StackRefresh, StackServices,
 	},
 	stack::{self, AppIds, BundledChainFacts, ChainFacts},
 	store::{Db, DbError, core_db_config},
@@ -67,8 +64,8 @@ pub struct HostRuntimeConfig {
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
 	/// The chains, payment asset, services and contracts the host's own
-	/// features run with, from [`BundledStack::launch_services`]. While the
-	/// copy the next start reads gives others,
+	/// features run with, from [`BundledStack::launch_services`]. Once the core
+	/// holds a copy they no longer fit,
 	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
 	/// is set. `None` for a host that reads none.
 	#[uniffi(default)]
@@ -237,40 +234,6 @@ pub async fn import_stack(
 	Ok(StackImport::Imported { prompt })
 }
 
-/// Checks the DUB of `services`, which the host's own features took at launch,
-/// and returns the attester a username claim names. Hosts claim usernames
-/// before they build a runtime, and call this first. It asks the DUB and reads
-/// People through `callbacks`, and may fetch the stack's descriptor there too,
-/// storing a newer copy in the core database in `database_directory`.
-///
-/// Returns within 30 seconds of asking the DUB. A [`DubCheckError`] says why
-/// the claim should stop. When the database doesn't open or the stack doesn't
-/// load from it, nothing is fetched. `check_dub_for_claim` in
-/// `stack/claim_check.rs` describes the check.
-///
-/// This is a free function so that `BundledStack` stays `Equatable` and
-/// `Hashable` in Swift. A record method that takes a foreign trait drops both.
-#[uniffi::export]
-pub async fn check_stack_dub_for_claim(
-	stack: BundledStack,
-	database_directory: String,
-	services: StackServices,
-	callbacks: Arc<dyn NativeDubCheckCallbacks>,
-) -> Result<Bytes32, DubCheckError> {
-	let host = DubCheckCallbackHost { callbacks };
-	let refresh = async {
-		let core_db = open_core_db_in(Path::new(&database_directory)).await?;
-		stack.start_on(core_db).await
-	};
-	let refresh = refresh.await;
-	let refresh = refresh
-		.inspect_err(|error| {
-			tracing::warn!("checking the DUB without a fetch of the stack: {error}")
-		})
-		.ok();
-	stack::check_dub_for_claim(&services, refresh.as_ref(), &host, &host, &RealTimer).await
-}
-
 impl BundledStack {
 	/// Starts this stack from `core_db`: the bundled stack from the newer copy
 	/// there, or else from the bundled one, and an imported stack from the
@@ -284,16 +247,12 @@ impl BundledStack {
 	/// `NotImported` when no copy is stored and with `DatabaseUnavailable` when
 	/// its record cannot be read.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
-		futures::executor::block_on(self.start_on(core_db))
-	}
-
-	/// [`Self::load`] without blocking.
-	async fn start_on(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
 		if let Some(pointer) = config.imported_pointer(self.imported.as_deref())? {
-			return Ok(config.open_imported(pointer, Box::new(core_db)).await?);
+			let imported = config.open_imported(pointer, Box::new(core_db));
+			return Ok(futures::executor::block_on(imported)?);
 		}
-		let stack_refresh = StackRefresh::load(
+		let stack_refresh = futures::executor::block_on(StackRefresh::load(
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
@@ -301,8 +260,7 @@ impl BundledStack {
 			Box::new(core_db),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
-		)
-		.await?;
+		))?;
 		Ok(stack_refresh)
 	}
 }
@@ -317,8 +275,9 @@ impl StackServices {
 	/// restarted from genesis or its stack started a new generation. A fact the
 	/// database does not hold, because the core has not read it yet or the
 	/// chain gave none, comes from `bundled`, the file `truapi-host stack
-	/// chain-facts` wrote for the build config this build ships. A chain
-	/// neither says anything of has no entry.
+	/// chain-facts` wrote for the build config this build ships. The address
+	/// prefix always does, since the core does not read it. A chain neither
+	/// says anything of has no entry.
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///

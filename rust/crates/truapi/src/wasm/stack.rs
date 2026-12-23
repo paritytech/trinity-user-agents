@@ -27,9 +27,9 @@ use crate::{
 	Spawner,
 	chain_runtime::encode_hex,
 	platform::{
-		BuildConfig, CoreStorage, CoreStorageRecords, PeopleStorage, Stack, StackFetchAnswer,
-		StackFetchRequest, StackFetcher, StackHost, StackImportError, StackImportPrompt,
-		StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
+		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchAnswer, StackFetchRequest,
+		StackFetcher, StackHost, StackImportError, StackImportPrompt, StackMismatch, StackRefresh,
+		StackRefreshOutcome, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -173,15 +173,13 @@ fn prompt_to_js(prompt: &StackImportPrompt) -> JsValue {
 	])
 }
 
-/// Starts keeping `refresh` current and checking the stack's DUB, through the
-/// host's `fetchStackDescriptor` callback and `people`, and reports the
-/// status to `stackChanged` at start and on each change. Without
-/// `fetchStackDescriptor` the core stays on the copy it started from and
-/// checks no DUB, and `stackChanged` gets the status at start and again
+/// Starts keeping `refresh` current through the host's `fetchStackDescriptor`
+/// callback, and reports the status to `stackChanged` at start and on each
+/// change. Without `fetchStackDescriptor` the core stays on the copy it
+/// started from, and `stackChanged` gets the status at start and again
 /// whenever what a chain answered changes it.
 pub fn start_refresh(
 	refresh: &StackRefresh,
-	people: Box<dyn PeopleStorage>,
 	callbacks: &JsValue,
 	spawner: &Spawner,
 ) -> Result<(), JsValue> {
@@ -190,7 +188,7 @@ pub fn start_refresh(
 	let started = match (fetch, changed) {
 		(Some(fetch), changed) => {
 			let host = JsStackHost { fetch: SendWrapper::new(fetch), changed };
-			refresh.start(Box::new(host), Some(people), spawner)
+			refresh.start(Box::new(host), spawner)
 		},
 		(None, Some(changed)) => refresh
 			.start_reporting(Box::new(move |status| report_status(&changed, status)), spawner),
@@ -463,8 +461,7 @@ fn status_to_js(status: &StackStatus) -> JsValue {
 }
 
 /// `{ kind: "genesisHash", role, named, answered }`, with both hashes as `0x`
-/// hex, `{ kind: "networkSuffix", named, answered }`, or
-/// `{ kind: "dubAttester", dub, attester }`, with the attester as `0x` hex.
+/// hex, or `{ kind: "networkSuffix", named, answered }`.
 fn mismatch_to_js(mismatch: &StackMismatch) -> JsValue {
 	match mismatch {
 		StackMismatch::GenesisHash { role, named, answered } => object(&[
@@ -477,11 +474,6 @@ fn mismatch_to_js(mismatch: &StackMismatch) -> JsValue {
 			("kind", JsValue::from_str("networkSuffix")),
 			("named", JsValue::from_str(named)),
 			("answered", JsValue::from_str(answered)),
-		]),
-		StackMismatch::DubAttester { dub, attester } => object(&[
-			("kind", JsValue::from_str("dubAttester")),
-			("dub", JsValue::from_str(dub)),
-			("attester", JsValue::from_str(&encode_hex(attester))),
 		]),
 	}
 }

@@ -48,9 +48,8 @@ pub use crate::{
 };
 pub use callbacks::{
 	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
-	NativeContactsCallbacks, NativeDubCheckCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
-	NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher,
-	NativeTopUpCallbacks,
+	NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
+	NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig, import_stack,

@@ -51,8 +51,8 @@ use subxt::utils::H256;
 
 use crate::{
 	chain::ExtrinsicService,
-	key_hash::blake2_128_concat,
 	runtime::{
+		key_hash::blake2_128_concat,
 		membership::{MembershipProofError, RingVrfSignerError},
 		personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver},
 	},

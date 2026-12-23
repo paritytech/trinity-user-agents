@@ -90,7 +90,6 @@ The design has five parts:
     "Bulletin": "nightly-bulletin"
   },
   "paymentAssetIds": {
-    "AssetHub": 3,
     "People": 1
   }
 }
@@ -114,8 +113,8 @@ The design has five parts:
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
   config that gives two roles the same id, since the apps would then keep two chains under one id.
 - `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment
-  asset under on that chain. The core gives a native host the asset only when the map lists both the chain that issues
-  it and the chain that runs Coinage. `assetId` 0 is the chain's native token, so the core refuses a map that gives it
+  asset under on that chain. The core gives a native host the asset only when the map lists the chain that runs
+  Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it
   to the payment asset.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
@@ -244,7 +243,7 @@ next to it and checks them together, without using the network:
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
 - Each role in `chainIds` and `paymentAssetIds` names a chain of the descriptor. A `paymentAssetIds` that is set lists
-  both the chain that issues the payment asset and the chain that runs Coinage, so the core has an asset to give the app.
+  the chain that runs Coinage, so the core has an asset to give the app.
 - The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
   dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
   launch with, and an app missing one of them stops at launch.
@@ -266,8 +265,8 @@ does for a stack it cannot fetch.
 
 For each config that passed, the script also runs `stack chain-facts --config`, which reads the stack's chains and
 writes each one's native token and address prefix, and the payment asset's details, to `stacks/chain-facts/<name>.json`.
-An app ships that file beside its descriptor copy and passes it to the core, which uses it for what it has not read from
-the chains yet. When a chain cannot be read, the previous file stays and the stack counts as not refreshed.
+An app ships that file beside its descriptor copy and passes it to the core, which takes the address prefixes from it,
+and the rest until it has read the chains. When a chain cannot be read, the previous file stays and the stack counts as not refreshed.
 
 The pull request then carries the other stacks, and the run goes red. The first
 scheduled run after that pull request is merged or closed tries the stack again, so the stack comes in once its
