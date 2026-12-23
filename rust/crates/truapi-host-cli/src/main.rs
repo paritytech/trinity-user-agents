@@ -1999,7 +1999,7 @@ where
 /// that `running`, this host's stack, cannot pair with.
 fn proposed_paired_host(running: &truapi::platform::Stack, deeplink: &str) -> Result<PairedHost> {
 	let proposal = PairingProposal::answerable_on(deeplink, running).map_err(|error| {
-		if matches!(error, PairingError::StackRefused(PairingStackRefusal::NoLink)) {
+		if matches!(error, PairingError::StackRefused { refusal: PairingStackRefusal::NoLink }) {
 			anyhow!("{error}; run it with --stack <link>")
 		} else {
 			anyhow!(error)

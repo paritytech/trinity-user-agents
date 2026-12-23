@@ -11,9 +11,9 @@ hosts draw a denser QR code.
 A signing host on this core refuses a handshake that names another stack, its own stack by another link, or any stack
 when its own has no link, before it sends the pairing host anything.
 
-Native hosts get `NativePairingError.StackRefused` from `establishPairing` and `notifyPairingAllowanceAllocation`, with
-the name and link of the stack to open on the pairing host. Exhaustive matches on `NativePairingError` need the new
-case. `Stack.checkPairingDeeplink` runs the same check before a host prompts or tracks the peer. For Rust hosts,
+`NativePairingError` is now `PairingError` (`PairingException` in Kotlin). Its new case, `StackRefused`, comes from
+`establishPairing` and `notifyPairingAllowanceAllocation` with the name and link of the stack to open on the pairing
+host. `Stack.checkPairingDeeplink` runs the same check before a host prompts or tracks the peer. For Rust hosts,
 `PairedSsoPeer::from_deeplink` is gone, and the three `HostRuntime` calls that answer a deeplink fail with
 `PairingError`.
 

@@ -181,6 +181,14 @@ impl Network {
 		super::testing::stack_on(&self.pointer().stack_id(), descriptor, &access)
 			.expect("invalid bundled stack")
 	}
+
+	/// The stack an app bundling this network's copy opens, by the network's
+	/// link.
+	#[cfg(test)]
+	pub fn app_stack(self) -> truapi::platform::Stack {
+		truapi::platform::Stack::bundled(&self.pointer(), self.bundle(), &self.reserved_values())
+			.expect("invalid bundled stack")
+	}
 }
 
 #[cfg(test)]

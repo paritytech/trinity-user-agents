@@ -455,22 +455,13 @@ fn pairing_deeplink_becomes_a_public_persistable_host_record() {
 	);
 }
 
-fn linked_stack(network: Network) -> truapi::platform::Stack {
-	truapi::platform::Stack::bundled(
-		&network.pointer(),
-		network.bundle(),
-		&network.reserved_values(),
-	)
-	.expect("the bundled stack opens")
-}
-
 /// The pairing deeplink of a CLI pairing host on the default network, whose
 /// stack has a link.
 ///
 /// How tightly a QR code packs a key depends on the digits in its hex, and
 /// about one random pair of keys in a thousand packs worse than this one.
 pub fn linked_pairing_deeplink() -> String {
-	let config = pairing_host_config(linked_stack(Network::default()))
+	let config = pairing_host_config(Network::default().app_stack())
 		.expect("the pairing host config is valid");
 	let key = |hex_key: &str| -> [u8; 32] { hex::decode(hex_key).unwrap().try_into().unwrap() };
 	truapi::host_logic::sso::pairing::build_pairing_deeplink(
@@ -490,10 +481,10 @@ const NO_LINK_REFUSAL: &str = "this host runs a stack with no link, so it cannot
 #[test]
 fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
 	let deeplink = linked_pairing_deeplink();
-	let other = linked_stack(Network::PcfDevnet);
+	let other = Network::PcfDevnet.app_stack();
 	let local = Network::default().bundled_stack(ChainBackend::Rpc).core_stack();
 
-	proposed_paired_host(&linked_stack(Network::default()), &deeplink)
+	proposed_paired_host(&Network::default().app_stack(), &deeplink)
 		.expect("both hosts run the default network's stack");
 	assert_eq!(proposed_paired_host(&local, &deeplink).unwrap_err().to_string(), NO_LINK_REFUSAL);
 	assert_eq!(

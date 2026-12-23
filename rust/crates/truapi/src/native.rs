@@ -70,9 +70,7 @@ pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
-pub use runtime::{
-	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-};
+pub use runtime::{NativeAnnouncedPairing, NativeProductExecution, NativeTrUApiHostRuntime};
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
@@ -84,7 +82,7 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
+	PairingError, PairingProposal, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
@@ -214,12 +212,12 @@ impl Stack {
 
 	/// Refuse a pairing deeplink that a runtime on this stack cannot answer.
 	///
-	/// Fails with [`NativePairingError::UndecodableDeeplink`] when the deeplink
-	/// does not decode, and with [`NativePairingError::StackRefused`] when its
+	/// Fails with [`PairingError::UndecodableDeeplink`] when the deeplink
+	/// does not decode, and with [`PairingError::StackRefused`] when its
 	/// handshake names a stack this one cannot pair with. Hosts call it before
 	/// prompting the person or tracking the peer, so a refused pairing leaves
 	/// nothing to undo.
-	pub fn check_pairing_deeplink(&self, deeplink: String) -> Result<(), NativePairingError> {
+	pub fn check_pairing_deeplink(&self, deeplink: String) -> Result<(), PairingError> {
 		PairingProposal::answerable_on(&deeplink, self)?;
 		Ok(())
 	}
@@ -360,9 +358,8 @@ pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
 /// Pure and stateless, and the same decoder the responder itself runs, so a
 /// deeplink this rejects is one no pairing call would have accepted either.
 #[uniffi::export]
-pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, NativePairingError> {
-	PairingProposal::from_deeplink(&deeplink)
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
+pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, PairingError> {
+	Ok(PairingProposal::from_deeplink(&deeplink)?)
 }
 
 /// Largest nesting a face may carry, counted as the core's decoder counts it:

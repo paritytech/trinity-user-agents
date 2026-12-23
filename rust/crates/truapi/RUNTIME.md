@@ -739,7 +739,7 @@ and opening that link on the pairing host fixes either case, as long as the
 pairing host's build ships that stack or accepts imports. The phone decides
 which stack paired hosts run, so the pairing host is the one that switches. A
 signing host whose own stack has no pointer refuses any handshake that names a
-stack. A native host hears `NativePairingError::StackRefused` with the
+stack. A native host hears `PairingError::StackRefused` with the
 `PairingStackRefusal`, and can run the same check before prompting with
 `Stack::check_pairing_deeplink`.
 See [`VersionedHandshakeProposal::require_stack`](src/host_logic/sso/pairing.rs).

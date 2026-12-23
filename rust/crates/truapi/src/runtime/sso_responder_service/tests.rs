@@ -282,23 +282,27 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	assert_eq!(observer.paired(), Vec::new());
 }
 
+/// A signing host on the signed test stack whose statements land, the platform
+/// that records them, and an observer that hears every device it pairs.
+fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<RecordingPairingObserver>) {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("new", 2),
+		..Default::default()
+	});
+	let (services, signing_host) =
+		signing_fixture_on(platform.clone(), crate::test_support::signed_test_stack());
+	let observer = Arc::new(RecordingPairingObserver::default());
+	assert!(services.install_device_pairing_observer(observer.clone()));
+	(signing_host, platform, observer)
+}
+
 /// A signing host answering a pairing host on another stack would pair two
 /// hosts reading different chains, so it refuses before anything reaches the
 /// pairing host: no notice, no answer, no device reported.
 #[test]
 fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
-	let running = crate::test_support::signed_test_stack();
 	let other = crate::test_support::deeplink_naming(paired_peer(), &["0x00".to_owned()]);
-	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: submit_answers("new", 2),
-		..Default::default()
-	});
-	let (services, signing_host) = signing_fixture_on(platform.clone(), running);
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(
-		services.install_device_pairing_observer(observer.clone()),
-		"the fixture installs no observer, so this one hears every device that pairs"
-	);
+	let (signing_host, platform, observer) = signed_stack_fixture();
 	let responder = signing_host.sso_responder();
 
 	let announced =
@@ -308,7 +312,7 @@ fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
 	for refused in [announced.map(|_| ()), answered] {
 		std::assert_matches!(
 			refused,
-			Err(PairingError::StackRefused(PairingStackRefusal::OtherStack { .. }))
+			Err(PairingError::StackRefused { refusal: PairingStackRefusal::OtherStack { .. } })
 		);
 	}
 	assert_eq!(
@@ -321,24 +325,15 @@ fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
 /// the refusal above is the stack check and not the fixture.
 #[test]
 fn a_pairing_host_on_the_same_stack_is_answered() {
-	let running = crate::test_support::signed_test_stack();
-	let own = running.pointer().unwrap().stack_id();
-	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: submit_answers("new", 1),
-		..Default::default()
-	});
-	let (services, signing_host) = signing_fixture_on(platform.clone(), running);
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(
-		services.install_device_pairing_observer(observer.clone()),
-		"the fixture installs no observer, so this one hears every device that pairs"
-	);
+	let own =
+		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
+	let (signing_host, platform, observer) = signed_stack_fixture();
 	let peer = paired_peer();
 
 	futures::executor::block_on(
 		signing_host
 			.sso_responder()
-			.establish_pairing(&crate::test_support::deeplink_naming(peer, &[own])),
+			.establish_pairing(&crate::test_support::deeplink_naming(peer, &[own.stack_id()])),
 	)
 	.expect("both hosts run the same stack");
 

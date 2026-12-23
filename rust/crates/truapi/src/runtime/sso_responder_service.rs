@@ -32,6 +32,7 @@ use futures::{
 };
 use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
+use truapi::latest::GenericError;
 
 use crate::{
 	display_text::sanitize_for_display,
@@ -135,26 +136,61 @@ pub enum ResponderExit {
 	SubscriptionEnded,
 }
 
-/// Why a call that answers a pairing deeplink failed.
+/// A refused pairing call on the signing host's responder side.
 ///
-/// Only [`Self::Failed`] can come after something reached the pairing host.
+/// The variants differ in what the host still owes the peer and its renewal
+/// target, which is why they are told apart here rather than by reading
+/// `reason`.
 #[must_use]
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum PairingError {
 	/// The deeplink carries no pairing proposal.
-	#[error(transparent)]
-	UndecodableDeeplink(#[from] PairingDeeplinkDecodeError),
-	/// The handshake names a stack this host cannot pair on.
-	#[error(transparent)]
-	StackRefused(#[from] PairingStackRefusal),
-	/// The call failed after this host accepted the deeplink.
 	///
-	/// The pairing host may already have the answer.
+	/// Purely local: nothing was announced, no renewal target was tracked and
+	/// no peer is waiting, so there is nothing to undo and nobody to notify.
 	#[error("{reason}")]
-	Failed {
-		/// Human-readable failure reason.
+	UndecodableDeeplink {
+		/// Human-readable rejection reason.
 		reason: String,
 	},
+	/// The handshake names a stack this host cannot pair on.
+	///
+	/// Nothing reached the peer, so nobody is owed a notice. A renewal target
+	/// the host tracked for the peer after [`PairingProposal::from_deeplink`]
+	/// is still tracked, and the host untracks it unless the device was already
+	/// paired. A host that calls [`PairingProposal::answerable_on`], or
+	/// `Stack::check_pairing_deeplink` on a native host, before tracking hears
+	/// the refusal while there is nothing to undo.
+	#[error(transparent)]
+	StackRefused {
+		/// Why, and which link the person opens on the pairing host when it
+		/// named another stack.
+		#[from]
+		refusal: PairingStackRefusal,
+	},
+	/// The core refused a call it had already decoded the peer for.
+	///
+	/// The peer may already have been reached. One that was announced is still
+	/// waiting on a [`crate::HostRuntime::notify_pairing_failed`], and a
+	/// renewal target tracked for it is still tracked.
+	#[error("{reason}")]
+	Rejected {
+		/// Human-readable rejection reason.
+		reason: String,
+	},
+}
+
+impl From<PairingDeeplinkDecodeError> for PairingError {
+	fn from(error: PairingDeeplinkDecodeError) -> Self {
+		Self::UndecodableDeeplink { reason: error.to_string() }
+	}
+}
+
+impl From<GenericError> for PairingError {
+	fn from(error: GenericError) -> Self {
+		Self::Rejected { reason: error.reason }
+	}
 }
 
 /// Why [`crate::HostRuntime::resume_pairing`] stopped serving.
@@ -403,7 +439,7 @@ impl SsoResponderService {
 			established.wallet_session,
 		)
 		.await
-		.map_err(|reason| PairingError::Failed { reason })
+		.map_err(|reason| PairingError::Rejected { reason })
 	}
 
 	/// Answer a pairing host's handshake without entering its long-lived serve loop.
@@ -417,7 +453,7 @@ impl SsoResponderService {
 		deeplink: &str,
 	) -> Result<EstablishedPairing, PairingError> {
 		let peer = self.proposed_peer(deeplink)?;
-		self.answer_peer(peer).await.map_err(|reason| PairingError::Failed { reason })
+		self.answer_peer(peer).await.map_err(|reason| PairingError::Rejected { reason })
 	}
 
 	async fn answer_peer(&self, peer: PairedSsoPeer) -> Result<EstablishedPairing, String> {
@@ -498,7 +534,7 @@ impl SsoResponderService {
 		let peer = self.proposed_peer(deeplink)?;
 		self.announce_allowance_allocation(peer)
 			.await
-			.map_err(|reason| PairingError::Failed { reason })
+			.map_err(|reason| PairingError::Rejected { reason })
 	}
 
 	async fn announce_allowance_allocation(
