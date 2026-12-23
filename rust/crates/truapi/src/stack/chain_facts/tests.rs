@@ -39,6 +39,28 @@ fn held_pusd() -> HeldAsset {
 	}
 }
 
+/// The facts file of a build on Paseo Next, older than what the chains say.
+fn bundled_file() -> Vec<u8> {
+	let facts = serde_json::json!({
+		"stack": "0xkey",
+		"chains": {
+			"AssetHub": {
+				"nativeToken": { "symbol": "OLD", "decimals": 12 },
+				"addressPrefix": 0,
+			},
+			"People": { "addressPrefix": 42 },
+		},
+		"paymentAsset": {
+			"pallet": "Assets",
+			"id": 50000413,
+			"issuerParaId": 1500,
+			"palletIndex": 50,
+			"token": { "symbol": "OLD", "decimals": 12 },
+		},
+	});
+	facts.to_string().into_bytes()
+}
+
 /// The host pays in the copy on People, which it finds under the asset's
 /// location there, and shows balances in the token each chain names. The core
 /// knows none of it before it read the chains. A host that got facts of
@@ -82,24 +104,7 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	let db = open_memory_core_db();
 	let services = nightly("0xkey:first");
-	let bundled = serde_json::json!({
-		"stack": "0xkey",
-		"chains": {
-			"AssetHub": {
-				"nativeToken": { "symbol": "OLD", "decimals": 12 },
-				"addressPrefix": 0,
-			},
-			"People": { "addressPrefix": 42 },
-		},
-		"paymentAsset": {
-			"pallet": "Assets",
-			"id": 50000413,
-			"issuerParaId": 1500,
-			"palletIndex": 50,
-			"token": { "symbol": "OLD", "decimals": 12 },
-		},
-	});
-	let bundled = BundledChainFacts::parse(bundled.to_string().as_bytes()).expect("a facts file");
+	let bundled = BundledChainFacts::parse(&bundled_file()).expect("a facts file");
 	let pas = serde_json::json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
 	let token_kept =
 		NativeToken::store(&db, &services.chains[0], NativeToken::from_properties(&pas));
@@ -125,15 +130,27 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	);
 }
 
-/// The app keeps the chains it has when it cannot take the facts. Told that
-/// there are none, it would save its chains without the payment asset, and
+/// A launch without the database still needs the payment asset, and a new
+/// install has no chains saved to fall back on, so it gets what its build
+/// ships. A build that ships no file is told of a failure. Told that there are
+/// no facts, the app would save its chains without the payment asset, and
 /// nothing would tell it to take the facts again.
 #[test]
-fn a_database_that_does_not_open_is_a_failure_and_not_an_absence_of_facts() {
+fn a_database_that_does_not_open_leaves_the_bundled_facts_or_a_failure() {
 	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
-
+	let services = nightly("0xkey:first");
 	let facts =
-		nightly("first").chain_facts(not_a_directory.path().to_string_lossy().into_owned(), None);
+		|bundled| services.chain_facts(not_a_directory.path().to_string_lossy().into(), bundled);
 
-	assert!(matches!(facts, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
+	let old = || Some(token("OLD", 12));
+	let asset_hub =
+		ChainFacts { native_token: old(), address_prefix: Some(0), payment_asset: None };
+	let pusd = HeldAsset { token: token("OLD", 12), ..held_pusd() };
+	let people =
+		ChainFacts { native_token: None, address_prefix: Some(42), payment_asset: Some(pusd) };
+	assert_eq!(
+		facts(Some(bundled_file())).expect("the bundled facts are given"),
+		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people),])
+	);
+	assert!(matches!(facts(None), Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
 }

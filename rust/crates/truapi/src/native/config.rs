@@ -156,9 +156,10 @@ impl StackServices {
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///
-	/// Blocks while it opens and reads the database. Fails with
-	/// `DatabaseUnavailable` when it cannot, and with `Invalid` when `bundled`
-	/// is not such a file.
+	/// Blocks while it opens and reads the database. When it cannot, every fact
+	/// comes from `bundled`, and without `bundled` it fails with
+	/// `DatabaseUnavailable`. Fails with `Invalid` when `bundled` is not such a
+	/// file.
 	///
 	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
 	pub fn chain_facts(
@@ -174,9 +175,17 @@ impl StackServices {
 					reason: format!("the bundled chain facts: {error}"),
 				})?;
 		let directory = Path::new(&database_directory);
-		let db = open_core_db(directory)?;
-		futures::executor::block_on(self.known_chain_facts(&db, bundled.as_ref()))
-			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
+		let known = open_core_db(directory).and_then(|db| {
+			futures::executor::block_on(self.known_chain_facts(&db, bundled.as_ref()))
+				.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
+		});
+		match (known, bundled) {
+			(Err(error), Some(bundled)) => {
+				tracing::warn!("taking every chain fact from the bundled file: {error}");
+				Ok(bundled.facts_of(self))
+			},
+			(known, _) => known,
+		}
 	}
 }
 
