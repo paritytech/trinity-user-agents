@@ -125,7 +125,7 @@ impl BundledStack {
 
 		let config = BuildConfig::parse(&self.config)?;
 		if let Some(pointer) = config.imported_pointer(self.imported.as_deref())? {
-			return Ok(open_imported(&config, pointer, database_directory)?.next_start_services()?);
+			return Ok(open_imported(&config, pointer, database_directory)?.launch_services()?);
 		}
 		let core_db = database_directory.and_then(|directory| {
 			open_core_db(Path::new(&directory))

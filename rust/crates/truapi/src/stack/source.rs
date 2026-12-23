@@ -498,15 +498,6 @@ impl StackSource {
 		StackServices::try_from(&self.running)
 	}
 
-	/// The [`StackServices`] a host's next start takes: those of the stored
-	/// copy that waits for that start, or else of the running copy.
-	///
-	/// Fails as [`Self::launch_services`] does.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn next_start_services(&self) -> Result<StackServices, StackError> {
-		StackServices::try_from(self.next_start.as_ref().unwrap_or(&self.running))
-	}
-
 	/// Tells the source the host runs on `launch_services` until it restarts.
 	/// From then on [`StackStatus::restart_required`] is set while they no
 	/// longer [serve](StackServices::still_serves) the host on the next start's

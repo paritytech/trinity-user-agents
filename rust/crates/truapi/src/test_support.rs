@@ -607,12 +607,12 @@ pub fn published_test_descriptor_at(sequence: u32) -> serde_json::Value {
 	published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE)
 }
 
-/// `descriptor` with a DUB at `dub`, which also issues TURN credentials, and
-/// the other services and contracts a native host's own features need.
-pub fn with_host_services(mut descriptor: serde_json::Value, dub: &str) -> serde_json::Value {
+/// `descriptor` naming every service and contract a native host's own
+/// features need.
+pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": [dub] },
-		{ "kind": "turn", "urls": [dub] },
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
 		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
 	]);
 	descriptor["dotns"] =

@@ -5420,9 +5420,6 @@ fn privileged_products_are_named_under_the_stack_tld() {
 	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
 }
 
-/// The DUB the stacks of the import tests name.
-const TEST_DUB: &str = "https://dub.test/";
-
 /// A host's HTTP client that serves `served`, a descriptor as served, for
 /// every fetch.
 struct ImportHost {
@@ -5443,7 +5440,7 @@ impl super::callbacks::NativeStackFetcher for ImportHost {
 fn bundled_test_stack() -> BundledStack {
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	let descriptor = crate::test_support::with_host_services(descriptor, TEST_DUB);
+	let descriptor = crate::test_support::with_host_services(descriptor);
 	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
 }
 
@@ -5509,10 +5506,9 @@ fn sign_other_stack(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
 fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	use crate::platform::StackImportPrompt;
 
-	let runnable = crate::test_support::with_host_services(
-		crate::test_support::test_descriptor("paseo", [0xa3; 32], [0xbd; 32], [0xce; 32]),
-		TEST_DUB,
-	);
+	let runnable = crate::test_support::with_host_services(crate::test_support::test_descriptor(
+		"paseo", [0xa3; 32], [0xbd; 32], [0xce; 32],
+	));
 	let without_services =
 		crate::test_support::test_descriptor("paseo", [0xa3; 32], [0xbd; 32], [0xce; 32]);
 	let mut expired = runnable.clone();
@@ -5590,7 +5586,6 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 fn an_imported_stack_is_what_every_entry_point_runs() {
 	let mut descriptor = crate::test_support::with_host_services(
 		crate::test_support::test_descriptor("testnet", [0xa3; 32], [0xbd; 32], [0xce; 32]),
-		TEST_DUB,
 	);
 	descriptor["generation"] = "imported".into();
 	let stack = importing_stack(true, Some(unsigned_link()));

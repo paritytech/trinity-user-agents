@@ -331,14 +331,13 @@ impl StackRefresh {
 		self.status()
 	}
 
-	/// The [`StackServices`] the host's next start takes: those of a newer
-	/// copy the core stored for that start, or else of the copy it runs.
+	/// The [`StackServices`] of the copy the core runs.
 	///
 	/// Fails with [`StackError::MissingService`] when that copy lacks a
 	/// service or contract the host needs.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn next_start_services(&self) -> Result<StackServices, StackError> {
-		self.shared.source().next_start_services()
+	pub fn launch_services(&self) -> Result<StackServices, StackError> {
+		self.shared.source().launch_services()
 	}
 
 	/// The stack the core runs, with the checks of its chains.
