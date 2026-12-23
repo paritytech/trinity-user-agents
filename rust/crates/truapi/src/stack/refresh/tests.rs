@@ -358,7 +358,7 @@ fn a_newer_sequence_is_reported_and_starts_the_next_runtime() {
 /// from a newer stored one.
 #[test]
 fn a_refreshed_stack_keeps_the_pointer_it_was_read_through() {
-	let records = Arc::<MemoryRecords>::default();
+	let records = Arc::<MemoryStackRecords>::default();
 	let started = start(
 		records.clone(),
 		vec![published(&published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE))],
