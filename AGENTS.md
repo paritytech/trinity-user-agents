@@ -17,9 +17,8 @@ rust/crates/
                          core's only chain configuration, from the descriptor its build
                          bundles or from one it imports by link, reads the host build
                          configs (`*.build.json`) that name a bundled one, and gives a native
-                         host's own features the stack's chains under the ids the apps
-                         keep, with what the core read of them from the chains
-                         themselves, its `chain` module
+                         host's own features the stack's chains, with what the core read of
+                         them from the chains themselves, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,

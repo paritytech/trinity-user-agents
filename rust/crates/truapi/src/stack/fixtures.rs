@@ -19,14 +19,13 @@ pub fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
 	}
 }
 
-/// A stack chain with this role, id and genesis hash, served at
-/// `wss://<chain_id>.test.invalid`, as the stack generation `cache_key` names it.
-pub fn chain(role: &str, chain_id: &str, genesis_hash: [u8; 32], cache_key: &str) -> HostChain {
+/// A stack chain with this role and genesis hash, served at
+/// `wss://<role>.test.invalid`, as the stack generation `cache_key` names it.
+pub fn chain(role: &str, genesis_hash: [u8; 32], cache_key: &str) -> HostChain {
 	HostChain {
 		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
 		genesis_hash,
-		rpc: vec![format!("wss://{chain_id}.test.invalid")],
+		rpc: vec![format!("wss://{role}.test.invalid")],
 		cache_key: cache_key.to_owned(),
 	}
 }
@@ -35,9 +34,9 @@ pub fn chain(role: &str, chain_id: &str, genesis_hash: [u8; 32], cache_key: &str
 /// the nightly build keeps it.
 pub fn nightly_pusd() -> PaymentAsset {
 	PaymentAsset {
-		chain_id: "nightly-people".to_owned(),
+		chain: "People".to_owned(),
 		asset_id: 1,
-		issuer_chain_id: "nightly-ah".to_owned(),
+		issuer_chain: "AssetHub".to_owned(),
 		issuer_para_id: 1500,
 		pallet: "Assets".to_owned(),
 		id: 50_000_413,

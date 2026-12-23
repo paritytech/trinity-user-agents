@@ -49,12 +49,10 @@ pub fn launch_services(config: &BuildConfig, copy: &[u8]) -> Result<StackService
 /// copy breaks a rule the core holds a bundled stack to. Also fails when the
 /// policy allows reserved values but the stack names none, which the core
 /// accepts: it pins a stack allowed them to its bundled copy, so a testnet
-/// allowed them would no longer follow a wipe. It also fails when `chainIds`
-/// or `paymentAssetIds` names a role the copy has no chain for. The core
-/// ignores such a role, so a misspelt one would leave the app's data under an
-/// id no chain has, or the app without a payment asset. It fails too when
-/// `paymentAssetIds` is set but leaves the core no payment asset to give the
-/// app, as when it lacks the chain that runs Coinage.
+/// allowed them would no longer follow a wipe. It also fails when
+/// `paymentAssetIds` names a role the copy has no chain for, which the core
+/// ignores, or is set but leaves the core no payment asset to give the app, as
+/// when it lacks the chain that runs Coinage.
 /// It fails when the copy lacks a service a native app launches with, such
 /// as the DUB or the Coinage instance, since a fresh install of that app
 /// would stop at launch.
@@ -74,16 +72,11 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 			 bundled copy"
 		);
 	}
-	let app_ids = config.app_ids();
-	let chain_roles = app_ids.chains().keys().map(|role| ("chainIds", role));
-	let asset_roles = app_ids.payment_asset().keys().map(|role| ("paymentAssetIds", role));
-	if let Some((field, role)) = chain_roles
-		.chain(asset_roles)
-		.find(|(_, role)| descriptor.chain(role).is_none())
-	{
-		bail!("{field} names the role {role}, but {copy_name} has no chain with it");
+	let payment_asset_ids = config.app_ids().payment_asset();
+	if let Some(role) = payment_asset_ids.keys().find(|role| descriptor.chain(role).is_none()) {
+		bail!("paymentAssetIds names the role {role}, but {copy_name} has no chain with it");
 	}
-	if !app_ids.payment_asset().is_empty() && services.payment_asset.is_none() {
+	if !payment_asset_ids.is_empty() && services.payment_asset.is_none() {
 		bail!(
 			"paymentAssetIds is set, but the core keeps no payment asset of {copy_name} under it; \
 			 that needs a payment asset issued on a chain with a para id other than the one \

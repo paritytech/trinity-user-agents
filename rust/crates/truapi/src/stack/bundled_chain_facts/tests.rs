@@ -21,8 +21,8 @@ fn token(symbol: &str, decimals: u8) -> Token {
 fn nightly(stack_id: &str, generation: &str) -> StackServices {
 	let cache_key = &format!("{stack_id}:{generation}:0xcc");
 	let chains = vec![
-		fixtures::chain("AssetHub", "nightly-ah", [0xcc; 32], cache_key),
-		fixtures::chain("People", "nightly-people", [0xa1; 32], cache_key),
+		fixtures::chain("AssetHub", [0xcc; 32], cache_key),
+		fixtures::chain("People", [0xa1; 32], cache_key),
 	];
 	StackServices {
 		payment_asset: Some(fixtures::nightly_pusd()),
@@ -82,7 +82,7 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 		};
 		let people =
 			ChainFacts { native_token: None, address_prefix: Some(42), payment_asset: people_pusd };
-		HashMap::from([("nightly-ah".to_owned(), asset_hub), ("nightly-people".to_owned(), people)])
+		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)])
 	};
 	assert_eq!(
 		[nightly("0xkey", "restarted"), paying_in_another_asset, nightly("0xkey2", "first"),]
@@ -131,8 +131,8 @@ fn read(relay: Option<Value>, relay_genesis: [u8; 32]) -> Result<BundledChainFac
 		vec![json!({ "jsonrpc": "2.0", "id": parsed["id"], key: answer }).to_string()]
 	});
 	let chains = vec![
-		fixtures::chain("Relay", "release-relay", RELAY, "first"),
-		fixtures::chain("Bulletin", "release-bulletin", BULLETIN, "first"),
+		fixtures::chain("Relay", RELAY, "first"),
+		fixtures::chain("Bulletin", BULLETIN, "first"),
 	];
 	let services = fixtures::services(chains, Vec::new());
 	let read = BundledChainFacts::read_over(

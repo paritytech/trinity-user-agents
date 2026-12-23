@@ -28,8 +28,8 @@ const PEOPLE: [u8; 32] = [0xa1; 32];
 /// Paseo Next's services, paying in pUSD, with chains under `cache_key`.
 fn services(cache_key: &str) -> StackServices {
 	let chains = vec![
-		fixtures::chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
-		fixtures::chain("People", "nightly-people", PEOPLE, cache_key),
+		fixtures::chain("AssetHub", ASSET_HUB, cache_key),
+		fixtures::chain("People", PEOPLE, cache_key),
 	];
 	StackServices {
 		payment_asset: Some(fixtures::nightly_pusd()),

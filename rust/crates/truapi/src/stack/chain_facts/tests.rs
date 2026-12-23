@@ -15,8 +15,8 @@ fn token(symbol: &str, decimals: u8) -> Token {
 /// them.
 fn nightly(cache_key: &str) -> StackServices {
 	let chains = vec![
-		fixtures::chain("AssetHub", "nightly-ah", [0xcc; 32], cache_key),
-		fixtures::chain("People", "nightly-people", [0xa1; 32], cache_key),
+		fixtures::chain("AssetHub", [0xcc; 32], cache_key),
+		fixtures::chain("People", [0xa1; 32], cache_key),
 	];
 	StackServices {
 		payment_asset: Some(fixtures::nightly_pusd()),
@@ -70,10 +70,7 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 		[before_any_read, facts(&services), facts(&nightly("restarted"))],
 		[
 			HashMap::new(),
-			HashMap::from([
-				("nightly-ah".to_owned(), asset_hub),
-				("nightly-people".to_owned(), people),
-			]),
+			HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people),]),
 			HashMap::new(),
 		]
 	);
@@ -124,10 +121,7 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	};
 	assert_eq!(
 		facts.expect("the database reads"),
-		HashMap::from([
-			("nightly-ah".to_owned(), asset_hub),
-			("nightly-people".to_owned(), people),
-		])
+		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people),])
 	);
 }
 

@@ -25,10 +25,7 @@ const RELAY: [u8; 32] = [0x91; 32];
 const BULLETIN: [u8; 32] = [0x27; 32];
 
 fn chains() -> Vec<HostChain> {
-	vec![
-		fixtures::chain("Relay", "release-relay", RELAY, "first"),
-		fixtures::chain("Bulletin", "release-bulletin", BULLETIN, "first"),
-	]
+	vec![fixtures::chain("Relay", RELAY, "first"), fixtures::chain("Bulletin", BULLETIN, "first")]
 }
 
 fn dot() -> Result<Value, &'static str> {
@@ -120,7 +117,7 @@ fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_token() 
 		run(chain, &db),
 		Run {
 			waits: vec![FIRST_RETRY, FIRST_RETRY * 2],
-			tokens: kept(&["release-bulletin", "release-relay"]),
+			tokens: kept(&["Bulletin", "Relay"]),
 			host_told: 2,
 		}
 	);
@@ -137,7 +134,7 @@ fn the_host_is_told_only_of_tokens_that_changed() {
 
 	assert_eq!(
 		run(nodes(vec![dot()], vec![Ok(json!({}))]), &db),
-		Run { waits: Vec::new(), tokens: kept(&["release-relay"]), host_told: 1 }
+		Run { waits: Vec::new(), tokens: kept(&["Relay"]), host_told: 1 }
 	);
 }
 
@@ -165,6 +162,6 @@ fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	);
 	assert_eq!(
 		executor::block_on(NativeToken::stored(&db, &chains())).unwrap(),
-		kept(&["release-bulletin", "release-relay"])
+		kept(&["Bulletin", "Relay"])
 	);
 }

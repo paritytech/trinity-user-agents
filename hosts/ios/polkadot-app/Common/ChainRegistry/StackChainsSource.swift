@@ -31,7 +31,7 @@ final class StackChainsSource: StackChainsSourceProtocol {
             throw StackChainsSourceError.noStackServices
         }
         let facts = try chainFacts(services)
-        let chains = services.chains.map { services.remoteChain($0, describedBy: facts[$0.chainId]) }
+        let chains = services.chains.map { services.remoteChain($0, describedBy: facts[$0.role]) }
 
         // The sync keeps the chains it has when this read fails, so drop the caches only once the chains are read, and
         // fail the read when the drop fails.
@@ -47,10 +47,10 @@ enum StackChainsSourceError: Error {
 private extension StackServices {
     /// `chain` as the registry takes it, with the assets `facts` names.
     func remoteChain(_ chain: HostChain, describedBy facts: ChainFacts?) -> RemoteChainModel {
-        let relayId = chains.map(\.chainId).first { $0 == AppConfig.Chains.relayChain }
+        let relayId = chains.map(\.role).first { $0 == AppConfig.Chains.relayChain }
         return RemoteChainModel(
-            chainId: chain.chainId,
-            parentId: chain.chainId == relayId ? nil : relayId,
+            chainId: chain.role,
+            parentId: chain.role == relayId ? nil : relayId,
             name: chain.role,
             assets: facts?.remoteAssets ?? [],
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
@@ -69,7 +69,7 @@ private extension StackServices {
 
     /// The app looks for the HOP nodes on the Bulletin chain.
     func externalApi(of chain: HostChain) -> RemoteChainExternalApiSet? {
-        guard chain.chainId == AppConfig.Chains.bulletInChain, !hopNodes.isEmpty else {
+        guard chain.role == AppConfig.Chains.bulletInChain, !hopNodes.isEmpty else {
             return nil
         }
         return RemoteChainExternalApiSet(transactionHistory: nil, hop: hopNodes.compactMap { URL(string: $0) })
@@ -85,13 +85,13 @@ private extension HostChain {
             AppConfig.Chains.assethubChain,
             AppConfig.Chains.bulletInChain
         ]
-        return ownChains.contains(chainId) ? [RemoteOnlyChainOptions.fullSyncByDefault.rawValue] : nil
+        return ownChains.contains(role) ? [RemoteOnlyChainOptions.fullSyncByDefault.rawValue] : nil
     }
 
     /// How long a transaction stays valid is counted in blocks, and the chains' runtimes do not say how long theirs
     /// take.
     var blockTime: JSON? {
-        guard let target = ChainConnectionTarget.allCases.first(where: { $0.chainId == chainId }) else {
+        guard let target = ChainConnectionTarget.allCases.first(where: { $0.chainId == role }) else {
             return nil
         }
         let milliseconds = UInt64(target.fallbackBlockTime / .milliseconds(1))

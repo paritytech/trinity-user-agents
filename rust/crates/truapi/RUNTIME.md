@@ -382,8 +382,7 @@ tokens and the payment asset once per runtime, after the host installs its stack
 callbacks, and calls `NativeStackCallbacks::chain_facts_changed` when a read
 changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
-names the chains whose cached data the host drops, and `BundledStack::chain_id`
-gives the id of a role's chain before the host reads its launch services.
+names the chains whose cached data the host drops.
 
 #### After a wipe
 

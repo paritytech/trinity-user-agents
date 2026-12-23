@@ -1,9 +1,10 @@
 import Foundation
 import SubstrateSdk
 
-/// The People and Asset Hub chain ids from the `chainIds` of the build configs, the same in every environment. They
-/// are repeated here for the notification extension, which has no bundled stack to read them from.
+/// The ids of the chains the app uses. A chain's id is its role in the Trinity stack, the same in every environment.
 enum KnownChainId {
-    static let people = "people"
-    static let assetHub = "asset-hub"
+    static let relay = "Relay"
+    static let people = "People"
+    static let assetHub = "AssetHub"
+    static let bulletin = "Bulletin"
 }

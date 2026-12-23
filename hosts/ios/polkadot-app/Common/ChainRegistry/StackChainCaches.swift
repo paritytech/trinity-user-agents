@@ -33,8 +33,8 @@ final class StackChainCaches: StackChainCachesProtocol {
             return
         }
 
-        if !stale.chainIds.isEmpty {
-            try await runtimeMetadataRepository.saveOperation({ [] }, { stale.chainIds }).asyncExecute()
+        if !stale.roles.isEmpty {
+            try await runtimeMetadataRepository.saveOperation({ [] }, { stale.roles }).asyncExecute()
             try await storageRepository.deleteAllOperation().asyncExecute()
         }
         settings.set(string: record, for: .stackChainCacheKeys)

@@ -14,7 +14,7 @@ struct StackChainsSourceTests {
     /// which a transaction would expire several times sooner than the app says.
     @Test
     func theListIsTheStacksChains() async throws {
-        let storage = Self.chain(role: "Web3Storage", chainId: "previewnet/Web3Storage")
+        let storage = Self.chain(role: "Web3Storage")
         let chainCaches = RecordingChainCaches()
         let source = Self.source(stackChains: [Self.stackPeople, storage], chainCaches: chainCaches)
 
@@ -41,7 +41,7 @@ struct StackChainsSourceTests {
             addressPrefix: nil,
             paymentAsset: Self.heldPusd
         )
-        let source = Self.source(stackChains: [Self.stackPeople], chainFacts: [Self.stackPeople.chainId: facts])
+        let source = Self.source(stackChains: [Self.stackPeople], chainFacts: [Self.stackPeople.role: facts])
 
         let chains = try await source.chains()
 
@@ -64,10 +64,10 @@ struct StackChainsSourceTests {
     /// format, which every wallet reads.
     @Test
     func theAddressPrefixIsTheOneTheChainDeclares() async throws {
-        let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
+        let bulletin = Self.chain(role: "Bulletin")
         let source = Self.source(
             stackChains: [Self.stackPeople, bulletin],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
+            chainFacts: [Self.stackPeople.role: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
         )
 
         let chains = try await source.chains()
@@ -78,8 +78,8 @@ struct StackChainsSourceTests {
     /// The app looks for the HOP nodes on the Bulletin chain, and takes a chain without a parent for a relay chain.
     @Test
     func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() async throws {
-        let relay = Self.chain(role: "Relay", chainId: AppConfig.Chains.relayChain)
-        let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
+        let relay = Self.chain(role: "Relay")
+        let bulletin = Self.chain(role: "Bulletin")
         let source = Self.source(
             stackChains: [relay, Self.stackPeople, bulletin],
             hopNodes: ["wss://hop.stack.example"]
@@ -91,7 +91,7 @@ struct StackChainsSourceTests {
             transactionHistory: nil,
             hop: [#require(URL(string: "wss://hop.stack.example"))]
         )
-        #expect(chains.map(\.parentId) == [nil, relay.chainId, relay.chainId])
+        #expect(chains.map(\.parentId) == [nil, relay.role, relay.role])
         #expect(chains.map(\.externalApi) == [nil, nil, hop])
     }
 
@@ -140,9 +140,9 @@ struct StackChainsSourceTests {
 }
 
 private extension StackChainsSourceTests {
-    static let stackPeople = chain(role: "People", chainId: AppConfig.Chains.peopleChain)
+    static let stackPeople = chain(role: "People")
 
-    /// pUSD as the core read it on People.
+    /// pUSD as the core describes it on People.
     static let heldPusd = HeldAsset(
         assetId: 1,
         token: Token(symbol: "pUSD", decimals: 6),
@@ -172,10 +172,9 @@ private extension StackChainsSourceTests {
         )
     }
 
-    static func chain(role: String, chainId: String) -> HostChain {
+    static func chain(role: String) -> HostChain {
         HostChain(
             role: role,
-            chainId: chainId,
             genesisHash: Data(repeating: 0xAB, count: 32),
             rpc: ["wss://\(role).stack.example"],
             cacheKey: "0x4d43:1:abab"
@@ -189,7 +188,7 @@ private extension StackChainsSourceTests {
         additional: JSON? = nil
     ) -> RemoteChainModel {
         RemoteChainModel(
-            chainId: chain.chainId,
+            chainId: chain.role,
             parentId: nil,
             name: chain.role,
             assets: [],

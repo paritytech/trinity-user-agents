@@ -171,7 +171,7 @@ impl IssuedPaymentAsset {
 	/// when the stack names no payment asset [`PaymentAsset`] describes.
 	pub fn of(services: &StackServices) -> Option<Self> {
 		let asset = services.payment_asset.clone()?;
-		let issuer = services.chains.iter().find(|chain| chain.chain_id == asset.issuer_chain_id);
+		let issuer = services.chains.iter().find(|chain| chain.role == asset.issuer_chain);
 		Some(Self { issuer: issuer?.clone(), asset })
 	}
 

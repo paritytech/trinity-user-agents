@@ -19,7 +19,7 @@ Substrate/Polkadot blockchain interaction via `substrate-sdk-ios`. Covers storag
 
 ### App-Level
 - `Common/Substrate/` — Substrate helpers
-- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService`, `StackChainsSource` (the chains of the Trinity stack, each with its native token and address prefix, and the payment asset, as the core reads them from those chains or, until then, as the build's `stack.chain-facts.json` gives them; the sync runs again when that changes), `StackChainCaches` (drops a stack chain's caches when its cache key moves), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
+- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService`, `StackChainsSource` (the chains of the Trinity stack, each with its native token, its address prefix and, on People, the payment asset, as the core gives them; the sync runs again when that changes), `StackChainCaches` (drops a stack chain's caches when its cache key moves), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
 - `Inherited/Substrate/` — Legacy substrate operations (being migrated)
 
 ## Using ChainRegistry from a Feature
@@ -113,7 +113,7 @@ For reactive subscriptions, prefer `CallbackBatchStorageSubscription.asyncStream
 
 ## Chain Configuration
 
-- `AppConfig/AppConfig+Chains.swift` has the ids of the chat, People, Bulletin and Asset Hub chains, read from the `chainIds` of the build config the app bundles
+- `AppConfig/AppConfig+Chains.swift` has the ids of the chat, People, Bulletin, Asset Hub and relay chains. A chain's id is its role in the stack
 - `AppConfig/AppConfig.swift` has the main and DIM assets. `UNSTABLE` builds use a different main asset and DIM asset
 
 ## Anti-Patterns from Reviews

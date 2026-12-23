@@ -61,13 +61,18 @@ struct TrUAPIBundledStackTests {
         #expect(facts[mainAsset.chainId]?.paymentAsset.map { UInt64($0.assetId) } == mainAsset.assetId)
     }
 
-    /// The app finds its chains under the ids from the bundled build config, while `SupportedAssets` names its assets
-    /// under `KnownChainId`. If the two disagreed, the app would look for its assets on chains it does not have.
-    @Test("the chain ids by role are the ones the app's assets are kept under")
-    func chainIdsByRoleMatchTheAssetChains() {
-        #expect(
-            [AppConfig.Chains.peopleChain, AppConfig.Chains.assethubChain]
-                == [AppConfig.Assets.mainAsset.chainId, SupportedAssets.pas.chainId]
-        )
+    /// The app looks its chains up by role. A role that the stack spells otherwise would leave the app without that
+    /// chain.
+    @Test("the bundled stack has every chain the app looks up")
+    func bundledStackHasTheChainsTheAppLooksUp() throws {
+        let services = try TrUAPIBundledStack.load().launchServices(databaseDirectory: nil)
+        let lookedUp: Set = [
+            AppConfig.Chains.relayChain,
+            AppConfig.Chains.peopleChain,
+            AppConfig.Chains.bulletInChain,
+            AppConfig.Chains.assethubChain
+        ]
+
+        #expect(lookedUp.subtracting(services.chains.map(\.role)) == [])
     }
 }

@@ -10,56 +10,7 @@ fn descriptor(generation: &str, people: [u8; 32]) -> Descriptor {
 		.expect("a test descriptor parses")
 }
 
-fn ids(chains: Vec<HostChain>) -> Vec<(String, String)> {
-	chains.into_iter().map(|chain| (chain.role, chain.chain_id)).collect()
-}
-
-/// Each role with the id its chain keeps.
-fn pairs(ids: [(&str, &str); 5]) -> Vec<(String, String)> {
-	ids.into_iter().map(|(role, id)| (role.to_owned(), id.to_owned())).collect()
-}
-
-/// The apps already keep payment records and other data under an id for each
-/// chain, so a chain whose role the build config lists keeps the id given
-/// there. Any other chain, such as Web3Storage here, gets
-/// an id of its own with its stack's id in it, so two stacks never share one
-/// and a stack's data never shows up as another's.
-#[test]
-fn a_chain_keeps_the_id_its_build_config_gives_and_any_other_gets_its_own() {
-	let mut descriptor = descriptor("first", TEST_STACK_PEOPLE);
-	let mut web3_storage = descriptor.chains[2].clone();
-	web3_storage.role = "Web3Storage".to_owned();
-	descriptor.chains.push(web3_storage);
-	let release_ids = BTreeMap::from([
-		("Relay".to_owned(), "release-relay".to_owned()),
-		("People".to_owned(), "release-people".to_owned()),
-	]);
-	let ids_on = |stack_id: &str, chain_ids: &BTreeMap<String, String>| {
-		ids(HostChain::of_stack(stack_id, &descriptor, chain_ids))
-	};
-
-	assert_eq!(
-		[ids_on("0xabcd", &release_ids), ids_on("0xf04c", &BTreeMap::new())],
-		[
-			pairs([
-				("Relay", "release-relay"),
-				("AssetHub", "0xabcd/AssetHub"),
-				("People", "release-people"),
-				("Bulletin", "0xabcd/Bulletin"),
-				("Web3Storage", "0xabcd/Web3Storage"),
-			]),
-			pairs([
-				("Relay", "0xf04c/Relay"),
-				("AssetHub", "0xf04c/AssetHub"),
-				("People", "0xf04c/People"),
-				("Bulletin", "0xf04c/Bulletin"),
-				("Web3Storage", "0xf04c/Web3Storage"),
-			]),
-		]
-	);
-}
-
-/// A wipe keeps a chain's id but restarts the chain, so what a host cached
+/// A wipe keeps a chain's role but restarts the chain, so what a host cached
 /// from it before is for a chain that is gone. The cache key moves when the
 /// chain's genesis hash or the stack's generation does, for that chain alone
 /// when only its hash moved, and stays when only an endpoint moved. A fork
@@ -68,7 +19,7 @@ fn a_chain_keeps_the_id_its_build_config_gives_and_any_other_gets_its_own() {
 #[test]
 fn the_cache_key_moves_with_the_chain_and_the_stack_not_with_its_endpoints() {
 	let cache_keys = |stack_id: &str, descriptor: &Descriptor| -> Vec<String> {
-		let chains = HostChain::of_stack(stack_id, descriptor, &BTreeMap::new());
+		let chains = HostChain::of_stack(stack_id, descriptor);
 		chains.into_iter().map(|chain| chain.cache_key).collect()
 	};
 	let stack_id = "0xabcd";
@@ -99,36 +50,38 @@ fn the_cache_key_moves_with_the_chain_and_the_stack_not_with_its_endpoints() {
 }
 
 /// A host drops what it cached from a chain whose cache key moved, and from a
-/// chain it has no key for, since the id may have named another chain before.
+/// chain it has no key for, since the role may have named another chain before.
 /// A record it cannot read and a sync without chains leave it no keys, so
 /// every chain after counts as moved. It stores a new record only when the
 /// keys changed, so a sync that moves nothing writes nothing.
 #[test]
 fn a_host_drops_the_caches_of_chains_whose_key_moved_or_is_unknown() {
-	let chain =
-		|chain_id, cache_key| fixtures::chain("People", chain_id, TEST_STACK_PEOPLE, cache_key);
-	let first = stale_chain_caches(vec![chain("people", "a"), chain("ah", "b")], None);
-	let unchanged =
-		stale_chain_caches(vec![chain("people", "a"), chain("ah", "b")], first.record.clone());
-	let moved = stale_chain_caches(
-		vec![chain("people", "a2"), chain("ah", "b"), chain("bulletin", "c")],
+	let chain = |role, cache_key| fixtures::chain(role, TEST_STACK_PEOPLE, cache_key);
+	let first = stale_chain_caches(vec![chain("People", "a"), chain("AssetHub", "b")], None);
+	let unchanged = stale_chain_caches(
+		vec![chain("People", "a"), chain("AssetHub", "b")],
 		first.record.clone(),
 	);
-	let unreadable = stale_chain_caches(vec![chain("people", "a")], Some("[]".to_owned()));
+	let moved = stale_chain_caches(
+		vec![chain("People", "a2"), chain("AssetHub", "b"), chain("Bulletin", "c")],
+		first.record.clone(),
+	);
+	let unreadable = stale_chain_caches(vec![chain("People", "a")], Some("[]".to_owned()));
 	let forgotten = stale_chain_caches(Vec::new(), first.record.clone());
-	let after_forgetting = stale_chain_caches(vec![chain("people", "a")], forgotten.record.clone());
-	let outcome = |stale: StaleChainCaches| (stale.chain_ids, stale.record.is_some());
-	let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
+	let after_forgetting = stale_chain_caches(vec![chain("People", "a")], forgotten.record.clone());
+	let outcome = |stale: StaleChainCaches| (stale.roles, stale.record.is_some());
+	let roles =
+		|roles: &[&str]| -> Vec<String> { roles.iter().map(|role| (*role).to_owned()).collect() };
 
 	assert_eq!(
 		[first, unchanged, moved, unreadable, forgotten, after_forgetting].map(outcome),
 		[
-			(ids(&["ah", "people"]), true),
-			(ids(&[]), false),
-			(ids(&["bulletin", "people"]), true),
-			(ids(&["people"]), true),
-			(ids(&[]), true),
-			(ids(&["people"]), true),
+			(roles(&["AssetHub", "People"]), true),
+			(roles(&[]), false),
+			(roles(&["Bulletin", "People"]), true),
+			(roles(&["People"]), true),
+			(roles(&[]), true),
+			(roles(&["People"]), true),
 		]
 	);
 }

@@ -6,18 +6,15 @@ use std::{
 
 use crate::{
 	platform::{
-		BuildConfig, BuildConfigError, ExecutableKind, HostChain, HostIdentity, HostInfo,
-		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
-		StackRefresh, StackServices,
+		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
+		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
+		StackServices,
 	},
 	stack::{BundledChainFacts, ChainFacts},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
-use truapi::{
-	Bytes32,
-	latest::{ChainIdentifier, HostPlatform},
-};
+use truapi::{Bytes32, latest::HostPlatform};
 
 /// Process-owned native host configuration shared by every product execution.
 #[derive(Clone, uniffi::Record)]
@@ -71,7 +68,7 @@ pub struct HostRuntimeConfig {
 /// The stack a host build ships: the bytes of its build config and of the
 /// descriptor copy the config names, as the build ships them. The core reads
 /// the stack's link, the build's policy on reserved values and the ids its
-/// apps keep the stack's chains and payment asset under from the config, as
+/// apps keep the stack's payment asset under from the config, as
 /// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
@@ -120,19 +117,6 @@ impl BundledStack {
 		))?;
 		Ok(services)
 	}
-
-	/// The id the build's apps keep the stack's chain in `role` under, such
-	/// as `asset-hub` for `AssetHub`, as [`HostChain::chain_id`] gives it.
-	/// It holds for every copy of the stack, so a host can read it before it
-	/// reads the launch services.
-	///
-	/// Fails with `Invalid` when the config is refused.
-	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&self.config)?;
-		let stack_id = config.pointer().stack_id();
-		let role: &str = role.into();
-		Ok(HostChain::chain_id_of(&stack_id, role, config.app_ids().chains()))
-	}
 }
 
 impl BundledStack {
@@ -159,7 +143,7 @@ impl BundledStack {
 #[uniffi::export]
 impl StackServices {
 	/// What the stack's chains say of themselves, by
-	/// [`HostChain::chain_id`].
+	/// [`HostChain::role`](crate::platform::HostChain::role).
 	///
 	/// It is what the core last read from the chains and keeps in the core
 	/// database in `database_directory`, leaving out facts read before a chain

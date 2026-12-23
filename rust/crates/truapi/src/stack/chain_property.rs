@@ -12,7 +12,7 @@ use super::host_chain::HostChain;
 use crate::store::{Db, DbError};
 
 /// A value the core reads from each of a stack's chains, and keeps in the
-/// core database by chain id and [`HostChain::cache_key`].
+/// core database by [`HostChain::role`] and [`HostChain::cache_key`].
 ///
 /// A kept value that no longer decodes, as after the type changes shape,
 /// counts as none and is logged. The core can ask the chain again, and the
@@ -21,7 +21,7 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 	/// The name the core database keeps the value under.
 	const NAME: &'static str;
 
-	/// The values `db` keeps for `chains`, by chain id.
+	/// The values `db` keeps for `chains`, by role.
 	///
 	/// A chain whose value was read under another cache key, as before it
 	/// restarted from genesis or its stack started a new generation, has none.
@@ -31,7 +31,7 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 			let mut values = BTreeMap::new();
 			for chain in chains {
 				if let Some(value) = stored_for(conn, &chain)? {
-					values.insert(chain.chain_id, value);
+					values.insert(chain.role, value);
 				}
 			}
 			Ok(values)
@@ -52,7 +52,7 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 				DELETE FROM chain_properties
 				WHERE chain_id = ?1 AND property = ?2
 				"#,
-				rusqlite::params![chain.chain_id, Self::NAME],
+				rusqlite::params![chain.role, Self::NAME],
 			)?;
 			if let Some(value) = value {
 				tx.execute(
@@ -60,7 +60,7 @@ pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 					INSERT INTO chain_properties (chain_id, property, cache_key, value)
 					VALUES (?1, ?2, ?3, ?4)
 					"#,
-					rusqlite::params![chain.chain_id, Self::NAME, chain.cache_key, value.encode()],
+					rusqlite::params![chain.role, Self::NAME, chain.cache_key, value.encode()],
 				)?;
 			}
 			Ok(changed)
@@ -85,7 +85,7 @@ fn stored_for<P: ChainProperty>(
 			FROM chain_properties
 			WHERE chain_id = ?1 AND property = ?2 AND cache_key = ?3
 			"#,
-			rusqlite::params![chain.chain_id, P::NAME, chain.cache_key],
+			rusqlite::params![chain.role, P::NAME, chain.cache_key],
 			|row| row.get(0),
 		)
 		.optional()?;
@@ -93,9 +93,9 @@ fn stored_for<P: ChainProperty>(
 		P::decode_all(&mut bytes.as_slice())
 			.inspect_err(|error| {
 				tracing::warn!(
-					"the stored {} of chain {} does not decode and counts as none: {error}",
+					"the stored {} of the {} chain does not decode and counts as none: {error}",
 					P::NAME,
-					chain.chain_id,
+					chain.role,
 				);
 			})
 			.ok()

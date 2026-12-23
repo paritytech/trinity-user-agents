@@ -199,22 +199,20 @@ signal the build sends, which Remote Config conditions match on.
 
 **Chains.** The app lists the chains of the Trinity stack it launched on and no
 others, each named by its role in the stack. The nodes and the genesis hash come
-from the stack. The native token, the address prefix and the payment asset are
-what the core read from the chains. Until its first read they come from
+from the stack. The native token and the payment asset are what the core read
+from the chains, and until its first read they come from
 `stacks/chain-facts/<name>.json`, which the build ships beside its copy of the
-stack. A chain has address prefix 42 while neither gives one.
+stack. The address prefix always comes from that file, and is 42 when the file
+gives none.
 
-**Chain ids.** The app finds its chains under the ids in its build config's `chainIds`. Parity's
-configs in `stacks/` give the same ones in every environment: `people`, `asset-hub`, `bulletin` and
-`relay`. `SupportedAssets` names each asset it expects by chain id and `assetId`, and takes those chain
-ids from `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`). A chain the config does not list
-gets its stack id and role joined by `/`, such as `<stack id>/People`. A fork that ships its own stack
-lists the same ids in its config's `chainIds` and `paymentAssetIds`, so `KnownChainId` and
-`SupportedAssets` need no change.
+**Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
+`Relay`, the same in every environment. `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
+has the ones the app uses, and `SupportedAssets` names each asset it expects by chain id and
+`assetId`. A fork that ships its own stack gives the payment asset the same id in its config's
+`paymentAssetIds`, so `SupportedAssets` needs no change.
 
-A chain's native token has `assetId` `0`. The payment asset has the one the
-config's `paymentAssetIds` gives for the chain. On People, where it is the app's
-main asset, that is `1`, or `65` in `UNSTABLE`.
+A chain's native token has `assetId` `0`. The payment asset, which the app pays in on People, has the one the
+config's `paymentAssetIds` gives for that chain: `1`, or `65` in `UNSTABLE`.
 
 ---
 

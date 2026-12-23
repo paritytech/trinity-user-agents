@@ -738,8 +738,8 @@ pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>)
 }
 
 /// The build config a host build ships for the stack at `link`, with
-/// `reserved_values` as its `reservedValues` and `app_ids` as its `chainIds`
-/// and `paymentAssetIds`.
+/// `reserved_values` as its `reservedValues` and `app_ids` as its
+/// `paymentAssetIds`.
 pub fn test_build_config(
 	link: &str,
 	reserved_values: serde_json::Value,
@@ -750,7 +750,6 @@ pub fn test_build_config(
 		"name": "test",
 		"link": link,
 		"reservedValues": reserved_values,
-		"chainIds": app_ids.chains(),
 		"paymentAssetIds": app_ids.payment_asset(),
 	});
 	serde_json::to_vec(&config).expect("a JSON value serialises")

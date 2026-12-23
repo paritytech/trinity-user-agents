@@ -106,15 +106,10 @@ impl TryFrom<&HeldCopy> for StackServices {
 		let (dub, turn) = (services.dub.clone().zip(services.turn.clone()))
 			.ok_or(missing("dub service together with a turn service"))?;
 		let coinage = services.coinage.as_ref().ok_or(missing("coinage instance"))?;
-		let chains = copy.host_chains();
-		let payment_asset = PaymentAsset::of_stack(
-			&copy.descriptor,
-			&chains,
-			&coinage.chain,
-			copy.app_ids.payment_asset(),
-		);
+		let payment_asset =
+			PaymentAsset::of_stack(&copy.descriptor, &coinage.chain, copy.app_ids.payment_asset());
 		Ok(Self {
-			chains,
+			chains: copy.host_chains(),
 			hop_nodes: copy.stack.hop_nodes().to_vec(),
 			dub,
 			turn,

@@ -16,7 +16,7 @@ struct StackChainCachesTests {
     @Test
     func aChainWithNoKeyYetLosesWhatTheAppCachedUnderItsId() async throws {
         let caches = Fixture()
-        try await caches.seed(metadataFor: ["release-people", "hydration"])
+        try await caches.seed(metadataFor: ["People", "hydration"])
 
         try await caches.drop([Self.people(cacheKey: "a")])
 
@@ -29,17 +29,17 @@ struct StackChainCachesTests {
     @Test
     func onlyAMovedKeyDropsTheCaches() async throws {
         let caches = Fixture()
-        let assetHub = Self.chain(role: "AssetHub", chainId: "release-ah", cacheKey: "a")
+        let assetHub = Self.chain(role: "AssetHub", cacheKey: "a")
         try await caches.drop([Self.people(cacheKey: "a"), assetHub])
-        try await caches.seed(metadataFor: ["release-people", "release-ah"])
+        try await caches.seed(metadataFor: ["People", "AssetHub"])
 
         try await caches.drop([Self.people(cacheKey: "a"), assetHub])
         let afterRelaunch = try await caches.cached()
         try await caches.drop([Self.people(cacheKey: "b"), assetHub])
         let afterMove = try await caches.cached()
 
-        #expect(afterRelaunch == Cached(metadataFor: ["release-ah", "release-people"], storageItems: 1))
-        #expect(afterMove == Cached(metadataFor: ["release-ah"], storageItems: 0))
+        #expect(afterRelaunch == Cached(metadataFor: ["AssetHub", "People"], storageItems: 1))
+        #expect(afterMove == Cached(metadataFor: ["AssetHub"], storageItems: 0))
     }
 
     /// If the key were stored while the old caches remain, the next sync would keep them, so a failed delete stores
@@ -47,13 +47,13 @@ struct StackChainCachesTests {
     @Test
     func aFailedDeleteStoresNoKey() async throws {
         let caches = Fixture(failingDeletes: true)
-        try await caches.seed(metadataFor: ["release-people"])
+        try await caches.seed(metadataFor: ["People"])
 
         await #expect(throws: BaseOperationError.unexpectedDependentResult) {
             try await caches.drop([Self.people(cacheKey: "a")])
         }
         caches.failingStorage.fails = false
-        try await caches.seed(metadataFor: ["release-people"])
+        try await caches.seed(metadataFor: ["People"])
         try await caches.drop([Self.people(cacheKey: "a")])
 
         #expect(try await caches.cached() == Cached(metadataFor: [], storageItems: 0))
@@ -157,10 +157,10 @@ private final class FailingDeletesRepository: DataProviderRepositoryProtocol, @u
 
 private extension StackChainCachesTests {
     static func people(cacheKey: String) -> HostChain {
-        chain(role: "People", chainId: "release-people", cacheKey: cacheKey)
+        chain(role: "People", cacheKey: cacheKey)
     }
 
-    static func chain(role: String, chainId: String, cacheKey: String) -> HostChain {
-        HostChain(role: role, chainId: chainId, genesisHash: Data(count: 32), rpc: [], cacheKey: cacheKey)
+    static func chain(role: String, cacheKey: String) -> HostChain {
+        HostChain(role: role, genesisHash: Data(count: 32), rpc: [], cacheKey: cacheKey)
     }
 }

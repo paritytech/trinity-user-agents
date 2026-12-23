@@ -145,20 +145,18 @@ impl BundledChainFacts {
 		Ok(Self { stack: stack_id, chains, payment_asset })
 	}
 
-	/// What these facts say of the chains of `services`, by
-	/// [`HostChain::chain_id`](super::HostChain::chain_id). The chains of another stack have none.
+	/// What these facts say of the chains of `services`, by role. The chains of
+	/// another stack have none.
 	pub fn facts_of(&self, services: &StackServices) -> HashMap<String, ChainFacts> {
 		let mut facts: HashMap<String, ChainFacts> = services
 			.chains
 			.iter()
 			.filter(|chain| chain.is_of_stack(&self.stack))
-			.filter_map(|chain| {
-				Some((chain.chain_id.clone(), self.chains.get(&chain.role)?.facts()))
-			})
+			.filter_map(|chain| Some((chain.role.clone(), self.chains.get(&chain.role)?.facts())))
 			.collect();
 		if let Some(asset) = &services.payment_asset &&
 			let Some(bundled) = self.payment_asset.as_ref().filter(|bundled| bundled.is(asset)) &&
-			let Some(chain) = facts.get_mut(&asset.chain_id)
+			let Some(chain) = facts.get_mut(&asset.chain)
 		{
 			chain.payment_asset = Some(bundled.facts.held_asset(asset));
 		}
