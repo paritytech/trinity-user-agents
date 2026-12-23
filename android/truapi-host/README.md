@@ -41,7 +41,7 @@ as a `BundledStack` of two byte arrays, read from the files the build ships:
 
 - `config` is the build config, a `*.build.json` file. The core reads the
   stack's link, the build's policy on reserved values and the ids the app
-  keeps the stack's chains under from it;
+  keeps the payment asset under from it;
   [`BuildConfig`](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format. Parity's configs are in [`stacks/`](../../stacks).
 - `descriptor` is the descriptor copy the config names, byte for byte as

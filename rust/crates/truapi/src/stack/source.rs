@@ -318,8 +318,8 @@ impl StackSource {
 	/// record the last [`Self::fetched`] returned, as [`StackReader::load`]
 	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
-	/// bundled, stored or fetched, is held to it, and keeps its chains under
-	/// `app_ids`.
+	/// bundled, stored or fetched, is held to it, and gives the payment asset
+	/// the id `app_ids` names.
 	///
 	/// Fails when `bundled` is not a stack the core can run, or does not
 	/// verify under the pointer's key when the pointer carries one. A stored

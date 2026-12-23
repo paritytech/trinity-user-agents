@@ -95,10 +95,10 @@ The design has five parts:
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
-- `paymentAssetIds` is optional and maps a chain's role in the descriptor to the `assetId` the build's apps keep the stack's payment
-  asset under on that chain. The core gives a native host the asset only when the map lists the chain that runs
-  Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it
-  to the payment asset.
+- `paymentAssetIds` is optional and maps a chain's role in the descriptor to the `assetId` the build's apps keep the
+  stack's payment asset under on that chain. The core gives a native host the asset only when the map lists the chain
+  that runs Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that
+  gives it to the payment asset.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -154,11 +154,11 @@ The setting and its default config in each build system:
 Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
 release unit tests in CI set it to `stacks/release.build.json`.
 
-The config selects only the core's stack. Other parts of the mobile apps name chains and assets themselves, in files
-such as `SupportedAssets.swift` and `KnownChains.kt`, some of them per Xcode configuration or Gradle build type, so a
-build's config has to give the same ids as those files. The requirement goes away once those files take their chains by
-role from the stack the core runs, which is a task in
-[#1903](https://github.com/paritytech/trinity-user-agents/issues/1903) and
+The config selects the core's stack, and the iOS app takes its chains from that stack. Two files in the apps still have
+to match the config. `SupportedAssets.swift` names the payment asset's id on People for each Xcode configuration, and
+`paymentAssetIds` has to give the same one, which `TrUAPIBundledStackTests` checks. `KnownChains.kt` picks Android's
+chains for each Gradle build type, so the config has to name the stack those chains belong to, and nothing checks that.
+Taking Android's chains by role from the core removes that requirement and is a task in
 [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
 
 PCF keeps its own `production.build.json` outside this repository, with `polkadot.json` next to it, and passes its path
