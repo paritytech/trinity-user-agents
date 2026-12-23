@@ -2,8 +2,7 @@ use futures::executor::block_on;
 
 use super::*;
 use crate::{
-	native::NativeRuntimeConfigError,
-	stack::{fixtures, payment_asset_reads::PaymentAssetFacts},
+	stack::{PaymentAsset, fixtures, payment_asset_reads::PaymentAssetFacts},
 	store::open_memory_core_db,
 };
 
@@ -138,28 +137,40 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 
 /// A launch without the database still needs the payment asset, and a new
 /// install has no chains saved to fall back on, so it gets what its build
-/// ships. A build that ships no file is told of a failure. Told that there are
-/// no facts, the app would save its chains without the payment asset, and
-/// nothing would tell it to take the facts again.
+/// ships. When the build ships no file, or one of another stack or payment
+/// asset, the call fails: given chains without the asset, the app would save
+/// them, and nothing would tell it to take the facts again.
 #[test]
-fn a_database_that_does_not_open_leaves_the_bundled_facts_or_a_failure() {
+fn without_a_database_the_facts_are_the_bundled_ones_or_a_failure() {
 	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let unopened = || Some(not_a_directory.path().to_string_lossy().into_owned());
 	let services = nightly("0xkey:first");
-	let facts =
-		|bundled| services.chain_facts(not_a_directory.path().to_string_lossy().into(), bundled);
+	let mut paying_in_another = nightly("0xkey:first");
+	paying_in_another.payment_asset = Some(PaymentAsset { id: 1984, ..fixtures::nightly_pusd() });
+	let bundled = || Some(bundled_file());
 
-	let old = || Some(token("OLD", 12));
-	let asset_hub =
-		ChainFacts { native_token: old(), address_prefix: Some(0), payment_asset: None };
-	let pusd = HeldAsset { token: token("OLD", 12), ..held_pusd() };
-	let people =
-		ChainFacts { native_token: None, address_prefix: Some(42), payment_asset: Some(pusd) };
-	assert_eq!(
-		facts(Some(bundled_file())).expect("the bundled facts are given"),
-		HashMap::from([
+	let shipped = || {
+		let old = || token("OLD", 12);
+		let asset_hub =
+			ChainFacts { native_token: Some(old()), address_prefix: Some(0), payment_asset: None };
+		let people = ChainFacts {
+			native_token: None,
+			address_prefix: Some(42),
+			payment_asset: Some(HeldAsset { token: old(), ..held_pusd() }),
+		};
+		Some(HashMap::from([
 			("nightly-ah".to_owned(), asset_hub),
 			("nightly-people".to_owned(), people),
-		])
+		]))
+	};
+	assert_eq!(
+		[
+			services.chain_facts(unopened(), bundled()).ok(),
+			services.chain_facts(None, bundled()).ok(),
+			services.chain_facts(unopened(), None).ok(),
+			nightly("0xother:first").chain_facts(unopened(), bundled()).ok(),
+			paying_in_another.chain_facts(unopened(), bundled()).ok(),
+		],
+		[shipped(), shipped(), None, None, None]
 	);
-	assert!(matches!(facts(None), Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
 }

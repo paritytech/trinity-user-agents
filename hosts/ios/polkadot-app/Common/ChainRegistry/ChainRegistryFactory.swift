@@ -123,7 +123,7 @@ enum ChainRegistryFactory {
             launchServices: { TrUAPIBundledStack.openedServices?.services },
             chainFacts: {
                 try $0.chainFacts(
-                    databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(),
+                    databaseDirectory: try? TrUAPIHostRuntimeProvider.coreDatabaseDirectory(),
                     bundled: TrUAPIBundledStack.chainFacts()
                 )
             },
