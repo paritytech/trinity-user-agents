@@ -137,15 +137,6 @@ bridge's `chainFactsChanged()` asks the app to take them again.
 `BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
 
-Before a username claim, call
-`checkDubForClaim(databaseDirectory:services:people:)` on the same
-`BundledStack`, with the core database directory, those services and a
-`DubCheckHostBridge` that reads People's storage by key. It returns the
-attester to claim with, or throws a `DubCheckError` that says why the app
-stops before it signs a claim.
-[claim_check.rs](../../rust/crates/truapi/src/stack/claim_check.rs) describes
-the check.
-
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
 ```bash

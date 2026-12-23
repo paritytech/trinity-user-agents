@@ -101,9 +101,9 @@ export interface BundledStack {
   descriptor: Uint8Array;
 }
 
-/** What the host fetches: the stack's descriptor or its DUB's attester. */
+/** A fetch of the stack's descriptor for the host to make. */
 export interface StackFetchRequest {
-  /** The URL to fetch. Send a `GET` and do not follow redirects. */
+  /** The descriptor's URL. Send a `GET` and do not follow redirects. */
   url: string;
   /** The `ETag` to send as `If-None-Match`, when the core holds one. */
   ifNoneMatch?: string;
@@ -138,8 +138,8 @@ export interface StackFetchAnswer {
 }
 
 /**
- * A difference between the stack's descriptor and what one of its chains, or
- * its DUB, answered.
+ * A difference between the stack's descriptor and what one of its chains
+ * answered.
  */
 export type StackMismatch =
   | {
@@ -176,19 +176,6 @@ export type StackMismatch =
        * it. Any other byte is written as `\t`, `\r`, `\n` or `\xNN`.
        */
       answered: string;
-    }
-  | {
-      /**
-       * People holds no attestations for the DUB's attester, for example
-       * after a People wipe, and refuses the usernames the DUB attests. Show
-       * the DUB as out of service. Only a host with `fetchStackDescriptor`
-       * checks the DUB, and a new runtime lists none until it has checked.
-       */
-      kind: "dubAttester";
-      /** The DUB's base URL, as the descriptor names it. */
-      dub: string;
-      /** The account the DUB gave as its attester, as `0x` hex. */
-      attester: string;
     };
 
 /** The stack the core runs, and what the host shows and does about it. */
@@ -254,14 +241,13 @@ export interface StackStatus {
     reason?: string;
   };
   /**
-   * Where a chain's or the DUB's last answer differed from the descriptor the
-   * core runs: its chains in the descriptor's order, then People's
-   * `NetworkSuffix`, then the DUB's attester. The suffix and the attester are
-   * listed only once this runtime has read them. While a chain or the DUB is
-   * listed, a host with `fetchStackDescriptor` is asked for the descriptor
-   * every five minutes instead of every hour, until a newer copy that names a
-   * new genesis hash for every listed chain, and a new DUB if the DUB is
-   * listed, waits for the next start, or the published copy changes a pinned
+   * Where a chain's last answer differed from the descriptor the core runs:
+   * its chains in the descriptor's order, then People's `NetworkSuffix`. The
+   * suffix is listed only once this runtime has read it, so a suffix that is
+   * not listed may not have been read yet. While a chain is listed, a host
+   * with `fetchStackDescriptor` is asked for the descriptor every five minutes
+   * instead of every hour, until a newer copy that names another genesis hash
+   * for it waits for the next start or the published copy changes a pinned
    * field, which only a new build takes. A light client answers from its own
    * chain spec, so it never lists a chain that restarted.
    */
@@ -276,14 +262,11 @@ export interface StackStatus {
 export interface StackCallbacks {
   /**
    * Send `request` as a `GET` with `redirect: "manual"` and answer with what
-   * the server sent, whatever its status. The core fetches the stack's
-   * descriptor and its DUB's attester this way. Throw or reject only when no
-   * answer came, such as on a network error: the core keeps its copy and
-   * reports `unreachable`, or asks the DUB again five minutes later. The core
-   * gives up after 30 seconds. It asks for the descriptor once its copy is an
-   * hour old, which is at start unless the copy it stored was fetched less
-   * than an hour ago. A browser can read the DUB's answer only when the DUB
-   * allows the page's origin through CORS.
+   * the server sent, whatever its status. Throw or reject only when no answer
+   * came, such as on a network error: the core keeps its copy and reports
+   * `unreachable`. The core gives up after 30 seconds. It asks once its
+   * copy is an hour old, which is at start unless the copy it stored was
+   * fetched less than an hour ago.
    */
   fetchStackDescriptor?(
     request: StackFetchRequest,

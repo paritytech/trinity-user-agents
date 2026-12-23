@@ -677,9 +677,8 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Install the host's HTTP client for the stack's descriptor and its
-	/// stack status observer, and start refreshing the descriptor and checking
-	/// the stack's DUB in the background. Reports the current status to
-	/// `callbacks` first.
+	/// stack status observer, and start refreshing the descriptor in the
+	/// background. Reports the current status to `callbacks` first.
 	///
 	/// Also starts reading the payment asset and the chains' native tokens
 	/// of the [`HostRuntimeConfig::launch_services`], and calls
@@ -697,8 +696,7 @@ impl NativeTrUApiHostRuntime {
 	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
 		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
-		let people = self.runtime.people_storage();
-		if !self.stack_refresh.start(host, Some(people), &self.spawner) {
+		if !self.stack_refresh.start(host, &self.spawner) {
 			return false;
 		}
 		let read = self.stack_refresh.host_launched_with().and_then(|services| {
@@ -721,10 +719,9 @@ impl NativeTrUApiHostRuntime {
 		self.stack_refresh.status()
 	}
 
-	/// Fetch the stack's descriptor and check its DUB now, instead of when the
-	/// copy is an hour old. Call it when the app returns to the foreground.
-	/// Returns at once; the result arrives through
-	/// [`NativeStackCallbacks::stack_changed`].
+	/// Fetch the stack's descriptor now instead of when the copy is an hour
+	/// old, as when the app returns to the foreground. Returns at once; the
+	/// result arrives through [`NativeStackCallbacks::stack_changed`].
 	/// Nothing is fetched until [`Self::set_stack_callbacks`] installed the
 	/// callbacks.
 	pub fn refresh_stack(&self) {

@@ -13,9 +13,11 @@ use thiserror::Error;
 
 use crate::{
 	host_logic::product_account::personhood_context,
-	key_hash::blake2_128_concat,
 	platform::ProductIdError,
-	runtime::membership::{RingVrfSigner, RingVrfSignerError},
+	runtime::{
+		key_hash::blake2_128_concat,
+		membership::{RingVrfSigner, RingVrfSignerError},
+	},
 };
 
 use super::{StatementAllowanceError, extension::Metadata, rpc::RpcClient, view};

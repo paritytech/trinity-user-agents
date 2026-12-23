@@ -2,8 +2,7 @@
 //!
 //! [`StackRefresh::load`] resolves the stack the core starts on without
 //! touching the network. [`StackRefresh::start`] then fetches the descriptor
-//! through the host, in the background, whenever the copy is old enough, and
-//! with a [`PeopleStorage`] it also checks the DUB's attester on People. A
+//! through the host, in the background, whenever the copy is old enough. A
 //! host that does not fetch it is still told the stack's status, through
 //! [`StackRefresh::start_reporting`].
 
@@ -23,7 +22,6 @@ use super::StackServices;
 use super::{
 	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse,
 	StackRecords, StackStatus,
-	dub_attester::{self, DubReadError, PeopleStorage},
 	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
 };
@@ -38,14 +36,6 @@ use crate::{
 /// The largest descriptor the core reads.
 const MAX_DESCRIPTOR_BYTES: u32 = 1024 * 1024;
 
-/// How long the DUB check waits before it asks again after it failed or found
-/// no attestations.
-const DUB_CHECK_INTERVAL: Duration = Duration::from_mins(5);
-
-/// How long the DUB check waits before it asks again once the DUB passed. The
-/// attester's attestations can run out while the core runs.
-const DUB_RECHECK_INTERVAL: Duration = Duration::from_hours(1);
-
 /// How long a record's store has to finish before it counts as failed. A
 /// store that never finished would hold the loop, and no later fetch could
 /// start.
@@ -56,9 +46,9 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// past this the core starts as if it stored none.
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What a host does for the stack the core runs: fetch its descriptor and its
-/// DUB's attester, and show what the core reports. After a failed fetch the
-/// core keeps what it holds and tries again later.
+/// What a host does for the stack the core runs: fetch its descriptor, and
+/// show what the core reports about it. After a failed fetch the core keeps
+/// what it holds and tries again later.
 pub trait StackHost: StackFetcher {
 	/// The stack's status when the refresh starts, and again whenever it
 	/// changes. Return promptly: the refresh waits on it.
@@ -70,8 +60,7 @@ pub struct StackRefresh {
 	shared: Arc<Shared>,
 	/// The refresh loop, or the loop that only reports, once started.
 	task: OnceLock<BackgroundTask>,
-	/// Asks the refresh loop for a fetch now, and the DUB check to ask again.
-	/// Both end once this drops.
+	/// Asks the refresh loop for a fetch now. That loop ends once this drops.
 	refresh_requests: WakeSignal,
 }
 
@@ -80,16 +69,8 @@ struct Shared {
 	records: Box<dyn StackRecords>,
 	timer: Arc<dyn Timer>,
 	clock: Box<dyn Clock>,
-	/// Wakes the loop when what a chain or the DUB answered changed the status.
+	/// Wakes the loop when what a chain answered changed the status.
 	chain_answers: WakeSignal,
-}
-
-/// What the DUB check read for the running copy's DUB.
-struct DubAnswer {
-	/// The account the DUB gave as its attester.
-	attester: [u8; 32],
-	/// The attestations People holds for the attester.
-	attestations_left: u32,
 }
 
 /// Checks the chains of a [`StackRefresh`]'s stack against its descriptor.
@@ -308,25 +289,15 @@ impl StackRefresh {
 	/// out.
 	///
 	/// Call it before [`Self::start`]: a refresh loop that wakes while this
-	/// fetch is out fetches again only after an answer from a chain or the DUB
-	/// changes [`StackStatus::mismatches`], or after [`Self::refresh_now`]. Once
-	/// the refresh runs, ask [`Self::refresh_now`] instead.
+	/// fetch is out waits for the next chain answer or [`Self::refresh_now`]
+	/// before it fetches again. Once the refresh runs, ask
+	/// [`Self::refresh_now`] instead.
 	pub async fn fetch_now(&self, fetcher: &dyn StackFetcher) -> StackStatus {
 		let request = self.shared.source().forced_fetch(self.shared.now());
 		if let Some(request) = request {
 			self.shared.fetch(fetcher, request).await;
 		}
 		self.status()
-	}
-
-	/// The [`StackServices`] the host's next start takes: those of a newer
-	/// copy the core stored for that start, or else of the copy it runs.
-	///
-	/// Fails with [`StackError::MissingService`] when that copy lacks a
-	/// service or contract the host needs.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn next_start_services(&self) -> Result<StackServices, StackError> {
-		self.shared.source().next_start_services()
 	}
 
 	/// The stack the core runs, with the checks of its chains.
@@ -346,26 +317,15 @@ impl StackRefresh {
 	/// Starts refreshing through `host`, on `spawner`, until this value
 	/// drops. Reports the current status to `host` first.
 	///
-	/// With `people`, it also checks the DUB of the copy it runs and lists it in
-	/// [`StackStatus::mismatches`] while People holds no attestations for the
-	/// DUB's attester. [`Self::refresh_now`] checks it again.
-	///
 	/// Set-once, together with [`Self::start_reporting`]: answers whether this
 	/// call started the refresh.
-	#[must_use = "`false` means it had been started already and `host` and `people` were dropped"]
-	pub fn start(
-		&self,
-		host: Box<dyn StackHost>,
-		people: Option<Box<dyn PeopleStorage>>,
-		spawner: &Spawner,
-	) -> bool {
+	#[must_use = "`false` means it had been started already and `host` was dropped"]
+	pub fn start(&self, host: Box<dyn StackHost>, spawner: &Spawner) -> bool {
 		let mut started = false;
 		self.task.get_or_init(|| {
 			started = true;
 			let requests = self.refresh_requests.subscribe();
-			let dub_requests = self.refresh_requests.subscribe();
-			let run = self.shared.clone().run(host, people, requests, dub_requests);
-			spawner.create_task(run)
+			spawner.create_task(self.shared.clone().run(host, requests))
 		});
 		started
 	}
@@ -401,13 +361,12 @@ impl StackRefresh {
 		started
 	}
 
-	/// Fetches the descriptor now instead of when the copy is old enough. A
-	/// refresh that checks the DUB asks it again too.
+	/// Fetches the descriptor now instead of when the copy is old enough.
 	///
 	/// A host asks when its app returns to the foreground, because a sleeping
 	/// device can stretch the wait for the next fetch. Returns at once.
-	/// Requests made while a fetch or a DUB check is out lead to one more,
-	/// not one each. Does nothing unless [`Self::start`] started the refresh.
+	/// Requests made while a fetch is out lead to one more fetch, not one
+	/// each. Does nothing unless [`Self::start`] started the refresh.
 	pub fn refresh_now(&self) {
 		self.refresh_requests.wake();
 	}
@@ -435,28 +394,7 @@ impl Shared {
 		self.chain_answers.wake();
 	}
 
-	/// Runs [`Self::refresh`] until `forced` closes and, with `people`,
-	/// [`Self::check_dub`] beside it.
-	async fn run(
-		self: Arc<Self>,
-		host: Box<dyn StackHost>,
-		people: Option<Box<dyn PeopleStorage>>,
-		forced: mpsc::Receiver<()>,
-		dub_forced: mpsc::Receiver<()>,
-	) {
-		let refresh = core::pin::pin!(self.refresh(host.as_ref(), forced));
-		let Some(people) = people else { return refresh.await };
-		let check = self.check_dub(host.as_ref(), people.as_ref(), dub_forced);
-		let check = core::pin::pin!(check);
-		// The check returns at once when the copy names no DUB.
-		if let Either::Right(((), refresh)) = select(refresh, check).await {
-			refresh.await;
-		}
-	}
-
-	/// Fetches the descriptor whenever it is due or `forced` asks, and tells
-	/// `host` each change of status, until `forced` closes.
-	async fn refresh(&self, host: &dyn StackHost, mut forced: mpsc::Receiver<()>) {
+	async fn run(self: Arc<Self>, host: Box<dyn StackHost>, mut forced: mpsc::Receiver<()>) {
 		let mut chain_answers = self.chain_answers.subscribe();
 		let mut reported = self.source().status();
 		let tell = |status: &StackStatus| {
@@ -466,9 +404,9 @@ impl Shared {
 		tell(&reported);
 		let mut force = false;
 		loop {
-			// An answer from a chain or the DUB is reported before the fetch it
-			// brings forward, and while a fetch is out: a host may take half a
-			// minute to answer one.
+			// A chain's answer is reported before the fetch it brings forward,
+			// and while a fetch is out: a host may take half a minute to
+			// answer one.
 			self.report_change(&tell, &mut reported);
 			let request = if force {
 				self.source().forced_fetch(self.now())
@@ -476,7 +414,7 @@ impl Shared {
 				self.source().due_fetch(self.now())
 			};
 			if let Some(request) = request {
-				let mut fetch = core::pin::pin!(self.fetch(host, request));
+				let mut fetch = core::pin::pin!(self.fetch(host.as_ref(), request));
 				while let Either::Right(_) = select(fetch.as_mut(), chain_answers.next()).await {
 					self.report_change(&tell, &mut reported);
 				}
@@ -496,50 +434,6 @@ impl Shared {
 				_ = chain_answers.next() => false,
 			};
 		}
-	}
-
-	/// Checks the running copy's DUB, again after [`DUB_CHECK_INTERVAL`] or
-	/// [`DUB_RECHECK_INTERVAL`] and whenever `forced` asks. Returns once
-	/// `forced` closes, or at once when the copy names no DUB.
-	async fn check_dub(
-		&self,
-		host: &dyn StackHost,
-		people: &dyn PeopleStorage,
-		mut forced: mpsc::Receiver<()>,
-	) {
-		let Some(url) = self.source().dub().and_then(dub_attester::attester_url) else { return };
-		loop {
-			let passed = match self.ask_dub(host, people, &url).await {
-				Ok(DubAnswer { attester, attestations_left }) => {
-					let listing = self.source().dub_attester_answered(attester, attestations_left);
-					self.answer_recorded(listing);
-					attestations_left > 0
-				},
-				Err(error) => {
-					tracing::debug!("the DUB's attester could not be checked: {error}");
-					false
-				},
-			};
-			let wait = if passed { DUB_RECHECK_INTERVAL } else { DUB_CHECK_INTERVAL };
-			futures::select_biased! {
-				() = self.timer.sleep(wait).fuse() => {},
-				request = forced.next() => if request.is_none() { return },
-			}
-		}
-	}
-
-	/// The attester the DUB's endpoint at `url` gives, and the attestations
-	/// People holds for it. Fails with why either could not be read.
-	async fn ask_dub(
-		&self,
-		host: &dyn StackHost,
-		people: &dyn PeopleStorage,
-		url: &str,
-	) -> Result<DubAnswer, DubReadError> {
-		let timer = self.timer.as_ref();
-		let attester = dub_attester::ask_attester(url, host, timer).await?;
-		let attestations_left = dub_attester::read_attestations(attester, people, timer).await?;
-		Ok(DubAnswer { attester, attestations_left })
 	}
 
 	/// Tells `changed` the status after each chain answer that makes it differ
@@ -617,7 +511,7 @@ async fn start_source(
 }
 
 /// Writes `status` to the device log as the host is told it. Each mismatch
-/// is logged in full as a warning when an answer lists it, so this line
+/// is logged in full as a warning when a chain's answer lists it, so this line
 /// counts them, and keeps the host's unbounded error text in `last_refresh`
 /// last, where the cut to `HOST_SINK_DETAIL_MAX_CHARS` falls.
 fn log_status(status: &StackStatus) {
