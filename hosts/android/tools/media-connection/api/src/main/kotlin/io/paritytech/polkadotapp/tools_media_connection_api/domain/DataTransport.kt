@@ -13,6 +13,7 @@ interface DataTransport {
 
     suspend fun send(id: UseCaseId, data: UseCaseData)
     suspend fun awaitOpen()
+    suspend fun awaitSendBufferEmpty()
     fun isOpen(): Boolean
 }
 
