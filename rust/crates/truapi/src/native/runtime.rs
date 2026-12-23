@@ -28,13 +28,16 @@ use crate::{
 	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PairingError, PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
 	WorkerAttempt, WorkerEngine, WorkerManager,
+	device_transfer::{CoreDeviceTransferBatch, CoreDeviceTransferEntityKey},
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
 		sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	},
 	host_logic::root_entropy::RootEntropy,
+	installation::InstallationStatus,
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
+	reported_value::ReportedValue,
 	runtime::{
 		AnnouncedPairing, SsoAccountHolderService,
 		sso_remote::sso_message_id,
@@ -90,6 +93,8 @@ impl crate::logging::HostSink for CallbackSink {
 pub struct NativeTrUApiHostRuntime {
 	runtime: Arc<HostRuntime<SigningHost>>,
 	events: Arc<NativeEventBus>,
+	/// Whether this phone is the active installation, as the host reports it.
+	installation_status: Arc<ReportedValue<InstallationStatus>>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
 	/// The host's top-up engine, once installed, which later statuses are
@@ -165,10 +170,12 @@ impl NativeTrUApiHostRuntime {
 			materials_enabled: runtime_config.materials_enabled,
 		};
 		let events = Arc::new(NativeEventBus::default());
+		let installation_status = Arc::new(ReportedValue::new(runtime_config.installation_status));
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
 			events: events.clone(),
 			storage_events: events.clone(),
+			installation_status: installation_status.clone(),
 		});
 		let spawner = executor.spawner();
 		let runtime =
@@ -197,7 +204,7 @@ impl NativeTrUApiHostRuntime {
 			runtime.set_encrypted_storage(platform.clone()),
 			"a freshly built runtime installs its encrypted storage once"
 		);
-		runtime.start_core_services();
+		futures::executor::block_on(runtime.start_core_services());
 		if let Some(secret) = runtime_config.device_encryption_key {
 			futures::executor::block_on(runtime.adopt_device_encryption_key(secret)).map_err(
 				|err| NativeRuntimeConfigError::DeviceEncryptionKeyAdoption { reason: err.reason },
@@ -215,6 +222,7 @@ impl NativeTrUApiHostRuntime {
 		let host = Arc::new(Self {
 			runtime,
 			events,
+			installation_status,
 			spawner,
 			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
 				forward_bridge_event(callbacks.as_ref(), event);
@@ -249,6 +257,7 @@ impl NativeTrUApiHostRuntime {
 			callbacks: callbacks.clone(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
+			installation_status: self.installation_status.clone(),
 		});
 		let permission_status: Arc<dyn crate::platform::PermissionStatusHost> =
 			callback_platform.clone();
@@ -993,6 +1002,36 @@ impl NativeTrUApiHostRuntime {
 		.map_err(Into::into)
 	}
 
+	/// Reads the core data that `key` names, for the phone that replaces this
+	/// one. Fails unless this installation is handing over.
+	///
+	/// The host may split the batch into several messages. Each purse must
+	/// arrive before or together with its cheques.
+	pub async fn export_device_transfer_data(
+		&self,
+		key: CoreDeviceTransferEntityKey,
+	) -> Result<CoreDeviceTransferBatch, HostRejection> {
+		Ok(self.runtime.export_device_transfer_data(key).await?)
+	}
+
+	/// Stores core data that the phone this one replaces sent, and returns once
+	/// it is saved. Storing the same batch again changes nothing.
+	///
+	/// Fails while this installation is active or handing over, and when no user
+	/// is signed in.
+	pub async fn apply_device_transfer_data(
+		&self,
+		batch: CoreDeviceTransferBatch,
+	) -> Result<(), HostRejection> {
+		Ok(self.runtime.apply_device_transfer_data(batch).await?)
+	}
+
+	/// How many NFT moves are not final yet, including those not sent yet. A
+	/// device transfer does not carry them, so warn the user before it starts.
+	pub async fn nft_moves_in_flight(&self) -> Result<u32, HostRejection> {
+		Ok(self.runtime.nft_moves_in_flight().await?)
+	}
+
 	/// Reports the core database's SQLite version, schema version and file
 	/// path.
 	pub async fn core_database_status(
@@ -1134,6 +1173,16 @@ impl NativeTrUApiHostRuntime {
 			data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
 		}
 		.encode()
+	}
+
+	/// Reports whether this phone is the user's active installation. Call it
+	/// each time the status differs from the last one reported, starting from
+	/// [`HostRuntimeConfig::installation_status`].
+	///
+	/// NFT purses work only while this phone is active. When it becomes active
+	/// again, the core scans the user's other installations again.
+	pub fn notify_installation_status_changed(&self, status: InstallationStatus) {
+		self.installation_status.report(status);
 	}
 
 	/// Notify the shared chain adapter of one JSON-RPC response.

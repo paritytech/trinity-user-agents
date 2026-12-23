@@ -92,7 +92,7 @@ async fn runtime(network: &Stack, state: &Path) -> Result<HostRuntime<SigningHos
 		Spawner::new(tokio::runtime::Handle::current()),
 	);
 	runtime.set_core_db(db);
-	runtime.start_core_services();
+	runtime.start_core_services().await;
 	Ok(runtime)
 }
 
