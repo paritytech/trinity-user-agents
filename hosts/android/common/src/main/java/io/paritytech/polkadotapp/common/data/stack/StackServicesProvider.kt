@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.common.data.stack
 
+import uniffi.truapi.ChainFacts
 import uniffi.truapi.StackServices
 
 /**
@@ -12,9 +13,8 @@ interface StackServicesProvider {
     suspend fun services(): Result<StackServices>
 
     /**
-     * [config], the app's own chain list, with the stack's chains written in from this launch's services, and the
-     * payment asset as the core last read it from those chains. Unchanged when the services could not be read. Fails
-     * when [config] is not a list of chains.
+     * What the core last read of this launch's stack chains from the chains themselves, such as the payment asset, by
+     * chain id. Fails when the services or the core database could not be read.
      */
-    suspend fun chainConfig(config: String): String
+    suspend fun chainFacts(): Result<Map<String, ChainFacts>>
 }

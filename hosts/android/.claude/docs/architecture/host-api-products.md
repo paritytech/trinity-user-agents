@@ -217,17 +217,15 @@ The bridge passes each status to `StackNotices`, which asks the core's
 Release and Safetynet builds make the tracker for users, the other builds for
 testers, who also see a stack that has shut down, chains out of service and a
 fault in the stack. The app builds `StackNotices` on the main thread at start,
-so it makes the tracker, which loads the core, only when the first status
-arrives off the main thread. One `StackNotices` serves the whole process, so a
+so it makes the tracker only when the first status arrives off the main thread. One `StackNotices` serves the whole process, so a
 notice the user closed stays closed until the app is started again.
 
 The app's dotNS TLD is the bundled stack's: `BundledStackTldProvider`, which
 `ProductsModule` binds as the `DotNsTldProvider`, reads it from the
 `networkSuffix()` of the `Stack` it opens, the TLD's bytes, and reads no chain.
-It opens the stack, which loads the core, on the first read rather than when
-the app builds its initializers on the main thread at start, and `getTld()`
-opens it on the IO dispatcher, since those initializers read the TLD from
-coroutines on the main thread. The core refuses any copy of the stack that
+It opens the stack on the first read, and `getTld()` opens it on the IO
+dispatcher, since the app's initializers read the TLD from coroutines on the
+main thread. The core refuses any copy of the stack that
 changes the TLD, so it stays the same for as long as the build is installed,
 and the wallet derives its reserved identities under the TLD the core runs. A
 build whose stack does not open has no TLD.
@@ -250,10 +248,13 @@ services before it opens the first screen, and a launch without them stays on
 the splash with the services failure message.
 
 The wallet's chains come from the same services. `RemoteConfigChainFetcher`
-passes the Remote Config chain list through `StackServices.chainConfig`, so the
-stack's relay, Asset Hub, People and Bulletin entries take their genesis hash,
-nodes, parent and HOP nodes from the stack and keep their name, icon and assets
-from Remote Config. Once the list parses, `ChainSyncService` has
+lists the stack's chains and no others, each with the genesis hash, nodes,
+parent and HOP nodes the stack gives. The Remote Config entry under a chain's id
+gives its name, address prefix, assets and block explorers; a chain without one
+is named after its role and gets the build's default prefix and native token.
+`KnownChains`, the ids features look People, Asset Hub and Bulletin up under,
+comes from the bundled build config through `BundledStack.chainId`, so the two
+agree on any stack. Once the list parses, `ChainSyncService` has
 `StackChainCaches` ask the core's `staleChainCaches` which stack chains'
 `cacheKey` moved from the record the app stored. For a chain whose key moved or
 was never stored, it drops the chain's `chain_runtimes` row and its rows in the
@@ -279,8 +280,7 @@ host would promise a chain `chainConnect` then refuses.
 stack's chains at their `wss` nodes, which replace the registry's for the same
 genesis. After the stack moves, the registry lists the chains the database kept
 from the last launch until the chain sync writes the stack's, which can land
-after the snapshot; it also leaves out a stack chain Remote Config has no entry
-for. On a fresh install the snapshot waits for the chain sync, because the
+after the snapshot. On a fresh install the snapshot waits for the chain sync, because the
 registry lists no chain before it. `TrUAPIChainDirectoryTest` covers it.
 
 ### Storage

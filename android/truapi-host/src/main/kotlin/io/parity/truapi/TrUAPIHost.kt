@@ -1286,12 +1286,11 @@ interface StackHostBridge {
     fun stackChanged(status: StackStatus)
 
     /**
-     * Called when the chain config that `StackServices.chainConfig(config, databaseDirectory)` writes changes, as when
-     * the core first reads the payment asset from its chains. Take it again, even while a sync that took it earlier is
-     * still running. Called on a core thread, so return promptly. A host that writes no chain config has nothing to
-     * take again.
+     * Called when the result of `StackServices.chainFacts(databaseDirectory)` changes, as when the core first reads
+     * the payment asset from its chains. Take the facts again, even while a sync that took them earlier is still
+     * running. Called on a core thread, so return promptly. A host that uses no chain facts has nothing to take again.
      */
-    fun chainConfigChanged() {}
+    fun chainFactsChanged() {}
 }
 
 /** Fetches the stack's descriptor with [HttpURLConnection][java.net.HttpURLConnection] and passes each status to [bridge]. */
@@ -1304,8 +1303,8 @@ internal class StackCallbackAdapter(private val bridge: StackHostBridge) : Nativ
         runCatching { bridge.stackChanged(status) }
     }
 
-    override fun chainConfigChanged() {
-        runCatching { bridge.chainConfigChanged() }
+    override fun chainFactsChanged() {
+        runCatching { bridge.chainFactsChanged() }
     }
 }
 

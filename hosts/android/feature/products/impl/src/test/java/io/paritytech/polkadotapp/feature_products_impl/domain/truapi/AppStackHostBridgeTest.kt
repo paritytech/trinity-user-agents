@@ -28,11 +28,11 @@ class AppStackHostBridgeTest {
         assertEquals(StackNotice.ChainsOutOfService(listOf("Hub Chain")), notices.shown.value)
     }
 
-    // The chain sync takes the chain config again only when it hears of the change, or the wallet keeps the payment
+    // The chain sync takes the chain facts again only when it hears of the change, or the wallet keeps the payment
     // asset Remote Config lists until the next launch.
     @Test
-    fun `a changed chain config reaches the chain sync`() {
-        bridge.chainConfigChanged()
+    fun `changed chain facts reach the chain sync`() {
+        bridge.chainFactsChanged()
 
         verify(exactly = 1) { chainSync.requestSync() }
     }

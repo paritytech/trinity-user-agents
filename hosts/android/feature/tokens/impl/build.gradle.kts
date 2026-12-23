@@ -13,10 +13,12 @@ android {
 dependencies {
     api(project(":feature:tokens:api"))
 
+    implementation(project(":bindings:truapi-host"))
     implementation(project(":tools:remoteconfig:api"))
 
     implementation(libs.hilt.lifecycle.viewmodel.compose)
     implementation(libs.androidx.fragment.ktx)
 
     testImplementation(project(":test-shared"))
+    testImplementation(libs.mockk)
 }

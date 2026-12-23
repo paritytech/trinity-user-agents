@@ -8,8 +8,8 @@ import uniffi.truapi.StackStatus
 import javax.inject.Inject
 
 /**
- * Passes each status of the stack the core runs to the stack banner. Tells the chain sync when the stack's chain config
- * changes.
+ * Passes each status of the stack the core runs to the stack banner. Tells the chain sync when what the
+ * core read of the stack's chains changes.
  */
 class AppStackHostBridge @Inject constructor(
     private val notices: StackNotices,
@@ -19,7 +19,7 @@ class AppStackHostBridge @Inject constructor(
         runCatching { notices.update(status) }.logFailure("truapi: the stack banner could not take the stack's status")
     }
 
-    override fun chainConfigChanged() {
+    override fun chainFactsChanged() {
         chainSync.requestSync()
     }
 }

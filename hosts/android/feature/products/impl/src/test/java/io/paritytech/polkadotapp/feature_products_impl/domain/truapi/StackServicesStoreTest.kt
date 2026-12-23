@@ -18,6 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import timber.log.Timber
+import uniffi.truapi.ChainFacts
 import uniffi.truapi.StackServices
 import java.io.File
 import java.util.concurrent.Executors
@@ -127,27 +128,17 @@ class StackServicesStoreTest {
         assertEquals(IO_THREAD, readOn)
     }
 
-    // The core keeps what it read of the payment asset in its database, so a chain config written from anywhere else
-    // would keep the asset as Remote Config lists it for the whole launch.
+    // The core keeps what it read of the chains in its own database, and the chain sync asks for it from a shared
+    // thread. Read from anywhere else, the payment asset would stay as Remote Config lists it.
     @Test
-    fun `a chain config takes the payment asset from the core database`() = runTest {
-        val launched = mockk<StackServices> {
-            every { chainConfig(any(), any()) } answers { "${firstArg<String>()} with the asset kept in ${secondArg<String>()}" }
-        }
-        val store = StackServicesStore(read = { launched }, inPlace, databaseDirectory = { "/core-database" })
-
-        assertEquals("[] with the asset kept in /core-database", store.chainConfig("[]"))
-    }
-
-    // A chain config opens the core database, and the chain sync asks for it from a shared thread.
-    @Test
-    fun `a chain config is written on the IO dispatcher`() = runTest {
+    fun `the chain facts are read from the core database on the IO dispatcher`() = runTest {
         val ioDispatcher = Executors.newSingleThreadExecutor { Thread(it, IO_THREAD) }.asCoroutineDispatcher()
-        var writtenOn: String? = null
+        val reads = mutableListOf<Pair<String, String>>()
+        val facts = mapOf("people" to ChainFacts(paymentAsset = null))
         val launched = mockk<StackServices> {
-            every { chainConfig(any(), any()) } answers {
-                writtenOn = Thread.currentThread().name
-                "[]"
+            every { chainFacts(any()) } answers {
+                reads += lastArg<String>() to Thread.currentThread().name
+                facts
             }
         }
         val store = StackServicesStore(
@@ -156,21 +147,9 @@ class StackServicesStoreTest {
             databaseDirectory = { "/core-database" },
         )
 
-        ioDispatcher.use { store.chainConfig("[]") }
+        val read = ioDispatcher.use { store.chainFacts() }
 
-        assertEquals(IO_THREAD, writtenOn)
-    }
-
-    // An app that cannot read its stack services still syncs the chains Remote Config lists.
-    @Test
-    fun `without services the chain config stays as Remote Config has it`() = runTest {
-        val store = StackServicesStore(
-            read = { throw IllegalStateException("no stack") },
-            inPlace,
-            databaseDirectory = { "/core-database" },
-        )
-
-        assertEquals("[]", store.chainConfig("[]"))
+        assertEquals(Pair(Result.success(facts), listOf("/core-database" to IO_THREAD)), Pair(read, reads.toList()))
     }
 
     // On a fresh install the app runs on the stack this build ships, which must name every service the app calls, as
@@ -182,6 +161,19 @@ class StackServicesStoreTest {
         val unusable = listOf(services.dub, services.turn, services.ipfsGateway).filter { it.toHttpUrlOrNull() == null }
 
         assertEquals(emptyList<String>(), unusable)
+    }
+
+    // The features look a chain up under the id the chain sync keeps it under. If the two differed, the feature would
+    // wait for a chain that never comes.
+    @Test
+    fun `the features' chain ids are those of the stack's chains`() {
+        val stackChainIds = TrUAPIStack.launchServices(context()).chains.associate { it.role to it.chainId }
+
+        val featureChainIds = with(TrUAPIStack.knownChains(context())) {
+            mapOf("People" to people, "AssetHub" to assetHub, "Bulletin" to bulletIn)
+        }
+
+        assertEquals(stackChainIds.filterKeys { it in featureChainIds }, featureChainIds)
     }
 
     private fun context(): Context = mockk {

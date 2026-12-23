@@ -94,23 +94,23 @@ class ChainRegistry @Inject constructor(
     suspend fun getConnection(chainId: ChainId): ChainConnection {
         requireConnectionStateAtLeast(chainId, ConnectionState.LIGHT_SYNC)
 
-        return connectionPool.getConnection(chainId.removeHexPrefix())
+        return connectionPool.getConnection(chainId.registryKey())
     }
 
     suspend fun getConnectionOrNull(chainId: ChainId): ChainConnection? {
         requireConnectionStateAtLeast(chainId, ConnectionState.LIGHT_SYNC)
 
-        return connectionPool.getConnectionOrNull(chainId.removeHexPrefix())
+        return connectionPool.getConnectionOrNull(chainId.registryKey())
     }
 
     suspend fun getRuntimeProvider(chainId: ChainId): RuntimeProvider {
         requireConnectionStateAtLeast(chainId, ConnectionState.FULL_SYNC)
 
-        return runtimeProviderPool.getRuntimeProvider(chainId.removeHexPrefix())
+        return runtimeProviderPool.getRuntimeProvider(chainId.registryKey())
     }
 
     suspend fun getChain(chainId: ChainId): Chain {
-        return chainsById.first().getValue(chainId.removeHexPrefix())
+        return chainsById.first().getValue(chainId.registryKey())
     }
 
     suspend fun peopleChain() = getChain(knownChains.people)
@@ -219,12 +219,12 @@ suspend fun ChainRegistry.getChainIdByGenesisHashOrThrow(genesisHash: GenesisHas
 }
 
 suspend fun ChainRegistry.getChainOrNull(chainId: ChainId): Chain? {
-    return chainsById.first()[chainId.removeHexPrefix()]
+    return chainsById.first()[chainId.registryKey()]
 }
 
 suspend fun ChainRegistry.awaitChain(chainId: ChainId): Chain {
     return chainsById
-        .mapNotNull { it[chainId.removeHexPrefix()] }
+        .mapNotNull { it[chainId.registryKey()] }
         .first()
 }
 

@@ -34,8 +34,8 @@ class ChainSyncService @Inject constructor(
     private val syncRequests = Channel<Unit>(Channel.CONFLATED)
 
     /**
-     * Asks for one more sync, as when the chain config the stack writes changes. A sync that is running may have read
-     * the config before the change, so the new one starts once that sync ends, and requests made meanwhile share it.
+     * Asks for one more sync, as when what the core read of the stack's chains changes. A sync that is running may have
+     * read it before the change, so the new one starts once that sync ends, and requests made meanwhile share it.
      */
     fun requestSync() {
         syncRequests.trySend(Unit)

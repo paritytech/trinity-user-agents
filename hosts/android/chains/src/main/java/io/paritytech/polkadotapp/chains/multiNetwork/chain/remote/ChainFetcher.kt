@@ -1,12 +1,16 @@
 package io.paritytech.polkadotapp.chains.multiNetwork.chain.remote
 
 import com.google.gson.Gson
+import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainAssetRemote
+import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainNodeRemote
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainRemote
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.utils.fromJson
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import javax.inject.Inject
+import uniffi.truapi.HeldAsset
+import uniffi.truapi.HostChain
 
 interface ChainFetcher {
     suspend fun getChains(): List<ChainRemote>
@@ -15,16 +19,21 @@ interface ChainFetcher {
 private const val CONFIG_CHAINS_KEY = "chains_v2"
 private const val CONFIG_CHAINS_KEY_PRODUCTION = "chains"
 
+private const val NATIVE_ASSET_ID = 0
+private const val NATIVE_PRECISION = 10
+private const val GENERIC_ADDRESS_PREFIX = 42
+
 /**
- * Remote Config's chain list with each stack chain's entry filled in from the Trinity stack, so the wallet reaches a
- * chain on the same nodes the core uses, and with the payment asset as the core read it from the stack's chains.
- * Without stack services the list stays as Remote Config holds it.
+ * The chains of the Trinity stack the app launched on, so the wallet reaches each one on the nodes the core uses. The
+ * entry Remote Config has under a chain's id says how the chain looks, such as its name, address prefix and assets. A
+ * chain without an entry gets this build's defaults. The payment asset is as the core read it from the chain itself.
+ * Entries for chains outside the stack are left out.
  */
 class RemoteConfigChainFetcher @Inject constructor(
     private val remoteConfigService: RemoteConfigService,
     private val stackServices: StackServicesProvider,
     private val gson: Gson,
-    environment: TestnetEnvironment
+    private val environment: TestnetEnvironment
 ) : ChainFetcher {
     private val chainsKey = when (environment) {
         TestnetEnvironment.PRODUCTION -> CONFIG_CHAINS_KEY_PRODUCTION
@@ -32,19 +41,91 @@ class RemoteConfigChainFetcher @Inject constructor(
     }
 
     override suspend fun getChains(): List<ChainRemote> {
-        val chainsConfig = getChainsRemote(chainsKey)
-            ?: throw Throwable("Cannot fetch chains from Remote Config")
-        return getChains(stackServices.chainConfig(chainsConfig))
+        val services = stackServices.services()
+            .getOrElse { throw IllegalStateException("Cannot read the stack's services", it) }
+        val entries = remoteEntries().associateBy { it.chainId }
+        val facts = stackServices.chainFacts()
+            .getOrElse { throw IllegalStateException("Cannot read the stack's chain facts", it) }
+        val relayId = services.chains.find { it.role == RELAY_ROLE }?.chainId
+
+        return services.chains.map { chain ->
+            val entry = entries[chain.chainId] ?: defaultEntry(chain)
+            entry.copy(
+                genesisHash = chain.genesisHash.toHexString(),
+                assets = entry.assets.describing(facts[chain.chainId]?.paymentAsset),
+                nodes = chain.rpc.map { url -> ChainNodeRemote(url = url, name = url) },
+                // Each app starts at a random node, so the apps on a stack spread over them.
+                nodeSelectionStrategy = "uniform",
+                parentId = relayId.takeIf { it != chain.chainId },
+                // The app looks for the HOP nodes on the Bulletin chain.
+                externalApi = services.hopNodes
+                    .takeIf { chain.role == BULLETIN_ROLE && it.isNotEmpty() }
+                    ?.let { hopNodes -> mapOf("hop" to hopNodes) },
+            )
+        }
     }
 
-    private suspend fun getChainsRemote(key: String) =
-        remoteConfigService.getSyncedString(key).getOrNull()
+    // Remote Config gives an empty string for a key it does not have. That fails the read, so the sync keeps the names
+    // and assets the app has rather than replace them with defaults.
+    private suspend fun remoteEntries(): List<ChainRemote> {
+        val config = remoteConfigService.getSyncedString(chainsKey)
+            .getOrElse { throw IllegalStateException("Cannot fetch chains from Remote Config", it) }
+        check(config.isNotBlank()) { "Remote Config has no $chainsKey" }
 
-    private fun getChains(config: String): List<ChainRemote> {
         return try {
             gson.fromJson<List<ChainRemote>>(config)
         } catch (e: Exception) {
-            throw Throwable("Cannot parse chains from Remote Config", e)
+            throw IllegalStateException("Cannot parse chains from Remote Config", e)
         }
     }
+
+    private fun defaultEntry(chain: HostChain): ChainRemote {
+        val isProduction = environment == TestnetEnvironment.PRODUCTION
+        val native = ChainAssetRemote(
+            assetId = NATIVE_ASSET_ID,
+            symbol = if (isProduction) "DOT" else "PAS",
+            precision = NATIVE_PRECISION,
+            priceId = null,
+            name = null,
+            type = null,
+            typeExtras = null,
+        )
+        return ChainRemote(
+            chainId = chain.chainId,
+            genesisHash = null,
+            name = chain.role,
+            assets = listOf(native),
+            nodes = emptyList(),
+            nodeSelectionStrategy = null,
+            explorers = null,
+            externalApi = null,
+            addressPrefix = if (isProduction) 0 else GENERIC_ADDRESS_PREFIX,
+            types = null,
+            options = null,
+            parentId = null,
+            additional = null,
+        )
+    }
+
+    private companion object {
+        const val RELAY_ROLE = "Relay"
+        const val BULLETIN_ROLE = "Bulletin"
+    }
+}
+
+/** These assets, with [held] as its chain describes it, under the name and price the entry gives it. */
+private fun List<ChainAssetRemote>.describing(held: HeldAsset?): List<ChainAssetRemote> {
+    if (held == null) return this
+    val assetId = held.assetId.toInt()
+    val entry = find { it.assetId == assetId }
+
+    return filter { it.assetId != assetId } + ChainAssetRemote(
+        assetId = assetId,
+        symbol = held.token.symbol,
+        precision = held.token.decimals.toInt(),
+        priceId = entry?.priceId,
+        name = entry?.name,
+        type = "statemine",
+        typeExtras = mapOf("assetId" to held.key, "palletName" to held.pallet, "isSufficient" to held.isSufficient),
+    )
 }

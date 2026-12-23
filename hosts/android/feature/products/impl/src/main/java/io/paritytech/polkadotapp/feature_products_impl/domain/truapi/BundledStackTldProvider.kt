@@ -13,9 +13,8 @@ import javax.inject.Singleton
  * Serves the TLD of [stack], the Trinity stack the build bundles, or none when it could not be opened. The stack
  * gives it as its network suffix, the TLD's bytes.
  *
- * Opening the stack loads the core, so it waits for the first read, and [getTld] opens it on the IO dispatcher: the
- * app builds this provider on the main thread at start, and its initializers read the TLD from coroutines on the
- * main thread.
+ * Opening the stack loads the core, so it waits for the first read, and [getTld] opens it on the IO dispatcher, since
+ * the app's initializers read the TLD from coroutines on the main thread.
  */
 @Singleton
 class BundledStackTldProvider @Inject constructor(

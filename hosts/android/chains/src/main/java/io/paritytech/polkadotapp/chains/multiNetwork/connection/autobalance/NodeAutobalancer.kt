@@ -36,6 +36,7 @@ class NodeAutobalancer @Inject constructor(
                     Timber.w("No wss nodes available for chain $chainId")
 
                     emit(null)
+                    return@transform
                 }
 
                 val nodeIterator = strategy.generateNodeSequence(wssNodes).iterator()
