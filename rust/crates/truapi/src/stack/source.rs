@@ -236,13 +236,21 @@ pub struct StackStatus {
 	/// Asset Hub, People or Bulletin chain, the network, the generation, or one
 	/// of the host's [`StackServices`](super::StackServices). It runs that copy
 	/// from its next start, so build the runtime and read the host's services
-	/// again to follow it. A native host also gets it when its
-	/// `launch_services` differ from the running copy's: from the first status,
-	/// or once the core stores a newer copy that changes their chains or
-	/// payment asset. The core runs such a copy at once when it only moves a
-	/// chain's endpoints, adds, drops or restarts a chain other than those four,
-	/// or changes the payment asset. A copy that changes a field the first copy
-	/// pins, such as the TLD, never sets it: the core refuses that copy.
+	/// again to follow it.
+	///
+	/// The core runs any other copy at once, such as one that moves a chain's
+	/// endpoints, adds, drops or restarts a chain other than those four, or
+	/// changes the payment asset. A native host keeps its `launch_services`
+	/// until it restarts, so it also gets this once such a copy drops or
+	/// restarts one of their chains, lists none of the endpoints the host
+	/// launched with for it, or changes the payment asset. It gets it from the
+	/// first status when its `launch_services` are already that far from the
+	/// running copy's, or name another service. Any other change to the chains,
+	/// such as an endpoint added or reordered, reaches the host at its next
+	/// start.
+	///
+	/// A copy that changes a field the first copy pins, such as the TLD, never
+	/// sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -476,13 +484,14 @@ impl StackSource {
 	}
 
 	/// Tells the source the host runs on `launch_services` until it restarts.
-	/// From then on [`StackStatus::restart_required`] is set while the next
-	/// start's copy gives others.
+	/// From then on [`StackStatus::restart_required`] is set while they no
+	/// longer [serve](StackServices::still_serves) the host on the next start's
+	/// copy.
 	///
 	/// Fails as [`Self::launch_services`] does.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn hold_host_to(&mut self, launch_services: StackServices) -> Result<(), StackError> {
-		self.host_must_restart = self.launch_services()? != launch_services;
+		self.host_must_restart = !self.launch_services()?.still_serves(&launch_services);
 		self.host_launched_with = Some(launch_services);
 		Ok(())
 	}
@@ -502,7 +511,7 @@ impl StackSource {
 			let running = self.launch_services().expect(
 				"the core switches only to a copy that names the services the copy it held the host to did",
 			);
-			self.host_must_restart = running != *launched;
+			self.host_must_restart = !running.still_serves(launched);
 		}
 	}
 

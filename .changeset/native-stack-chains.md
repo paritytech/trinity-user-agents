@@ -12,8 +12,9 @@ the build config's `chainIds` for that role, or else is the stack's id and the r
 the host has no key for them, and gives the record to store once it has. `BundledStack.chainId(role)` gives the id of
 a role's chain without reading the launch services.
 
-A native host that passed `launchServices` gets `restartRequired` once the core stores a copy whose chains differ from
-the ones the host launched with. That includes a copy the core itself runs at once, such as one that only moves a
-chain's endpoints. `truapi-host stack bundle --skip-same-projection` rewrites the bundled copy when a published copy
+A native host that passed `launchServices` gets `restartRequired` once the core stores a copy that drops or restarts a
+chain the host launched with, or lists none of the endpoints the host launched with for it. That includes a copy the
+core itself runs at once. Any other change to the chains, such as an endpoint added or reordered, reaches the host at
+its next start. `truapi-host stack bundle --skip-same-projection` rewrites the bundled copy when a published copy
 moves any chain's endpoints, the relay's included, or the HOP nodes, so a fresh install launches with the ones the stack
 serves.

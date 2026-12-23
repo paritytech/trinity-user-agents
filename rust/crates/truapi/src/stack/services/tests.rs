@@ -178,3 +178,60 @@ fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 		})
 	);
 }
+
+/// A restart interrupts the user, so a host is asked for one only when
+/// something it launched with stops working. An endpoint added or dropped
+/// beside one that stays, or a chain the host never knew, waits for its next
+/// start.
+#[test]
+fn a_host_keeps_what_it_launched_with_until_part_of_it_stops_working() {
+	let mut launched = StackServices::try_from(&held(|_| {}, &bundled()))
+		.expect("the bundled copy names every service");
+	launched.chains[0].rpc = vec!["wss://one.invalid".to_owned(), "wss://two.invalid".to_owned()];
+	let after = |edit: fn(&mut StackServices)| {
+		let mut now = launched.clone();
+		edit(&mut now);
+		now.still_serves(&launched)
+	};
+
+	assert_eq!(
+		[
+			("nothing changed", after(|_| {})),
+			("endpoints reordered", after(|now| now.chains[0].rpc.reverse())),
+			(
+				"one endpoint replaced",
+				after(|now| now.chains[0].rpc[0] = "wss://three.invalid".to_owned()),
+			),
+			(
+				"a chain added",
+				after(|now| {
+					let mut added = now.chains[0].clone();
+					added.chain_id = "another".to_owned();
+					now.chains.insert(0, added);
+				}),
+			),
+			(
+				"no launch endpoint left",
+				after(|now| now.chains[0].rpc = vec!["wss://three.invalid".to_owned()]),
+			),
+			("a chain restarted", after(|now| now.chains[0].cache_key.push('2'))),
+			(
+				"a chain dropped",
+				after(|now| {
+					now.chains.remove(0);
+				}),
+			),
+			("another DUB", after(|now| now.dub = "https://dub.other.invalid/".to_owned())),
+		],
+		[
+			("nothing changed", true),
+			("endpoints reordered", true),
+			("one endpoint replaced", true),
+			("a chain added", true),
+			("no launch endpoint left", false),
+			("a chain restarted", false),
+			("a chain dropped", false),
+			("another DUB", false),
+		]
+	);
+}
