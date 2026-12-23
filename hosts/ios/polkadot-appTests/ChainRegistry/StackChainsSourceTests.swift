@@ -47,6 +47,21 @@ struct StackChainsSourceTests {
         #expect(chains == [Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)])
     }
 
+    /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's
+    /// chains from it. A fresh install would have none and stop at launch.
+    @Test
+    func anEntryThatCannotBeReadIsSkipped() async throws {
+        let people = ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "Polkadot People")
+        let remoteConfig = MockRemoteConfigManager()
+        remoteConfig.chainConfigToReturn = try Data(#"[{"chainId":"hydration"},"#.utf8)
+            + JSONEncoder().encode(people) + Data("]".utf8)
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
+
+        let chains = try await source.chains()
+
+        #expect(chains.map(\.name) == ["Polkadot People"])
+    }
+
     /// An entry of another network gives the chain that network's assets and address prefix, which only the log shows.
     /// The chain is still listed, since a testnet wipe changes the genesis hash too.
     @Test

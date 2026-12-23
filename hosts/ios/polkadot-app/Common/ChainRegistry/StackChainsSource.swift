@@ -32,7 +32,7 @@ final class StackChainsSource: StackChainsSourceProtocol {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
-        let entries = try JSONDecoder().decode([RemoteChainModel].self, from: remoteConfig.syncedChainConfig())
+        let entries = try readableEntries()
         let chains = services.chains.map { chain in
             let entry = entries.first { $0.chainId == chain.chainId }
             warnIfEntryIsOfAnotherChain(entry, than: chain)
@@ -43,6 +43,21 @@ final class StackChainsSource: StackChainsSourceProtocol {
         // fail the read when the drop fails.
         try await chainCaches.dropCaches(ofChainsIn: services.chains)
         return chains
+    }
+
+    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, which leaves only its
+    /// own chain without looks.
+    private func readableEntries() throws -> [RemoteChainModel] {
+        let entries = try JSONDecoder().decode([ChainEntry].self, from: remoteConfig.syncedChainConfig())
+        return entries.compactMap { entry in
+            switch entry.chain {
+            case let .success(chain):
+                return chain
+            case let .failure(error):
+                logger.warning("[ChainSync] Skipping an entry of Remote Config's chain list: \(error)")
+                return nil
+            }
+        }
     }
 
     /// Only a warning, because after a testnet wipe the entry still has the old genesis hash and its looks are right.
@@ -59,6 +74,15 @@ final class StackChainsSource: StackChainsSourceProtocol {
 
 enum StackChainsSourceError: Error {
     case noStackServices
+}
+
+/// An entry of Remote Config's chain list, or why the app cannot read it.
+private struct ChainEntry: Decodable {
+    let chain: Result<RemoteChainModel, Error>
+
+    init(from decoder: Decoder) {
+        chain = Result { try RemoteChainModel(from: decoder) }
+    }
 }
 
 private extension StackServices {
