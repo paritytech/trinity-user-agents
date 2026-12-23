@@ -1,6 +1,7 @@
-//! Host build configs, as `stack verify --config` checks them: [`read`] reads
-//! a `*.build.json` file with the core's reader, and [`check`] checks it
-//! against its descriptor copy.
+//! Host build configs, for `stack verify --config` and `stack chain-facts`:
+//! [`read`] reads a `*.build.json` file with the core's reader,
+//! [`launch_services`] gives what an app built with it launches with, and
+//! [`check`] checks it against its descriptor copy.
 
 use std::path::Path;
 

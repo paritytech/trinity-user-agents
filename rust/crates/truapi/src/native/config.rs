@@ -271,9 +271,8 @@ impl StackServices {
 	/// Blocks while it opens and reads the database. When it cannot, or the
 	/// host has no `database_directory`, every fact comes from `bundled`, if
 	/// that is of this stack and describes its payment asset. If it is not, the
-	/// call fails with `DatabaseUnavailable`, or without a directory with
-	/// `Invalid`. It also fails with `Invalid` when `bundled` is not such a
-	/// file.
+	/// call fails with `DatabaseUnavailable`. It fails with `Invalid` when
+	/// `bundled` does not parse, whether or not the database opens.
 	///
 	/// [`HostChain::chain_id`]: crate::stack::HostChain::chain_id
 	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
@@ -297,8 +296,8 @@ impl StackServices {
 		};
 		let known = match database_directory {
 			Some(directory) => read(directory),
-			None => Err(NativeRuntimeConfigError::Invalid {
-				reason: "the host has no core database".to_owned(),
+			None => Err(NativeRuntimeConfigError::DatabaseUnavailable {
+				reason: "the host has no directory for it".to_owned(),
 			}),
 		};
 		match (known, bundled) {
@@ -394,11 +393,12 @@ pub enum NativeRuntimeConfigError {
 		/// Why the runtime failed to start.
 		reason: String,
 	},
-	/// The core database in `database_directory` could not be opened, or what
-	/// the core keeps in it could not be read.
+	/// The core database in `database_directory` could not be opened, what the
+	/// core keeps in it could not be read, or the host has no such directory.
 	#[error("core database unavailable: {reason}")]
 	DatabaseUnavailable {
-		/// What could not be opened or read, and why.
+		/// What could not be opened or read, and why, or that there is no
+		/// directory.
 		reason: String,
 	},
 	/// The imported stack has no stored copy the core can run. The host calls
