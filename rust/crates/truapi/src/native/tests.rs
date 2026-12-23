@@ -25,7 +25,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, assets_key},
+	test_support::{AssetMetadata, asset_metadata_key},
 };
 
 use super::{
@@ -2947,7 +2947,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	let mut asset_hub = crate::chain::Node::new(3, 5);
 	asset_hub.metadata = ASSET_HUB_METADATA;
 	asset_hub.store_at_every_block(
-		assets_key("Metadata", &asset.id.encode()),
+		asset_metadata_key(asset.id),
 		AssetMetadata {
 			deposit: 0,
 			name: b"Digital Dollar".to_vec(),

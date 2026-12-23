@@ -13,7 +13,7 @@ use crate::{
 	chain_runtime::{ChainRuntime, RuntimeFailure},
 	stack::fixtures,
 	store::open_memory_core_db,
-	test_support::{AssetMetadata, asset_hub_fixture_metadata, assets_key},
+	test_support::{AssetMetadata, asset_hub_fixture_metadata, asset_metadata_key},
 	time::{RecordingTimer, Timer},
 };
 
@@ -136,7 +136,7 @@ impl WatchedStorage for AssetHub {
 		at: H256,
 		keys: Vec<Vec<u8>>,
 	) -> Result<StorageSnapshot, RuntimeFailure> {
-		let pusd = assets_key("Metadata", &50_000_413_u32.encode());
+		let pusd = asset_metadata_key(50_000_413);
 		let value = keys
 			.into_iter()
 			.map(|key| self.metadata.clone().filter(|_| genesis.0 == ASSET_HUB && key == pusd))
