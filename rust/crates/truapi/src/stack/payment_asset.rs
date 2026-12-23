@@ -19,39 +19,33 @@ const PAYMENT_ROLE: &str = "payment";
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct PaymentAsset {
-	/// The copy a host's own features pay in, on the chain that runs Coinage.
-	pub paid: KeptAsset,
-	/// The asset on the chain that issues it.
-	pub issued: KeptAsset,
+	/// The id of the chain that runs Coinage, which holds the copy a host pays
+	/// in, as [`HostChain::chain_id`] gives it.
+	pub chain_id: String,
+	/// The id a host keeps that copy under among the chain's assets, as the
+	/// build config's `paymentAssetIds` gives it.
+	pub asset_id: u32,
+	/// The id of the chain that issues the asset, as [`HostChain::chain_id`]
+	/// gives it.
+	pub issuer_chain_id: String,
+	/// The para id of the chain that issues it, which the asset's location
+	/// names.
+	pub issuer_para_id: u32,
 	/// The pallet that issues it, such as `Assets`.
 	pub pallet: String,
 	/// Its id in that pallet.
 	pub id: u32,
-	/// The para id of the chain that issues it, which the asset's location
-	/// names.
-	pub issuer_para_id: u32,
-}
-
-/// Where a host keeps an asset.
-#[derive(Clone, PartialEq)]
-#[cfg_attr(test, derive(Debug))]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct KeptAsset {
-	/// The chain's id, as [`HostChain::chain_id`] gives it.
-	pub chain_id: String,
-	/// The asset's id among that chain's assets, as the build config's
-	/// `paymentAssetIds` gives it.
-	pub asset_id: u32,
 }
 
 impl PaymentAsset {
 	/// The payment asset of `descriptor`, whose chains a host keeps as
 	/// `chains`, paid in on the chain with role `coinage_chain`, and kept
-	/// under the ids `asset_ids` gives by chain role.
+	/// under the id `asset_ids` gives for that role.
 	///
 	/// `None` when the descriptor names no payment asset, when Coinage runs on
-	/// the chain that issues it, when `chains` or `asset_ids` lacks either
-	/// chain, or when the chain that issues it names no para id.
+	/// the chain that issues it, when `chains` lacks either chain, when
+	/// `asset_ids` lacks `coinage_chain`, or when the chain that issues it
+	/// names no para id.
 	pub fn of_stack(
 		descriptor: &Descriptor,
 		chains: &[HostChain],
@@ -62,16 +56,17 @@ impl PaymentAsset {
 		if asset.chain == coinage_chain {
 			return None;
 		}
-		let kept = |role: &str| {
+		let chain_id = |role: &str| {
 			let chain = chains.iter().find(|chain| chain.role == role)?;
-			Some(KeptAsset { chain_id: chain.chain_id.clone(), asset_id: *asset_ids.get(role)? })
+			Some(chain.chain_id.clone())
 		};
 		Some(Self {
-			paid: kept(coinage_chain)?,
-			issued: kept(&asset.chain)?,
+			chain_id: chain_id(coinage_chain)?,
+			asset_id: *asset_ids.get(coinage_chain)?,
+			issuer_chain_id: chain_id(&asset.chain)?,
+			issuer_para_id: descriptor.chain(&asset.chain)?.para_id?,
 			pallet: asset.pallet.clone(),
 			id: asset.id,
-			issuer_para_id: descriptor.chain(&asset.chain)?.para_id?,
 		})
 	}
 }

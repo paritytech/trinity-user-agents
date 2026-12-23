@@ -62,6 +62,16 @@ impl HostChain {
 	pub fn is_of_stack(&self, stack_id: &str) -> bool {
 		self.cache_key.strip_prefix(stack_id).is_some_and(|rest| rest.starts_with(':'))
 	}
+
+	/// Whether a host that launched with `launched` can keep it while this is
+	/// how the stack names the chain: it did not restart, and the stack still
+	/// lists one of the endpoints the host launched with.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn still_serves(&self, launched: &Self) -> bool {
+		self.chain_id == launched.chain_id &&
+			self.cache_key == launched.cache_key &&
+			self.rpc.iter().any(|endpoint| launched.rpc.contains(endpoint))
+	}
 }
 
 /// What a host drops from the data it cached from a stack's chains, and what

@@ -9,6 +9,7 @@ protocol UsernameOperationFactoryProtocol {
     func claimUsername(
         using request: RegisterUsernameParameters
     ) -> CompoundOperationWrapper<UsernameResponse>
+    func attester() -> CompoundOperationWrapper<UsernameAttester>
 }
 
 final class UsernameOperationFactory {
@@ -128,6 +129,14 @@ extension UsernameOperationFactory {
 }
 
 extension UsernameOperationFactory: UsernameOperationFactoryProtocol {
+    func attester() -> CompoundOperationWrapper<UsernameAttester> {
+        createJWTAuthorizedRequestWrapper(
+            endpoint: UsernameApi.V1.attester,
+            responseFactory: UsernameJsonResultFactory<UsernameAttester>(),
+            tokenProvider: tokenProvider
+        )
+    }
+
     func availableUsernameWrapper(for username: String) -> CompoundOperationWrapper<UsernameAvailableType> {
         let endpoint = UsernameApi.V1.available(username)
 

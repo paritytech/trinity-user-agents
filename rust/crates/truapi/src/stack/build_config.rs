@@ -108,8 +108,8 @@ impl AppIds {
 	/// The `assetId` the apps keep the payment asset under on a chain, from
 	/// the config's `paymentAssetIds`. None of them is
 	/// [`Self::NATIVE_ASSET_ID`].
-	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) needs one for
-	/// both of the asset's chains.
+	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) needs the one
+	/// for the chain that runs Coinage and reads no other.
 	pub fn payment_asset(&self) -> &BTreeMap<String, u32> {
 		&self.payment_asset
 	}
