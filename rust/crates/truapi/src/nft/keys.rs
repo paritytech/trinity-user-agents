@@ -25,6 +25,11 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 pub struct ItemIndex(pub u32);
 
+uniffi::custom_type!(ItemIndex, u32, {
+	lower: |index| index.0,
+	try_lift: |index| Ok(ItemIndex(index)),
+});
+
 /// Public key of one item. Its secret is derived again when it is needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Encode, Decode)]
 pub struct ItemKey(pub [u8; 32]);
@@ -36,7 +41,7 @@ impl From<ItemKey> for AccountId32 {
 }
 
 /// Where an item key sits in the derivation tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct ItemSlot {
 	/// Purse the key belongs to.
 	pub purse: PurseId,

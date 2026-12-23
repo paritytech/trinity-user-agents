@@ -123,8 +123,8 @@ impl StackHost for CliStackHost {
 		let url = self.pointer.url();
 		if status.restart_required {
 			tracing::warn!(
-				"a newer descriptor of the stack at {url} changes its chains; restart truapi-host \
-				 to run on it"
+				"a newer descriptor of the stack at {url} changes its chains or services; restart \
+				 truapi-host to run on it"
 			);
 		} else if let Some(moved) = self.moved_routes(&status.descriptor) {
 			tracing::warn!(

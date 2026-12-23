@@ -37,8 +37,8 @@ use truapi::{
 };
 
 use crate::{
-	nft::{AllocateItemsError, CreatePurseError, PurseId, UnknownPurse},
-	nft_purse::{self, CreateProductPurseError, ItemCount, NftPurses, PageSize},
+	nft::{AllocateItemsError, CreatePurseError, LedgerReadError, PurseId, UnknownPurse},
+	nft_purse::{self, CreateProductPurseError, ItemCount, NftPurses, OwnerLookupError, PageSize},
 	runtime::{AccountHolder, ProductConnection, ProductRuntimeHost, versioning::version},
 };
 
@@ -126,7 +126,7 @@ impl<H: AccountHolder> NftPurse for ProductRuntimeHost<H> {
 				self.require_session()?;
 				let purses = self.connection.nft_purses()?;
 				let creator = self.connection.product_id();
-				let cheques = purses.list_cheques(creator).await.map_err(host_failure)?;
+				let cheques = purses.list_cheques(creator).await.map_err(read_failure)?;
 				Ok(latest::HostNftPurseListChequesResponse { cheques })
 			})
 			.await
@@ -244,7 +244,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			let denied = latest::HostNftPurseListPursesError::Denied;
 			self.connection.require_remote_permission(grant, denied).await?;
 		}
-		let listed = purses.list_purses(&owner).await.map_err(host_failure)?;
+		let listed = purses.list_purses(&owner).await.map_err(read_failure)?;
 		Ok(latest::HostNftPurseListPursesResponse { purses: listed })
 	}
 
@@ -281,7 +281,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let size = PageSize::new(page_size).ok_or(out_of_bounds)?;
 		let purse = PurseId(purse.0);
 		self.require_purse_access(&purses, purse, QUERY_PURSE_REFUSALS).await?;
-		let page = purses.query_purse(purse, page, size).await.map_err(host_failure)?;
+		let page = purses.query_purse(purse, page, size).await.map_err(read_failure)?;
 		Ok(latest::HostNftPurseQueryPurseResponse { page })
 	}
 
@@ -294,7 +294,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		purse: PurseId,
 		refusals: PurseRefusals<E>,
 	) -> Result<(), CallError<E>> {
-		let owner = purses.owner_of(purse).await.map_err(host_failure)?;
+		let owner = purses.owner_of(purse).await.map_err(owner_lookup_failure)?;
 		let owner = owner.ok_or_else(|| refusals.unknown_purse(purse))?;
 		let Some(grant) = nft_purse::read_grant(self.connection.product_id(), &owner) else {
 			return Ok(());
@@ -329,8 +329,8 @@ const QUERY_PURSE_REFUSALS: PurseRefusals<latest::HostNftPurseQueryPurseError> =
 	other: latest::HostNftPurseQueryPurseError::Other,
 };
 
-/// An unknown purse or running out of indices is the product's error.
-/// Everything else is the host's.
+/// An unknown purse or running out of indices is the product's error. A
+/// session that ended is denied. Everything else is the host's.
 fn create_items_failure(
 	error: AllocateItemsError,
 ) -> CallError<latest::HostNftPurseCreateItemsError> {
@@ -339,17 +339,39 @@ fn create_items_failure(
 			let refusal = latest::GenericError { reason: error.to_string() };
 			CallError::Domain(latest::HostNftPurseCreateItemsError::Other(refusal))
 		},
+		AllocateItemsError::SessionEnded(_) => CallError::Denied,
 		error => host_failure(error),
 	}
 }
 
-/// A name over the limit or no free id is the product's error. A database
-/// failure is the host's.
+/// A name over the limit or no free id is the product's error. A session that
+/// ended is denied. Everything else is the host's.
 fn create_purse_failure(error: CreateProductPurseError) -> CallError<latest::GenericError> {
-	if let CreateProductPurseError::Ledger(CreatePurseError::Db(db)) = error {
-		return host_failure(db);
+	match error {
+		CreateProductPurseError::NameTooLong { .. } |
+		CreateProductPurseError::Ledger(CreatePurseError::IdsExhausted) => {
+			CallError::Domain(latest::GenericError { reason: error.to_string() })
+		},
+		CreateProductPurseError::Ledger(CreatePurseError::SessionEnded(_)) => CallError::Denied,
+		error => host_failure(error),
 	}
-	CallError::Domain(latest::GenericError { reason: error.to_string() })
+}
+
+/// A session that ended while the read waited is denied, as a call without a
+/// session is. A database failure is the host's.
+fn read_failure<E>(error: LedgerReadError) -> CallError<E> {
+	match error {
+		LedgerReadError::SessionEnded(_) => CallError::Denied,
+		LedgerReadError::Db(error) => host_failure(error),
+	}
+}
+
+/// [`read_failure`], or the host's failure when the stored owner is unreadable.
+fn owner_lookup_failure<E>(error: OwnerLookupError) -> CallError<E> {
+	match error {
+		OwnerLookupError::Read(error) => read_failure(error),
+		error @ OwnerLookupError::UnreadableTag { .. } => host_failure(error),
+	}
 }
 
 fn host_failure<E>(error: impl core::fmt::Display) -> CallError<E> {

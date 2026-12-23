@@ -11,9 +11,9 @@ enum TURNApi {
 extension TURNApi.V1: URLConvertible {
     var url: URL {
         let components = URLComponents(string: urlString)
-        guard let url = components?.url(relativeTo: AppConfig.Backend.baseUrl) else {
+        guard let url = components?.url(relativeTo: AppConfig.Backend.turnUrl) else {
             assertionFailure()
-            return AppConfig.Backend.baseUrl
+            return AppConfig.Backend.turnUrl
         }
         return url
     }

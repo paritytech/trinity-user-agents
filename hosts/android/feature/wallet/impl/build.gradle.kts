@@ -34,7 +34,6 @@ dependencies {
     implementation(project(":feature:transfers:api"))
     implementation(project(":feature:usernames:api"))
     implementation(project(":feature:transactions:api"))
-    implementation(project(":feature:prices:api"))
     implementation(project(":feature:coinage:api"))
     implementation(project(":feature:scan:api"))
     implementation(project(":feature:dotns:api"))
