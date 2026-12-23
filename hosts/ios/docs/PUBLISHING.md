@@ -15,14 +15,17 @@ This guide explains how to configure the app, sign it, and distribute it to
 
 ## 1. How configuration works
 
-Configuration comes from three places:
+Configuration comes from four places:
 
 - **Brand identity** — bundle id, display name, deep-link scheme, universal-link
   domains, legal URLs — in `Configs/brand.xcconfig` (§4).
 - **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
-- **Runtime configuration** — the chain set, backend URLs, contract addresses —
-  fetched at launch from Firebase Remote Config (§3). Nothing in this group is
+- **The Trinity stack** the build ships (§4), or a newer copy of it the core
+  has fetched: the identity backend and its TURN issuer, the IPFS gateway, the
+  DotNS contracts, the `AccountDataStore` contract and the Coinage instance.
+- **Runtime configuration**, fetched at launch from Firebase Remote Config (§3):
+  the chain set and the other settings listed there. Nothing in this group is
   bundled with the app: without a Firebase project serving these keys the app
   stays on its startup screen.
 
@@ -117,9 +120,9 @@ Tester groups are a workflow variable rather than a secret: `FIREBASE_GROUPS` is
 set in `ios-firebase-debug-distribution.yml` (default `polkadotapp-ios`) and can be
 overridden per run.
 
-Backend and on-chain endpoints (identity backend, IPFS gateway, DotNS
-contracts) are **not** build-time variables: the app fetches
-them at runtime via Firebase Remote Config — see §3.
+Backend and on-chain endpoints (identity backend, TURN issuer, IPFS gateway,
+DotNS contracts) are not separate build-time variables: they come from the Trinity
+stack the build ships (§4).
 
 Keys the app no longer reads are listed in neither table. Retiring their entries in
 the Firebase console is a separate operational step.
@@ -153,22 +156,34 @@ for the chains below to come up before showing any UI. If the fetch fails or the
 chain set is missing, it stays on the startup screen with a "Configuring
 application…" notice.
 
+The identity backend and its TURN issuer, the IPFS gateway, the DotNS contracts,
+the `AccountDataStore` contract and the Coinage instance come from the Trinity
+stack the build ships (§4), or from a newer copy the core fetched and stored on an
+earlier run. The app reads them once per launch, from whichever copy the core
+starts from. When a newer copy changes one of them, the change takes effect at
+the next launch, and the app asks the user to restart once the core has stored
+that copy.
+
+A service the copy lacks comes from the bundled copy, as
+[`StackServices`](../../../rust/crates/truapi/src/stack/services.rs) describes.
+When the core database does not open, the app takes all of them from the bundled
+copy, and building the runtime then fails as well.
+
+The identity backend is
+[device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community),
+which is open source.
+
 Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
 | `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. |
-| `identity_backend_url` | string | Base URL of the identity backend. The backend is open source: [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). |
-| `ipfs_gateway_url` | string | IPFS gateway used to fetch DotNS-published dApp content. |
-| `dot_ns_config` | JSON object | `{"resolverContractAddress": "<hex>", "registryContractAddress": "<hex>"}` — DotNS contracts on the Asset Hub chain (`pallet-revive`). `registryContractAddress` may be omitted or empty, which disables manifest resolution. |
-| `coinage_instance_id` | string | Decimal `UInt32` — the Coinage instance the app pays through. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
 | Parameter | Type | Used for |
 |-----------|------|----------|
 | `latest_ios_version` | string | Latest published app version; logged only. |
-| `cross_chain_transfers`, `xcm_general_config` | JSON | XCM transfer routes for the deposit flow (`XcmTransfersSyncService`). Deposits via XCM stay unavailable without them. |
 | `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
 | `coinage_privacy_config` | JSON object | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable (`CoinagePrivacyConfigStore`). `ringFillPercent` (0–100) releases it once the ring holds that share of its capacity; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so 8 unclaimed members wait 10 min and 16 wait 5 min under the Balanced defaults. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts. Every field is optional: a missing or out-of-range field takes its own default, while a value of the wrong type (`7.5`, `"abc"`) drops the whole key to the defaults. A newly activated value applies at the next readiness evaluation, without a restart. Minimum privacy is not configurable. |
 | `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
@@ -227,8 +242,9 @@ settings are fixed when the build starts, so no build phase can set the host. Th
 reads it from the stack copy and writes it as `TRINITY_STACK_SHARE_HOST` to the gitignored
 `Configs/stack.generated.xcconfig`. The "Bundle Trinity stacks" build phase fails when the stack names no
 `web-gateway`, and when that file was written for another build config, which happens when a build skips the schemes'
-pre-action. Release claims only `dot.li`, so a fork whose Release stack has another gateway adds that host to
-`polkadot-app/polkadotAppRelease.entitlements`.
+pre-action. It also fails when the stack names no `dub`, `turn` or `ipfs-gateway` service, no DotNS `contentResolver`
+or no Coinage instance, which the app cannot run without. Release claims only `dot.li`, so a fork whose Release stack
+has another gateway adds that host to `polkadot-app/polkadotAppRelease.entitlements`.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or

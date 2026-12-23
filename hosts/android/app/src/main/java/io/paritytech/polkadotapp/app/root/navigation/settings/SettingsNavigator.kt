@@ -47,10 +47,6 @@ class SettingsNavigator @Inject constructor(
         performNavigation(R.id.action_global_to_debug_menu)
     }
 
-    override fun openCurrency() {
-        performNavigation(R.id.action_global_to_change_currency)
-    }
-
     override fun openProductSettings() {
         performNavigation(R.id.action_global_to_product_settings_graph)
     }

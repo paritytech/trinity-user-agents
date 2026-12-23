@@ -39,16 +39,19 @@ struct BackgroundTaskBootstrapperTests {
 
         #expect(readiness == .configUnavailable)
     }
+
+    @Test func notReadyWithoutTheStacksServices() async {
+        let bootstrapper = makeBootstrapper(launchedServices: nil)
+
+        let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
+
+        #expect(readiness == .configUnavailable)
+    }
 }
 
 private extension BackgroundTaskBootstrapperTests {
     static let validConfig = RemoteAppConfig(
-        identityBackendUrl: URL(string: "https://example.com"),
-        ipfsGatewayUrl: URL(string: "https://ipfs.example.com"),
-        dotNsResolver: "resolver.example.com",
-        dotNsNameRegistry: nil,
-        coinageInstanceId: 1,
-        accountDataStoreContract: nil,
+        hasChains: true,
         paymentAsset: nil,
         appSharingUrl: nil,
         coinagePrivacyConfig: nil
@@ -57,7 +60,8 @@ private extension BackgroundTaskBootstrapperTests {
     func makeBootstrapper(
         migrator: MockMigrator = MockMigrator(),
         destination: RootDestination = .dashboard,
-        appliedConfig: RemoteAppConfig? = Self.validConfig
+        appliedConfig: RemoteAppConfig? = Self.validConfig,
+        launchedServices: LaunchedServices? = .stub
     ) -> BackgroundTaskBootstrapper {
         let chainRegistry = MockChainRegistry()
         chainRegistry.chainsOnSubscribe = [
@@ -81,7 +85,10 @@ private extension BackgroundTaskBootstrapperTests {
                 initializer: initializer,
                 chainRegistryClosure: { chainRegistry },
                 remoteConfigManager: remoteConfigManager,
-                appliedConfigReader: { appliedConfig },
+                launchReadiness: SequentialDecisionResolver.launchReadiness(
+                    appliedConfigReader: { appliedConfig },
+                    launchedServicesReader: { launchedServices }
+                ),
                 destinationResolver: MockDecisionResolver(destination: destination)
             ),
             clock: ContinuousClock(),

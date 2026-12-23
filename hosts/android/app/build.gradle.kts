@@ -141,8 +141,6 @@ dependencies {
 
     // Region features
     implementation(project(":feature:backup:impl"))
-    implementation(project(":feature:xcm:impl"))
-    implementation(project(":feature:swap:impl"))
     implementation(project(":feature:chats:impl"))
     implementation(project(":feature:device-sync:impl"))
     implementation(project(":feature:people:impl"))
@@ -150,7 +148,6 @@ dependencies {
     implementation(project(":feature:wallet:impl"))
     implementation(project(":feature:tokens:impl"))
     implementation(project(":feature:splash:impl"))
-    implementation(project(":feature:prices:impl"))
     implementation(project(":feature:account:impl"))
     implementation(project(":feature:settings:impl"))
     implementation(project(":feature:balances:impl"))
@@ -161,7 +158,6 @@ dependencies {
     implementation(project(":feature:statement-store:impl"))
     implementation(project(":feature:transaction-storage:impl"))
     implementation(project(":feature:pgas:impl"))
-    implementation(project(":feature:cross-chain-transfers:impl"))
     implementation(project(":feature:sso:impl"))
     implementation(project(":feature:scan:impl"))
     implementation(project(":feature:products:impl"))
@@ -186,8 +182,6 @@ dependencies {
     implementation(project(":tools:biometrics:impl"))
     implementation(project(":tools:remoteconfig:impl"))
     implementation(project(":tools:ipfs:impl"))
-    implementation(project(":tools:assethub-sdk:impl"))
-    implementation(project(":tools:hydration-sdk:impl"))
     implementation(project(":tools:push-notifications:impl"))
     implementation(project(":tools:media-connection:impl"))
     implementation(project(":tools:media-connection:api"))
