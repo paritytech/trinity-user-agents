@@ -510,7 +510,8 @@ fn a_build_no_version_can_carry_names_what_each_version_lacks() {
 	requires_new_authorizer.push("NewAuthorizer".to_string());
 	let metadata = asset_hub_with_pipelines(&[without_signature, requires_new_authorizer]);
 	let signer = test_signer();
-	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+	let names =
+		|names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
 	let unfit = |version, undeclared: &[&str], missing: &[&str]| UnfitVersion {
 		version,
 		undeclared: names(undeclared),

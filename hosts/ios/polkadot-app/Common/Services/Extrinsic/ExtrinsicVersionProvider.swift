@@ -9,7 +9,6 @@ import StructuredConcurrency
 import TrUAPIHost
 
 protocol ExtrinsicVersionProviding {
-    /// The version `transaction` is built as on `chainId`.
     func getExtrinsicVersion(
         for chainId: ChainId,
         building transaction: HostTransaction

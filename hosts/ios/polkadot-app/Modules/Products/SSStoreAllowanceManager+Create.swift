@@ -57,14 +57,7 @@ extension SSStoreAllowanceManager {
 
         guard
             let chatChain = chainRegistry.getChain(for: AppConfig.Chains.chatChain),
-            let submitter = try? makeSubmitter(chain: chatChain, extrinsicFacade: extrinsicFacade),
-            let replacementValidator = try? makeReplacementValidator(
-                chain: chatChain,
-                extrinsicFacade: extrinsicFacade,
-                chainRegistry: chainRegistry,
-                operationQueue: operationQueue,
-                logger: Logger.shared
-            )
+            let monitorFactory = try? extrinsicFacade.createMonitorFactory(chain: chatChain, building: .statementStore)
         else {
             return nil
         }
@@ -97,6 +90,8 @@ extension SSStoreAllowanceManager {
             logger: Logger.shared
         )
 
+        let submitter = SlotAssignmentSubmitter(monitorFactory: monitorFactory)
+
         let capabilities = StatementStoreRuntimeCapabilities(
             chainId: chatChain.chainId,
             chainRegistry: chainRegistry
@@ -107,7 +102,13 @@ extension SSStoreAllowanceManager {
                 originFactory: originFactory,
                 submitter: submitter,
                 slotInfoProvider: slotInfoProvider,
-                replacementValidator: replacementValidator,
+                replacementValidator: makeReplacementValidator(
+                    chain: chatChain,
+                    extrinsicFacade: extrinsicFacade,
+                    chainRegistry: chainRegistry,
+                    operationQueue: operationQueue,
+                    logger: Logger.shared
+                ),
                 capabilities: capabilities,
                 resourcesParameters: ResourcesParametersFacade.shared
             ),
@@ -138,24 +139,17 @@ extension SSStoreAllowanceManager {
 }
 
 private extension SSStoreAllowanceManager {
-    static func makeSubmitter(
-        chain: ChainModel,
-        extrinsicFacade: ExtrinsicSubmissionMonitorFacade
-    ) throws -> SlotAssignmentSubmitter {
-        let monitorFactory = try extrinsicFacade.createMonitorFactory(chain: chain, building: .statementStore)
-        return SlotAssignmentSubmitter(monitorFactory: monitorFactory)
-    }
-
     static func makeReplacementValidator(
         chain: ChainModel,
         extrinsicFacade: ExtrinsicSubmissionMonitorFacade,
         chainRegistry: ChainRegistryProtocol,
         operationQueue: OperationQueue,
         logger: LoggerProtocol
-    ) throws -> SlotReplacementValidator {
-        let operationFactory = try extrinsicFacade.createOperationFactory(chain: chain, building: .statementStore)
-        return SlotReplacementValidator(
-            operationFactory: operationFactory,
+    ) -> SlotReplacementValidator {
+        SlotReplacementValidator(
+            makeOperationFactory: {
+                try await extrinsicFacade.createOperationFactory(chain: chain, building: .statementStore)
+            },
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(
                 chainRegistry: chainRegistry,

@@ -11,8 +11,7 @@ import ChainRegistry
 protocol ExtrinsicServiceCreating {
     func createExtrinsicService(
         chain: ChainProtocol,
-        extrinsicVersion: Extrinsic.Version,
-        submitter: ExtrinsicSubmitting?
+        extrinsicVersion: Extrinsic.Version
     ) throws -> ExtrinsicServiceProtocol
 
     func createOperationFactory(
@@ -64,8 +63,7 @@ final class ExtrinsicServiceFactory {
 extension ExtrinsicServiceFactory: ExtrinsicServiceCreating {
     func createExtrinsicService(
         chain: ChainProtocol,
-        extrinsicVersion: Extrinsic.Version,
-        submitter: ExtrinsicSubmitting?
+        extrinsicVersion: Extrinsic.Version
     ) throws -> ExtrinsicServiceProtocol {
         let connection = try chainRegistry.getConnectionOrError(for: chain.chainId)
         let runtimeProvider = try chainRegistry.getRuntimeProviderOrError(for: chain.chainId)
@@ -101,7 +99,7 @@ extension ExtrinsicServiceFactory: ExtrinsicServiceCreating {
             engine: connection,
             operationQueue: operationQueue,
             timeout: JSONRPCTimeout.hour,
-            submitter: submitter ?? makeForkProtectedSubmitter(
+            submitter: makeForkProtectedSubmitter(
                 chain: chain,
                 trackingTill: .inBlock,
                 extrinsicVersion: extrinsicVersion

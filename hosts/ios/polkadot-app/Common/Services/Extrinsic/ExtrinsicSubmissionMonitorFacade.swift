@@ -54,7 +54,6 @@ final class ExtrinsicSubmissionMonitorFacade {
 }
 
 extension ExtrinsicSubmissionMonitorFacade {
-    /// Submits and watches `transaction`s on `chain`.
     func createMonitorFactory(
         chain: ChainProtocol,
         building transaction: HostTransaction
@@ -69,8 +68,7 @@ extension ExtrinsicSubmissionMonitorFacade {
             try ExtrinsicSubmissionMonitorFactory(
                 submissionService: extrinsicServiceFactory.createExtrinsicService(
                     chain: chain,
-                    extrinsicVersion: extrinsicVersion,
-                    submitter: nil
+                    extrinsicVersion: extrinsicVersion
                 ),
                 statusService: statusService,
                 operationQueue: operationQueue,
@@ -78,28 +76,20 @@ extension ExtrinsicSubmissionMonitorFacade {
             )
         }
 
-        return VersionResolvingMonitorFactory(factories: factories, operationQueue: operationQueue)
+        return VersionResolvingMonitorFactory(factories: factories)
     }
 
-    /// Builds `transaction`s on `chain` up front, for a caller that needs the built model before
-    /// submission.
+    /// The factory keeps the version the runtime takes now. A runtime upgrade can change that version, so ask
+    /// for a new factory for every build.
     func createOperationFactory(
         chain: ChainProtocol,
         building transaction: HostTransaction
-    ) throws -> ExtrinsicOperationFactoryProtocol {
-        let factories = ExtrinsicToolsByVersion<ExtrinsicOperationFactoryProtocol>(
-            chainId: chain.chainId,
-            transaction: transaction,
-            versionProvider: versionProvider
-        ) { [extrinsicServiceFactory] extrinsicVersion in
-            try extrinsicServiceFactory.createOperationFactory(chain: chain, extrinsicVersion: extrinsicVersion)
-        }
-
-        return try VersionResolvingOperationFactory(
-            connection: chainRegistry.getConnectionOrError(for: chain.chainId),
-            factories: factories,
-            operationQueue: operationQueue
+    ) async throws -> ExtrinsicOperationFactoryProtocol {
+        let extrinsicVersion = try await versionProvider.getExtrinsicVersion(
+            for: chain.chainId,
+            building: transaction
         )
+        return try createOperationFactory(chain: chain, extrinsicVersion: extrinsicVersion)
     }
 
     func createOperationFactory(

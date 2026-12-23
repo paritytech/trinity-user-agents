@@ -47,7 +47,7 @@ use sp_crypto_hashing::twox_128;
 use thiserror::Error;
 use tracing::{debug, warn};
 
-use subxt::utils::H256;
+use subxt::{ext::frame_metadata::META_RESERVED, utils::H256};
 
 use crate::{
 	chain::{self, ExtrinsicService},
@@ -215,8 +215,7 @@ async fn fetch_legacy_metadata(rpc: &RpcClient) -> Result<Metadata, StatementAll
 	// `state_getMetadata` may return either the raw `RuntimeMetadataPrefixed`
 	// (starts with the `meta` magic) or an OpaqueMetadata wrapper
 	// (`Vec<u8>` = compact(len) ‖ bytes). Strip the wrapper only when present.
-	const META_MAGIC: [u8; 4] = *b"meta";
-	if bytes.get(..4) == Some(&META_MAGIC) {
+	if bytes.starts_with(&META_RESERVED.to_le_bytes()) {
 		Metadata::decode(&bytes)
 	} else {
 		let inner = Vec::<u8>::decode(&mut &bytes[..]).map_err(MetadataError::OpaqueMetadata)?;

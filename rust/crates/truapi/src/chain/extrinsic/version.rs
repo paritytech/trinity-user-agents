@@ -54,9 +54,9 @@ impl ExtrinsicVersion {
 /// The version for a transaction a host builds itself.
 ///
 /// The transaction carries `extensions` apart from its signature and is
-/// signed as `signing` says.
+/// signed as `signing` says. [`choose_extrinsic_version`] states the rule, and
 /// [`HostTransaction::extrinsic_version`](super::HostTransaction::extrinsic_version)
-/// states the rule and how it fails.
+/// says how it fails.
 pub fn for_metadata(
 	metadata: &[u8],
 	extensions: &[&str],
@@ -112,7 +112,7 @@ pub fn choose_extrinsic_version(
 	Err(ExtrinsicVersionError::NoFitVersion { tried })
 }
 
-/// Runtime metadata from either form [`for_metadata`] takes.
+/// Runtime metadata from either form [`runtime_metadata_bytes`] takes.
 fn decode_runtime_metadata(bytes: &[u8]) -> Result<Metadata, ExtrinsicVersionError> {
 	let unreadable = |reason: String| ExtrinsicVersionError::Metadata { reason };
 	let prefixed = runtime_metadata_bytes(bytes)
@@ -147,15 +147,11 @@ fn versions_newest_first(
 	let formats = metadata.extrinsic().supported_versions();
 	let mut versions = Vec::new();
 	if formats.contains(&5) {
-		let mut pipelines: Vec<u8> = metadata
+		let newest_first = metadata
 			.extrinsic_extension_version_info()
-			.map_err(|error| ExtrinsicVersionError::Metadata { reason: error.to_string() })?
-			.collect();
-		pipelines.sort_unstable_by(|left, right| right.cmp(left));
+			.map_err(|error| ExtrinsicVersionError::Metadata { reason: error.to_string() })?;
 		versions.extend(
-			pipelines
-				.into_iter()
-				.map(|extension_version| ExtrinsicVersion::V5 { extension_version }),
+			newest_first.map(|extension_version| ExtrinsicVersion::V5 { extension_version }),
 		);
 	}
 	if formats.contains(&4) {

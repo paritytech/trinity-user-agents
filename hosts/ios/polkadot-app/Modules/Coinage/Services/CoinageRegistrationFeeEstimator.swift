@@ -4,8 +4,7 @@ import ExtrinsicService
 import Foundation
 import SubstrateSdk
 
-/// Estimates the fee of the installation registration extrinsic on the contract's chain, at the version the
-/// durable engine submits it in: both resolve the version for
+/// Estimates at the version the durable engine submits in, because both resolve it for
 /// `HostTransaction.installationRegistration` when they build.
 final class CoinageRegistrationFeeEstimator: RegistrationFeeEstimating, @unchecked Sendable {
     private let chain: ChainProtocol

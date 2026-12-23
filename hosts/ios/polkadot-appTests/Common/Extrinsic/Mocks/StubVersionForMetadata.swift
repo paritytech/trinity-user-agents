@@ -1,0 +1,25 @@
+import Foundation
+import TrUAPIHost
+
+/// Stands in for the core's `HostTransaction.extrinsicVersion(metadata:)`.
+final class StubVersionForMetadata: @unchecked Sendable {
+    struct Question: Equatable {
+        let metadata: Data
+        let transaction: HostTransaction
+    }
+
+    struct UnknownMetadata: Error {}
+
+    private let answers: [Data: ExtrinsicVersion]
+    private(set) var asked: [Question] = []
+
+    init(answers: [Data: ExtrinsicVersion]) {
+        self.answers = answers
+    }
+
+    func answer(metadata: Data, transaction: HostTransaction) throws -> ExtrinsicVersion {
+        asked.append(Question(metadata: metadata, transaction: transaction))
+        guard let answer = answers[metadata] else { throw UnknownMetadata() }
+        return answer
+    }
+}
