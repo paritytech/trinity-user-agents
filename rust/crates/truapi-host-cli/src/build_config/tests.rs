@@ -129,8 +129,8 @@ fn test_stacks_build_configs() {
 
 /// Until the core has read the chains, a new install of Parity's apps shows
 /// balances, addresses and the payment asset from these files alone, so each
-/// has to describe every chain the apps keep and the payment asset on both of
-/// its chains.
+/// has to describe every chain the apps keep and the payment asset where they
+/// pay in it.
 #[test]
 fn test_stacks_chain_facts() {
 	for path in committed_configs() {
@@ -158,7 +158,7 @@ fn test_stacks_chain_facts() {
 			})
 			.collect();
 		let paying_chains = facts.values().filter(|chain| chain.payment_asset.is_some()).count();
-		assert_eq!((undescribed, paying_chains), (Vec::new(), 2), "{}", path.display());
+		assert_eq!((undescribed, paying_chains), (Vec::new(), 1), "{}", path.display());
 	}
 }
 

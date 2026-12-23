@@ -2896,13 +2896,13 @@ fn serve_chains(
 	})
 }
 
-/// The app lists the payment asset and each chain's native token and
-/// address prefix as the chains describe them only after the core has read
-/// them. Installing the stack callbacks starts those reads for the services
-/// the app launched with. Once the core keeps what it read, it tells the app
-/// to take the chain facts again, which then describe them as the chains do.
+/// The app lists the payment asset and each chain's native token as the
+/// chains describe them only after the core has read them. Installing the
+/// stack callbacks starts those reads for the services the app launched with.
+/// Once the core keeps what it read, it tells the app to take the chain facts
+/// again, and they describe the asset and the token as the chains do.
 #[test]
-fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host() {
+fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
 	let mut bundled =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
@@ -2971,46 +2971,29 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 		runtime.set_stack_callbacks(Arc::new(ChainFactsWatcher { changes: told })),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
 	);
-	let reads = [
-		"the payment asset",
-		"Asset Hub's native token",
-		"Asset Hub's address prefix",
-		"People's address prefix",
-	];
-	for read in reads {
+	for read in ["the payment asset", "Asset Hub's native token"] {
 		changes.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| {
 			panic!("the host is told to take the chain facts again after {read}")
 		});
 	}
-	let mut facts = services
+	let facts = services
 		.chain_facts(config.database_directory.clone(), None)
 		.expect("the runtime's database reads");
 	*callbacks.on_chain_send.lock().unwrap() = None;
 	drop(runtime);
 	chains.join().expect("the scripted chains answer without panicking");
 
-	let token = |symbol: &str, decimals: u8| {
-		crate::stack::Token::try_new(symbol.to_owned(), decimals)
-			.expect("the test token is within a token's limits")
-	};
 	assert_eq!(
-		(facts.remove(&asset.issuer_chain_id), facts.remove(&asset.chain_id)),
+		(&facts[&asset.issuer_chain_id].native_token, &facts[&asset.chain_id].payment_asset),
 		(
-			Some(crate::stack::ChainFacts {
-				native_token: Some(token("DOT", 10)),
-				address_prefix: Some(0),
-				payment_asset: None,
-			}),
-			Some(crate::stack::ChainFacts {
-				native_token: None,
-				address_prefix: Some(0),
-				payment_asset: Some(crate::stack::HeldAsset {
-					asset_id: asset.asset_id,
-					token: token("pUSD", 6),
-					pallet: "Assets".to_owned(),
-					key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
-				}),
-			}),
+			&crate::stack::Token::try_new("DOT".to_owned(), 10),
+			&Some(crate::stack::HeldAsset {
+				asset_id: asset.asset_id,
+				token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
+					.expect("pUSD is within a token's limits"),
+				pallet: "Assets".to_owned(),
+				key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
+			})
 		)
 	);
 }

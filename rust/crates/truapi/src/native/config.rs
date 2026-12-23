@@ -166,8 +166,9 @@ impl StackServices {
 	/// restarted from genesis or its stack started a new generation. A fact the
 	/// database does not hold, because the core has not read it yet or the
 	/// chain gave none, comes from `bundled`, the file `truapi-host stack
-	/// chain-facts` wrote for the build config this build ships. A chain
-	/// neither says anything of has no entry.
+	/// chain-facts` wrote for the build config this build ships. The address
+	/// prefix always does, since the core does not read it. A chain neither
+	/// says anything of has no entry.
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///

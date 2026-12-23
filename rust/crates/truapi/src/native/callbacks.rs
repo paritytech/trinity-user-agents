@@ -611,12 +611,11 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// The result of [`StackServices::chain_facts`] changed: call it again
 	/// and use the new facts.
 	///
-	/// The core calls this when the payment asset, or one chain's native
-	/// token or address prefix, read from the stack's chains, differs from
-	/// what it had stored. Dropping a stored value a chain cannot give counts
-	/// too, as when the chain does not hold the asset. It comes at most once
-	/// per runtime for the payment asset, and once for each chain's token and
-	/// each chain's prefix.
+	/// The core calls this when the payment asset or one chain's native
+	/// token, read from the stack's chains, differs from what it had stored.
+	/// Dropping a stored value a chain cannot give counts too, as when the
+	/// chain does not hold the asset. It comes at most once per runtime for
+	/// the payment asset, and once per chain for the native tokens.
 	///
 	/// If a sync that called `chain_facts` is still running, sync again once
 	/// it finishes, since it may have used the old facts. Arrives on a core

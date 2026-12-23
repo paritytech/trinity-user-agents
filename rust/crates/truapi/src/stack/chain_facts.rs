@@ -7,8 +7,8 @@ use parity_scale_codec::{Decode, Encode, Input};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-	StackServices, address_prefix::AddressPrefix, bundled_chain_facts::BundledChainFacts,
-	native_token::NativeToken, payment_asset_reads::IssuedPaymentAsset,
+	StackServices, bundled_chain_facts::BundledChainFacts, native_token::NativeToken,
+	payment_asset_reads::IssuedPaymentAsset,
 };
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
@@ -78,13 +78,15 @@ impl<'de> Deserialize<'de> for Token {
 ///
 /// A fact is what the core read from the chain, else the one the build ships.
 /// It is `None` when there is neither: the core has not read the chain yet, or
-/// the chain gave nothing the core can use.
+/// the chain gave nothing the core can use. The core does not read the address
+/// prefix, so that one is always the one the build ships.
 #[derive(Default, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct ChainFacts {
 	/// The token the chain's balances are in, as its spec names it.
 	pub native_token: Option<Token>,
-	/// The prefix of the chain's SS58 addresses, as its runtime declares it.
+	/// The prefix of the chain's SS58 addresses, as its runtime declared it when
+	/// the facts the build ships were written.
 	pub address_prefix: Option<u16>,
 	/// The stack's payment asset, on the chain that runs Coinage. `None` on the
 	/// others.
@@ -146,9 +148,6 @@ impl StackServices {
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
 		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().native_token = Some(token.into());
-		}
-		for (chain_id, prefix) in AddressPrefix::stored(db, &self.chains).await? {
-			facts.entry(chain_id).or_default().address_prefix = Some(prefix.into());
 		}
 		if let Some(issued) = IssuedPaymentAsset::of(self) &&
 			let Some(payment_asset) = issued.stored_facts(db).await?

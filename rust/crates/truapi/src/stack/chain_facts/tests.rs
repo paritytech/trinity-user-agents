@@ -40,9 +40,8 @@ fn held_pusd() -> HeldAsset {
 }
 
 /// The host pays in the copy on People, which it finds under the asset's
-/// location there, shows balances in the token each chain names, and shows
-/// addresses in the format its runtime declares. The core knows none of it
-/// before it read the chains. A host that got facts of
+/// location there, and shows balances in the token each chain names. The core
+/// knows none of it before it read the chains. A host that got facts of
 /// chains that have since restarted would pay in an asset that is gone, so
 /// those count as none.
 #[test]
@@ -58,13 +57,11 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 	let token_kept =
 		NativeToken::store(&db, &services.chains[0], NativeToken::from_properties(&dot));
 	block_on(token_kept).expect("the token is kept");
-	let prefix_kept = AddressPrefix::store(&db, &services.chains[0], AddressPrefix::try_new(0));
-	block_on(prefix_kept).expect("the prefix is kept");
 	block_on(issued.store_facts(&db, Some(read_pusd()))).expect("the facts are kept");
 
 	let asset_hub = ChainFacts {
 		native_token: Some(token("DOT", 10)),
-		address_prefix: Some(0),
+		address_prefix: None,
 		payment_asset: None,
 	};
 	let people =
