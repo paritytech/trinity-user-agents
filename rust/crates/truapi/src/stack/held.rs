@@ -80,13 +80,14 @@ impl CopyRules {
 		})
 	}
 
-	/// The rules for `pointer`'s stack, pinned to `first`, the copy the core
-	/// first held of a stack its build ships no copy of, under
-	/// `reserved_values`, a policy already checked. Each copy held keeps its
+	/// The rules for a stack its build ships no copy of, pinned to `first`.
+	///
+	/// `first` is the copy of `pointer`'s stack the core held first, and
+	/// `reserved_values` a policy already checked. Each copy held keeps its
 	/// chains and payment asset under `app_ids`.
 	///
-	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot
-	/// run it.
+	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot run
+	/// it.
 	pub fn pinned_to(
 		pointer: Pointer,
 		first: &Descriptor,

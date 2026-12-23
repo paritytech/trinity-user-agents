@@ -1,6 +1,7 @@
-//! Importing a stack a person picks from a link, with [`BuildConfig::import`],
-//! and opening that stack or the build's own on each start, with
-//! [`BuildConfig::open`], under the rules native and web hosts share.
+//! The rules native and web hosts share for a stack a person picks from a link.
+//!
+//! [`BuildConfig::import`] imports the stack, and [`BuildConfig::open`] opens
+//! it, or the build's own, on each start.
 
 use std::sync::Arc;
 
@@ -19,8 +20,9 @@ use crate::{
 const MAX_PROMPT_NAME_CHARS: usize = 128;
 
 /// What a host shows a person before it first runs a stack they imported.
-/// The host also says the stack is imported, because the name is whatever
-/// the descriptor calls itself.
+///
+/// The host also says the stack is imported, because `name` is whatever the
+/// stack calls itself.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackImportPrompt {
@@ -31,13 +33,16 @@ pub struct StackImportPrompt {
 	/// Whether the link carries no key, so whoever serves the descriptor
 	/// decides what it says.
 	pub unsigned: bool,
-	/// Whether the link or any URL the descriptor names is `http` or `ws`, so
-	/// it is reached without TLS: chain RPC endpoints, light and full spec
-	/// files and services. A fork's source does not count, since it is another
+	/// Whether the link or a URL the descriptor names is `http` or `ws`, so it
+	/// is reached without TLS.
+	///
+	/// Someone on the same network can then read and change what that URL
+	/// serves. For an unsigned stack that includes the descriptor itself. A
+	/// signed one still has to verify under the link's key.
+	///
+	/// The descriptor's URLs are its chains' RPC endpoints and spec files, and
+	/// its services. A fork's source does not count, since it is another
 	/// stack's descriptor. A link allows `http` only for a private IP address.
-	/// Someone on the same network can then read and change what those URLs
-	/// serve. For an unsigned stack that includes the descriptor itself; a
-	/// signed descriptor still verifies under the link's key.
 	pub local_unencrypted: bool,
 	/// Whether the stack uses the TLD of the stack the build ships. Accounts
 	/// derive from the seed and the TLD, so it then sees the same accounts.
@@ -69,14 +74,13 @@ impl StackImportPrompt {
 	}
 }
 
-/// Why an import of a stack failed, so a host can tell the person what to do
-/// about it.
+/// Why an import failed, so a host can tell the person what to do about it.
 #[must_use]
 #[derive(Debug, PartialEq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum StackImportError {
-	/// What the host passed is refused, such as the build config or the
-	/// bundled copy. Nothing the person can change.
+	/// What the host passed is refused, such as the build config or the bundled
+	/// copy. The person cannot fix it.
 	#[display("{reason}")]
 	Invalid {
 		/// What was refused, and why.
@@ -92,33 +96,33 @@ pub enum StackImportError {
 	/// not accept imported stacks.
 	#[display("this build does not accept imported stacks")]
 	ImportsNotAccepted,
-	/// The descriptor could not be fetched, and no copy was stored. Trying
-	/// again later may work.
+	/// There is no stored copy the core can run, and the descriptor could not
+	/// be fetched. Trying again later may work.
 	#[display("{reason}")]
 	Unreachable {
 		/// The host's error, or the limit of the core's that the answer broke.
 		reason: String,
 	},
-	/// The core or the app cannot run the stack: its descriptor breaks a rule
-	/// or does not verify under the link's key, it names a reserved value, or
-	/// on native it lacks a service the host's own features need. A stored
-	/// copy that lacks one is refused only once the core got no newer copy that
-	/// names it, as with [`Self::Expired`].
+	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
+	/// does not verify under the link's key or names a reserved value, or on
+	/// native it lacks a service the host's own features need. A stored copy
+	/// that lacks one is refused only when the core got no newer copy that
+	/// names it.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
 		reason: String,
 	},
-	/// The descriptor is past its `expiresAt`, so the host no longer offers
-	/// the stack. When the expired copy is one an earlier import stored, the
-	/// core got no renewed one: the server serves none it accepts, or could
-	/// not be reached, and then trying again later may work.
+	/// The descriptor is past its `expiresAt`, so the host no longer offers the
+	/// stack. When an earlier import stored the expired copy, the core also
+	/// asked for a renewed one and got none it accepts. If the server could not
+	/// be reached, trying again later may work.
 	#[display("the stack's descriptor expired")]
 	Expired,
 	/// The fetched copy could not be stored, or was not stored within half a
 	/// minute. After a first import a later start may find no copy to open.
-	/// When the copy was to renew one an earlier import stored, the host is
-	/// left with that one.
+	/// When the copy was to renew one an earlier import stored, that one still
+	/// opens.
 	#[display("the stack's descriptor could not be stored: {reason}")]
 	NotStored {
 		/// The store's error, or the wait that passed.
@@ -158,20 +162,21 @@ impl From<StackError> for StackImportError {
 	}
 }
 
-/// What an import a host asked for comes to.
+/// What an import comes to.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackImport {
-	/// The host runs the build's own stack, with no prompt: the link names
-	/// that stack, or there is no link.
+	/// The link names the build's own stack, or there is no link. The host runs
+	/// that stack, with no prompt.
 	Bundled,
-	/// The stack is imported and a copy of it stored. The host runs it once
-	/// the person confirms `prompt`.
+	/// A copy of the stack is stored. The host runs it once the person confirms
+	/// `prompt`.
 	///
 	/// Importing a stack again gives the same answer, so the host remembers
 	/// which stacks the person confirmed. When they decline one they never
 	/// confirmed, the host deletes its storage. When they decline one they
-	/// did, the host keeps the storage, which holds what they did on it.
+	/// confirmed before, it keeps the storage, which holds what they did on
+	/// that stack.
 	Imported {
 		/// What the host shows before it runs the stack.
 		prompt: StackImportPrompt,
@@ -179,25 +184,28 @@ pub enum StackImport {
 }
 
 impl BuildConfig {
-	/// Imports the stack at `pointer`, which [`Self::imported_pointer`] gave,
-	/// in the build whose bundled descriptor copy is `bundled`.
+	/// Imports the stack at `pointer`, which [`Self::imported_pointer`] gave.
 	///
-	/// Starts from the copy `records` holds. When it holds none, or one the
-	/// core cannot run that names no reserved value, fetches the descriptor
-	/// through `fetcher` and stores it. That copy pins the stack, so an import
-	/// that cannot read `records` fails rather than fetch another one. When
-	/// this import would refuse the stored copy, it first fetches the
-	/// descriptor again, held to that pin, since the publisher may have
-	/// renewed the stack. If the import refuses the newer copy too, it fails
-	/// with what is wrong with that one. If the fetch brings no newer copy the
-	/// pin allows, it fails with what is wrong with the stored copy.
+	/// `bundled` is the build's bundled descriptor copy. The import depends on
+	/// the copy `records` holds:
 	///
-	/// The stack is held to
+	/// - A copy that names a reserved value fails the import without a fetch, since the first copy
+	///   pins the stack.
+	/// - With no copy, or one the core cannot run for another reason, it fetches the descriptor
+	///   through `fetcher` and stores it. That copy pins the stack.
+	/// - For a copy that is expired or, on native, lacks a service, it fetches the descriptor
+	///   again, held to that pin, since the publisher may have renewed the stack. If the newer copy
+	///   is expired or lacks a service too, the import fails with that. If the fetch brings no
+	///   newer copy the core takes, it fails with what is wrong with the stored one.
+	/// - Any other copy is used as it is.
+	///
+	/// The import refuses a stack past its `expiresAt` and holds it to
 	/// [`ReservedValuesPolicy::for_imports`](super::ReservedValuesPolicy::for_imports)
-	/// of the build's policy and refused past its `expiresAt`. A native import
-	/// also refuses a stack that lacks a service the host's own features need,
-	/// since the app could not launch on it. A refused import stores no
-	/// record.
+	/// of the build's policy. A native import also refuses a stack that lacks a
+	/// service the host's own features need, since the app could not launch on
+	/// it. A refused import stores no record. When `records` cannot be read,
+	/// the import fails without a fetch, since it may hold the copy that pinned
+	/// the stack.
 	pub async fn import(
 		&self,
 		bundled: &[u8],
@@ -263,10 +271,10 @@ impl BuildConfig {
 
 	/// Opens the stack a host runs in this build, imported or the build's own.
 	///
-	/// With `imported`, the pointer [`Self::imported_pointer`] gave, it starts
-	/// and fails as [`Self::open_imported`] does and never reads `bundled`.
-	/// Without one it opens the build's own stack, whose bundled descriptor
-	/// copy is `bundled`, as [`StackRefresh::load`] does.
+	/// `imported` is the pointer [`Self::imported_pointer`] gave. With one, it
+	/// starts and fails as [`Self::open_imported`] does and never reads
+	/// `bundled`. Without one, it opens the build's own stack, whose bundled
+	/// descriptor copy is `bundled`, as [`StackRefresh::load`] does.
 	pub async fn open(
 		&self,
 		bundled: &[u8],
@@ -288,9 +296,10 @@ impl BuildConfig {
 		.await
 	}
 
-	/// Opens the imported stack at `pointer` in this build, from the copy
-	/// [`Self::import`] stored in `records`, as
-	/// [`StackRefresh::open_imported`] does. A stack past its `expiresAt`
+	/// Opens the imported stack at `pointer` from the copy in `records`.
+	///
+	/// [`Self::import`] stored that copy, and it opens as
+	/// [`StackRefresh::open_imported`] describes. A stack past its `expiresAt`
 	/// still opens, so the person can finish what they were doing or switch.
 	pub async fn open_imported(
 		&self,

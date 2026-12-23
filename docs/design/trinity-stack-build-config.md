@@ -103,11 +103,10 @@ The design has five parts:
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
 - `imports` is optional, false when absent, and says whether the build runs a stack a person imports from a link, as
-  [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. An imported stack never uses reserved
-  values and gets none of the config's `chainIds`, which name the build's own chains. Its chains are kept under
-  `stack_storage_name` of the stack's id, a NUL and the role, a `stack-` name that is safe in a file name, since an
-  unsigned stack's id is its URL. A link to the build's own stack opens that stack in every build, whatever `imports`
-  says.
+  [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. A link to the build's own stack opens
+  that stack in every build, whatever `imports` says. An imported stack may not name reserved values, and its chains get
+  ids of their own, since `chainIds` names the build's own chains.
+  [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import rules.
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
   their stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
@@ -186,8 +185,8 @@ refresh goes through a review is up to PCF.
 ## What each host does
 
 The core takes the config and the descriptor as byte arrays in `BundledStack`, which a host passes in its runtime config
-and to `Stack.openBundled`. Once a person imports a stack, the same value also carries that stack's link. It reads the
-config with `BuildConfig` in `truapi` ([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
+and to `Stack.openBundled`. The same value carries the link of a stack the person imported. The core reads the config
+with `BuildConfig` in `truapi` ([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
@@ -199,10 +198,10 @@ the bundled stack.
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
 
-On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, with the link of a stack the person
-imported as `imported`, and the core reads the config in the worker. A dotli deployment that offers one network has its
-bundler read `TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor as bytes. dotli's descriptor copies
-are committed in `.trinity/`, and someone refreshes them by hand with `npm run stacks:update`.
+On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, and an imported stack's link as its
+`imported`. The core reads the config in the worker. A dotli deployment that offers one network has its bundler read
+`TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor as bytes. dotli's descriptor copies are committed
+in `.trinity/`, and someone refreshes them by hand with `npm run stacks:update`.
 
 `ProductRuntimeConfig.stack` takes no descriptor without a config. dotli therefore cannot move to the
 `@parity/truapi-host` release that takes a config until every network it offers has one. That includes each network of a
@@ -222,16 +221,16 @@ own stack the core handles three cases:
 - If only a signed stack's URL changed, the core reads the stored record, starts from whichever of the stored and
   bundled copies has the higher `sequence`, and fetches from the new URL.
 
-A stack a person imported has its own link and its own stored copy, so an update changes only whether it runs:
+An app update does not touch an imported stack's link or stored copy, but it can change whether the stack runs:
 
 - If the new config no longer sets `imports`, a start fails with `ImportsNotAccepted` and the host runs the bundled
   stack. The imported stack's storage stays until the host deletes it.
 - If the new config names the stack the person imported, its link runs the bundled stack, on the bundled stack's
   storage.
-- If the new config reserves a value the stored copy names, the stack no longer starts, and importing it again fails
-  too. The host runs the bundled stack.
-- If a native app now needs a service the stored copy lacks, `launch_services` fails. The host imports the stack again,
-  which fetches a newer copy, or runs the bundled stack.
+- If the new config reserves a value the stored copy names, the stack can no longer start or be imported, and the host
+  runs the bundled stack.
+- If a native app now needs a service the stored copy lacks, `launch_services` fails. The host imports the stack again
+  to fetch a newer copy, or runs the bundled stack.
 
 ## Checking a config
 

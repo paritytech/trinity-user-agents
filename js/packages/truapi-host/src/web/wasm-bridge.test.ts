@@ -464,10 +464,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
 
   it("imports a stack only once and only where the build accepts it", async () => {
     // A runtime that fetched a stack on first use would run it before the
-    // person confirmed it. The import is a step of its own: it stores the
-    // first copy and gives the prompt's facts, and a runtime on that link
-    // only opens what was stored. A link to the build's own stack is no
-    // import, and a build that does not accept imports refuses the rest.
+    // person confirmed it, so importing is a separate step. It stores the
+    // first copy and gives the prompt's facts, and a runtime on that link only
+    // opens what was stored. A link to the build's own stack is no import, and
+    // a build that does not accept imports refuses the rest.
     const { initSync, WasmPairingHostRuntime, importStack } = await import(
       glueUrl.href
     );
@@ -549,9 +549,8 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   });
 
   it("rejects each refused import with the kind of refusal", async () => {
-    // A host tells the person what to do from why the import failed: fix the
-    // link, try later, or pick another stack. It reads that from `kind`, never
-    // from the message.
+    // The host reads `kind`, never the message, to tell the person what to do:
+    // fix the link, try later, or pick another stack.
     const { initSync, importStack } = await import(glueUrl.href);
     const { createWasmRawCallbacks } =
       await import("../generated/host-callbacks-adapter.js");

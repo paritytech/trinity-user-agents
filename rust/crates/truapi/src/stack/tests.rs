@@ -851,11 +851,11 @@ fn an_imported_stack_never_runs_on_reserved_values() {
 	);
 }
 
-/// A host names a directory after each imported stack, so the name has to be
-/// a plain file name whatever the stack's id holds, such as the slashes and
-/// colon of an unsigned stack's URL. It must also stay the same across
-/// releases, or a host would lose the data it kept for the stack. The CLI has
-/// kept its state under these names since it first imported stacks.
+/// A host names a directory after each imported stack, so the name has to be a
+/// plain file name whatever the stack's id holds, such as the slashes and colon
+/// of a URL. It must also stay the same across releases, or a host would lose
+/// the data it kept for the stack. The CLI keeps the state of an imported stack
+/// under this name too.
 #[test]
 fn a_stacks_storage_name_is_a_fixed_file_name_for_any_id() {
 	assert_eq!(

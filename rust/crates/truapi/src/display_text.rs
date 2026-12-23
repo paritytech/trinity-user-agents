@@ -1,12 +1,11 @@
 //! Text from outside the device, made safe to show a person.
 
-/// `value` made safe to render, cut to `max_chars` characters, or `None`
+/// `value` made safe to show a person, cut to `max_chars` characters, or `None`
 /// when only spaces or nothing remains.
 ///
-/// The characters [`is_display_unsafe`] names drop out, because a prompt that
-/// concatenates this value with its own text is otherwise a surface for
-/// reordering what the user reads. The cap bounds what an unbounded field can
-/// push into that prompt.
+/// The characters [`is_display_unsafe`] names drop out, since they could
+/// reorder the rest of a prompt that shows this value. The cap keeps a long
+/// value from taking over that prompt.
 pub fn sanitize_for_display(value: &str, max_chars: usize) -> Option<String> {
 	let value = value
 		.trim()

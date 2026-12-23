@@ -1073,10 +1073,10 @@ script passes it for each stack with a `stacks/light-specs/<name>.json`, which
 the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
-A host build config names the stack a build ships, the build's policy on
-reserved values, whether the build accepts imported stacks and the ids its apps
-keep the stack's chains and payment asset under, and sits next to that stack's
-descriptor copy. `stacks/` holds Parity's: `nightly.build.json`,
+A host build config sits next to the descriptor copy of the stack a build ships.
+It names that stack, the build's policy on reserved values, whether the build
+accepts imported stacks, and the ids its apps keep the stack's chains and
+payment asset under. `stacks/` holds Parity's configs: `nightly.build.json`,
 `preview.build.json` and `release.build.json`.
 
 ```json

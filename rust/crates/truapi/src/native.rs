@@ -90,8 +90,7 @@ use crate::{
 	stack::{BuildConfig, Stack},
 };
 
-/// The stack a host runs, the bundled one or the one the person imported,
-/// opened before the runtime starts.
+/// The stack a host runs, opened before the runtime starts.
 ///
 /// A host opens it from the same [`BundledStack`] it passes in
 /// [`HostRuntimeConfig`], so its link and trust checks judge product ids by
@@ -100,26 +99,21 @@ use crate::{
 /// [`StackStatus`](crate::platform::StackStatus) reports.
 #[uniffi::export]
 impl Stack {
-	/// Open the stack `stack` names, under the same checks the runtime
-	/// applies to it.
+	/// Open `stack` under the checks the runtime applies to it.
 	///
-	/// For the bundled stack it opens the bundled copy alone, and ignores
-	/// `database_directory`. For an imported stack it opens the copy
+	/// The bundled stack opens from the bundled copy alone, and
+	/// `database_directory` is ignored. An imported stack opens from the copy
 	/// [`import_stack`](config::import_stack) stored in the core database in
-	/// `database_directory`, the stack's own.
+	/// `database_directory`, the stack's own. Blocks while it reads that
+	/// database.
 	///
-	/// Fails `Invalid` when the config is not a build config. For the bundled
-	/// stack it also fails `Invalid` when the config allows reserved values
-	/// but its link carries no key, or when the bundled copy does not verify
-	/// under the link's key or breaks the build's reserved-value rule. An
-	/// imported stack never reads the bundled copy. It fails
-	/// `ImportsNotAccepted` when the build does not accept imports,
-	/// `NotImported` when no copy is stored in `database_directory`,
-	/// `DatabaseUnavailable` when that database does not open or its record
-	/// cannot be read, and `Invalid` when the imported link does not read or
-	/// it is opened without `database_directory`.
-	///
-	/// Blocks while it reads the database.
+	/// Fails with `Invalid` when the build config is refused. The bundled stack
+	/// also fails with `Invalid` when its copy is refused, or when the config
+	/// allows reserved values and its link carries no key. An imported stack
+	/// fails with `Invalid` when its link does not read, its stored copy names
+	/// a reserved value or there is no `database_directory`, and with
+	/// `ImportsNotAccepted`, `NotImported` or `DatabaseUnavailable` as
+	/// [`NativeRuntimeConfigError`] describes.
 	#[uniffi::constructor(default(database_directory = None))]
 	pub fn open_bundled(
 		stack: BundledStack,

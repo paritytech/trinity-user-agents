@@ -1,18 +1,19 @@
 //! The Trinity stack a host runs, read from its descriptor.
 //!
-//! The core takes all of its chain configuration from the stack.
-//! [`StackRefresh::load`] starts a stack its build bundles, checked against the
-//! key in its link, when the link carries one, and the build's
-//! [`ReservedValuesPolicy`].
-//! [`StackRefresh::import`] starts one the build ships no copy of, for a tool.
-//! For a stack a person picks from a link, a host calls [`BuildConfig::import`]
-//! once and [`BuildConfig::open`] on each start. Each start keeps the
-//! descriptor current while the core runs, and refuses a copy that changes a
-//! field the first copy pins: the TLD on every stack, and more on a stack the
-//! policy allows reserved values. A runtime built on the resulting [`Stack`]
-//! checks the genesis hash of each chain it connects to and, on a signing host,
-//! People's `NetworkSuffix`, and the refresh reports what differs from the
-//! descriptor.
+//! The core takes all of its chain configuration from the stack. These start a
+//! stack that has a link, and keep its descriptor current while the core runs:
+//!
+//! - [`StackRefresh::load`] starts a stack its build bundles, checked against the key in its link,
+//!   when the link carries one, and the build's [`ReservedValuesPolicy`].
+//! - [`StackRefresh::import`] starts one the build ships no copy of, for a tool.
+//! - [`BuildConfig::import`] imports one a person picks from a link, and [`BuildConfig::open`]
+//!   opens it on each start.
+//!
+//! Each refuses a newer copy that changes a field the first copy pins: the TLD
+//! on every stack, and more on a stack the policy allows reserved values. A
+//! runtime built on the resulting [`Stack`] checks the genesis hash of each
+//! chain it connects to and, on a signing host, People's `NetworkSuffix`, and
+//! the refresh reports what differs from the descriptor.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod address_prefix;
@@ -177,8 +178,9 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// it reads the stack.
 ///
 /// The pins hold for a stack the core resolves with [`StackRefresh::load`],
-/// [`StackRefresh::import`] or [`StackRefresh::open_imported`]. A host that builds its stack with
-/// [`Stack::new`] and fetches newer copies itself has to refuse such a copy itself.
+/// [`StackRefresh::import`] or [`StackRefresh::open_imported`]. A host that
+/// builds its stack with [`Stack::new`] and fetches newer copies itself has to
+/// refuse a copy that changes a pinned field itself.
 #[derive(Clone, Default)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
@@ -197,11 +199,11 @@ impl ReservedValuesPolicy {
 	pub const ALLOWED: Self =
 		Self { allowed: true, extra_genesis_hashes: Vec::new(), extra_tlds: Vec::new() };
 
-	/// The policy a stack a person imports runs under in a build with this
-	/// one: never allowed reserved values, and held to the build's extra
-	/// ones. If it ever returns a policy that allows reserved values, the host
-	/// import path must also refuse unsigned pointers, as
-	/// [`StackRefresh::load`] does.
+	/// The policy an imported stack runs under in a build with this one.
+	///
+	/// It never allows reserved values, and keeps the build's extra ones. If it
+	/// ever allowed them, the import would also have to refuse unsigned
+	/// pointers, as [`StackRefresh::load`] does.
 	#[must_use]
 	pub fn for_imports(&self) -> Self {
 		Self { allowed: false, ..self.clone() }
