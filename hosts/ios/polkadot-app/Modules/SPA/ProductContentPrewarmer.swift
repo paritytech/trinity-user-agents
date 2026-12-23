@@ -53,7 +53,6 @@ private extension ProductContentPrewarmer {
     func warmContent() async {
         await chainRegistryClosure().asyncWaitChainsSetup(for: [AppConfig.Chains.assethubChain])
 
-        // Labels are resolved after the chain wait because they need the chain TLD and remote config.
         var seen = Set<String>()
         let labels = await labelsProvider.labels().filter { !$0.isEmpty && seen.insert($0).inserted }
 
@@ -70,8 +69,8 @@ private extension ProductContentPrewarmer {
     }
 
     func warm(label: String, flowState: SPAFlowState) async {
-        guard let host = try? await flowState.hostProvider.resolveHost(label: label) else {
-            logger.error("Product prewarm skipped: could not resolve TLD for \(label)")
+        guard let host = flowState.hostProvider.host(label: label) else {
+            logger.error("Product prewarm skipped: \(label) is not a product label")
             return
         }
 

@@ -21,10 +21,11 @@ use std::{
 	sync::Arc,
 	time::{SystemTime, UNIX_EPOCH},
 };
-
-use truapi::statement_allowance::{
-	self as alloc, ChainContextCache, collection::PersonhoodCollection,
+use truapi::personhood::{
+	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodKeys,
 };
+
+use truapi::statement_allowance::{self as alloc, ChainContextCache};
 
 /// A genesis hash no chain will report, standing in for a host whose configured
 /// constant has gone stale after a testnet wipe.
@@ -113,17 +114,16 @@ async fn scanning_a_live_period_answers_without_erroring() {
 
 	// Entropy and target are throwaway: no alias derived from them owns a slot,
 	// so the scan must offer a free one or report the table full — never error.
-	let candidates = [alloc::CollectionCandidate {
-		collection: PersonhoodCollection::LitePeople,
-		entropy: [0x11; 32],
-	}];
-	let signer = alloc::FixedPersonhoodSigner::new(&candidates).await.expect("load the prover");
+	let candidates =
+		[CollectionCandidate { collection: PersonhoodCollection::LitePeople, entropy: [0x11; 32] }];
+	let keys = FixedPersonhoodKeys::load(candidates.to_vec()).await.expect("load the keys");
+	let signer = keys.signer(PersonhoodCollection::LitePeople).expect("a LitePeople key");
 	let selection = alloc::slot::scan_slot_excluding(
 		&rpc,
 		&chain.metadata,
 		alloc::slot::SlotScan {
 			collection: PersonhoodCollection::LitePeople,
-			signer: &signer,
+			signer: signer.as_ref(),
 			network_suffix: &network_suffix,
 			period,
 			target: &[0x22; 32],
@@ -164,43 +164,29 @@ async fn live_grace_window_still_leaves_a_full_period_of_slack() {
 	println!("live StmtStoreGraceWindow={grace}s");
 }
 
-/// Both personhood collections have to be real on the live chain: the identifier
-/// must address an existing `Members.Collections` entry, the slot budget must be
-/// declared.
+/// Both personhood collections have to declare a slot budget on the live
+/// chain. The core's live membership tests check that their identifiers
+/// address real collections.
 ///
 /// This is the only part of the full-personhood path a device without full
 /// personhood can prove. Registering into the `People` ring still needs a
 /// full-personhood account, which needs attestation this test cannot perform.
 #[tokio::test]
 #[ignore = "needs network access to a live People chain"]
-async fn both_personhood_collections_resolve_on_the_live_chain() {
+async fn both_personhood_collections_declare_a_slot_budget_on_the_live_chain() {
 	let rpc = connect().await;
 	let cache = ChainContextCache::default();
 	let chain = cache
 		.get(&stale_scoped_client().await)
 		.await
 		.expect("read the live chain context");
-	let at = rpc.finalized_head().await.expect("read the finalized head");
 
 	for collection in PersonhoodCollection::ALL {
-		// `Collections[identifier].ring_size` only decodes if the identifier
-		// addresses a real collection, so this is what catches a wrong
-		// identifier or wrong padding.
-		let exponent = alloc::ring::read_ring_exponent(&rpc, &chain.metadata, collection, &at)
-			.await
-			.unwrap_or_else(|err| panic!("{collection} collection is absent on chain: {err}"));
 		let slots = collection
 			.slots_per_period(&rpc, &chain.metadata)
 			.await
 			.unwrap_or_else(|err| panic!("{collection} declares no slot budget: {err}"));
-		let ring_index = alloc::ring::read_current_ring_index(&rpc, collection)
-			.await
-			.unwrap_or_else(|err| panic!("{collection} has no current ring: {err}"));
-
-		println!(
-			"live {collection}: slots={slots} ring_exponent={exponent} \
-             current_ring_index={ring_index}"
-		);
+		println!("live {collection}: slots={slots}");
 		assert!(slots > 0, "{collection} declares a zero slot budget");
 	}
 

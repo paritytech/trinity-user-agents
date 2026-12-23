@@ -63,15 +63,20 @@ Ids the core hands to a host are ids the stack serves, also when a product wrote
 A pairing or signing host runtime keeps the descriptor current when the host passes two raw callbacks to `create`, typed
 as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the stored copy but does not refresh it.
 
-- `fetchStackDescriptor(request)`: fetch `request.url` with a `GET`, without following redirects, and answer `document`
-  or `notModified`. Throw for anything else. The core asks once its copy is an hour old, which is at start unless the
-  copy it stored was fetched less than an hour ago, and on `refreshStack()`. A sleeping device can stretch that hour, so
-  call `refreshStack()` when the page becomes visible again.
+- `fetchStackDescriptor(request)`: send a `GET` to `request.url` with `redirect: "manual"` and `If-None-Match` set to
+  `request.ifNoneMatch` when it has one. Answer with the status, the `ETag` and `Location` headers and, for a `200`, the
+  body, stopping once it passes `request.maxBytes`. Throw only when no answer came. The core decides what the answer
+  serves: a `200` within `maxBytes` is the descriptor, a `304` counts only for a request with `ifNoneMatch`, and a
+  redirect or any other status fails the fetch. A browser reports a redirect as status `0`, without its `Location`. The
+  core asks once its copy is an hour old, which is at start unless the copy it stored was fetched less than an hour ago,
+  and on `refreshStack()`. A sleeping device can stretch that hour, so call `refreshStack()` when the page becomes
+  visible again.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
-  of the relay, Asset Hub, People or Bulletin chain, the network, the generation or the `accountDataStore` contract, and
-  applies once the runtime is built again. A copy on another TLD than the bundled descriptor is refused, and so is one
-  that changes a field a stack allowed reserved values pins. `lastRefresh` says so. `generation` changes when the stack
+  of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native
+  host's own features take at launch, such as the DUB or `accountDataStore`, and applies once the runtime is built
+  again. A copy on another TLD than the bundled descriptor is refused, and so is one that changes a field a stack
+  allowed reserved values pins. `lastRefresh` says so. `generation` changes when the stack
   restarts its chains: key cached chain data by it. `mismatches` lists each chain whose last connection reached one with
   a different genesis hash from the descriptor's. On a signing host it also lists People's `NetworkSuffix` once the
   runtime's allowance work has read one that is not the descriptor's `tld`. The suffix is kept in memory only, so a
@@ -82,7 +87,8 @@ the core asks every chain connection for its genesis hash before anything else u
 descriptor's, calls to that chain fail and `stackStatus()` lists the chain in `mismatches`. The core also asks the
 connections it opened earlier for that chain again, apart from statement subscriptions, and closes those that now give a
 different hash or say the chain is halted. While a chain is listed, the core asks `fetchStackDescriptor` every five
-minutes instead of every hour, until `restartRequired` is set.
+minutes instead of every hour, until it stores a descriptor that names another genesis hash for that chain, which sets
+`restartRequired`.
 
 A chain that cannot be reached is unavailable and is not listed. A light client never lists a restarted chain either,
 because it answers from its own chain spec. A `WasmProductRuntime` built on its own also refuses a chain with a
@@ -483,6 +489,10 @@ await runtime.activateStoredSession().catch(() => {});
 
 const provider = await runtime.createProvider({ productId: await runtime.parseProductId("first.dot") });
 ```
+
+A host that holds the session itself calls `activateExternalSession` in place of the restore, also before it opens
+providers. Product storage belongs to whoever is signed in, so a product that reached its storage first would get the
+signed-out state's values, and the first one with unscoped values would give them to the signed-out state.
 
 ### Statement-store traffic of the host's own
 

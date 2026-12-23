@@ -27,6 +27,7 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ExecutableKind
@@ -65,6 +66,7 @@ class ContainerHttpAuthorizationTest {
             hostName = "HTTP authorization test",
             stack = bundledStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
+            installationStatus = InstallationStatus.Active,
         )
 
         val product = ProductId.parse("http-policy.testnet").getOrThrow()
@@ -194,6 +196,8 @@ class ContainerHttpAuthorizationTest {
         override suspend fun read(key: String): ByteArray? = values[key]
         override suspend fun write(key: String, value: ByteArray) { values[key] = value }
         override suspend fun clear(key: String) { values.remove(key) }
+        override suspend fun keys(prefix: String): List<String> =
+            values.keys.filterIsInstance<String>().filter { it.startsWith(prefix) }
         override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
         override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
         override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }

@@ -25,11 +25,6 @@
         android:label="ShareToChatFragment" />
 
     <fragment
-        android:id="@+id/CurrencyFragment"
-        android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.currency.CurrencyFragment"
-        android:label="CurrencyFragment" />
-
-    <fragment
         android:id="@+id/blockedUsersFragment"
         android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.blockedUsers.BlockedUsersFragment"
         android:label="BlockedUsersFragment" />
@@ -48,6 +43,26 @@
         android:id="@+id/deviceDetailsFragment"
         android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.deviceDetails.DeviceDetailsFragment"
         android:label="DeviceDetailsFragment" />
+
+    <fragment
+        android:id="@+id/deviceTransferReceiverFragment"
+        android:name="io.paritytech.polkadotapp.feature_device_sync_impl.presentation.deviceTransfer.receiver.DeviceTransferReceiverFragment"
+        android:label="DeviceTransferReceiverFragment" />
+
+    <fragment
+        android:id="@+id/deviceTransferSenderFragment"
+        android:name="io.paritytech.polkadotapp.feature_device_sync_impl.presentation.deviceTransfer.sender.DeviceTransferSenderFragment"
+        android:label="DeviceTransferSenderFragment" />
+
+    <fragment
+        android:id="@+id/installationCheckFragment"
+        android:name="io.paritytech.polkadotapp.feature_device_sync_impl.presentation.deviceTransfer.installationCheck.InstallationCheckFragment"
+        android:label="InstallationCheckFragment" />
+
+    <dialog
+        android:id="@+id/deviceTransferRequestBottomSheet"
+        android:name="io.paritytech.polkadotapp.feature_device_sync_impl.presentation.deviceTransfer.request.DeviceTransferRequestBottomSheet"
+        android:label="DeviceTransferRequestBottomSheet" />
 
 
     <fragment
@@ -153,6 +168,28 @@
         app:popUpToInclusive="true" />
 
     <action
+        android:id="@+id/action_global_to_installationCheckFragment"
+        app:destination="@id/installationCheckFragment"
+        app:popUpTo="@id/root_nav_graph"
+        app:popUpToInclusive="true" />
+
+    <action
+        android:id="@+id/action_global_to_deviceTransferReceiverFragment"
+        app:destination="@id/deviceTransferReceiverFragment"
+        app:popUpTo="@id/root_nav_graph"
+        app:popUpToInclusive="true" />
+
+    <action
+        android:id="@+id/action_global_to_deviceTransferSenderFragment"
+        app:destination="@id/deviceTransferSenderFragment"
+        app:popUpTo="@id/root_nav_graph"
+        app:popUpToInclusive="true" />
+
+    <action
+        android:id="@+id/action_global_to_deviceTransferRequestBottomSheet"
+        app:destination="@id/deviceTransferRequestBottomSheet" />
+
+    <action
         android:id="@+id/action_global_to_claim_username_graph"
         app:destination="@id/claim_username_graph"
         app:popUpTo="@id/root_nav_graph"
@@ -249,11 +286,6 @@
         app:exitAnim="@anim/no_op"
         app:popEnterAnim="@anim/no_op"
         app:popExitAnim="@anim/slide_out_bottom" />
-
-    <action
-        android:id="@+id/action_global_to_change_currency"
-        app:destination="@id/CurrencyFragment"
-        app:launchSingleTop="true" />
 
     <action
         android:id="@+id/action_global_to_blockedUsersFragment"

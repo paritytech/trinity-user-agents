@@ -161,6 +161,9 @@ import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ImageSource
+import uniffi.truapi.InstallationStatus
+import uniffi.truapi.CoreDeviceTransferBatch
+import uniffi.truapi.CoreDeviceTransferEntityKey
 import uniffi.truapi.chatRoomIconText
 
 /** Package metadata. */
@@ -171,7 +174,9 @@ object TrUAPIHost {
 /**
  * Product-scoped key-value storage the host provides to the Rust core. Throws
  * [HostLocalStorageReadException] to signal quota exhaustion or unknown failure; the
- * variants are the v0.1 `HostLocalStorageReadError` wire shape.
+ * variants are the v0.1 `HostLocalStorageReadError` wire shape. Every key names
+ * the product that owns the value; a store kept per product finds that owner
+ * with `productStorageKeyOwner`.
  */
 interface HostStorage {
     @Throws(HostLocalStorageReadException::class)
@@ -182,6 +187,13 @@ interface HostStorage {
 
     @Throws(HostLocalStorageReadException::class)
     suspend fun clear(key: String)
+
+    /**
+     * Every stored key that starts with [prefix], in any order. [prefix] names
+     * one product, so a store kept per product lists that product's store.
+     */
+    @Throws(HostLocalStorageReadException::class)
+    suspend fun keys(prefix: String): List<String>
 }
 
 /**
@@ -464,11 +476,16 @@ interface HostBridge {
      * Remove every value [productId] keeps in product storage. Idempotent.
      * Runtime-wide, like [durableWorkChanged]: the core calls it from
      * [TrUAPIHostRuntime.clearProductState], when the product may have no
-     * execution and so no bridge of its own. Every key the product owns starts
-     * with `truapi:product-storage:v1:<UTF-8 byte length of the id>:<id>:`,
+     * execution and so no bridge of its own. Every key the product owns for
+     * a wallet or the signed-out state starts with
+     * `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`,
      * so a shared store removes keys with that prefix and a store kept per
-     * product drops that product's store. Defaults to a rejection, so clearing
-     * the product's state fails on a host that has not implemented it.
+     * product drops that product's store. The core removes the product's
+     * unscoped `truapi:product-storage:v1:` keys through this bridge's
+     * [storage], so a host whose runtime-wide [storage] holds no product
+     * values removes those keys here as well.
+     * Defaults to a rejection, so clearing the product's state fails on a
+     * host that has not implemented it.
      */
     @Throws(HostLocalStorageReadException::class)
     suspend fun clearProductStorage(productId: ProductId): Unit =
@@ -841,6 +858,9 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
 
     override suspend fun localStorageClear(key: String) =
         withStorageException { bridge.storage.clear(key) }
+
+    override suspend fun localStorageKeys(prefix: String): List<String> =
+        withStorageException { bridge.storage.keys(prefix) }
 
     override suspend fun clearProductStorage(productId: ProductId) =
         withStorageException { bridge.clearProductStorage(productId) }
@@ -1684,6 +1704,32 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         inner.disconnect()
     }
 
+    /**
+     * Read the core data that [key] names, for the phone that replaces this
+     * one. Throws unless this phone reported [InstallationStatus.HandingOver].
+     *
+     * The app may split the batch into several messages. Each purse must
+     * arrive before or together with its cheques.
+     */
+    @Throws(HostRejection::class)
+    suspend fun exportDeviceTransferData(key: CoreDeviceTransferEntityKey): CoreDeviceTransferBatch =
+        inner.exportDeviceTransferData(key)
+
+    /**
+     * Store core data that the phone this one replaces sent, and return once
+     * it is saved. Storing the same batch again changes nothing. Throws while
+     * this phone is active or handing over, and when no user is signed in.
+     */
+    @Throws(HostRejection::class)
+    suspend fun applyDeviceTransferData(batch: CoreDeviceTransferBatch) = inner.applyDeviceTransferData(batch)
+
+    /**
+     * How many NFT moves are not final yet, including those not sent yet. A
+     * device transfer does not carry them, so warn the user before it starts.
+     */
+    @Throws(HostRejection::class)
+    suspend fun nftMovesInFlight(): UInt = inner.nftMovesInFlight()
+
     /** Report the core database's SQLite version, schema version and file path. */
     @Throws(NativeCoreDatabaseException::class)
     suspend fun coreDatabaseStatus(): DbStatus = inner.coreDatabaseStatus()
@@ -1787,6 +1833,17 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     @Throws(RecoveryException::class)
     suspend fun runDurableRecovery() = inner.runDurableRecovery()
+
+    /**
+     * Report whether this phone is the user's active installation. Call it
+     * each time the status differs from the last one reported, starting from
+     * `HostRuntimeConfig.installationStatus`.
+     *
+     * NFT purses work only while this phone is active. When it becomes active
+     * again, the core scans the user's other installations again.
+     */
+    fun notifyInstallationStatusChanged(status: InstallationStatus) =
+        inner.notifyInstallationStatusChanged(status)
 
     /** Activate or replace the process-wide local signing session. */
     @Throws(HostRejection::class)

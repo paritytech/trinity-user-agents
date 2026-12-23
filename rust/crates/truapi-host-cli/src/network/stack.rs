@@ -14,10 +14,10 @@ use crate::{
 
 /// What the CLI reads from a descriptor to reach the stack's chains and
 /// services.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct Routes {
-	/// People, Asset Hub and Bulletin: each one's genesis hash and first RPC
-	/// URL.
+	/// People, Asset Hub and Bulletin: each one's genesis hash and one of its
+	/// RPC URLs, picked at random so the runs on a stack spread over them.
 	pub chains: Roles<ChainEndpoint>,
 	/// The identity backend: the `dub` service's URL with `/api/v1`.
 	pub identity_backend: String,
@@ -27,12 +27,18 @@ pub struct Routes {
 
 /// The chains and services the CLI reads from `descriptor`.
 ///
-/// Fails when People, Asset Hub or Bulletin is missing, when the namespace is
-/// not a lowercase label or is the `polkadot` one, and when the stack has no
-/// `dub` service or no `dotns.popController`. The namespace is printed in the
-/// terminal UI and logs, and the descriptor's `id` is not checked anywhere
-/// else.
+/// Each call picks every chain's RPC URL again. Fails when People, Asset Hub
+/// or Bulletin is missing, when the namespace is not a lowercase label or is
+/// the `polkadot` one, and when the stack has no `dub` service or no
+/// `dotns.popController`. The namespace is printed in the terminal UI and
+/// logs, and the descriptor's `id` is not checked anywhere else.
+///
+/// # Panics
+///
+/// When a chain lists no RPC URL, which a verified descriptor never does.
 pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
+	use rand::seq::SliceRandom;
+
 	let id = &descriptor.id;
 	ensure!(
 		id != POLKADOT_NAMESPACE,
@@ -47,7 +53,12 @@ pub fn routes(descriptor: &Descriptor) -> Result<Routes> {
 		let chain = descriptor
 			.chain(role)
 			.with_context(|| format!("the {id} stack has no {role} chain"))?;
-		anyhow::Ok(ChainEndpoint { genesis: chain.genesis(), ws: chain.rpc[0].clone() })
+		let ws = chain
+			.rpc
+			.choose(&mut rand::thread_rng())
+			.expect("a verified descriptor lists an endpoint for every chain")
+			.clone();
+		anyhow::Ok(ChainEndpoint { genesis: chain.genesis(), ws })
 	})?;
 	let dub = descriptor.service("dub").with_context(|| {
 		format!("the {id} stack has no dub service, which the CLI uses as its identity backend")
@@ -104,13 +115,22 @@ impl Stack {
 	/// local file. The core runs it without its relay, which the CLI does not
 	/// serve. Fails as [`routes`] does, and on the light client as
 	/// [`StackLightClient::new`] does.
+	///
+	/// # Panics
+	///
+	/// As [`routes`] does.
 	pub fn new(
 		core: truapi::platform::Stack,
 		refresh: Option<DescriptorRefresh>,
 		descriptor: Descriptor,
 		chain_access: &ChainAccess,
 	) -> Result<Self> {
-		let Routes { chains, identity_backend, pop_controller } = routes(&descriptor)?;
+		let routes = routes(&descriptor)?;
+		let refresh = refresh.map(|refresh| DescriptorRefresh {
+			host: refresh.host.started_on(routes.clone()),
+			..refresh
+		});
+		let Routes { chains, identity_backend, pop_controller } = routes;
 		let light_client = match chain_access {
 			ChainAccess::Rpc => None,
 			ChainAccess::LightClient { spec_directory } => {

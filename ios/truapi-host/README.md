@@ -114,6 +114,42 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
+active phone can use NFT purses. Pass the status the app last saved, or `.unknown` if it saved none. Report each change with
+`notifyInstallationStatusChanged(status:)`:
+
+| Status | When the app reports it | What the core does |
+| --- | --- | --- |
+| `.unknown` | It has not read which phone is active yet. | Product purse calls wait. |
+| `.active` | This phone is the active one. | Runs NFT recovery, then serves purse calls. |
+| `.handingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
+| `.inactive(active:)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
+
+Create the runtime before the app makes this phone the active one. A runtime that starts as `.inactive` saves the need for that
+scan before its constructor returns.
+
+In a device transfer, the old phone first reports `.handingOver`. It then calls `exportDeviceTransferData(key:)` once for each
+kind of core data. The new phone passes what it receives to `applyDeviceTransferData(batch:)` before it becomes the active one.
+The app may split a batch into several messages. Each purse must arrive before or together with its cheques. Applying a
+batch twice changes nothing.
+
+`nftMovesInFlight()` counts the NFT moves that a transfer does not carry. Warn the user about them before it starts.
+
+Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
+descriptor the stack's operator publishes. The runtime fetches the descriptor
+again on the core's schedule and whenever the app returns to the foreground.
+It passes the bridge a `StackStatus` when the bridge is installed and each time
+the status changes. A `StackNoticeTracker` made for users or testers turns each
+status into what the app's stack banner shows. Without a bridge, the runtime
+keeps the copy it started from. `StackStatus` in
+[source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
+Before building the runtime, read the services and contracts the app's own
+features use, such as the DUB and the dotNS contracts, with
+`BundledStack.launchServices(databaseDirectory:)`, and pass them to each runtime
+as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
+
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
 ```bash
@@ -638,6 +674,7 @@ final class MyStorage: HostStorageBackend, @unchecked Sendable {
     func read(key: String) throws -> Data? { values[key] }
     func write(key: String, value: Data) throws { values[key] = value }
     func clear(key: String) throws { values.removeValue(forKey: key) }
+    func keys(prefix: String) throws -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
 }
 
 final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
@@ -744,7 +781,8 @@ let runtimeConfig = HostRuntimeConfig(
     stack: BundledStack(
         config: try Data(contentsOf: configURL),
         descriptor: try Data(contentsOf: descriptorURL)
-    )
+    ),
+    installationStatus: savedInstallationStatus
 )
 let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: NoWorkers())
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)

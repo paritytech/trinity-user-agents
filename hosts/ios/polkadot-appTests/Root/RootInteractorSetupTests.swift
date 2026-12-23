@@ -33,32 +33,6 @@ struct RootInteractorSetupTests {
         #expect(remoteConfigManager.fetchCallCount == 2)
     }
 
-    @Test("TLD resolution failure gates destination")
-    @MainActor
-    func tldFailureGatesDestination() async throws {
-        let spy = RootSetupOutputSpy()
-        let chainRegistry = MockChainRegistry()
-        chainRegistry.chainsOnSubscribe = [
-            makeChain(id: AppConfig.Chains.peopleChain),
-            makeChain(id: AppConfig.Chains.bulletInChain),
-            makeChain(id: AppConfig.Chains.assethubChain)
-        ]
-
-        let interactor = makeInteractor(
-            chainRegistry: chainRegistry,
-            tldProvider: StubDotNsTldProvider(tld: nil)
-        )
-        interactor.presenter = spy
-
-        interactor.setup()
-
-        let kind = await spy.nextFailureKind()
-
-        #expect(kind == .configuration(.tld), "Expected the configuration failure at the tld stage")
-        #expect(spy.didFailSetupCallCount == 1, "Expected one setup failure to be reported")
-        #expect(spy.didDecideCallCount == 0, "Expected no destination decision (gate holds)")
-    }
-
     @Test("a hanging config does not fail at the setup deadline")
     @MainActor
     func hangingConfigDoesNotFailAtSetupDeadline() async throws {
@@ -150,32 +124,6 @@ struct RootInteractorSetupTests {
         #expect(chainRegistry.chainsUnsubscribeCallCount == 0)
     }
 
-    @Test("unsatisfied path outranks a TLD failure")
-    @MainActor
-    func unsatisfiedPathOutranksTldFailure() async throws {
-        let spy = RootSetupOutputSpy()
-        let chainRegistry = MockChainRegistry()
-        chainRegistry.chainsOnSubscribe = [
-            makeChain(id: AppConfig.Chains.peopleChain),
-            makeChain(id: AppConfig.Chains.bulletInChain),
-            makeChain(id: AppConfig.Chains.assethubChain)
-        ]
-
-        let pathMonitor = MockNetworkPathMonitor(initial: false)
-        let interactor = makeInteractor(
-            chainRegistry: chainRegistry,
-            pathMonitor: pathMonitor,
-            tldProvider: StubDotNsTldProvider(tld: nil)
-        )
-        interactor.presenter = spy
-
-        interactor.setup()
-
-        let kind = await spy.nextFailureKind()
-
-        #expect(kind == .connectivity, "Expected connectivity failure instead of TLD failure")
-    }
-
     @Test("path recovery reports connectivity recovery")
     @MainActor
     func pathRecoveryReportsConnectivityRecovery() async throws {
@@ -209,23 +157,13 @@ struct RootInteractorSetupTests {
         #expect(migrator.migrateCallCount == 1, "Expected migrations to stay on the launch pass")
     }
 
-    @Test("a path drop during setup reports connectivity immediately")
+    @Test("a path drop during setup reports connectivity immediately", .timeLimit(.minutes(1)))
     @MainActor
     func pathDropDuringSetupReportsConnectivityImmediately() async throws {
         let spy = RootSetupOutputSpy()
-        let chainRegistry = MockChainRegistry()
-        chainRegistry.chainsOnSubscribe = [
-            makeChain(id: AppConfig.Chains.peopleChain),
-            makeChain(id: AppConfig.Chains.bulletInChain),
-            makeChain(id: AppConfig.Chains.assethubChain)
-        ]
-
         let pathMonitor = MockNetworkPathMonitor()
-        let interactor = makeInteractor(
-            chainRegistry: chainRegistry,
-            pathMonitor: pathMonitor,
-            tldProvider: StubDotNsTldProvider(tld: nil)
-        )
+        // No chains arrive and the test clock never moves, so only the path drop can end the attempt.
+        let interactor = makeInteractor(pathMonitor: pathMonitor)
         interactor.presenter = spy
 
         interactor.setup()
@@ -419,6 +357,30 @@ struct RootInteractorSetupTests {
             "Expected configuration failure when no config was applied"
         )
     }
+
+    @Test("setup fails at the services stage without the stack's services", .timeLimit(.minutes(1)))
+    @MainActor
+    func setupFailsWithoutTheStacksServices() async throws {
+        let spy = RootSetupOutputSpy()
+        let chainRegistry = MockChainRegistry()
+        chainRegistry.chainsOnSubscribe = [
+            makeChain(id: AppConfig.Chains.peopleChain),
+            makeChain(id: AppConfig.Chains.bulletInChain),
+            makeChain(id: AppConfig.Chains.assethubChain)
+        ]
+
+        let interactor = makeInteractor(
+            chainRegistry: chainRegistry,
+            launchedServices: nil
+        )
+        interactor.presenter = spy
+
+        interactor.setup()
+
+        let kind = await spy.nextFailureKind()
+
+        #expect(kind == .configuration(.services))
+    }
 }
 
 private extension RootInteractorSetupTests {
@@ -428,15 +390,10 @@ private extension RootInteractorSetupTests {
         chainRegistry: MockChainRegistry = MockChainRegistry(),
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
-        tldProvider: DotNsTldProviding = StubDotNsTldProvider(tld: "dot"),
+        launchedServices: LaunchedServices? = .stub,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
-                identityBackendUrl: URL(string: "https://example.com"),
-                ipfsGatewayUrl: URL(string: "https://ipfs.example.com"),
-                dotNsResolver: "resolver.example.com",
-                dotNsNameRegistry: nil,
-                coinageInstanceId: 1,
-                accountDataStoreContract: nil,
+                hasChains: true,
                 paymentAsset: nil,
                 appSharingUrl: nil,
                 coinagePrivacyConfig: nil
@@ -459,12 +416,14 @@ private extension RootInteractorSetupTests {
             initializer: initializer,
             logger: StubLogger(),
             resolver: MockDecisionResolver(),
+            launchReadiness: SequentialDecisionResolver.launchReadiness(
+                appliedConfigReader: appliedConfigReader,
+                launchedServicesReader: { launchedServices }
+            ),
             tokenManager: MockJWTTokenManager(),
             remoteConfigManager: remoteConfigManager,
             productPrewarmer: MockProductContentPrewarmer(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
-            tldProvider: tldProvider,
-            appliedConfigReader: appliedConfigReader,
             clock: clock
         )
     }

@@ -13,10 +13,9 @@ use super::{
 };
 use crate::{
 	host_logic::x25519_seal::X25519PrivateKey,
-	nft::{ImportRequest, OperationKey, PurseId, StartImportError},
+	nft::{ImportRequest, LedgerReadError, OperationKey, PurseId, StartImportError},
 	platform::ProductId,
 	runtime::AuthorityError,
-	store::DbError,
 };
 
 /// Why a deposit did not start. Nothing was registered.
@@ -59,9 +58,9 @@ pub enum DepositRefusal {
 	/// The import did not start.
 	#[error(transparent)]
 	Start(#[from] StartImportError),
-	/// The database failed.
+	/// The purse or the receive key could not be read.
 	#[error(transparent)]
-	Db(#[from] DbError),
+	Read(#[from] LedgerReadError),
 }
 
 /// The operation `depositor`'s deposit of cheque `id` is registered as: the

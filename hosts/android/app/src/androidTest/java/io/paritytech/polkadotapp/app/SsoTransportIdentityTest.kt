@@ -25,6 +25,7 @@ import org.junit.runner.RunWith
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
@@ -69,6 +70,7 @@ class SsoTransportIdentityTest {
                 hostName = "Instrumented test host",
                 stack = TrUAPIStack.bundled(context),
                 databaseDirectory = createTempDirectory(context.cacheDir.toPath(), "truapi").toString(),
+                installationStatus = InstallationStatus.Active,
                 localSessionSecret = mnemonic.entropy,
             ),
             NoWorkers,
@@ -88,6 +90,7 @@ class SsoTransportIdentityTest {
             override suspend fun read(key: String): ByteArray? = null
             override suspend fun write(key: String, value: ByteArray) = Unit
             override suspend fun clear(key: String) = Unit
+            override suspend fun keys(prefix: String): List<String> = emptyList()
         }
 
         override val coreStorage = object : HostCoreStorage {

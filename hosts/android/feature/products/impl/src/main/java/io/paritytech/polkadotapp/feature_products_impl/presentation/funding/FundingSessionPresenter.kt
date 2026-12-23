@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
 import io.paritytech.polkadotapp.common.di.modules.ProcessScope
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotification
+import io.paritytech.polkadotapp.common.presentation.notification.AppNotificationText
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
 import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -84,7 +85,7 @@ class FundingSessionPresenter @Inject constructor(
 
         val provider = interactor.brand(providerId).name
         val text = contextManager.applicationContext.getString(RCommon.string.funding_frame_requested, provider)
-        appNotifier.notify(AppNotification.Tappable(text) { scope.launch(dispatchers.main) { show(intentId) } })
+        appNotifier.notify(AppNotification.Tappable(AppNotificationText.Plain(text)) { scope.launch(dispatchers.main) { show(intentId) } })
     }
 
     private suspend fun onFrameOpened(request: FundingFrameRequest) {

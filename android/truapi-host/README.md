@@ -54,6 +54,33 @@ one the wallet's reserved identities derive under. A config the core cannot
 read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
 constructor throw `NativeRuntimeConfigException.Invalid`.
 
+Before building the runtime, read the services and contracts the app's own
+features use, such as the DUB and the dotNS contracts, with
+`BundledStack.launchServices(databaseDirectory)`, and pass them to each runtime
+as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
+
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
+active phone can use NFT purses. Pass the status the app last saved, or `Unknown` if it saved none. Report each change with
+`notifyInstallationStatusChanged(status)`:
+
+| Status | When the app reports it | What the core does |
+| --- | --- | --- |
+| `Unknown` | It has not read which phone is active yet. | Product purse calls wait. |
+| `Active` | This phone is the active one. | Runs NFT recovery, then serves purse calls. |
+| `HandingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
+| `Inactive(active)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
+
+Create the runtime before the app makes this phone the active one. A runtime that starts as `Inactive` saves the need for that
+scan before its constructor returns.
+
+In a device transfer, the old phone first reports `HandingOver`. It then calls `exportDeviceTransferData(key)` once for each
+kind of core data. The new phone passes what it receives to `applyDeviceTransferData(batch)` before it becomes the active one.
+The app may split a batch into several messages. Each purse must arrive before or together with its cheques. Applying a
+batch twice changes nothing.
+
+`nftMovesInFlight()` counts the NFT moves that a transfer does not carry. Warn the user about them before it starts.
+
 ### Compatibility
 
 - **minSdk**: 29 (Android 10). Aligns with the polkadot-app-android-v2 floor.
@@ -77,7 +104,7 @@ uses an app-owned `Parceler<ProductId>` that restores values through `parse`.
 Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrUAPIHost.kt`](src/main/kotlin/io/parity/truapi/TrUAPIHost.kt):
 
 - `HostBridge` - callback bundle the embedding app implements. Splits device permissions, remote permissions, navigation, push, feature support, action and permission confirmations, and both storage backends.
-- `HostStorage` - product-scoped read/write/clear interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
+- `HostStorage` - product-scoped read/write/clear/keys interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
 - `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). Its methods suspend, like `HostStorage`'s.
 - `LocalhostBridgeBootstrap` - supplies the private WebSocket endpoint to the container.
 - `ContainerScriptBundle` - loads the bundled browser container for installation at document start.
@@ -166,6 +193,7 @@ val runtime = TrUAPIHostRuntime(
     runtimeConfig = HostRuntimeConfig(
         hostName = "My Chat Host",
         stack = bundledStack,
+        installationStatus = savedInstallationStatus,
     ),
     workerEngine = workers,
 )
@@ -392,6 +420,7 @@ class MyStorage : HostStorage {
     override suspend fun read(key: String) = map[key]
     override suspend fun write(key: String, value: ByteArray) { map[key] = value }
     override suspend fun clear(key: String) { map.remove(key) }
+    override suspend fun keys(prefix: String) = map.keys.filter { it.startsWith(prefix) }
 }
 
 // Core-owned storage: keyed by SCALE-encoded CoreStorageKey bytes. Back it with
@@ -485,6 +514,7 @@ val runtimeConfig = HostRuntimeConfig(
         config = webView.context.assets.open("stack.build.json").use { it.readBytes() },
         descriptor = webView.context.assets.open("stack.json").use { it.readBytes() },
     ),
+    installationStatus = savedInstallationStatus,
     // Optional: activate a local signing session from host-held BIP-39 entropy
     // (no SSO pairing). Omit for the QR pairing flow.
     localSessionSecret = null,

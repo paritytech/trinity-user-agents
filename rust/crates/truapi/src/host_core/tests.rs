@@ -1954,7 +1954,7 @@ fn nft_purses_stay_off_without_an_installation_provider() {
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.nft_purses().is_none());
 }
@@ -1968,7 +1968,7 @@ fn nft_purses_stay_off_without_encrypted_storage() {
 	runtime.set_core_db(crate::store::open_memory_core_db());
 	runtime.set_installation_provider(platform);
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.nft_purses().is_none());
 }
@@ -1985,7 +1985,7 @@ fn nft_purses_are_served_once_core_services_start() {
 		crate::encrypted_storage::MemoryEncryptedStorage::default(),
 	));
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.nft_purses().is_some());
 }
@@ -2002,7 +2002,7 @@ fn dropping_the_runtime_releases_nft_purse_services() {
 	runtime.set_encrypted_storage(Arc::new(
 		crate::encrypted_storage::MemoryEncryptedStorage::default(),
 	));
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	let services = Arc::downgrade(&runtime.services);
 
 	drop(runtime);
@@ -2018,7 +2018,7 @@ fn the_durable_engine_starts_without_an_installation_provider() {
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.durable_engine().is_some());
 }
@@ -2056,7 +2056,7 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	assert_eq!(
 		keep(&runtime, text),
 		Err(MaterialFailure::Unsupported),
@@ -2096,7 +2096,7 @@ fn a_resolved_body_reports_its_fallbacks_to_the_connection_that_rendered_it() {
 	};
 	let (signing, _platform) = test_signing_runtime();
 	signing.set_core_db(crate::store::open_memory_core_db());
-	signing.start_core_services();
+	futures::executor::block_on(signing.start_core_services());
 	signing.services.enable_materials();
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("cards.dot"),
@@ -2147,7 +2147,7 @@ fn a_material_the_database_does_not_save_is_not_reported_kept() {
 	let (runtime, _platform) = test_signing_runtime();
 	let db = crate::store::open_memory_core_db();
 	runtime.set_core_db(db.clone());
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	runtime.services.enable_materials();
 	futures::executor::block_on(db.write(|tx| {
 		Ok(tx.execute_batch(
@@ -2170,8 +2170,8 @@ fn core_services_install_the_materials_once() {
 	let (runtime, _platform) = test_signing_runtime();
 	let db = crate::store::open_memory_core_db();
 	runtime.set_core_db(db.clone());
-	runtime.start_core_services();
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(!runtime.services.install_materials(materials(&runtime.services, db)));
 }
@@ -2413,27 +2413,37 @@ fn a_signing_host_takes_a_manifest_miss_to_the_chain() {
 	);
 }
 
-/// Write a value for `myapp.<tld>` and for another product under `tld`, so a
-/// clear can show it removed only the cleared product's. The kept id starts
-/// with the cleared one, so matching on the bare id would remove both.
-fn seed_two_products(platform: &StubPlatform, tld: &str) -> (String, String) {
-	use crate::platform::{ProductStorage, ProductStorageKey};
+/// Write values for `myapp.<tld>` and for another product under `tld`: one
+/// signed out, one under a wallet and one under an unscoped key. A clear can
+/// then show it removed every one of the cleared product's and none of the
+/// other's. The kept id starts with the cleared one, so matching on the bare
+/// id would remove both.
+fn seed_two_products(platform: &StubPlatform, tld: &str) -> (Vec<String>, Vec<String>) {
+	use crate::platform::{ProductStorage, ProductStorageKey, ProductStorageScope};
 
 	let stored_by = |product_id: String| {
-		ProductStorageKey::new(ProductId::for_test(&product_id), "theme").encode()
+		let product_id = ProductId::for_test(&product_id);
+		let scoped = |scope| ProductStorageKey::new(product_id.clone(), scope, "theme").encode();
+		vec![
+			scoped(ProductStorageScope::Anonymous),
+			scoped(ProductStorageScope::Account([1; 32])),
+			format!("{}theme", ProductStorageKey::unscoped_owner_prefix(&product_id)),
+		]
 	};
 	let cleared = stored_by(format!("myapp.{tld}"));
 	let kept = stored_by(format!("myapp.{tld}app.{tld}"));
 	futures::executor::block_on(async {
-		platform.write(cleared.clone(), vec![1]).await.expect("seed write");
-		platform.write(kept.clone(), vec![2]).await.expect("seed write");
+		for key in cleared.iter().chain(&kept) {
+			platform.write(key.clone(), vec![1]).await.expect("seed write");
+		}
 	});
 	(cleared, kept)
 }
 
-fn stored_values(platform: &StubPlatform, keys: [&str; 2]) -> [Option<Vec<u8>>; 2] {
+/// Which of `keys` the platform still holds.
+fn still_stored(platform: &StubPlatform, keys: &[String]) -> Vec<bool> {
 	let storage = platform.local_storage.lock().expect("local storage mutex poisoned");
-	keys.map(|key| storage.get(key).cloned())
+	keys.iter().map(|key| storage.contains_key(key)).collect()
 }
 
 /// Forgetting a product on a pairing host takes the values it wrote with
@@ -2449,7 +2459,31 @@ fn forgetting_a_product_on_a_pairing_host_clears_its_storage() {
 	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
 		.expect("clear product state");
 
-	assert_eq!(stored_values(&platform, [&cleared, &kept]), [None, Some(vec![2])]);
+	assert_eq!(
+		(still_stored(&platform, &cleared), still_stored(&platform, &kept)),
+		(vec![false; 3], vec![true; 3])
+	);
+}
+
+/// A clear that fails part way must not leave an unscoped value behind in a
+/// product it emptied, or the product's next storage call would move it
+/// back. Unable to list the unscoped values, it removes nothing.
+#[test]
+fn a_clear_that_cannot_list_unscoped_values_removes_nothing() {
+	let platform = Arc::new(StubPlatform::default());
+	*platform
+		.product_storage_listing_error
+		.lock()
+		.expect("listing error mutex poisoned") = Some("store unavailable");
+	let (host_config, _) = runtime_config("myapp.dot");
+	let runtime =
+		HostRuntime::<PairingHost>::new(platform.clone(), host_config, Spawner::for_test());
+	let (cleared, _) = seed_two_products(&platform, "dot");
+
+	let result =
+		futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")));
+
+	assert_eq!((result.is_err(), still_stored(&platform, &cleared)), (true, vec![true; 3]));
 }
 
 /// The same on a signing host, whose grants live in its local activation.
@@ -2462,7 +2496,10 @@ fn forgetting_a_product_on_a_signing_host_clears_its_storage() {
 	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.testnet")))
 		.expect("clear product state");
 
-	assert_eq!(stored_values(&platform, [&cleared, &kept]), [None, Some(vec![2])]);
+	assert_eq!(
+		(still_stored(&platform, &cleared), still_stored(&platform, &kept)),
+		(vec![false; 3], vec![true; 3])
+	);
 }
 
 /// A host administers stored state under the id it names, served or not. So
@@ -2471,12 +2508,13 @@ fn forgetting_a_product_on_a_signing_host_clears_its_storage() {
 /// touches the stack's own product of that name.
 #[test]
 fn a_host_clears_what_was_stored_under_an_id_the_stack_does_not_serve() {
-	use crate::platform::{ProductStorage, ProductStorageKey};
+	use crate::platform::{ProductStorage, ProductStorageKey, ProductStorageScope};
 
 	let platform = Arc::new(StubPlatform::default());
 	let runtime = activated_signing_runtime(platform.clone());
 	let stored_by = |product_id: &str| {
-		ProductStorageKey::new(ProductId::for_test(product_id), "theme").encode()
+		let product_id = ProductId::for_test(product_id);
+		ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "theme").encode()
 	};
 	let keys = ["myapp.testnet", "myapp.dot", "left.paseo"].map(stored_by);
 	futures::executor::block_on(async {

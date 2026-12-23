@@ -166,8 +166,8 @@ and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
 `stack.build.json` and its descriptor as `stack.json`, and `TrUAPIBundledStack` passes the bytes of both to the core. If
-the core refuses the config, everything that needs the core, such as products, fails with an error, and the rest of the
-app keeps running.
+the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from
+the bundled stack.
 
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
@@ -205,6 +205,9 @@ next to it and checks them together, without using the network:
   `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
+- The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
+  dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
+  launch with, and an app missing one of them stops at launch.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core
