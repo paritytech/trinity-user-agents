@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use futures::StreamExt;
 use truapi::{CallContext, CallError, Subscription, latest};
 
-use super::host_failure;
+use super::{host_failure, owner_lookup_failure, read_failure};
 use crate::{
 	durable::RegistrationError,
 	nft::{AllocateItemsError, ItemKey, PurseId, StartOperationError},
@@ -69,6 +69,7 @@ impl<E> OperationRefusals<E> {
 				refused @ (AllocateItemsError::UnknownPurse(_) |
 				AllocateItemsError::IndicesExhausted { .. }),
 			) => (self.other)(latest::GenericError { reason: refused.to_string() }),
+			StartOperationError::SessionEnded(_) => return CallError::Denied,
 			other => return host_failure(other),
 		};
 		CallError::Domain(domain)
@@ -126,8 +127,12 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let latest::HostNftPurseTransferItemRequest { item, destination, idempotency_key } =
 			request;
 		let not_found = || CallError::Domain(TRANSFER_REFUSALS.item_not_found);
-		let from = purses.purse_of(item).await.map_err(host_failure)?.ok_or_else(not_found)?;
-		let owner = purses.owner_of(from).await.map_err(host_failure)?.ok_or_else(not_found)?;
+		let from = purses.purse_of(item).await.map_err(read_failure)?.ok_or_else(not_found)?;
+		let owner = purses
+			.owner_of(from)
+			.await
+			.map_err(owner_lookup_failure)?
+			.ok_or_else(not_found)?;
 		let to_key = NftPurseDrainDestination::ExternalKey { key: destination.0 };
 		let drain = Drain { from, owner, item_count: 1, destination: to_key };
 		let caller = self.connection.product_id();
@@ -157,7 +162,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let caller = self.connection.product_id();
 		let statuses = purses.observe_status(caller, request.idempotency_key);
 		let found =
-			|read: Result<Option<_>, _>| read.map_err(host_failure)?.ok_or(OPERATION_NOT_FOUND);
+			|read: Result<Option<_>, _>| read.map_err(read_failure)?.ok_or(OPERATION_NOT_FOUND);
 		Subscription::new(statuses.map(found))
 	}
 
@@ -214,6 +219,6 @@ async fn owner_or_purse_not_found(
 	purses
 		.owner_of(purse)
 		.await
-		.map_err(host_failure)?
+		.map_err(owner_lookup_failure)?
 		.ok_or(CallError::Domain(latest::HostNftPurseRebalancePurseError::PurseNotFound))
 }
