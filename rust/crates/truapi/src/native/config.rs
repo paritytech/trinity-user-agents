@@ -13,7 +13,7 @@ use crate::{
 		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackImport,
 		StackImportError, StackRefresh, StackServices,
 	},
-	stack::{self, AppIds, BundledChainFacts, ChainFacts},
+	stack::{self, BundledChainFacts, ChainFacts},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -163,7 +163,7 @@ impl BundledStack {
 		let config = BuildConfig::parse(&self.config)?;
 		let role: &str = role.into();
 		Ok(match config.imported_pointer(self.imported.as_deref())? {
-			Some(pointer) => AppIds::for_imports().chain_id(&pointer.stack_id(), role),
+			Some(pointer) => config.app_ids().for_imports().chain_id(&pointer.stack_id(), role),
 			None => config.app_ids().chain_id(&config.pointer().stack_id(), role),
 		})
 	}

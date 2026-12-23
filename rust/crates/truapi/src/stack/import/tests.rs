@@ -336,6 +336,7 @@ fn holding(descriptor: &serde_json::Value) -> TestRecords {
 	let (_, record) = futures::executor::block_on(refresh::fetch_first_copy(
 		pointer,
 		ReservedValuesPolicy::ALLOWED,
+		AppIds::default(),
 		&server,
 		&ManualTimer::default(),
 		&SystemClock,

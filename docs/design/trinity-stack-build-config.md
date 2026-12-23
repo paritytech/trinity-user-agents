@@ -104,10 +104,10 @@ The design has five parts:
   refuses them together with `allowed: true`.
 - `imports` is optional, false when absent, and says whether the build runs a stack a person imports from a link, as
   [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. An imported stack never uses reserved
-  values and gets none of the config's `chainIds` or `paymentAssetIds`, which describe the build's own stack. Its
-  chains are kept under `stack_storage_name` of the stack's id, a NUL and the role, a `stack-` name that is safe in a
-  file name, since an unsigned stack's id is its URL. A link to the build's own stack opens that stack in every build,
-  whatever `imports` says.
+  values and gets none of the config's `chainIds`, which name the build's own chains. Its chains are kept under
+  `stack_storage_name` of the stack's id, a NUL and the role, a `stack-` name that is safe in a file name, since an
+  unsigned stack's id is its URL. A link to the build's own stack opens that stack in every build, whatever `imports`
+  says.
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
   their stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
@@ -115,7 +115,8 @@ The design has five parts:
 - `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment
   asset under on that chain. The core gives a native host the asset only when the map lists the chain that runs
   Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it
-  to the payment asset.
+  to the payment asset. An imported stack's payment asset gets the same `assetId`, and stays apart from the build's own
+  because its chain has another id.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 

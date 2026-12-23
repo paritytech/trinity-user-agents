@@ -374,11 +374,13 @@ lacks. The host then imports the stack again, which fetches a newer copy, or
 runs the bundled stack. The refresh keeps the copy current under the rules every
 stack follows.
 
-An imported stack never uses reserved values. The build config's `chainIds` and
-`paymentAssetIds` describe the bundled stack, so an imported stack uses neither.
-Its chains are kept under `stack_storage_name` of its stack id, a NUL and the
-role, which is safe in a file name even though an unsigned stack's id is its
-URL. [stack/import.rs](src/stack/import.rs) holds these rules.
+An imported stack never uses reserved values. The build config's `chainIds` name
+the bundled stack's chains, so an imported stack does not use them. Its chains
+are kept under `stack_storage_name` of its stack id, a NUL and the role, which is
+safe in a file name even though an unsigned stack's id is its URL. Its payment
+asset is kept on those chains under the config's `paymentAssetIds`, as the
+bundled stack's is on its own. [stack/import.rs](src/stack/import.rs) holds these
+rules.
 
 The core trusts the products `peopl`, `dim2` and `stash` on an imported stack
 too, so that a test stack behaves like the real one. The stack's publisher
@@ -467,10 +469,11 @@ those chains, each one's native token and the payment asset
 comes from the file a build can ship beside its copy of the stack
 ([`src/stack/bundled_chain_facts.rs`](src/stack/bundled_chain_facts.rs)), which
 is also the only source of each chain's address prefix. An imported stack takes
-nothing from that file, and it has no payment asset, because no build config
-lists the ids an app keeps it under. The core reads the tokens and the payment
-asset once per runtime, after the host installs its stack callbacks, and calls
-`NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
+nothing from that file, so its facts have no address prefixes, and no tokens or
+payment asset until the core has read them. The core reads the tokens and the
+payment asset once per runtime, after the host installs its stack callbacks, and
+calls `NativeStackCallbacks::chain_facts_changed` when a read changes those
+facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.
