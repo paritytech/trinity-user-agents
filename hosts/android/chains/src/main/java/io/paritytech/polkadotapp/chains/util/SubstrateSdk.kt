@@ -35,7 +35,6 @@ import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.GenesisHash
 import io.paritytech.polkadotapp.chains.network.binding.OriginCaller
 import io.paritytech.polkadotapp.chains.network.binding.bindNullableNumberConstant
 import io.paritytech.polkadotapp.chains.network.binding.bindNumberConstant
-import io.paritytech.polkadotapp.chains.util.Modules.ASSET_REGISTRY
 import io.paritytech.polkadotapp.chains.util.Modules.TOKENS
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.ComponentHolder
@@ -245,13 +244,7 @@ fun RuntimeMetadata.resources() = module(Modules.RESOURCES)
 
 fun RuntimeMetadata.parameters() = module(Modules.PARAMETERS)
 
-fun RuntimeMetadata.assetRegistry() = module(ASSET_REGISTRY)
-
 fun RuntimeMetadata.tokens() = module(TOKENS)
-
-fun RuntimeMetadata.omnipoolOrNull() = moduleOrNull(Modules.OMNIPOOL)
-
-fun RuntimeMetadata.omnipool() = module(Modules.OMNIPOOL)
 
 fun RuntimeMetadata.coinage() = module(Modules.COINAGE)
 
@@ -259,32 +252,10 @@ fun RuntimeMetadata.pgas() = module(Modules.PGAS)
 
 fun RuntimeMetadata.dotNsGateway() = module(Modules.DOTNS_GATEWAY)
 
-fun RuntimeMetadata.stableSwapOrNull() = moduleOrNull(Modules.STABLE_SWAP)
-
-fun RuntimeMetadata.xykOrNull() = moduleOrNull(Modules.XYK)
-
-fun RuntimeMetadata.xyk() = module(Modules.XYK)
-
-fun RuntimeMetadata.stableSwap() = module(Modules.STABLE_SWAP)
-
-fun RuntimeMetadata.dynamicFeesOrNull() = moduleOrNull(Modules.DYNAMIC_FEES)
-
-fun RuntimeMetadata.dynamicFees() = module(Modules.DYNAMIC_FEES)
-
-fun RuntimeMetadata.multiTransactionPayment() = module(Modules.MULTI_TRANSACTION_PAYMENT)
-
-fun RuntimeMetadata.xcmPalletName() = firstExistingModuleName("XcmPallet", "PolkadotXcm")
-
-fun RuntimeMetadata.assetConversionOrNull() = moduleOrNull(Modules.ASSET_CONVERSION)
-
 fun RuntimeMetadata.hasModule(name: String) = moduleOrNull(name) != null
 
 fun Module.firstExistingCallName(vararg options: String): String {
     return options.first(::hasCall)
-}
-
-fun RuntimeMetadata.firstExistingModuleName(vararg options: String): String {
-    return options.first(::hasModule)
 }
 
 fun Module.hasCall(name: String) = callOrNull(name) != null
@@ -360,23 +331,7 @@ object Modules {
 
     const val PROXY = "Proxy"
 
-    const val ASSET_CONVERSION = "AssetConversion"
-
     const val UTILITY = "Utility"
-
-    const val STABLE_SWAP = "Stableswap"
-
-    const val XYK = "XYK"
-
-    const val ASSET_REGISTRY = "AssetRegistry"
-
-    const val ROUTER = "Router"
-
-    const val OMNIPOOL = "Omnipool"
-
-    const val DYNAMIC_FEES = "DynamicFees"
-
-    const val MULTI_TRANSACTION_PAYMENT = "MultiTransactionPayment"
 
     const val TOKENS = "Tokens"
 

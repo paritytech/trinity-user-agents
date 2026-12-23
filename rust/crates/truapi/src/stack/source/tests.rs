@@ -196,6 +196,64 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 	);
 }
 
+/// A host keeps the services it took at launch, so a copy that moves one runs
+/// from the next start. Switching at once would leave the core on a copy whose
+/// services the app does not call.
+#[test]
+fn a_moved_service_runs_from_the_next_start() {
+	let bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
+	let mut moved = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+	moved["services"] =
+		serde_json::json!([{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/"] }]);
+	let mut source = load(&bundled, None);
+
+	serve(&mut source, &moved, START).expect("the newer copy is stored");
+	source.record_stored();
+
+	assert_eq!(
+		source.status(),
+		StackStatus {
+			restart_required: true,
+			..stack_status(&bundled, Some(StackRefreshOutcome::Current))
+		}
+	);
+}
+
+/// A host takes only the URL a descriptor prefers, so a copy that adds a
+/// fallback changes nothing the host took, and the core switches to it at once.
+#[test]
+fn a_new_fallback_url_is_used_at_once() {
+	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
+	bundled["services"] =
+		serde_json::json!([{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/"] }]);
+	let mut newer = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+	newer["services"] = serde_json::json!([{
+		"kind": "ipfs-gateway",
+		"urls": ["https://ipfs.test.invalid/", "https://ipfs-2.test.invalid/"],
+	}]);
+	let mut source = load(&bundled, None);
+
+	serve_stored(&mut source, &newer, START);
+
+	assert_eq!(source.status(), stack_status(&newer, Some(StackRefreshOutcome::Current)));
+}
+
+/// A service a newer copy drops is filled from the bundled copy. When the
+/// running copy named the same one, nothing the host took changes, so the core
+/// switches at once and asks for no restart.
+#[test]
+fn a_copy_that_drops_a_service_the_bundled_copy_names_is_used_at_once() {
+	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
+	bundled["services"] =
+		serde_json::json!([{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/"] }]);
+	let newer = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+	let mut source = load(&bundled, None);
+
+	serve_stored(&mut source, &newer, START);
+
+	assert_eq!(source.status(), stack_status(&newer, Some(StackRefreshOutcome::Current)));
+}
+
 /// A host told to restart before the record is stored would start from the
 /// old copy, fetch the new one and be told to restart again, for as long as
 /// the store fails.
@@ -734,6 +792,27 @@ fn a_chain_that_stays_wrong_is_asked_about_every_five_minutes() {
 	assert_eq!(
 		[source.next_fetch_in(START + 300), source.next_fetch_in(START + 600)],
 		[Some(Duration::from_mins(5)), Some(Duration::ZERO)]
+	);
+}
+
+/// A copy that only moves a service waits for the next start but leaves the
+/// chain wrong, so fetching every five minutes goes on. The copy with the new
+/// genesis hash can then be stored before the host restarts, and one restart
+/// brings both.
+#[test]
+fn a_copy_that_only_moves_a_service_keeps_the_fetch_every_five_minutes_while_a_chain_is_wrong() {
+	let (_, mut source) = fetched_at_start();
+	source.chain_answered(PEOPLE_WIPED);
+	source.due_fetch(START + 300).expect("the copy is five minutes old");
+	let mut moved = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+	moved["services"] =
+		serde_json::json!([{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/"] }]);
+
+	serve_stored(&mut source, &moved, START + 300).expect("the newer copy is stored");
+
+	assert_eq!(
+		(source.status().restart_required, source.next_fetch_in(START + 300)),
+		(true, Some(Duration::from_mins(5)))
 	);
 }
 

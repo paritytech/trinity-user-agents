@@ -118,9 +118,16 @@ Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
 descriptor the stack's operator publishes. The runtime fetches the descriptor
 again on the core's schedule and whenever the app returns to the foreground.
 It passes the bridge a `StackStatus` when the bridge is installed and each time
-the status changes. Without a bridge, the runtime keeps the copy it started
-from. `StackStatus` in
+the status changes. A `StackNoticeTracker` made for users or testers turns each
+status into what the app's stack banner shows. Without a bridge, the runtime
+keeps the copy it started from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
+Before building the runtime, read the services and contracts the app's own
+features use, such as the DUB and the dotNS contracts, with
+`BundledStack.launchServices(databaseDirectory:)`, and pass them to each runtime
+as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -646,6 +653,7 @@ final class MyStorage: HostStorageBackend, @unchecked Sendable {
     func read(key: String) throws -> Data? { values[key] }
     func write(key: String, value: Data) throws { values[key] = value }
     func clear(key: String) throws { values.removeValue(forKey: key) }
+    func keys(prefix: String) throws -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
 }
 
 final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {

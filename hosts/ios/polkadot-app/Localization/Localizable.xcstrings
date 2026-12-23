@@ -11,18 +11,6 @@
         }
       }
     },
-    "payments.setup.notice.dismiss" : {
-      "comment" : "Accessibility label of the close button on the payments setup notice",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dismiss"
-          }
-        }
-      }
-    },
     "payments.setup.notice.message" : {
       "comment" : "Notice at the top of the app while a payment waits for the installation's on-chain backup to complete",
       "extractionState" : "manual",

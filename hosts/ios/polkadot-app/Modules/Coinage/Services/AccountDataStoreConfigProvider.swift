@@ -2,17 +2,17 @@ import Coinage
 import Foundation
 import Revive
 import SubstrateSdk
+import TrUAPIHost
 
-/// The `AccountDataStore` contract address from remote config (`account_data_store_config`), or nil
-/// until the payload carries one.
+/// The `AccountDataStore` contract of the stack the app read at launch, or nil when that stack names none.
 final class AccountDataStoreConfigProvider: AccountDataStoreConfigProviding, @unchecked Sendable {
-    private let remoteConfig: @Sendable () -> RemoteAppConfig?
+    private let services: StackServices?
 
-    init(remoteConfig: @escaping @Sendable () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() }) {
-        self.remoteConfig = remoteConfig
+    init(services: StackServices? = TrUAPIBundledStack.openedServices?.services) {
+        self.services = services
     }
 
     func contractAddress() async -> EvmAddress? {
-        remoteConfig()?.accountDataStoreContract
+        services?.accountDataStore
     }
 }

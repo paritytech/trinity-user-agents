@@ -8,9 +8,9 @@ use std::{
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchAnswer, StackFetchRequest, StackRefreshOutcome, StackStatus, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
+	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -514,6 +514,12 @@ impl HostCallbacks for EventCallbacks {
 	) -> Result<(), v01::HostLocalStorageReadError> {
 		Ok(())
 	}
+	async fn local_storage_keys(
+		&self,
+		_prefix: String,
+	) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		Ok(Vec::new())
+	}
 	async fn clear_product_storage(
 		&self,
 		_product_id: ProductId,
@@ -739,9 +745,10 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	let (_callbacks, _events, platform) = event_platform();
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
-	let mut own =
-		platform.subscribe_storage(ProductStorageKey::new(cleared.clone(), "progress").encode());
-	let mut others = platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
+	let progress =
+		|product_id| ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "progress");
+	let mut own = platform.subscribe_storage(progress(cleared.clone()).encode());
+	let mut others = platform.subscribe_storage(progress(other).encode());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -776,6 +783,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
+		launch_services: None,
 	}
 }
 
@@ -2564,6 +2572,115 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
+/// The app's own features start before its runtime and must use the stack it
+/// will run. After a wipe the runtime starts from the stored copy, so the app
+/// must too, or it would call the old DUB while the core runs the new chains.
+/// Gaps still come from the bundled copy, and a database that does not open
+/// or a host without a database directory gets the bundled services so the
+/// app can start. A second runtime in the same process that starts from a copy
+/// with other services asks for a restart.
+#[test]
+fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut bundled =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	bundled["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.bundled.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.bundled.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.bundled.invalid/ipfs/"] },
+	]);
+	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
+	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let config = HostRuntimeConfig {
+		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let mut wiped = crate::test_support::published_test_descriptor(
+		2,
+		"second",
+		crate::test_support::TEST_STACK_WIPED_PEOPLE,
+	);
+	wiped["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.wiped.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.wiped.invalid/"] },
+	]);
+	let (told, statuses) = mpsc::channel();
+	let published = PublishedStack {
+		document: crate::test_support::sign_test_descriptor(&wiped).1,
+		statuses: told,
+	};
+	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let launch_services = |directory: Option<&str>| {
+		config
+			.stack
+			.launch_services(directory.map(str::to_owned))
+			.expect("the bundled stack opens")
+	};
+	let before_any_runtime = launch_services(Some(&config.database_directory));
+	let first = build_runtime(config.clone()).expect("host runtime config should be valid");
+	assert!(
+		first.set_stack_callbacks(Arc::new(published)),
+		"a fresh runtime has no stack callbacks yet, so this install is the first"
+	);
+	std::iter::repeat_with(|| {
+		statuses
+			.recv_timeout(std::time::Duration::from_secs(10))
+			.expect("the host is told the stack's status")
+	})
+	.find(|status| status.restart_required)
+	.expect("the fetched copy waits for the next start");
+	drop(first);
+
+	let after_the_fetch = launch_services(Some(&config.database_directory));
+	let without_a_database = launch_services(Some(&not_a_directory.path().to_string_lossy()));
+	let without_a_directory = launch_services(None);
+	let next_runtime_keeping = |launch_services: &StackServices| {
+		let runtime = build_runtime(HostRuntimeConfig {
+			launch_services: Some(launch_services.clone()),
+			..config.clone()
+		})
+		.expect("host runtime config should be valid");
+		let status = runtime.stack_status();
+		(status.generation, status.restart_required)
+	};
+	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
+	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
+
+	let bundled_services = StackServices {
+		dub: "https://dub.bundled.invalid/".to_owned(),
+		turn: "https://turn.bundled.invalid/".to_owned(),
+		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
+		dotns_content_resolver: [0xb2; 20],
+		dotns_registry: None,
+		account_data_store: None,
+		coinage_instance: 3,
+	};
+	assert_eq!(
+		(
+			before_any_runtime,
+			after_the_fetch,
+			without_a_database,
+			without_a_directory,
+			keeping_the_services_from_before,
+			keeping_the_services_read_again,
+		),
+		(
+			bundled_services.clone(),
+			StackServices {
+				dub: "https://dub.wiped.invalid/".to_owned(),
+				turn: "https://turn.wiped.invalid/".to_owned(),
+				..bundled_services.clone()
+			},
+			bundled_services.clone(),
+			bundled_services,
+			("second".to_owned(), true),
+			("second".to_owned(), false),
+		)
+	);
+}
+
 /// A record the database refuses must not send the host into a restart: the
 /// next runtime would read the old copy and be told to restart again. The
 /// status says why the copy waits instead.
@@ -2943,6 +3060,12 @@ fn start_ws_bridge_twice_returns_already_running() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
@@ -3130,6 +3253,12 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			_key: String,
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
+		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
 		}
 		async fn clear_product_storage(
 			&self,

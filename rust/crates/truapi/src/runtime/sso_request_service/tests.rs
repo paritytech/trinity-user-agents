@@ -38,6 +38,15 @@ pub(super) struct ReadPause {
 }
 
 impl CleanupStorage {
+	/// What the core stores, without the owner of unscoped product storage
+	/// values. A pairing host records it when it installs a session, and it
+	/// belongs to product storage, so it stays after the session ends.
+	pub(super) fn session_values(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+		let mut values = self.values.lock().unwrap().clone();
+		values.remove(&CoreStorageKey::UnscopedProductStorageOwner.encode());
+		values
+	}
+
 	/// Holds an activation between its two reads of the `AuthSession` slot,
 	/// at the second, until the returned sender fires, and reports through the
 	/// receiver that it is held there.
@@ -165,12 +174,12 @@ fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 		}
 		block_on(repeated);
 		assert_eq!(
-			storage.values.lock().unwrap().clone(),
+			storage.session_values(),
 			BTreeMap::from([(CoreStorageKey::AutoSigningKeys.encode(), blob.clone())])
 		);
 		block_on(host.activate_external_session(&blob)).unwrap();
 		assert_eq!(
-			(host.session_state.current(), storage.values.lock().unwrap().clone()),
+			(host.session_state.current(), storage.session_values()),
 			(
 				Some(session.clone()),
 				BTreeMap::from([(CoreStorageKey::AutoSigningKeys.encode(), blob.clone())])
@@ -180,7 +189,7 @@ fn interrupted_cleanup_retains_its_scope_and_later_auth_deletion() {
 		*storage.failure.lock().unwrap() = None;
 		block_on(host.activate_external_session(&blob)).unwrap();
 		assert_eq!(
-			(host.session_state.current(), storage.values.lock().unwrap().clone()),
+			(host.session_state.current(), storage.session_values()),
 			(Some(session), BTreeMap::new())
 		);
 	}
@@ -252,7 +261,7 @@ fn login_store_notifications_follow_the_persisted_value() {
 		release.send(()).unwrap();
 		let login = block_on(login);
 		block_on(host.record_paired_session_times(&session));
-		let mut values = storage.values.lock().unwrap().clone();
+		let mut values = storage.session_values();
 		let times = values.remove(&CoreStorageKey::SessionTimes.encode());
 		let times_recorded = matches!(
 			SessionTimes::from_stored(times.as_deref(), session.sso.as_ref().unwrap()),
@@ -950,7 +959,7 @@ fn a_stored_session_past_its_lifetime_is_cleared_with_its_grants() {
 			(
 				restored,
 				host.session_state.current(),
-				storage.values.lock().unwrap().clone(),
+				storage.session_values(),
 				platform.auth_states.lock().unwrap().last().cloned(),
 			),
 			expected
@@ -974,7 +983,7 @@ fn a_session_stored_before_times_were_kept_stays_signed_in_and_starts_its_lifeti
 
 	block_on(host.activate_stored_session()).unwrap();
 
-	let values = storage.values.lock().unwrap().clone();
+	let values = storage.session_values();
 	let StoredSessionTimes::Current(times) = SessionTimes::from_stored(
 		values.get(&CoreStorageKey::SessionTimes.encode()).map(Vec::as_slice),
 		sso,
@@ -1009,7 +1018,7 @@ fn times_a_newer_core_wrote_are_left_alone_and_never_end_the_session() {
 	let restored = block_on(host.activate_stored_session());
 
 	assert_eq!(
-		(restored, host.session_state.current(), storage.values.lock().unwrap().clone()),
+		(restored, host.session_state.current(), storage.session_values()),
 		(Ok(()), Some(session), stored)
 	);
 }
@@ -1042,11 +1051,11 @@ fn an_expired_restore_leaves_a_session_another_tab_committed_meanwhile() {
 				stored_times(&committed, 0),
 			);
 		}
-		let expected = storage.values.lock().unwrap().clone();
+		let expected = storage.session_values();
 		release.send(()).unwrap();
 
 		assert_eq!(
-			(block_on(restore), storage.values.lock().unwrap().clone()),
+			(block_on(restore), storage.session_values()),
 			(Err("stored auth session changed during activation".to_string()), expected),
 			"an expired restore must not delete or rewrite a session another tab committed meanwhile"
 		);
@@ -1142,11 +1151,11 @@ fn an_expired_restore_leaves_a_session_committed_while_it_reads_the_times() {
 		.lock()
 		.unwrap()
 		.insert(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed));
-	let expected = storage.values.lock().unwrap().clone();
+	let expected = storage.session_values();
 	release.send(()).unwrap();
 
 	assert_eq!(
-		(block_on(restore), storage.values.lock().unwrap().clone()),
+		(block_on(restore), storage.session_values()),
 		(Err("stored auth session changed during activation".to_string()), expected),
 		"the expiry check must confirm the session slot after reading the times it acts on"
 	);
@@ -1179,7 +1188,7 @@ fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
 	block_on(host.clear_disconnected_session(true, None));
 
 	assert_eq!(
-		storage.values.lock().unwrap().clone(),
+		storage.session_values(),
 		committed_values,
 		"a sign-out must delete its session's times before the session, not those of a later one"
 	);
@@ -1207,7 +1216,7 @@ fn a_failed_read_or_write_of_the_times_never_ends_the_session() {
 		let restored = block_on(host.activate_stored_session());
 
 		assert_eq!(
-			(restored, host.session_state.current(), storage.values.lock().unwrap().clone()),
+			(restored, host.session_state.current(), storage.session_values()),
 			(Ok(()), Some(session.clone()), stored),
 			"storage that cannot say how old a session is must leave it signed in"
 		);
@@ -1230,7 +1239,7 @@ fn a_failed_session_delete_keeps_its_times() {
 	block_on(host.clear_disconnected_session(true, None));
 
 	assert_eq!(
-		storage.values.lock().unwrap().clone(),
+		storage.session_values(),
 		stored,
 		"a session that outlives its deletion must keep its times, or its next restore starts \
 		 a fresh lifetime"

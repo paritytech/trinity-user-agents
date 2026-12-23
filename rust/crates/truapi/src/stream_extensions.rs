@@ -1,6 +1,9 @@
 //! Stream combinators that `futures` lacks, called like its own.
 
-use futures::stream::{self, BoxStream, Stream, StreamExt};
+use futures::{
+	future::{self, Either},
+	stream::{self, BoxStream, Stream, StreamExt},
+};
 
 /// Combinators for every stream that can be boxed.
 pub trait StreamExtensions: Stream + Sized + Send + 'static {
@@ -18,6 +21,47 @@ pub trait StreamExtensions: Stream + Sized + Send + 'static {
 			let item = items.next().await?;
 			let rest = (!is_last(&item)).then_some((items, is_last));
 			Some((item, rest))
+		})
+		.boxed()
+	}
+
+	/// The items of the latest stream `self` yields.
+	///
+	/// Each stream `self` yields replaces the one before, which is dropped
+	/// with whatever it had not yet yielded. Ends when the stream it follows
+	/// ends, or when `self` ends before yielding one.
+	fn switch_latest<T>(self) -> BoxStream<'static, T>
+	where
+		Self::Item: Stream<Item = T> + Send,
+		T: Send + 'static,
+	{
+		enum Next<Followed, Item> {
+			Stream(Option<Followed>),
+			Item(Option<Item>),
+		}
+
+		let streams: Option<BoxStream<'static, Self::Item>> = Some(self.boxed());
+		let followed: Option<BoxStream<'static, T>> = None;
+		stream::unfold((streams, followed), |(mut streams, mut followed)| async move {
+			loop {
+				let next = match (streams.as_mut(), followed.as_mut()) {
+					(Some(streams), Some(items)) => {
+						match future::select(streams.next(), items.next()).await {
+							Either::Left((stream, _)) => Next::Stream(stream),
+							Either::Right((item, _)) => Next::Item(item),
+						}
+					},
+					(Some(streams), None) => Next::Stream(streams.next().await),
+					(None, Some(items)) => Next::Item(items.next().await),
+					(None, None) => return None,
+				};
+				match next {
+					Next::Stream(Some(stream)) => followed = Some(stream.boxed()),
+					Next::Stream(None) => streams = None,
+					Next::Item(Some(item)) => return Some((item, (streams, followed))),
+					Next::Item(None) => return None,
+				}
+			}
 		})
 		.boxed()
 	}

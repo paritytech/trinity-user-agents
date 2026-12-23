@@ -3,7 +3,11 @@ use subxt::{Metadata, ext::frame_decode::extrinsics::ExtrinsicTypeInfo};
 
 use super::*;
 use crate::{
-	runtime::statement_allowance::test_fixtures::ASSET_HUB_METADATA, test_support::PEOPLE_METADATA,
+	runtime::{
+		authority::AuthorityError, membership::RingVrfSignerError,
+		statement_allowance::test_fixtures::ASSET_HUB_METADATA,
+	},
+	test_support::PEOPLE_METADATA,
 };
 
 /// Encodes `value` as the explicit value of `extension` in `metadata`'s
@@ -76,4 +80,20 @@ fn a_pgas_claim_encodes_as_asset_hub_expects() {
 	]
 	.concat();
 	assert_eq!(encoded, expected);
+}
+
+/// A wallet session that ends while an authorizer proves must reach callers
+/// as a disconnected wallet, which they wait out, not as a failed build.
+#[test]
+fn an_authorizer_proof_failure_keeps_its_own_error() {
+	let ended = PersonhoodProofError::from(RingVrfSignerError::SessionEnded);
+	let source = ExtensionError::new(ended);
+	let build_error = ExtrinsicBuildError::Extension { extension: "AsResources".into(), source };
+
+	let error = StatementAllowanceError::from(build_error);
+
+	assert!(
+		matches!(error, StatementAllowanceError::Authority(AuthorityError::Disconnected)),
+		"{error:?}"
+	);
 }
