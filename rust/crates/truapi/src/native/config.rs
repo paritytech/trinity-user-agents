@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::{
+	installation::InstallationStatus,
 	platform::{
 		BuildConfig, BuildConfigError, ExecutableKind, HostChain, HostIdentity, HostInfo,
 		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
@@ -43,6 +44,11 @@ pub struct HostRuntimeConfig {
 	/// Existing, writable directory for core-owned databases, kept out of
 	/// device backups. The runtime opens its database there at startup.
 	pub database_directory: String,
+	/// Whether this phone is the user's active installation. Pass the status
+	/// the host last saved, or `Unknown` if it saved none. Report later changes
+	/// with
+	/// [`NativeTrUApiHostRuntime::notify_installation_status_changed`](super::NativeTrUApiHostRuntime::notify_installation_status_changed).
+	pub installation_status: InstallationStatus,
 	/// Whether the host draws materials. Off by default, which draws every
 	/// `Materials` node plain and answers no to products that ask.
 	#[uniffi(default)]
@@ -221,6 +227,8 @@ pub struct NativeResolvedHostRuntimeConfig {
 	pub launch_services: Option<StackServices>,
 	/// Directory the core database lives in.
 	pub database_directory: PathBuf,
+	/// The installation status the runtime starts from.
+	pub installation_status: InstallationStatus,
 }
 
 /// Why a native runtime or product configuration was refused.
@@ -317,6 +325,7 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 			device_encryption_key: config.device_encryption_key,
 			launch_services: config.launch_services,
 			database_directory: PathBuf::from(config.database_directory),
+			installation_status: config.installation_status,
 		})
 	}
 }

@@ -17,6 +17,7 @@ import uniffi.truapi.RemotePermission
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
 import java.util.concurrent.TimeUnit
@@ -107,6 +108,7 @@ class TrUAPIDiagnosticsTest {
             hostIcon = "https://dot.li/dotli.png",
             stack = bundledStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
+            installationStatus = InstallationStatus.Active,
             // 32 bytes of BIP-39 entropy → a deterministic local signing session
             // (no SSO pairing, fully offline).
             localSessionSecret = ByteArray(32) { (it + 1).toByte() },
