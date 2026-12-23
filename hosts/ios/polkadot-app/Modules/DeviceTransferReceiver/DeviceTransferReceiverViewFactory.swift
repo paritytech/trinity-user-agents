@@ -6,6 +6,7 @@ enum DeviceTransferReceiverViewFactory {
         let statusStore = InstallationStatusStore(logger: Logger.shared)
         let issueDiagnostics = DeviceTransferIssueDiagnostics.makeDefault()
         let interactor = DeviceTransferReceiverInteractor(
+            coreFactory: DeviceTransferCoreFactory(statusStore: statusStore, logger: Logger.shared),
             servicesFactory: DeviceTransferServicesFactory(
                 statusStore: statusStore,
                 logger: Logger.shared,

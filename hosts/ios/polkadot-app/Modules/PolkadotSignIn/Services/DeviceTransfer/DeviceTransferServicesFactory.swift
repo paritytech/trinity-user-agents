@@ -14,7 +14,7 @@ struct DeviceTransferReceiverServices {
 }
 
 protocol DeviceTransferReceiverServicesMaking {
-    func makeReceiverServices() throws -> DeviceTransferReceiverServices
+    func makeReceiverServices(core: DeviceTransferCore) throws -> DeviceTransferReceiverServices
 }
 
 /// What the old phone's transfer screens drive; built per use and released with them.
@@ -25,7 +25,8 @@ struct DeviceTransferSenderServices {
 }
 
 protocol DeviceTransferSenderServicesMaking {
-    func makeSenderServices() throws -> DeviceTransferSenderServices
+    /// Without a core the transfer carries no NFT data.
+    func makeSenderServices(core: DeviceTransferCore?) throws -> DeviceTransferSenderServices
 }
 
 /// Builds the transfer services the same way device sync builds its own, without a `ServiceCoordinator`:
@@ -37,7 +38,7 @@ struct DeviceTransferServicesFactory {
 }
 
 extension DeviceTransferServicesFactory: DeviceTransferReceiverServicesMaking {
-    func makeReceiverServices() throws -> DeviceTransferReceiverServices {
+    func makeReceiverServices(core: DeviceTransferCore) throws -> DeviceTransferReceiverServices {
         let installationFactory = ActiveInstallationServiceFactory(
             statusStore: statusStore,
             logger: logger,
@@ -85,7 +86,7 @@ extension DeviceTransferServicesFactory: DeviceTransferReceiverServicesMaking {
 }
 
 extension DeviceTransferServicesFactory: DeviceTransferSenderServicesMaking {
-    func makeSenderServices() throws -> DeviceTransferSenderServices {
+    func makeSenderServices(core: DeviceTransferCore?) throws -> DeviceTransferSenderServices {
         let installationFactory = ActiveInstallationServiceFactory(
             statusStore: statusStore,
             logger: logger,

@@ -53,6 +53,13 @@ final class CoreDurableRecoveryTask: @unchecked Sendable {
         pending?.start(on: runtimeProvider)
     }
 
+    /// Recovers in-process now and schedules a background task in case the
+    /// app is suspended first.
+    func recoverPendingWork() {
+        runInForeground()
+        schedule()
+    }
+
     /// Asks the system for a run with network access.
     func schedule() {
         let request = BGProcessingTaskRequest(identifier: Self.identifier)

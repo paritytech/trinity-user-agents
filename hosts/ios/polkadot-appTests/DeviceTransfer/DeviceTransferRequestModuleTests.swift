@@ -220,7 +220,7 @@ private struct FixedActivityCounter: PendingCoinageActivityCounting {
 private struct FixedSenderServicesFactory: DeviceTransferSenderServicesMaking {
     let coordinator: RejectRecordingSenderCoordinator
 
-    func makeSenderServices() throws -> DeviceTransferSenderServices {
+    func makeSenderServices(core _: DeviceTransferCore?) throws -> DeviceTransferSenderServices {
         DeviceTransferSenderServices(
             coordinator: coordinator,
             installationService: IdleInstallationService(),

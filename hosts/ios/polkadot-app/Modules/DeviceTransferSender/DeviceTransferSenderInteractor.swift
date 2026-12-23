@@ -13,21 +13,25 @@ struct DeviceTransferSenderModuleSettings {
 final class DeviceTransferSenderInteractor {
     weak var presenter: DeviceTransferSenderInteractorOutputProtocol?
 
+    private let coreFactory: DeviceTransferSenderCoreMaking
     private let servicesFactory: DeviceTransferSenderServicesMaking
     private let dashboardServices: DashboardServicesResetting
     private let screenSleep: OperatingSystemMediating
     private let settings: DeviceTransferSenderModuleSettings
     private let logger: LoggerProtocol
+    private var core: DeviceTransferCore?
     private var services: DeviceTransferSenderServices?
     private var statesTask: Task<Void, Never>?
 
     init(
+        coreFactory: DeviceTransferSenderCoreMaking,
         servicesFactory: DeviceTransferSenderServicesMaking,
         dashboardServices: DashboardServicesResetting,
         screenSleep: OperatingSystemMediating,
         settings: DeviceTransferSenderModuleSettings = DeviceTransferSenderModuleSettings(),
         logger: LoggerProtocol
     ) {
+        self.coreFactory = coreFactory
         self.servicesFactory = servicesFactory
         self.dashboardServices = dashboardServices
         self.screenSleep = screenSleep
@@ -46,12 +50,14 @@ final class DeviceTransferSenderInteractor {
 }
 
 extension DeviceTransferSenderInteractor: DeviceTransferSenderInteractorInputProtocol {
-    /// Dashboard services stop first, so nothing writes to the database the transfer reads from.
+    /// Products and dashboard services stop first, so nothing writes to the databases the transfer reads from.
     func start(_ request: DeviceTransferRequest) {
+        core = makeCore()
+        core?.reportHandingOver()
         dashboardServices.reset()
 
         do {
-            let services = try servicesFactory.makeSenderServices()
+            let services = try servicesFactory.makeSenderServices(core: core)
             self.services = services
             follow(services)
             Task { await services.coordinator.confirm(request) }
@@ -70,6 +76,16 @@ extension DeviceTransferSenderInteractor: DeviceTransferSenderInteractorInputPro
 
 @MainActor
 private extension DeviceTransferSenderInteractor {
+    /// Chats and coins still move when the core is missing.
+    func makeCore() -> DeviceTransferCore? {
+        do {
+            return try coreFactory.makeSenderCore()
+        } catch {
+            logger.error("Device transfer continues without NFT data, no core: \(error)")
+            return nil
+        }
+    }
+
     func follow(_ services: DeviceTransferSenderServices) {
         statesTask = Task { [weak self, logger] in
             do {
@@ -93,6 +109,8 @@ private extension DeviceTransferSenderInteractor {
             screenSleep.disableScreenSleep()
         } else if state != .idle {
             screenSleep.enableScreenSleep()
+            // The dashboard that may follow builds its own core over the same database.
+            core?.release()
         }
         presenter?.didReceive(state: state)
     }

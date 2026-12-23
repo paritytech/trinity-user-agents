@@ -38,6 +38,7 @@ extension ServiceCoordinator {
         messageExpansionService.start()
         statementRenewalLoop.setup()
         stackNotices.setup()
+        coreInstallationStatusForwarder.setup()
 
         interactiveStart = Task { [self] in
             await ProductNotificationScheduler.shared.start()
@@ -102,6 +103,7 @@ private extension ServiceCoordinator {
         notificationBadgeSyncService.throttle()
         statementRenewalLoop.throttle()
         stackNotices.throttle()
+        coreInstallationStatusForwarder.throttle()
 
         messageExpansionService.stop()
     }

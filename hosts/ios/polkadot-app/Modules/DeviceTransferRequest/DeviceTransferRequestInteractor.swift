@@ -55,7 +55,7 @@ extension DeviceTransferRequestInteractor: DeviceTransferRequestInteractorInputP
 
     func decline(_ request: DeviceTransferRequest) {
         do {
-            let services = try servicesFactory.makeSenderServices()
+            let services = try servicesFactory.makeSenderServices(core: nil)
             Task { [weak self] in
                 await services.coordinator.reject(request)
                 self?.presenter?.didDecline()

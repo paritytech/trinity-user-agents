@@ -22,6 +22,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     private let confirmationPresenter: TrUAPIConfirmationPresenting
     private let backedUpInstallation: TrUAPIBackedUpInstallation
     private let encryptedStorage: TrUAPIEncryptedStorage
+    private let onDurableWorkPending: @Sendable () -> Void
     private let logger: CoreEventLoggerProtocol
     private weak var runtime: TrUAPIHostRuntime?
     private let crashNotice = OSAllocatedUnfairLock<(@Sendable (ProductId) -> Void)?>(initialState: nil)
@@ -33,6 +34,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         confirmationPresenter: TrUAPIConfirmationPresenting,
         backedUpInstallation: TrUAPIBackedUpInstallation,
         encryptedStorage: TrUAPIEncryptedStorage,
+        onDurableWorkPending: @escaping @Sendable () -> Void,
         logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
@@ -40,6 +42,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         self.confirmationPresenter = confirmationPresenter
         self.backedUpInstallation = backedUpInstallation
         self.encryptedStorage = encryptedStorage
+        self.onDurableWorkPending = onDurableWorkPending
         self.logger = logger
         self.coreStorage = CoreStorageBackend(storage: coreStorage)
         storage = EmptyHostStorageBackend()
@@ -123,13 +126,11 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         }
     }
 
-    /// Recovers in-process now and schedules a background task in case the
-    /// app is suspended first. A run returns by itself once nothing is live,
-    /// so `false` needs no action.
+    /// A recovery run returns by itself once nothing is live, so `false`
+    /// needs no action.
     func durableWorkChanged(pending: Bool) {
         if pending {
-            CoreDurableRecoveryTask.shared.runInForeground()
-            CoreDurableRecoveryTask.shared.schedule()
+            onDurableWorkPending()
         }
     }
 

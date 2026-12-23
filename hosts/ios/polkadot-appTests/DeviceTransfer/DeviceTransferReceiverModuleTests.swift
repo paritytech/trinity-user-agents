@@ -1,6 +1,7 @@
 @testable import polkadot_app
 import AsyncExtensions
 import Foundation
+import os
 import PolkadotUI
 import StructuredConcurrencyTestSupport
 import Testing
@@ -9,6 +10,7 @@ import UIKit
 @Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct DeviceTransferReceiverModuleTests {
+    private let core = RecordingTransferCore()
     private let coordinator = ScriptedReceiverCoordinator()
     private let view = ReceiverViewSpy()
     private let observer = ReceiverRootObserverSpy()
@@ -40,6 +42,7 @@ struct DeviceTransferReceiverModuleTests {
             coordinator.send(state)
             await view.waitFor(screen)
         }
+        #expect(core.log == ["release"])
         presenter.complete()
 
         #expect(view.screens == [.start] + steps.map(\.1))
@@ -110,6 +113,9 @@ struct DeviceTransferReceiverModuleTests {
 
         await coordinator.waitForActivation()
         await observer.waitForSettle()
+
+        #expect(core.log == ["release"])
+        withExtendedLifetime(presenter) {}
     }
 
     @Test("A failed activation is reported in an alert, and the screen stays")
@@ -127,17 +133,45 @@ struct DeviceTransferReceiverModuleTests {
         #expect(coordinator.activationCount == 1)
         #expect(view.alertMessages == [String(localized: .deviceTransferActivationFailed)])
         #expect(observer.settledCount == 0)
+        #expect(core.log.isEmpty)
+        withExtendedLifetime(presenter) {}
     }
 
-    @Test("Services that couldn't be built when the screen opened are built again on Try again")
-    func failedServicesAreRebuiltOnRetry() async {
-        let presenter = makeModule(servicesFailures: 1)
+    @Test("Without a core this phone can't be activated: the core would miss that the other phone was active")
+    func activationNeedsCore() async {
+        let presenter = makeModule(coreFailures: 2)
+        presenter.setup()
+        await view.waitFor(.failed)
+
+        presenter.confirmActivation()
+        await view.waitForAlert()
+
+        #expect(coordinator.activationCount == 0)
+    }
+
+    @Test("A core that couldn't be built when the screen opened is built again on Try again")
+    func failedCoreIsRebuiltOnRetry() async {
+        let presenter = makeModule(coreFailures: 1)
         presenter.setup()
         await view.waitFor(.failed)
 
         presenter.startTransfer()
 
         await coordinator.waitForStarts(1)
+    }
+
+    @Test("Services that couldn't be built when the screen opened are built again on Try again")
+    func failedServicesAreRebuiltOnRetry() async {
+        let coreFactory = ScriptedReceiverCoreFactory(core: core, failures: 0)
+        let presenter = makeModule(servicesFailures: 1, coreFactory: coreFactory)
+        presenter.setup()
+        await view.waitFor(.failed)
+
+        presenter.startTransfer()
+
+        await coordinator.waitForStarts(1)
+        // Two cores must not run over one database.
+        #expect(coreFactory.buildCount == 1)
     }
 
     @Test("Cancelling while data moves asks first, and only the confirm stops the run")
@@ -168,9 +202,12 @@ private extension DeviceTransferReceiverModuleTests {
 
     func makeModule(
         saved: SavedInstallationStatus? = nil,
-        servicesFailures: Int = 0
+        servicesFailures: Int = 0,
+        coreFailures: Int = 0,
+        coreFactory: ScriptedReceiverCoreFactory? = nil
     ) -> DeviceTransferReceiverPresenter {
         let interactor = DeviceTransferReceiverInteractor(
+            coreFactory: coreFactory ?? ScriptedReceiverCoreFactory(core: core, failures: coreFailures),
             servicesFactory: ScriptedReceiverServicesFactory(
                 coordinator: coordinator,
                 installationService: installationService,
@@ -191,6 +228,30 @@ private extension DeviceTransferReceiverModuleTests {
     }
 }
 
+private final class ScriptedReceiverCoreFactory: DeviceTransferReceiverCoreMaking {
+    struct BuildError: Error {}
+
+    private let core: RecordingTransferCore
+    private let failures: Int
+    private let builds = OSAllocatedUnfairLock(initialState: 0)
+
+    var buildCount: Int { builds.withLock { $0 } }
+
+    init(core: RecordingTransferCore, failures: Int) {
+        self.core = core
+        self.failures = failures
+    }
+
+    func makeReceiverCore() async throws -> DeviceTransferCore {
+        let build = builds.withLock { count in
+            count += 1
+            return count
+        }
+        guard build > failures else { throw BuildError() }
+        return core
+    }
+}
+
 private final class ScriptedReceiverServicesFactory: DeviceTransferReceiverServicesMaking {
     struct BuildError: Error {}
 
@@ -208,7 +269,7 @@ private final class ScriptedReceiverServicesFactory: DeviceTransferReceiverServi
         self.failures = failures
     }
 
-    func makeReceiverServices() throws -> DeviceTransferReceiverServices {
+    func makeReceiverServices(core _: DeviceTransferCore) throws -> DeviceTransferReceiverServices {
         guard failures == 0 else {
             failures -= 1
             throw BuildError()
@@ -292,12 +353,6 @@ private final class IdleInstallationService: ActiveInstallationServicing, @unche
     func setup(configuration _: ActiveInstallationConfiguration) async {}
     func throttle() async {}
     func publishSelf() async throws {}
-}
-
-private struct FixedInstallationStatusStore: InstallationStatusStoring {
-    let status: SavedInstallationStatus?
-
-    func save(_: InstallationStatus) {}
 }
 
 /// Records each screen once per change, the way the user sees them.

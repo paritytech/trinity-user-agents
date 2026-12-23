@@ -41,6 +41,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
+    private let installationStatusStore: InstallationStatusStoring
     private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
     private let logger: CoreEventLoggerProtocol
@@ -66,6 +67,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
+        installationStatusStore: InstallationStatusStoring,
         launchServices: StackServices?,
         stackNotices: StackStatusReceiving,
         logger: CoreEventLoggerProtocol
@@ -80,6 +82,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
+        self.installationStatusStore = installationStatusStore
         self.launchServices = launchServices
         self.stackNotices = stackNotices
         self.logger = logger
@@ -160,6 +163,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
                 deviceEncryptionKey: handedOverKey
             ),
             databaseDirectory: Self.coreDatabaseDirectory(),
+            installationStatus: TrUAPIInstallationStatus(installationStatusStore.status),
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
             launchServices: launchServices
         )
@@ -177,6 +181,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             confirmationPresenter: TrUAPIConfirmationPresenter(routerFacade: confirmationRouterFacade),
             backedUpInstallation: backedUpInstallation,
             encryptedStorage: TrUAPIEncryptedStorage(keychain: Keychain()),
+            onDurableWorkPending: { CoreDurableRecoveryTask.shared.recoverPendingWork() },
             logger: logger
         )
 
@@ -241,6 +246,7 @@ extension TrUAPIHostRuntimeProvider {
     static func makeRuntimeConfig(
         session: LocalSession,
         databaseDirectory: String,
+        installationStatus: TrUAPIInstallationStatus,
         materialsEnabled: Bool,
         launchServices: StackServices?
     ) throws -> HostRuntimeConfig {
@@ -256,8 +262,7 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
-            // The app does not report its installation status to the core yet. Any other status would block purse calls.
-            installationStatus: .active,
+            installationStatus: installationStatus,
             materialsEnabled: materialsEnabled,
             localSessionSecret: session.secret,
             localSessionLiteUsername: session.liteUsername,

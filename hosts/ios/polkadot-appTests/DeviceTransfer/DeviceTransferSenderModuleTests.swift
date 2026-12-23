@@ -10,6 +10,7 @@ import UIKit
 @MainActor
 struct DeviceTransferSenderModuleTests {
     private let order = DeviceSyncTestEventRecorder<String>()
+    private let core: RecordingTransferCore
     private let coordinator: ScriptedSenderCoordinator
     private let installationService = ScriptedSenderInstallationService()
     private let dashboardServices: DashboardResetSpy
@@ -26,6 +27,7 @@ struct DeviceTransferSenderModuleTests {
     )
 
     init() {
+        core = RecordingTransferCore(events: order)
         coordinator = ScriptedSenderCoordinator(order: order)
         dashboardServices = DashboardResetSpy(order: order)
     }
@@ -53,7 +55,7 @@ struct DeviceTransferSenderModuleTests {
         installationService.send(.inactive(newPhoneRecord))
         await wireframe.waitForEvents(1)
 
-        #expect(order.snapshot == ["reset", "confirm"])
+        #expect(order.snapshot == ["handingOver", "reset", "confirm", "release"])
         #expect(view.screens == [.connecting] + steps.map(\.1).dropFirst())
         #expect(wireframe.events == [.complete])
         #expect(screenSleep.keptAwake.first == true)
@@ -99,6 +101,28 @@ struct DeviceTransferSenderModuleTests {
         #expect(wireframe.events == [.completeAfterFailure])
     }
 
+    @Test("The core is released before a failed transfer returns to the dashboard, which builds its own")
+    func failureReleasesCore() async {
+        let presenter = makeModule()
+        presenter.setup()
+        await coordinator.waitForConfirm()
+
+        coordinator.send(.failed(.timedOut))
+        await wireframe.waitForEvents(1)
+
+        #expect(core.log.last == "release")
+    }
+
+    @Test("Chats and coins still move when there is no core to export from")
+    func missingCoreDoesNotStopTransfer() async {
+        let presenter = makeModule(hasCore: false)
+        presenter.setup()
+
+        await coordinator.waitForConfirm()
+
+        #expect(order.snapshot == ["reset", "confirm"])
+    }
+
     @Test("Cancelling while data moves asks first, and only the confirm stops the run")
     func cancelDuringTransferAsksFirst() async {
         let presenter = makeModule()
@@ -139,8 +163,9 @@ private extension DeviceTransferSenderModuleTests {
         )
     }
 
-    func makeModule() -> DeviceTransferSenderPresenter {
+    func makeModule(hasCore: Bool = true) -> DeviceTransferSenderPresenter {
         let interactor = DeviceTransferSenderInteractor(
+            coreFactory: FixedSenderCoreFactory(core: hasCore ? core : nil),
             servicesFactory: ScriptedSenderServicesFactory(
                 coordinator: coordinator,
                 installationService: installationService
@@ -157,11 +182,20 @@ private extension DeviceTransferSenderModuleTests {
     }
 }
 
+private struct FixedSenderCoreFactory: DeviceTransferSenderCoreMaking {
+    let core: RecordingTransferCore?
+
+    func makeSenderCore() throws -> DeviceTransferCore {
+        guard let core else { throw DeviceTransferCoreError.runtimeProviderMissing }
+        return core
+    }
+}
+
 private struct ScriptedSenderServicesFactory: DeviceTransferSenderServicesMaking {
     let coordinator: ScriptedSenderCoordinator
     let installationService: ScriptedSenderInstallationService
 
-    func makeSenderServices() throws -> DeviceTransferSenderServices {
+    func makeSenderServices(core _: DeviceTransferCore?) throws -> DeviceTransferSenderServices {
         let configuration = ActiveInstallationConfiguration(
             connection: MockStatementStore(),
             signer: StubStatementSigner(accountId: Data(repeating: 0x0A, count: 32)),

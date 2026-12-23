@@ -68,6 +68,7 @@ final class ServiceCoordinator {
     let turnService: TURNCredentialsProviding
     let deviceSyncService: DeviceSyncServicing
     let activeInstallationService: ActiveInstallationServicing
+    let coreInstallationStatusForwarder: CoreInstallationStatusForwarder
     let deviceTransferRequestListener: DeviceTransferRequestListening
     let networkStatusService: NetworkStatusProviding
     let chainStatusProvider: ChainStatusProviding
@@ -116,6 +117,7 @@ final class ServiceCoordinator {
         turnService: TURNCredentialsProviding,
         deviceSyncService: DeviceSyncServicing,
         activeInstallationService: ActiveInstallationServicing,
+        coreInstallationStatusForwarder: CoreInstallationStatusForwarder,
         deviceTransferRequestListener: DeviceTransferRequestListening,
         networkStatusService: NetworkStatusProviding,
         chainStatusProvider: ChainStatusProviding,
@@ -148,6 +150,7 @@ final class ServiceCoordinator {
         self.durabilityRenewal = durabilityRenewal
         self.deviceSyncService = deviceSyncService
         self.activeInstallationService = activeInstallationService
+        self.coreInstallationStatusForwarder = coreInstallationStatusForwarder
         self.deviceTransferRequestListener = deviceTransferRequestListener
         self.networkStatusService = networkStatusService
         self.chainStatusProvider = chainStatusProvider
@@ -249,6 +252,7 @@ extension ServiceCoordinator {
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
+            installationStatusStore: InstallationStatusStore(logger: logger),
             launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackNotices.statuses,
             logger: logger
@@ -429,6 +433,11 @@ extension ServiceCoordinator {
             turnService: turnService,
             deviceSyncService: deviceSyncService,
             activeInstallationService: activeInstallationService,
+            coreInstallationStatusForwarder: createCoreInstallationStatusForwarder(
+                installationObserver: activeInstallationService,
+                runtimeProvider: truapiRuntimeProvider,
+                logger: logger
+            ),
             deviceTransferRequestListener: createDeviceTransferRequestListener(
                 installationObserver: activeInstallationService,
                 logger: logger

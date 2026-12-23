@@ -1,31 +1,38 @@
 import Foundation
 import IssueMonitoring
+import StructuredConcurrency
 
 struct DeviceTransferReceiverModuleSettings {
     var clock: any Clock<Duration> = ContinuousClock()
     var setupDiagnostic: IssueDiagnostic = NoopIssueDiagnostic()
 }
 
-/// Builds the transfer services when the screen opens; they live as long as the screen.
+/// Builds the core and the transfer services when the screen opens; the services live as long as the screen, the core
+/// until this phone is active, because the dashboard builds its own over the same database.
 final class DeviceTransferReceiverInteractor {
     weak var presenter: DeviceTransferReceiverInteractorOutputProtocol?
 
+    private let coreFactory: DeviceTransferReceiverCoreMaking
     private let servicesFactory: DeviceTransferReceiverServicesMaking
     private let statusStore: InstallationStatusStoring
     private let screenSleep: OperatingSystemMediating
     private let settings: DeviceTransferReceiverModuleSettings
     private let logger: LoggerProtocol
+    private let coreBuild = CoalescingTask<DeviceTransferCore>()
+    private var core: DeviceTransferCore?
     private var services: DeviceTransferReceiverServices?
     private var statesTask: Task<Void, Never>?
     private var waitTimerTask: Task<Void, Never>?
 
     init(
+        coreFactory: DeviceTransferReceiverCoreMaking,
         servicesFactory: DeviceTransferReceiverServicesMaking,
         statusStore: InstallationStatusStoring,
         screenSleep: OperatingSystemMediating,
         settings: DeviceTransferReceiverModuleSettings = DeviceTransferReceiverModuleSettings(),
         logger: LoggerProtocol
     ) {
+        self.coreFactory = coreFactory
         self.servicesFactory = servicesFactory
         self.statusStore = statusStore
         self.screenSleep = screenSleep
@@ -36,6 +43,7 @@ final class DeviceTransferReceiverInteractor {
     deinit {
         statesTask?.cancel()
         waitTimerTask?.cancel()
+        core?.release()
         let services = services
         Task {
             await services?.coordinator.cancel()
@@ -48,18 +56,15 @@ extension DeviceTransferReceiverInteractor: DeviceTransferReceiverInteractorInpu
     func setup() {
         presenter?.didReceive(oldPhone: statusStore.oldPhone)
 
-        if makeServicesIfNeeded() == nil {
-            presenter?.didReceive(state: .failed(.failed))
-        }
+        Task { [weak self] in _ = await self?.servicesOrFailure() }
     }
 
     /// Try again also rebuilds services that couldn't be built when the screen opened.
     func startTransfer() {
-        guard let services = makeServicesIfNeeded() else {
-            presenter?.didReceive(state: .failed(.failed))
-            return
+        Task { [weak self] in
+            guard let services = await self?.servicesOrFailure() else { return }
+            await services.coordinator.start(configuration: services.discoveryConfiguration)
         }
-        Task { await services.coordinator.start(configuration: services.discoveryConfiguration) }
     }
 
     func cancelTransfer() {
@@ -68,13 +73,15 @@ extension DeviceTransferReceiverInteractor: DeviceTransferReceiverInteractorInpu
     }
 
     func activateWithoutTransfer() {
-        guard let services = makeServicesIfNeeded() else {
-            presenter?.didFailActivation()
-            return
-        }
         Task { [weak self, logger] in
+            guard let services = await self?.makeServicesIfNeeded() else {
+                self?.presenter?.didFailActivation()
+                return
+            }
+
             do {
                 try await services.coordinator.activateWithoutTransfer()
+                self?.core?.release()
                 self?.presenter?.didActivateWithoutTransfer()
             } catch {
                 logger.error("Activation without transfer failed: \(error)")
@@ -84,22 +91,43 @@ extension DeviceTransferReceiverInteractor: DeviceTransferReceiverInteractorInpu
     }
 }
 
+@MainActor
 private extension DeviceTransferReceiverInteractor {
-    func makeServicesIfNeeded() -> DeviceTransferReceiverServices? {
-        if let services {
-            return services
+    func servicesOrFailure() async -> DeviceTransferReceiverServices? {
+        let services = await makeServicesIfNeeded()
+        if services == nil {
+            presenter?.didReceive(state: .failed(.failed))
         }
+        return services
+    }
 
+    func makeServicesIfNeeded() async -> DeviceTransferReceiverServices? {
         do {
-            let services = try servicesFactory.makeReceiverServices()
-            self.services = services
-            follow(services)
-            return services
+            let core = try await makeCoreIfNeeded()
+            return try services ?? makeServices(core: core)
         } catch {
             logger.error("Device transfer services can't be built: \(error)")
             settings.setupDiagnostic.recordFailure(for: "receiver", error: error, counters: [:])
             return nil
         }
+    }
+
+    /// A retry reuses a core that was built: two cores must never run over one database.
+    func makeCoreIfNeeded() async throws -> DeviceTransferCore {
+        if let core {
+            return core
+        }
+
+        let core = try await coreBuild.run { [coreFactory] in try await coreFactory.makeReceiverCore() }
+        self.core = core
+        return core
+    }
+
+    func makeServices(core: DeviceTransferCore) throws -> DeviceTransferReceiverServices {
+        let services = try servicesFactory.makeReceiverServices(core: core)
+        self.services = services
+        follow(services)
+        return services
     }
 
     func follow(_ services: DeviceTransferReceiverServices) {
@@ -108,7 +136,7 @@ private extension DeviceTransferReceiverInteractor {
 
             do {
                 for try await state in await services.coordinator.states {
-                    await self?.handle(state)
+                    self?.handle(state)
                 }
             } catch {
                 logger.error("Device transfer state stream failed: \(error)")
@@ -125,6 +153,9 @@ private extension DeviceTransferReceiverInteractor {
     func handle(_ state: DeviceTransferState) {
         updateWaitTimer(for: state)
         updateScreenSleep(for: state)
+        if state == .completed {
+            core?.release()
+        }
         presenter?.didReceive(state: state)
     }
 
