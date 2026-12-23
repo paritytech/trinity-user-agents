@@ -6,7 +6,7 @@ import uniffi.truapi.TransferredHandoff
 import uniffi.truapi.TransferredLedger
 import uniffi.truapi.TransferredPurse
 
-/** Purses come first, because the core stores a cheque only after its purse. */
+// Purses come first, because the core can store a cheque only after its purse.
 fun DeviceTransferNftBatch.toSyncEntities(): List<SyncEntity.Nft> = listOfNotNull(
     ledger.purses.takeIf { it.isNotEmpty() }?.let(SyncEntity::NftPurses),
     ledger.handoffs.takeIf { it.isNotEmpty() }?.let(SyncEntity::NftHandoffs),

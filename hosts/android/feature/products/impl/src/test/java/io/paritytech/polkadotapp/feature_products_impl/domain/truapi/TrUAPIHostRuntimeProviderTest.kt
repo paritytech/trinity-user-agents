@@ -47,8 +47,8 @@ class TrUAPIHostRuntimeProviderTest {
     private val runtimeConfig = slot<HostRuntimeConfig>()
     private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
     private val installationStatus = MutableStateFlow<InstallationStatus>(InstallationStatus.Active)
-    private val installationStatuses = mockk<CoreInstallationStatuses> {
-        coEvery { current() } answers { installationStatus.value }
+    private val installationStatusProvider = mockk<CoreInstallationStatusProvider> {
+        coEvery { awaitCurrent() } answers { installationStatus.value }
         every { observe() } returns installationStatus
     }
 
@@ -123,7 +123,7 @@ class TrUAPIHostRuntimeProviderTest {
         assertEquals(InstallationStatus.Inactive(active = null), runtimeConfig.captured.installationStatus)
     }
 
-    // Purse calls would stay open during a transfer, or closed after a failed one.
+    // Without these reports, purse calls would stay open during a transfer, or stay closed after a failed one.
     @Test
     fun `reports each change of the installation status to the core`() = runTest {
         provider().runtime().getOrThrow()
@@ -157,7 +157,7 @@ class TrUAPIHostRuntimeProviderTest {
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),
         installations = mockk(),
-        installationStatuses = installationStatuses,
+        installationStatusProvider = installationStatusProvider,
         extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },

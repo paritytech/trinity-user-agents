@@ -19,6 +19,8 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protoc
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protocol.ReconnectableDataTransport
 import io.paritytech.polkadotapp.feature_products_api.domain.deviceTransfer.CoreDeviceTransferUseCase
 import io.paritytech.polkadotapp.test_shared.any
+import io.paritytech.polkadotapp.test_shared.assertFailure
+import io.paritytech.polkadotapp.test_shared.assertSuccess
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.thenSuspend
 import io.paritytech.polkadotapp.test_shared.whenever
@@ -144,7 +146,7 @@ class RealDeviceTransferReceiverCoordinatorTest {
 
         val result = with(StalenessReportCollector.NoOp) { coordinator().activateWithoutTransfer() }
 
-        assertTrue("expected success but was $result", result.isSuccess)
+        assertSuccess(result)
         verifyCoreStartedBeforeActivation()
     }
 
@@ -154,7 +156,7 @@ class RealDeviceTransferReceiverCoordinatorTest {
 
         val result = with(StalenessReportCollector.NoOp) { coordinator().activateWithoutTransfer() }
 
-        assertTrue("expected failure but was $result", result.isFailure)
+        assertFailure(result)
         verifyNotActivated()
     }
 

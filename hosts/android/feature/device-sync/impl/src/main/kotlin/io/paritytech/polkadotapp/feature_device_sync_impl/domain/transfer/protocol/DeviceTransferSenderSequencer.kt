@@ -49,7 +49,7 @@ class DeviceTransferSenderSequencer @Inject constructor(
             end = databaseWriteLock.lastMillisecondWithAllWritesCommitted(timeProvider::now),
         )
         var chatState = collectChatState(round)
-        // Nothing changes it during a transfer, so only the first round of a connection carries it.
+        // NFT data does not change during a transfer, so only the first round of a connection sends it.
         var trailingState = collectTrailingState(round) + nftCollector.collect(maxItemSize = UPDATE_ENTITY_BUDGET)
         val messageCount = applyRemoteChatMessageUseCase.countMessagesForSync(round.messagesUpdatedAfter, round.messagesUpdatedUpTo)
         emit(DeviceTransferSenderStep.Started(chatState.itemCount() + messageCount + trailingState.itemCount()))

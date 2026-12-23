@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.Device
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.DeviceTransferSeedProvider
 import io.paritytech.polkadotapp.test_shared.FakeTimeProvider
 import io.paritytech.polkadotapp.test_shared.testDispatchers
+import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.test.TestScope
@@ -34,6 +35,7 @@ class RealActiveInstallationManagerTest {
     private val otherInstallationId = ByteArray(32) { 2 }.toDataByteArray()
 
     private val recordRepository = FakeRecordRepository()
+    private val preferences: Preferences = mock(Preferences::class.java, RETURNS_DEEP_STUBS)
 
     @Test
     fun `is active when the newest record is ours`() = runTest {
@@ -42,6 +44,14 @@ class RealActiveInstallationManagerTest {
         val manager = followWithManager()
 
         assertEquals(InstallationStatus.Active, manager.status.value)
+    }
+
+    // Without it, NFT purse calls would wait for the network on every launch.
+    @Test
+    fun `starts from the saved status before any record is read`() = runTest {
+        whenever(preferences.getString("active_installation_status")).thenReturn("ACTIVE")
+
+        assertEquals(InstallationStatus.Active, manager().status.value)
     }
 
     @Test
@@ -117,7 +127,7 @@ class RealActiveInstallationManagerTest {
         deviceInfoProvider = FakeDeviceInfoProvider(),
         timeProvider = FakeTimeProvider { NOW_MILLIS },
         dispatchers = testDispatchers(),
-        statusStorage = InstallationStatusStorage(mock(Preferences::class.java, RETURNS_DEEP_STUBS)),
+        statusStorage = InstallationStatusStorage(preferences),
     )
 
     private fun record(installationId: DataByteArray, activatedAtMillis: Long) = ActiveInstallation(

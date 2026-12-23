@@ -20,7 +20,7 @@ import org.junit.Test
 import kotlin.time.Instant
 import uniffi.truapi.InstallationStatus as CoreInstallationStatus
 
-class CoreInstallationStatusesTest {
+class CoreInstallationStatusProviderTest {
     private val otherPhone = ActiveInstallation(
         installationId = ByteArray(32) { 2 }.toDataByteArray(),
         deviceModel = "Pixel 10a",
@@ -30,23 +30,37 @@ class CoreInstallationStatusesTest {
 
     private val state = MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
     private val status = MutableStateFlow<InstallationStatus>(InstallationStatus.Active)
-    private val statuses = CoreInstallationStatuses(
+    private val provider = CoreInstallationStatusProvider(
         stateProvider = { mockk<ActiveInstallationStateProvider> { every { observeState() } returns state } },
-        installationManager = { mockk<ActiveInstallationManager> { every { status } returns this@CoreInstallationStatusesTest.status } },
+        installationManager = { mockk<ActiveInstallationManager> { every { status } returns this@CoreInstallationStatusProviderTest.status } },
     )
+
+    // Purse calls would wait for the network on every launch if the core were told to wait for the record again.
+    @Test
+    fun `reports the active phone as active`() = runTest {
+        assertEquals(CoreInstallationStatus.Active, provider.awaitCurrent())
+    }
+
+    @Test
+    fun `reports an unknown status until the record is read`() = runTest {
+        status.value = InstallationStatus.Unknown
+        state.value = ActiveInstallationState.UNKNOWN
+
+        assertEquals(CoreInstallationStatus.Unknown, provider.awaitCurrent())
+    }
 
     @Test
     fun `reports a phone that hands its data over although its record still names it`() = runTest {
         state.value = ActiveInstallationState.HANDING_OVER_TO_ANOTHER_INSTALLATION
 
-        assertEquals(CoreInstallationStatus.HandingOver, statuses.current())
+        assertEquals(CoreInstallationStatus.HandingOver, provider.awaitCurrent())
     }
 
     @Test
     fun `reports the record of the other phone when that phone is active`() = runTest {
         withOtherPhoneActive(InstallationStatus.Inactive(otherPhone))
 
-        val reported = (statuses.current() as CoreInstallationStatus.Inactive).active!!
+        val reported = (provider.awaitCurrent() as CoreInstallationStatus.Inactive).active!!
 
         assertArrayEquals(otherPhone.installationId.value, reported.installationId)
         assertEquals("Pixel 10a", reported.deviceModel)
@@ -59,7 +73,7 @@ class CoreInstallationStatusesTest {
     fun `reports an unreadable record as another active phone`() = runTest {
         withOtherPhoneActive(InstallationStatus.Unreadable)
 
-        assertEquals(CoreInstallationStatus.Inactive(active = null), statuses.current())
+        assertEquals(CoreInstallationStatus.Inactive(active = null), provider.awaitCurrent())
     }
 
     // The state is derived from the status, so it changes a moment later.
@@ -83,7 +97,7 @@ class CoreInstallationStatusesTest {
 
     private fun TestScope.collectStatuses(): List<CoreInstallationStatus> {
         val reported = mutableListOf<CoreInstallationStatus>()
-        backgroundScope.launch { statuses.observe().toList(reported) }
+        backgroundScope.launch { provider.observe().toList(reported) }
         runCurrent()
         return reported
     }

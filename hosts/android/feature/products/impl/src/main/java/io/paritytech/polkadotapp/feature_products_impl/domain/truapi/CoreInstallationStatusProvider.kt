@@ -15,12 +15,12 @@ import javax.inject.Inject
 import uniffi.truapi.ActiveInstallation as CoreActiveInstallation
 import uniffi.truapi.InstallationStatus as CoreInstallationStatus
 
-class CoreInstallationStatuses @Inject constructor(
-    // Lazy: both depend on the device key, which comes from the runtime that needs this status.
+class CoreInstallationStatusProvider @Inject constructor(
+    // These are lazy because both depend on the device key, which comes from the runtime that needs this status.
     private val stateProvider: Lazy<ActiveInstallationStateProvider>,
     private val installationManager: Lazy<ActiveInstallationManager>,
 ) {
-    suspend fun current(): CoreInstallationStatus = observe().first()
+    suspend fun awaitCurrent(): CoreInstallationStatus = observe().first()
 
     fun observe(): Flow<CoreInstallationStatus> {
         return combine(stateProvider.get().observeState(), installationManager.get().status, ::coreStatusOrNull)
