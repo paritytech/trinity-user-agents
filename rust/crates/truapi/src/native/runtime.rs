@@ -104,8 +104,8 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
-	/// The read of the payment asset's facts and the chains' native tokens
-	/// and address prefixes, once the stack callbacks are installed.
+	/// The read of the payment asset's facts and the chains' native tokens,
+	/// once the stack callbacks are installed.
 	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
@@ -677,17 +677,16 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Install the host's HTTP client for the stack's descriptor and its
-	/// stack status observer, and start refreshing the descriptor and checking
-	/// the stack's DUB in the background. Reports the current status to
-	/// `callbacks` first.
+	/// stack status observer, and start refreshing the descriptor in the
+	/// background. Reports the current status to `callbacks` first.
 	///
 	/// Also starts reading the payment asset and the chains' native tokens
-	/// and address prefixes of the [`HostRuntimeConfig::launch_services`],
-	/// and calls [`NativeStackCallbacks::chain_facts_changed`] when any of
-	/// them changes the result of [`StackServices::chain_facts`].
+	/// of the [`HostRuntimeConfig::launch_services`], and calls
+	/// [`NativeStackCallbacks::chain_facts_changed`] when either changes the
+	/// result of [`StackServices::chain_facts`].
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from, and reads none of them.
+	/// them stays on the copy it started from, and reads neither.
 	///
 	/// The refresh holds `callbacks` until this runtime drops.
 	/// Hold the runtime weakly from them: a strong reference keeps it, and
@@ -697,8 +696,7 @@ impl NativeTrUApiHostRuntime {
 	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
 		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
-		let people = self.runtime.people_storage();
-		if !self.stack_refresh.start(host, Some(people), &self.spawner) {
+		if !self.stack_refresh.start(host, &self.spawner) {
 			return false;
 		}
 		let read = self.stack_refresh.host_launched_with().and_then(|services| {
@@ -721,10 +719,9 @@ impl NativeTrUApiHostRuntime {
 		self.stack_refresh.status()
 	}
 
-	/// Fetch the stack's descriptor and check its DUB now, instead of when the
-	/// copy is an hour old. Call it when the app returns to the foreground.
-	/// Returns at once; the result arrives through
-	/// [`NativeStackCallbacks::stack_changed`].
+	/// Fetch the stack's descriptor now instead of when the copy is an hour
+	/// old, as when the app returns to the foreground. Returns at once; the
+	/// result arrives through [`NativeStackCallbacks::stack_changed`].
 	/// Nothing is fetched until [`Self::set_stack_callbacks`] installed the
 	/// callbacks.
 	pub fn refresh_stack(&self) {

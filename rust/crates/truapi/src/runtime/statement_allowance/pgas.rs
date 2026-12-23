@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
 	chain::MortalExtrinsic,
-	key_hash::{blake2_128_concat, twox_64_concat},
+	runtime::key_hash::{blake2_128_concat, twox_64_concat},
 };
 
 /// How long to wait for Asset Hub to import the ring revision a proof is built

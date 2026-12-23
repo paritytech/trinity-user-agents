@@ -147,8 +147,7 @@ private extension StackChainsSourceTests {
         assetId: 1,
         token: Token(symbol: "pUSD", decimals: 6),
         pallet: "Assets",
-        key: "0x010300711704320576c8eb0b",
-        isSufficient: true
+        key: "0x010300711704320576c8eb0b"
     )
 
     static func asset(

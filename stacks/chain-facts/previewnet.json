@@ -45,8 +45,6 @@
     "token": {
       "symbol": "dotUSD",
       "decimals": 6
-    },
-    "sufficientWhereIssued": true,
-    "sufficientWherePaid": true
+    }
   }
 }

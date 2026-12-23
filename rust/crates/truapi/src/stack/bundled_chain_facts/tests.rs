@@ -48,8 +48,6 @@ fn nightly_file() -> Value {
 			"issuerParaId": 1500,
 			"palletIndex": 50,
 			"token": { "symbol": "pUSD", "decimals": 6 },
-			"sufficientWhereIssued": true,
-			"sufficientWherePaid": false,
 		},
 	})
 }
@@ -70,20 +68,17 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 		..nightly("0xkey", "first")
 	};
 
-	let pusd = |asset_id: u32, key: &str, is_sufficient: bool| {
-		Some(HeldAsset {
-			asset_id,
-			token: token("pUSD", 6),
-			pallet: "Assets".to_owned(),
-			key: key.to_owned(),
-			is_sufficient,
-		})
+	let pusd = HeldAsset {
+		asset_id: 1,
+		token: token("pUSD", 6),
+		pallet: "Assets".to_owned(),
+		key: "0x010300711704320576c8eb0b".to_owned(),
 	};
-	let facts = |asset_hub_pusd: Option<HeldAsset>, people_pusd: Option<HeldAsset>| {
+	let facts = |people_pusd: Option<HeldAsset>| {
 		let asset_hub = ChainFacts {
 			native_token: Some(token("PAS", 10)),
 			address_prefix: Some(0),
-			payment_asset: asset_hub_pusd,
+			payment_asset: None,
 		};
 		let people =
 			ChainFacts { native_token: None, address_prefix: Some(42), payment_asset: people_pusd };
@@ -92,11 +87,7 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 	assert_eq!(
 		[nightly("0xkey", "restarted"), paying_in_another_asset, nightly("0xkey2", "first"),]
 			.map(|services| bundled.facts_of(&services)),
-		[
-			facts(pusd(3, "50000413", true), pusd(1, "0x010300711704320576c8eb0b", false)),
-			facts(None, None),
-			HashMap::new(),
-		]
+		[facts(Some(pusd)), facts(None), HashMap::new(),]
 	);
 }
 

@@ -1014,7 +1014,7 @@ impl WasmPairingHostRuntime {
 		worker_callbacks.install(&runtime);
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
-			start_refresh(refresh, runtime.people_storage(), &callbacks, &spawner)?;
+			start_refresh(refresh, &callbacks, &spawner)?;
 		}
 		Ok(Self { runtime, stack_refresh })
 	}
@@ -1027,8 +1027,8 @@ impl WasmPairingHostRuntime {
 		stack_status_to_js(self.stack_refresh.as_ref())
 	}
 
-	/// Fetch the stack's descriptor and check its DUB now, instead of when the
-	/// copy is an hour old. Returns at once. A changed status arrives through
+	/// Fetch the stack's descriptor now instead of when the copy is an hour
+	/// old. Returns at once. A status the fetch changes arrives through
 	/// `stackChanged`, and `stackStatus()` reads it at any time. Does nothing
 	/// for a test stack or without a `fetchStackDescriptor` callback.
 	#[wasm_bindgen(js_name = refreshStack)]
@@ -1368,7 +1368,7 @@ impl WasmSigningHostRuntime {
 		worker_callbacks.install(&runtime);
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
-			start_refresh(refresh, runtime.people_storage(), &callbacks, &spawner)?;
+			start_refresh(refresh, &callbacks, &spawner)?;
 		}
 		Ok(Self { runtime, stack_refresh })
 	}
@@ -1381,8 +1381,8 @@ impl WasmSigningHostRuntime {
 		stack_status_to_js(self.stack_refresh.as_ref())
 	}
 
-	/// Fetch the stack's descriptor and check its DUB now, instead of when the
-	/// copy is an hour old. Returns at once. A changed status arrives through
+	/// Fetch the stack's descriptor now instead of when the copy is an hour
+	/// old. Returns at once. A status the fetch changes arrives through
 	/// `stackChanged`, and `stackStatus()` reads it at any time. Does nothing
 	/// for a test stack or without a `fetchStackDescriptor` callback.
 	#[wasm_bindgen(js_name = refreshStack)]

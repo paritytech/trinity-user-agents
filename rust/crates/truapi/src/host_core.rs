@@ -21,9 +21,9 @@ use std::{
 use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
-	PeopleStorage, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-	PermissionStatusHost, Platform, PocketPlatform, ProductContext, ProductId, ScannerPlatform,
-	SigningHostConfig, Stack, TopUpPlatform,
+	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
+	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
+	TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -330,14 +330,6 @@ impl<Role> HostRuntime<Role> {
 	/// The stack this host runs.
 	pub fn stack(&self) -> &Stack {
 		self.services.stack()
-	}
-
-	/// Reads of the stack's People chain, which [`StackRefresh::start`] takes
-	/// to check the stack's DUB.
-	///
-	/// [`StackRefresh::start`]: crate::platform::StackRefresh::start
-	pub fn people_storage(&self) -> Box<dyn PeopleStorage> {
-		self.services.people_storage()
 	}
 
 	/// Whether `product_id` gets every `RemotePermission` without a prompt:
@@ -1157,15 +1149,15 @@ impl HostRuntime<SigningHost> {
 	/// Starts reading into the core database what
 	/// [`StackServices::chain_facts`] gives of the chains of `services`, the
 	/// services the host launched with: the payment asset's facts and each
-	/// chain's native token and address prefix. Calls `changed` from the
-	/// read's task when what it keeps changes those facts.
+	/// chain's native token. Calls `changed` from the read's task when what it
+	/// keeps changes those facts.
 	///
-	/// The reads run at once, each asking again on its own schedule: the
-	/// payment asset until it has the facts or a failure that is permanent,
-	/// and a chain's token or prefix until the chain answers. The read stops when
-	/// the returned task drops. Without a core database nothing is read and
-	/// this answers `None`. When `services` names no payment asset, only the
-	/// tokens and prefixes are read.
+	/// Both run at once, each asking again on its own schedule: the payment
+	/// asset until it has the facts or a failure that is permanent, and a
+	/// chain's token until the chain answers. The read stops when the
+	/// returned task drops. Without a core database nothing is read and this
+	/// answers `None`. When `services` names no payment asset, only the tokens
+	/// are read.
 	///
 	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	#[cfg(not(target_arch = "wasm32"))]
@@ -1177,10 +1169,10 @@ impl HostRuntime<SigningHost> {
 	) -> Option<crate::BackgroundTask> {
 		let db = self.services.core_db().ok()?;
 		let chain = &self.services.chain;
-		let payment_asset = crate::stack::PaymentAssetChains::of(services).map(|chains| {
-			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, chains)
+		let payment_asset = crate::stack::IssuedPaymentAsset::of(services).map(|asset| {
+			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, asset)
 		});
-		let properties = crate::stack::ChainPropertyReads {
+		let tokens = crate::stack::ChainPropertyReads {
 			chain: chain.clone(),
 			timer: crate::time::RealTimer,
 			db,
@@ -1188,11 +1180,11 @@ impl HostRuntime<SigningHost> {
 		let chains = services.chains.clone();
 		Some(self.services.spawner.create_task(async move {
 			let payment_asset = async {
-				if let Some((reads, payment_chains)) = payment_asset {
-					reads.run(payment_chains, &changed).await;
+				if let Some((reads, asset)) = payment_asset {
+					reads.run(asset, &changed).await;
 				}
 			};
-			futures::join!(payment_asset, properties.run(chains, &changed));
+			futures::join!(payment_asset, tokens.run(chains, &changed));
 		}))
 	}
 
