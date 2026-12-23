@@ -42,11 +42,11 @@ pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
-pub use payment_asset::{KeptAsset, PaymentAsset};
+pub use payment_asset::PaymentAsset;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use payment_asset_reads::AssetLocation;
 #[cfg(not(target_arch = "wasm32"))]
-pub use payment_asset_reads::{PaymentAssetChains, PaymentAssetReads};
+pub use payment_asset_reads::{IssuedPaymentAsset, PaymentAssetReads};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};

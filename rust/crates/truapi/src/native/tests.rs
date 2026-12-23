@@ -25,7 +25,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, Sufficiency, asset_details, assets_key},
+	test_support::{AssetMetadata, assets_key},
 };
 
 use super::{
@@ -2916,11 +2916,9 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
-	let app_ids = crate::stack::AppIds::try_new(
-		BTreeMap::new(),
-		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
-	)
-	.expect("no chain ids to share");
+	let app_ids =
+		crate::stack::AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
+			.expect("no chain ids to share");
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
@@ -2940,14 +2938,11 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		.launch_services(Some(config.database_directory.clone()))
 		.expect("the bundled stack opens");
 	let asset = services.payment_asset.clone().expect("the stack pays in an asset");
-	let chain = |chain_id: &str| {
-		services
-			.chains
-			.iter()
-			.find(|chain| chain.chain_id == chain_id)
-			.expect("a stack chain")
-	};
-	let location = crate::stack::AssetLocation::new(&asset, 50);
+	let issuer = services
+		.chains
+		.iter()
+		.find(|chain| chain.chain_id == asset.issuer_chain_id)
+		.expect("the stack has the chain that issues the asset");
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut asset_hub = crate::chain::Node::new(3, 5);
 	asset_hub.metadata = ASSET_HUB_METADATA;
@@ -2962,30 +2957,13 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		}
 		.encode(),
 	);
-	asset_hub.store_at_every_block(
-		assets_key("Asset", &asset.id.encode()),
-		asset_details(Sufficiency::Sufficient),
-	);
-	let mut people = crate::chain::Node::new(3, 5);
-	people.metadata = ASSET_HUB_METADATA;
-	people.store_at_every_block(
-		assets_key("Asset", &location.encode()),
-		asset_details(Sufficiency::Insufficient),
-	);
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },
 		no_workers(),
 	)
 	.expect("host runtime config should be valid");
-	let chains = serve_chains(
-		&callbacks,
-		&runtime,
-		vec![
-			(chain(&asset.issued.chain_id).genesis_hash, asset_hub),
-			(chain(&asset.paid.chain_id).genesis_hash, people),
-		],
-	);
+	let chains = serve_chains(&callbacks, &runtime, vec![(issuer.genesis_hash, asset_hub)]);
 	let (told, changes) = mpsc::channel();
 
 	assert!(
@@ -3003,14 +2981,13 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	chains.join().expect("the scripted chains answer without panicking");
 
 	assert_eq!(
-		facts[&asset.paid.chain_id].payment_asset,
+		facts[&asset.chain_id].payment_asset,
 		Some(crate::stack::HeldAsset {
-			asset_id: asset.paid.asset_id,
+			asset_id: asset.asset_id,
 			token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
 				.expect("pUSD is within a token's limits"),
 			pallet: "Assets".to_owned(),
-			key: location.to_string(),
-			is_sufficient: false,
+			key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
 		})
 	);
 }

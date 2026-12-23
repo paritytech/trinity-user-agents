@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{AppIds, KeptAsset, ReservedValuesPolicy, Stack, StackError},
+	stack::{AppIds, ReservedValuesPolicy, Stack, StackError},
 	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
 };
 
@@ -147,7 +147,7 @@ fn a_service_neither_copy_names_fails_naming_it() {
 }
 
 /// A host's own features pay in the asset named by the copy they start from,
-/// on the chain that runs Coinage, under the ids the build config gives it.
+/// on the chain that runs Coinage, under the id the build config gives it.
 /// A stored copy that names no Coinage takes that chain from the bundled
 /// copy, as it does the Coinage instance.
 #[test]
@@ -160,21 +160,19 @@ fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 		},
 		&bundled(),
 	);
-	stored.app_ids = AppIds::try_new(
-		BTreeMap::new(),
-		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
-	)
-	.expect("no chain ids to share");
+	stored.app_ids = AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
+		.expect("no chain ids to share");
 
 	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
 	assert_eq!(
 		services.payment_asset,
 		Some(PaymentAsset {
-			paid: KeptAsset { chain_id: format!("{TEST_STACK_ID}/People"), asset_id: 1 },
-			issued: KeptAsset { chain_id: format!("{TEST_STACK_ID}/AssetHub"), asset_id: 3 },
+			chain_id: format!("{TEST_STACK_ID}/People"),
+			asset_id: 1,
+			issuer_chain_id: format!("{TEST_STACK_ID}/AssetHub"),
+			issuer_para_id: 1000,
 			pallet: "Assets".to_owned(),
 			id: 7,
-			issuer_para_id: 1000,
 		})
 	);
 }
