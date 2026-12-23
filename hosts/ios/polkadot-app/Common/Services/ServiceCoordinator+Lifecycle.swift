@@ -71,6 +71,8 @@ extension ServiceCoordinator {
         throttleSynchronousServices()
         durableTransactionEngine.txService.stop()
 
+        chatExtensionsRegistry.stop()
+
         // The workers and the product behind an opened card belong to this
         // session's runtime provider, so they go with the coordinator. Here
         // rather than in stopInteractive, because the Pocket is started once

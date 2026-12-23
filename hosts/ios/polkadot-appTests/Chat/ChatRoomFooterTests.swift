@@ -121,6 +121,7 @@ private struct SingleBotRegistry: ChatExtensionsRegistering {
     }
 
     func discover() {}
+    func stop() {}
 
     func getExtensions(for _: Chat.Id) -> [ChatExtending] { [bot] }
 
