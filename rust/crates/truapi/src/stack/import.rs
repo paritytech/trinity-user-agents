@@ -1,6 +1,6 @@
-//! Importing a stack a person picks from a link, and opening it again on
-//! later starts, as [`BuildConfig::import`] and [`BuildConfig::open_imported`],
-//! under the rules native and web hosts share.
+//! Importing a stack a person picks from a link, with [`BuildConfig::import`],
+//! and opening that stack or the build's own on each start, with
+//! [`BuildConfig::open`], under the rules native and web hosts share.
 
 use std::sync::Arc;
 
@@ -259,6 +259,33 @@ impl BuildConfig {
 				.map_err(|reason| StackImportError::NotStored { reason })?;
 		}
 		Ok(StackImportPrompt::new(&pointer, source.descriptor(), &bundled.tld))
+	}
+
+	/// Opens the stack a host runs in this build, imported or the build's own.
+	///
+	/// With `imported`, the pointer [`Self::imported_pointer`] gave, it starts
+	/// and fails as [`Self::open_imported`] does and never reads `bundled`.
+	/// Without one it opens the build's own stack, whose bundled descriptor
+	/// copy is `bundled`, as [`StackRefresh::load`] does.
+	pub async fn open(
+		&self,
+		bundled: &[u8],
+		imported: Option<Pointer>,
+		records: Box<dyn StackRecords>,
+	) -> Result<StackRefresh, StackError> {
+		if let Some(pointer) = imported {
+			return self.open_imported(pointer, records).await;
+		}
+		StackRefresh::load(
+			self.pointer().clone(),
+			bundled,
+			self.reserved_values().clone(),
+			self.app_ids().clone(),
+			records,
+			Arc::new(RealTimer),
+			Box::new(SystemClock),
+		)
+		.await
 	}
 
 	/// Opens the imported stack at `pointer` in this build, from the copy

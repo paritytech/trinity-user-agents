@@ -31,7 +31,6 @@ use crate::{
 		StackFetcher, StackHost, StackImportError, StackImportPrompt, StackMismatch, StackRefresh,
 		StackRefreshOutcome, StackStatus,
 	},
-	time::{RealTimer, SystemClock},
 };
 
 /// The stack `runtimeConfig` names, and the refresh of its descriptor, not
@@ -62,22 +61,10 @@ pub async fn stack_from_js(
 		.imported_pointer(imported.as_deref())
 		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack.imported: {error}")))?;
 	let records = Box::new(CoreStorageRecords::new(storage));
-	let refresh = match imported {
-		Some(pointer) => config.open_imported(pointer, records).await,
-		None => {
-			StackRefresh::load(
-				config.pointer().clone(),
-				&descriptor,
-				config.reserved_values().clone(),
-				config.app_ids().clone(),
-				records,
-				Arc::new(RealTimer),
-				Box::new(SystemClock),
-			)
-			.await
-		},
-	}
-	.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack: {error}")))?;
+	let refresh = config
+		.open(&descriptor, imported, records)
+		.await
+		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack: {error}")))?;
 	Ok((refresh.stack(), Some(refresh)))
 }
 
