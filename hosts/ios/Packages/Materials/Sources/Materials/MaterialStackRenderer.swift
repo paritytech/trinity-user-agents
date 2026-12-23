@@ -79,6 +79,9 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Whether at least one surface shows this renderer in a window.
     var isInWindow: Bool { surfacesInWindow > 0 }
 
+    /// Whether any compiled layer reads the node's children.
+    var readsBase: Bool { compiled.contains(where: \.readsBase) }
+
     /// The textures the renderer holds while its node is out of every window.
     var keptTextures: [MTLTexture] {
         [base, noise].compactMap { $0 } + compiled.flatMap(\.images.values)
@@ -151,10 +154,14 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Takes the Base from the live `view`, which must be in a window. It draws the view's last committed state
     /// without forcing a commit. The scheduler takes it on the second display frame after the request, by which time
     /// the node's settled children are committed. The Base grows by `bleed` points on every side, clear around the
-    /// view.
+    /// view. Layers that never read it get one clear pixel instead, which costs no snapshot and still fills the slot.
     @MainActor
     func setBase(snapshotOf view: UIView, size: CGSize, bleed: CGFloat = 0, scale: CGFloat) throws {
         guard view.window != nil else { throw MaterialStackRendererError.snapshotUnavailable }
+        guard readsBase else {
+            try setBase(width: 1, height: 1) { _ in }
+            return
+        }
         try setBase(size: size, bleed: bleed, scale: scale) { nodeBounds in
             view.drawHierarchy(in: nodeBounds, afterScreenUpdates: false)
         }

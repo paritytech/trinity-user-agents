@@ -10,6 +10,8 @@ struct CompiledLayer {
     let loadAction: MTLLoadAction
     /// By argument index. `prepare` checks every image slot has one.
     let images: [UInt32: MTLTexture]
+    /// Whether the layer reads the node's children, as the Base or as the input of the first layer.
+    let readsBase: Bool
 }
 
 struct LayerCompilation: Sendable {
@@ -62,9 +64,12 @@ extension MaterialStackRenderer {
         let pipeline = try await context.pipeline(pipelineDescription(of: layer, isLastLayer: isLastLayer))
         return CompiledLayer(
             binding: binding,
-            pipeline: pipeline,
+            pipeline: pipeline.state,
             loadAction: isLastLayer ? .clear : .dontCare,
-            images: textures
+            images: textures,
+            readsBase: binding.slots.enumerated().contains { slot, source in
+                (source == .base || (source == .input && index == 0)) && pipeline.readsFragmentTexture(at: slot)
+            }
         )
     }
 
