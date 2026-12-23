@@ -168,8 +168,9 @@ pub fn decode_pairing_deeplink(
 /// The custom handshake metadata key that names the pairing host's stack.
 ///
 /// Its value is the stack's id, [`trinity_stack::Pointer::stack_id`].
-/// Host-spec section B.1.2.1, "Stack entry", defines the entry and when a
-/// signing host refuses it.
+/// [`VersionedHandshakeProposal::require_stack`] says when a signing host
+/// refuses it. The entry is a truapi extension that host-spec does not describe
+/// yet.
 pub const STACK_METADATA_KEY: &str = "stack";
 
 /// Why a signing host refuses a handshake over the stack it names.

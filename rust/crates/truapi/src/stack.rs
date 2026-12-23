@@ -47,8 +47,7 @@ use truapi::latest::{
 };
 
 use crate::{
-	CallError, ProductId, display_text::sanitize_for_display, dotns_name::is_dns_label,
-	product_id::PRODUCT_SHARE_SUFFIX,
+	CallError, ProductId, display_text, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX,
 };
 
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
@@ -854,7 +853,7 @@ const MAX_DISPLAY_NAME_CHARS: usize = 128;
 ///
 /// Empty when nothing remains once what is unsafe to render is left out.
 fn display_name(name: &str) -> String {
-	sanitize_for_display(name, MAX_DISPLAY_NAME_CHARS).unwrap_or_default()
+	display_text::sanitize_for_display(name, MAX_DISPLAY_NAME_CHARS).unwrap_or_default()
 }
 
 /// The `AccountDataStore` address `descriptor` names, or `None` when it names
