@@ -156,7 +156,7 @@ struct MaterialsFaceTests {
         let leastRecent = leaveScreen(faces[1].face, recentPixels)
         let kept = [leaveScreen(faces[0].face, recentPixels), leaveScreen(faces[2].face, recentPixels)]
 
-        withExtendedLifetime(session) {
+        withExtendedLifetime((session, faces)) {
             #expect(replaced.value == nil)
             #expect(leastRecent.value == nil)
             #expect(kept.allSatisfy { $0.value != nil })
@@ -174,7 +174,7 @@ struct MaterialsFaceTests {
 
         let holds = faces.map { leaveScreen($0.face, recentPixels) }
 
-        withExtendedLifetime(session) {
+        withExtendedLifetime((session, faces)) {
             #expect(holds.allSatisfy { $0.value != nil })
         }
     }
@@ -187,7 +187,7 @@ struct MaterialsFaceTests {
         let small = leaveScreen(faces[0].face, recentPixels)
         let large = leaveScreen(faces[1].face, recentPixels)
 
-        withExtendedLifetime(session) {
+        withExtendedLifetime((session, faces)) {
             #expect(small.value != nil)
             #expect(large.value == nil)
         }
@@ -275,7 +275,8 @@ private func makeNoiseCache() throws -> MaterialNoiseCache {
     )
 }
 
-/// A face whose one node has its Base. The harness holds its pixels, so its textures stay whatever is kept.
+/// A face whose one node has its Base. The harness holds its pixels, so its textures stay whatever is kept. A test must
+/// keep the harness alive to its end, because an optimized build frees it after its last use.
 @MainActor
 private func makeDrawnFace(baseSide: Int = 2, noiseCache: MaterialNoiseCache? = nil) async throws -> Harness {
     let harness = try makeHarness(noiseCache: noiseCache)
