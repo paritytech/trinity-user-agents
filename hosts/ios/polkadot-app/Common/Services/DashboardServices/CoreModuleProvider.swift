@@ -15,6 +15,13 @@ protocol CoreModuleProviding: AnyObject {
 }
 
 @MainActor
+protocol CoreStarting {
+    /// Returns at once and builds the Core in the background. A failure is logged, and the next start or
+    /// the next use of the Core tries again.
+    func startCore()
+}
+
+@MainActor
 final class CoreModuleProvider: CoreModuleProviding {
     private let flowStateProvider: SPAFlowStateProviding
     private let stackStatuses: StackStatusReceiving
@@ -46,6 +53,12 @@ final class CoreModuleProvider: CoreModuleProviding {
         guard let runtimeProvider = assembled?.runtimeProvider else { return }
 
         await Task.detached { runtimeProvider.signOut() }.value
+    }
+}
+
+extension CoreModuleProvider: CoreStarting {
+    func startCore() {
+        coreModule().start()
     }
 }
 

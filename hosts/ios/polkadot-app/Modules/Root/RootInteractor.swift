@@ -57,6 +57,7 @@ final class RootInteractor {
 
     let remoteConfigManager: RemoteConfigManaging
     let productPrewarmer: ProductContentPrewarming
+    let coreStarter: CoreStarting
     let observer: RootSetupObserver
     let paymentAssetBranding: PaymentAssetBranding
     let coinagePrivacyConfigStore: CoinagePrivacyConfigStore
@@ -81,6 +82,7 @@ final class RootInteractor {
         tokenManager: JWTTokenManaging,
         remoteConfigManager: RemoteConfigManaging,
         productPrewarmer: ProductContentPrewarming,
+        coreStarter: CoreStarting,
         observer: RootSetupObserver,
         paymentAssetBranding: PaymentAssetBranding = .shared,
         coinagePrivacyConfigStore: CoinagePrivacyConfigStore = .shared,
@@ -95,6 +97,7 @@ final class RootInteractor {
         self.tokenManager = tokenManager
         self.remoteConfigManager = remoteConfigManager
         self.productPrewarmer = productPrewarmer
+        self.coreStarter = coreStarter
         self.observer = observer
         self.paymentAssetBranding = paymentAssetBranding
         self.coinagePrivacyConfigStore = coinagePrivacyConfigStore
@@ -130,6 +133,15 @@ final class RootInteractor {
         default:
             break
         }
+    }
+
+    /// Not for the installation check or the transfer screens: the core is told this phone is active, and
+    /// would recover NFTs on one that is not.
+    @MainActor
+    private func startCore(for destination: RootDestination) {
+        guard destination == .dashboard else { return }
+
+        coreStarter.startCore()
     }
 
     private func startSetupCompletionTask(for chainRegistry: ChainRegistryProtocol) {
@@ -227,6 +239,7 @@ extension RootInteractor: RootInteractorInputProtocol {
         let destination = (try? resolver.resolve()) ?? .broken
         handleEstablishedUserIfNeeded(for: destination)
         prewarmProducts(for: destination)
+        startCore(for: destination)
         presenter?.didDecide(destination: destination)
     }
 

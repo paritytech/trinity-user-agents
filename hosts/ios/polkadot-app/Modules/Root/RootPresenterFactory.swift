@@ -77,6 +77,7 @@ enum RootPresenterFactory: RootPresenterFactoryProtocol {
             tokenManager: JWTTokenManager.shared,
             remoteConfigManager: FirebaseFacade.shared,
             productPrewarmer: productPrewarmer,
+            coreStarter: DashboardServices.coreModuleProvider,
             observer: RootSetupObserver(pathMonitor: NetworkPathMonitor())
         )
 

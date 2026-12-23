@@ -267,7 +267,7 @@ extension ServiceCoordinator {
 
         let paymentsSupport = PaymentsSupport(coinageService: coinageServices.coinageService)
         core.attach(paymentsSupport: paymentsSupport)
-        // Here too, because a background launch builds the services without the root.
+        // The root does not run in a background launch, and does not know of a wallet attached just now.
         core.start()
         pocket.start(runtimeProvider: core.workerRuntimeProvider, flowState: spaFlowState)
 
