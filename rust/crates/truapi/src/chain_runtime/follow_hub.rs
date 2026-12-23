@@ -232,8 +232,13 @@ impl State {
 			return;
 		}
 		self.generation += 1;
-		(self.finalized, self.best) = (None, None);
-		self.blocks.clear();
+		// A new follow can report again only the blocks above the finalized one.
+		let finalized = self.finalized.take().map_or(0, |finalized| finalized.number);
+		self.best = None;
+		let passed = self.blocks.drain().filter(|(_, block)| block.number <= finalized);
+		self.unpinned.extend(passed.map(|(hash, _)| hash));
+		let surplus = self.unpinned.len().saturating_sub(REMEMBERED_BLOCKS);
+		self.unpinned.drain(..surplus);
 		self.operations.clear();
 		self.used = 0;
 		self.changed();
