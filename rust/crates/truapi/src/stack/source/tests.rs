@@ -1176,7 +1176,8 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 /// A copy that only moves a chain's endpoints runs at once, so a host that
 /// reads its chains from the status follows the move. A native host's own
 /// features took their chains at launch and keep them until it restarts, so
-/// that host is told to restart, and a host that took none is not. As with a
+/// once none of a chain's launch endpoints is left that host is told to
+/// restart, and a host that took none is not. As with a
 /// copy that waits for the next start, the host is told only once the record
 /// is stored: a restart before that would start from the old copy again.
 #[test]

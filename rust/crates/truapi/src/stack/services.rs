@@ -45,6 +45,22 @@ pub struct StackServices {
 	pub coinage_instance: u32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl StackServices {
+	/// Whether a host that launched with `launched` can keep those while the
+	/// core runs on the copy these come from.
+	///
+	/// It can when [`HostChain::still_serves`] holds for each chain it launched
+	/// with and nothing else differs. A chain it did not launch with changes
+	/// nothing for it.
+	pub fn still_serves(&self, launched: &Self) -> bool {
+		let serves =
+			|launched: &HostChain| self.chains.iter().any(|now| now.still_serves(launched));
+		launched.chains.iter().all(serves) &&
+			*self == Self { chains: self.chains.clone(), ..launched.clone() }
+	}
+}
+
 /// The parts of [`StackServices`] that can be [filled](Self::filled_from)
 /// from the bundled copy, as one copy names them, each `None` when not named.
 #[derive(Clone, PartialEq)]

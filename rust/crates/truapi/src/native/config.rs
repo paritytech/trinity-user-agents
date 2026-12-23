@@ -58,8 +58,8 @@ pub struct HostRuntimeConfig {
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
 	/// The chains, services and contracts the host's own features run with,
-	/// from [`BundledStack::launch_services`]. While the copy the next start
-	/// reads gives others,
+	/// from [`BundledStack::launch_services`]. Once the core holds a copy they
+	/// no longer fit,
 	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
 	/// is set. `None` for a host that reads none.
 	#[uniffi(default)]
