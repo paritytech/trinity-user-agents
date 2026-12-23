@@ -6,6 +6,7 @@ final class DeviceTransferRequestInteractor {
     private let listener: DeviceTransferRequestListening
     private let servicesFactory: DeviceTransferSenderServicesMaking
     private let activityCounter: PendingCoinageActivityCounting
+    private let nftMovesCounter: NftMovesCounting
     private let logger: LoggerProtocol
     private var requestTask: Task<Void, Never>?
 
@@ -13,11 +14,13 @@ final class DeviceTransferRequestInteractor {
         listener: DeviceTransferRequestListening,
         servicesFactory: DeviceTransferSenderServicesMaking,
         activityCounter: PendingCoinageActivityCounting,
+        nftMovesCounter: NftMovesCounting,
         logger: LoggerProtocol
     ) {
         self.listener = listener
         self.servicesFactory = servicesFactory
         self.activityCounter = activityCounter
+        self.nftMovesCounter = nftMovesCounter
         self.logger = logger
     }
 
@@ -39,17 +42,12 @@ extension DeviceTransferRequestInteractor: DeviceTransferRequestInteractorInputP
         }
     }
 
-    /// A count that can't be read doesn't hold the transfer back.
-    func countPendingActivity() {
-        Task { [weak self, activityCounter, logger] in
-            let activity: PendingCoinageActivity
-            do {
-                activity = try await activityCounter.countPendingActivity()
-            } catch {
-                logger.error("Pending coinage activity can't be counted: \(error)")
-                activity = PendingCoinageActivity(receiving: 0, txOperations: 0)
-            }
-            self?.presenter?.didReceive(pendingActivity: activity)
+    func checkPendingActivity() {
+        Task { [weak self] in
+            guard let self else { return }
+            let hasCoinageActivity = await hasCoinageActivity()
+            let hasNftMoves = await hasNftMoves()
+            presenter?.didReceive(hasPendingActivity: hasCoinageActivity || hasNftMoves)
         }
     }
 
@@ -63,6 +61,27 @@ extension DeviceTransferRequestInteractor: DeviceTransferRequestInteractorInputP
         } catch {
             logger.error("Device transfer services can't be built to decline: \(error)")
             presenter?.didDecline()
+        }
+    }
+}
+
+/// Activity that can't be counted doesn't hold the transfer back.
+private extension DeviceTransferRequestInteractor {
+    func hasCoinageActivity() async -> Bool {
+        do {
+            return try await !activityCounter.countPendingActivity().isEmpty
+        } catch {
+            logger.error("Pending coinage activity can't be counted: \(error)")
+            return false
+        }
+    }
+
+    func hasNftMoves() async -> Bool {
+        do {
+            return try await nftMovesCounter.countMovesInFlight() > 0
+        } catch {
+            logger.error("Pending NFT moves can't be counted: \(error)")
+            return false
         }
     }
 }

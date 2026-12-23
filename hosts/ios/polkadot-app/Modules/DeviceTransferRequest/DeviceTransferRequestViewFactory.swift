@@ -14,6 +14,7 @@ enum DeviceTransferRequestViewFactory {
                 logger: Logger.shared
             ),
             activityCounter: PendingCoinageActivityCounter(storageFacade: UserDataStorageFacade.shared),
+            nftMovesCounter: CoreNftMovesCounter(),
             logger: Logger.shared
         )
         let wireframe = DeviceTransferRequestWireframe(observer: observer)

@@ -26,6 +26,7 @@ final class DeviceSyncIncomingUpdateApplier {
     private let chatAcceptedApplier: DeviceSyncChatAcceptedApplier
     private let chatStateApplier: DeviceSyncChatStateApplying
     private let coinageStateApplier: DeviceSyncCoinageStateApplying
+    private let nftApplier: DeviceTransferNftApplier?
     private let flow: any DevicePeerConnectionFlowing
     private let skippedEntityDiagnostic: IssueDiagnostic
     private let peerLogger: LoggerProtocol
@@ -39,6 +40,7 @@ final class DeviceSyncIncomingUpdateApplier {
         removedChatRepositoryFactory: RemovedChatRepositoryMaking,
         chatStateApplier: DeviceSyncChatStateApplying,
         coinageStateApplier: DeviceSyncCoinageStateApplying,
+        nftApplier: DeviceTransferNftApplier? = nil,
         flow: any DevicePeerConnectionFlowing,
         contactsStorageService: ContactsLocalStorageServicing = ContactsLocalStorageService(),
         notificationsCleaner: PushNotificationsCleaning,
@@ -54,6 +56,7 @@ final class DeviceSyncIncomingUpdateApplier {
         self.removedChatRepositoryFactory = removedChatRepositoryFactory
         self.chatStateApplier = chatStateApplier
         self.coinageStateApplier = coinageStateApplier
+        self.nftApplier = nftApplier
         self.notificationsCleaner = notificationsCleaner
         self.flow = flow
         self.skippedEntityDiagnostic = skippedEntityDiagnostic
@@ -119,6 +122,10 @@ private extension DeviceSyncIncomingUpdateApplier {
                 try await coinageStateApplier.applyHandedOffCoins(coins)
             case let .coinageMessagesStatusUpdated(updates):
                 return try await coinageStateApplier.applyTransferStates(updates)
+            case .nftPurses,
+                 .nftHandoffs,
+                 .nftCheques:
+                await applyNftOrSkip(entity)
             }
         } catch {
             peerLogger.error(
@@ -154,6 +161,25 @@ private extension DeviceSyncIncomingUpdateApplier {
             try await chatStateApplier.applySeenStates(states)
         default:
             break
+        }
+    }
+
+    /// The core finds the NFTs themselves again, so a failure here must not hold back the chats and coins.
+    func applyNftOrSkip(_ entity: Chat.DeviceSyncEntity) async {
+        guard let nftApplier else {
+            peerLogger.warning("Skipping \([entity].syncLogSummary): only a device transfer carries NFT data")
+            return
+        }
+
+        do {
+            try await nftApplier.apply(entity)
+        } catch {
+            peerLogger.error("Skipping \([entity].syncLogSummary), the core didn't store it: \(error)")
+            skippedEntityDiagnostic.recordFailure(
+                for: "\(entity.logLabel)-not-stored",
+                error: error,
+                counters: [entity.logLabel: entity.itemCount]
+            )
         }
     }
 

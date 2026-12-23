@@ -22,6 +22,9 @@ extension Chat.DeviceSyncEntity {
         case let .coinageMessagesStatusUpdated(items): items.count
         case let .contactDevicesChanged(items): items.count
         case let .chatsSeenStateUpdated(items): items.count
+        case let .nftPurses(items): items.count
+        case let .nftHandoffs(items): items.count
+        case let .nftCheques(items): items.count
         }
     }
 }

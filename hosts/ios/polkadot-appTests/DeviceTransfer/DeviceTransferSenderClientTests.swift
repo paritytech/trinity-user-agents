@@ -51,6 +51,35 @@ struct DeviceTransferSenderClientTests {
         #expect(await receiver.announcedTotal == receiver.receivedItemCountInFirstRound)
     }
 
+    @Test("Each connection sends the NFT data once, last in its first round, and the announced total counts it")
+    func nftDataIsSentOncePerConnection() async throws {
+        try await saveMessages(["text"])
+        let core = RecordingTransferCore(exported: .success(NftTransferSample.batch))
+        let firstConnection = TransferReceiverFlow(resumeFrom: nil)
+        try await makeClient(flow: firstConnection, core: core).run { _ in }
+        let secondConnection = await TransferReceiverFlow(resumeFrom: firstConnection.checkpoint)
+
+        try await makeClient(flow: secondConnection, core: core).run { _ in }
+
+        let nftKinds = ["nftPurses", "nftHandoffs", "nftCheques"]
+        #expect(await firstConnection.firstRoundEntityKinds.suffix(3).elementsEqual(nftKinds))
+        #expect(await firstConnection.entityKinds.filter(nftKinds.contains) == nftKinds)
+        #expect(await firstConnection.announcedTotal == firstConnection.receivedItemCountInFirstRound)
+        #expect(await secondConnection.entityKinds.filter(nftKinds.contains) == nftKinds)
+    }
+
+    @Test("Messages still arrive when the core can't export")
+    func failedExportDoesNotStopTransfer() async throws {
+        try await saveMessages(["text"])
+        let receiver = TransferReceiverFlow(resumeFrom: nil)
+        let core = RecordingTransferCore(exported: .failure(DeviceTransferCoreError.released))
+
+        try await makeClient(flow: receiver, core: core).run { _ in }
+
+        #expect(await receiver.receivedMessageIds == ["text"])
+        #expect(await receiver.sentCompletion)
+    }
+
     @Test("Resuming from the receiver's checkpoint sends only what changed after it")
     func resumeSendsOnlyNewerChanges() async throws {
         try await saveMessages(["a", "b"])
@@ -160,12 +189,14 @@ struct DeviceTransferSenderClientTests {
 private extension DeviceTransferSenderClientTests {
     func makeClient(
         flow: TransferReceiverFlow,
-        pageSize: Int = DeviceTransferSenderSequencer.defaultMessagePageSize
+        pageSize: Int = DeviceTransferSenderSequencer.defaultMessagePageSize,
+        core: DeviceTransferCore? = nil
     ) -> DeviceTransferSenderClient {
         DeviceTransferSenderClient(
             flow: flow,
             sequencer: DeviceTransferSenderSequencer(
                 collector: makeCollector(),
+                nftCollector: DeviceTransferNftCollector(core: core, logger: MockLogger()),
                 dateProvider: sequencerDate,
                 messagePageSize: pageSize,
                 logger: MockLogger()
@@ -240,6 +271,7 @@ private actor TransferReceiverFlow: DevicePeerConnectionFlowing {
     private(set) var announcedTotal: Int?
     private(set) var receivedItemCountInFirstRound = 0
     private(set) var firstRoundEntityKinds: [String] = []
+    private(set) var entityKinds: [String] = []
     private(set) var receivedMessageIds: [String] = []
     private(set) var stampWhenReceived: [String: UInt64] = [:]
     /// What the real receiver persists: the stamp of the last applied update, never moving back.
@@ -341,6 +373,7 @@ private actor TransferReceiverFlow: DevicePeerConnectionFlowing {
             return
         }
 
+        entityKinds += update.entities.map(\.logLabel)
         if closedRounds == 0 {
             receivedItemCountInFirstRound += update.entities.reduce(0) { $0 + $1.itemCount }
             firstRoundEntityKinds += update.entities.map(\.logLabel)

@@ -100,6 +100,29 @@ struct DeviceTransferReceiverRulesTests {
         #expect(diagnostic.lastCounters == ["contacts": 1])
     }
 
+    @Test("NFT data the core doesn't store is skipped, so the messages after it arrive and the update is acknowledged")
+    func unstoredNftDataDoesNotFailTheUpdate() async throws {
+        let flow = MockDevicePeerConnectionFlow(startResult: .success(()))
+        let diagnostic = RecordingIssueDiagnostic()
+        let applier = makeUpdateApplier(
+            flow: flow,
+            core: RecordingTransferCore(applied: .failure(DeviceTransferCoreError.released)),
+            diagnostic: diagnostic
+        )
+        let purse = Chat.DeviceSyncNftPurse(id: 3, name: "Tickets", ownerTag: Data(), highestIndices: [])
+        let update = try Chat.DeviceSyncUpdate(
+            id: 1,
+            entities: [.nftPurses([purse]), .messages([makeText("after", order: 1)])],
+            timePoint: 4_000
+        )
+
+        try await applier.apply(update)
+
+        #expect(await flow.sentAcks == [Chat.DeviceSyncUpdateAck(id: 1)])
+        #expect(try await storedOrders()["after"] != nil)
+        #expect(diagnostic.lastCounters == ["nftPurses": 1])
+    }
+
     @Test("Messages of a skipped contact are the only ones lost from their page")
     func unresolvableContactLosesOnlyItsOwnMessages() async throws {
         let strategy = DeviceSyncRetryOnceNoContactStrategy()
@@ -250,6 +273,7 @@ private extension DeviceTransferReceiverRulesTests {
         resolver: MockRemoteContactResolver = MockRemoteContactResolver(result: .success(nil)),
         flow: MockDevicePeerConnectionFlow = MockDevicePeerConnectionFlow(startResult: .success(())),
         noContactStrategy: any DeviceSyncNoContactStrategyProtocol = DeviceSyncRetryOnceNoContactStrategy(),
+        core: DeviceTransferCore? = nil,
         diagnostic: IssueDiagnostic = NoopIssueDiagnostic()
     ) -> DeviceSyncIncomingUpdateApplier {
         DeviceSyncIncomingUpdateApplier(
@@ -268,6 +292,7 @@ private extension DeviceTransferReceiverRulesTests {
                 logger: MockLogger()
             ),
             coinageStateApplier: EmptyCoinageStateApplier(),
+            nftApplier: core.map { DeviceTransferNftApplier(core: $0, logger: MockLogger()) },
             flow: flow,
             contactsStorageService: contacts
                 ?? ContactsLocalStorageService(storageFacade: world.facade, logger: MockLogger()),

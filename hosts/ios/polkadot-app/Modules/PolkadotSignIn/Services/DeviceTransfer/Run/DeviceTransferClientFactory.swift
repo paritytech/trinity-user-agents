@@ -2,6 +2,8 @@ import Foundation
 import FoundationExt
 
 struct DeviceTransferClientDependencies {
+    /// `nil` on an old phone without a core, which then sends no NFT data.
+    let core: DeviceTransferCore?
     let storageFacade: StorageFacadeProtocol
     let collector: DeviceTransferChangesCollecting
     let remoteContactResolver: RemoteContactResolving
@@ -65,6 +67,7 @@ private extension DeviceTransferClientFactory {
             flow: flow,
             sequencer: DeviceTransferSenderSequencer(
                 collector: dependencies.collector,
+                nftCollector: DeviceTransferNftCollector(core: dependencies.core, logger: dependencies.logger),
                 dateProvider: dependencies.dateProvider,
                 logger: dependencies.logger
             ),
@@ -107,6 +110,7 @@ private extension DeviceTransferClientFactory {
             removedChatRepositoryFactory: RemovedChatRepositoryFactory(storageFacade: facade),
             chatStateApplier: dependencies.chatStateApplier,
             coinageStateApplier: dependencies.coinageStateApplier,
+            nftApplier: dependencies.core.map { DeviceTransferNftApplier(core: $0, logger: dependencies.logger) },
             flow: flow,
             contactsStorageService: dependencies.contactsStorageService,
             notificationsCleaner: dependencies.notificationsCleaner,

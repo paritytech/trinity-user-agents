@@ -91,6 +91,36 @@ struct DeviceTransferRequestModuleTests {
         #expect(coordinator.rejected.isEmpty)
     }
 
+    @Test("NFT moves that aren't final show the warning, because the transfer leaves them behind")
+    func nftMovesShowWarning() async {
+        let request = makeRequest(model: "iPhone 17 Pro")
+        listener.send(request)
+        let presenter = makeModule(showing: request, nftMoves: .success(1))
+        presenter.setup()
+
+        presenter.transfer()
+        await wireframe.waitForEvents(1)
+
+        #expect(wireframe.events == [.warnedPendingActivity])
+    }
+
+    @Test("NFT moves that can't be counted don't hide pending payments")
+    func uncountedNftMovesKeepPaymentWarning() async {
+        let request = makeRequest(model: "iPhone 17 Pro")
+        listener.send(request)
+        let presenter = makeModule(
+            showing: request,
+            pendingActivity: .success(PendingCoinageActivity(receiving: 1, txOperations: 0)),
+            nftMoves: .failure(CountError.unavailable)
+        )
+        presenter.setup()
+
+        presenter.transfer()
+        await wireframe.waitForEvents(1)
+
+        #expect(wireframe.events == [.warnedPendingActivity])
+    }
+
     @Test("Transfer anyway from the warning hands the request to the root")
     func transferAnywayConfirms() async {
         let request = makeRequest(model: "iPhone 17 Pro")
@@ -175,12 +205,14 @@ private extension DeviceTransferRequestModuleTests {
     func makeModule(
         showing request: DeviceTransferRequest,
         pendingActivity: Result<PendingCoinageActivity, Error> =
-            .success(PendingCoinageActivity(receiving: 0, txOperations: 0))
+            .success(PendingCoinageActivity(receiving: 0, txOperations: 0)),
+        nftMoves: Result<Int, Error> = .success(0)
     ) -> DeviceTransferRequestPresenter {
         let interactor = DeviceTransferRequestInteractor(
             listener: listener,
             servicesFactory: FixedSenderServicesFactory(coordinator: coordinator),
             activityCounter: FixedActivityCounter(result: pendingActivity),
+            nftMovesCounter: FixedNftMovesCounter(result: nftMoves),
             logger: MockLogger()
         )
         let presenter = DeviceTransferRequestPresenter(request: request, interactor: interactor, wireframe: wireframe)
@@ -213,6 +245,14 @@ private struct FixedActivityCounter: PendingCoinageActivityCounting {
     let result: Result<PendingCoinageActivity, Error>
 
     func countPendingActivity() async throws -> PendingCoinageActivity {
+        try result.get()
+    }
+}
+
+private struct FixedNftMovesCounter: NftMovesCounting {
+    let result: Result<Int, Error>
+
+    func countMovesInFlight() async throws -> Int {
         try result.get()
     }
 }

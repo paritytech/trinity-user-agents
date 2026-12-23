@@ -16,14 +16,14 @@ protocol DeviceTransferRequestPresenterProtocol: AnyObject {
 @MainActor
 protocol DeviceTransferRequestInteractorInputProtocol: AnyObject {
     func setup()
-    func countPendingActivity()
+    func checkPendingActivity()
     func decline(_ request: DeviceTransferRequest)
 }
 
 @MainActor
 protocol DeviceTransferRequestInteractorOutputProtocol: AnyObject {
     func didReceive(pendingRequest: DeviceTransferRequest?)
-    func didReceive(pendingActivity: PendingCoinageActivity)
+    func didReceive(hasPendingActivity: Bool)
     func didDecline()
 }
 
