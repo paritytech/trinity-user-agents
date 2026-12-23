@@ -142,7 +142,7 @@ private extension RendererNode {
                 return nil
             }
             .joined()
-            let labelStyle = props.style?.labelStyle ?? .body16Regular()
+            let labelStyle = props.style?.labelStyle ?? .init(typography: .bodyLarge)
             let color = (props.color ?? .fgPrimary).color
             return CustomMessageWidgetNode(
                 content: .text(.init(text: text, labelStyle: labelStyle, color: color)),
@@ -320,10 +320,10 @@ private extension TrUAPIHostTypographyStyle {
         case .titleExtraLarge: .init(typography: .titleExtraLarge)
         case .titleLarge: .init(typography: .titleLarge)
         case .titleMediumRegular: .init(typography: .titleMedium)
-        case .bodyLargeRegular: .body16Regular()
-        case .bodyMediumRegular: .body14Regular()
-        case .bodySmallRegular: .caption12Regular()
-        case .bodyMediumMedium: .body14Medium()
+        case .bodyLargeRegular: .init(typography: .bodyLarge)
+        case .bodyMediumRegular: .init(typography: .bodyMedium)
+        case .bodySmallRegular: .init(typography: .bodySmall)
+        case .bodyMediumMedium: .init(typography: .bodyMediumEmphasized)
         }
     }
 }

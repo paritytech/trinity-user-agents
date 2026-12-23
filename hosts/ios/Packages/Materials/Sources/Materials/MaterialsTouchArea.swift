@@ -55,7 +55,7 @@ public final class MaterialsTouchArea {
             let actions = sample(.down, at: centre(of: from), time: time)
                 + sample(.move, at: end, time: time)
                 + sample(.up, at: end, time: time)
-            if !activatedDrags.contains(index) { activatedDrags.insert(index) }
+            activatedDrags.insert(index)
             return actions
         case .trailCovers:
             return []

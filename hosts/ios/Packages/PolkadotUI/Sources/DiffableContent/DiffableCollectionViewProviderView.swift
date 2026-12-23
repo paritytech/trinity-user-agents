@@ -65,41 +65,25 @@ public class DiffableCollectionViewProviderView<SectionIdType: Hashable, ItemIdT
 
     public func updateCells() {
         var snapshot = dataSource.snapshot()
-        let itemsToReconfigure = Self.itemsLeftToReconfigure(
-            snapshot.itemIdentifiers,
-            afterRefreshingInPlace: visibleContent()
-        )
+        let refreshedItems = refreshVisibleCellsInPlace()
+        let itemsToReconfigure = snapshot.itemIdentifiers.filter { !refreshedItems.contains($0) }
         guard !itemsToReconfigure.isEmpty else { return }
         snapshot.reconfigureItems(itemsToReconfigure)
         dataSource.apply(snapshot)
     }
-
-    struct VisibleContent {
-        let cell: UICollectionViewCell
-        let configuration: any UIContentConfiguration
-    }
-
-    static func itemsLeftToReconfigure(
-        _ items: [ItemIdType],
-        afterRefreshingInPlace visibleContent: [ItemIdType: VisibleContent]
-    ) -> [ItemIdType] {
-        items.filter { item in
-            guard let content = visibleContent[item] else { return true }
-            return !content.cell.refreshInPlace(with: content.configuration)
-        }
-    }
 }
 
 private extension DiffableCollectionViewProviderView {
-    func visibleContent() -> [ItemIdType: VisibleContent] {
-        var contentByItem: [ItemIdType: VisibleContent] = [:]
+    func refreshVisibleCellsInPlace() -> Set<ItemIdType> {
+        var refreshedItems: Set<ItemIdType> = []
         for indexPath in collectionView.indexPathsForVisibleItems {
             guard let item = dataSource.itemIdentifier(for: indexPath),
                   let provider = itemProviderMap[item],
-                  let cell = collectionView.cellForItem(at: indexPath) else { continue }
-            contentByItem[item] = VisibleContent(cell: cell, configuration: provider.configuration)
+                  let cell = collectionView.cellForItem(at: indexPath),
+                  cell.refreshInPlace(with: provider.configuration) else { continue }
+            refreshedItems.insert(item)
         }
-        return contentByItem
+        return refreshedItems
     }
 }
 

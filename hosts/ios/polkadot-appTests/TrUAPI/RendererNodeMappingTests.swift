@@ -133,39 +133,19 @@ struct RendererNodeMappingTests {
         #expect(props.color.rgba != Color(.fgPrimary).rgba)
     }
 
-    @Test func textNodeDrawsTheBodyStylesAndTheDefaultInTheInHouseStyles() {
-        let expected: [(TrUAPIHostTypographyStyle?, PolkadotUI.LabelStyle)] = [
-            (.bodyLargeRegular, .body16Regular()),
-            (.bodyMediumRegular, .body14Regular()),
-            (.bodySmallRegular, .caption12Regular()),
-            (nil, .body16Regular())
-        ]
-
-        for (style, labelStyle) in expected {
-            let node = RendererNode.text(
-                modifiers: [],
-                props: TextProps(style: style, color: nil),
-                children: [.string(text: "Fine print")]
-            )
-
-            guard case let .text(props) = node.toWidgetNode()?.content else {
-                Issue.record("expected a text node for \(String(describing: style))")
-                continue
-            }
-            #expect(props.labelStyle.font == labelStyle.font)
-            #expect(props.labelStyle.tracking == labelStyle.tracking)
-            #expect(props.labelStyle.lineHeight == labelStyle.lineHeight)
-        }
-    }
-
-    @Test func textNodeDrawsTheHeadlineAndTitleStylesFromTheDesignSystem() {
-        let expected: [(TrUAPIHostTypographyStyle, DesignSystem.TypographyStyle)] = [
+    @Test func textNodeDrawsEveryStyleAndTheDefaultFromTheDesignSystem() {
+        let expected: [(TrUAPIHostTypographyStyle?, DesignSystem.TypographyStyle)] = [
             (.headlineLarge, .headlineLarge),
             (.headlineMedium, .headlineMedium),
             (.headlineSmall, .headlineSmall),
             (.titleExtraLarge, .titleExtraLarge),
             (.titleLarge, .titleLarge),
-            (.titleMediumRegular, .titleMedium)
+            (.titleMediumRegular, .titleMedium),
+            (.bodyLargeRegular, .bodyLarge),
+            (.bodyMediumRegular, .bodyMedium),
+            (.bodySmallRegular, .bodySmall),
+            (.bodyMediumMedium, .bodyMediumEmphasized),
+            (nil, .bodyLarge)
         ]
 
         for (style, token) in expected {
@@ -176,7 +156,7 @@ struct RendererNodeMappingTests {
             )
 
             guard case let .text(props) = node.toWidgetNode()?.content else {
-                Issue.record("expected a text node for \(style)")
+                Issue.record("expected a text node for \(String(describing: style))")
                 continue
             }
             #expect(props.labelStyle.font == UIFont.app(token))

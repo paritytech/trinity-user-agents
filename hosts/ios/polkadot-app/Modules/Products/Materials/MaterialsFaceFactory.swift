@@ -88,33 +88,27 @@ extension MaterialsFace {
     var touchAreas: WidgetTouchAreas {
         WidgetTouchAreas(
             lookUp: { [weak self] index, size in
-                self?.touchArea(at: Int(index), size: size).map(WidgetTouchTracker.init)
+                self?.touchArea(at: Int(index), size: size)
             },
             make: { [weak self] index, size in
-                self?.makeTouchArea(at: Int(index), size: size).map(WidgetTouchTracker.init)
+                self?.makeTouchArea(at: Int(index), size: size)
             }
         )
     }
 }
 
 /// A Touch node's state as the widget view's gesture overlay drives it.
-private final class WidgetTouchTracker: WidgetTouchTracking {
-    private let area: MaterialsTouchArea
-
-    init(area: MaterialsTouchArea) {
-        self.area = area
+extension MaterialsTouchArea: @retroactive WidgetTouchTracking {
+    public var accessibilityActions: [WidgetTouchAction] {
+        offeredTriggers.map { WidgetTouchAction(id: $0.trigger, name: $0.action) }
     }
 
-    var accessibilityActions: [WidgetTouchAction] {
-        area.offeredTriggers.map { WidgetTouchAction(id: $0.trigger, name: $0.action) }
+    public func touch(_ phase: WidgetTouchPhase, at point: CGPoint, time: TimeInterval) -> [String] {
+        sample(phase.corePhase, at: point, time: time)
     }
 
-    func touch(_ phase: WidgetTouchPhase, at point: CGPoint, time: TimeInterval) -> [String] {
-        area.sample(phase.corePhase, at: point, time: time)
-    }
-
-    func activate(_ action: WidgetTouchAction, time: TimeInterval) -> [String] {
-        area.activate(trigger: action.id, time: time)
+    public func activate(_ action: WidgetTouchAction, time: TimeInterval) -> [String] {
+        activate(trigger: action.id, time: time)
     }
 }
 
