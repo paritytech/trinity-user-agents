@@ -5,14 +5,14 @@
 //! key in its link, when the link carries one, and the build's
 //! [`ReservedValuesPolicy`].
 //! [`StackRefresh::import`] starts one the build ships no copy of, for a tool.
-//! For a stack a person picks from a link, a host calls
-//! [`BuildConfig::import`] once and [`BuildConfig::open_imported`] on each
-//! start. Each start keeps the descriptor current while the core runs, and
-//! refuses a copy that changes a field the first copy pins: the TLD on every
-//! stack, and more on a stack the policy allows reserved values. A runtime
-//! built on the resulting [`Stack`] checks the genesis hash of each chain it
-//! connects to and, on a signing host, People's `NetworkSuffix`, and the
-//! refresh reports what differs from the descriptor.
+//! For a stack a person picks from a link, a host calls [`BuildConfig::import`]
+//! once and [`BuildConfig::open`] on each start. Each start keeps the
+//! descriptor current while the core runs, and refuses a copy that changes a
+//! field the first copy pins: the TLD on every stack, and more on a stack the
+//! policy allows reserved values. A runtime built on the resulting [`Stack`]
+//! checks the genesis hash of each chain it connects to and, on a signing host,
+//! People's `NetworkSuffix`, and the refresh reports what differs from the
+//! descriptor.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod address_prefix;

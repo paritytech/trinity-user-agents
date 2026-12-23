@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
 use trinity_stack::{Pointer, SpecFile};
@@ -8,11 +8,11 @@ use super::*;
 use crate::{
 	host_logic::sso::pairing,
 	stack::{
-		AppIds, POLKADOT_PEOPLE_GENESIS, ReplaceCheck, ReservedValuesPolicy, StackFetchAnswer,
-		StackFetchRequest,
+		AppIds, POLKADOT_PEOPLE_GENESIS, ReservedValuesPolicy, StackFetchAnswer, StackFetchRequest,
 	},
 	test_support::{
-		published_test_descriptor, reserved_test_descriptor, sign_test_descriptor,
+		IMPORTED_STACK_SECRET, MemoryStackRecords, published_test_descriptor,
+		reserved_test_descriptor, sign_test_descriptor, sign_test_descriptor_with,
 		test_build_config, test_descriptor, test_descriptor_chain, test_stack_pointer,
 		with_host_services,
 	},
@@ -117,62 +117,6 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 	);
 }
 
-/// How a store answers.
-#[derive(Clone, Copy)]
-enum Store {
-	Works,
-	WriteFails,
-	WriteHangs,
-	ReadFails,
-	ReadHangs,
-}
-
-/// A core database holding at most one record, which answers as `store` says.
-struct TestRecords {
-	record: Mutex<Option<Vec<u8>>>,
-	store: Store,
-}
-
-impl TestRecords {
-	fn new(store: Store) -> Self {
-		Self { record: Mutex::new(None), store }
-	}
-
-	fn holds_a_record(&self) -> bool {
-		self.record.lock().expect("record mutex poisoned").is_some()
-	}
-}
-
-#[async_trait::async_trait]
-impl StackRecords for TestRecords {
-	async fn read_stack_record(&self, _stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
-		match self.store {
-			Store::ReadFails => Err("database is corrupt".to_owned().into()),
-			Store::ReadHangs => core::future::pending().await,
-			_ => Ok(self.record.lock().expect("record mutex poisoned").clone()),
-		}
-	}
-
-	async fn write_stack_record(
-		&self,
-		_stack_id: &str,
-		record: Vec<u8>,
-		check: ReplaceCheck,
-	) -> Result<(), GenericError> {
-		match self.store {
-			Store::WriteFails => Err("disk full".to_owned().into()),
-			Store::WriteHangs => core::future::pending().await,
-			_ => {
-				let mut stored = self.record.lock().expect("record mutex poisoned");
-				if stored.as_ref().is_none_or(|stored| check.replaces(stored)) {
-					*stored = Some(record);
-				}
-				Ok(())
-			},
-		}
-	}
-}
-
 /// A stack server that serves `body` for every fetch, with an `ETag`.
 struct Serving {
 	body: Vec<u8>,
@@ -223,18 +167,14 @@ impl StackFetcher for Down {
 	}
 }
 
-/// The secret of the stack a person imports, another than the bundled one.
-const IMPORTED_SECRET: [u8; 32] = [0x77; 32];
-
 /// Longer than the core waits on a store before it gives up.
 const STORE_WAIT: core::time::Duration = core::time::Duration::from_secs(30);
 
 /// The pointer of the stack a person imports, and its server serving
 /// `descriptor` signed by its publisher.
 fn imported_stack(descriptor: &serde_json::Value) -> (Pointer, Serving) {
-	let bytes = serde_json::to_vec(descriptor).expect("a JSON value serialises");
-	let body = trinity_stack::sign(&bytes, &IMPORTED_SECRET).expect("test descriptor is valid");
-	(test_stack_pointer(Some(&IMPORTED_SECRET)), Serving { body })
+	let (_, body) = sign_test_descriptor_with(descriptor, &IMPORTED_STACK_SECRET);
+	(test_stack_pointer(Some(&IMPORTED_STACK_SECRET)), Serving { body })
 }
 
 /// The descriptor of a stack an app can launch on, whose People chain has the
@@ -260,7 +200,7 @@ fn build(reserved_values: serde_json::Value) -> (BuildConfig, Vec<u8>) {
 fn import_into(
 	reserved_values: serde_json::Value,
 	descriptor: &serde_json::Value,
-	records: &TestRecords,
+	records: &Arc<MemoryStackRecords>,
 ) -> Result<StackImportPrompt, StackImportError> {
 	import_through(&imported_stack(descriptor).1, reserved_values, records)
 }
@@ -271,10 +211,10 @@ fn import_into(
 fn import_through(
 	server: &dyn StackFetcher,
 	reserved_values: serde_json::Value,
-	records: &TestRecords,
+	records: &Arc<MemoryStackRecords>,
 ) -> Result<StackImportPrompt, StackImportError> {
 	let (config, bundled) = build(reserved_values);
-	let pointer = test_stack_pointer(Some(&IMPORTED_SECRET));
+	let pointer = test_stack_pointer(Some(&IMPORTED_STACK_SECRET));
 	let timer = ManualTimer::default();
 	let mut import = Box::pin(config.import_on(&bundled, pointer, records, server, &timer));
 	if let Some(imported) = import.as_mut().now_or_never() {
@@ -291,10 +231,11 @@ fn import_through(
 #[test]
 fn a_host_import_fails_with_no_prompt_when_its_store_does() {
 	let descriptor = launchable([0xa1; 32]);
-	let import = |store: Store| {
-		let records = TestRecords::new(store);
+	let import = |break_store: fn(&MemoryStackRecords)| {
+		let records = Arc::<MemoryStackRecords>::default();
+		break_store(&records);
 		let imported = import_into(serde_json::json!({ "allowed": false }), &descriptor, &records);
-		(imported.map(|prompt| prompt.name), records.holds_a_record())
+		(imported.map(|prompt| prompt.name), holds_a_record(&records))
 	};
 	let not_stored = |reason: &str| StackImportError::NotStored { reason: reason.to_owned() };
 	let unreadable = |reason: &str| StackImportError::StorageUnavailable {
@@ -303,11 +244,11 @@ fn a_host_import_fails_with_no_prompt_when_its_store_does() {
 
 	assert_eq!(
 		[
-			import(Store::Works),
-			import(Store::WriteFails),
-			import(Store::WriteHangs),
-			import(Store::ReadFails),
-			import(Store::ReadHangs),
+			import(|_works| ()),
+			import(|records| records.disk_full.store(true, Ordering::SeqCst)),
+			import(|records| records.stuck.store(true, Ordering::SeqCst)),
+			import(|records| records.read_fails.store(true, Ordering::SeqCst)),
+			import(|records| records.read_stuck.store(true, Ordering::SeqCst)),
 		],
 		[
 			(Ok("Test".to_owned()), true),
@@ -332,8 +273,9 @@ fn open_stored(
 }
 
 /// A store that holds the copy a server serving `descriptor` gives.
-fn holding(descriptor: &serde_json::Value) -> TestRecords {
+fn holding(descriptor: &serde_json::Value) -> Arc<MemoryStackRecords> {
 	let (pointer, server) = imported_stack(descriptor);
+	let stack_id = pointer.stack_id();
 	let (_, record) = futures::executor::block_on(refresh::fetch_first_copy(
 		pointer,
 		ReservedValuesPolicy::ALLOWED,
@@ -343,7 +285,13 @@ fn holding(descriptor: &serde_json::Value) -> TestRecords {
 		&SystemClock,
 	))
 	.expect("the server serves the stack");
-	TestRecords { record: Mutex::new(Some(record)), store: Store::Works }
+	let records = Arc::<MemoryStackRecords>::default();
+	records.records.lock().expect("records mutex poisoned").insert(stack_id, record);
+	records
+}
+
+fn holds_a_record(records: &MemoryStackRecords) -> bool {
+	!records.records.lock().expect("records mutex poisoned").is_empty()
 }
 
 /// RFC 3: after `expiresAt` a host stops offering the stack. A fetched copy
@@ -354,12 +302,12 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 	let testnet_build = || serde_json::json!({ "allowed": false });
 	let mut expired = launchable([0xa1; 32]);
 	expired["expiresAt"] = 1.into();
-	let records = TestRecords::new(Store::Works);
+	let records = Arc::<MemoryStackRecords>::default();
 
 	assert_eq!(
 		(
 			import_into(testnet_build(), &expired, &records),
-			records.holds_a_record(),
+			holds_a_record(&records),
 			import_into(testnet_build(), &expired, &holding(&expired)),
 			open_stored(testnet_build(), &expired),
 		),
@@ -482,9 +430,9 @@ fn a_stored_copy_is_renewed_from_a_server_that_refuses_a_conditional_fetch() {
 }
 
 /// The descriptor's `name` in the copy a later start opens from `records`.
-fn name_at_the_next_start(records: TestRecords) -> String {
+fn name_at_the_next_start(records: Arc<MemoryStackRecords>) -> String {
 	let (config, _) = build(serde_json::json!({ "allowed": false }));
-	let pointer = test_stack_pointer(Some(&IMPORTED_SECRET));
+	let pointer = test_stack_pointer(Some(&IMPORTED_STACK_SECRET));
 	let opened = config.open_imported(pointer, Box::new(records));
 	futures::executor::block_on(opened)
 		.expect("the stored copy opens")
@@ -501,13 +449,13 @@ fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
 	let testnet_build = || serde_json::json!({ "allowed": false });
 	let mut expired = launchable([0xa1; 32]);
 	expired["expiresAt"] = 1.into();
-	let nothing_stored = TestRecords::new(Store::Works);
+	let nothing_stored = Arc::<MemoryStackRecords>::default();
 	let expired_stored = holding(&expired);
 
 	assert_eq!(
 		(
 			import_through(&Down, testnet_build(), &nothing_stored),
-			nothing_stored.holds_a_record(),
+			holds_a_record(&nothing_stored),
 			import_through(&Down, testnet_build(), &expired_stored),
 			name_at_the_next_start(expired_stored),
 		),
@@ -531,8 +479,7 @@ fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
 fn a_build_allowed_reserved_values_runs_no_imported_stack_that_names_one() {
 	let release_build = || serde_json::json!({ "allowed": true });
 	let import = |descriptor: &serde_json::Value| {
-		import_into(release_build(), descriptor, &TestRecords::new(Store::Works))
-			.map(|prompt| prompt.name)
+		import_into(release_build(), descriptor, &Arc::default()).map(|prompt| prompt.name)
 	};
 	let refused = |error: StackError| Err(StackImportError::Refused { reason: error.to_string() });
 	let reserved_tld = || StackError::ReservedTld { tld: "dot".to_owned() };

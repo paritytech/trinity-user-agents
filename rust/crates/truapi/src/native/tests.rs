@@ -5499,6 +5499,12 @@ fn unsigned_link() -> String {
 	crate::test_support::test_stack_link(None)
 }
 
+/// The descriptor of a stack on `tld` that an app can launch on.
+fn importable_descriptor(tld: &str) -> serde_json::Value {
+	let descriptor = crate::test_support::test_descriptor(tld, [0xa3; 32], [0xbd; 32], [0xce; 32]);
+	crate::test_support::with_host_services(descriptor)
+}
+
 /// Imports `stack` into `directory`, its stack server serving `served`, an
 /// unsigned descriptor.
 fn import(
@@ -5522,17 +5528,6 @@ fn import_served(
 	))
 }
 
-/// The secret of a signed stack other than the bundled one.
-const OTHER_STACK_SECRET: [u8; 32] = [0x77; 32];
-
-/// `descriptor` signed with [`OTHER_STACK_SECRET`], and that stack's link.
-fn sign_other_stack(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
-	let bytes = serde_json::to_vec(descriptor).expect("a JSON value serialises");
-	let signed =
-		trinity_stack::sign(&bytes, &OTHER_STACK_SECRET).expect("test descriptor is valid");
-	(crate::test_support::test_stack_link(Some(&OTHER_STACK_SECRET)), signed)
-}
-
 /// A link a person scans decides what the host runs. A link to the build's
 /// own stack opens it in any build, with no prompt and nothing stored. Any
 /// other stack runs only in a build that accepts imports and only once the
@@ -5544,14 +5539,15 @@ fn sign_other_stack(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
 fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	use crate::platform::StackImportPrompt;
 
-	let runnable = crate::test_support::with_host_services(crate::test_support::test_descriptor(
-		"paseo", [0xa3; 32], [0xbd; 32], [0xce; 32],
-	));
-	let without_services =
-		crate::test_support::test_descriptor("paseo", [0xa3; 32], [0xbd; 32], [0xce; 32]);
+	let runnable = importable_descriptor("paseo");
+	let mut without_services = runnable.clone();
+	without_services["services"] = serde_json::json!([]);
 	let mut expired = runnable.clone();
 	expired["expiresAt"] = 1.into();
-	let (signed_link, signed) = sign_other_stack(&runnable);
+	let (signed_link, signed) = crate::test_support::sign_test_descriptor_with(
+		&runnable,
+		&crate::test_support::IMPORTED_STACK_SECRET,
+	);
 	let own_link = BuildConfig::parse(&bundled_test_stack().config)
 		.expect("the test config parses")
 		.pointer()
@@ -5622,9 +5618,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 /// fails on that alone, so the host knows to run its bundled stack.
 #[test]
 fn an_imported_stack_is_what_every_entry_point_runs() {
-	let mut descriptor = crate::test_support::with_host_services(
-		crate::test_support::test_descriptor("testnet", [0xa3; 32], [0xbd; 32], [0xce; 32]),
-	);
+	let mut descriptor = importable_descriptor("testnet");
 	descriptor["generation"] = "imported".into();
 	let stack = importing_stack(true, Some(unsigned_link()));
 	let directory = tempfile::tempdir().expect("a temporary directory");
@@ -5702,9 +5696,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 fn an_imported_stack_pays_in_its_own_asset() {
 	use crate::platform::PaymentAsset;
 
-	let mut descriptor = crate::test_support::with_host_services(
-		crate::test_support::test_descriptor("testnet", [0xa3; 32], [0xbd; 32], [0xce; 32]),
-	);
+	let mut descriptor = importable_descriptor("testnet");
 	descriptor["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
 	]);

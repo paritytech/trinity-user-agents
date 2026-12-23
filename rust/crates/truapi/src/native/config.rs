@@ -248,20 +248,9 @@ impl BundledStack {
 	/// its record cannot be read.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
-		if let Some(pointer) = config.imported_pointer(self.imported.as_deref())? {
-			let imported = config.open_imported(pointer, Box::new(core_db));
-			return Ok(futures::executor::block_on(imported)?);
-		}
-		let stack_refresh = futures::executor::block_on(StackRefresh::load(
-			config.pointer().clone(),
-			&self.descriptor,
-			config.reserved_values().clone(),
-			config.app_ids().clone(),
-			Box::new(core_db),
-			Arc::new(RealTimer),
-			Box::new(SystemClock),
-		))?;
-		Ok(stack_refresh)
+		let imported = config.imported_pointer(self.imported.as_deref())?;
+		let opened = config.open(&self.descriptor, imported, Box::new(core_db));
+		Ok(futures::executor::block_on(opened)?)
 	}
 }
 
