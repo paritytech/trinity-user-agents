@@ -74,10 +74,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
         firebaseService.syncedChainConfig()
     }
 
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
-        firebaseService.asyncWaitW3sMerchants()
-    }
-
     func syncedCollectiblesEnabled() -> Bool {
         firebaseService.syncedCollectiblesEnabled()
     }

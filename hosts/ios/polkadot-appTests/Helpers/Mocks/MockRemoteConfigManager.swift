@@ -45,10 +45,6 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     func syncedChainConfig() -> Data {
         chainConfigToReturn ?? (try? JSONEncoder().encode(chainsToReturn)) ?? Data()
     }
-
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
-    }
 }
 
 extension MockRemoteConfigManager: StackChainsSourceProtocol {

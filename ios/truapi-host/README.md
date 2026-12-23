@@ -128,9 +128,6 @@ own features use, such as the stack's chains, the DUB and the dotNS contracts,
 with `BundledStack.launchServices(databaseDirectory:)`, and pass them to each
 runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 [config.rs](../../rust/crates/truapi/src/native/config.rs).
-`StackServices.chainConfig(config:)` writes the stack's chains into the app's own
-chain config, as
-[chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
 `staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
 `BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
@@ -659,6 +656,7 @@ final class MyStorage: HostStorageBackend, @unchecked Sendable {
     func read(key: String) throws -> Data? { values[key] }
     func write(key: String, value: Data) throws { values[key] = value }
     func clear(key: String) throws { values.removeValue(forKey: key) }
+    func keys(prefix: String) throws -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
 }
 
 final class MyCoreStorage: HostCoreStorageBackend, @unchecked Sendable {

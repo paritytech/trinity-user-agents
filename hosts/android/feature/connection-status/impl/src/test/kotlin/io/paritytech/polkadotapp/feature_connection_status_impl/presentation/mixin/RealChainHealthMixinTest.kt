@@ -195,7 +195,7 @@ class RealChainHealthMixinTest {
         scope = ComputationalScope(scope),
         monitor = monitor,
         peer = peer,
-        knownChains = KnownChains(people = PEOPLE, assetHub = HUB, bulletIn = BULLETIN, hydration = null),
+        knownChains = KnownChains(people = PEOPLE, assetHub = HUB, bulletIn = BULLETIN),
         appLifecycleObserver = lifecycle,
     )
 

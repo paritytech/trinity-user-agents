@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
+import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.image.ImageLoaderComponentRegistrar
 import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
@@ -20,12 +21,14 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.design.components.avatar.PublicProfileAvatarSource
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.search.ChatSearchResultProvider
+import io.paritytech.polkadotapp.feature_device_sync_api.di.ActiveInstallationOnly
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
 import io.paritytech.polkadotapp.feature_products_api.domain.deriveEntropy.DeriveEntropyUseCase
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
+import io.paritytech.polkadotapp.feature_products_api.domain.operation.ProductOperationsCounter
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardCoverOnOpen
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCollection
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketFaceSource
@@ -129,6 +132,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundi
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHostCore
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIProductOperationsCounter
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
@@ -147,12 +151,12 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.S
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.TrUAPISpaHost
 import io.paritytech.polkadotapp.feature_scan_api.domain.ScanContentParser
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
+import javax.inject.Singleton
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import uniffi.truapi.Stack
 import uniffi.truapi.StackNoticeAudience
 import uniffi.truapi.StackNoticeTracker
-import javax.inject.Singleton
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -243,6 +247,9 @@ internal interface ProductsModule {
     fun bindProductBotManagementInteractor(impl: RealProductBotManagementInteractor): ProductBotManagementInteractor
 
     @Binds
+    fun bindProductOperationsCounter(impl: TrUAPIProductOperationsCounter): ProductOperationsCounter
+
+    @Binds
     @IntoSet
     fun bindProductExternalExtensionProvider(impl: ProductExternalExtensionProvider): ExternalExtensionProvider
 
@@ -280,6 +287,7 @@ internal interface ProductsModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindTopUpResumeInitializer(impl: TopUpResumeInitializer): AppInitializer
 
     @Binds
@@ -408,6 +416,10 @@ internal interface ProductsModule {
         @Provides
         @Singleton
         fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
+
+        @Provides
+        @Singleton
+        fun provideKnownChains(@ApplicationContext context: Context): KnownChains = TrUAPIStack.knownChains(context)
 
         @Provides
         @Singleton

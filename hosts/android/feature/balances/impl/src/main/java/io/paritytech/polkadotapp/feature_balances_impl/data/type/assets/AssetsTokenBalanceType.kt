@@ -4,7 +4,6 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import io.paritytech.polkadotapp.chains.di.RemoteSourceQualifier
-import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.Chain
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.palletNameOrDefault
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.prepareIdForEncoding
@@ -17,9 +16,6 @@ import io.paritytech.polkadotapp.chains.storage.source.query.metadata
 import io.paritytech.polkadotapp.chains.storage.source.subscribeWithOptionalSharing
 import io.paritytech.polkadotapp.chains.util.requireAssets
 import io.paritytech.polkadotapp.common.domain.model.AccountId
-import io.paritytech.polkadotapp.database.dao.TokenBalanceDao
-import io.paritytech.polkadotapp.database.model.TokenBalanceLocal
-import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
 import io.paritytech.polkadotapp.feature_balances_api.data.type.TokenBalanceType
 import io.paritytech.polkadotapp.feature_balances_api.domain.model.AccountBalanceUpdate
 import io.paritytech.polkadotapp.feature_balances_api.domain.model.TokenBalance
@@ -34,12 +30,9 @@ import io.paritytech.polkadotapp.feature_balances_impl.data.type.assets.model.tr
 import io.paritytech.polkadotapp.feature_balances_impl.domain.model.legacy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import java.math.BigInteger
 import javax.inject.Singleton
 
 internal class AssetsTokenBalanceType @AssistedInject constructor(
-    private val chainRegistry: ChainRegistry,
-    private val tokenBalanceDao: TokenBalanceDao,
     @RemoteSourceQualifier private val remoteStorage: StorageDataSource,
     @Assisted private val asset: Chain.Asset,
 ) : TokenBalanceType {
@@ -50,37 +43,6 @@ internal class AssetsTokenBalanceType @AssistedInject constructor(
     }
 
     private val assetsType = asset.requireAssets()
-
-    override suspend fun minimumBalance(): Balance {
-        return remoteStorage.query(asset.chainId) {
-            val argument = assetsType.prepareIdForEncoding()
-            val palletName = assetsType.palletNameOrDefault()
-            metadata.assets(palletName).asset.queryNonNull(argument).minBalance
-        }
-    }
-
-    override suspend fun startSyncingBalance(
-        metaAccount: MetaAccount,
-        subscriptionBuilder: SharedRequestsBuilder
-    ): Flow<*> {
-        val chain = chainRegistry.getChain(asset.chainId)
-        val accountId = metaAccount.accountIdIn(chain)
-
-        return remoteStorage.subscribe(chain.id, subscriptionBuilder) {
-            val assetsType = asset.requireAssets()
-            val encodableAssetId = assetsType.prepareIdForEncoding()
-            val palletName = assetsType.palletNameOrDefault()
-
-            combine(
-                metadata.assets(palletName).asset.observeNonNull(encodableAssetId),
-                metadata.assets(palletName).account.observe(encodableAssetId, accountId)
-            ) { assetDetails, assetAccount ->
-                val tokenBalanceLocal = assetAccount.orEmpty().toLocalTokenBalance(metaAccount.id, assetDetails)
-
-                tokenBalanceDao.insertAsset(tokenBalanceLocal)
-            }
-        }
-    }
 
     override suspend fun subscribeAccountBalanceUpdates(
         accountId: AccountId,
@@ -113,14 +75,6 @@ internal class AssetsTokenBalanceType @AssistedInject constructor(
         }
     }
 
-    override suspend fun totalCanDropBelowMinimumBalance(accountId: AccountId): Boolean {
-        return true
-    }
-
-    override fun isSelfSufficient(): Boolean {
-        return assetsType.isSufficient
-    }
-
     private fun AssetsAccount.frozenBalance(assetDetails: AssetsAssetDetails): Balance {
         val fundsFrozen = assetDetails.status.transfersFrozen || isBalanceFrozen
 
@@ -129,22 +83,6 @@ internal class AssetsTokenBalanceType @AssistedInject constructor(
         } else {
             Balance.ZERO
         }
-    }
-
-    private fun AssetsAccount.toLocalTokenBalance(
-        metaId: Long,
-        assetDetails: AssetsAssetDetails
-    ): TokenBalanceLocal {
-        return TokenBalanceLocal(
-            assetId = asset.id,
-            chainId = asset.chainId,
-            metaId = metaId,
-            freeInPlanks = balance.value,
-            frozenInPlanks = frozenBalance(assetDetails).value,
-            reservedInPlanks = BigInteger.ZERO,
-            transferableMode = TokenBalanceLocal.TransferableModeLocal.LEGACY,
-            edCountingMode = TokenBalanceLocal.EDCountingModeLocal.TOTAL,
-        )
     }
 
     private fun AssetsAccount.toTokenBalance(assetDetails: AssetsAssetDetails): TokenBalance {

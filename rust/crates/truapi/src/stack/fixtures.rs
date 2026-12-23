@@ -1,21 +1,6 @@
-//! Services the stack module's tests build.
+//! Chains the stack module's tests build.
 
-use super::{HostChain, StackServices};
-
-/// The services of a stack with these chains and HOP nodes.
-pub fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
-	StackServices {
-		chains,
-		hop_nodes: hop_nodes.into_iter().map(str::to_owned).collect(),
-		dub: "https://dub.test.invalid/".to_owned(),
-		turn: "https://turn.test.invalid/".to_owned(),
-		ipfs_gateway: "https://ipfs.test.invalid/ipfs/".to_owned(),
-		dotns_content_resolver: [0xd2; 20],
-		dotns_registry: None,
-		account_data_store: None,
-		coinage_instance: 3,
-	}
-}
+use super::HostChain;
 
 /// A stack chain with this role, id and genesis hash, served at
 /// `wss://<chain_id>.test.invalid`, as the stack generation `cache_key` names it.

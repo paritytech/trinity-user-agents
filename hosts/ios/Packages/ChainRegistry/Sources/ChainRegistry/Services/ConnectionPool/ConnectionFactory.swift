@@ -28,7 +28,7 @@ public protocol ConnectionFactoryProtocol {
 
     func createOneShotConnection(for chain: ChainNodeConnectable) throws -> OneShotConnection
 
-    func createChainSocket(for chain: ChainNodeConnectable, attempt: Int) throws -> ChainSocketProtocol
+    func createChainSocket(url: URL) -> ChainSocketProtocol
 }
 
 public final class ConnectionFactory {
@@ -138,18 +138,9 @@ extension ConnectionFactory: ConnectionFactoryProtocol {
         }
     }
 
-    public func createChainSocket(for chain: ChainNodeConnectable, attempt: Int) throws -> ChainSocketProtocol {
-        let urls = extractNodeUrls(
-            from: chain,
-            schemaPredicate: .wsProtocol
-        ).map(\.url)
-
-        guard !urls.isEmpty else {
-            throw ConnectionFactoryError.noNodes
-        }
-
-        return ChainSocket(
-            url: urls[attempt % urls.count],
+    public func createChainSocket(url: URL) -> ChainSocketProtocol {
+        ChainSocket(
+            url: url,
             transportFactory: ConnectionTransportFactory(),
             logger: logger
         )

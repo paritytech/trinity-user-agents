@@ -10,6 +10,9 @@ plugins {
 
 val localProperties = gradleLocalProperties(rootDir, providers)
 
+// A debug build made on a developer machine is named and badged apart from the one CI distributes.
+val isCiBuild = providers.environmentVariable("CI").isPresent
+
 android {
     namespace = "io.paritytech.polkadotapp.app"
 
@@ -75,7 +78,7 @@ android {
                 ?.takeIf { Regex("^[0-9a-f]{40}$").matches(it) }
                 ?.let { "+$it" }
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("DEBUG_APPLICATION_NAME")
-                ?: "[Debug] ${localProperties.readSecretOrThrow("APPLICATION_NAME")}"
+                ?: if (isCiBuild) "Debug Parity" else "Local"
 
             buildConfigField("String", "BuildType", "\"debug\"")
         }
@@ -85,7 +88,7 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".nightly"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("NIGHTLY_APPLICATION_NAME")
-                ?: "${localProperties.readSecretOrThrow("APPLICATION_NAME")} (Nightly)"
+                ?: "Nightly Parity"
         }
         getByName("safetynet") {
             matchingFallbacks.addAll(listOf("nightly", "debug"))
@@ -93,11 +96,12 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".safetynet"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("SAFETYNET_APPLICATION_NAME")
-                ?: "[Safetynet] ${localProperties.readSecretOrThrow("APPLICATION_NAME")}"
+                ?: "Safetynet"
         }
     }
 
     sourceSets.getByName("safetynet").manifest.srcFile("src/nightly/AndroidManifest.xml")
+    sourceSets.getByName("debug").res.srcDir(if (isCiBuild) "src/debugCi/res" else "src/debugLocal/res")
 
     flavorDimensions += "distribution"
 
@@ -130,8 +134,6 @@ dependencies {
 
     // Region features
     implementation(project(":feature:backup:impl"))
-    implementation(project(":feature:xcm:impl"))
-    implementation(project(":feature:swap:impl"))
     implementation(project(":feature:chats:impl"))
     implementation(project(":feature:device-sync:impl"))
     implementation(project(":feature:people:impl"))
@@ -139,7 +141,6 @@ dependencies {
     implementation(project(":feature:wallet:impl"))
     implementation(project(":feature:tokens:impl"))
     implementation(project(":feature:splash:impl"))
-    implementation(project(":feature:prices:impl"))
     implementation(project(":feature:account:impl"))
     implementation(project(":feature:settings:impl"))
     implementation(project(":feature:balances:impl"))
@@ -150,7 +151,6 @@ dependencies {
     implementation(project(":feature:statement-store:impl"))
     implementation(project(":feature:transaction-storage:impl"))
     implementation(project(":feature:pgas:impl"))
-    implementation(project(":feature:cross-chain-transfers:impl"))
     implementation(project(":feature:sso:impl"))
     implementation(project(":feature:scan:impl"))
     implementation(project(":feature:products:impl"))
@@ -175,8 +175,6 @@ dependencies {
     implementation(project(":tools:biometrics:impl"))
     implementation(project(":tools:remoteconfig:impl"))
     implementation(project(":tools:ipfs:impl"))
-    implementation(project(":tools:assethub-sdk:impl"))
-    implementation(project(":tools:hydration-sdk:impl"))
     implementation(project(":tools:push-notifications:impl"))
     implementation(project(":tools:media-connection:impl"))
     implementation(project(":tools:media-connection:api"))

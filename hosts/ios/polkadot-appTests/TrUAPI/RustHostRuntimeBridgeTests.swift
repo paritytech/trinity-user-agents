@@ -168,11 +168,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
-            stackServices: StackServicesStore(
-                read: { throw CancellationError() },
-                logger: StubLogger(),
-                issues: RecordingIssueReporter()
-            ),
+            launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
             logger: Logger.shared
         )
@@ -183,10 +179,8 @@ struct TrUAPIHostRuntimeProviderConfigTests {
     /// app with no runtime and no product can open.
     @Test func runtimeStartsFromTheAssembledConfig() throws {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
-            secret: Data(repeating: 7, count: 32),
-            liteUsername: nil,
+            session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
             databaseDirectory: makeDatabaseDirectory(),
-            deviceEncryptionKey: nil,
             materialsEnabled: true,
             launchServices: nil
         )

@@ -99,7 +99,7 @@ The design has five parts:
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
-  their chain config and stored data. A native host gets the chain under that id whichever copy of the descriptor the
+  their stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
   config that gives two roles the same id, since the apps would then keep two chains under one id.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
