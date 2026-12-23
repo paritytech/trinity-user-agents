@@ -7,12 +7,12 @@
 /// reorder the rest of a prompt that shows this value. The cap keeps a long
 /// value from taking over that prompt.
 pub fn sanitize_for_display(value: &str, max_chars: usize) -> Option<String> {
-	let value = value
+	let value: String = value
 		.trim()
 		.chars()
 		.filter(|character| !is_display_unsafe(*character))
 		.take(max_chars)
-		.collect::<String>();
+		.collect();
 	(!value.trim().is_empty()).then_some(value)
 }
 

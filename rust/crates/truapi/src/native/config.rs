@@ -92,8 +92,8 @@ pub struct BundledStack {
 	/// The bundled descriptor's bytes, as served. When the config's link
 	/// carries a key, they are a signed envelope that verifies under it.
 	pub descriptor: Vec<u8>,
-	/// The link of a stack the person imported with [`import_stack`], or `None`
-	/// to run the bundled stack.
+	/// The link of a stack the person imported with [`Self::import_stack`],
+	/// or `None` to run the bundled stack.
 	///
 	/// A link to the build's own stack runs the bundled stack too. Only a build
 	/// that accepts imports runs another stack.
@@ -109,10 +109,10 @@ impl BundledStack {
 	/// to each runtime as [`HostRuntimeConfig::launch_services`].
 	///
 	/// They come from the copy a runtime on `database_directory` would start
-	/// from. For an imported stack that is always the copy [`import_stack`]
-	/// stored there. The bundled stack falls back to the bundled copy when the
-	/// database does not open or the host has no `database_directory`. Blocks
-	/// while it opens the database.
+	/// from. For an imported stack that is always the copy
+	/// [`Self::import_stack`] stored there. The bundled stack falls back to the
+	/// bundled copy when the database does not open or the host has no
+	/// `database_directory`. Blocks while it opens the database.
 	///
 	/// Fails with `Invalid` when the build config is refused. The bundled stack
 	/// also fails with `Invalid` when the bundled copy is refused or neither
@@ -181,9 +181,10 @@ impl BundledStack {
 	/// from the stack id. The bundled stack's data stays where the host has
 	/// always kept it.
 	///
-	/// A host reads the name before [`import_stack`], to create the database
-	/// directory it passes there, and again to delete the storage of a stack
-	/// the person declined and never confirmed, as [`StackImport`] describes.
+	/// A host reads the name before [`Self::import_stack`], to create the
+	/// database directory it passes there, and again to delete the storage of a
+	/// stack the person declined and never confirmed, as [`StackImport`]
+	/// describes.
 	/// The name depends on the link alone, so a build that no longer accepts
 	/// imports still gives it.
 	///
@@ -194,50 +195,51 @@ impl BundledStack {
 		let pointer = config.other_stack_pointer(self.imported.as_deref())?;
 		Ok(pointer.map(|pointer| stack::stack_storage_name(&pointer.stack_id())))
 	}
-}
 
-/// Imports the stack `stack.imported` links to, before a host first runs it.
-///
-/// The core fetches the descriptor through `fetcher`, checks it, stores it in
-/// the core database in `database_directory` and returns what the host shows
-/// the person. When that database already holds a copy, it fetches only if it
-/// would refuse that copy, as [`BuildConfig::import`] describes. Later starts
-/// take the same `stack` and open the stored copy. A link to the build's own
-/// stack, or no link, returns [`StackImport::Bundled`] and touches nothing.
-///
-/// The host creates `database_directory` first, under the name
-/// [`BundledStack::storage_name`] gives. Without it the import fails with
-/// `StorageUnavailable`. A refused import stores no record, but the database it
-/// opened stays in the directory. The host deletes the directory when the
-/// person declines a stack they never confirmed, as [`StackImport`] describes.
-///
-/// Fails with the [`StackImportError`] that says why.
-#[uniffi::export]
-pub async fn import_stack(
-	stack: BundledStack,
-	database_directory: String,
-	fetcher: Arc<dyn NativeStackFetcher>,
-) -> Result<StackImport, StackImportError> {
-	let config = BuildConfig::parse(&stack.config)
-		.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
-	let Some(pointer) = config.imported_pointer(stack.imported.as_deref())? else {
-		return Ok(StackImport::Bundled);
-	};
-	let core_db = open_core_db_in(Path::new(&database_directory))
-		.await
-		.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
-	let prompt = config
-		.import(&stack.descriptor, pointer, &core_db, &StackFetcherHost { fetcher })
-		.await?;
-	Ok(StackImport::Imported { prompt })
+	/// Imports the stack [`Self::imported`] links to, before its first run.
+	///
+	/// The core fetches the descriptor through `fetcher`, checks it, stores it
+	/// in the core database in `database_directory` and returns what the host
+	/// shows the person. When that database already holds a copy, it fetches
+	/// only if it would refuse that copy, as [`BuildConfig::import`] describes.
+	/// Later starts take the same `BundledStack` and open the stored copy. A
+	/// link to the build's own stack, or no link, returns
+	/// [`StackImport::Bundled`] and touches nothing.
+	///
+	/// The host creates `database_directory` first, under the name
+	/// [`Self::storage_name`] gives. Without it the import fails with
+	/// `StorageUnavailable`. A refused import stores no record, but the database
+	/// it opened stays in the directory. The host deletes the directory when the
+	/// person declines a stack they never confirmed, as [`StackImport`]
+	/// describes.
+	///
+	/// Fails with the [`StackImportError`] that says why.
+	pub async fn import_stack(
+		&self,
+		database_directory: String,
+		fetcher: Arc<dyn NativeStackFetcher>,
+	) -> Result<StackImport, StackImportError> {
+		let config = BuildConfig::parse(&self.config)
+			.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
+		let Some(pointer) = config.imported_pointer(self.imported.as_deref())? else {
+			return Ok(StackImport::Bundled);
+		};
+		let core_db = open_core_db_in(Path::new(&database_directory))
+			.await
+			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
+		let prompt = config
+			.import(&self.descriptor, pointer, &core_db, &StackFetcherHost { fetcher })
+			.await?;
+		Ok(StackImport::Imported { prompt })
+	}
 }
 
 impl BundledStack {
 	/// Starts this stack from `core_db`, and blocks while it reads it.
 	///
 	/// The bundled stack starts from the newer copy there, or else from the
-	/// bundled one. An imported stack starts from the copy [`import_stack`]
-	/// stored there.
+	/// bundled one. An imported stack starts from the copy
+	/// [`Self::import_stack`] stored there.
 	///
 	/// Fails with `Invalid` when the build config or the bundled stack's copy
 	/// is refused. An imported stack fails with `Invalid` when its link does
@@ -310,8 +312,8 @@ impl StackServices {
 	}
 }
 
-/// Opens the imported stack at `pointer` from the copy [`import_stack`] stored
-/// in `database_directory`.
+/// Opens the imported stack at `pointer` from the copy
+/// [`BundledStack::import_stack`] stored in `database_directory`.
 ///
 /// Blocks while it reads the database. Fails with `Invalid` when the host gave
 /// no directory, with `NotImported` when no copy is stored there, and with
@@ -402,7 +404,7 @@ pub enum NativeRuntimeConfigError {
 		reason: String,
 	},
 	/// The imported stack has no stored copy the core can run. The host calls
-	/// [`import_stack`] before it starts the stack.
+	/// [`BundledStack::import_stack`] before it starts the stack.
 	#[error("the imported stack has no stored copy the core can run; import it first")]
 	NotImported,
 	/// `imported` names another stack than the build's own, and the build does

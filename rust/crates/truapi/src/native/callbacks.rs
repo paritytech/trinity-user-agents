@@ -625,8 +625,12 @@ pub trait NativeStackCallbacks: Send + Sync {
 	fn chain_facts_changed(&self);
 }
 
-/// The host's HTTP client for `import_stack`, which a host calls before it
-/// builds a runtime.
+/// The host's HTTP client for [`BundledStack::import_stack`].
+///
+/// A host imports a stack before it builds a runtime, so the import cannot use
+/// [`NativeStackCallbacks`].
+///
+/// [`BundledStack::import_stack`]: super::BundledStack::import_stack
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeStackFetcher: Send + Sync {

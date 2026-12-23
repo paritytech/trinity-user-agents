@@ -332,10 +332,10 @@ by its URL. When an import answers `Bundled`, the host drops the link and uses
 the bundled stack's storage. If it picked storage by the link, that storage
 would be empty and the person would look signed out.
 
-The host imports a stack before its first run, with `import_stack` on native and
-`importStack` in the browser bundle. The core fetches the descriptor through the
-host, checks it, saves it in that stack's own storage and returns what to show
-in the confirmation prompt. The import fails when:
+The host imports a stack before its first run, with `BundledStack::import_stack`
+on native and `importStack` in the browser bundle. The core fetches the
+descriptor through the host, checks it, saves it in that stack's own storage and
+returns what to show in the confirmation prompt. The import fails when:
 
 - the build does not accept imports;
 - the descriptor cannot be fetched;

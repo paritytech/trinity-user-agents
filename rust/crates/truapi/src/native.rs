@@ -52,7 +52,7 @@ pub use callbacks::{
 	NativeScannerCallbacks, NativeStackCallbacks, NativeStackFetcher, NativeTopUpCallbacks,
 };
 pub use config::{
-	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig, import_stack,
+	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
 	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
@@ -101,7 +101,7 @@ impl Stack {
 	///
 	/// The bundled stack opens from the bundled copy alone, and
 	/// `database_directory` is ignored. An imported stack opens from the copy
-	/// [`import_stack`](config::import_stack) stored in the core database in
+	/// [`BundledStack::import_stack`] stored in the core database in
 	/// `database_directory`, the stack's own. Blocks while it reads that
 	/// database.
 	///

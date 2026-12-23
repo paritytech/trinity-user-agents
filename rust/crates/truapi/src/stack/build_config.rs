@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
 
-use super::{ReservedValuesPolicy, StackError, stack_storage_name};
+use super::{ReservedValuesPolicy, StackError, storage_name};
 
 /// The format version this core reads.
 const VERSION: u32 = 1;
@@ -89,15 +89,15 @@ impl AppIds {
 	///
 	/// It is the one [`Self::chains`] gives the role, or else
 	/// `<stack id>/<role>`. For a stack a person imported it is the
-	/// [`stack_storage_name`] of the stack id, a NUL and the role. A stack id
-	/// is a key or a normalised URL and never holds a NUL, so no two roles or
-	/// imported stacks share an id.
+	/// [`stack_storage_name`](storage_name::stack_storage_name) of the stack id,
+	/// a NUL and the role. A stack id is a key or a normalised URL and never
+	/// holds a NUL, so no two roles or imported stacks share an id.
 	pub fn chain_id(&self, stack_id: &str, role: &str) -> String {
 		if let Some(listed) = self.chains.get(role) {
 			return listed.clone();
 		}
 		if self.imported {
-			stack_storage_name(&format!("{stack_id}\0{role}"))
+			storage_name::stack_storage_name(&format!("{stack_id}\0{role}"))
 		} else {
 			format!("{stack_id}/{role}")
 		}
