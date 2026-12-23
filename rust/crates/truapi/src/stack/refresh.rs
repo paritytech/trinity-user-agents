@@ -286,7 +286,8 @@ impl StackRefresh {
 
 	/// Tells the core the host's own features run on `launch_services` until
 	/// the host restarts, so [`StackStatus::restart_required`] is set while the
-	/// next start's copy gives others. Call it before [`Self::start`].
+	/// next start's copy no longer [serves](StackServices::still_serves) them.
+	/// Call it before [`Self::start`].
 	///
 	/// Fails with [`StackError::MissingService`] when the running copy lacks a
 	/// service the host needs.
