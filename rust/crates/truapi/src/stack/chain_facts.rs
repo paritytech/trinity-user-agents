@@ -67,7 +67,8 @@ impl<'de> Deserialize<'de> for Token {
 /// What one of a stack's chains says of itself that the stack's descriptor
 /// does not.
 ///
-/// A fact is what the core read from the chain, else the one the build ships.
+/// A fact is what the core read from the chain, else the one the build ships,
+/// as when the core's database does not open.
 /// It is `None` when there is neither: the core has not read the chain yet, or
 /// the chain gave nothing the core can use. The core does not read the address
 /// prefix, so that one is always the one the build ships.
