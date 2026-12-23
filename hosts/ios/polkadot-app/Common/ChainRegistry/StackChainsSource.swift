@@ -18,7 +18,7 @@ final class StackChainsSource: StackChainsSourceProtocol {
     private let chainCaches: StackChainCachesProtocol
     private let logger: LoggerProtocol
 
-    /// `chainFacts` gives what the core read from the stack's chains, by chain id.
+    /// `chainFacts` gives what the stack's chains say of themselves, by chain id.
     init(
         remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
