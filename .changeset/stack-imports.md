@@ -3,14 +3,20 @@
 "@parity/truapi-host": major
 ---
 
-A host can run a stack that a person imports from a link, in a build whose config sets the new optional `imports`.
-Parity's nightly and preview configs set it, and the release config does not.
+A host can run a Trinity stack from a link, even if the app wasn't built with that stack. This is for testers who want
+to try a test network created after their build was made. The build config has to set the new optional `imports`, as
+Parity's nightly and preview configs do, and `truapi-host stack verify --config` accepts it.
 
-The host first calls `importStack`, which fetches the descriptor, checks it and stores it in that stack's own storage.
-It returns what to show the person before the first start, or fails with a `StackImportError` that says why. A native
-host passes it a `NativeStackFetcher`. On the web it is in the browser bundle but not in `/web`. With the link in
-`BundledStack.imported`, the runtime, `launchServices`, `chainId` and `Stack.openBundled` then run that stack.
-`Stack.openBundled` takes the stack's database directory, and `BundledStack.storageName` names that directory.
+The host passes the link to `importStack` before the stack's first run. The core fetches the stack's descriptor, checks
+it and saves it in that stack's own storage, then returns what to show in the confirmation prompt. If the import fails,
+the `StackImportError` says why. Once the person confirms, the host starts the core with the same link in
+`BundledStack.imported`.
 
-Breaking: `NativeRuntimeConfigError` has two more cases, so a native host that matches every case has to add them. It
-gets `NotImported` when no copy of the stack is stored, and `ImportsNotAccepted` when the build does not accept imports.
+On native, `importStack` also takes a `NativeStackFetcher`, which downloads the descriptor, and a database directory for
+that stack. `BundledStack.storageName()` gives the directory's name. `Stack.openBundled` takes an optional database
+directory and fails for an imported stack without one. On the web, `importStack` comes from
+`@parity/truapi-host/wasm/web`, because the `/web` entry does not expose it yet.
+
+Breaking: `NativeRuntimeConfigError` has two more cases, so a native host that handles every case has to add them. The
+core fails with `NotImported` when it has no stored copy of the stack it can run, and with `ImportsNotAccepted` when the
+build does not accept imports.
