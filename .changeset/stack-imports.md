@@ -3,20 +3,14 @@
 "@parity/truapi-host": major
 ---
 
-A host build config can carry an optional `imports`, false when absent: whether the build runs a stack a person imports
-from a link. Parity's nightly and preview configs set it, and the release config does not. Safetynet builds use the
-nightly config until #2442 lands, so they accept imports too.
+A host can run a stack that a person imports from a link, in a build whose config sets the new optional `imports`.
+Parity's nightly and preview configs set it, and the release config does not.
 
-`BundledStack` takes an optional `imported` link, and the runtime, `launchServices`, `chainId` and `Stack.openBundled`
-then run that stack. `Stack.openBundled` also takes the stack's database directory. A host first imports the stack with
-the native `importStack`, which fetches through a `NativeStackFetcher`, or the browser bundle's `importStack`, which
-`/web` does not expose yet. The import stores the first copy in that stack's storage and returns a `StackImport`: the
-bundled stack for a link to the build's own stack, and otherwise a `StackImportPrompt` to show the person. A refusal
-stores no record and is a `StackImportError`, which on the web is an `Error` with a `kind`. Importing again refetches
-the descriptor only when it would refuse the stored copy, such as an expired one. When the person declines a stack they
-never confirmed, the host deletes its storage, which `BundledStack.storageName` names on native.
+The host first calls `importStack`, which fetches the descriptor, checks it and stores it in that stack's own storage.
+It returns what to show the person before the first start, or fails with a `StackImportError` that says why. A native
+host passes it a `NativeStackFetcher`. On the web it is in the browser bundle but not in `/web`. With the link in
+`BundledStack.imported`, the runtime, `launchServices`, `chainId` and `Stack.openBundled` then run that stack.
+`Stack.openBundled` takes the stack's database directory, and `BundledStack.storageName` names that directory.
 
-Starting an imported stack on native can fail with two new `NativeRuntimeConfigError` cases, so an exhaustive match
-needs two more arms: `NotImported` when no copy is stored, and `ImportsNotAccepted` when the build does not accept
-imports. An imported stack's chains get file-safe ids, and `StackServices.paymentAsset` gives its payment asset on those
-chains under the build config's `paymentAssetIds`.
+Breaking: `NativeRuntimeConfigError` has two more cases, so a native host that matches every case has to add them. It
+gets `NotImported` when no copy of the stack is stored, and `ImportsNotAccepted` when the build does not accept imports.
