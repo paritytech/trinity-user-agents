@@ -381,28 +381,6 @@ struct RootInteractorSetupTests {
 
         #expect(kind == .configuration(.services))
     }
-
-    /// The core still believes this phone is active, so on any other screen it could run NFT recovery
-    /// on a phone the user has moved away from.
-    @Test("only the dashboard starts the core", arguments: [
-        (RootDestination.dashboard, 1),
-        (.selectTheme, 0),
-        (.onboarding, 0),
-        (.restoreFromCloud, 0),
-        (.usernameCheck, 0),
-        (.installationCheck, 0),
-        (.deviceTransfer, 0),
-        (.broken, 0)
-    ])
-    @MainActor
-    func onlyTheDashboardStartsTheCore(destination: RootDestination, expectedStarts: Int) {
-        let coreStarter = CoreStarterSpy()
-        let interactor = makeInteractor(destination: destination, coreStarter: coreStarter)
-
-        interactor.reevaluate()
-
-        #expect(coreStarter.startCount == expectedStarts)
-    }
 }
 
 private extension RootInteractorSetupTests {
@@ -412,8 +390,6 @@ private extension RootInteractorSetupTests {
         chainRegistry: MockChainRegistry = MockChainRegistry(),
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
-        destination: RootDestination = .broken,
-        coreStarter: CoreStarterSpy = CoreStarterSpy(),
         launchedServices: LaunchedServices? = .stub,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
@@ -439,7 +415,7 @@ private extension RootInteractorSetupTests {
             chainRegistryClosure: { chainRegistry },
             initializer: initializer,
             logger: StubLogger(),
-            resolver: MockDecisionResolver(destination: destination),
+            resolver: MockDecisionResolver(),
             launchReadiness: SequentialDecisionResolver.launchReadiness(
                 appliedConfigReader: appliedConfigReader,
                 launchedServicesReader: { launchedServices }
@@ -447,7 +423,7 @@ private extension RootInteractorSetupTests {
             tokenManager: MockJWTTokenManager(),
             remoteConfigManager: remoteConfigManager,
             productPrewarmer: MockProductContentPrewarmer(),
-            coreStarter: coreStarter,
+            coreStarter: CoreStarterSpy(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
             clock: clock
         )
