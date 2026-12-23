@@ -389,6 +389,7 @@ private func makeFace(
         resolver: StubMaterialsResolver(),
         gpuContext: gpu,
         imageLoader: StubMaterialImageLoader(),
+        textureCache: MaterialTextureCache(),
         noiseCache: MaterialNoiseCache(
             generate: { _ in Data([0]) },
             upload: { bytes in try gpu.texture(r8: bytes, width: 1, height: 1) }

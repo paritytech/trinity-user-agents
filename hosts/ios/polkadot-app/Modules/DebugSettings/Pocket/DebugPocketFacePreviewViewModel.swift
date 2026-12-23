@@ -52,6 +52,7 @@ final class DebugPocketFacePreviewViewModel {
     private let fetch: @Sendable (URL, Int) async throws -> Data
     private let runtimeProvider: TrUAPIHostRuntimeProviding?
     private let gpuContext: GPUContextProtocol?
+    private let textureCache: MaterialTextureCache
     private let noiseCache: MaterialNoiseCache?
 
     init(
@@ -64,11 +65,13 @@ final class DebugPocketFacePreviewViewModel {
         },
         runtimeProvider: TrUAPIHostRuntimeProviding? = RootDependencyLocator.getDependency(),
         gpuContext: GPUContextProtocol? = GPUContext.shared,
+        textureCache: MaterialTextureCache = .shared,
         noiseCache: MaterialNoiseCache? = MaterialNoiseCache.shared
     ) {
         self.fetch = fetch
         self.runtimeProvider = runtimeProvider
         self.gpuContext = gpuContext
+        self.textureCache = textureCache
         self.noiseCache = noiseCache
     }
 
@@ -151,6 +154,7 @@ private extension DebugPocketFacePreviewViewModel {
             resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
             gpuContext: gpuContext,
             imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
+            textureCache: textureCache,
             noiseCache: noiseCache,
             logger: Logger.shared,
             recorder: IssueMonitoringFactory.createHostEventRecorder(),

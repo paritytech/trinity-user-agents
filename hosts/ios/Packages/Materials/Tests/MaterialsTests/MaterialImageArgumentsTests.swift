@@ -59,11 +59,11 @@ struct MaterialImageArgumentsTests {
         of layers: [ReadyLayer],
         loader: StubMaterialImageLoader
     ) async throws -> MaterialImages {
-        try await layers.materialImages(
-            loader: loader,
-            cache: MaterialImageCache(),
+        try await MaterialTextureLoader(
+            imageLoader: loader,
+            cache: MaterialTextureCache(),
             context: #require(GPUContext.shared)
-        )
+        ).images(for: layers)
     }
 
     private static func png(width: Int, height: Int) -> Data? {

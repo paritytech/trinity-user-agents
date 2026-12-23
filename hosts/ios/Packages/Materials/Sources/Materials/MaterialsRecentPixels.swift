@@ -15,6 +15,7 @@ public final class MaterialsRecentPixels {
 
     init(byteBudget: Int, center: NotificationCenter = .default) {
         self.byteBudget = byteBudget
+        // Selectors run while the notification is posted. A task could wait until after the app is suspended.
         for name in [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification] {
             center.addObserver(self, selector: #selector(releaseAll), name: name, object: nil)
         }

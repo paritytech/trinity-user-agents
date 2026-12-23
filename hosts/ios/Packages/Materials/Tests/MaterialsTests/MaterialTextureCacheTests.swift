@@ -8,9 +8,9 @@ import UIKit
 
 /// One 2048 px image takes 64 MB, so cards that draw the same image must share its texture, and it must go with the
 /// last of them.
-@Suite("Material image cache", .timeLimit(.minutes(2)))
-struct MaterialImageCacheTests {
-    private let cache = MaterialImageCache()
+@Suite("Material texture cache", .timeLimit(.minutes(2)))
+struct MaterialTextureCacheTests {
+    private let cache = MaterialTextureCache()
 
     @Test func cardsThatDrawTheSameBytesShareOneTexture() async throws {
         let context = try #require(GPUContext.shared)

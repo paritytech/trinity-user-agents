@@ -12,8 +12,10 @@ struct MaterialImageRefusal: Error {
 }
 
 /// Shares one texture between all cards that draw the same image. A texture lives only while a renderer holds it.
-public actor MaterialImageCache {
-    public static let shared = MaterialImageCache()
+public actor MaterialTextureCache {
+    public static let shared = MaterialTextureCache()
+
+    public init() {}
 
     /// Two products can use one archive path for different images, so the content names the texture.
     fileprivate struct Key: Hashable {
@@ -24,8 +26,6 @@ public actor MaterialImageCache {
     private var textures: [Key: WeakBox<MTLTexture>] = [:]
     private var loading: [Key: Task<MTLTexture, Error>] = [:]
 
-    init() {}
-
     /// The texture of the encoded image in `bytes`, for a parameter that reads `channels` channels.
     nonisolated func texture(bytes: Data, channels: Int, context: GPUContextProtocol) async throws -> MTLTexture {
         // Three channels are kept in a four-channel texture.
@@ -34,7 +34,7 @@ public actor MaterialImageCache {
     }
 }
 
-private extension MaterialImageCache {
+private extension MaterialTextureCache {
     func texture(key: Key, bytes: Data, context: GPUContextProtocol) async throws -> MTLTexture {
         if let held = textures[key]?.value { return held }
         if let started = loading[key] { return try await started.value }

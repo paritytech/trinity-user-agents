@@ -25,8 +25,7 @@ public final class MaterialsFace {
 
     private let context: RenderContext
     private let resolver: MaterialsResolving
-    private let imageLoader: MaterialImageLoaderProtocol
-    private let imageCache: MaterialImageCache
+    private let textureLoader: MaterialTextureLoader
     private let noiseCache: MaterialNoiseCache
     private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
@@ -47,7 +46,7 @@ public final class MaterialsFace {
         resolver: MaterialsResolving,
         gpuContext: GPUContextProtocol,
         imageLoader: MaterialImageLoaderProtocol,
-        imageCache: MaterialImageCache = .shared,
+        textureCache: MaterialTextureCache,
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
         recorder: any HostEventRecording = NoopHostEventRecorder(),
@@ -60,8 +59,7 @@ public final class MaterialsFace {
         self.context = context
         self.resolver = resolver
         self.gpuContext = gpuContext
-        self.imageLoader = imageLoader
-        self.imageCache = imageCache
+        textureLoader = MaterialTextureLoader(imageLoader: imageLoader, cache: textureCache, context: gpuContext)
         self.noiseCache = noiseCache
         self.logger = logger
         self.recorder = recorder
@@ -301,11 +299,7 @@ private extension MaterialsFace {
         let compile: MaterialsCompileState
         var renderer: MaterialStackRenderer?
         do {
-            let images = try await layers.materialImages(
-                loader: imageLoader,
-                cache: imageCache,
-                context: gpuContext
-            )
+            let images = try await textureLoader.images(for: layers)
             let stack = MaterialStackRenderer(
                 layers: layers,
                 noiseSeed: noiseSeed,

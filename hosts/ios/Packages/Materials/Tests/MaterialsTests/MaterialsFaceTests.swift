@@ -307,6 +307,7 @@ private func makeHarness(holdingPixels: Bool = true, noiseCache: MaterialNoiseCa
         resolver: resolver,
         gpuContext: gpu,
         imageLoader: StubMaterialImageLoader(),
+        textureCache: MaterialTextureCache(),
         noiseCache: noiseCache,
         logger: SilentLogger(),
         baseScheduler: .shared

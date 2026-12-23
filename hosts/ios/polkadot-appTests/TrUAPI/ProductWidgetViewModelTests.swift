@@ -160,6 +160,7 @@ private extension ProductWidgetViewModelTests {
                     resolver: resolver,
                     gpuContext: gpuContext,
                     imageLoader: NoMaterialImages(),
+                    textureCache: MaterialTextureCache(),
                     noiseCache: noiseCache,
                     logger: StubLogger(),
                     baseScheduler: .shared

@@ -10,6 +10,7 @@ import TrUAPIHost
 struct MaterialsFaceFactory {
     let runtimeProvider: any TrUAPIHostRuntimeProviding
     let gpuContext: GPUContextProtocol
+    let textureCache: MaterialTextureCache
     let noiseCache: MaterialNoiseCache
     let logger: SDKLoggerProtocol
     let recorder: any HostEventRecording
@@ -27,6 +28,7 @@ struct MaterialsFaceFactory {
         return MaterialsFaceFactory(
             runtimeProvider: runtimeProvider,
             gpuContext: gpuContext,
+            textureCache: .shared,
             noiseCache: noiseCache,
             logger: Logger.shared,
             recorder: IssueMonitoringFactory.createHostEventRecorder()
@@ -49,6 +51,7 @@ struct MaterialsFaceFactory {
                 images: images,
                 bundledImage: bundledImage
             ),
+            textureCache: textureCache,
             noiseCache: noiseCache,
             logger: logger,
             recorder: recorder,
