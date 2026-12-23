@@ -355,8 +355,8 @@ genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the
 `generation`, or a service or contract in `StackServices`. Once the core has
 stored such a descriptor, `StackStatus` sets `restart_required`, and the host
 should build the runtime again. A native host that passed `launch_services` also
-restarts when a chain it launched with was dropped or lost every endpoint it
-launched with. Any other change needs no restart.
+restarts when a chain it launched with was dropped, restarted from genesis or
+lost every endpoint it launched with. Any other change needs no restart.
 `StackStatus` shows a fetched descriptor once the core has stored it or failed
 to store it, at most 30 seconds after the fetch, and shows the copy from before
 the fetch until then. Its rustdoc covers the rest, including what a host keys
