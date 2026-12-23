@@ -1,7 +1,6 @@
 import Foundation
 import Testing
 import ChainRegistry
-import TrUAPIHost
 
 @testable import polkadot_app
 
@@ -42,7 +41,7 @@ struct BackgroundTaskBootstrapperTests {
     }
 
     @Test func notReadyWithoutTheStacksServices() async {
-        let bootstrapper = makeBootstrapper(stackServices: nil)
+        let bootstrapper = makeBootstrapper(launchedServices: nil)
 
         let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
 
@@ -62,7 +61,7 @@ private extension BackgroundTaskBootstrapperTests {
         migrator: MockMigrator = MockMigrator(),
         destination: RootDestination = .dashboard,
         appliedConfig: RemoteAppConfig? = Self.validConfig,
-        stackServices: StackServices? = .stub
+        launchedServices: LaunchedServices? = .stub
     ) -> BackgroundTaskBootstrapper {
         let chainRegistry = MockChainRegistry()
         chainRegistry.chainsOnSubscribe = [
@@ -86,8 +85,10 @@ private extension BackgroundTaskBootstrapperTests {
                 initializer: initializer,
                 chainRegistryClosure: { chainRegistry },
                 remoteConfigManager: remoteConfigManager,
-                stackServices: StubStackServices(stackServices),
-                appliedConfigReader: { appliedConfig },
+                launchReadiness: SequentialDecisionResolver.launchReadiness(
+                    appliedConfigReader: { appliedConfig },
+                    launchedServicesReader: { launchedServices }
+                ),
                 destinationResolver: MockDecisionResolver(destination: destination)
             ),
             clock: ContinuousClock(),

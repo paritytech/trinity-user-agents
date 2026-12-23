@@ -20,12 +20,14 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.design.components.avatar.PublicProfileAvatarSource
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.search.ChatSearchResultProvider
+import io.paritytech.polkadotapp.feature_device_sync_api.di.ActiveInstallationOnly
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
 import io.paritytech.polkadotapp.feature_products_api.domain.deriveEntropy.DeriveEntropyUseCase
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
+import io.paritytech.polkadotapp.feature_products_api.domain.operation.ProductOperationsCounter
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardCoverOnOpen
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCollection
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketFaceSource
@@ -129,6 +131,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundi
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHostCore
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIProductOperationsCounter
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
@@ -243,6 +246,9 @@ internal interface ProductsModule {
     fun bindProductBotManagementInteractor(impl: RealProductBotManagementInteractor): ProductBotManagementInteractor
 
     @Binds
+    fun bindProductOperationsCounter(impl: TrUAPIProductOperationsCounter): ProductOperationsCounter
+
+    @Binds
     @IntoSet
     fun bindProductExternalExtensionProvider(impl: ProductExternalExtensionProvider): ExternalExtensionProvider
 
@@ -280,6 +286,7 @@ internal interface ProductsModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindTopUpResumeInitializer(impl: TopUpResumeInitializer): AppInitializer
 
     @Binds

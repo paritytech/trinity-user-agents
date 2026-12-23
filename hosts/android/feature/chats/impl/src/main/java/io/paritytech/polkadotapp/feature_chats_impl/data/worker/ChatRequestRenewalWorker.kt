@@ -19,6 +19,8 @@ import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.common.utils.toWorkerResult
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.acceptance.ChatAcceptanceRenewer
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.renewal.ChatRequestRenewer
+import io.paritytech.polkadotapp.feature_device_sync_api.data.worker.runWorkOnThisInstallation
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTransactionService
 import timber.log.Timber
 import java.util.concurrent.TimeUnit
@@ -33,8 +35,9 @@ class ChatRequestRenewalWorker @AssistedInject constructor(
     private val durableTransactionService: DurableTransactionService,
     private val chainConnectionRefCounter: ChainConnectionRefCounter,
     private val knownChains: KnownChains,
+    private val activeInstallationStateProvider: ActiveInstallationStateProvider,
 ) : CoroutineWorker(appContext, parameters) {
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = activeInstallationStateProvider.runWorkOnThisInstallation {
         val outcome = runCancellableCatching {
             chainConnectionRefCounter.withConnectionEnabled(knownChains.people, WORK_NAME) {
                 // Slot claims are built by the durable executor, which a worker started after process death must start.
@@ -47,7 +50,7 @@ class ChatRequestRenewalWorker @AssistedInject constructor(
             }
         }
         outcome.onFailure { Timber.e(it, "chatRequestRenewal: worker run failed") }
-        return outcome.toWorkerResult(retryOnFailure = true)
+        outcome.toWorkerResult(retryOnFailure = true)
     }
 
     companion object {

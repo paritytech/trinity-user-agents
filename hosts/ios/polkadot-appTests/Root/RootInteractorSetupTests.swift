@@ -371,7 +371,7 @@ struct RootInteractorSetupTests {
 
         let interactor = makeInteractor(
             chainRegistry: chainRegistry,
-            stackServices: StubStackServices(nil)
+            launchedServices: nil
         )
         interactor.presenter = spy
 
@@ -390,7 +390,7 @@ private extension RootInteractorSetupTests {
         chainRegistry: MockChainRegistry = MockChainRegistry(),
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
-        stackServices: StackServicesStoreProtocol = StubStackServices(),
+        launchedServices: LaunchedServices? = .stub,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
                 hasChains: true,
@@ -416,12 +416,14 @@ private extension RootInteractorSetupTests {
             initializer: initializer,
             logger: StubLogger(),
             resolver: MockDecisionResolver(),
+            launchReadiness: SequentialDecisionResolver.launchReadiness(
+                appliedConfigReader: appliedConfigReader,
+                launchedServicesReader: { launchedServices }
+            ),
             tokenManager: MockJWTTokenManager(),
             remoteConfigManager: remoteConfigManager,
             productPrewarmer: MockProductContentPrewarmer(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
-            stackServices: stackServices,
-            appliedConfigReader: appliedConfigReader,
             clock: clock
         )
     }

@@ -2,11 +2,12 @@
 //! extensions whose value proves ring membership over the extrinsic's
 //! implication. Their values encode against the runtime's types by name.
 
+use crate::runtime::personhood::{
+	PersonhoodCollection, PersonhoodMembership, PersonhoodProofError,
+};
 use subxt::{ext::scale_encode::EncodeAsType, utils::H256};
 
-use super::{
-	PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection, ring::RingParams,
-};
+use super::StatementAllowanceError;
 use crate::chain::{
 	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService,
 	InheritedImplication, TransactionExtension,
@@ -22,24 +23,20 @@ pub struct ExtrinsicTarget<'a> {
 	pub genesis: H256,
 }
 
-/// A ring-VRF membership proof over an extrinsic's implication: who proves,
-/// in which ring, for which context, and at which ring root revision.
+/// A ring-VRF membership proof over an extrinsic's implication: which
+/// membership proves, and for which context.
 pub struct RingProof<'a> {
-	/// Holds the personhood keys.
-	pub signer: &'a dyn PersonhoodSigner,
-	/// The ring the proof is built in.
-	pub ring: &'a RingParams,
+	/// The ring the proof is built in and the key that proves.
+	pub membership: &'a PersonhoodMembership<'a>,
 	/// The resource context the proof is bound to.
 	pub context: [u8; 32],
-	/// The ring root revision the proof is built against.
-	pub revision: u32,
 }
 
 impl RingProof<'_> {
 	/// The proof over the implication's hash.
 	fn prove(&self, implication: &InheritedImplication) -> Result<Vec<u8>, ExtensionError> {
-		self.signer
-			.prove(self.ring, &self.context, &implication.hash())
+		self.membership
+			.create_proof(&self.context, &implication.hash())
 			.map_err(ExtensionError::new)
 	}
 }
@@ -100,19 +97,17 @@ impl TransactionExtension for AsResourcesExtension<'_> {
 		implication: &InheritedImplication,
 	) -> Result<Option<AsResourcesInfo>, ExtensionError> {
 		let proof = self.proof.prove(implication)?;
-		let ring = self.proof.ring;
-		let (ring_index, revision) = (ring.ring_index, self.proof.revision);
+		let membership = self.proof.membership;
+		let (ring_index, revision) = (membership.ring().ring_index, membership.ring().revision);
+		let collection = membership.collection();
 		let info = match self.claim {
 			ResourcesClaim::StatementStoreAllowance => {
 				AsResourcesInfo::RegisterStatementStoreAllowance(
-					proof,
-					ring_index,
-					revision,
-					ring.collection,
+					proof, ring_index, revision, collection,
 				)
 			},
 			ResourcesClaim::LongTermStorage => {
-				AsResourcesInfo::ClaimLongTermStorage(proof, ring_index, revision, ring.collection)
+				AsResourcesInfo::ClaimLongTermStorage(proof, ring_index, revision, collection)
 			},
 		};
 		Ok(Some(info))
@@ -171,12 +166,12 @@ impl TransactionExtension for AsPgasExtension<'_> {
 		&self,
 		implication: &InheritedImplication,
 	) -> Result<Option<AsPgasInfo>, ExtensionError> {
-		let ring = self.proof.ring;
+		let membership = self.proof.membership;
 		Ok(Some(AsPgasInfo::Claim {
 			proof: self.proof.prove(implication)?,
-			ring_index: ring.ring_index,
-			revision: self.proof.revision,
-			collection: ring.collection,
+			ring_index: membership.ring().ring_index,
+			revision: membership.ring().revision,
+			collection: membership.collection(),
 			day: self.day,
 		}))
 	}
@@ -188,9 +183,10 @@ impl From<ExtrinsicBuildError> for StatementAllowanceError {
 		let ExtrinsicBuildError::Extension { extension, source } = error else {
 			return Self::Extrinsic(error);
 		};
-		source.downcast::<StatementAllowanceError>().unwrap_or_else(|source| {
-			Self::Extrinsic(ExtrinsicBuildError::Extension { extension, source })
-		})
+		match source.downcast::<PersonhoodProofError>() {
+			Ok(proof_failure) => proof_failure.into(),
+			Err(source) => Self::Extrinsic(ExtrinsicBuildError::Extension { extension, source }),
+		}
 	}
 }
 
