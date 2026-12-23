@@ -86,11 +86,11 @@ export interface ReservedValuesPolicy {
 
 /**
  * The Trinity stack a host runs: the bytes of its build config and of the
- * descriptor copy the config names, as the build ships them, and the link of
- * a stack the person imported, when they picked one. The core reads the
- * stack's link, the build's policy on reserved values and whether it accepts
- * imports from the config, and refuses a config it cannot read. `BuildConfig`
- * in `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ * descriptor copy the config names, as the build ships them, and optionally the
+ * link of a stack the person imported. The core reads the bundled stack's link,
+ * the build's policy on reserved values and whether it accepts imports from the
+ * config, and refuses a config it cannot read. `BuildConfig` in
+ * `rust/crates/truapi/src/stack/build_config.rs` has the format.
  */
 export interface BundledStack {
   /** The build config's bytes, a `*.build.json` file. */
@@ -101,12 +101,11 @@ export interface BundledStack {
    */
   descriptor: Uint8Array;
   /**
-   * The link of the stack the person imported, which the module's
-   * `importStack` imported first, or absent to run the bundled stack. A link
-   * to the build's own stack runs the bundled stack too. A runtime on an
-   * imported stack opens the copy the import stored in its core storage, and
-   * fails without one. Another stack's link is refused in a build whose
-   * config does not set `imports`.
+   * The link of a stack the person imported, or absent to run the bundled
+   * stack. The runtime starts from the copy the module's `importStack` stored
+   * in core storage, and fails without one. A link to the build's own stack
+   * runs the bundled stack. Another stack's link is refused unless the config
+   * sets `imports`.
    */
   imported?: string;
 }
@@ -114,45 +113,36 @@ export interface BundledStack {
 /** What a host shows a person before it first runs a stack they imported. */
 export interface StackImportPrompt {
   /**
-   * The descriptor's `name`, whatever the stack calls itself, without control
-   * characters, bidirectional overrides or zero width spaces and cut to 128
-   * characters. Empty when nothing remains.
+   * The descriptor's `name`, whatever the stack calls itself. Control
+   * characters, bidirectional overrides and zero width spaces are removed, and
+   * it is cut to 128 characters. Empty when nothing remains.
    */
   name: string;
   /** The link carries no key, so whoever serves the descriptor decides it. */
   unsigned: boolean;
   /**
-   * The link or a URL the descriptor names, such as a chain RPC endpoint, a spec
-   * file or a service, is `http` or `ws`, so it is reached without TLS. A
-   * fork's source does not count, since it is another stack's descriptor.
-   * Someone on the same network can then change what the URL serves, and for an
-   * unsigned stack that includes the descriptor itself.
+   * The link or a URL the descriptor names is `http` or `ws`, so it is reached
+   * without TLS. Someone on the same network can then change what it serves,
+   * which for an unsigned stack includes the descriptor itself. A fork's source
+   * URL does not count, since it is another stack's descriptor.
    */
   localUnencrypted: boolean;
-  /**
-   * The stack uses the TLD of the stack the build ships, so it sees the same
-   * accounts.
-   */
+  /** The stack is on the bundled stack's TLD, so it sees the same accounts. */
   sharesBundledTld: boolean;
 }
 
 /**
- * What `importStack` comes to: the build's own stack, which runs with no
- * prompt, or an imported stack that is stored and runs once the person confirms
- * `prompt`. Importing a stack again gives the same answer, so a host deletes the
- * storage of a declined stack only when the person never confirmed it before.
+ * What `importStack` resolves to. `bundled` means the build's own stack, for
+ * its link or no link, which runs with no prompt. `imported` means the stack is
+ * stored and runs once the person confirms `prompt`. Importing a stack again
+ * gives the same answer, so a host deletes a declined stack's storage only when
+ * the person never confirmed it before.
  */
 export type StackImport =
   | { kind: "bundled" }
   | { kind: "imported"; prompt: StackImportPrompt };
 
-/**
- * Why `importStack` rejected: what the host passed is refused, the link is not
- * a stack link, the build does not accept imports, the descriptor could not be
- * fetched, the stack cannot run, it is past its `expiresAt` and the core got no
- * renewed copy, the copy it fetched was not stored, or core storage could not
- * be read.
- */
+/** Why `importStack` rejected. The package README describes each kind. */
 export type StackImportErrorKind =
   | "invalid"
   | "invalidLink"
@@ -163,7 +153,9 @@ export type StackImportErrorKind =
   | "notStored"
   | "storageUnavailable";
 
-/** The `Error` `importStack` rejects with, its message starting `importStack:`. */
+/**
+ * The `Error` `importStack` rejects with. Its message starts `importStack:`.
+ */
 export interface StackImportError extends Error {
   kind: StackImportErrorKind;
 }

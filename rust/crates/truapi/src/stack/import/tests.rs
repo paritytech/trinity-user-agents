@@ -28,12 +28,12 @@ fn descriptor_with(tld: &str, people_rpc: &str) -> Descriptor {
 	serde_json::from_value(descriptor).expect("test descriptor is valid")
 }
 
-/// The prompt is the person's only warning before a stack they cannot
-/// judge runs, so each fact it states must follow from the one thing that
-/// makes it true: no key in the link, any URL the link or descriptor names
-/// reached without TLS, or the TLD the build's own stack derives accounts
-/// under. A fork's source is another stack's descriptor, so its URL is no risk
-/// of this one.
+/// The prompt is the person's only warning before a stack they cannot judge
+/// runs. Each fact it states must therefore follow from the one thing that
+/// makes it true: no key in the link, a URL without TLS in the link or the
+/// descriptor, or the TLD the build's own stack derives accounts under. A
+/// fork's source is another stack's descriptor, so its URL is no risk of this
+/// one.
 #[test]
 fn the_prompt_states_each_risk_the_stack_carries() {
 	let signed = test_stack_pointer(Some(&[0x11; 32]));
@@ -350,11 +350,13 @@ fn hosts_on_an_imported_stack_pair_by_the_link_it_was_imported_by() {
 
 /// A person picks a stack again after its publisher renewed it, or after it
 /// gained a service the app needs. The import would refuse the copy it stored
-/// before for good, so it takes the newer one, shows that one in the prompt and
-/// stores it for later starts. The stored copy still pins the TLD: a copy on
-/// another one is not a renewal, and leaves the stored copy as it was. So does
-/// a stored copy that is still good. A newer copy the app cannot launch on is
-/// what the import reports, since that is what keeps the stack out now.
+/// before, so it takes the newer one, shows that one in the prompt and stores
+/// it for later starts.
+///
+/// A stored copy that is still good stays. So does one whose publisher moved to
+/// another TLD, since the stored copy pins the TLD. When the app cannot launch
+/// on the newer copy, the import reports what is wrong with that one, since
+/// that is what keeps the stack out now.
 #[test]
 fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let testnet_build = || serde_json::json!({ "allowed": false });
@@ -410,8 +412,8 @@ fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 }
 
 /// A browser fails a request with `If-None-Match` when the server's CORS does
-/// not allow that header. An import that fails stores nothing, so one that sent
-/// the stored copy's `ETag` would fail on every retry while the server has the
+/// not allow that header. A failed import stores nothing, so one that sent the
+/// stored copy's `ETag` would fail on every retry although the server has the
 /// renewed copy.
 #[test]
 fn a_stored_copy_is_renewed_from_a_server_that_refuses_a_conditional_fetch() {
@@ -440,10 +442,10 @@ fn name_at_the_next_start(records: Arc<MemoryStackRecords>) -> String {
 		.name
 }
 
-/// A server that is down says nothing about a renewal. The first import of a
-/// stack then fails as unreachable. An import over an expired copy still fails
-/// as expired, which is what the core knows about the stack, and keeps the copy
-/// a later start opens.
+/// A server that is down says nothing about a renewal. A first import then
+/// fails as unreachable. An import over an expired copy still fails as expired,
+/// which is what the core knows about the stack, and keeps the copy a later
+/// start opens.
 #[test]
 fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
 	let testnet_build = || serde_json::json!({ "allowed": false });
@@ -471,10 +473,10 @@ fn an_import_with_its_server_down_reports_what_the_stored_copy_says() {
 	);
 }
 
-/// A build that allows its own stack reserved values still never runs an
-/// imported stack on them, since it does not know that stack's publisher: a
-/// stack naming the `dot` TLD or one of Polkadot's genesis hashes is refused
-/// when it is imported and when a stored copy names one.
+/// A build that allows its own stack reserved values does not know an imported
+/// stack's publisher, so it never runs that stack on them. A stack naming the
+/// `dot` TLD or one of Polkadot's genesis hashes is refused when it is imported
+/// and when a stored copy names one.
 #[test]
 fn a_build_allowed_reserved_values_runs_no_imported_stack_that_names_one() {
 	let release_build = || serde_json::json!({ "allowed": true });

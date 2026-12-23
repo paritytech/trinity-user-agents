@@ -476,9 +476,11 @@ impl StackSource {
 		}
 	}
 
-	/// This source, refusing each fetched copy that lacks a service the host's
-	/// own features need. An imported stack has no bundled copy to fill the
-	/// gap, so the host could not launch on such a copy.
+	/// This source, refusing each fetched copy that lacks a service the host
+	/// needs.
+	///
+	/// An imported stack has no bundled copy to fill the gap, so the host's own
+	/// features could not launch on such a copy.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn requiring_host_services(self) -> Self {
 		Self { requires_host_services: true, ..self }
@@ -696,8 +698,9 @@ impl StackSource {
 	///
 	/// A copy the core cannot run, or that changes a pinned field, is refused
 	/// and not stored. So is one that lacks a service the host needs, when the
-	/// source is [`Self::requiring_host_services`]. After a refused or failed fetch the record
-	/// holds the copy the core already had, without its `ETag`.
+	/// source is `Self::requiring_host_services`. After a refused or failed
+	/// fetch the record holds the copy the core already had, without its
+	/// `ETag`.
 	#[must_use = "the record is the copy the next start reads"]
 	pub fn fetched(
 		&mut self,

@@ -1403,12 +1403,11 @@ fn an_imported_stack_with_no_stored_copy_is_fetched_first_and_stored() {
 	);
 }
 
-/// Later starts open the copy the import stored, without a fetch, so a
-/// stack whose server is down still runs. With no copy stored they fail
-/// rather than run a stack the person never confirmed. A record that cannot
-/// be read, or is not read in time, says nothing about whether the person
-/// imported the stack, so it fails on its own error, and the host does not
-/// ask them to import it again.
+/// Later starts open the copy the import stored without a fetch, so a stack
+/// whose server is down still runs. With no copy stored they fail rather than
+/// run a stack the person never confirmed. A record that cannot be read, or not
+/// in time, does not say whether the person imported the stack, so it fails
+/// with an error of its own and the host does not ask for another import.
 #[test]
 fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 	let timer = Arc::new(ManualTimer::default());
@@ -1449,9 +1448,9 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 
 /// An app launches only on a copy that names every service its own features
 /// need, and an imported stack has no bundled copy to fill a gap. A newer copy
-/// that drops one would ask the host to restart into a launch that fails, so
-/// the refresh refuses it and the next start still launches. The CLI needs none
-/// of those services, so a stack it imported follows its publisher.
+/// that drops one would make the host restart into a launch that fails. The
+/// refresh therefore refuses it, and the next start still launches. The CLI
+/// needs none of those services, so a stack it imported follows its publisher.
 #[test]
 fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
 	let held = with_host_services(published_test_descriptor_at(2));

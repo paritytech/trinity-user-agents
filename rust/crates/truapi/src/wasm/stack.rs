@@ -33,18 +33,18 @@ use crate::{
 	},
 };
 
-/// The stack `runtimeConfig` names, and the refresh of its descriptor, not
-/// started yet: `stack`, the bytes of the build config and descriptor copy a
-/// host build bundles and the optional `imported` link of a stack the person
-/// imported, or, in a test-host build only, `testStack`, built from its parts
-/// because a test host has no descriptor to bundle. A test stack has no
-/// refresh.
+/// The stack `runtimeConfig` names and its descriptor refresh, not yet started.
+///
+/// `stack` holds the bytes of the build config and descriptor copy a host build
+/// bundles, and optionally the `imported` link of a stack the person imported.
+/// A test-host build can pass `testStack` instead, built from its parts because
+/// a test host has no descriptor to bundle. A test stack has no refresh.
 ///
 /// The core keeps the last descriptor it verified in `storage`. The bundled
 /// stack starts from it when it passes the checks a fetched copy has to pass
-/// and [`trinity_stack::StackReader::load`] picks it over the bundled copy.
-/// An imported stack starts only from the copy [`import_stack_from_js`]
-/// stored there, and fails without one.
+/// and [`trinity_stack::StackReader::load`] picks it over the bundled copy. An
+/// imported stack starts only from the copy [`import_stack_from_js`] stored
+/// there, and fails without one.
 pub async fn stack_from_js(
 	runtime_config: &JsValue,
 	storage: Arc<dyn CoreStorage>,
@@ -69,16 +69,19 @@ pub async fn stack_from_js(
 }
 
 /// Imports the stack `stack.imported` links to, before a host first runs it.
-/// `stack` is `runtimeConfig.stack`. The host's `fetchStackDescriptor` fetches
-/// the descriptor and its core storage, the one its runtime takes, keeps it.
 ///
-/// Resolves to `{ kind: "bundled" }` for a link to the build's own stack or no
-/// link, storing nothing, and otherwise to `{ kind: "imported", prompt }`, with
-/// `prompt` from [`prompt_to_js`]. When the person declines a stack they never
-/// confirmed, the host deletes its storage, as
-/// [`StackImport`](crate::platform::StackImport) describes. Refuses what
-/// [`BuildConfig::import`] refuses in a browser, stores no record then, and
-/// rejects with what [`import_error`] gives.
+/// `stack` is `runtimeConfig.stack`. The host's `fetchStackDescriptor` fetches
+/// the descriptor, and `storage`, the core storage the host's runtime takes,
+/// keeps it.
+///
+/// Resolves to `{ kind: "imported", prompt }`, with `prompt` from
+/// [`prompt_to_js`]. A link to the build's own stack, or no link, resolves to
+/// `{ kind: "bundled" }` and stores nothing.
+/// [`StackImport`](crate::platform::StackImport) says what the host does when
+/// the person declines the stack.
+///
+/// Refuses what [`BuildConfig::import`] refuses in a browser, stores no record
+/// then, and rejects with what [`import_error`] gives.
 pub async fn import_stack_from_js(
 	storage: Arc<dyn CoreStorage>,
 	callbacks: &JsValue,

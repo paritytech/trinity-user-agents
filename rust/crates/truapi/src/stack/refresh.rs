@@ -41,9 +41,9 @@ const MAX_DESCRIPTOR_BYTES: u32 = 1024 * 1024;
 /// start.
 const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long the core waits for the stored record. A host whose storage never
-/// answers would otherwise keep the runtime from starting. Past this,
-/// [`StackRefresh::load`] and [`StackRefresh::import`] go on as if it stored
+/// How long the core waits for the stored record, so that a host whose storage
+/// never answers cannot keep the runtime from starting. Past this,
+/// [`StackRefresh::load`] and [`StackRefresh::import`] go on as if there were
 /// none, and a stack a person imported fails to import or open.
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -232,18 +232,18 @@ impl StackRefresh {
 		Ok(Self::running(source, records, timer, clock))
 	}
 
-	/// Opens a stack its build ships no copy of from the copy `records` holds,
-	/// which an import stored. Nothing is fetched before it starts. On native
-	/// the refresh refuses a newer copy that lacks a service the host's own
-	/// features need, as the import does. `app_ids` are the build's, and the
-	/// stack's chains and payment asset are kept under
+	/// Opens a stack its build ships no copy of from the copy in `records`.
+	///
+	/// An import stored that copy, and nothing is fetched before the stack
+	/// starts. On native the refresh refuses a newer copy that lacks a service
+	/// the host's own features need, as the import does. `app_ids` are the
+	/// build's, and the stack's chains and payment asset are kept under
 	/// [`AppIds::for_imports`] of them.
 	///
 	/// Fails with [`StackError::RecordUnreadable`] when the record cannot be
-	/// read, or is not read within a few seconds, with
-	/// [`StackError::NotImported`] when `records` holds no copy the core can
-	/// run, and as [`Self::import`] does for a stored copy that names a
-	/// reserved value.
+	/// read within a few seconds, with [`StackError::NotImported`] when
+	/// `records` holds no copy the core can run, and as [`Self::import`] does
+	/// for a stored copy that names a reserved value.
 	pub async fn open_imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,

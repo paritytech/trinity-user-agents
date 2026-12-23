@@ -14,11 +14,8 @@ use crate::chain_runtime::encode_hex;
 pub struct HostChain {
 	/// The chain's role in the descriptor, such as `People`.
 	pub role: String,
-	/// The id the host keeps the chain under, as [`AppIds::chain_id`] gives
-	/// it: the id the build config's `chainIds` gives the chain's role, such
-	/// as `release-people`, or else `<stack id>/<role>`, or for a stack a
-	/// person imported a file-safe `stack-<hex>` name made from the stack id
-	/// and the role.
+	/// The id the host keeps the chain under, such as `release-people`, as
+	/// [`AppIds::chain_id`] gives it.
 	pub chain_id: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],

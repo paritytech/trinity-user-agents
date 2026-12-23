@@ -187,9 +187,9 @@ fn parse_reads_the_policy_and_names_the_copy() {
 	);
 }
 
-/// A build accepts imports only when its config says so, so a production
-/// config that predates the field, or leaves it out, never runs a stack
-/// someone else's link names.
+/// A build accepts imports only when its config says so, so a production build
+/// whose config leaves the field out never runs a stack from someone else's
+/// link.
 #[test]
 fn parse_reads_imports_as_false_unless_set() {
 	let accepts = |imports: Option<bool>| {
@@ -220,9 +220,9 @@ fn imported_chain_ids_tell_the_stack_from_the_role() {
 }
 
 /// A link to the build's own stack opens it with no prompt in every build,
-/// release included: a signed stack is the same stack under its key at any
-/// URL, and an unsigned one is its URL. Any other stack is an import, which
-/// only a build that accepts imports runs.
+/// release included. A signed stack is the same stack under its key at any URL,
+/// and an unsigned one is its URL. Any other link is an import, which only a
+/// build that accepts imports runs.
 #[test]
 fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 	let build = |link: String, imports: bool| {

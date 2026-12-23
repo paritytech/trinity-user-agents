@@ -305,38 +305,49 @@ descriptor can declare any `id`, its source's included.
 
 At most one stack keeps its data without a name of its own: the one whose data
 the host already keeps that way, so nothing moves when the host starts offering
-other stacks. In a native app that is the one stack the app bundles. The app
-keeps each imported stack's data under the name `BundledStack::storage_name`
-gives, which is `stack_storage_name` of the stack's pointer and is `None` for the
-bundled stack. A browser host can bundle several stacks, and keys the storage of
-every other one, bundled or imported, by its pointer, as the
-[`@parity/truapi-host` README](../../../js/packages/truapi-host/README.md)
-describes. The CLI keeps each stack's state in a directory of its own named
-the same way, except that a built-in network keeps its own name, as its
-[README](../truapi-host-cli/README.md#state-directory) describes.
+other stacks. Every other stack's data goes under a name of its own:
+
+- In a native app the bundled stack is the one without a name.
+  `BundledStack::storage_name` returns `None` for it, and `stack_storage_name`
+  of the stack id for an imported stack.
+- A browser host can bundle several stacks. It puts a prefix on the storage keys
+  of each other stack, bundled or imported, as the
+  [`@parity/truapi-host` README](../../../js/packages/truapi-host/README.md)
+  describes.
+- The CLI gives every stack a directory. A built-in network's directory has the
+  network's name, and any other stack's has the name `stack_storage_name` gives,
+  as the [CLI README](../truapi-host-cli/README.md#state-directory) describes.
 
 #### Imported stacks
 
-A build whose config sets `imports` runs a stack a person picks from a link.
-`BundledStack` names the stack a host runs: the build config and bundled copy,
-and the `imported` link once the person picked one. Every native entry point
-takes that value, as does a browser runtime's `runtimeConfig.stack`. A link to
-the build's own stack, by its key or, unsigned, by its URL, runs the bundled
-stack in every build, with no import and no prompt. When an import answers
-`Bundled`, the host drops the link and runs the bundled stack on the bundled
-stack's storage. If it chose the storage by the link instead, the stack would
-start empty and the person would look signed out.
+A build whose config sets `imports` can also run a stack a person picks from a
+link. The host passes the core a `BundledStack`: the build config, the bundled
+copy and, once the person picked a stack, its link in `imported`. Every native
+entry point takes that value, and a browser runtime takes it as
+`runtimeConfig.stack`.
 
-An imported stack has no bundled copy, so the host imports it before it first
-runs it: `import_stack` on native, `importStack` in the browser bundle. The
-import fetches the descriptor through the host's fetch, checks it, stores the
-first copy in that stack's own storage and returns the facts the confirmation
-prompt shows. It refuses a stack in a build that does not accept imports, one
-that names a reserved value, one past its `expiresAt`, and on native one the
-app could not launch on. A refused import stores no record. The import also
-fails when the stack's storage cannot be read, since it may hold the copy that
-pinned the stack, and when the copy it fetched is not stored, since a later
-start may then find no copy to open. `StackImportError` names each case, and the
+A link to the build's own stack runs the bundled stack in every build, with no
+import and no prompt. A signed link names that stack by its key, an unsigned one
+by its URL. When an import answers `Bundled`, the host drops the link and uses
+the bundled stack's storage. Storage chosen by the link would be empty, and the
+person would look signed out.
+
+The host imports a stack before it first runs it, with `import_stack` on native
+and `importStack` in the browser bundle. The core fetches the descriptor through
+the host, checks it, stores it in that stack's own storage and returns what the
+confirmation prompt shows. The import fails when:
+
+- the build does not accept imports;
+- the descriptor cannot be fetched;
+- the core cannot run the stack, for example because it names a reserved value;
+- the stack is past its `expiresAt` or, on native, lacks a service the app
+  needs;
+- the stack's storage cannot be read, since it may hold the copy that pinned the
+  stack;
+- the fetched copy cannot be stored, since a later start may then find no copy
+  to open.
+
+A refused import stores no record. `StackImportError` names each case, and the
 browser's `kind` follows it.
 
 The host keeps the prompt's `name` with the link, to show the stack by later.
@@ -347,63 +358,68 @@ Rust host reads `Stack::name`, which is cleaned as the prompt's is.
 A host pairs on an imported stack under the link it was imported by, as
 [Inter-host SSO](#inter-host-sso) describes.
 
-An import cannot tell a host whether the person already uses the stack:
-importing it again gives the same prompt. The host therefore remembers which
-stacks the person confirmed. When they decline one they never confirmed, it
-deletes that stack's storage, in which a native import has already created a
-core database. When they decline one they confirmed before, it keeps the
-storage, or they would lose what they did on that stack.
+Importing a stack again gives the same prompt, so the host has to remember which
+stacks the person confirmed. When they decline a stack they never confirmed, the
+host deletes its storage, where a native import has already created a core
+database. When they decline one they confirmed before, the host keeps the
+storage, which holds what they did on that stack.
 
-Importing a stack again starts from its stored copy. If the import would refuse
-that copy, because it expired or, on native, lacks a service the app needs, the
-core first fetches the descriptor again. A newer copy it accepts replaces the
-stored one. If the import refuses the newer copy too, it fails with what is
-wrong with that one, and if it gets no newer copy, with what is wrong with the
-stored one. Either way the stored copy stays as it was. A host that shows
-`Expired` can therefore offer to try again.
+An import uses the stored copy when there is one the core can run. If that copy
+expired or, on native, lacks a service the app needs, the core fetches the
+descriptor again, and a newer copy that passes replaces the stored one.
+Otherwise the stored copy stays. The import then fails with what is wrong with
+the newer copy when that one is expired or lacks a service too, and with what is
+wrong with the stored copy when it got no newer copy the core takes. A host that
+shows `Expired` can therefore offer to try again.
 
 Trying again does not help when the publisher moved the stack to another TLD.
-The stored copy pins the TLD, because accounts derive under it, so the core
-takes no copy on another one. Only deleting the stack's storage and importing it
-again gets the new copy, and that loses what the person did on the stack.
+Accounts derive under the TLD, so the stored copy pins it and the core refuses a
+copy on another one. The only way to the new copy is to delete the stack's
+storage and import the stack again, which loses what the person did on it.
 
-Later starts open the stored copy and never fetch before they start. A stack
-past its `expiresAt` still opens, so the person can finish or switch. A native
-start tells apart what the host does next: `NotImported` means import the stack
-again, `ImportsNotAccepted` means this build runs only its bundled stack, and
-`DatabaseUnavailable` means the stored copy could not be read, which says
-nothing about whether the stack was imported. `launch_services` can also fail
-with `Invalid`, for instance when an app update needs a service the stored copy
-lacks. The host then imports the stack again, which fetches a newer copy, or
-runs the bundled stack. The refresh keeps the copy current under the rules every
-stack follows.
+Later starts open the stored copy without a fetch. A stack past its `expiresAt`
+still opens, so the person can finish or switch. When a native start fails, the
+error tells the host what to do:
 
-An imported stack never uses reserved values. The build config's `chainIds` name
-the bundled stack's chains, so an imported stack does not use them. Its chains
-are kept under `stack_storage_name` of its stack id, a NUL and the role, which is
-safe in a file name even though an unsigned stack's id is its URL. Its payment
-asset is kept on those chains under the config's `paymentAssetIds`, as the
-bundled stack's is on its own. [stack/import.rs](src/stack/import.rs) holds these
-rules.
+- `NotImported`: import the stack again.
+- `ImportsNotAccepted`: run the bundled stack, since this build runs no other.
+- `DatabaseUnavailable`: the stored copy could not be read, which does not say
+  whether the stack was imported.
+- `Invalid` from `launch_services`, for instance after an app update that needs
+  a service the stored copy lacks: import the stack again to fetch a newer copy,
+  or run the bundled stack.
+
+While the stack runs, the core keeps the copy current as
+[Descriptor refresh](#descriptor-refresh) describes.
+
+An imported stack may not name a reserved value, even in a build whose own stack
+may. The config's `chainIds` name the bundled stack's chains, so an imported
+stack's chains get ids of their own: `stack_storage_name` of the stack id, a NUL
+and the role. Such an id is safe in a file name, which the stack id of an
+unsigned stack is not, since it is a URL. The payment asset keeps the `assetId`
+the config's `paymentAssetIds` gives it. The import is in
+[stack/import.rs](src/stack/import.rs) and the ids are in
+[stack/build_config.rs](src/stack/build_config.rs).
 
 The core trusts the products `peopl`, `dim2` and `stash` on an imported stack
-too, so that a test stack behaves like the real one. The stack's publisher
-decides through its dotNS what those products are. They get every permission and
-other products' accounts without a prompt, though a device permission still
-needs the OS grant, and they sign with product accounts without a review. A
-build that accepts imports should therefore never hold a production seed.
+too, so that a test stack behaves like the real one. They get every permission
+and other products' accounts without a prompt, and sign with product accounts
+without a review. A device permission still needs the OS grant. The stack's
+publisher decides through its dotNS what these products are, so a build that
+accepts imports should never hold a production seed.
 
 #### Descriptor refresh
 
 The core starts from the bundled descriptor or the last one it verified,
 whichever has the higher `sequence`. The bundled descriptor has to be one the
-core can run under the build's policy even when the stored one is newer, so a
-build that refuses its own bundle fails to start its bundled stack on every
-device, not only on fresh installs, and refuses every import. Starting a stack
-the person already imported does not read the bundled copy. The core never
-waits on the network to start,
-and waits a few seconds at most for the stored copy before it starts from the
-bundled one.
+core can run under the build's policy even when the stored one is newer. A build
+that refuses its own bundle can neither start its bundled stack nor import
+another, on any device and not only on fresh installs. A stack the person
+already imported still starts, since that start does not read the bundled copy.
+
+The core never waits on the network to start. It waits a few seconds at most for
+the stored copy, then starts from the bundled one. An imported stack has no
+bundled copy, so its start fails instead.
 
 The core has no HTTP client. A native host installs `NativeStackCallbacks` with
 `set_stack_callbacks` to send the `GET` and receive the stack's `StackStatus`,
@@ -434,9 +450,9 @@ would refuse is ignored until the next one the core takes replaces it, whatever
 its `sequence`. After a refused or failed fetch, `last_refresh` reports that
 fetch even if writing the record fails.
 
-On a stack a native host imported, the refresh also refuses a descriptor that
-lacks a service the app launches with, as the import does. No bundled copy
-fills the gap there, so the next start would fail.
+For a stack a native host imported, the refresh also refuses a descriptor that
+lacks a service the app needs, as the import does. There is no bundled copy to
+fill the gap, so the next start would fail.
 
 On a stack whose build allows it reserved values the core pins more of the
 bundled copy, as `ReservedValuesPolicy` in [`src/stack.rs`](src/stack.rs)

@@ -168,11 +168,10 @@ export interface WasmModuleShape {
   };
   setLogLevel?: (level: string) => void;
   /**
-   * Import the stack `stack.imported` links to, before a runtime first runs
-   * it. `callbacks` are the callbacks a runtime takes: their core storage
-   * keeps the first copy and their `fetchStackDescriptor` fetches it. Rejects
-   * with a `StackImportError`, storing no record. Optional because a bundle
-   * built before it lacks it.
+   * Import the stack `stack.imported` links to, before a runtime first runs it.
+   * `callbacks` are the callbacks a runtime takes: `fetchStackDescriptor`
+   * fetches the descriptor and core storage keeps it. Rejects with a
+   * `StackImportError`. Optional because a bundle built before it lacks it.
    */
   importStack?: (
     callbacks: unknown,

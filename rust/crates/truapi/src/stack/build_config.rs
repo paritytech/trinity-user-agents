@@ -1,8 +1,5 @@
-//! Host build configs: the stack a host build runs, the build's policy on
-//! reserved values, whether it accepts imported stacks and the ids its apps
-//! keep the stack's chains and payment asset under, in a `*.build.json` file
-//! with the stack's descriptor copy beside it.
-//! [`BuildConfig::parse`] reads one.
+//! Host build configs: `*.build.json` files, each beside its stack's descriptor
+//! copy. [`BuildConfig::parse`] reads one.
 
 use std::collections::BTreeMap;
 
@@ -14,10 +11,12 @@ use super::{ReservedValuesPolicy, StackError, stack_storage_name};
 /// The format version this core reads.
 const VERSION: u32 = 1;
 
-/// A host build config: the stack the build runs, by its link and the file
-/// name of its descriptor copy, the build's policy on reserved values,
-/// whether it accepts imported stacks, and the [`AppIds`] its apps keep the
-/// stack's chains and payment asset under.
+/// A host build config.
+///
+/// It holds the stack the build runs, by its link and the file name of its
+/// descriptor copy, the build's policy on reserved values, whether it accepts
+/// imported stacks, and the [`AppIds`] its apps keep the stack's chains and
+/// payment asset under.
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -39,8 +38,8 @@ pub struct BuildConfig {
 pub struct AppIds {
 	chains: BTreeMap<String, String>,
 	payment_asset: BTreeMap<String, u32>,
-	/// Whether the stack is one a person imported, whose chains
-	/// [`Self::chain_id`] keeps under names safe in a file name.
+	/// Whether a person imported the stack. [`Self::chain_id`] then gives its
+	/// chains names that are safe in a file name.
 	imported: bool,
 }
 
@@ -77,20 +76,22 @@ impl AppIds {
 
 	/// These ids, for a stack a person imported.
 	///
-	/// The payment asset keeps the ids [`Self::payment_asset`] gives. No chain
-	/// is listed, so none shares an id with the bundled stack's, and every
-	/// chain's id is safe as a file name, since an unsigned stack's id is its
-	/// URL. The apps put chain ids into file names.
+	/// The payment asset keeps its ids. The chains lose theirs, which name the
+	/// bundled stack's chains, and [`Self::chain_id`] gives each a name that is
+	/// safe in a file name. The apps put chain ids into file names, and an
+	/// unsigned stack's id is a URL.
 	#[must_use]
 	pub fn for_imports(&self) -> Self {
 		Self { chains: BTreeMap::new(), payment_asset: self.payment_asset.clone(), imported: true }
 	}
 
-	/// The id the chain in `role` of the stack `stack_id` is kept under: the
-	/// one [`Self::chains`] gives the role, or else `<stack id>/<role>`. For a
-	/// stack a person imported it is the [`stack_storage_name`] of the stack
-	/// id, a NUL and the role. A stack id is a key or a normalised URL and
-	/// never holds a NUL, so no two roles or imported stacks share one.
+	/// The id the apps keep the chain in `role` of the stack `stack_id` under.
+	///
+	/// It is the one [`Self::chains`] gives the role, or else
+	/// `<stack id>/<role>`. For a stack a person imported it is the
+	/// [`stack_storage_name`] of the stack id, a NUL and the role. A stack id
+	/// is a key or a normalised URL and never holds a NUL, so no two roles or
+	/// imported stacks share an id.
 	pub fn chain_id(&self, stack_id: &str, role: &str) -> String {
 		if let Some(listed) = self.chains.get(role) {
 			return listed.clone();
@@ -257,13 +258,11 @@ impl BuildConfig {
 		&self.reserved_values
 	}
 
-	/// The pointer of the imported stack a host runs when `link` is the one it
-	/// was given.
+	/// The pointer of the stack `link` imports, `None` for the build's own.
 	///
-	/// `None` when it runs the build's own stack: with no `link`, or with one
-	/// that names that stack by its key or, for an unsigned stack, by its URL.
-	/// Such a link opens the bundled stack in every build, whether or not it
-	/// accepts imports.
+	/// `None` without a `link` too. A link names the build's own stack by its
+	/// key or, for an unsigned stack, by its URL, and opens it in every build,
+	/// whether or not that build accepts imports.
 	///
 	/// Fails with [`StackError::Pointer`] when `link` is not a stack link, and
 	/// with [`StackError::ImportsNotAccepted`] when it names another stack and
@@ -276,10 +275,10 @@ impl BuildConfig {
 		Ok(pointer)
 	}
 
-	/// [`Self::imported_pointer`], whether or not the build accepts imports,
-	/// for a host that looks for the data it kept for the stack.
+	/// [`Self::imported_pointer`], whether or not the build accepts imports.
 	///
-	/// Fails with [`StackError::Pointer`] when `link` is not a stack link.
+	/// For a host that looks for the data it kept for the stack. Fails with
+	/// [`StackError::Pointer`] when `link` is not a stack link.
 	pub fn other_stack_pointer(&self, link: Option<&str>) -> Result<Option<Pointer>, StackError> {
 		let Some(link) = link else { return Ok(None) };
 		let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;

@@ -5490,9 +5490,9 @@ fn bundled_test_stack() -> BundledStack {
 	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
 }
 
-/// [`bundled_test_stack`] in a build whose config sets `imports`, keeps People
-/// under `nightly-people` and the payment asset under 65 there, running the
-/// stack at `imported` when given.
+/// [`bundled_test_stack`] running the stack at `imported` when given, in a
+/// build whose config sets `imports` to `accepts_imports`. The config keeps
+/// People under `nightly-people` and the payment asset under 65 there.
 fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
 	let bundled = bundled_test_stack();
 	let mut config: serde_json::Value =
@@ -5538,13 +5538,13 @@ fn import_served(
 	))
 }
 
-/// A link a person scans decides what the host runs. A link to the build's
-/// own stack opens it in any build, with no prompt and nothing stored. Any
-/// other stack runs only in a build that accepts imports and only once the
-/// person confirmed what the prompt says, so the core gives the prompt's
-/// facts. A stack the app could not launch on, or one past its `expiresAt`,
-/// is refused before it is offered, and leaves no record a later start
-/// could open. A signed stack imports under its own key.
+/// A link a person scans decides what the host runs. A link to the build's own
+/// stack opens it in any build, with no prompt and nothing stored. Any other
+/// stack runs only in a build that accepts imports, and only once the person
+/// confirmed what the prompt says, so the core gives the prompt's facts. A
+/// stack the app could not launch on, or one past its `expiresAt`, is refused
+/// before it is offered, and leaves no record a later start could open. A
+/// signed stack imports under its own key.
 #[test]
 fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	use crate::platform::StackImportPrompt;
@@ -5617,15 +5617,18 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	);
 }
 
-/// Once imported, the stack is the one every entry point a host calls with
-/// the same value runs: the runtime, the launch services, the chain ids, the
-/// opened stack and the storage the host keeps it in. Its chain ids come from
-/// its own stack id, so the apps never keep its chains under the bundled
-/// stack's ids, and are safe as file names, since an unsigned stack's id is
-/// a URL. An opened stack needs the database the import stored it in. The
-/// storage name depends on the link alone, so a host can still find the
-/// storage to delete once its build stops accepting imports. A start then
-/// fails on that alone, so the host knows to run its bundled stack.
+/// Every entry point a host calls with an imported stack runs that stack: the
+/// runtime, the launch services, the chain ids, the opened stack and the
+/// storage name.
+///
+/// The chain ids come from the stack's own id, so the apps never keep its
+/// chains under the bundled stack's ids. They are safe as file names, since an
+/// unsigned stack's id is a URL. An opened stack needs the database the import
+/// stored it in.
+///
+/// The storage name depends on the link alone, so a build that stopped
+/// accepting imports can still find the storage to delete. A start in that
+/// build fails on that alone, so the host knows to run its bundled stack.
 #[test]
 fn an_imported_stack_is_what_every_entry_point_runs() {
 	let mut descriptor = importable_descriptor("testnet");
@@ -5699,9 +5702,8 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 }
 
 /// An app opens its wallet and pays only with the stack's payment asset. An
-/// imported stack names its own, and the app keeps it under the id its build
-/// config gives, on that stack's chains, so it never mixes with the bundled
-/// stack's.
+/// imported stack names its own. The app keeps it on that stack's chains, under
+/// the id its build config gives, so it never mixes with the bundled stack's.
 #[test]
 fn an_imported_stack_pays_in_its_own_asset() {
 	use crate::platform::PaymentAsset;
@@ -5732,10 +5734,10 @@ fn an_imported_stack_pays_in_its_own_asset() {
 	);
 }
 
-/// A record the core database cannot read says nothing about whether the
-/// person imported the stack, so a host is told the database failed, not
-/// that the stack needs importing again. A broken build is the host's fault,
-/// not the stack's, so an import there is invalid rather than refused.
+/// A record the core database cannot read does not say whether the person
+/// imported the stack. The host is therefore told that the database failed, and
+/// does not ask for another import. A broken build is the host's fault, so an
+/// import there is invalid rather than refused.
 #[test]
 fn a_host_tells_a_broken_database_or_build_from_a_stack_to_import() {
 	let unreadable = crate::platform::StackError::RecordUnreadable { reason: "corrupt".to_owned() };
