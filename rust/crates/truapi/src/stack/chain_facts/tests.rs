@@ -21,11 +21,11 @@ fn nightly(cache_key: &str) -> StackServices {
 }
 
 /// The host pays in the copy on People, which it finds under the asset's
-/// location there, and the core never saw either value before it read the
-/// chains. A host that got facts of chains that have since restarted would
-/// pay in an asset that is gone, so those count as none.
+/// location there, and the core never saw either value before it read Asset
+/// Hub. A host that got facts of chains that have since restarted would pay in
+/// an asset that is gone, so those count as none.
 #[test]
-fn the_payment_asset_is_described_on_both_chains_once_the_running_chains_were_read() {
+fn the_payment_asset_is_described_where_it_is_paid_in_once_its_running_chain_was_read() {
 	let db = open_memory_core_db();
 	let services = nightly("first");
 	let facts = |services: &StackServices| {
@@ -33,34 +33,21 @@ fn the_payment_asset_is_described_on_both_chains_once_the_running_chains_were_re
 	};
 	let before_any_read = facts(&services);
 	let token = Token::try_new("pUSD".to_owned(), 6).expect("pUSD is within a token's limits");
-	let read = PaymentAssetFacts {
-		pallet_index: 50,
-		token: token.clone(),
-		sufficient_where_issued: true,
-		sufficient_where_paid: false,
-	};
-	let chains = PaymentAssetChains::of(&services).expect("the services name a payment asset");
-	block_on(chains.store_facts(&db, Some(read))).expect("the facts are kept");
+	let read = PaymentAssetFacts { pallet_index: 50, token: token.clone() };
+	let issued = IssuedPaymentAsset::of(&services).expect("the services name a payment asset");
+	block_on(issued.store_facts(&db, Some(read))).expect("the facts are kept");
 
-	let pusd = |asset_id: u32, key: &str, is_sufficient: bool| ChainFacts {
+	let pusd = ChainFacts {
 		payment_asset: Some(HeldAsset {
-			asset_id,
-			token: token.clone(),
+			asset_id: 1,
+			token,
 			pallet: "Assets".to_owned(),
-			key: key.to_owned(),
-			is_sufficient,
+			key: "0x010300711704320576c8eb0b".to_owned(),
 		}),
 	};
 	assert_eq!(
 		[before_any_read, facts(&services), facts(&nightly("restarted"))],
-		[
-			HashMap::new(),
-			HashMap::from([
-				("nightly-ah".to_owned(), pusd(3, "50000413", true)),
-				("nightly-people".to_owned(), pusd(1, "0x010300711704320576c8eb0b", false)),
-			]),
-			HashMap::new(),
-		]
+		[HashMap::new(), HashMap::from([("nightly-people".to_owned(), pusd)]), HashMap::new(),]
 	);
 }
 

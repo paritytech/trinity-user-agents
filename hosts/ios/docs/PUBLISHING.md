@@ -177,7 +177,7 @@ Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id, apart from the payment asset, which "Chain ids per environment" below describes. A stack chain with no entry has its role as its name, no other assets and address prefix 42. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id, apart from the payment asset, which "Chain ids per environment" below describes. A stack chain with no entry, or with one the app cannot read, has its role as its name, no other assets and address prefix 42. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
@@ -224,11 +224,11 @@ The core takes these ids from the `chainIds` of the build config each environmen
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
 People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`). Asset Hub's `3` and People's main asset are the stack's
-payment asset, and the core takes those two ids from the `paymentAssetIds` of the
-same build configs. Once the core has read the asset from the chains, its symbol,
-decimals, pallet and id there replace what both entries say of it, and an entry
-without the asset gets it. Its name, icon and `priceId` stay the entry's.
+(`65` in `UNSTABLE`). People's main asset is the stack's payment asset, and the
+core takes its id from the `paymentAssetIds` of the same build configs. Once the
+core has read the asset from Asset Hub, its symbol, decimals, pallet and id on
+People replace what the People entry says of it, and an entry without the asset
+gets it. Its name, icon and `priceId` stay the entry's.
 
 ---
 
@@ -246,8 +246,8 @@ build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nigh
 Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
 `truapi-host stack verify --config stacks/release.build.json` before it builds, so a copy that expired after the last
-refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
-without the check. A fork's pipeline needs the same step with its own config.
+refresh fails the run. When the installed `truapi-host` cannot check a build config, or is too old to know one of its
+fields, the pipeline warns and builds without the check. A fork's pipeline needs the same step with its own config.
 
 Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
 TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The

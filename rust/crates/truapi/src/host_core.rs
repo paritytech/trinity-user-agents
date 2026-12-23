@@ -1147,8 +1147,8 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// Starts reading the facts of the payment asset of `services`, the
-	/// services the host launched with, from its chains into the core
-	/// database. The read tries again until it has the facts or a failure
+	/// services the host launched with, from the chain that issues it into the
+	/// core database. The read tries again until it has the facts or a failure
 	/// that is permanent, and calls `changed` from its task when that changes
 	/// the facts [`StackServices::chain_facts`] gives.
 	///
@@ -1164,10 +1164,10 @@ impl HostRuntime<SigningHost> {
 		services: &crate::platform::StackServices,
 		changed: impl FnOnce() + Send + 'static,
 	) -> Option<crate::BackgroundTask> {
-		let chains = crate::stack::PaymentAssetChains::of(services)?;
+		let asset = crate::stack::IssuedPaymentAsset::of(services)?;
 		let db = self.services.core_db().ok()?;
 		let reads = crate::stack::PaymentAssetReads { chain: self.services.chain.clone(), db };
-		Some(self.services.spawner.create_task(reads.run(chains, changed)))
+		Some(self.services.spawner.create_task(reads.run(asset, changed)))
 	}
 
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait

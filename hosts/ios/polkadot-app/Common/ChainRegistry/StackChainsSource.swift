@@ -8,40 +8,41 @@ protocol StackChainsSourceProtocol: AnyObject {
 }
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
-/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core read from
-/// the chain itself, such as the payment asset, replaces what the entry says of it.
+/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of the
+/// chain, such as the payment asset, replaces what the entry says of it.
 final class StackChainsSource: StackChainsSourceProtocol {
     // The facade holds the chain registry that holds this source.
     private unowned let remoteConfig: RemoteConfigManaging
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
     private let chainCaches: StackChainCachesProtocol
+    private let logger: LoggerProtocol
 
     /// `chainFacts` gives what the core read from the stack's chains, by chain id.
     init(
         remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
         chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
-        chainCaches: StackChainCachesProtocol
+        chainCaches: StackChainCachesProtocol,
+        logger: LoggerProtocol
     ) {
         self.remoteConfig = remoteConfig
         self.launchServices = launchServices
         self.chainFacts = chainFacts
         self.chainCaches = chainCaches
+        self.logger = logger
     }
 
     func chains() async throws -> [RemoteChainModel] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
-        let entries = try JSONDecoder().decode([RemoteChainModel].self, from: remoteConfig.syncedChainConfig())
+        let entries = try readableEntries()
         let facts = try chainFacts(services)
         let chains = services.chains.map { chain in
-            services.remoteChain(
-                chain,
-                lookingLike: entries.first { $0.chainId == chain.chainId },
-                describedBy: facts[chain.chainId]
-            )
+            let entry = entries.first { $0.chainId == chain.chainId }
+            warnIfEntryIsOfAnotherChain(entry, than: chain)
+            return services.remoteChain(chain, lookingLike: entry, describedBy: facts[chain.chainId])
         }
 
         // The sync keeps the chains it has when this read fails, so drop the caches only once the chains are read, and
@@ -49,10 +50,45 @@ final class StackChainsSource: StackChainsSourceProtocol {
         try await chainCaches.dropCaches(ofChainsIn: services.chains)
         return chains
     }
+
+    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, which leaves only its
+    /// own chain without looks.
+    private func readableEntries() throws -> [RemoteChainModel] {
+        let entries = try JSONDecoder().decode([ChainEntry].self, from: remoteConfig.syncedChainConfig())
+        return entries.compactMap { entry in
+            switch entry.chain {
+            case let .success(chain):
+                return chain
+            case let .failure(error):
+                logger.warning("[ChainSync] Skipping an entry of Remote Config's chain list: \(error)")
+                return nil
+            }
+        }
+    }
+
+    /// Only a warning, because after a testnet wipe the entry still has the old genesis hash and its looks are right.
+    private func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
+        let stackGenesis = chain.genesisHash.toHex()
+        guard let entryGenesis = entry?.genesisHash, entryGenesis != stackGenesis else {
+            return
+        }
+        logger.warning(
+            "[ChainSync] Remote Config's \(chain.chainId) has genesis \(entryGenesis), the stack's has \(stackGenesis)"
+        )
+    }
 }
 
 enum StackChainsSourceError: Error {
     case noStackServices
+}
+
+/// An entry of Remote Config's chain list, or why the app cannot read it.
+private struct ChainEntry: Decodable {
+    let chain: Result<RemoteChainModel, Error>
+
+    init(from decoder: Decoder) {
+        chain = Result { try RemoteChainModel(from: decoder) }
+    }
 }
 
 private extension StackServices {
@@ -93,7 +129,7 @@ private extension StackServices {
 }
 
 private extension [RemoteAssetModel] {
-    /// These assets, with `asset` as the chain that holds it describes it. It is added when it is not among them.
+    /// These assets, with `asset` as the core describes it. It is added when it is not among them.
     func describing(_ asset: HeldAsset?) -> [RemoteAssetModel] {
         guard let asset else {
             return self

@@ -79,9 +79,8 @@ fn test_stacks_build_configs() {
 	let chain_ids = |ids: [(&str, &str); 4]| -> BTreeMap<String, String> {
 		ids.into_iter().map(|(role, id)| (role.to_owned(), id.to_owned())).collect()
 	};
-	let payment_asset_ids = |people: u32| -> BTreeMap<String, u32> {
-		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), people)])
-	};
+	let payment_asset_ids =
+		|people: u32| -> BTreeMap<String, u32> { BTreeMap::from([("People".to_owned(), people)]) };
 	let expected = [
 		(
 			"nightly.build.json",
@@ -130,9 +129,9 @@ fn test_stacks_build_configs() {
 /// copy, so a testnet would no longer follow a wipe. A role in `chainIds` or
 /// `paymentAssetIds` that the copy has no chain for is refused as well, since
 /// the chain it meant would lose the id the app keeps its data or the
-/// payment asset under. Payment asset ids that leave out one of the asset's
-/// two chains are refused too: the core would then give the app no payment
-/// asset at all. Each refused case changes one thing in a config that passes.
+/// payment asset under. Payment asset ids without one for the chain that runs
+/// Coinage are refused too: the core would then give the app no payment asset
+/// at all. Each refused case changes one thing in a config that passes.
 #[test]
 fn check_refuses_a_config_a_build_should_not_ship() {
 	let starts =
@@ -192,15 +191,15 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 		),
 		(
 			"nightly with payment asset ids",
-			starts(with("paymentAssetIds", json!({ "AssetHub": 3, "People": 1 })), PASEO_NEXT_V2),
+			starts(with("paymentAssetIds", json!({ "People": 1 })), PASEO_NEXT_V2),
 		),
 		(
 			"nightly with a misspelt payment asset role",
 			starts(with("paymentAssetIds", json!({ "people": 1 })), PASEO_NEXT_V2),
 		),
 		(
-			"nightly with one payment asset role",
-			starts(with("paymentAssetIds", json!({ "People": 1 })), PASEO_NEXT_V2),
+			"nightly with a payment asset id only where it is issued",
+			starts(with("paymentAssetIds", json!({ "AssetHub": 3 })), PASEO_NEXT_V2),
 		),
 	];
 
@@ -219,7 +218,7 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 			("nightly with a misspelt role", false),
 			("nightly with payment asset ids", true),
 			("nightly with a misspelt payment asset role", false),
-			("nightly with one payment asset role", false),
+			("nightly with a payment asset id only where it is issued", false),
 		]
 	);
 }
