@@ -9,6 +9,7 @@ import io.mockk.mockkObject
 import io.mockk.slot
 import io.mockk.unmockkObject
 import io.mockk.verify
+import io.mockk.verifyOrder
 import io.parity.truapi.LightClient
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
@@ -17,6 +18,7 @@ import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -30,6 +32,7 @@ import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
@@ -43,6 +46,11 @@ class TrUAPIHostRuntimeProviderTest {
     private val callbacks = slot<HostCallbacks>()
     private val runtimeConfig = slot<HostRuntimeConfig>()
     private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
+    private val installationStatus = MutableStateFlow<InstallationStatus>(InstallationStatus.Active)
+    private val installationStatuses = mockk<CoreInstallationStatuses> {
+        coEvery { current() } answers { installationStatus.value }
+        every { observe() } returns installationStatus
+    }
 
     @Before
     fun captureRuntimeConfig() {
@@ -105,6 +113,32 @@ class TrUAPIHostRuntimeProviderTest {
         return Json.parseToJsonElement(payload.decodeToString()).jsonObject.getValue("tld").jsonPrimitive.content
     }
 
+    // The core plans a new scan for NFTs only if it knows from the start that another phone is active.
+    @Test
+    fun `starts the core with the current installation status`() = runTest {
+        installationStatus.value = InstallationStatus.Inactive(active = null)
+
+        provider().runtime().getOrThrow()
+
+        assertEquals(InstallationStatus.Inactive(active = null), runtimeConfig.captured.installationStatus)
+    }
+
+    // Purse calls would stay open during a transfer, or closed after a failed one.
+    @Test
+    fun `reports each change of the installation status to the core`() = runTest {
+        provider().runtime().getOrThrow()
+
+        installationStatus.value = InstallationStatus.HandingOver
+        runCurrent()
+        installationStatus.value = InstallationStatus.Active
+        runCurrent()
+
+        verifyOrder {
+            nativeRuntime.notifyInstallationStatusChanged(InstallationStatus.HandingOver)
+            nativeRuntime.notifyInstallationStatusChanged(InstallationStatus.Active)
+        }
+    }
+
     private fun TestScope.provider(
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
     ) = TrUAPIHostRuntimeProvider(
@@ -123,6 +157,7 @@ class TrUAPIHostRuntimeProviderTest {
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),
         installations = mockk(),
+        installationStatuses = installationStatuses,
         extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
