@@ -210,6 +210,17 @@ fetch each time the app returns to the foreground, and the bridge writes each
 `StackStatus` to the app's log. That line stays on the device, since a failed
 fetch names what the device could not reach.
 
+The app's dotNS TLD is the bundled stack's: `BundledStackTldProvider`, which
+`ProductsModule` binds as the `DotNsTldProvider`, reads it from the
+`networkSuffix()` of the `Stack` it opens, the TLD's bytes, and reads no chain.
+It opens the stack, which loads the core, on the first read rather than when
+the app builds its initializers on the main thread at start, and `getTld()`
+opens it on the IO dispatcher, since those initializers read the TLD from
+coroutines on the main thread. The core refuses any copy of the stack that
+changes the TLD, so it stays the same for as long as the build is installed,
+and the wallet derives its reserved identities under the TLD the core runs. A
+build whose stack does not open has no TLD.
+
 ### Chain agreement
 
 `featureSupported(Chain)` and `chainConnect` both answer from one
