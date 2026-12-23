@@ -79,12 +79,17 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Whether at least one surface shows this renderer in a window.
     var isInWindow: Bool { surfacesInWindow > 0 }
 
+    /// The textures the renderer holds while its node is out of every window.
+    var keptTextures: [MTLTexture] {
+        [base, noise].compactMap { $0 } + compiled.flatMap(\.images.values)
+    }
+
     /// Redraws the surface for a new touch area, a dropped one or a new sample.
     func markTouchChanged() {
         drawRevision += 1
     }
 
-    /// `images` holds every image argument of `layers`, loaded and checked.
+    /// `images` holds the texture of every image argument of `layers`.
     init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
         self.layers = layers
         self.noiseSeed = noiseSeed
@@ -98,10 +103,10 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         }).count
     }
 
-    /// Uploads the images and compiles the layers, and runs only once because success releases the decoded images.
+    /// Compiles the layers, and runs only once because success hands them the images.
     public func prepare(context: GPUContextProtocol) async throws {
         let layers = layers
-        let layerTextures = try images.uploadedTextures(context: context)
+        let layerTextures = images
         try await context.prepareBaseConversion()
         let compilations = await withTaskGroup(of: LayerCompilation.self) { group in
             for (index, layer) in layers.enumerated() {

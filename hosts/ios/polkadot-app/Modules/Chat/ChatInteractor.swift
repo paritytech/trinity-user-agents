@@ -1,4 +1,5 @@
 import Coinage
+import Materials
 import UIKit
 import os
 import Operation_iOS
@@ -31,6 +32,8 @@ final class ChatInteractor {
     private let isPeerLeft = OSAllocatedUnfairLock(initialState: false)
 
     private let notificationsCleaner: any PushNotificationsCleaning
+    /// Lets the chat's cards keep their pixels while scrolled away. Closing the chat frees them.
+    private let recentPixels: MaterialsRecentPixelsSession
 
     private weak var foregroundVisibilityReporter: PushForegroundVisibilityReporting?
 
@@ -42,7 +45,8 @@ final class ChatInteractor {
         permissionsService: CallPermissionsServicing = CallPermissionsService(),
         logger: LoggerProtocol = Logger.shared,
         foregroundVisibilityReporter: PushForegroundVisibilityReporting?,
-        notificationsCleaner: any PushNotificationsCleaning
+        notificationsCleaner: any PushNotificationsCleaning,
+        recentPixels: MaterialsRecentPixelsSession
     ) {
         self.chatId = chatId
         self.engine = engine
@@ -52,6 +56,7 @@ final class ChatInteractor {
         self.logger = logger
         self.foregroundVisibilityReporter = foregroundVisibilityReporter
         self.notificationsCleaner = notificationsCleaner
+        self.recentPixels = recentPixels
         reactionToggles.start { [weak self] toggle in
             await self?.performReactionToggle(messageId: toggle.messageId, emoji: toggle.emoji)
         }

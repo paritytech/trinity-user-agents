@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import GPURendering
 import IssueMonitoring
+import Metal
 import Observation
 import QuartzCore
 import SDKLogger
@@ -25,6 +26,7 @@ public final class MaterialsFace {
     private let context: RenderContext
     private let resolver: MaterialsResolving
     private let imageLoader: MaterialImageLoaderProtocol
+    private let imageCache: MaterialImageCache
     private let noiseCache: MaterialNoiseCache
     private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
@@ -45,6 +47,7 @@ public final class MaterialsFace {
         resolver: MaterialsResolving,
         gpuContext: GPUContextProtocol,
         imageLoader: MaterialImageLoaderProtocol,
+        imageCache: MaterialImageCache = .shared,
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
         recorder: any HostEventRecording = NoopHostEventRecorder(),
@@ -58,6 +61,7 @@ public final class MaterialsFace {
         self.resolver = resolver
         self.gpuContext = gpuContext
         self.imageLoader = imageLoader
+        self.imageCache = imageCache
         self.noiseCache = noiseCache
         self.logger = logger
         self.recorder = recorder
@@ -100,6 +104,10 @@ public final class MaterialsFace {
         pixelHolds += 1
         prepared.keys.forEach(startPreparing)
         return MaterialsPixelHold(face: self)
+    }
+
+    fileprivate var keptTextures: [MTLTexture] {
+        prepared.values.compactMap(\.renderer).flatMap(\.keptTextures)
     }
 
     fileprivate func releasePixelHold() {
@@ -170,6 +178,9 @@ public final class MaterialsFace {
 public final class MaterialsPixelHold {
     let faceID: ObjectIdentifier
     private weak var face: MaterialsFace?
+
+    /// What the hold keeps in memory. A face that is still loading has none yet.
+    var textures: [MTLTexture] { face?.keptTextures ?? [] }
 
     fileprivate init(face: MaterialsFace) {
         faceID = ObjectIdentifier(face)
@@ -290,7 +301,11 @@ private extension MaterialsFace {
         let compile: MaterialsCompileState
         var renderer: MaterialStackRenderer?
         do {
-            let images = try await layers.materialImages(loader: imageLoader)
+            let images = try await layers.materialImages(
+                loader: imageLoader,
+                cache: imageCache,
+                context: gpuContext
+            )
             let stack = MaterialStackRenderer(
                 layers: layers,
                 noiseSeed: noiseSeed,

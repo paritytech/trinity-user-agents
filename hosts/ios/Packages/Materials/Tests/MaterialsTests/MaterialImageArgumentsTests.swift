@@ -1,4 +1,6 @@
 import Foundation
+import GPURendering
+import Metal
 import Testing
 import TrUAPIHost
 import UIKit
@@ -15,7 +17,7 @@ struct MaterialImageArgumentsTests {
         let layers = [layer(args: [.float(0)]), layer(args: [.samplerFloat(.source(Self.mask))])]
 
         await #expect(throws: MaterialImageFailure(layer: 1, reason: .notFound)) {
-            try await layers.materialImages(loader: StubMaterialImageLoader(images: [:]))
+            try await Self.images(of: layers, loader: StubMaterialImageLoader(images: [:]))
         }
     }
 
@@ -23,7 +25,7 @@ struct MaterialImageArgumentsTests {
         let loader = StubMaterialImageLoader(images: [Self.mask: Data("not an image".utf8)])
 
         await #expect(throws: MaterialImageFailure(layer: 0, reason: .invalidStack)) {
-            try await [layer(args: [.samplerVec2(.source(Self.mask))])].materialImages(loader: loader)
+            try await Self.images(of: [layer(args: [.samplerVec2(.source(Self.mask))])], loader: loader)
         }
     }
 
@@ -32,12 +34,12 @@ struct MaterialImageArgumentsTests {
         let loader = StubMaterialImageLoader(images: [Self.mask: png])
         let layers = [layer(args: [.samplerFloat(.noise), .samplerVec3(.source(Self.mask))])]
 
-        let images = try await layers.materialImages(loader: loader)
+        let images = try await Self.images(of: layers, loader: loader)
 
         let shapes = images.mapValues { layerImages in
-            layerImages.mapValues { [$0.channels, $0.image.width, $0.image.height] }
+            layerImages.mapValues { [Int($0.pixelFormat.rawValue), $0.width, $0.height] }
         }
-        #expect(shapes == [0: [1: [3, 3, 2]]])
+        #expect(shapes == [0: [1: [Int(MTLPixelFormat.rgba32Float.rawValue), 3, 2]]])
     }
 
     @Test func aSourceNamedByTwoLayersIsLoadedOnce() async throws {
@@ -48,9 +50,20 @@ struct MaterialImageArgumentsTests {
             layer(args: [.samplerFloat(.source(Self.mask))])
         ]
 
-        _ = try await layers.materialImages(loader: loader)
+        _ = try await Self.images(of: layers, loader: loader)
 
         #expect(loader.requests.withLock { $0 } == [Self.mask])
+    }
+
+    private static func images(
+        of layers: [ReadyLayer],
+        loader: StubMaterialImageLoader
+    ) async throws -> MaterialImages {
+        try await layers.materialImages(
+            loader: loader,
+            cache: MaterialImageCache(),
+            context: #require(GPUContext.shared)
+        )
     }
 
     private static func png(width: Int, height: Int) -> Data? {

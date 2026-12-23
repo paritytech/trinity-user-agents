@@ -1,18 +1,11 @@
-import CoreGraphics
 import Foundation
-import ImageIO
+import GPURendering
+import Metal
 import TrUAPIHost
 
 /// Fetches the bytes an image argument names. Throws when they cannot be had.
 public protocol MaterialImageLoaderProtocol: Sendable {
     func bytes(for source: ImageSource) async throws -> Data
-}
-
-/// One image argument, decoded, the source it was loaded from, and the channels its parameter reads.
-struct MaterialImage {
-    let source: ImageSource
-    let image: CGImage
-    let channels: Int
 }
 
 /// An image argument that cannot be drawn. `layer` is the index, in drawing order, of the layer it fills. `underlying`
@@ -38,27 +31,35 @@ struct MaterialImageFailure: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// A node's image arguments, by layer index and then by argument index.
-typealias MaterialImages = [Int: [UInt32: MaterialImage]]
+/// The textures of a node's image arguments, by layer index and then by argument index.
+typealias MaterialImages = [Int: [UInt32: MTLTexture]]
 
 extension [ReadyLayer] {
-    /// Loads, checks and decodes every image argument. Each distinct source loads once, concurrently. Then the first
-    /// argument in drawing order whose source failed throws.
-    func materialImages(loader: MaterialImageLoaderProtocol) async throws -> MaterialImages {
-        let loads = try await loadImages(of: Dictionary(grouping: imageArguments(), by: \.source), loader: loader)
+    /// The texture of every image argument, from `cache`. Each distinct source loads once, concurrently. Then the first
+    /// argument in drawing order whose source failed throws, and after those the lowest layer whose upload failed.
+    func materialImages(
+        loader: MaterialImageLoaderProtocol,
+        cache: MaterialImageCache,
+        context: GPUContextProtocol
+    ) async throws -> MaterialImages {
+        let loads = try await loadImages(
+            of: Dictionary(grouping: imageArguments(), by: \.source),
+            loader: loader,
+            cache: cache,
+            context: context
+        )
         try Task.checkCancellation()
         var images: MaterialImages = [:]
         var failures: [(argument: ImageArgument, reason: MaterialFailure, underlying: Error?)] = []
+        var uploadFailures: [MaterialLayerFailure] = []
         for load in loads {
             switch load.outcome {
-            case let .loaded(image):
+            case let .loaded(textures):
                 for argument in load.arguments {
-                    images[argument.layer, default: [:]][argument.position] = MaterialImage(
-                        source: argument.source,
-                        image: image,
-                        channels: argument.channels
-                    )
+                    images[argument.layer, default: [:]][argument.position] = textures[argument.channels]
                 }
+            case let .uploadFailed(error):
+                uploadFailures += load.arguments.map { MaterialLayerFailure(layer: $0.layer, cause: error) }
             case let .failed(reason, underlying):
                 failures += load.arguments.map { (argument: $0, reason: reason, underlying: underlying) }
             }
@@ -72,6 +73,9 @@ extension [ReadyLayer] {
                 reason: firstFailure.reason,
                 underlying: firstFailure.underlying
             )
+        }
+        if let lowestUploadFailure = uploadFailures.min(by: { $0.layer < $1.layer }) {
+            throw lowestUploadFailure
         }
         return images
     }
@@ -110,8 +114,10 @@ private struct ImageArgument {
 }
 
 private enum ImageOutcome {
-    case loaded(CGImage)
+    /// By the number of channels read.
+    case loaded([Int: MTLTexture])
     case failed(MaterialFailure, underlying: Error? = nil)
+    case uploadFailed(Error)
 }
 
 /// One source's outcome and every argument that names it, in drawing order.
@@ -139,12 +145,20 @@ private extension [ReadyLayer] {
 
     func loadImages(
         of argumentsBySource: [ImageSource: [ImageArgument]],
-        loader: MaterialImageLoaderProtocol
+        loader: MaterialImageLoaderProtocol,
+        cache: MaterialImageCache,
+        context: GPUContextProtocol
     ) async throws -> [ImageLoad] {
         try await withThrowingTaskGroup(of: ImageLoad.self) { group in
             for (source, arguments) in argumentsBySource {
                 group.addTask {
-                    try await ImageLoad(arguments: arguments, outcome: source.decodedImage(loader: loader))
+                    let outcome = try await source.textures(
+                        channels: Set(arguments.map(\.channels)),
+                        loader: loader,
+                        cache: cache,
+                        context: context
+                    )
+                    return ImageLoad(arguments: arguments, outcome: outcome)
                 }
             }
             var loads: [ImageLoad] = []
@@ -157,7 +171,12 @@ private extension [ReadyLayer] {
 }
 
 private extension ImageSource {
-    func decodedImage(loader: MaterialImageLoaderProtocol) async throws -> ImageOutcome {
+    func textures(
+        channels: Set<Int>,
+        loader: MaterialImageLoaderProtocol,
+        cache: MaterialImageCache,
+        context: GPUContextProtocol
+    ) async throws -> ImageOutcome {
         let bytes: Data
         do {
             bytes = try await loader.bytes(for: self)
@@ -166,13 +185,16 @@ private extension ImageSource {
             return .failed(.notFound, underlying: error)
         }
         try Task.checkCancellation()
-        if let reason = checkMaterialImage(bytes: bytes) {
-            return .failed(reason)
+        var textures: [Int: MTLTexture] = [:]
+        do {
+            for count in channels {
+                textures[count] = try await cache.texture(bytes: bytes, channels: count, context: context)
+            }
+        } catch let refusal as MaterialImageRefusal {
+            return .failed(refusal.reason)
+        } catch {
+            return .uploadFailed(error)
         }
-        guard
-            let imageSource = CGImageSourceCreateWithData(bytes as CFData, nil),
-            let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil)
-        else { return .failed(.invalidStack) }
-        return .loaded(image)
+        return .loaded(textures)
     }
 }
