@@ -85,6 +85,18 @@ sealed interface SyncEntityScale {
     @Serializable
     @EnumIndex(12)
     class ChatsSeenStateUpdated(val states: List<ChatSeenStateScale>) : SyncEntityScale
+
+    @Serializable
+    @EnumIndex(13)
+    class NftPurses(val purses: List<NftPurseScale>) : SyncEntityScale
+
+    @Serializable
+    @EnumIndex(14)
+    class NftHandoffs(val handoffs: List<NftHandoffScale>) : SyncEntityScale
+
+    @Serializable
+    @EnumIndex(15)
+    class NftCheques(val cheques: List<NftChequeScale>) : SyncEntityScale
 }
 
 @Serializable

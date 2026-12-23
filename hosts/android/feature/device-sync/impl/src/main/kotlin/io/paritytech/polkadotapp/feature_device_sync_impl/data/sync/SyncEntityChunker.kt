@@ -32,6 +32,9 @@ class SyncEntityChunker(private val maxPayloadSize: InformationSize) {
             is SyncEntity.CoinsHandedOff -> splitItems(entity.coins, SyncEntity::CoinsHandedOff)
             is SyncEntity.CoinageMessagesStatusUpdated -> splitItems(entity.payments, SyncEntity::CoinageMessagesStatusUpdated)
             is SyncEntity.ChatsSeenStateUpdated -> splitItems(entity.states, SyncEntity::ChatsSeenStateUpdated)
+            is SyncEntity.NftPurses -> splitItems(entity.purses, SyncEntity::NftPurses)
+            is SyncEntity.NftHandoffs -> splitItems(entity.handoffs, SyncEntity::NftHandoffs)
+            is SyncEntity.NftCheques -> splitItems(entity.cheques, SyncEntity::NftCheques)
         }
     }
 
@@ -60,7 +63,6 @@ class SyncEntityChunker(private val maxPayloadSize: InformationSize) {
 
         return batches
     }
-
-    private fun SyncEntity.encodedSize(): InformationSize =
-        BinaryScale.encodeToByteArray<SyncEntityScale>(toScale()).size.bytes
 }
+
+fun SyncEntity.encodedSize(): InformationSize = BinaryScale.encodeToByteArray<SyncEntityScale>(toScale()).size.bytes

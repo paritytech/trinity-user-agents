@@ -33,6 +33,7 @@ class DeviceTransferSenderSequencer @Inject constructor(
     private val chatStateCollector: ChatStateEntityCollector,
     private val seenStateCollector: SeenStateEntityCollector,
     private val coinageStateCollector: CoinageStateEntityCollector,
+    private val nftCollector: NftEntityCollector,
     private val applyRemoteChatMessageUseCase: ApplyRemoteChatMessageUseCase,
     private val updateIdProvider: SyncUpdateIdProvider,
     private val timeProvider: TimeProvider,
@@ -48,7 +49,8 @@ class DeviceTransferSenderSequencer @Inject constructor(
             end = databaseWriteLock.lastMillisecondWithAllWritesCommitted(timeProvider::now),
         )
         var chatState = collectChatState(round)
-        var trailingState = collectTrailingState(round)
+        // Nothing changes it during a transfer, so only the first round of a connection carries it.
+        var trailingState = collectTrailingState(round) + nftCollector.collect(maxItemSize = UPDATE_ENTITY_BUDGET)
         val messageCount = applyRemoteChatMessageUseCase.countMessagesForSync(round.messagesUpdatedAfter, round.messagesUpdatedUpTo)
         emit(DeviceTransferSenderStep.Started(chatState.itemCount() + messageCount + trailingState.itemCount()))
 

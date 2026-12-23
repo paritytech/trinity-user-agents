@@ -31,4 +31,7 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
 
     testImplementation(project(":test-shared"))
+    testImplementation(libs.mockk)
 }
+
+apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))
