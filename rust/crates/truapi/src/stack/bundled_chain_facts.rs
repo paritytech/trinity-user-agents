@@ -32,9 +32,10 @@ use crate::{
 /// before the core has read the chains.
 ///
 /// [`Self::facts_of`] gives them for the chains of the same stack only, and
-/// for the same payment asset. They stay in use after the chains restarted
-/// from genesis: a testnet that restarts keeps its tokens, and without them a
-/// host would have no payment asset until the core has read the new chains.
+/// the payment asset only while the stack names the same one. They stay in use
+/// after the chains restarted from genesis: a testnet that restarts keeps its
+/// tokens, and without them a host would have no payment asset until the core
+/// has read the new chains.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Debug, PartialEq))]
