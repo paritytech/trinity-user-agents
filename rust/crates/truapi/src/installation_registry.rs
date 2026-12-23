@@ -104,7 +104,15 @@ async fn read_seed_installations(
 ) -> Result<HashSet<InstallationId>, RegistryReadError> {
 	let owner = keys.data_store_owner()?;
 	let records = read_encrypted_records(runtime, contract, owner).await?;
-	Ok(keys.decrypt_installation_records(&records)?)
+	let installations = keys.decrypt_installation_records(&records)?;
+	if installations.len() < records.len() {
+		tracing::warn!(
+			records = records.len(),
+			installations = installations.len(),
+			"skipped installation records that do not decrypt under this seed or repeat"
+		);
+	}
+	Ok(installations)
 }
 
 /// The records `owner` keeps in `contract`, read through `runtime`, in the

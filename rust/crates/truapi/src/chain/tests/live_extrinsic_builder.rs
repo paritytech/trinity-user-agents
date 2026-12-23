@@ -8,6 +8,9 @@
 //! bytes and judges them: an extrinsic it cannot decode fails the dry run
 //! itself.
 
+use crate::runtime::personhood::{
+	PersonhoodCollection, PersonhoodMembership, membership_with_signer,
+};
 use std::sync::Arc;
 
 use subxt::{tx::ValidationResult, utils::H256};
@@ -19,12 +22,15 @@ use crate::{
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_internal::{bulletin::build_signed_store_transaction, extrinsic::Sr25519Signer},
 	host_logic::dotns_gateway::{AsDotnsGatewayExtension, Link, RegisterNameCallArgs},
-	runtime::statement_allowance::{
-		AsPgasExtension, AsResourcesExtension, PersonhoodSigner, RingProof,
-		StatementAllowanceError,
-		collection::PersonhoodCollection,
-		extrinsic::{ClaimPgasCallArgs, SetStatementStoreAccountCallArgs},
-		ring::RingParams,
+	runtime::{
+		membership::{
+			RingExponent, RingSnapshot, RingVrfMultiContextProof, RingVrfProof, RingVrfPublicKey,
+			RingVrfSigner, RingVrfSignerError,
+		},
+		statement_allowance::{
+			AsPgasExtension, AsResourcesExtension, RingProof,
+			extrinsic::{ClaimPgasCallArgs, SetStatementStoreAccountCallArgs},
+		},
 	},
 };
 
@@ -68,49 +74,50 @@ impl LiveChain {
 /// needed; the runtime rejects the proof, which still shows it decoded it.
 struct UnverifiableProofs;
 
-impl PersonhoodSigner for UnverifiableProofs {
-	fn member(
-		&self,
-		_collection: PersonhoodCollection,
-	) -> Result<[u8; 32], StatementAllowanceError> {
+/// The key [`UnverifiableProofs`] claims to prove for.
+const UNVERIFIABLE_MEMBER: RingVrfPublicKey = RingVrfPublicKey([0; 32]);
+
+impl RingVrfSigner for UnverifiableProofs {
+	fn member_key(&self) -> Result<RingVrfPublicKey, RingVrfSignerError> {
+		Ok(UNVERIFIABLE_MEMBER)
+	}
+
+	fn alias(&self, _context: &[u8; 32]) -> Result<[u8; 32], RingVrfSignerError> {
 		Ok([0; 32])
 	}
 
-	fn alias(
+	fn create_proof(
 		&self,
-		_collection: PersonhoodCollection,
-		_context: &[u8],
-	) -> Result<[u8; 32], StatementAllowanceError> {
-		Ok([0; 32])
-	}
-
-	fn prove(
-		&self,
-		_ring: &RingParams,
-		_context: &[u8],
+		_ring: &[RingVrfPublicKey],
+		_exponent: RingExponent,
+		_context: &[u8; 32],
 		_message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		Ok(UNVERIFIABLE_PROOF.to_vec())
+	) -> Result<RingVrfProof, RingVrfSignerError> {
+		Ok(RingVrfProof { proof: UNVERIFIABLE_PROOF.to_vec(), alias: [0; 32] })
 	}
 
-	fn prove_multi_context(
+	fn create_multi_context_proof(
 		&self,
-		_ring: &RingParams,
+		_ring: &[RingVrfPublicKey],
+		_exponent: RingExponent,
 		_contexts: &[[u8; 32]],
 		_message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		Ok(UNVERIFIABLE_PROOF.to_vec())
+	) -> Result<RingVrfMultiContextProof, RingVrfSignerError> {
+		Ok(RingVrfMultiContextProof { proof: UNVERIFIABLE_PROOF.to_vec(), aliases: Vec::new() })
 	}
 }
 
-fn lite_people_ring() -> RingParams {
-	RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: Vec::new(),
-		exponent: 9,
+/// A LitePeople membership in ring 0 that [`UnverifiableProofs`] proves.
+fn lite_people_membership() -> PersonhoodMembership<'static> {
+	let ring = RingSnapshot {
+		collection: PersonhoodCollection::LitePeople.ring_collection(),
 		ring_index: 0,
-		block_hash: String::new(),
-	}
+		revision: 0,
+		exponent: RingExponent::R2e9,
+		members: vec![UNVERIFIABLE_MEMBER],
+		at: H256::zero(),
+	};
+	membership_with_signer(PersonhoodCollection::LitePeople, ring, Box::new(UnverifiableProofs))
 }
 
 /// Dry-runs `extrinsic` at the best block and returns the runtime's verdict.
@@ -130,9 +137,8 @@ async fn dry_run(chain: &ChainRuntime, genesis: H256, extrinsic: Vec<u8>) -> Val
 async fn a_statement_store_registration_is_judged_by_people() {
 	let chain = PEOPLE.chain_runtime();
 	let extrinsics = ExtrinsicService::over_chain(chain.clone());
-	let ring = lite_people_ring();
-	let proof =
-		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
+	let membership = lite_people_membership();
+	let proof = RingProof { membership: &membership, context: [0; 32] };
 	let call = SetStatementStoreAccountCallArgs { period: 1, seq: 0, target_account: [0x22; 32] };
 
 	let authorizer = AsResourcesExtension::statement_store_allowance(proof);
@@ -152,9 +158,8 @@ async fn a_statement_store_registration_is_judged_by_people() {
 async fn a_pgas_claim_is_judged_by_asset_hub() {
 	let chain = ASSET_HUB.chain_runtime();
 	let extrinsics = ExtrinsicService::over_chain(chain.clone());
-	let ring = lite_people_ring();
-	let proof =
-		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
+	let membership = lite_people_membership();
+	let proof = RingProof { membership: &membership, context: [0; 32] };
 	let call = ClaimPgasCallArgs { slot_index: 0, target: [0x22; 32] };
 
 	let authorizer = AsPgasExtension::new(proof, 1);

@@ -23,7 +23,7 @@ import kotlin.time.Duration.Companion.seconds
 
 class RealStatementStorePeerTest {
     private val peer = RealStatementStorePeer(
-        KnownChains(people = "people", assetHub = "hub", bulletIn = "bulletin", hydration = null),
+        KnownChains(people = "people", assetHub = "hub", bulletIn = "bulletin"),
     )
 
     @Test

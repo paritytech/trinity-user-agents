@@ -160,6 +160,9 @@ import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ImageSource
+import uniffi.truapi.InstallationStatus
+import uniffi.truapi.CoreDeviceTransferBatch
+import uniffi.truapi.CoreDeviceTransferEntityKey
 import uniffi.truapi.chatRoomIconText
 
 /** Package metadata. */
@@ -1689,6 +1692,32 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         inner.disconnect()
     }
 
+    /**
+     * Read the core data that [key] names, for the phone that replaces this
+     * one. Throws unless this phone reported [InstallationStatus.HandingOver].
+     *
+     * The app may split the batch into several messages. Each purse must
+     * arrive before or together with its cheques.
+     */
+    @Throws(HostRejection::class)
+    suspend fun exportDeviceTransferData(key: CoreDeviceTransferEntityKey): CoreDeviceTransferBatch =
+        inner.exportDeviceTransferData(key)
+
+    /**
+     * Store core data that the phone this one replaces sent, and return once
+     * it is saved. Storing the same batch again changes nothing. Throws while
+     * this phone is active or handing over, and when no user is signed in.
+     */
+    @Throws(HostRejection::class)
+    suspend fun applyDeviceTransferData(batch: CoreDeviceTransferBatch) = inner.applyDeviceTransferData(batch)
+
+    /**
+     * How many NFT moves are not final yet, including those not sent yet. A
+     * device transfer does not carry them, so warn the user before it starts.
+     */
+    @Throws(HostRejection::class)
+    suspend fun nftMovesInFlight(): UInt = inner.nftMovesInFlight()
+
     /** Report the core database's SQLite version, schema version and file path. */
     @Throws(NativeCoreDatabaseException::class)
     suspend fun coreDatabaseStatus(): DbStatus = inner.coreDatabaseStatus()
@@ -1792,6 +1821,17 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     @Throws(RecoveryException::class)
     suspend fun runDurableRecovery() = inner.runDurableRecovery()
+
+    /**
+     * Report whether this phone is the user's active installation. Call it
+     * each time the status differs from the last one reported, starting from
+     * `HostRuntimeConfig.installationStatus`.
+     *
+     * NFT purses work only while this phone is active. When it becomes active
+     * again, the core scans the user's other installations again.
+     */
+    fun notifyInstallationStatusChanged(status: InstallationStatus) =
+        inner.notifyInstallationStatusChanged(status)
 
     /** Activate or replace the process-wide local signing session. */
     @Throws(HostRejection::class)

@@ -1686,6 +1686,30 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.disconnectPairedHost(peer: peer)
     }
 
+    /// Reads the core data that `key` names, for the phone that replaces this
+    /// one. Throws unless this phone reported `.handingOver`.
+    ///
+    /// The app may split the batch into several messages. Each purse must
+    /// arrive before or together with its cheques.
+    public func exportDeviceTransferData(
+        key: CoreDeviceTransferEntityKey
+    ) async throws -> CoreDeviceTransferBatch {
+        try await inner.exportDeviceTransferData(key: key)
+    }
+
+    /// Stores core data that the phone this one replaces sent, and returns once
+    /// it is saved. Storing the same batch again changes nothing. Throws while
+    /// this phone is `.active` or `.handingOver`, and when no user is signed in.
+    public func applyDeviceTransferData(batch: CoreDeviceTransferBatch) async throws {
+        try await inner.applyDeviceTransferData(batch: batch)
+    }
+
+    /// How many NFT moves are not final yet, including those not sent yet. A
+    /// device transfer does not carry them, so warn the user before it starts.
+    public func nftMovesInFlight() async throws -> UInt32 {
+        try await inner.nftMovesInFlight()
+    }
+
     /// Reports the core database's SQLite version, schema version and file
     /// path.
     public func coreDatabaseStatus() async throws -> DbStatus {
@@ -1778,6 +1802,16 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// this call to return.
     public func runDurableRecovery() async throws {
         try await inner.runDurableRecovery()
+    }
+
+    /// Reports whether this phone is the user's active installation. Call it
+    /// each time the status differs from the last one reported, starting from
+    /// `HostRuntimeConfig.installationStatus`.
+    ///
+    /// NFT purses work only while this phone is active. When it becomes active
+    /// again, the core scans the user's other installations again.
+    public func notifyInstallationStatusChanged(status: InstallationStatus) {
+        inner.notifyInstallationStatusChanged(status: status)
     }
 
     public func activateLocalSession(secret: Data, liteUsername: String? = nil) throws {

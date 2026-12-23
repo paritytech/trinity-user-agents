@@ -27,7 +27,8 @@ use crate::{
 	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	reported_value::ReportedValue,
 	time::{RealTimer, Timer, retry},
 };
 
@@ -127,6 +128,9 @@ pub struct CallbackPlatform {
 	/// and the screen share one namespace, so they subscribe and publish on
 	/// the runtime-wide bus instead of this execution's own.
 	pub storage_events: Arc<NativeEventBus>,
+	/// Whether this phone is the active installation, shared by the whole
+	/// runtime.
+	pub installation_status: Arc<ReportedValue<InstallationStatus>>,
 }
 
 impl WorkerCrashObserver for CallbackPlatform {
@@ -167,10 +171,18 @@ impl EncryptedStorage for CallbackPlatform {
 }
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for CallbackPlatform {
+impl InstallationProvider for CallbackPlatform {
 	async fn current_installation(&self) -> Result<InstallationId, v01::GenericError> {
 		let id = self.callbacks.current_installation().await?;
 		InstallationId::try_from(id)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		self.installation_status.current()
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		self.installation_status.subscribe()
 	}
 }
 

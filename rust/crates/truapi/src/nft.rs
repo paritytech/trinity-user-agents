@@ -35,7 +35,10 @@ pub use item::{AllocateItemsError, PageRequest};
 pub use keys::{
 	ImportedItemKey, ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSigner, ItemSlot,
 };
-pub use ledger::{NftLedger, NftLedgerDeps};
+pub use ledger::{
+	ApplyDeviceTransferError, LedgerReadError, NftLedger, NftLedgerDeps, ReadDeviceTransferError,
+	TransferredLedger,
+};
 pub use operation::{
 	OperationKey, StartOperationError, TransferProgress, TransferRequest, TransferState,
 	TransferType,
@@ -52,7 +55,7 @@ pub use scarcity::{
 pub use standing::ItemRefusal;
 #[cfg(test)]
 pub use testing::{
-	TEST_INSTALLATION, TEST_MAXIMUM_MOVES, holding_after_moves, insert_item_row,
-	scarcity_revoke_hint, test_ledger, unmoved_holding,
+	TEST_INSTALLATION, TEST_MAXIMUM_MOVES, TestInstallation, holding_after_moves, insert_item_row,
+	scarcity_revoke_hint, test_ledger, test_ledger_deps, unmoved_holding,
 };
 pub use transfer_failure::TransferFailure;

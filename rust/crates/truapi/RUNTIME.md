@@ -352,15 +352,25 @@ describes.
 
 A newer descriptor the core takes applies from the next start if it changes the
 genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the
-`generation` or the `accountDataStore` contract. Once the core has stored such a
-descriptor, `StackStatus` sets `restart_required`, and the host should build the
-runtime again. Any other change needs no restart. `StackStatus` shows a fetched
-descriptor once the core has stored it or failed to store it, at most 30 seconds
-after the fetch, and shows the copy from before the fetch until then. Its rustdoc
-covers the rest, including what a host keys the chain data it caches by.
+`generation`, or a service or contract in `StackServices`. Once the core has
+stored such a descriptor, `StackStatus` sets `restart_required`, and the host
+should build the runtime again. Any other change needs no restart.
+`StackStatus` shows a fetched descriptor once the core has stored it or failed
+to store it, at most 30 seconds after the fetch, and shows the copy from before
+the fetch until then. Its rustdoc covers the rest, including what a host keys
+the chain data it caches by.
 
 A native host passes each status to a `StackNoticeTracker`, which tells it what
 its stack banner shows users of a release build or testers.
+
+A native host's own features, such as sign-in through the DUB and dotNS
+resolution, take their services and contracts from
+`BundledStack::launch_services` before the host builds the runtime, and the host
+keeps them until it restarts. That is why a copy that changes one of them waits
+for the next start. The host passes them to each runtime it builds as
+`HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
+documents both, and [`StackServices`](src/stack/services.rs) says which copy each
+one comes from.
 
 #### After a wipe
 
@@ -421,11 +431,12 @@ missing or unwritable directory stops it from starting. Keep the directory out
 of device backups: it holds durable-transaction state that must not be restored
 onto another device. The required `HostRuntimeConfig.database_directory` sets
 it on iOS and Android, and `HostRuntime::<SigningHost>::set_core_db` on any other
-embedder. Such an embedder also sets the `InstallationIdProvider` whose id NFT
+embedder. Such an embedder also sets the `InstallationProvider` whose id NFT
 purse item keys are derived under with `set_installation_provider`, and the
 `EncryptedStorage` that keeps NFT receive key and deposited item secrets with
-`set_encrypted_storage`, then calls `start_core_services` once, which starts the durable engine and NFT purses over
-the database. `core_database_status()` reports the SQLite version, schema
+`set_encrypted_storage`, then awaits `start_core_services` once, which starts the durable engine and NFT purses over
+the database. The provider also says whether this installation is the user's active one. NFT recovery runs and product
+purse calls are served only while it is. `core_database_status()` reports the SQLite version, schema
 version and path. Web hosts do not compile the store.
 
 The database also holds the Pocket collection (`pocket_cards` module): the
