@@ -266,7 +266,8 @@ does for a stack it cannot fetch.
 For each config that passed, the script also runs `stack chain-facts --config`, which reads the stack's chains and
 writes each one's native token and address prefix, and the payment asset's details, to `stacks/chain-facts/<name>.json`.
 An app ships that file beside its descriptor copy and passes it to the core, which takes the address prefixes from it,
-and the rest until it has read the chains. When a chain cannot be read, the previous file stays and the stack counts as not refreshed.
+and the rest until it has read the chains. When a chain cannot be read, the previous file stays and the stack counts as
+not refreshed.
 
 The pull request then carries the other stacks, and the run goes red. The first
 scheduled run after that pull request is merged or closed tries the stack again, so the stack comes in once its
