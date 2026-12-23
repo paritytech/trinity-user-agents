@@ -1,19 +1,14 @@
 ---
-"@parity/truapi": major
 "@parity/truapi-host": major
 ---
 
-The core reads transaction extension versions from each chain's metadata. It picks the newest V5 pipeline that lists
-every extension a build supplies and can fill in the rest. A signed build that no V5 pipeline can carry goes out as V4,
-and a build that no version can carry fails with `NoFitVersion`.
+The core picks a transaction's extension version from the chain's metadata. It takes the newest V5 pipeline that lists
+every extension the transaction supplies and can fill in the rest. A signed transaction that no V5 pipeline can carry
+goes out as V4, and one that no version can carry fails with `NoFitVersion`. On Polkadot, Paseo Next v2 and previewnet,
+signed transactions use pipeline 1 on People and Asset Hub, and V4 on Bulletin.
 
-On the networks the hosts ship today this matches what iOS, Android and the `truapi-host` CLI configured: People and
-Asset Hub on pipeline 1, Bulletin as V4. Web and Node hosts configured V4 for every chain, so their core builds on
-People and Asset Hub now use pipeline 1.
+A Swift or Kotlin host that builds its own transactions can ask the core for the version. It picks the kind of
+transaction, a `HostTransaction` such as a PGAS claim, and passes the chain's metadata to its `extrinsicVersion` method.
 
-A native host that builds its own transactions names their kind, a `HostTransaction` such as `PgasClaim` or `Coinage`,
-and gets their version from the kind's `extrinsicVersion` method. The core keeps the extensions each kind carries and
-whether it is signed, so a native host does not keep that list itself.
-
-Breaking for hosts: the core no longer asks for extension versions, so a web or Node host drops `extrinsicVersion` from
-its callbacks, and a Swift or Kotlin `HostBridge` drops `transactionExtensionVersions()`.
+Breaking: web and Node hosts remove `extrinsicVersion` from their callbacks. Swift and Kotlin hosts remove
+`transactionExtensionVersions()` from their `HostBridge`.
