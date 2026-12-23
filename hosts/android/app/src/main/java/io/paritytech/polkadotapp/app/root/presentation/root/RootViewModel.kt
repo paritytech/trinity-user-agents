@@ -31,7 +31,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asMediaShareErr
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.toPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.shareToChat.ShareToChatPayload
 import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareHandler
-import io.paritytech.polkadotapp.feature_coinage_api.domain.deposit.AutoConvertDepositService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentWorkerStarter
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageServiceStarter
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthMixin
@@ -42,7 +41,6 @@ import io.paritytech.polkadotapp.feature_device_sync_api.domain.transfer.DeviceT
 import io.paritytech.polkadotapp.feature_device_sync_api.presentation.DeviceTransferRequestPayload
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.ExploreProductsService
 import io.paritytech.polkadotapp.feature_products_impl.presentation.workerCrash.WorkerCrashNotifier
-import io.paritytech.polkadotapp.feature_settings_impl.domain.interactors.SyncPriceCurrencyChange
 import io.paritytech.polkadotapp.feature_splash_api.presentation.SplashPassedObserver
 import io.paritytech.polkadotapp.feature_sso_impl.domain.SsoService
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocator
@@ -66,11 +64,9 @@ import javax.inject.Inject
 @HiltViewModel
 class RootViewModel @Inject constructor(
     private val rootInteractor: RootInteractor,
-    private val syncPriceCurrencyChange: SyncPriceCurrencyChange,
     private val deeplinkHandler: DeepLinkHandler,
     private val splashPassedObserver: SplashPassedObserver,
     private val remoteConfigService: RemoteConfigService,
-    private val depositService: AutoConvertDepositService,
     private val coinageServiceStarter: CoinageServiceStarter,
     private val externalPaymentWorkerStarter: ExternalPaymentWorkerStarter,
     private val statementStoreSlotAllocator: StatementStoreSlotAllocator,
@@ -191,14 +187,11 @@ class RootViewModel @Inject constructor(
 
     private fun launchServicesBasedOnRemoteConfig() {
         with(servicesScope) {
-            launch { rootInteractor.syncPrices() }
             launch {
                 activeInstallationStateProvider.runWhileThisInstallation {
-                    with(ComputationalScope(this)) { depositService.startObserveAndConvert() }
                     statementStoreSlotAllocator.scheduleSlotRenewals()
                 }
             }
-            launch { syncPriceCurrencyChange.startObserving() }
 
             rootInteractor.startUpdateSystems().shareInBackground()
         }

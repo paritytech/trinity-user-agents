@@ -7,6 +7,7 @@ use crate::{
 	native::tests::*,
 	nft::PurseId,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
+	store::{Db, core_db_config},
 };
 use futures::stream::StreamExt;
 use std::sync::{Arc, atomic::Ordering};

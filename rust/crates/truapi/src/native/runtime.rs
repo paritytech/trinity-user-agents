@@ -9,11 +9,9 @@ use crate::{
 	logging::CoreEvent,
 	markers,
 	platform::{
-		BuildConfig, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
-		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh,
-		StackStatus,
+		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
 	},
-	time::{RealTimer, SystemClock},
 };
 use futures::StreamExt;
 use parity_scale_codec::Encode;
@@ -46,7 +44,6 @@ use crate::{
 		sso_remote::sso_message_id,
 		worker_manager::{self, WorkerExecutionOpener},
 	},
-	store::{Db, core_db_config},
 };
 
 #[cfg(doc)]
@@ -58,7 +55,7 @@ use super::{
 		NativeStackCallbacks, NativeTopUpCallbacks,
 	},
 	config::{
-		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
+		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError, open_core_db,
 	},
 	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
@@ -155,27 +152,16 @@ impl NativeTrUApiHostRuntime {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
 		let directory = &runtime_config.database_directory;
-		let unavailable =
-			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
-				reason: format!("{}: {err}", directory.display()),
-			};
-		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
-			.map_err(unavailable)?;
-		let BundledStack { config, descriptor } = runtime_config.stack;
-		let config = BuildConfig::parse(&config)?;
-		let stack_refresh = futures::executor::block_on(StackRefresh::load(
-			config.pointer().clone(),
-			&descriptor,
-			config.reserved_values().clone(),
-			Box::new(core_db.clone()),
-			Arc::new(RealTimer),
-			Box::new(SystemClock),
-		))?;
+		let core_db = open_core_db(directory)?;
+		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
+		if let Some(launch_services) = runtime_config.launch_services {
+			stack_refresh.hold_host_to(launch_services)?;
+		}
 		let stack = stack_refresh.stack();
 		let pinned = PinnedPocketCard::privileged(stack.tld())
 			.expect("a verified stack names a dotNS TLD; qed");
 		let pocket = futures::executor::block_on(PocketCards::open(core_db.clone(), pinned))
-			.map_err(unavailable)?;
+			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))?;
 		let signing = SigningHostConfig {
 			host: runtime_config.host,
 			stack,

@@ -1,11 +1,17 @@
-use std::path::PathBuf;
+use std::{
+	path::{Path, PathBuf},
+	sync::Arc,
+};
 
 use crate::{
 	installation::InstallationStatus,
 	platform::{
-		BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo, ProductContext,
-		ProductId, RuntimeConfigValidationError, StackError,
+		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
+		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
+		StackServices,
 	},
+	store::{Db, DbError, core_db_config},
+	time::{RealTimer, SystemClock},
 };
 use truapi::{Bytes32, latest::HostPlatform};
 
@@ -54,6 +60,13 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
+	/// The services the host's own features run with, from
+	/// [`BundledStack::launch_services`]. If the copy the runtime starts from
+	/// gives others, the first status sets
+	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required).
+	/// `None` for a host that reads none.
+	#[uniffi(default)]
+	pub launch_services: Option<StackServices>,
 }
 
 /// The stack a host build ships: the bytes of its build config and of the
@@ -67,6 +80,74 @@ pub struct BundledStack {
 	/// The bundled descriptor's bytes, as served. When the config's link
 	/// carries a key, they are a signed envelope that verifies under it.
 	pub descriptor: Vec<u8>,
+}
+
+#[uniffi::export]
+impl BundledStack {
+	/// The [`StackServices`] the host's own features use for this launch.
+	///
+	/// They come from the copy a runtime on `database_directory` would start
+	/// from, or from the bundled copy when the database does not open or the
+	/// host has no `database_directory`. A host reads them once and passes
+	/// them to each runtime as [`HostRuntimeConfig::launch_services`].
+	///
+	/// Blocks while it opens the database. Fails with `Invalid` when the config
+	/// or the bundled copy is refused, or when neither copy names a service the
+	/// host needs.
+	pub fn launch_services(
+		&self,
+		database_directory: Option<String>,
+	) -> Result<StackServices, NativeRuntimeConfigError> {
+		use crate::platform::StackRecords;
+
+		let core_db = database_directory.and_then(|directory| {
+			open_core_db(Path::new(&directory))
+				.inspect_err(|error| {
+					tracing::warn!("taking the host's services from the bundled stack: {error}");
+				})
+				.ok()
+		});
+		let config = BuildConfig::parse(&self.config)?;
+		let services = futures::executor::block_on(StackRefresh::launch_services_on(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
+			&RealTimer,
+			&SystemClock,
+		))?;
+		Ok(services)
+	}
+}
+
+impl BundledStack {
+	/// Starts this stack from the newer copy in `core_db`, or else from the
+	/// bundled one.
+	///
+	/// Blocks while it reads `core_db`. Fails with `Invalid` when the build
+	/// config or the bundled copy is refused.
+	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let stack_refresh = futures::executor::block_on(StackRefresh::load(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			Box::new(core_db),
+			Arc::new(RealTimer),
+			Box::new(SystemClock),
+		))?;
+		Ok(stack_refresh)
+	}
+}
+
+/// Opens the core database in `directory`, creating it and running pending
+/// migrations.
+///
+/// Blocks the calling thread. Fails with `DatabaseUnavailable`, naming the
+/// directory.
+pub fn open_core_db(directory: &Path) -> Result<Db, NativeRuntimeConfigError> {
+	futures::executor::block_on(Db::open(core_db_config(directory)))
+		.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
 }
 
 /// Trusted identity attached by a native host to one executable connection.
@@ -93,6 +174,8 @@ pub struct NativeResolvedHostRuntimeConfig {
 	pub local_session_lite_username: Option<String>,
 	/// Device encryption secret to adopt before that session activates.
 	pub device_encryption_key: Option<Bytes32>,
+	/// The services the host's own features run with.
+	pub launch_services: Option<StackServices>,
 	/// Directory the core database lives in.
 	pub database_directory: PathBuf,
 	/// The installation status the runtime starts from.
@@ -132,6 +215,13 @@ pub enum NativeRuntimeConfigError {
 		/// Why storing the key failed.
 		reason: String,
 	},
+}
+
+impl NativeRuntimeConfigError {
+	/// The core database in `directory` failed to open with `error`.
+	pub fn database_unavailable(directory: &Path, error: DbError) -> Self {
+		Self::DatabaseUnavailable { reason: format!("{}: {error}", directory.display()) }
+	}
 }
 
 impl From<RuntimeConfigValidationError> for NativeRuntimeConfigError {
@@ -184,6 +274,7 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,
+			launch_services: config.launch_services,
 			database_directory: PathBuf::from(config.database_directory),
 			installation_status: config.installation_status,
 		})

@@ -70,6 +70,11 @@ mod uniffi_types;
 /// an array type.
 pub type Bytes64 = [u8; 64];
 
+/// A 20-byte value, such as an EVM contract address, passed as plain bytes on
+/// FFI surfaces. Named only because `uniffi::custom_type!` takes an ident, not
+/// an array type.
+pub type Bytes20 = [u8; 20];
+
 /// Latest-version protocol payload types, unwrapped from their versioned
 /// envelopes. Runtime code should use these instead of per-version modules.
 ///
@@ -555,6 +560,7 @@ cfg_select! {
 			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, RendererObserver,
 			ResponderExit, ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
 			login_failure::reports_exhausted_period,
+			membership, personhood,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
 			worker_manager::{
