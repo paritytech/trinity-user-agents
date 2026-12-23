@@ -120,9 +120,9 @@ pub enum StackImportError {
 	#[display("the stack's descriptor expired")]
 	Expired,
 	/// The fetched copy could not be stored, or was not stored within half a
-	/// minute. After a first import a later start may find no copy to open.
-	/// When the copy was to renew one an earlier import stored, that one still
-	/// opens.
+	/// minute. If this was the stack's first import, a later start may find no
+	/// copy to open. If it was meant to renew a copy from an earlier import,
+	/// the older copy still opens.
 	#[display("the stack's descriptor could not be stored: {reason}")]
 	NotStored {
 		/// The store's error, or the wait that passed.
@@ -162,7 +162,7 @@ impl From<StackError> for StackImportError {
 	}
 }
 
-/// What an import comes to.
+/// The outcome of an import.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackImport {
@@ -173,10 +173,10 @@ pub enum StackImport {
 	/// `prompt`.
 	///
 	/// Importing a stack again gives the same answer, so the host remembers
-	/// which stacks the person confirmed. When they decline one they never
-	/// confirmed, the host deletes its storage. When they decline one they
-	/// confirmed before, it keeps the storage, which holds what they did on
-	/// that stack.
+	/// which stacks the person confirmed. If they decline a stack they never
+	/// confirmed, the host deletes its storage. If they had confirmed it
+	/// before, the host keeps the storage, which holds what they did on that
+	/// stack.
 	Imported {
 		/// What the host shows before it runs the stack.
 		prompt: StackImportPrompt,
@@ -195,8 +195,8 @@ impl BuildConfig {
 	///   through `fetcher` and stores it. That copy pins the stack.
 	/// - For a copy that is expired or, on native, lacks a service, it fetches the descriptor
 	///   again, held to that pin, since the publisher may have renewed the stack. If the newer copy
-	///   is expired or lacks a service too, the import fails with that. If the fetch brings no
-	///   newer copy the core takes, it fails with what is wrong with the stored one.
+	///   is also expired or lacks a service, the import fails with that copy's error. If the fetch
+	///   brings no newer copy the core accepts, it fails with the stored copy's error.
 	/// - Any other copy is used as it is.
 	///
 	/// The import refuses a stack past its `expiresAt` and holds it to

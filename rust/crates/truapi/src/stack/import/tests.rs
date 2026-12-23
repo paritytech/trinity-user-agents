@@ -322,7 +322,7 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 /// A stored copy that is still good stays. So does one whose publisher moved to
 /// another TLD, since the stored copy pins the TLD. When the app cannot launch
 /// on the newer copy, the import reports what is wrong with that one, since
-/// that is what keeps the stack out now.
+/// that copy is now why the stack cannot be imported.
 #[test]
 fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let testnet_build = || serde_json::json!({ "allowed": false });

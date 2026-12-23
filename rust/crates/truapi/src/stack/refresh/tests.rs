@@ -1428,10 +1428,11 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 }
 
 /// An app launches only on a copy that names every service its own features
-/// need, and an imported stack has no bundled copy to fill a gap. A newer copy
-/// that drops one would make the host restart into a launch that fails. The
-/// refresh therefore refuses it, and the next start still launches. The CLI
-/// needs none of those services, so a stack it imported follows its publisher.
+/// need, and an imported stack has no bundled copy to take a missing one from.
+/// A newer copy that drops one would make the host restart into a launch that
+/// fails. The refresh therefore refuses it, and the next start still launches.
+/// The CLI needs none of those services, so a stack it imported follows its
+/// publisher.
 #[test]
 fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
 	let held = with_host_services(published_test_descriptor_at(2));

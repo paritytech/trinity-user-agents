@@ -76,10 +76,10 @@ impl AppIds {
 
 	/// These ids, for a stack a person imported.
 	///
-	/// The payment asset keeps its ids. The chains lose theirs, which name the
-	/// bundled stack's chains, and [`Self::chain_id`] gives each a name that is
-	/// safe in a file name. The apps put chain ids into file names, and an
-	/// unsigned stack's id is a URL.
+	/// The payment asset keeps its ids. The chains do not, because those ids
+	/// name the bundled stack's chains. [`Self::chain_id`] gives each one a
+	/// name that is safe in a file name, since the apps put chain ids into file
+	/// names and an unsigned stack's id is a URL.
 	#[must_use]
 	pub fn for_imports(&self) -> Self {
 		Self { chains: BTreeMap::new(), payment_asset: self.payment_asset.clone(), imported: true }
@@ -260,9 +260,9 @@ impl BuildConfig {
 
 	/// The pointer of the stack `link` imports, `None` for the build's own.
 	///
-	/// `None` without a `link` too. A link names the build's own stack by its
-	/// key or, for an unsigned stack, by its URL, and opens it in every build,
-	/// whether or not that build accepts imports.
+	/// It is also `None` when there is no `link`. A link names the build's own
+	/// stack by its key or, for an unsigned stack, by its URL, and opens it in
+	/// every build, whether or not that build accepts imports.
 	///
 	/// Fails with [`StackError::Pointer`] when `link` is not a stack link, and
 	/// with [`StackError::ImportsNotAccepted`] when it names another stack and

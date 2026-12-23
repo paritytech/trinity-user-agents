@@ -102,20 +102,20 @@ The design has five parts:
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
-- `imports` is optional, false when absent, and says whether the build runs a stack a person imports from a link, as
-  [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. A link to the build's own stack opens
-  that stack in every build, whatever `imports` says. An imported stack may not name reserved values, and its chains get
-  ids of their own, since `chainIds` names the build's own chains.
+- `imports` is optional and false when absent. It says whether the build can run a stack that a person imports from a
+  link, as [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. A link to the build's own
+  stack works in every build, whatever `imports` says. An imported stack may not name reserved values. Its chains get
+  their own ids, because `chainIds` names the build's chains.
   [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import rules.
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
   their stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
   config that gives two roles the same id, since the apps would then keep two chains under one id.
-- `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment
-  asset under on that chain. The core gives a native host the asset only when the map lists the chain that runs
-  Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it
-  to the payment asset. An imported stack's payment asset gets the same `assetId`, and stays apart from the build's own
-  because its chain has another id.
+- `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment asset
+  under on that chain. The core gives a native host the asset only when the map lists the chain that runs Coinage, and
+  it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it to the
+  payment asset. An imported stack's payment asset gets the same `assetId`. The two do not mix, because their chains
+  have different ids.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -185,7 +185,7 @@ refresh goes through a review is up to PCF.
 ## What each host does
 
 The core takes the config and the descriptor as byte arrays in `BundledStack`, which a host passes in its runtime config
-and to `Stack.openBundled`. The same value carries the link of a stack the person imported. The core reads the config
+and to `Stack.openBundled`. `BundledStack` also holds the link of a stack the person imported. The core reads the config
 with `BuildConfig` in `truapi` ([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
@@ -198,15 +198,15 @@ the bundled stack.
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
 
-On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, and an imported stack's link as its
-`imported`. The core reads the config in the worker. A dotli deployment that offers one network has its bundler read
-`TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor as bytes. dotli's descriptor copies are committed
-in `.trinity/`, and someone refreshes them by hand with `npm run stacks:update`.
+On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, with an imported stack's link in its
+`imported` field. The core reads the config in the worker. A dotli deployment that offers one network has its bundler
+read `TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor as bytes. dotli's descriptor copies are
+committed in `.trinity/`, and someone refreshes them by hand with `npm run stacks:update`.
 
-`ProductRuntimeConfig.stack` takes no descriptor without a config. dotli therefore cannot move to the
-`@parity/truapi-host` release that takes a config until every network it offers has one. That includes each network of a
-deployment that offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs
-and lets the person pick a network is up to dotli.
+`ProductRuntimeConfig.stack` needs a config as well as a descriptor, so dotli cannot move to the `@parity/truapi-host`
+release that takes a config until every network it offers has one. That includes each network of a deployment that
+offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs and lets the
+person pick a network is up to dotli.
 
 polkadot-desktop uses the same web runtime as dotli. Once it moves to a release that takes a config, it passes one in
 `ProductRuntimeConfig.stack` the same way.

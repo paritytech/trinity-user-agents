@@ -220,9 +220,9 @@ fn imported_chain_ids_tell_the_stack_from_the_role() {
 }
 
 /// A link to the build's own stack opens it with no prompt in every build,
-/// release included. A signed stack is the same stack under its key at any URL,
-/// and an unsigned one is its URL. Any other link is an import, which only a
-/// build that accepts imports runs.
+/// including release builds. A signed stack is the same stack under its key at
+/// any URL, and an unsigned one is its URL. Any other link is an import, which
+/// only a build that accepts imports runs.
 #[test]
 fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 	let build = |link: String, imports: bool| {
