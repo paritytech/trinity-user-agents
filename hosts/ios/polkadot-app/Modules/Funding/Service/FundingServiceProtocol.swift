@@ -18,7 +18,7 @@ protocol FundingServiceProtocol: AnyObject, Sendable {
     func subscribeEntryState(_ entryId: String) -> AnyAsyncSequence<FundingEntry>
 
     /// Opens a session from the host's side. Its screens are asked for
-    /// through ``events`` as `presentationRequested`. Answers the session's
+    /// through ``subscribeEvents()`` as `presentationRequested`. Answers the session's
     /// id once it started, or nil when the user left its screens first.
     @discardableResult
     func open(_ direction: FundingDirection, amount: Balance?) async throws -> String?
@@ -64,21 +64,29 @@ protocol FundingServiceProtocol: AnyObject, Sendable {
     /// The user was shown how session `entryId` ended.
     func acknowledge(_ entryId: String) async
 
-    /// What the core asks of the app's screens. One consumer, the main tab
-    /// bar, reads it; events wait until it does.
-    var events: AnyAsyncSequence<FundingEvent> { get }
+    /// What the core asks of the app's screens, for the main tab bar. Each
+    /// call is a new stream, and every open stream gets every event. A new
+    /// one starts with the presentations and provider's screens still
+    /// unanswered. Screens only asked for are in ``waitingFrames()``.
+    func subscribeEvents() -> AnyAsyncSequence<FundingEvent>
 
     /// Lets the core present the screen `request` asked for, once the user
     /// is looking at its session or tapped the notice about it.
     func openProviderFrame(_ request: FundingFrameRequest)
 
     /// The screens providers asked for that the app has not opened, so their
-    /// notices can be shown again after the screens were drawn anew. Waits
-    /// for the runtime to be built.
+    /// notices can be shown again after the screens were drawn anew. Leaves
+    /// out those the latest ``subscribeEvents()`` stream delivers, so take that first.
+    /// Waits for the runtime to be built.
     func waitingFrames() async -> [FundingFrameRequest]
 
     /// Answers the provider's screen `frame`, once it is gone.
     func answer(frame: FundingFrame.ID, with outcome: FundingFrameOutcome)
+
+    /// The app's screens go away with the Dashboard session: leaves every
+    /// session still being presented, as ``leave(_:)`` does, and answers
+    /// every provider's screen as dismissed.
+    func dismissScreens()
 }
 
 /// What the core asks of the app's screens.

@@ -326,10 +326,11 @@ struct FundingServiceTests {
     @Test
     func aProvidersAskForAScreenReachesTheApp() async throws {
         let service = makeService(MockFundingRuntime())
+        var events = service.subscribeEvents().makeAsyncIterator()
 
         service.providerFrameRequested(intent: intent, providerId: provider("ramp"))
 
-        guard case let .frameRequested(request) = try await firstEvent(of: service) else {
+        guard case let .frameRequested(request) = try await events.next() else {
             Issue.record("expected the ask")
             return
         }
@@ -382,14 +383,15 @@ extension FundingServiceTests {
     func aScreenTheCoreDroppedTakesItsNoticeDown() async throws {
         let runtime = MockFundingRuntime()
         let service = makeService(runtime)
+        var events = service.subscribeEvents().makeAsyncIterator()
         runtime.holdFrame(intent)
         service.providerFrameRequested(intent: intent, providerId: provider("ramp"))
-        _ = try await firstEvent(of: service)
+        _ = try await events.next()
 
         runtime.holdFrame(intent, waiting: false)
         service.fundingChanged(intent: intent, kind: .session)
 
-        guard case let .frameClosed(entryId) = try await firstEvent(of: service) else {
+        guard case let .frameClosed(entryId) = try await events.next() else {
             Issue.record("expected the notice to go")
             return
         }
@@ -437,7 +439,7 @@ private extension FundingServiceTests {
     }
 
     func firstEvent(of service: FundingService) async throws -> FundingEvent {
-        var iterator = service.events.makeAsyncIterator()
+        var iterator = service.subscribeEvents().makeAsyncIterator()
         return try #require(await iterator.next())
     }
 

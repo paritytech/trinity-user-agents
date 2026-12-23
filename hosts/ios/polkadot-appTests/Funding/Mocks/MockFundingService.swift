@@ -19,7 +19,6 @@ final class MockFundingService: FundingServiceProtocol, @unchecked Sendable {
         case acknowledge(String)
     }
 
-    let events = AsyncStream<FundingEvent>.makeStream().stream.eraseToAnyAsyncSequence()
     /// Signals every recorded ask and every new follower.
     let changes = StateChangeSignal()
 
@@ -161,6 +160,12 @@ final class MockFundingService: FundingServiceProtocol, @unchecked Sendable {
     }
 
     func answer(frame _: FundingFrame.ID, with _: FundingFrameOutcome) {}
+
+    func dismissScreens() {}
+
+    func subscribeEvents() -> AnyAsyncSequence<FundingEvent> {
+        AsyncStream { _ in }.eraseToAnyAsyncSequence()
+    }
 }
 
 private extension MockFundingService {

@@ -68,6 +68,7 @@ extension ServiceCoordinator {
     @MainActor
     func stopAll() {
         interactiveStart.map(cancelInteractiveStart)
+        fundingService.dismissScreens()
         throttleSynchronousServices()
         durableTransactionEngine.txService.stop()
 

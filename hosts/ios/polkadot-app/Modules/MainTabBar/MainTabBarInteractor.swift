@@ -130,6 +130,8 @@ private extension MainTabBarInteractor {
     /// tab bar is up, once the runtime is built.
     func subscribeToFunding() {
         let fundingService = servicesLease.coordinator.fundingService
+        // Taken before the waiting frames are read, so an ask made meanwhile is not lost.
+        let events = fundingService.subscribeEvents()
         fundingSubscription = Task { [weak self, fundingService, logger] in
             // Screens providers asked for before the tab bar was drawn get
             // their notice again.
@@ -137,7 +139,7 @@ private extension MainTabBarInteractor {
                 await self?.presenter?.didReceive(fundingEvent: .frameRequested(request))
             }
             do {
-                for try await event in fundingService.events {
+                for try await event in events {
                     await self?.presenter?.didReceive(fundingEvent: event)
                 }
             } catch {
