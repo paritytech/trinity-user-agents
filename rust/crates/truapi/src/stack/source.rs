@@ -479,8 +479,8 @@ impl StackSource {
 	/// This source, refusing each fetched copy that lacks a service the host
 	/// needs.
 	///
-	/// An imported stack has no bundled copy to fill the gap, so the host's own
-	/// features could not launch on such a copy.
+	/// An imported stack has no bundled copy to take that service from, so the
+	/// host's own features could not launch on such a copy.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn requiring_host_services(self) -> Self {
 		Self { requires_host_services: true, ..self }

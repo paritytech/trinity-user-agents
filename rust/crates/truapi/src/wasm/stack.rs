@@ -80,8 +80,8 @@ pub async fn stack_from_js(
 /// [`StackImport`](crate::platform::StackImport) says what the host does when
 /// the person declines the stack.
 ///
-/// Refuses what [`BuildConfig::import`] refuses in a browser, stores no record
-/// then, and rejects with what [`import_error`] gives.
+/// Refuses what [`BuildConfig::import`] refuses in a browser. A refused import
+/// stores no record and rejects with what [`import_error`] gives.
 pub async fn import_stack_from_js(
 	storage: Arc<dyn CoreStorage>,
 	callbacks: &JsValue,
@@ -130,7 +130,7 @@ pub fn import_error(error: &StackImportError) -> JsValue {
 	error.into()
 }
 
-/// `runtimeConfig.stack`, read: the build config, the bundled descriptor
+/// The parsed `runtimeConfig.stack`: the build config, the bundled descriptor
 /// copy, and the `imported` link, if any.
 struct RuntimeStack {
 	config: BuildConfig,

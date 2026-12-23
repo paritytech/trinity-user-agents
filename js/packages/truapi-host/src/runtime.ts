@@ -132,11 +132,12 @@ export interface StackImportPrompt {
 }
 
 /**
- * What `importStack` resolves to. `bundled` means the build's own stack, for
- * its link or no link, which runs with no prompt. `imported` means the stack is
- * stored and runs once the person confirms `prompt`. Importing a stack again
- * gives the same answer, so a host deletes a declined stack's storage only when
- * the person never confirmed it before.
+ * What `importStack` resolves to. `bundled` means the link names the build's
+ * own stack or there is no link, and the host runs that stack with no prompt.
+ * `imported` means the stack is stored, and the host runs it once the person
+ * confirms `prompt`. Importing a stack again gives the same answer, so a host
+ * deletes a declined stack's storage only when the person never confirmed it
+ * before.
  */
 export type StackImport =
   | { kind: "bundled" }

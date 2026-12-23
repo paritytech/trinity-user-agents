@@ -109,10 +109,10 @@ impl BundledStack {
 	/// to each runtime as [`HostRuntimeConfig::launch_services`].
 	///
 	/// They come from the copy a runtime on `database_directory` would start
-	/// from. For an imported stack that is the copy [`import_stack`] stored
-	/// there, and nothing else. The bundled stack falls back to the bundled
-	/// copy when the database does not open or the host has no
-	/// `database_directory`. Blocks while it opens the database.
+	/// from. For an imported stack that is always the copy [`import_stack`]
+	/// stored there. The bundled stack falls back to the bundled copy when the
+	/// database does not open or the host has no `database_directory`. Blocks
+	/// while it opens the database.
 	///
 	/// Fails with `Invalid` when the build config is refused. The bundled stack
 	/// also fails with `Invalid` when the bundled copy is refused or neither
@@ -406,8 +406,8 @@ pub enum NativeRuntimeConfigError {
 	#[error("the imported stack has no stored copy the core can run; import it first")]
 	NotImported,
 	/// `imported` names another stack than the build's own, and the build does
-	/// not accept imported stacks, as after an update that stopped accepting
-	/// them. The host runs the bundled stack instead.
+	/// not accept imported stacks. An app update that turns imports off can
+	/// cause this. The host runs the bundled stack instead.
 	#[error("this build does not accept imported stacks")]
 	ImportsNotAccepted,
 	/// Local signing-host session activation failed.

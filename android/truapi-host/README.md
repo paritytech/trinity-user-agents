@@ -60,16 +60,16 @@ constructor throw `NativeRuntimeConfigException.Invalid`. With `imported` set it
 throws `NotImported` when no copy of that stack is stored, and
 `ImportsNotAccepted` when the build does not accept imports.
 
-Before an imported stack first runs,
-`importStack(stack, databaseDirectory, fetcher)` fetches its descriptor through
-a `NativeStackFetcher`, stores it in that stack's database directory and returns
-what the confirmation prompt shows. When the import fails, it throws a
-`StackImportException` that says why.
+The app calls `importStack(stack, databaseDirectory, fetcher)` before an
+imported stack's first run. The call fetches the stack's descriptor through a
+`NativeStackFetcher`, saves it in that stack's database directory and returns
+what to show in the confirmation prompt. If the import fails, the
+`StackImportException` says why.
 
-`BundledStack.storageName()` names the directory. The app creates it before the
-import, and deletes it when the person declines a stack they never confirmed.
-[RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import
-rules.
+`BundledStack.storageName()` gives the directory's name. The app creates it
+before the import, and deletes it when the person declines a stack they never
+confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
+the import rules.
 
 Before building the runtime, read the services and contracts the app's own
 features use, such as the DUB and the dotNS contracts, with
