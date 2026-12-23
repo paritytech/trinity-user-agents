@@ -5500,14 +5500,16 @@ fn bundled_test_stack() -> BundledStack {
 	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
 }
 
-/// [`bundled_test_stack`] in a build whose config sets `imports` and keeps People
-/// under `nightly-people`, running the stack at `imported` when given.
+/// [`bundled_test_stack`] in a build whose config sets `imports`, keeps People
+/// under `nightly-people` and the payment asset under 65 there, running the
+/// stack at `imported` when given.
 fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
 	let bundled = bundled_test_stack();
 	let mut config: serde_json::Value =
 		serde_json::from_slice(&bundled.config).expect("the test config is JSON");
 	config["imports"] = accepts_imports.into();
 	config["chainIds"] = serde_json::json!({ "People": "nightly-people" });
+	config["paymentAssetIds"] = serde_json::json!({ "People": 65 });
 	let config = serde_json::to_vec(&config).expect("a JSON value serialises");
 	BundledStack { config, imported, ..bundled }
 }
@@ -5709,6 +5711,42 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			None,
 			"nightly-people".to_owned(),
 		)
+	);
+}
+
+/// An app opens its wallet and pays only with the stack's payment asset. An
+/// imported stack names its own, and the app keeps it under the id its build
+/// config gives, on that stack's chains, so it never mixes with the bundled
+/// stack's.
+#[test]
+fn an_imported_stack_pays_in_its_own_asset() {
+	use crate::platform::PaymentAsset;
+
+	let mut descriptor = crate::test_support::with_host_services(
+		crate::test_support::test_descriptor("testnet", [0xa3; 32], [0xbd; 32], [0xce; 32]),
+	);
+	descriptor["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
+	]);
+	let stack = importing_stack(true, Some(unsigned_link()));
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
+	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
+
+	let services = stack
+		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
+		.expect("the imported stack gives launch services");
+
+	assert_eq!(
+		services.payment_asset,
+		Some(PaymentAsset {
+			chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0People")),
+			asset_id: 65,
+			issuer_chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0AssetHub")),
+			issuer_para_id: 1000,
+			pallet: "Assets".to_owned(),
+			id: 1984,
+		})
 	);
 }
 

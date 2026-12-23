@@ -1468,6 +1468,7 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 		let mut open = Box::pin(StackRefresh::open_imported(
 			Pointer::from_link(&link).expect("test link is a stack link"),
 			ReservedValuesPolicy::default(),
+			AppIds::default(),
 			Box::new(records),
 			timer.clone(),
 			Box::new(manual_clock()),
@@ -1516,6 +1517,7 @@ fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
 		futures::executor::block_on(StackRefresh::open_imported(
 			Pointer::from_link(&link).expect("test link is a stack link"),
 			ReservedValuesPolicy::default(),
+			AppIds::default(),
 			Box::new(records),
 			Arc::new(ManualTimer::default()),
 			Box::new(manual_clock()),

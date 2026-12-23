@@ -18,5 +18,5 @@ never confirmed, the host deletes its storage, which `BundledStack.storageName` 
 
 Starting an imported stack on native can fail with two new `NativeRuntimeConfigError` cases, so an exhaustive match
 needs two more arms: `NotImported` when no copy is stored, and `ImportsNotAccepted` when the build does not accept
-imports. An imported stack's chains get file-safe ids, and `StackServices.paymentAsset` is `nil`, since no build config
-lists the ids an app keeps that stack's payment asset under.
+imports. An imported stack's chains get file-safe ids, and `StackServices.paymentAsset` gives its payment asset on those
+chains under the build config's `paymentAssetIds`.

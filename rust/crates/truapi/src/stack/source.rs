@@ -368,6 +368,7 @@ impl StackSource {
 		pointer: &Pointer,
 		stored: Option<&[u8]>,
 		reserved_values: &ReservedValuesPolicy,
+		app_ids: &AppIds,
 		now_unix_seconds: i64,
 	) -> Result<Option<Self>, StackError> {
 		let mut reader = StackReader::new(Refresh::MaxAge(REFRESH_MAX_AGE_SECS));
@@ -378,8 +379,14 @@ impl StackSource {
 		let Some(current) = read.current else {
 			return Ok(None);
 		};
-		match Self::imported(pointer.clone(), reserved_values.clone(), reader, current, read.fetch)
-		{
+		match Self::imported(
+			pointer.clone(),
+			reserved_values.clone(),
+			app_ids.clone(),
+			reader,
+			current,
+			read.fetch,
+		) {
 			Ok(source) => Ok(Some(source)),
 			Err(error @ (StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. })) => {
 				Err(error)
@@ -400,6 +407,7 @@ impl StackSource {
 	pub fn first_fetched(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 		answer: Result<Served, String>,
 		now_unix_seconds: i64,
 	) -> Result<(Self, Vec<u8>), StackError> {
@@ -411,23 +419,27 @@ impl StackSource {
 		let record = refreshed.stored.expect("a reader stores the first copy it accepts");
 		let Accepted { stack, stale, expired, .. } = refreshed.accepted;
 		let current = CurrentStack { stack, stale, expired };
-		let mut source = Self::imported(pointer, reserved_values, reader, current, None)?;
+		let mut source = Self::imported(pointer, reserved_values, app_ids, reader, current, None)?;
 		source.last_refresh = Some(StackRefreshOutcome::Current);
 		Ok((source, record))
 	}
 
 	/// A stack its build ships no copy of, running `current`, the first copy
-	/// the core holds, which pins the fields later copies must keep.
-	/// `first_fetch` is the fetch `reader` handed out, if any.
+	/// the core holds, which pins the fields later copies must keep. Each copy
+	/// held keeps its chains and payment asset under
+	/// [`AppIds::for_imports`] of `app_ids`, the build's. `first_fetch` is the
+	/// fetch `reader` handed out, if any.
 	fn imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 		reader: StackReader,
 		current: CurrentStack,
 		first_fetch: Option<FetchRequest>,
 	) -> Result<Self, StackError> {
 		let CurrentStack { stack, stale, expired } = current;
-		let rules = CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values);
+		let app_ids = app_ids.for_imports();
+		let rules = CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values, app_ids);
 		let running = rules.hold(stack)?;
 		Ok(Self::running(rules, reader, running, first_fetch, stale, expired))
 	}

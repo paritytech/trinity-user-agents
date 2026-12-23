@@ -205,13 +205,16 @@ impl StackRefresh {
 		let stack_id = pointer.stack_id();
 		let stored = stored_record(records.as_ref(), &stack_id, timer.as_ref()).await;
 		let now = unix_now(clock.as_ref());
-		let source = match StackSource::import(&pointer, stored.as_deref(), &reserved_values, now)?
-		{
+		let app_ids = AppIds::default();
+		let imported =
+			StackSource::import(&pointer, stored.as_deref(), &reserved_values, &app_ids, now)?;
+		let source = match imported {
 			Some(source) => source,
 			None => {
 				let (mut source, record) = fetch_first_copy(
 					pointer,
 					reserved_values,
+					app_ids,
 					host,
 					timer.as_ref(),
 					clock.as_ref(),
@@ -232,7 +235,9 @@ impl StackRefresh {
 	/// Opens a stack its build ships no copy of from the copy `records` holds,
 	/// which an import stored. Nothing is fetched before it starts. On native
 	/// the refresh refuses a newer copy that lacks a service the host's own
-	/// features need, as the import does.
+	/// features need, as the import does. `app_ids` are the build's, and the
+	/// stack's chains and payment asset are kept under
+	/// [`AppIds::for_imports`] of them.
 	///
 	/// Fails with [`StackError::RecordUnreadable`] when the record cannot be
 	/// read, or is not read within a few seconds, with
@@ -242,6 +247,7 @@ impl StackRefresh {
 	pub async fn open_imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 		records: Box<dyn StackRecords>,
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
@@ -249,8 +255,9 @@ impl StackRefresh {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		let stored = read_record(records.as_ref(), &pointer.stack_id(), &*timer).await?;
 		let now = unix_now(clock.as_ref());
-		let source = StackSource::import(&pointer, stored.as_deref(), &reserved_values, now)?
-			.ok_or(StackError::NotImported)?;
+		let source =
+			StackSource::import(&pointer, stored.as_deref(), &reserved_values, &app_ids, now)?
+				.ok_or(StackError::NotImported)?;
 		#[cfg(not(target_arch = "wasm32"))]
 		let source = source.requiring_host_services();
 		Ok(Self::running(source, records, timer, clock))
@@ -618,13 +625,20 @@ pub async fn read_record(
 pub async fn fetch_first_copy(
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
+	app_ids: AppIds,
 	fetcher: &dyn StackFetcher,
 	timer: &dyn Timer,
 	clock: &dyn Clock,
 ) -> Result<(StackSource, Vec<u8>), StackError> {
 	let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
 	let response = fetcher::ask(fetcher, descriptor_request(request), timer).await;
-	StackSource::first_fetched(pointer, reserved_values, served(&response), unix_now(clock))
+	StackSource::first_fetched(
+		pointer,
+		reserved_values,
+		app_ids,
+		served(&response),
+		unix_now(clock),
+	)
 }
 
 /// Fetches the copy the publisher of `source`'s stack serves now, held to

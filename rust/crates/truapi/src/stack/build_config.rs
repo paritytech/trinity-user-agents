@@ -34,7 +34,7 @@ pub struct BuildConfig {
 /// the chain's role in the descriptor.
 ///
 /// The apps keep them in their stored data. Empty without a build config, as
-/// for a stack its build ships no copy of.
+/// for a stack a tool runs from its link.
 #[derive(Clone, Default)]
 pub struct AppIds {
 	chains: BTreeMap<String, String>,
@@ -75,11 +75,15 @@ impl AppIds {
 		Ok(Self { chains, payment_asset, imported: false })
 	}
 
-	/// The ids of a stack a person imported: no chain or payment asset listed,
-	/// and every chain's id safe as a file name, since an unsigned stack's id
-	/// is its URL. The apps put chain ids into file names.
-	pub fn for_imports() -> Self {
-		Self { imported: true, ..Self::default() }
+	/// These ids, for a stack a person imported.
+	///
+	/// The payment asset keeps the ids [`Self::payment_asset`] gives. No chain
+	/// is listed, so none shares an id with the bundled stack's, and every
+	/// chain's id is safe as a file name, since an unsigned stack's id is its
+	/// URL. The apps put chain ids into file names.
+	#[must_use]
+	pub fn for_imports(&self) -> Self {
+		Self { chains: BTreeMap::new(), payment_asset: self.payment_asset.clone(), imported: true }
 	}
 
 	/// The id the chain in `role` of the stack `stack_id` is kept under: the

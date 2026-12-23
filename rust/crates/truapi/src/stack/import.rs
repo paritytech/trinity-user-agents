@@ -217,8 +217,9 @@ impl BuildConfig {
 		let stack_id = pointer.stack_id();
 		let stored = refresh::read_record(records, &stack_id, timer).await?;
 		let now = refresh::unix_now(&SystemClock);
-		let import_stored =
-			|record: Option<&[u8]>| StackSource::import(&pointer, record, &policy, now);
+		let import_stored = |record: Option<&[u8]>| {
+			StackSource::import(&pointer, record, &policy, self.app_ids(), now)
+		};
 		let (source, fetched) = match import_stored(stored.as_deref())? {
 			Some(source) if refuse_unoffered(&source).is_ok() => (source, None),
 			Some(mut source) => {
@@ -234,6 +235,7 @@ impl BuildConfig {
 				let (source, record) = refresh::fetch_first_copy(
 					pointer.clone(),
 					policy.clone(),
+					self.app_ids().clone(),
 					fetcher,
 					timer,
 					&SystemClock,
@@ -265,6 +267,7 @@ impl BuildConfig {
 		StackRefresh::open_imported(
 			pointer,
 			self.reserved_values().for_imports(),
+			self.app_ids().clone(),
 			records,
 			Arc::new(RealTimer),
 			Box::new(SystemClock),

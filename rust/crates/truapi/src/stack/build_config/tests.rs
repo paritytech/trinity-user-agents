@@ -211,7 +211,7 @@ fn parse_reads_imports_as_false_unless_set() {
 /// `/` these two chains would get the same id.
 #[test]
 fn imported_chain_ids_tell_the_stack_from_the_role() {
-	let app_ids = AppIds::for_imports();
+	let app_ids = AppIds::default().for_imports();
 
 	assert_ne!(
 		app_ids.chain_id("https://a.test.invalid/x", "y/z"),
