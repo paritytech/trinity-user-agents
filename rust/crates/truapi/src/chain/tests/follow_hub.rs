@@ -191,6 +191,25 @@ fn a_block_stays_pinned_while_leased_and_a_deadline_past_finality() {
 }
 
 #[test]
+fn a_block_of_a_stopped_follow_the_new_one_never_reports_is_unknown_at_once() {
+	let node = Node::new(3, 5);
+	let (third, fifth) = (node.block(3), node.block(5));
+	let (node, provider, chain, timer) = serve_timed(node);
+	let hub = &block_on(chain.follow_hub(GENESIS)).unwrap();
+	assert_eq!(block_on(hub.finalized()).unwrap(), third);
+
+	node.lock().unwrap().finalized = 5;
+	announce(&node, &provider, &json!({"event": "stop"}));
+	end_reopen_pause(&timer);
+	wait_until(|| hub.finalized_hash(5) == Some(fifth.hash), "the new follow opens at block 5");
+
+	// The clock stands still, so only a lease that fails at once ends the run.
+	let gone = hub.run(At::Hash(third.hash), |_| async { Ok::<_, HubError>(()) });
+	let gone = finish(ANSWER_WAIT, gone);
+	assert!(matches!(gone, Err(RunError::Hub(HubError::UnknownBlock))), "{gone:?}");
+}
+
+#[test]
 fn operations_stay_within_the_limit_until_the_node_is_told_to_stop_them() {
 	let mut node = Node::new(3, 5);
 	node.unfinished_calls = true;
