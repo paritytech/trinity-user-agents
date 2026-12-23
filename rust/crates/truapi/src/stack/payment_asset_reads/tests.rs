@@ -150,12 +150,8 @@ impl WatchedStorage for AssetHub {
 	}
 }
 
-fn token(symbol: &str, decimals: u8) -> Token {
-	Token::try_new(symbol.to_owned(), decimals).expect("the test token is within a token's limits")
-}
-
 fn pusd_facts() -> PaymentAssetFacts {
-	PaymentAssetFacts { pallet_index: 50, token: token("pUSD", 6) }
+	PaymentAssetFacts { pallet_index: 50, token: fixtures::token("pUSD", 6) }
 }
 
 fn issued(services: &StackServices) -> IssuedPaymentAsset {
@@ -221,7 +217,7 @@ fn metadata_that_gives_no_token_is_refused_and_not_retried() {
 			read(None),
 		],
 		[
-			Ok(PaymentAssetFacts { token: token(&"P".repeat(50), 38), ..pusd_facts() }),
+			Ok(PaymentAssetFacts { token: fixtures::token(&"P".repeat(50), 38), ..pusd_facts() }),
 			outside(),
 			outside(),
 			not_issued(),
@@ -258,7 +254,7 @@ fn stored_facts_outside_a_tokens_limits_count_as_none() {
 			stored("pUSD".to_owned(), 39),
 		],
 		[
-			Some(PaymentAssetFacts { token: token(&"P".repeat(50), 38), ..pusd_facts() }),
+			Some(PaymentAssetFacts { token: fixtures::token(&"P".repeat(50), 38), ..pusd_facts() }),
 			None,
 			None,
 			None
@@ -293,7 +289,7 @@ fn facts_are_kept_for_the_chain_they_were_read_from() {
 fn storing_facts_answers_whether_they_changed() {
 	let db = open_memory_core_db();
 	let asset = issued(&services("first"));
-	let renamed = PaymentAssetFacts { token: token("dotUSD", 6), ..pusd_facts() };
+	let renamed = PaymentAssetFacts { token: fixtures::token("dotUSD", 6), ..pusd_facts() };
 
 	let stores = [pusd_facts(), pusd_facts(), renamed.clone()]
 		.map(|facts| executor::block_on(asset.store_facts(&db, Some(facts))).unwrap());

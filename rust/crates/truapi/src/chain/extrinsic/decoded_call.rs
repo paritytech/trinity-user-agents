@@ -16,7 +16,10 @@ use super::{
 	ExtrinsicBuildError,
 	call::{AnyCall, call_info_by_name, encode_call_args},
 };
-use crate::{chain_runtime::encode_hex, ss58};
+use crate::{
+	chain_runtime::encode_hex,
+	ss58::{self, AddressPrefix},
+};
 
 /// The prefix of the generic Substrate address format, for a chain whose
 /// metadata names no valid one.
@@ -146,7 +149,7 @@ fn decode_call_checked(
 /// generic prefix when the chain declares none or declares one that is not a
 /// `u16` up to [`ss58::MAX_PREFIX`].
 fn ss58_prefix(metadata: &Metadata) -> u16 {
-	ss58::declared_prefix(metadata).unwrap_or(GENERIC_SS58_PREFIX)
+	AddressPrefix::declared_by(metadata).map_or(GENERIC_SS58_PREFIX, u16::from)
 }
 
 /// Writes the values whose type calls for it: accounts as addresses and byte
