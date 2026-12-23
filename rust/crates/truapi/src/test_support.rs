@@ -119,11 +119,6 @@ pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
 pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
 
-/// A real `Members.Collections` value from the live People chain.
-/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
-/// a wrong guess would make a test pass for the wrong reason.
-pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
-
 /// The answers a People chain client needs to open on `metadata`.
 pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 	vec![
@@ -137,21 +132,6 @@ pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
 		),
 	]
-}
-
-/// A People chain whose `Honour` pallet has no `clear` call, and whose only
-/// People ring has no keys, so the signed-in user is not a full person.
-pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
-	let mut answers = people_chain(PEOPLE_METADATA);
-	answers.extend([
-		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
-		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
-		("state_getStorage", "null".to_string()),
-		("state_getStorage", "null".to_string()),
-	]);
-	answers
 }
 
 /// Block until `condition` holds, failing with `message` after two seconds.
@@ -389,6 +369,9 @@ pub struct StubPlatform {
 	/// manifest cache to answer while the stored permission decision is
 	/// unreadable cannot use the broad knob.
 	pub permission_storage_error: Option<&'static str>,
+	/// When set, listing product storage keys fails with this reason while
+	/// every other storage call works.
+	pub product_storage_listing_error: Mutex<Option<&'static str>>,
 }
 
 /// One product storage write as the platform saw it: namespaced key and bytes.
@@ -1504,6 +1487,15 @@ impl PlatformProductStorage for StubPlatform {
 		self.local_storage.lock().expect("local storage mutex poisoned").remove(&key);
 		self.push_storage_change(&key, None);
 		Ok(())
+	}
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		let listing_error =
+			*self.product_storage_listing_error.lock().expect("listing error mutex poisoned");
+		if let Some(reason) = self.local_storage_error.or(listing_error) {
+			return Err(v01::HostLocalStorageReadError::Unknown { reason: reason.to_string() });
+		}
+		let storage = self.local_storage.lock().expect("local storage mutex poisoned");
+		Ok(storage.keys().filter(|key| key.starts_with(&prefix)).cloned().collect())
 	}
 	async fn clear_product(
 		&self,

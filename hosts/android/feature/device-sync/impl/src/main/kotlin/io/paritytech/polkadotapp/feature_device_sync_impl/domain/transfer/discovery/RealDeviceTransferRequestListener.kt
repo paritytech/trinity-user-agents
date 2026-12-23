@@ -2,10 +2,12 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.disco
 
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
+import io.paritytech.polkadotapp.common.utils.combineToPair
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationManager
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.InstallationStatus
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.transfer.DeviceTransferRequest
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.transfer.DeviceTransferRequestId
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.transfer.DeviceTransferRequestListener
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.transfer.DeviceTransferProcessedRequestStorage
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.transfer.DeviceTransferRequestRepository
@@ -13,8 +15,8 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.data.transfer.Received
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.DeviceTransferConstants
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.DeviceTransferSeedProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
@@ -24,8 +26,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.runningFold
+import kotlinx.coroutines.flow.transformLatest
 import timber.log.Timber
-import java.util.UUID
 import javax.inject.Inject
 import kotlin.time.Instant
 
@@ -47,10 +49,11 @@ class RealDeviceTransferRequestListener @Inject constructor(
             .flowOn(dispatchers.io)
     }
 
-    override suspend fun markProcessed(requestId: UUID) {
+    override suspend fun markProcessed(requestId: DeviceTransferRequestId) {
         processedRequestStorage.markProcessed(requestId)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun observePendingRequestWhileActive(): Flow<DeviceTransferRequest?> = flow {
         val seed = seedProvider.get()
             .logFailure("Failed to derive the device transfer seed")
@@ -71,15 +74,20 @@ class RealDeviceTransferRequestListener @Inject constructor(
         val processedRequestIds = processedRequestStorage.observeProcessedRequestIds()
 
         emitAll(
-            combine(discoveredMessages, processedRequestIds) { discovered, processed ->
-                discovered.newestLiveRequest(timeProvider.now(), processed)
+            combineToPair(discoveredMessages, processedRequestIds).transformLatest { (discovered, processed) ->
+                do {
+                    val now = timeProvider.now()
+                    val offered = discovered.newestLiveRequest(now, processed)
+                    emit(offered?.request)
+                    offered?.let { delay(it.withdrawalTime - now) }
+                } while (offered != null)
             }
         )
     }
 
     private class DiscoveredMessages(
-        private val requests: Map<UUID, ReceivedRequest>,
-        private val cancellations: Map<UUID, Instant>,
+        private val requests: Map<DeviceTransferRequestId, ReceivedRequest>,
+        private val cancellations: Map<DeviceTransferRequestId, Instant>,
     ) {
         fun with(messages: List<ReceivedDeviceTransferMessage>): DiscoveredMessages {
             val requests = requests.toMutableMap()
@@ -97,15 +105,14 @@ class RealDeviceTransferRequestListener @Inject constructor(
             return DiscoveredMessages(requests, cancellations)
         }
 
-        fun newestLiveRequest(now: Instant, processed: Set<UUID>): DeviceTransferRequest? {
+        fun newestLiveRequest(now: Instant, processed: Set<DeviceTransferRequestId>): ReceivedRequest? {
             return requests.values
                 .filter { it.isLive(now) && !isCancelled(it.request.requestId, now) }
-                .map { it.request }
-                .filter { it.requestId !in processed }
-                .maxByOrNull { it.createdAt }
+                .filter { it.request.requestId !in processed }
+                .maxByOrNull { it.request.createdAt }
         }
 
-        private fun isCancelled(requestId: UUID, now: Instant): Boolean {
+        private fun isCancelled(requestId: DeviceTransferRequestId, now: Instant): Boolean {
             val cancelExpiresAt = cancellations[requestId] ?: return false
             return cancelExpiresAt > now
         }
@@ -113,10 +120,10 @@ class RealDeviceTransferRequestListener @Inject constructor(
 
     private class ReceivedRequest(
         val request: DeviceTransferRequest,
-        val expiresAt: Instant,
+        expiresAt: Instant,
     ) {
-        fun isLive(now: Instant): Boolean {
-            return expiresAt > now && now <= request.createdAt + DeviceTransferConstants.STATEMENT_LIFETIME
-        }
+        val withdrawalTime: Instant = minOf(expiresAt, request.createdAt + DeviceTransferConstants.STATEMENT_LIFETIME)
+
+        fun isLive(now: Instant): Boolean = now < withdrawalTime
     }
 }

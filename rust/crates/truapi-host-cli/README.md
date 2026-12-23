@@ -785,8 +785,9 @@ session and the pairing state.
 
 Product-local KV is persisted independently under each identity root as
 `storage/<safe-product-slug>--<hash>.json`. Each document records its normalized
-product id and raw product keys. Product and core JSON writes use a flushed
-temporary file and atomic rename.
+product id and each value under the key the core stores it by, which names the
+wallet it belongs to or the signed-out state. Product and core JSON writes use a
+flushed temporary file and atomic rename.
 
 Scripts under `js/scripts/` include:
 
@@ -1107,10 +1108,11 @@ General (v5) `Resources.set_statement_store_account` extrinsic for each account
 that submits statements — its RFC-0028 `peopl.<tld>` identity account and the
 pairing host's per-pairing device key. The shared native implementation lives in
 `truapi/src/runtime/statement_allowance/` (metadata-driven
-signed-extension encoding, ring fetch, slot scan, ring-VRF proof, extrinsic
-assembly, submit). The signing account must be an attested member of at least
-one personhood collection, and may sit in an old ring, so the signing host scans
-back from the current ring index (slow, one-time per pairing).
+signed-extension encoding, slot scan, extrinsic assembly, submit), and the ring
+lookup and ring-VRF proof live in `truapi/src/runtime/personhood/` over
+`truapi/src/runtime/membership/`. The signing account must be an attested
+member of at least one personhood collection; the signing host finds its ring
+through `Members.Members`.
 
 Each collection is a separate alias space with its own budget, so a signer with
 full personhood has the slots returned by
@@ -1130,12 +1132,12 @@ and `alloc-check --submit` may replace, and then take the globally oldest
 replaceable slot across all collections. Allocation on behalf of a connecting
 product may not: it reports the period as exhausted, because every entry in the
 table is one of this wallet's own products and reclaiming space belongs to the
-renewal pass. `alloc-check` prints both collections' member keys, ring indices and
-slot tables. Auto-managed accounts are stored in each session's `accounts.json`
-under its stack's directory in `<base-path>/v2`, the default session's in
-`<network>/signing-host`; mnemonics are plaintext local test secrets and the
-file is written with `0600` permissions on Unix. `alloc-check` verifies
-membership and can submit a test registration.
+renewal pass. `alloc-check` prints both collections' member keys, the ring that
+holds each key, and the slot tables. Auto-managed accounts are stored in each
+session's `accounts.json` under its stack's directory in `<base-path>/v2`, the
+default session's in `<network>/signing-host`; mnemonics are plaintext local
+test secrets and the file is written with `0600` permissions on Unix.
+`alloc-check` verifies membership and can submit a test registration.
 
 When a managed session has saved pairings, Statement Store exhaustion does not
 mark its signer as exhausted or rotate to another identity. If there is no slot
@@ -1158,7 +1160,7 @@ truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 HOST_CLI_SIGNER_MNEMONIC="spin battle …" truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 
 # Inspect on-chain statement-store allowance for a mnemonic:
-truapi-host alloc-check --mnemonic "spin battle …" --lookback 100
+truapi-host alloc-check --mnemonic "spin battle …"
 ```
 
 Every command takes the global `--network`: `paseo-next-v2` (default), `previewnet`, or

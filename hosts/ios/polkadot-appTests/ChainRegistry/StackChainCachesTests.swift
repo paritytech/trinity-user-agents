@@ -42,20 +42,6 @@ struct StackChainCachesTests {
         #expect(afterMove == Cached(metadataFor: ["release-ah"], storageItems: 0))
     }
 
-    /// A sync without stack services saves Remote Config's chains under the stack ids, and they fill the caches. The
-    /// app then forgets every key, so the next sync with services drops what those chains left.
-    @Test
-    func aSyncWithoutStackChainsForgetsTheKeys() async throws {
-        let caches = Fixture()
-        try await caches.drop([Self.people(cacheKey: "a")])
-
-        try await caches.drop([])
-        try await caches.seed(metadataFor: ["release-people"])
-        try await caches.drop([Self.people(cacheKey: "a")])
-
-        #expect(try await caches.cached() == Cached(metadataFor: [], storageItems: 0))
-    }
-
     /// If the key were stored while the old caches remain, the next sync would keep them, so a failed delete stores
     /// no key and the next sync drops again.
     @Test

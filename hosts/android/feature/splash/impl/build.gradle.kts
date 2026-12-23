@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":bindings:truapi-host"))
 
     implementation(project(":feature:account:api"))
+    implementation(project(":feature:device-sync:api"))
     implementation(project(":feature:usernames:api"))
     implementation(project(":feature:statement-store:api"))
 

@@ -196,8 +196,8 @@ Firebase services the app uses, so you can enable them in that project:
 
 `tools/remoteconfig/impl` ships an **empty** defaults file, so every value below has to
 exist in your Firebase project's Remote Config; an unset key reads back as an empty
-string. The chain list is the first thing the app loads after start-up, and it fails
-without it. JSON values are stored as Remote Config strings.
+string. The app waits for the first fetch before it loads its chains, and does not load them
+while the chain list is empty; `[]` is a list without entries. JSON values are stored as Remote Config strings.
 
 The app's own services and contracts are not in Remote Config: the identity backend (DUB),
 the TURN issuer, the IPFS gateway, the dotNS content resolver and registry, the Coinage
@@ -205,12 +205,11 @@ instance and the AccountDataStore contract come from the Trinity stack the core 
 
 | Key | Type | Needed for | Read by | Description |
 |-----|------|------------|---------|-------------|
-| `chains` | JSON array | app start-up (`release`) | `chains` — `RemoteConfigChainFetcher` | Chain set for `release` builds (`PRODUCTION` environment). |
-| `chains_v2` | JSON array | app start-up (`debug`, `nightly`, `safetynet`) | `chains` — `RemoteConfigChainFetcher` | Chain set for the testnet environments. Same schema as `chains`. |
+| `chains` | JSON array | app start-up (`release`) | `chains` — `RemoteConfigChainFetcher` | How the stack's chains look in `release` builds (`PRODUCTION` environment): name, address prefix, assets and explorers, by `chainId`. The stack (§6) decides which chains the app has and how it reaches them. |
+| `chains_v2` | JSON array | app start-up (`debug`, `nightly`, `safetynet`) | `chains` — `RemoteConfigChainFetcher` | The same for the testnet environments. Same schema as `chains`. |
 | `dot_ns_config` | JSON object | username registration | `feature/dotns-gateway` | `{ "popControllerAddress", "popResolverAddress" }`, the hex addresses of the DotNS deployment's PoP controller and resolver contracts, which tell whether a username is free or reserved. |
 | `transaction_extension_versions` | JSON object | signing on People Chain / Asset Hub | `feature/transactions` | Map `chainId → transaction extension version` (number). A chain missing from the map uses version `0`. |
 | `funding_config` | JSON object | funding overlay providers | `feature/products` — `RemoteConfigFundingProvidersConfig` | `{ "providers": ["ramp.dot", "other.dot"] }` — dotNS names of the funding providers the overlay offers; the host lists only these, and the core resolves each one's manifest and Worker from dotNS. Missing or empty means no published provider. A name that is not a valid product id is skipped. Other fields in the object (`onrampUrl`, `offrampUrl`) are not read by Android. |
-| `cross_chain_transfers` | JSON object | cross-chain transfers | `feature/cross-chain-transfers` | `{ "chains": [...], "customTeleports": [...] }` — XCM transfer directions. Schema: `feature/cross-chain-transfers/impl/.../data/model/DynamicCrossChainConfigRemote.kt`. |
 | `coinage_privacy_config` | JSON object | Coinage voucher readiness (optional) | `feature/coinage` — `RemoteConfigCoinagePrivacyConfigProvider` | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable. `ringFillPercent` (0–100) releases it once the ring reaches `ceil(capacity × ringFillPercent / 100)` members; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so under the Balanced defaults 8 members wait 10 min and 16 wait 5 min, while a 400-member ring under the Max defaults waits about 24 s. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts, and it closes again whenever that count cannot be re-read. Every field is optional: a missing or out-of-range field takes its own default, while a value that cannot be parsed (`7.5`, `"abc"`) drops the whole key to the defaults. A published value is activated by the first sync that succeeds after start, so it normally takes effect at the next start; until then the last activated value applies, or the bundled defaults on a new install. Minimum privacy is not configurable. |
 | `payment_asset_config` | JSON object | payment asset branding (optional) | `feature/tokens` — `RealPaymentAssetBrandProvider` | `{ "symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg" }` — the payment asset's symbol and logos: a square mark for amounts and chat payments, a wide mark-plus-wordmark for the balance card, as absolute `http(s)` URLs (SVG or PNG). Every field is optional; anything missing or failing to load falls back to `CURRENCY_SYMBOL` and the built-in mark. The last activated value applies at start-up and the object is re-read right after the first sync; logos load on display through the app image loader and are cached by URL, so publish a changed logo under a new URL. |
 | `collectibles_enabled` | boolean | collectibles (optional) | `feature/wallet` | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
@@ -229,30 +228,25 @@ A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 (`chainId`, `genesisHash`, `name`, `addressPrefix`, `nodes[{url,name}]`, `assets[]`,
 `explorers[]`, `options[]`, `types`, `parentId`, `additional`); the nested models sit next to it.
 
-The relay, Asset Hub, People and Bulletin chains of the Trinity stack the core runs (§6) keep
-fixed ids in this list: `preview-relay`, `preview-ah`, `preview-people` and `preview-bulletin`
-for previewnet (debug), the same with `nightly-` for paseo-next-v2 (nightly, safetynet), and with
-`release-` for Polkadot (release). For an entry under one of those ids the app takes
-`genesisHash`, `nodes`, `parentId` and, on Bulletin only, the `hop` external API from the stack,
-and everything else, such as `name`, `assets` and `options`, from the entry. `parentId` names
-the stack's relay, so list the relay as well when a feature such as cross-chain transfers needs
-it. The app drops an entry that names a stack chain's genesis hash under another `chainId` when
-the list also has an entry under that chain's own id. Otherwise the entry stays as it is, nodes
-included, so a build whose stack has none of these ids still reaches the chains its list names
-by genesis hash. A stack chain with neither entry is not listed, although the core still runs it.
-Any other chain gets its stack's id and its role joined by `/`: the key in hex for a signed
-stack, such as `0x1fbc…0ed3/People` for pcf-devnet, or the URL for an unsigned one. The app's
-chain registry removes a leading `0x` from the ids it looks up, so it cannot find a chain under a
-signed stack's id. A fork that ships its own signed stack names its chains by genesis hash without
-`0x`, as `Chain.Ids.POLKADOT` does, in this list and in `KnownChains`, and the app then takes
-their nodes from the entry, not from the stack.
+The app lists the chains of the Trinity stack the core runs (§6) and no others, and takes each
+one's genesis hash, nodes, parent and, on Bulletin, HOP nodes from the stack. An entry says how
+the chain under its `chainId` looks, and the app ignores its `genesisHash`, `nodes`, `parentId`
+and `externalApi`. A stack chain without an entry is named after its role and gets the native
+token `DOT` with address prefix 0 in `release` builds, or `PAS` with prefix 42 in the others.
+Give a chain an entry when it needs another prefix or token, or more assets.
+
+The ids come from `chainIds` in the stack's build config: `preview-relay`, `preview-ah`,
+`preview-people` and `preview-bulletin` for previewnet (debug), the same with `nightly-` for
+paseo-next-v2 (nightly, safetynet), and with `release-` for Polkadot (release). A chain whose
+role `chainIds` does not list gets its stack's id and its role joined by `/`: the key in hex for
+a signed stack, such as `0x1fbc…0ed3/People` for pcf-devnet, or the URL for an unsigned one.
 
 The People entry's asset `1` (`65` for previewnet) and the Asset Hub entry's asset `3` are the
 stack's payment asset, issued on Asset Hub and paid in on People. Once the core has read the
 asset from those chains, both entries take its symbol, precision and sufficiency from the chains,
 and `type` `statemine`. On Asset Hub the pallet name and id are the ones the stack names; on
-People they are the `Assets` pallet and the asset's location. Both entries keep the rest, such as
-the icon and name, and an entry without the asset gets it. Until the core's first read, or once a
+People they are the `Assets` pallet and the asset's location. Both entries keep their name and
+price id, and an entry without the asset gets it. Until the core's first read, or once a
 chain no longer holds the asset, both entries stay as the list has them. The core reads the asset
 once its runtime starts, which the app builds on first use, such as opening a product, and the
 app syncs the chains again when what it read changes, so the asset takes effect in that launch.
@@ -382,9 +376,9 @@ or a `BuildConfig` field. Mandatory ones have no fallback; optional ones list th
 |-----------------------------|-------------------------------|----------|--------------------------------|-----------------------------------------------------------------------------|
 | `APPLICATION_ID`            | `app`                         | yes      | —                              | Installed application ID; build types append `.debug` / `.nightly` / `.safetynet` |
 | `APPLICATION_NAME`          | `app`                         | yes      | —                              | Base/release launcher name                                                   |
-| `DEBUG_APPLICATION_NAME`    | `app` debug build             | no       | `[Debug] <APPLICATION_NAME>`   | Debug launcher name                                                          |
-| `NIGHTLY_APPLICATION_NAME`  | `app` nightly build           | no       | `<APPLICATION_NAME> (Nightly)` | Nightly launcher name                                                        |
-| `SAFETYNET_APPLICATION_NAME`| `app` safetynet build         | no       | `[Safetynet] <APPLICATION_NAME>` | Safetynet launcher name                                                    |
+| `DEBUG_APPLICATION_NAME`    | `app` debug build             | no       | `Debug Parity` on CI, `Local` elsewhere | Debug launcher name                                                          |
+| `NIGHTLY_APPLICATION_NAME`  | `app` nightly build           | no       | `Nightly Parity`               | Nightly launcher name                                                        |
+| `SAFETYNET_APPLICATION_NAME`| `app` safetynet build         | no       | `Safetynet`                      | Safetynet launcher name                                                    |
 | `IOS_BUNDLE_ID`             | `tools/push-notifications/impl` | yes    | —                              | Bundle ID of the iOS app, sent as the APNs topic for chat pushes to iOS peers; debug appends `.develop`, safetynet `.safety` |
 | `PRIVACY_POLICY_URL`        | `app`                         | yes      | —                              | Privacy-policy destination                                                   |
 | `TERMS_OF_USE_URL`          | `app`                         | yes      | —                              | Terms-of-use destination                                                     |

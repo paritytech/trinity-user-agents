@@ -592,8 +592,7 @@ impl HostRuntime<PairingHost> {
 	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id).await?;
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
@@ -674,6 +673,11 @@ impl HostRuntime<PairingHost> {
 	/// Success means decoding, replacement fencing, and connected-session
 	/// installation have completed. The session's usernames are looked up
 	/// afterwards.
+	///
+	/// A host that holds its session this way activates it before it opens
+	/// product connections. Until then a product's storage calls reach the
+	/// signed-out state's values, and the first product with unscoped values
+	/// gives them to the signed-out state.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -1145,14 +1149,14 @@ impl HostRuntime<SigningHost> {
 	/// Starts reading the facts of the payment asset of `services`, the
 	/// services the host launched with, from its chains into the core
 	/// database. The read tries again until it has the facts or a failure
-	/// that is permanent, and calls `changed` from its task when the facts it
-	/// keeps change the chain config [`StackServices::chain_config`] writes.
+	/// that is permanent, and calls `changed` from its task when that changes
+	/// the facts [`StackServices::chain_facts`] gives.
 	///
 	/// The read stops when the returned task drops. `None`, and nothing is
 	/// read, without a core database or when `services` names no payment
 	/// asset.
 	///
-	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
+	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	#[cfg(not(target_arch = "wasm32"))]
 	#[must_use = "dropping the task stops the read"]
 	pub fn read_payment_asset(
@@ -1382,8 +1386,7 @@ impl HostRuntime<SigningHost> {
 	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id);
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}

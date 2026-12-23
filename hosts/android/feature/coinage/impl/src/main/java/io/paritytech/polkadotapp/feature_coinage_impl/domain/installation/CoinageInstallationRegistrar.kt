@@ -11,11 +11,14 @@ import io.paritytech.polkadotapp.feature_coinage_impl.data.installation.CoinageI
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.coinageLogE
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.coinageLogI
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.coinageLogW
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationState
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTransactionService
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxState
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObserveAccountOnboardingStatusUseCase
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -28,8 +31,10 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.transformLatest
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -50,6 +55,7 @@ class CoinageInstallationRegistrar @Inject constructor(
     private val submitter: InstallationRegistrationSubmitter,
     private val chainConnectionRefCounter: ChainConnectionRefCounter,
     private val knownChains: KnownChains,
+    private val activeInstallationStateProvider: ActiveInstallationStateProvider,
     dispatchers: CoroutineDispatchers,
 ) : CoroutineScope by CoroutineScope(dispatchers.io + SupervisorJob()) {
     private val registration: SharedFlow<CoinageAccountBackupStatus> = flow {
@@ -65,7 +71,7 @@ class CoinageInstallationRegistrar @Inject constructor(
         val completed = flow {
             emit(completedBefore)
 
-            registerUntilFinalized(target ?: awaitCancellation())
+            registerWhileActive(target ?: awaitCancellation())
             emit(true)
         }
         emitAll(combine(completed, overdueAfter(EXPECTED_REGISTRATION_TIME), ::statusOf))
@@ -78,6 +84,15 @@ class CoinageInstallationRegistrar @Inject constructor(
 
     fun start() {
         registration.launchIn(this)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun registerWhileActive(target: InstallationRegistrationTarget) {
+        activeInstallationStateProvider.observeState()
+            .map { it == ActiveInstallationState.THIS_INSTALLATION }
+            .distinctUntilChanged()
+            .transformLatest { isActive -> if (isActive) emit(registerUntilFinalized(target)) }
+            .first()
     }
 
     private suspend fun registerUntilFinalized(target: InstallationRegistrationTarget) {

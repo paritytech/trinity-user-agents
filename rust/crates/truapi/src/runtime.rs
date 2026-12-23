@@ -30,9 +30,12 @@ mod host_accounts;
 mod host_grants;
 mod host_session;
 mod identity;
+mod key_hash;
 pub mod login_failure;
+pub mod membership;
 mod pairing_host;
 mod payment_id;
+pub mod personhood;
 mod product_accounts;
 mod product_consent;
 pub mod product_manifest;
@@ -108,7 +111,7 @@ pub use worker_manager::WorkerHold;
 use crate::platform::{
 	ChatFieldError, IdentityDisclosureReview, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus, PermissionDecision, Platform, ProductContext, ProductId,
-	ProductStorageKey, SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
+	SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
 };
 pub use signing_host::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
@@ -574,11 +577,6 @@ impl ProductConnection {
 		Ok(serve(self.services.stack(), value)?)
 	}
 
-	// Foreign reads must keep the authorized owner, not the calling product.
-	fn product_storage_key(&self, owner: &ProductId, key: String) -> String {
-		ProductStorageKey::new(owner.clone(), key).encode()
-	}
-
 	fn follow_id(&self, id: &str) -> String {
 		format!("c{}:{id}", self.core_instance)
 	}
@@ -707,7 +705,8 @@ impl ProductConnection {
 			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
 				IdentityDisclosureReview { product_id: self.product_id().clone() },
 			))
-			.await else {
+			.await
+		else {
 			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		let status = match decision {
@@ -1858,6 +1857,10 @@ impl ProductRuntimeHost<RemoteAccountHolder> {
 			pairing.session().clone(),
 			product,
 		);
+		let sessions = host.test_session_state();
+		futures::FutureExt::now_or_never(sessions.mark_restored())
+			.expect("nothing else marks a new session holder restored");
+		sessions.confirm_signed_out();
 		(host, pairing)
 	}
 }

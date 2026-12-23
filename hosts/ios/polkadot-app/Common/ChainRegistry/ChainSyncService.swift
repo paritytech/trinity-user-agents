@@ -136,8 +136,8 @@ final class ChainSyncService: BaseSyncService {
 // MARK: - AppEventVisiting
 
 extension ChainSyncService: AppEventVisiting {
-    /// A running sync may have read the chain config before it changed, so the chains sync again once it ends.
-    func processStackChainConfigChanged(event _: StackChainConfigChanged) {
+    /// A running sync may have read the chain facts before they changed, so the chains sync again once it ends.
+    func processStackChainFactsChanged(event _: StackChainFactsChanged) {
         let syncing = mutex.withLock {
             if isSyncing {
                 resyncAfterCurrentSync = true

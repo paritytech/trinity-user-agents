@@ -177,14 +177,13 @@ Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. For a chain of the Trinity stack the app launched on, `genesisHash`, `nodes`, `parentId` and `externalApi.hop` come from the stack, and only the Bulletin entry gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry, apart from the payment asset, which "Chain ids per environment" below describes. The app drops an entry that names a stack chain's genesis hash under another `chainId` when the stack chain also has an entry under its own `chainId`. Otherwise that entry stays as it is, nodes included. A stack chain with no entry is not listed. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id, apart from the payment asset, which "Chain ids per environment" below describes. A stack chain with no entry has its role as its name, no other assets and address prefix 42. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
 | Parameter | Type | Used for |
 |-----------|------|----------|
 | `latest_ios_version` | string | Latest published app version; logged only. |
-| `cross_chain_transfers`, `xcm_general_config` | JSON | XCM transfer routes for the deposit flow (`XcmTransfersSyncService`). Deposits via XCM stay unavailable without them. |
 | `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
 | `coinage_privacy_config` | JSON object | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable (`CoinagePrivacyConfigStore`). `ringFillPercent` (0–100) releases it once the ring holds that share of its capacity; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so 8 unclaimed members wait 10 min and 16 wait 5 min under the Balanced defaults. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts. Every field is optional: a missing or out-of-range field takes its own default, while a value of the wrong type (`7.5`, `"abc"`) drops the whole key to the defaults. A newly activated value applies at the next readiness evaluation, without a restart. Minimum privacy is not configurable. |
 | `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
@@ -227,10 +226,9 @@ Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC a
 People chain exposes the native asset at `0` and the app's main asset at `1`
 (`65` in `UNSTABLE`). Asset Hub's `3` and People's main asset are the stack's
 payment asset, and the core takes those two ids from the `paymentAssetIds` of the
-same build configs. Once the core has read the asset from the chains, it writes it
-into both entries as
-[`PaymentAssetFacts::write_into`](../../../rust/crates/truapi/src/stack/payment_asset_reads.rs)
-describes.
+same build configs. Once the core has read the asset from the chains, its symbol,
+decimals, pallet and id there replace what both entries say of it, and an entry
+without the asset gets it. Its name, icon and `priceId` stay the entry's.
 
 ---
 

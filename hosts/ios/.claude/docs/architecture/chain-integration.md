@@ -16,12 +16,10 @@ Substrate/Polkadot blockchain interaction via `substrate-sdk-ios`. Covers storag
 - **SubstrateSdkExt** — Reusable extensions to substrate-sdk-ios. Hosts generic helpers used by ChainRegistry and other features: `AddressConversion`, `RawDataStorageSubscription`, `StorageSubscriptionContainer`, `StorageSubscriptionProtocols`, `WebSocketSubscribing`, `CallMetadata+TypeCheck`, `CodingFactory+TypeCheck`, `RuntimeMetadata+Internal`. New generic helpers belong here
 - **ChainStore** — Chain metadata caching
 - **AssetsManagement** — Asset registry and management
-- **AssetHubSdk** — Asset Hub integration
-- **HydrationSdk** — Hydration DeFi chain integration
 
 ### App-Level
 - `Common/Substrate/` — Substrate helpers
-- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService`, `StackChainsSource` (Remote Config's chain list with the stack's chains taken from the Trinity stack and the payment asset as the core reads it from those chains; the sync runs again when that changes), `StackChainCaches` (drops a stack chain's caches when its cache key moves), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
+- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService`, `StackChainsSource` (the chains of the Trinity stack, with names and assets from Remote Config's chain list and the payment asset as the core reads it from those chains; the sync runs again when that changes), `StackChainCaches` (drops a stack chain's caches when its cache key moves), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
 - `Inherited/Substrate/` — Legacy substrate operations (being migrated)
 
 ## Using ChainRegistry from a Feature
@@ -60,8 +58,8 @@ For background operations, prefer wrapping the whole operation in `ConnectionRet
 
 **Chain sockets** (`ChainSocket`, from `makeChainSocket(for:attempt:)`, used by the TrUAPI rust core) are
 raw, single-use sockets outside the `ChainConnection` machinery. The pool only creates them, picking the
-node at `attempt` (the caller advances it per chain so reconnects fail over); it does not track them,
-and retention and background sleep do not apply.
+node at `attempt` in the list of the chain's connection (the caller advances it per chain so reconnects
+fail over); it does not track them, and retention and background sleep do not apply.
 Their owner decides what happens across app suspension (see `host-api-products.md`, rule 9).
 
 ## Storage Queries
@@ -115,10 +113,8 @@ For reactive subscriptions, prefer `CallbackBatchStorageSubscription.asyncStream
 
 ## Chain Configuration
 
-Defined in `AppConfig/AppConfig.swift`:
-- Chat chain, username chain, bulletin chain, asset hub chain
-- UNSTABLE build variant support for testnet chains
-- Chain assets: main asset, PGAS, funding assets
+- `AppConfig/AppConfig+Chains.swift` has the ids of the chat, People, Bulletin and Asset Hub chains, read from the `chainIds` of the build config the app bundles
+- `AppConfig/AppConfig.swift` has the main, PGAS and DIM assets. `UNSTABLE` builds use a different main asset and DIM asset
 
 ## Anti-Patterns from Reviews
 

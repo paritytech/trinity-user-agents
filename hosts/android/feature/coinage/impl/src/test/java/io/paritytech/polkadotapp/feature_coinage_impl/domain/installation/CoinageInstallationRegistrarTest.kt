@@ -10,6 +10,8 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageAccount
 import io.paritytech.polkadotapp.feature_coinage_impl.TEST_INSTALLATION
 import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.AccountDataStoreConfigProvider
 import io.paritytech.polkadotapp.feature_coinage_impl.data.installation.CoinageInstallationRepository
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationState
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_transactions.api.data.EnrichedSendableExtrinsic
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableSubmission
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTransactionService
@@ -55,6 +57,7 @@ class CoinageInstallationRegistrarTest {
     private var failNextAttempts = 0
     private var attemptGate: CompletableDeferred<Unit>? = null
     private val onboarded = MutableStateFlow(true)
+    private val activeState = MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
 
     private val config = mockk<AccountDataStoreConfigProvider> {
         coEvery { contractAddress() } returns Result.success(CONTRACT)
@@ -219,6 +222,26 @@ class CoinageInstallationRegistrarTest {
         assertEquals(listOf(0, 1), listOf(attempts.size, reads))
     }
 
+    // Only the active installation registers. One that becomes active later in the launch registers against the
+    // contract the launch read, without asking for it again.
+    @Test
+    fun `an installation that becomes active registers against the contract read at launch`() = registrarTest {
+        activeState.value = ActiveInstallationState.NOT_THIS_INSTALLATION
+        var reads = 0
+        coEvery { config.contractAddress() } answers {
+            reads++
+            Result.success(CONTRACT)
+        }
+
+        start()
+        assertEquals(0, attempts.size)
+
+        activeState.value = ActiveInstallationState.THIS_INSTALLATION
+        runCurrent()
+
+        assertEquals(listOf(listOf(TARGET), 1), listOf(attempts, reads))
+    }
+
     @Test
     fun `a launch without a contract reads as delayed`() = registrarTest {
         coEvery { config.contractAddress() } returns Result.failure(IllegalStateException("the stack names no AccountDataStore contract"))
@@ -323,7 +346,10 @@ class CoinageInstallationRegistrarTest {
             durableTransactionService = engine,
             submitter = submitter,
             chainConnectionRefCounter = mockk<ChainConnectionRefCounter>(relaxed = true),
-            knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in", hydration = null),
+            knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in"),
+            activeInstallationStateProvider = mockk<ActiveInstallationStateProvider> {
+                every { observeState() } returns activeState
+            },
             dispatchers = testDispatchers(),
         )
 

@@ -1,5 +1,4 @@
-//! The asset a stack pays in, as a host's own features keep it in their
-//! chain config.
+//! The asset a stack pays in, as a host's own features keep it.
 
 use std::collections::BTreeMap;
 
@@ -33,15 +32,15 @@ pub struct PaymentAsset {
 	pub issuer_para_id: u32,
 }
 
-/// Where a host keeps an asset in its chain config.
+/// Where a host keeps an asset.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct KeptAsset {
 	/// The chain's id, as [`HostChain::chain_id`] gives it.
 	pub chain_id: String,
-	/// The `assetId` of the asset among the assets of that chain's entry, as
-	/// the build config's `paymentAssetIds` gives it.
+	/// The asset's id among that chain's assets, as the build config's
+	/// `paymentAssetIds` gives it.
 	pub asset_id: u32,
 }
 

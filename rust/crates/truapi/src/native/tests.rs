@@ -8,9 +8,9 @@ use std::{
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchAnswer, StackFetchRequest, StackRefreshOutcome, StackServices, StackStatus,
-	ThemeHost, UserConfirmation, UserConfirmationReview,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
+	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -527,6 +527,12 @@ impl HostCallbacks for EventCallbacks {
 	) -> Result<(), v01::HostLocalStorageReadError> {
 		Ok(())
 	}
+	async fn local_storage_keys(
+		&self,
+		_prefix: String,
+	) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		Ok(Vec::new())
+	}
 	async fn clear_product_storage(
 		&self,
 		_product_id: ProductId,
@@ -752,9 +758,10 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	let (_callbacks, _events, platform) = event_platform();
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
-	let mut own =
-		platform.subscribe_storage(ProductStorageKey::new(cleared.clone(), "progress").encode());
-	let mut others = platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
+	let progress =
+		|product_id| ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "progress");
+	let mut own = platform.subscribe_storage(progress(cleared.clone()).encode());
+	let mut others = platform.subscribe_storage(progress(other).encode());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -962,7 +969,8 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 
 		for failure in [answered, announced] {
 			std::assert_matches!(
-				failure, NativePairingError::UndecodableDeeplink { .. },
+				failure,
+				NativePairingError::UndecodableDeeplink { .. },
 				"{deeplink} was not reported as undecodable: {failure:?}"
 			);
 			let reason = pairing_rejection(failure);
@@ -994,7 +1002,8 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 
 	for failure in [answered, announced] {
 		std::assert_matches!(
-			failure, NativePairingError::Rejected { .. },
+			failure,
+			NativePairingError::Rejected { .. },
 			"a decodable deeplink was reported as undecodable: {failure:?}"
 		);
 		let reason = pairing_rejection(failure);
@@ -2526,7 +2535,7 @@ impl NativeStackCallbacks for PublishedStack {
 		let _ = self.statuses.send(status);
 	}
 
-	fn chain_config_changed(&self) {}
+	fn chain_facts_changed(&self) {}
 }
 
 /// A wiped stack has to reach an installed app without a release: the
@@ -2827,13 +2836,13 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 const ASSET_HUB_METADATA: &[u8] =
 	include_bytes!("../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
 
-/// Stack callbacks that pass on each request to take the chain config again.
-struct ChainConfigWatcher {
-	chain_configs: mpsc::Sender<()>,
+/// Stack callbacks that pass on each call to take the chain facts again.
+struct ChainFactsWatcher {
+	changes: mpsc::Sender<()>,
 }
 
 #[async_trait::async_trait]
-impl NativeStackCallbacks for ChainConfigWatcher {
+impl NativeStackCallbacks for ChainFactsWatcher {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
@@ -2843,8 +2852,8 @@ impl NativeStackCallbacks for ChainConfigWatcher {
 
 	fn stack_changed(&self, _status: StackStatus) {}
 
-	fn chain_config_changed(&self) {
-		let _ = self.chain_configs.send(());
+	fn chain_facts_changed(&self) {
+		let _ = self.changes.send(());
 	}
 }
 
@@ -2890,8 +2899,8 @@ fn serve_chains(
 /// The app lists the payment asset as its chains describe it only after the
 /// core has read it. Installing the stack callbacks starts that read for the
 /// services the app launched with. Once the core keeps what it read, it tells
-/// the app to take its chain config again, and that config lists the asset
-/// as the chains do.
+/// the app to take the chain facts again, and they describe the asset as the
+/// chains do.
 #[test]
 fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2977,40 +2986,32 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 			(chain(&asset.paid.chain_id).genesis_hash, people),
 		],
 	);
-	let (told, chain_configs) = mpsc::channel();
+	let (told, changes) = mpsc::channel();
 
 	assert!(
-		runtime.set_stack_callbacks(Arc::new(ChainConfigWatcher { chain_configs: told })),
+		runtime.set_stack_callbacks(Arc::new(ChainFactsWatcher { changes: told })),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
 	);
-	chain_configs
+	changes
 		.recv_timeout(std::time::Duration::from_secs(10))
-		.expect("the host is told to take its chain config again");
-	let listed = serde_json::json!([{
-		"chainId": asset.paid.chain_id,
-		"assets": [{ "assetId": asset.paid.asset_id, "symbol": "SEEDED", "precision": 2 }],
-	}]);
-	let written = services
-		.chain_config(&listed.to_string(), config.database_directory.clone())
-		.expect("the config is a chain list");
+		.expect("the host is told to take the chain facts again");
+	let facts = services
+		.chain_facts(config.database_directory.clone())
+		.expect("the runtime's database reads");
 	*callbacks.on_chain_send.lock().unwrap() = None;
 	drop(runtime);
 	chains.join().expect("the scripted chains answer without panicking");
 
-	let written: serde_json::Value = serde_json::from_str(&written).expect("the core writes JSON");
 	assert_eq!(
-		written[0]["assets"],
-		serde_json::json!([{
-			"assetId": asset.paid.asset_id,
-			"symbol": "pUSD",
-			"precision": 6,
-			"type": "statemine",
-			"typeExtras": {
-				"assetId": location.to_string(),
-				"palletName": "Assets",
-				"isSufficient": false,
-			},
-		}])
+		facts[&asset.paid.chain_id].payment_asset,
+		Some(crate::stack::HeldAsset {
+			asset_id: asset.paid.asset_id,
+			token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
+				.expect("pUSD is within a token's limits"),
+			pallet: "Assets".to_owned(),
+			key: location.to_string(),
+			is_sufficient: false,
+		})
 	);
 }
 
@@ -3339,6 +3340,12 @@ fn start_ws_bridge_twice_returns_already_running() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
@@ -3526,6 +3533,12 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			_key: String,
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
+		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
 		}
 		async fn clear_product_storage(
 			&self,
@@ -4379,7 +4392,10 @@ fn reads_a_materials_node_as_the_client_writes_it() {
 fn refuses_a_material_id_that_is_not_32_bytes() {
 	let json = materials_around(&"07".repeat(31), r#"{"tag":"Nil"}"#);
 
-	std::assert_matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. }));
+	std::assert_matches!(
+		parse_renderer_node_json(json),
+		Err(NativeRendererError::Malformed { .. })
+	);
 }
 
 /// A `Materials` node holds children like any container, so it cannot hide a
@@ -4660,9 +4676,7 @@ mod bridge_lines {
 
 	#[test]
 	fn a_listed_marker_reaches_the_host() {
-		let events = recorded(
-			CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1),
-		);
+		let events = recorded(CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1));
 		assert_eq!(events.len(), 1);
 		assert_eq!(events[0].0, "truapi.ws_bridge.relistened");
 		assert_eq!(events[0].1[0].key, "port");
@@ -4681,9 +4695,7 @@ mod bridge_lines {
 	#[test]
 	fn a_long_attribute_is_capped_on_this_path_too() {
 		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
-		let events = recorded(
-			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
-		);
+		let events = recorded(CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain));
 		assert_eq!(events.len(), 1);
 		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
 			panic!("the chain did not arrive as text");
@@ -4769,13 +4781,19 @@ fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductR
 }
 
 pub fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
-	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
-		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
-			attributes.iter().any(|attribute| {
-				attribute.key == "open" &&
-					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
-			})
-	})
+	callbacks
+		.events
+		.lock()
+		.expect("events mutex poisoned")
+		.iter()
+		.any(|(marker, attributes)| {
+			marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+				attributes.iter().any(|attribute| {
+					attribute.key == "open" &&
+						attribute.value ==
+							crate::logging::CoreAttributeValue::Count { value: open }
+				})
+		})
 }
 
 fn dial_until_rendering(
@@ -4851,14 +4869,16 @@ fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
 	bridge.execution.stop_ws_bridge();
 	let stopped = render_outcome(&bridge.worker);
 	std::assert_matches!(
-		stopped, Err(crate::ProductRuntimeError::NotConnected),
+		stopped,
+		Err(crate::ProductRuntimeError::NotConnected),
 		"a stopped bridge answered {stopped:?}"
 	);
 
 	bridge.execution.shutdown();
 	let closed = render_outcome(&bridge.worker);
 	std::assert_matches!(
-		closed, Err(crate::ProductRuntimeError::Closed),
+		closed,
+		Err(crate::ProductRuntimeError::Closed),
 		"a closed execution answered {closed:?}"
 	);
 }
@@ -5141,11 +5161,9 @@ fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
 /// signal landing at one level on one platform and another elsewhere.
 #[test]
 fn the_severity_is_the_tables_rather_than_the_callers() {
-	let record = export_host_event(
-		markers::CoreMarker::ChainCallFailed,
-		vec![host_count("seen", 3)],
-	)
-	.expect("an exported marker is handed back");
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, vec![host_count("seen", 3)])
+			.expect("an exported marker is handed back");
 
 	assert_eq!(record.marker, "truapi.chain.call_failed");
 	assert_eq!(record.severity, markers::Severity::Warn);
@@ -5218,11 +5236,9 @@ fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
 #[test]
 fn host_text_is_escaped_and_bounded() {
 	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
-	let record = export_host_event(
-		markers::CoreMarker::ChainCallFailed,
-		vec![host_text("chain", &unruly)],
-	)
-	.expect("an exported marker is handed back");
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, vec![host_text("chain", &unruly)])
+			.expect("an exported marker is handed back");
 
 	let crate::logging::CoreAttributeValue::Text { value } = &record.attributes[0].value else {
 		panic!("text came back as another kind");
@@ -5279,18 +5295,14 @@ fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
 			.iter()
 			.flat_map(|group| group.iter())
 			.map(|a| {
-				host_value_of(a.key, a.kind)
-					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+				host_value_of(a.key, a.kind).unwrap_or_else(|| {
+					panic!("{} declares {} as a kind no host can fill", listed.target, a.key)
+				})
 			})
 			.collect();
 
 		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
-		assert_eq!(
-			exported_keys(&record),
-			declared,
-			"{} dropped a key it declares",
-			listed.target
-		);
+		assert_eq!(exported_keys(&record), declared, "{} dropped a key it declares", listed.target);
 	}
 }
 
@@ -5400,9 +5412,8 @@ fn a_record_carries_no_more_than_the_attribute_cap() {
 	let repeated: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES * 2)
 		.map(|seen| host_count("seen", seen as u64))
 		.collect();
-	let record =
-		export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
-			.expect("an exported marker is handed back");
+	let record = export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
+		.expect("an exported marker is handed back");
 
 	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
 }

@@ -27,7 +27,6 @@ The project uses local SPM packages under `Packages/`, with `AppDependencies` as
 - **KeyDerivation** — Key derivation and wallet management
 - **CarParser** — Transaction metadata parsing
 - **XcmDefinition** — Cross-consensus message definitions
-- **XcmTransfer** — XCM transfer operations
 - **Revive** — pallet-revive: the chain-bound contract API (`ReviveContractApi`), `Revive.call`, `EvmAddress` + H160 derivation, namehash, and the shared Solidity ABI encoder (the only web3swift link). Consumed by Coinage and Products; see architecture/revive.md
 
 ### Data & Storage
@@ -44,9 +43,6 @@ The project uses local SPM packages under `Packages/`, with `AppDependencies` as
 - **DurableTransactions** — Domain-neutral crash-durable transaction engine (ledger, submission watch, recovery pass, completion ladder, pinned chain view). Domains plug in through `TxCompletionOracle`; Coinage is the first. Ships `DurableTransactionsTestSupport` fakes
 - **Individuality** — People, LitePeople, Members, Allowance, Pgas, Resources, the identity pallet and the origin restriction pallet
 - **BulletinChain** — Bulletin/news chain integration
-- **AssetExchange** — Asset exchange protocols
-- **AssetHubSdk** — Asset Hub blockchain integration
-- **HydrationSdk** — Hydration DeFi integration
 - **Products** — Product account models and WebView JS bridge; the DotNs resolver reads its contracts through `Revive`
 - **TrUAPIHost** *(path dependency on the enclosing trinity-user-agents tree)* — TrUAPI Rust core
   (xcframework + uniffi bindings), the `TrUAPIHostCore` wrapper (`TrUAPIHostCoreProtocol`

@@ -8,8 +8,8 @@ use truapi::Bytes20;
 use super::{StackError, held::HeldCopy};
 use super::{host_chain::HostChain, payment_asset::PaymentAsset};
 
-/// The chains, services and contracts a host's own features use for one
-/// launch.
+/// The chains, payment asset, services and contracts a host's own features use
+/// for one launch.
 ///
 /// They come from the copy the host starts from, with gaps filled from the
 /// bundled copy: the DUB with its TURN issuer, the dotNS content resolver with

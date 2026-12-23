@@ -1,4 +1,5 @@
 use std::{
+	collections::HashMap,
 	path::{Path, PathBuf},
 	sync::Arc,
 };
@@ -9,6 +10,7 @@ use crate::{
 		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
 		StackRefresh, StackServices,
 	},
+	stack::ChainFacts,
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -57,9 +59,9 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
-	/// The chains, services and contracts the host's own features run with,
-	/// from [`BundledStack::launch_services`]. While the copy the next start
-	/// reads gives others,
+	/// The chains, payment asset, services and contracts the host's own
+	/// features run with, from [`BundledStack::launch_services`]. While the
+	/// copy the next start reads gives others,
 	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
 	/// is set. `None` for a host that reads none.
 	#[uniffi(default)]
@@ -69,7 +71,7 @@ pub struct HostRuntimeConfig {
 /// The stack a host build ships: the bytes of its build config and of the
 /// descriptor copy the config names, as the build ships them. The core reads
 /// the stack's link, the build's policy on reserved values and the ids its
-/// apps keep the stack's chains under from the config, as
+/// apps keep the stack's chains and payment asset under from the config, as
 /// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
@@ -154,6 +156,33 @@ impl BundledStack {
 	}
 }
 
+#[uniffi::export]
+impl StackServices {
+	/// What the core last read of the stack's chains from the chains
+	/// themselves, by [`HostChain::chain_id`].
+	///
+	/// It comes from the core database in `database_directory`. A chain has an
+	/// entry once the core has read something from it. Facts read before a
+	/// chain restarted from genesis, or before its stack started a new
+	/// generation, are not given.
+	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
+	/// result changes.
+	///
+	/// Blocks while it opens and reads the database. Fails with
+	/// `DatabaseUnavailable` when it cannot.
+	///
+	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
+	pub fn chain_facts(
+		&self,
+		database_directory: String,
+	) -> Result<HashMap<String, ChainFacts>, NativeRuntimeConfigError> {
+		let directory = Path::new(&database_directory);
+		let db = open_core_db(directory)?;
+		futures::executor::block_on(self.stored_chain_facts(&db))
+			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
+	}
+}
+
 /// Opens the core database in `directory`, creating it and running pending
 /// migrations.
 ///
@@ -209,10 +238,10 @@ pub enum NativeRuntimeConfigError {
 		/// Why the runtime failed to start.
 		reason: String,
 	},
-	/// The core database could not be opened in `database_directory`.
+	/// The core database in `database_directory` could not be opened or read.
 	#[error("core database unavailable: {reason}")]
 	DatabaseUnavailable {
-		/// Which directory, and why opening it failed.
+		/// Which directory, and why it failed.
 		reason: String,
 	},
 	/// Local signing-host session activation failed.
@@ -230,7 +259,7 @@ pub enum NativeRuntimeConfigError {
 }
 
 impl NativeRuntimeConfigError {
-	/// The core database in `directory` failed to open with `error`.
+	/// The core database in `directory` failed with `error`.
 	pub fn database_unavailable(directory: &Path, error: DbError) -> Self {
 		Self::DatabaseUnavailable { reason: format!("{}: {error}", directory.display()) }
 	}
