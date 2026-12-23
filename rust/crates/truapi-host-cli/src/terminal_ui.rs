@@ -166,7 +166,7 @@ struct PairingQr {
 /// `text` as a QR code drawn two modules per cell with Unicode half blocks, quiet zone included.
 ///
 /// Dark modules are drawn, so the rows need dark-on-light colours to scan. The code has the
-/// lowest error correction, which keeps it small, since a screen does not damage it as print can.
+/// lowest error correction to keep it small. A screen does not damage it the way print can.
 pub fn qr_rows(text: &str) -> qrcode::types::QrResult<Vec<String>> {
 	let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)?;
 	let drawn = code.render::<Dense1x2>().quiet_zone(true).build();

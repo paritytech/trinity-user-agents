@@ -827,9 +827,9 @@ impl NativeTrUApiHostRuntime {
 	/// paired and the target still carries a live pairing. That is what
 	/// [`PairingError::Rejected`] means here;
 	/// [`PairingError::UndecodableDeeplink`] never reached the peer and
-	/// leaves nothing tracked. [`PairingError::StackRefused`] never
-	/// reached the peer either, but a target the host tracked for it is still
-	/// tracked.
+	/// leaves nothing tracked. [`PairingError::StackRefused`] also
+	/// comes before anything reaches the peer, but a target the host tracked
+	/// for it is still tracked.
 	///
 	/// A device that pairs here is reported to
 	/// [`HostCallbacks::device_paired`]. Serving the session is

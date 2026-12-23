@@ -106,8 +106,8 @@ fn deeplink_on(stack: Stack) -> String {
 	build_pairing_deeplink("polkadotapp", SS_PUBLIC, x25519_keypair(1).1, &config)
 }
 
-/// The proposal [`deeplink_on`] carries, naming `stacks` after the host's
-/// own metadata.
+/// The proposal [`deeplink_on`] carries, with an entry for each of `stacks`
+/// following the host's own metadata.
 fn proposal_naming(stacks: &[String]) -> VersionedHandshakeProposal {
 	let config = test_support::pairing_config_on(test_support::dot_test_stack());
 	let peer = PairedSsoPeer {
@@ -134,8 +134,7 @@ fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
 	assert_eq!(decode_pairing_deeplink(&deeplink).unwrap(), proposal);
 }
 
-/// A host prompts with the metadata it always showed: the stack entry is not
-/// part of it.
+/// A host's prompt shows the same metadata with or without a stack entry.
 #[test]
 fn the_stack_entry_leaves_the_prompt_metadata_unchanged() {
 	let pointer = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
@@ -286,7 +285,8 @@ fn a_host_without_a_stack_link_refuses_a_handshake_that_names_one() {
 	);
 }
 
-/// Another stack cannot hide behind this host's own, whichever comes first.
+/// A handshake that names another stack beside this host's own is refused,
+/// whichever comes first.
 #[test]
 fn every_stack_a_handshake_names_has_to_match() {
 	let running = test_support::signed_test_stack();

@@ -282,7 +282,7 @@ fn a_handshake_that_never_landed_reports_no_device() {
 }
 
 /// A signing host on the signed test stack whose statements land, the platform
-/// that records them, and an observer that hears every device it pairs.
+/// that records them, and an observer that records every device it pairs.
 fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<RecordingPairingObserver>) {
 	let platform = Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers("new", 2),
@@ -293,14 +293,14 @@ fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<Recording
 	let observer = Arc::new(RecordingPairingObserver::default());
 	assert!(
 		services.install_device_pairing_observer(observer.clone()),
-		"the fixture installs no observer, so this one hears every device that pairs"
+		"the fixture installs no observer, so this one records every device that pairs"
 	);
 	(signing_host, platform, observer)
 }
 
 /// A signing host answering a pairing host on another stack would pair two
-/// hosts reading different chains, so it refuses before anything reaches the
-/// pairing host: no notice, no answer, no device reported.
+/// hosts reading different chains. It refuses before it sends the pairing host
+/// a notice or an answer, and reports no paired device.
 #[test]
 fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
 	let other = crate::test_support::deeplink_naming(paired_peer(), &["0x00".to_owned()]);
@@ -324,7 +324,7 @@ fn a_pairing_host_on_another_stack_is_refused_before_anything_is_submitted() {
 }
 
 /// The same fixture pairs once the handshake names this host's own stack, so
-/// the refusal above is the stack check and not the fixture.
+/// the refusal above comes from the stack check and not from the fixture.
 #[test]
 fn a_pairing_host_on_the_same_stack_is_answered() {
 	let own =

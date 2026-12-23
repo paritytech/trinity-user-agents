@@ -182,8 +182,8 @@ impl Network {
 			.expect("invalid bundled stack")
 	}
 
-	/// The stack an app bundling this network's copy opens, by the network's
-	/// link.
+	/// The stack that an app bundling this network's copy opens through the
+	/// network's link.
 	#[cfg(test)]
 	pub fn app_stack(self) -> truapi::platform::Stack {
 		truapi::platform::Stack::bundled(&self.pointer(), self.bundle(), &self.reserved_values())

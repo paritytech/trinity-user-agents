@@ -152,10 +152,10 @@ pub fn light_client_chains(descriptor: &Descriptor) -> impl Iterator<Item = &Cha
 /// compared because the Polkadot fork check contacts every node the reference
 /// lists for a chain. A light spec is left out because a relay's
 /// rotates with every fresh checkpoint and the light client fetches the one
-/// the descriptor names itself. `name` is left out because it is a label the
-/// core only shows, when it refuses a pairing. The other fields the core pins
-/// for a stack its build allows reserved values, such as `assets` and
-/// `coinage`, are left out too, and [`bundles_same`] compares those.
+/// the descriptor names itself. `name` is left out because it is only a
+/// label the core shows when it refuses a pairing. The other fields the core
+/// pins for a stack its build allows reserved values, such as `assets` and
+/// `coinage`, are left out too. [`bundles_same`] compares those.
 pub fn reads_same(stack: &Descriptor, other: &Descriptor) -> bool {
 	fn chains(descriptor: &Descriptor) -> impl Iterator<Item = (&str, [u8; 32], &[String])> {
 		descriptor

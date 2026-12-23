@@ -476,8 +476,9 @@ const NO_LINK_REFUSAL: &str = "this host runs a stack with no link, so it cannot
                                host that names its stack; run it with --stack <link>";
 
 /// A signing host on a local descriptor file has no link, so it cannot show it
-/// runs the stack a pairing host names. The refusal says how to run it on one,
-/// which would not help a signing host on another stack.
+/// runs the stack a pairing host names. The refusal says to run it with
+/// `--stack <link>`. That would not help a signing host on another stack, whose
+/// refusal gives the link to open on the pairing host.
 #[test]
 fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
 	let deeplink = linked_pairing_deeplink();

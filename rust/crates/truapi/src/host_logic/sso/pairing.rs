@@ -189,8 +189,8 @@ pub enum PairingStackRefusal {
 	OtherStack {
 		/// This host's stack's display name, as [`Stack::name`] gives it.
 		///
-		/// The message leaves it out, since it is empty when nothing safe to
-		/// show remains of the name the descriptor gives.
+		/// The message leaves it out, since it can be empty. That happens when
+		/// nothing in the descriptor's name is safe to show.
 		name: String,
 		/// This host's stack's link.
 		link: String,

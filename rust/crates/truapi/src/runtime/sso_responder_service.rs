@@ -159,9 +159,9 @@ pub enum PairingError {
 	/// Nothing reached the peer, so nobody is owed a notice. A renewal target
 	/// the host tracked for the peer after [`PairingProposal::from_deeplink`]
 	/// is still tracked, and the host untracks it unless the device was already
-	/// paired. A host that calls [`PairingProposal::answerable_on`], or
-	/// `Stack::check_pairing_deeplink` on a native host, before tracking hears
-	/// the refusal while there is nothing to undo.
+	/// paired. Call [`PairingProposal::answerable_on`] before tracking, or
+	/// `Stack::check_pairing_deeplink` on a native host, and a refusal leaves
+	/// nothing to undo.
 	#[error(transparent)]
 	StackRefused {
 		/// Why, and which link the person opens on the pairing host when it

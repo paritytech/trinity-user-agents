@@ -1646,9 +1646,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * its own session statements under; read it from the deeplink with
      * `parsePairingDeeplink`. A pairing that fails after that leaves the peer's
      * target to untrack again, unless the device was already paired and the
-     * target still carries a live pairing. That includes `StackRefused`, which
-     * reaches no peer: check the deeplink with `Stack.checkPairingDeeplink`
-     * before tracking to hear it first.
+     * target still carries a live pairing. That includes `StackRefused`, even
+     * though nothing reached the peer. Check the deeplink with
+     * `Stack.checkPairingDeeplink` before tracking to get that refusal first.
      *
      * A device that pairs here reaches [HostBridge.devicePaired]. Serving the
      * session is [resumePairing], called with the peer this host persisted.

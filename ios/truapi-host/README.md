@@ -373,13 +373,15 @@ its renewal account; dropping the stored pairing alone leaves both running.
 Which undo a failure owes is the thrown case, not the message: `.Rejected`
 means the peer may already have been reached and its target tracked, while
 `.UndecodableDeeplink` is refused before either happens and leaves nothing to
-undo. `.StackRefused` never reached the peer either, but a target already
-tracked for it is still tracked. Call `checkPairingDeeplink(deeplink:)` before
-prompting or tracking to hear that refusal while there is nothing to undo. It is
-a method of the `Stack` that `Stack.openBundled(stack:databaseDirectory:)` opens
-from the runtime's own `BundledStack`; an imported stack needs its database
-directory there. The error's `refusal` is `.otherStack(name:link:)` when the
-person has to open this host's stack `link` on the pairing host.
+undo. `.StackRefused` also comes before anything reaches the peer, but a target
+already tracked for it is still tracked. Call `checkPairingDeeplink(deeplink:)`
+before prompting or tracking, and a refused pairing leaves nothing to undo. It
+is a method of `Stack`, which `Stack.openBundled(stack:databaseDirectory:)`
+opens from the runtime's own `BundledStack`. An imported stack needs its
+database directory there. When the error's `refusal` is
+`.otherStack(name:link:)`, the person has to open its `link` on the pairing
+host. That is the link of this host's stack, and `name` is the stack's display
+name.
 [Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) says which
 handshakes are refused.
 

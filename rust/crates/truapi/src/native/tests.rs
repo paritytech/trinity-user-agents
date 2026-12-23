@@ -979,8 +979,8 @@ fn deeplink_naming(stack_ids: &[String]) -> String {
 
 /// Answering a pairing host on another stack pairs two hosts that read
 /// different chains. The refusal is its own variant, so the host can tell the
-/// person to switch the other device, and it comes before anything reaches
-/// that device, so there is no notice owed.
+/// person to switch the other device. It comes before anything reaches that
+/// device, and the host owes it no notice.
 #[test]
 fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 	let host = native_host_runtime_no_session();
