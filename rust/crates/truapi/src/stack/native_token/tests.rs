@@ -1,7 +1,8 @@
-use parity_scale_codec::DecodeAll;
+use futures::executor::block_on;
 use serde_json::json;
 
 use super::*;
+use crate::{host_logic::funding::DECIMALS_LIMIT, stack::fixtures, store::open_memory_core_db};
 
 fn token(symbol: &str, decimals: u8) -> NativeToken {
 	NativeToken(
@@ -59,16 +60,64 @@ fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 
 /// The core database outlives a build. A row written by a build with other
 /// limits, or changed on disk, must not give the app a token that the same
-/// token read from a spec would not, so decoding a stored token applies the
-/// limits a spec's token gets.
+/// token read from a spec would not, so a stored token gets the limits a
+/// spec's token gets.
 #[test]
-fn a_stored_token_outside_the_limits_does_not_decode() {
-	let stored = |symbol: &str, decimals: u8| {
-		NativeToken::decode_all(&mut (symbol.to_owned(), decimals).encode().as_slice()).ok()
-	};
+fn a_stored_token_outside_the_limits_counts_as_none() {
+	let db = open_memory_core_db();
+	let relay = fixtures::chain("Relay", "release-relay", [0x91; 32], "first");
+	block_on(NativeToken::store(&db, &relay, Some(token("DOT", 10)))).expect("the token is kept");
+	let stored = || block_on(NativeToken::stored(&db, std::slice::from_ref(&relay)));
+
+	let within = stored().expect("the token reads");
+	block_on(db.write(|tx| {
+		Ok(tx.execute("UPDATE native_tokens SET decimals = ?1", [DECIMALS_LIMIT + 1])?)
+	}))
+	.expect("the row changes");
 
 	assert_eq!(
-		[stored("DOT", 10), stored("DOT", 255), stored("", 10), stored(&"D".repeat(51), 10)],
-		[Some(token("DOT", 10)), None, None, None]
+		(within, stored().expect("the token reads")),
+		(BTreeMap::from([("release-relay".to_owned(), token("DOT", 10))]), BTreeMap::new())
+	);
+}
+
+/// A chain restarted from genesis, a new generation of its stack, or a fork
+/// that shares its genesis hash may name another token, and the stack RFC has
+/// a host start its chain caches fresh for each, so a token read before is
+/// not taken for them. Storing answers whether the chain facts the host takes
+/// change, since taking them again costs the host a chain sync. The same
+/// token stored under a new cache key is a change, because until then the
+/// facts held no token read from the chain.
+#[test]
+fn a_token_is_kept_for_the_chain_it_was_read_from() {
+	let db = open_memory_core_db();
+	let first = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "first");
+	let next_generation = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "second");
+	let restarted = fixtures::chain("AssetHub", "release-ah", [0x69; 32], "third");
+	let stored = |chain: &HostChain| {
+		block_on(NativeToken::stored(&db, std::slice::from_ref(chain))).expect("the tokens read")
+	};
+	let store = |chain: &HostChain, token: Option<NativeToken>| {
+		block_on(NativeToken::store(&db, chain, token)).expect("the token is kept")
+	};
+
+	let changes = [
+		store(&first, Some(token("DOT", 10))),
+		store(&first, Some(token("DOT", 10))),
+		store(&first, Some(token("DOT", 12))),
+		store(&next_generation, Some(token("DOT", 12))),
+	];
+	let read = [stored(&first), stored(&next_generation), stored(&restarted)];
+	let dropped = store(&next_generation, None);
+	let kept = BTreeMap::from([("release-ah".to_owned(), token("DOT", 12))]);
+
+	assert_eq!(
+		(changes, read, dropped, stored(&next_generation)),
+		(
+			[true, false, true, true],
+			[BTreeMap::new(), kept, BTreeMap::new()],
+			true,
+			BTreeMap::new()
+		)
 	);
 }

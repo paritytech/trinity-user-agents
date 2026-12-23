@@ -3,8 +3,6 @@
 
 use std::collections::HashMap;
 
-use parity_scale_codec::{Decode, Encode, Input};
-
 use super::{StackServices, native_token::NativeToken, payment_asset_reads::IssuedPaymentAsset};
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
@@ -18,8 +16,8 @@ const MAX_SYMBOL_BYTES: usize = 50;
 /// shows them.
 ///
 /// Its symbol is 1 to 50 bytes long and it has at most 38 decimals, whether it
-/// was read from a chain or decoded from the core database.
-#[derive(Clone, Encode, PartialEq, uniffi::Record)]
+/// was read from a chain or from the core database.
+#[derive(Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Token {
 	symbol: String,
@@ -41,14 +39,6 @@ impl Token {
 	/// The number of decimals of the token's amounts.
 	pub fn decimals(&self) -> u8 {
 		self.decimals
-	}
-}
-
-impl Decode for Token {
-	fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
-		let symbol = String::decode(input)?;
-		let decimals = u8::decode(input)?;
-		Self::try_new(symbol, decimals).ok_or_else(|| "the token is outside the limits".into())
 	}
 }
 
@@ -90,8 +80,6 @@ impl StackServices {
 		&self,
 		db: &Db,
 	) -> Result<HashMap<String, ChainFacts>, DbError> {
-		use super::chain_property::ChainProperty;
-
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
 		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().native_token = Some(token.into());
