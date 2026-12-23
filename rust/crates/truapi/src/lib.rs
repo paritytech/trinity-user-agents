@@ -467,7 +467,13 @@ cfg_select! {
 		pub mod native_debug;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod reported_value;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		pub mod store;
+
+		#[cfg(not(target_arch = "wasm32"))]
+		mod device_transfer;
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod durable;

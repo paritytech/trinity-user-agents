@@ -446,11 +446,12 @@ missing or unwritable directory stops it from starting. Keep the directory out
 of device backups: it holds durable-transaction state that must not be restored
 onto another device. The required `HostRuntimeConfig.database_directory` sets
 it on iOS and Android, and `HostRuntime::<SigningHost>::set_core_db` on any other
-embedder. Such an embedder also sets the `InstallationIdProvider` whose id NFT
+embedder. Such an embedder also sets the `InstallationProvider` whose id NFT
 purse item keys are derived under with `set_installation_provider`, and the
 `EncryptedStorage` that keeps NFT receive key and deposited item secrets with
-`set_encrypted_storage`, then calls `start_core_services` once, which starts the durable engine and NFT purses over
-the database. `core_database_status()` reports the SQLite version, schema
+`set_encrypted_storage`, then awaits `start_core_services` once, which starts the durable engine and NFT purses over
+the database. The provider also says whether this installation is the user's active one. NFT recovery runs and product
+purse calls are served only while it is. `core_database_status()` reports the SQLite version, schema
 version and path. Web hosts do not compile the store.
 
 The database also holds the Pocket collection (`pocket_cards` module): the
