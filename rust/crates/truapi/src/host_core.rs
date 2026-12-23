@@ -1172,7 +1172,7 @@ impl HostRuntime<SigningHost> {
 		let payment_asset = crate::stack::IssuedPaymentAsset::of(services).map(|asset| {
 			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, asset)
 		});
-		let tokens = crate::stack::ChainPropertyReads {
+		let tokens = crate::stack::NativeTokenReads {
 			chain: chain.clone(),
 			timer: crate::time::RealTimer,
 			db,

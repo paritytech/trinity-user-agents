@@ -3,12 +3,12 @@
 //!
 //! [`StackServices::chain_facts`]: super::StackServices::chain_facts
 
-use core::{future::Future, ops::ControlFlow, time::Duration};
+use core::{ops::ControlFlow, time::Duration};
 
 use super::{host_chain::HostChain, native_token::NativeToken};
 use crate::{
 	chain_runtime::{ChainRuntime, RuntimeFailure},
-	store::{Db, DbError},
+	store::Db,
 	time::{self, Backoff, Timer},
 };
 
@@ -20,7 +20,7 @@ const FIRST_RETRY: Duration = Duration::from_secs(30);
 const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// Reads the native token of a stack's chains into the core database.
-pub struct ChainPropertyReads<T> {
+pub struct NativeTokenReads<T> {
 	/// The stack's chains, by genesis hash.
 	pub chain: ChainRuntime,
 	/// The clock a read waits on before it asks a chain again.
@@ -29,7 +29,7 @@ pub struct ChainPropertyReads<T> {
 	pub db: Db,
 }
 
-impl<T: Timer> ChainPropertyReads<T> {
+impl<T: Timer> NativeTokenReads<T> {
 	/// Reads the native token of each of `chains` from its spec into the
 	/// database, all chains at once, and calls `changed` whenever a stored
 	/// token changes. A chain that gives no token drops the stored one.
@@ -41,59 +41,35 @@ impl<T: Timer> ChainPropertyReads<T> {
 		futures::future::join_all(tokens).await;
 	}
 
+	/// Reads the token of `chain` and keeps it, asking again after every
+	/// failure, since the core cannot tell a node's error from a native host
+	/// refusing a chain its chain list does not have yet.
 	async fn keep_token(&self, chain: &HostChain, changed: &impl Fn()) {
-		use super::chain_property::ChainProperty;
-
-		let properties = self
-			.until_answered(chain, "native token", || {
-				self.chain.spec_properties("chain_spec_properties", &chain.genesis_hash)
-			})
-			.await;
-		let token = NativeToken::from_properties(&properties);
-		if token.is_none() {
-			tracing::warn!("the spec of the stack's {} chain names no native token", chain.role);
-		}
-		tell_host(chain, "native token", NativeToken::store(&self.db, chain, token).await, changed);
-	}
-
-	/// What `attempt` answers for `chain`, asking again after every failure,
-	/// since the core cannot tell a node's error from a native host refusing
-	/// a chain its chain list does not have yet.
-	async fn until_answered<V, Answer>(
-		&self,
-		chain: &HostChain,
-		property: &str,
-		attempt: impl Fn() -> Answer,
-	) -> V
-	where
-		Answer: Future<Output = Result<V, RuntimeFailure>>,
-	{
 		let mut backoff = Backoff::new(FIRST_RETRY, LONGEST_RETRY);
-		let attempt = || {
-			let answer = attempt();
-			async move { answer.await.map_or_else(ControlFlow::Continue, ControlFlow::Break) }
+		let read_spec = || async {
+			let spec = self.chain.spec_properties("chain_spec_properties", &chain.genesis_hash);
+			spec.await.map_or_else(ControlFlow::Continue, ControlFlow::Break)
 		};
 		let pause_after = |failure: RuntimeFailure| {
 			tracing::info!(
-				"reading the {property} of the stack's {} chain again later: {failure}",
+				"reading the native token of the stack's {} chain again later: {failure}",
 				chain.role,
 			);
 			backoff.next_pause()
 		};
-		time::retry_on(&self.timer, attempt, pause_after).await
-	}
-}
-
-/// Calls `changed` when keeping `chain`'s `property` changed what the
-/// database held, and logs a failed write.
-fn tell_host(chain: &HostChain, property: &str, kept: Result<bool, DbError>, changed: &impl Fn()) {
-	match kept {
-		Ok(true) => changed(),
-		Ok(false) => {},
-		Err(error) => tracing::warn!(
-			"the {property} of the stack's {} chain cannot be kept: {error}",
-			chain.role,
-		),
+		let properties = time::retry_on(&self.timer, read_spec, pause_after).await;
+		let token = NativeToken::from_properties(&properties);
+		if token.is_none() {
+			tracing::warn!("the spec of the stack's {} chain names no native token", chain.role);
+		}
+		match NativeToken::store(&self.db, chain, token).await {
+			Ok(true) => changed(),
+			Ok(false) => {},
+			Err(error) => tracing::warn!(
+				"the native token of the stack's {} chain cannot be kept: {error}",
+				chain.role,
+			),
+		}
 	}
 }
 

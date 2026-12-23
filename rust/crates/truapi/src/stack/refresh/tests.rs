@@ -1504,9 +1504,8 @@ fn an_opened_imported_stack_runs_only_from_its_stored_copy() {
 /// of those services, so a stack it imported follows its publisher.
 #[test]
 fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
-	let held = with_host_services(published_test_descriptor_at(2), "https://dub.test.invalid/");
-	let mut without_gateway =
-		with_host_services(published_test_descriptor_at(3), "https://dub.test.invalid/");
+	let held = with_host_services(published_test_descriptor_at(2));
+	let mut without_gateway = with_host_services(published_test_descriptor_at(3));
 	without_gateway["services"]
 		.as_array_mut()
 		.expect("the test descriptor lists services")
@@ -1529,7 +1528,7 @@ fn a_host_keeps_its_imported_stack_when_a_newer_copy_drops_a_service() {
 		let _at_start = started.next_status();
 		let StackStatus { restart_required, last_refresh, .. } = started.next_status();
 		let next_start = open(records);
-		(restart_required, last_refresh, next_start.next_start_services().is_ok())
+		(restart_required, last_refresh, next_start.launch_services().is_ok())
 	};
 	let hosts = holding(stored_test_record(&held, hour_ago));
 	let clis = holding(stored_test_record(&held, hour_ago));

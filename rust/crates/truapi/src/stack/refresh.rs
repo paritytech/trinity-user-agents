@@ -286,7 +286,8 @@ impl StackRefresh {
 
 	/// Tells the core the host's own features run on `launch_services` until
 	/// the host restarts, so [`StackStatus::restart_required`] is set while the
-	/// next start's copy gives others. Call it before [`Self::start`].
+	/// next start's copy no longer [serves](StackServices::still_serves) them.
+	/// Call it before [`Self::start`].
 	///
 	/// Fails with [`StackError::MissingService`] when the running copy lacks a
 	/// service the host needs.
@@ -330,14 +331,13 @@ impl StackRefresh {
 		self.status()
 	}
 
-	/// The [`StackServices`] the host's next start takes: those of a newer
-	/// copy the core stored for that start, or else of the copy it runs.
+	/// The [`StackServices`] of the copy the core runs.
 	///
 	/// Fails with [`StackError::MissingService`] when that copy lacks a
 	/// service or contract the host needs.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn next_start_services(&self) -> Result<StackServices, StackError> {
-		self.shared.source().next_start_services()
+	pub fn launch_services(&self) -> Result<StackServices, StackError> {
+		self.shared.source().launch_services()
 	}
 
 	/// The stack the core runs, with the checks of its chains.

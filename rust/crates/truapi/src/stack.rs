@@ -21,10 +21,6 @@ mod build_config;
 mod bundled_chain_facts;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_facts;
-#[cfg(not(target_arch = "wasm32"))]
-mod chain_property;
-#[cfg(not(target_arch = "wasm32"))]
-mod chain_property_reads;
 mod fetcher;
 #[cfg(test)]
 mod fixtures;
@@ -33,6 +29,8 @@ mod host_chain;
 mod import;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_token;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_token_reads;
 mod payment_asset;
 #[cfg(not(target_arch = "wasm32"))]
 mod payment_asset_reads;
@@ -59,11 +57,11 @@ pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
-#[cfg(not(target_arch = "wasm32"))]
-pub use chain_property_reads::ChainPropertyReads;
 pub use fetcher::StackFetcher;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use import::{StackImport, StackImportError, StackImportPrompt};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_token_reads::NativeTokenReads;
 pub use payment_asset::PaymentAsset;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use payment_asset_reads::AssetLocation;

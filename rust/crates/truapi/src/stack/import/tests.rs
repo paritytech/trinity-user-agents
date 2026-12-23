@@ -240,7 +240,7 @@ fn imported_stack(descriptor: &serde_json::Value) -> (Pointer, Serving) {
 /// The descriptor of a stack an app can launch on, whose People chain has the
 /// genesis hash `people`.
 fn launchable(people: [u8; 32]) -> serde_json::Value {
-	with_host_services(published_test_descriptor(1, "first", people), "https://dub.test.invalid/")
+	with_host_services(published_test_descriptor(1, "first", people))
 }
 
 /// A build of the signed test stack under `reserved_values` that accepts
@@ -410,10 +410,8 @@ fn hosts_on_an_imported_stack_pair_by_the_link_it_was_imported_by() {
 fn a_stored_copy_that_would_be_refused_is_renewed_from_its_publisher() {
 	let testnet_build = || serde_json::json!({ "allowed": false });
 	let copy = |name: &str, sequence: u32, generation: &str| {
-		let mut descriptor = with_host_services(
-			published_test_descriptor(sequence, generation, [0xa1; 32]),
-			"https://dub.test.invalid/",
-		);
+		let mut descriptor =
+			with_host_services(published_test_descriptor(sequence, generation, [0xa1; 32]));
 		descriptor["name"] = name.into();
 		descriptor
 	};
@@ -537,7 +535,7 @@ fn a_build_allowed_reserved_values_runs_no_imported_stack_that_names_one() {
 	};
 	let refused = |error: StackError| Err(StackImportError::Refused { reason: error.to_string() });
 	let reserved_tld = || StackError::ReservedTld { tld: "dot".to_owned() };
-	let on_dot = with_host_services(reserved_test_descriptor(1), "https://dub.test.invalid/");
+	let on_dot = with_host_services(reserved_test_descriptor(1));
 
 	assert_eq!(
 		(

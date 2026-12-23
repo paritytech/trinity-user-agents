@@ -307,8 +307,9 @@ pub struct StackSource {
 	/// need, once [`Self::requiring_host_services`] says so.
 	#[cfg(not(target_arch = "wasm32"))]
 	requires_host_services: bool,
-	/// Whether the copy the next start reads gives the host other services than
-	/// it launched with, which only a host restart fixes.
+	/// Whether the running copy no longer
+	/// [serves](StackServices::still_serves) what the host launched with, which
+	/// only a host restart fixes.
 	host_must_restart: bool,
 	/// The `sequence` of the last copy refused for changing a pinned field.
 	/// The server keeps serving such a copy, and every hourly fetch refuses it
@@ -495,15 +496,6 @@ impl StackSource {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
 		StackServices::try_from(&self.running)
-	}
-
-	/// The [`StackServices`] a host's next start takes: those of the stored
-	/// copy that waits for that start, or else of the running copy.
-	///
-	/// Fails as [`Self::launch_services`] does.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn next_start_services(&self) -> Result<StackServices, StackError> {
-		StackServices::try_from(self.next_start.as_ref().unwrap_or(&self.running))
 	}
 
 	/// Tells the source the host runs on `launch_services` until it restarts.

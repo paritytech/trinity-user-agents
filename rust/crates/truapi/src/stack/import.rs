@@ -280,7 +280,7 @@ fn refuse_unoffered(source: &StackSource) -> Result<(), StackImportError> {
 		return Err(StackImportError::Expired);
 	}
 	#[cfg(not(target_arch = "wasm32"))]
-	source.next_start_services()?;
+	source.launch_services()?;
 	Ok(())
 }
 

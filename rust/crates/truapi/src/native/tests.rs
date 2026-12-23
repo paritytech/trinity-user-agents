@@ -27,7 +27,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, assets_key},
+	test_support::{AssetMetadata, asset_metadata_key},
 };
 
 use super::{
@@ -3007,7 +3007,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	let mut asset_hub = crate::chain::Node::new(3, 5);
 	asset_hub.metadata = ASSET_HUB_METADATA;
 	asset_hub.store_at_every_block(
-		assets_key("Metadata", &asset.id.encode()),
+		asset_metadata_key(asset.id),
 		AssetMetadata {
 			deposit: 0,
 			name: b"Digital Dollar".to_vec(),
@@ -5476,9 +5476,6 @@ fn privileged_products_are_named_under_the_stack_tld() {
 	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
 }
 
-/// The DUB the stacks of the import tests name.
-const TEST_DUB: &str = "https://dub.test/";
-
 /// A host's HTTP client that serves `served`, a descriptor as served, for
 /// every fetch.
 struct ImportHost {
@@ -5499,7 +5496,7 @@ impl super::callbacks::NativeStackFetcher for ImportHost {
 fn bundled_test_stack() -> BundledStack {
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	let descriptor = crate::test_support::with_host_services(descriptor, TEST_DUB);
+	let descriptor = crate::test_support::with_host_services(descriptor);
 	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
 }
 
@@ -5565,10 +5562,9 @@ fn sign_other_stack(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
 fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	use crate::platform::StackImportPrompt;
 
-	let runnable = crate::test_support::with_host_services(
-		crate::test_support::test_descriptor("paseo", [0xa3; 32], [0xbd; 32], [0xce; 32]),
-		TEST_DUB,
-	);
+	let runnable = crate::test_support::with_host_services(crate::test_support::test_descriptor(
+		"paseo", [0xa3; 32], [0xbd; 32], [0xce; 32],
+	));
 	let without_services =
 		crate::test_support::test_descriptor("paseo", [0xa3; 32], [0xbd; 32], [0xce; 32]);
 	let mut expired = runnable.clone();
@@ -5646,7 +5642,6 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 fn an_imported_stack_is_what_every_entry_point_runs() {
 	let mut descriptor = crate::test_support::with_host_services(
 		crate::test_support::test_descriptor("testnet", [0xa3; 32], [0xbd; 32], [0xce; 32]),
-		TEST_DUB,
 	);
 	descriptor["generation"] = "imported".into();
 	let stack = importing_stack(true, Some(unsigned_link()));
