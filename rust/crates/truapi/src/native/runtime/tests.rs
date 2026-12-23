@@ -5,7 +5,6 @@ use super::*;
 use crate::{
 	PairedSsoPeer,
 	native::tests::*,
-	nft::PurseId,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
 	store::{Db, core_db_config},
 };
@@ -589,9 +588,7 @@ fn core_data_is_exported_only_while_handing_over() {
 		assert!(export().is_err());
 	}
 	host.notify_installation_status_changed(InstallationStatus::HandingOver);
-	let CoreDeviceTransferBatch::Nft(batch) = export().expect("a phone that hands over exports");
-	let purses: Vec<PurseId> = batch.ledger.purses.iter().map(|purse| purse.record.id).collect();
-	assert_eq!(purses, [PurseId::MAIN]);
+	assert_eq!(export().expect("a phone that hands over exports"), empty_nft_batch());
 }
 
 /// On an active phone, products use the purses. Received data must not change
