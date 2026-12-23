@@ -37,6 +37,3 @@ internal fun AssetsAccount?.orEmpty(): AssetsAccount {
 
 internal val AssetsAccount.isBalanceFrozen: Boolean
     get() = status == AssetsAccount.AccountStatus.BLOCKED || status == AssetsAccount.AccountStatus.FROZEN
-
-internal val AssetsAccount.canAcceptFunds: Boolean
-    get() = status != AssetsAccount.AccountStatus.BLOCKED

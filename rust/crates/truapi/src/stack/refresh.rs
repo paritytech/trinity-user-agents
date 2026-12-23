@@ -17,6 +17,8 @@ use futures::{
 use trinity_stack::{Descriptor, FetchRequest, Pointer, Served};
 use truapi::latest::GenericError;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::StackServices;
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
 	StackStatus,
@@ -26,6 +28,7 @@ use super::{
 use crate::{
 	BackgroundTask, Spawner,
 	chain_runtime::{GenesisCheck, GenesisHashes},
+	markers,
 	time::{Clock, Timer},
 	wake::WakeSignal,
 };
@@ -139,17 +142,34 @@ impl StackRefresh {
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
 	) -> Result<Self, StackError> {
-		reserved_values.refuse_extras_that_reserve_nothing()?;
-		reserved_values.refuse_unsigned(&pointer)?;
-		let stored = stored_record(records.as_ref(), &pointer.stack_id(), timer.as_ref()).await;
-		let source = StackSource::load(
+		let source = start_source(
 			pointer,
 			bundled,
-			stored.as_deref(),
 			reserved_values,
-			unix_now(clock.as_ref()),
-		)?;
+			Some(records.as_ref()),
+			timer.as_ref(),
+			clock.as_ref(),
+		)
+		.await?;
 		Ok(Self::running(source, records, timer, clock))
+	}
+
+	/// The [`StackServices`] of the copy [`Self::load`] would start from,
+	/// without building a runtime. With no `records`, that is the bundled copy.
+	///
+	/// Fails as [`Self::load`] does, or with [`StackError::MissingService`].
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn launch_services_on(
+		pointer: Pointer,
+		bundled: &[u8],
+		reserved_values: ReservedValuesPolicy,
+		records: Option<&dyn StackRecords>,
+		timer: &dyn Timer,
+		clock: &dyn Clock,
+	) -> Result<StackServices, StackError> {
+		start_source(pointer, bundled, reserved_values, records, timer, clock)
+			.await?
+			.launch_services()
 	}
 
 	/// Resolves a stack its build ships no copy of, from its link.
@@ -231,6 +251,17 @@ impl StackRefresh {
 		self.shared.source().descriptor().clone()
 	}
 
+	/// Tells the core the host's own features run on `launch_services` until
+	/// the host restarts, so [`StackStatus::restart_required`] is set while the
+	/// next start's copy gives others. Call it before [`Self::start`].
+	///
+	/// Fails with [`StackError::MissingService`] when the running copy lacks a
+	/// service the host needs.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn hold_host_to(&self, launch_services: StackServices) -> Result<(), StackError> {
+		self.shared.source().hold_host_to(launch_services)
+	}
+
 	/// Whether the copy is due for a fetch: an hour old, or never fetched, as
 	/// a bundled copy is.
 	///
@@ -307,6 +338,10 @@ impl StackRefresh {
 		let mut started = false;
 		self.task.get_or_init(|| {
 			started = true;
+			let changed: Box<dyn Fn(&StackStatus) + Send> = Box::new(move |status| {
+				log_status(status);
+				changed(status);
+			});
 			let chain_answers = self.shared.chain_answers.subscribe();
 			let reported = self.shared.source().status();
 			changed(&reported);
@@ -352,7 +387,10 @@ impl Shared {
 	async fn run(self: Arc<Self>, host: Box<dyn StackHost>, mut forced: mpsc::Receiver<()>) {
 		let mut chain_answers = self.chain_answers.subscribe();
 		let mut reported = self.source().status();
-		let tell = |status: &StackStatus| host.stack_changed(status.clone());
+		let tell = |status: &StackStatus| {
+			log_status(status);
+			host.stack_changed(status.clone());
+		};
 		tell(&reported);
 		let mut force = false;
 		loop {
@@ -432,6 +470,42 @@ impl Shared {
 			},
 		}
 	}
+}
+
+/// The source of `pointer`'s stack, from whichever of the copy in `records` and
+/// `bundled` [`trinity_stack::StackReader::load`] picks. Checks the policy and
+/// the pointer first, and fails as [`StackRefresh::load`] says.
+async fn start_source(
+	pointer: Pointer,
+	bundled: &[u8],
+	reserved_values: ReservedValuesPolicy,
+	records: Option<&dyn StackRecords>,
+	timer: &dyn Timer,
+	clock: &dyn Clock,
+) -> Result<StackSource, StackError> {
+	reserved_values.refuse_extras_that_reserve_nothing()?;
+	reserved_values.refuse_unsigned(&pointer)?;
+	let stored = match records {
+		Some(records) => stored_record(records, &pointer.stack_id(), timer).await,
+		None => None,
+	};
+	StackSource::load(pointer, bundled, stored.as_deref(), reserved_values, unix_now(clock))
+}
+
+/// Writes `status` to the device log as the host is told it. Each mismatch
+/// is logged in full as a warning when a chain's answer lists it, so this line
+/// counts them, and keeps the host's unbounded error text in `last_refresh`
+/// last, where the cut to `HOST_SINK_DETAIL_MAX_CHARS` falls.
+fn log_status(status: &StackStatus) {
+	let StackStatus {
+		generation, stale, expired, restart_required, last_refresh, mismatches, ..
+	} = status;
+	let mismatches = mismatches.len();
+	tracing::info!(
+		target: markers::STACK_STATUS.target,
+		"stack generation {generation}: stale {stale}, expired {expired}, restart required \
+		 {restart_required}, mismatches {mismatches}, last refresh {last_refresh:?}",
+	);
 }
 
 /// The record `records` holds for `stack_id`, or `None` when there is none,
