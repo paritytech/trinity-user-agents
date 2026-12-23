@@ -444,6 +444,8 @@ pub enum HostFeatureSupportedRequest {
 ## Compatibility
 
 - Removing `Effect` breaks every tree that uses it. Hosts and products move to `Materials` together.
+- `bleed` changes the encoding of a `Materials` node under the same variant index, so a tree encoded without it does not
+  decode reliably. No released product sends `Materials`, so products and hosts move to this encoding together.
 - Products ask the capability question before sending materials.
 - Before version 1 is adopted, the format's reference parser and the host's validation both refuse unknown directives
   and read `// @requires`, and the format's vectors cover those rules and the seed.
