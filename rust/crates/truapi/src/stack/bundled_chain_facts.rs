@@ -146,6 +146,14 @@ impl BundledChainFacts {
 		Ok(Self { stack: stack_id, chains, payment_asset })
 	}
 
+	/// Whether these facts are of the stack of `services` and of its payment
+	/// asset, if it has one.
+	pub fn describes(&self, services: &StackServices) -> bool {
+		let is_paid_in = |asset| self.payment_asset.as_ref().is_some_and(|own| own.is(asset));
+		services.chains.iter().any(|chain| chain.is_of_stack(&self.stack)) &&
+			services.payment_asset.as_ref().is_none_or(is_paid_in)
+	}
+
 	/// What these facts say of the chains of `services`, by role. The chains of
 	/// another stack have none.
 	pub fn facts_of(&self, services: &StackServices) -> HashMap<String, ChainFacts> {
