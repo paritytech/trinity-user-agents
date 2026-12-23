@@ -22,36 +22,14 @@ use crate::{
 const ASSET_HUB_METADATA_BYTES: &[u8] =
 	include_bytes!("../../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
 
-const ASSET_HUB: [u8; 32] = [0xcc; 32];
-const PEOPLE: [u8; 32] = [0xa1; 32];
-
-/// Paseo Next's services, paying in pUSD, with chains under `cache_key`.
-fn services(cache_key: &str) -> StackServices {
-	let chains = vec![
-		fixtures::chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
-		fixtures::chain("People", "nightly-people", PEOPLE, cache_key),
-	];
-	StackServices {
-		payment_asset: Some(fixtures::nightly_pusd()),
-		..fixtures::services(chains, Vec::new())
-	}
-}
-
 /// The metadata Paseo Next's Asset Hub holds for pUSD.
 fn pusd() -> Vec<u8> {
-	pusd_with(b"pUSD", 6)
+	fixtures::pusd_metadata().encode()
 }
 
 /// What [`pusd`] holds, with `symbol` and `decimals`.
 fn pusd_with(symbol: &[u8], decimals: u8) -> Vec<u8> {
-	AssetMetadata {
-		deposit: 0,
-		name: b"Digital Dollar".to_vec(),
-		symbol: symbol.to_vec(),
-		decimals,
-		is_frozen: false,
-	}
-	.encode()
+	AssetMetadata { symbol: symbol.to_vec(), decimals, ..fixtures::pusd_metadata() }.encode()
 }
 
 /// Asset Hub served by a scripted node running its fixture, with `metadata`
@@ -139,7 +117,11 @@ impl WatchedStorage for AssetHub {
 		let pusd = asset_metadata_key(50_000_413);
 		let value = keys
 			.into_iter()
-			.map(|key| self.metadata.clone().filter(|_| genesis.0 == ASSET_HUB && key == pusd))
+			.map(|key| {
+				self.metadata
+					.clone()
+					.filter(|_| genesis.0 == fixtures::ASSET_HUB && key == pusd)
+			})
 			.collect();
 		let at = HashAndNumber { hash: at, number: 3 };
 		Ok(DecodableAtBlock { at, metadata: asset_hub_fixture_metadata(), value })
@@ -159,7 +141,7 @@ fn issued(services: &StackServices) -> IssuedPaymentAsset {
 }
 
 fn read(asset_hub: &AssetHub) -> Result<PaymentAssetFacts, PaymentAssetReadError> {
-	executor::block_on(issued(&services("first")).read(asset_hub))
+	executor::block_on(issued(&fixtures::nightly("first")).read(asset_hub))
 }
 
 /// The pallet's index comes from Asset Hub's runtime, and the symbol and
@@ -234,7 +216,7 @@ fn metadata_that_gives_no_token_is_refused_and_not_retried() {
 #[test]
 fn stored_facts_outside_a_tokens_limits_count_as_none() {
 	let db = open_memory_core_db();
-	let asset = issued(&services("first"));
+	let asset = issued(&fixtures::nightly("first"));
 	let stored = |symbol: String, decimals: u8| {
 		let read_for = asset.read_for();
 		executor::block_on(db.write(move |tx| {
@@ -268,8 +250,8 @@ fn stored_facts_outside_a_tokens_limits_count_as_none() {
 #[test]
 fn facts_are_kept_for_the_chain_they_were_read_from() {
 	let db = open_memory_core_db();
-	let first = issued(&services("first"));
-	let restarted = issued(&services("restarted"));
+	let first = issued(&fixtures::nightly("first"));
+	let restarted = issued(&fixtures::nightly("restarted"));
 
 	let first_store = executor::block_on(first.store_facts(&db, Some(pusd_facts()))).unwrap();
 	let stored_for_restarted = executor::block_on(restarted.stored_facts(&db)).unwrap();
@@ -288,7 +270,7 @@ fn facts_are_kept_for_the_chain_they_were_read_from() {
 #[test]
 fn storing_facts_answers_whether_they_changed() {
 	let db = open_memory_core_db();
-	let asset = issued(&services("first"));
+	let asset = issued(&fixtures::nightly("first"));
 	let renamed = PaymentAssetFacts { token: fixtures::token("dotUSD", 6), ..pusd_facts() };
 
 	let stores = [pusd_facts(), pusd_facts(), renamed.clone()]
@@ -312,7 +294,7 @@ struct Run {
 fn run(asset_hub: AssetHub, db: &Db) -> Run {
 	let timer = asset_hub.timer.clone();
 	let reads = PaymentAssetReads { chain: asset_hub, db: db.clone() };
-	let services = services("first");
+	let services = fixtures::nightly("first");
 	let host_told = Mutex::new(false);
 	executor::block_on(reads.run(issued(&services), || *host_told.lock().unwrap() = true));
 	let stored = executor::block_on(issued(&services).stored_facts(db));
