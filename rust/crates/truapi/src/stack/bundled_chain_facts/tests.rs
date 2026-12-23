@@ -13,23 +13,6 @@ use crate::{
 const BULLETIN: [u8; 32] = [0x27; 32];
 const RELAY: [u8; 32] = [0x91; 32];
 
-fn token(symbol: &str, decimals: u8) -> Token {
-	Token::try_new(symbol.to_owned(), decimals).expect("the test token is within a token's limits")
-}
-
-/// The nightly stack `stack_id`, paying in pUSD, in its `generation`.
-fn nightly(stack_id: &str, generation: &str) -> StackServices {
-	let cache_key = &format!("{stack_id}:{generation}:0xcc");
-	let chains = vec![
-		fixtures::chain("AssetHub", [0xcc; 32], cache_key),
-		fixtures::chain("People", [0xa1; 32], cache_key),
-	];
-	StackServices {
-		payment_asset: Some(fixtures::nightly_pusd()),
-		..fixtures::services(chains, Vec::new())
-	}
-}
-
 /// The file a build ships for the stack `0xkey`, as `stacks/chain-facts/`
 /// holds it.
 fn nightly_file() -> Value {
@@ -65,18 +48,12 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 	let bundled = parse(&nightly_file()).expect("the file parses");
 	let paying_in_another_asset = StackServices {
 		payment_asset: Some(PaymentAsset { id: 7, ..fixtures::nightly_pusd() }),
-		..nightly("0xkey", "first")
+		..fixtures::nightly("0xkey:first")
 	};
 
-	let pusd = HeldAsset {
-		asset_id: 1,
-		token: token("pUSD", 6),
-		pallet: "Assets".to_owned(),
-		key: "0x010300711704320576c8eb0b".to_owned(),
-	};
 	let facts = |people_pusd: Option<HeldAsset>| {
 		let asset_hub = ChainFacts {
-			native_token: Some(token("PAS", 10)),
+			native_token: Some(fixtures::token("PAS", 10)),
 			address_prefix: Some(0),
 			payment_asset: None,
 		};
@@ -85,9 +62,13 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)])
 	};
 	assert_eq!(
-		[nightly("0xkey", "restarted"), paying_in_another_asset, nightly("0xkey2", "first"),]
-			.map(|services| bundled.facts_of(&services)),
-		[facts(Some(pusd)), facts(None), HashMap::new(),]
+		[
+			fixtures::nightly("0xkey:restarted"),
+			paying_in_another_asset,
+			fixtures::nightly("0xkey2:first")
+		]
+		.map(|services| bundled.facts_of(&services)),
+		[facts(Some(fixtures::held_pusd())), facts(None), HashMap::new()]
 	);
 }
 

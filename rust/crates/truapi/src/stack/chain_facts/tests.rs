@@ -2,40 +2,14 @@ use futures::executor::block_on;
 
 use super::*;
 use crate::{
+	native::NativeRuntimeConfigError,
 	stack::{PaymentAsset, fixtures, payment_asset_reads::PaymentAssetFacts},
 	store::open_memory_core_db,
 };
 
-fn token(symbol: &str, decimals: u8) -> Token {
-	Token::try_new(symbol.to_owned(), decimals).expect("the test token is within a token's limits")
-}
-
-/// The nightly stack, paying in pUSD, whose chains run as `cache_key` names
-/// them.
-fn nightly(cache_key: &str) -> StackServices {
-	let chains = vec![
-		fixtures::chain("AssetHub", [0xcc; 32], cache_key),
-		fixtures::chain("People", [0xa1; 32], cache_key),
-	];
-	StackServices {
-		payment_asset: Some(fixtures::nightly_pusd()),
-		..fixtures::services(chains, Vec::new())
-	}
-}
-
 /// pUSD as the core reads it.
 fn read_pusd() -> PaymentAssetFacts {
-	PaymentAssetFacts { pallet_index: 50, token: token("pUSD", 6) }
-}
-
-/// pUSD as the host pays in it on People.
-fn held_pusd() -> HeldAsset {
-	HeldAsset {
-		asset_id: 1,
-		token: token("pUSD", 6),
-		pallet: "Assets".to_owned(),
-		key: "0x010300711704320576c8eb0b".to_owned(),
-	}
+	PaymentAssetFacts { pallet_index: 50, token: fixtures::token("pUSD", 6) }
 }
 
 /// The facts file of a build on Paseo Next, older than what the chains say.
@@ -68,7 +42,7 @@ fn bundled_file() -> Vec<u8> {
 #[test]
 fn the_chains_are_described_once_the_running_chains_were_read() {
 	let db = open_memory_core_db();
-	let services = nightly("first");
+	let services = fixtures::nightly("first");
 	let facts = |services: &StackServices| {
 		block_on(services.stored_chain_facts(&db)).expect("the database reads")
 	};
@@ -81,14 +55,17 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 	block_on(issued.store_facts(&db, Some(read_pusd()))).expect("the facts are kept");
 
 	let asset_hub = ChainFacts {
-		native_token: Some(token("DOT", 10)),
+		native_token: Some(fixtures::token("DOT", 10)),
 		address_prefix: None,
 		payment_asset: None,
 	};
-	let people =
-		ChainFacts { native_token: None, address_prefix: None, payment_asset: Some(held_pusd()) };
+	let people = ChainFacts {
+		native_token: None,
+		address_prefix: None,
+		payment_asset: Some(fixtures::held_pusd()),
+	};
 	assert_eq!(
-		[before_any_read, facts(&services), facts(&nightly("restarted"))],
+		[before_any_read, facts(&services), facts(&fixtures::nightly("restarted"))],
 		[
 			HashMap::new(),
 			HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people),]),
@@ -102,7 +79,7 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 #[test]
 fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	let db = open_memory_core_db();
-	let services = nightly("0xkey:first");
+	let services = fixtures::nightly("0xkey:first");
 	let bundled = BundledChainFacts::parse(&bundled_file()).expect("a facts file");
 	let pas = serde_json::json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
 	let token_kept =
@@ -114,14 +91,14 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	let facts = block_on(services.known_chain_facts(&db, Some(&bundled)));
 
 	let asset_hub = ChainFacts {
-		native_token: Some(token("PAS", 10)),
+		native_token: Some(fixtures::token("PAS", 10)),
 		address_prefix: Some(0),
 		payment_asset: None,
 	};
 	let people = ChainFacts {
 		native_token: None,
 		address_prefix: Some(42),
-		payment_asset: Some(held_pusd()),
+		payment_asset: Some(fixtures::held_pusd()),
 	};
 	assert_eq!(
 		facts.expect("the database reads"),
@@ -138,30 +115,35 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 fn without_a_database_the_facts_are_the_bundled_ones_or_a_failure() {
 	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
 	let unopened = || Some(not_a_directory.path().to_string_lossy().into_owned());
-	let services = nightly("0xkey:first");
-	let mut paying_in_another = nightly("0xkey:first");
+	let services = fixtures::nightly("0xkey:first");
+	let mut paying_in_another = fixtures::nightly("0xkey:first");
 	paying_in_another.payment_asset = Some(PaymentAsset { id: 1984, ..fixtures::nightly_pusd() });
 	let bundled = || Some(bundled_file());
 
 	let shipped = || {
-		let old = || token("OLD", 12);
+		let old = || fixtures::token("OLD", 12);
 		let asset_hub =
 			ChainFacts { native_token: Some(old()), address_prefix: Some(0), payment_asset: None };
 		let people = ChainFacts {
 			native_token: None,
 			address_prefix: Some(42),
-			payment_asset: Some(HeldAsset { token: old(), ..held_pusd() }),
+			payment_asset: Some(HeldAsset { token: old(), ..fixtures::held_pusd() }),
 		};
 		Some(HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)]))
 	};
 	assert_eq!(
-		[
-			services.chain_facts(unopened(), bundled()).ok(),
-			services.chain_facts(None, bundled()).ok(),
-			services.chain_facts(unopened(), None).ok(),
-			nightly("0xother:first").chain_facts(unopened(), bundled()).ok(),
-			paying_in_another.chain_facts(unopened(), bundled()).ok(),
-		],
-		[shipped(), shipped(), None, None, None]
+		[unopened(), None].map(|directory| services.chain_facts(directory, bundled()).ok()),
+		[shipped(), shipped()]
 	);
+	for failure in [
+		services.chain_facts(unopened(), None),
+		services.chain_facts(None, None),
+		fixtures::nightly("0xother:first").chain_facts(unopened(), bundled()),
+		paying_in_another.chain_facts(unopened(), bundled()),
+	] {
+		assert!(
+			matches!(failure, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })),
+			"the host has to learn that the database is what it lacks: {failure:?}"
+		);
+	}
 }

@@ -120,9 +120,16 @@ enum ChainRegistryFactory {
         )
         return StackChainsSource(
             launchServices: { TrUAPIBundledStack.openedServices?.services },
-            chainFacts: {
-                try $0.chainFacts(
-                    databaseDirectory: try? TrUAPIHostRuntimeProvider.coreDatabaseDirectory(),
+            chainFacts: { services in
+                let directory: String?
+                do {
+                    directory = try TrUAPIHostRuntimeProvider.coreDatabaseDirectory()
+                } catch {
+                    Logger.shared.warning("[truapi] taking the chain facts from the file the build ships: \(error)")
+                    directory = nil
+                }
+                return try services.chainFacts(
+                    databaseDirectory: directory,
                     bundled: TrUAPIBundledStack.chainFacts()
                 )
             },
