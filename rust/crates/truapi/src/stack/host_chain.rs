@@ -57,6 +57,16 @@ impl HostChain {
 			.collect()
 	}
 
+	/// Whether a host that launched with `launched` can keep it while this is
+	/// how the stack names the chain: it did not restart, and the stack still
+	/// lists one of the endpoints the host launched with.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn still_serves(&self, launched: &Self) -> bool {
+		self.chain_id == launched.chain_id &&
+			self.cache_key == launched.cache_key &&
+			self.rpc.iter().any(|endpoint| launched.rpc.contains(endpoint))
+	}
+
 	/// The id the chain in `role` of the stack `stack_id` is kept under, with
 	/// the ids `chain_ids` gives by role, as [`Self::chain_id`] says.
 	pub fn chain_id_of(stack_id: &str, role: &str, chain_ids: &BTreeMap<String, String>) -> String {
