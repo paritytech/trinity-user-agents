@@ -21,7 +21,6 @@ use crate::{
 	platform::{ProductId, Stack},
 	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
-use parity_scale_codec::Encode;
 
 /// The key a host advertises on chain must be the one it serves over
 /// pairing. These derive independently, so a test that asks only one of
@@ -292,7 +291,10 @@ fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<Recording
 	let (services, signing_host) =
 		signing_fixture_on(platform.clone(), crate::test_support::signed_test_stack());
 	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	assert!(
+		services.install_device_pairing_observer(observer.clone()),
+		"the fixture installs no observer, so this one hears every device that pairs"
+	);
 	(signing_host, platform, observer)
 }
 
@@ -387,9 +389,9 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 #[test]
 fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let long = "n".repeat(MAX_PAIRING_METADATA_CHARS + 10);
-	let proposal = VersionedHandshakeProposal::V2(v2::Proposal {
-		device: v2::Device { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
-		metadata: vec![
+	let deeplink = crate::test_support::proposal_deeplink(
+		paired_peer(),
+		vec![
 			// A right-to-left override and a newline, either of which
 			// rewrites what the surrounding prompt text reads as.
 			v2::MetadataEntry(v2::MetadataKey::HostName, "  Wallet\u{202e}trebo\n  ".to_string()),
@@ -397,8 +399,7 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 			v2::MetadataEntry(v2::MetadataKey::HostIcon, "\u{2066}\t ".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
 		],
-	});
-	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
+	);
 
 	assert_eq!(
 		PairingProposal::from_deeplink(&deeplink)

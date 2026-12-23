@@ -1393,19 +1393,13 @@ fn the_host_is_told_of_a_people_suffix_that_is_not_the_tld() {
 /// refreshed stack still equals one built on the bundled copy.
 #[test]
 fn the_refreshed_stack_equals_the_bundled_one() {
-	let (link, bundled) =
-		sign_test_descriptor(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
+	let bundled = crate::test_support::test_stack_reading(
+		&published_test_descriptor(1, "first", TEST_STACK_PEOPLE),
+		&crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET)),
+	);
 	let refresh = load(Arc::default(), Arc::default(), manual_clock());
 
-	assert_eq!(
-		refresh.stack(),
-		Stack::bundled(
-			&Pointer::from_link(&link).expect("test link is a stack link"),
-			&bundled,
-			&ReservedValuesPolicy::default()
-		)
-		.expect("bundled copy is valid")
-	);
+	assert_eq!(refresh.stack(), bundled);
 }
 
 /// A host for [`StackRefresh::import`] and [`StackRefresh::fetch_now`] that

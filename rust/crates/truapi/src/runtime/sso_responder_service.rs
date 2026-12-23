@@ -142,7 +142,7 @@ pub enum ResponderExit {
 /// target, which is why they are told apart here rather than by reading
 /// `reason`.
 #[must_use]
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum PairingError {
 	/// The deeplink carries no pairing proposal.

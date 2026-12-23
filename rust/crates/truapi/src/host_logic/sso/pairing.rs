@@ -174,7 +174,7 @@ pub const STACK_METADATA_KEY: &str = "stack";
 
 /// Why a signing host refuses a handshake over the stack it names.
 #[must_use]
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, PartialEq, Eq, Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum PairingStackRefusal {
 	/// The pairing host names another stack, or this host's by another link.

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::test_support::test_stack_link;
+use crate::test_support::{test_stack_link, test_stack_pointer_at};
 
 fn config() -> Value {
 	json!({
@@ -232,16 +232,13 @@ fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 		BuildConfig::parse(written.to_string().as_bytes()).expect("config reads")
 	};
 	let key = [0x11; 32];
-	let signed_elsewhere = Pointer::new(
-		"https://mirror.test.invalid/stack.json",
-		Some(&format!("0x{}", hex::encode(trinity_stack::public_key(&key)))),
-	)
-	.expect("test pointer is valid")
-	.to_link(trinity_stack::DEFAULT_LINK_BASE);
+	let elsewhere = |secret: Option<&[u8; 32]>| {
+		test_stack_pointer_at("https://mirror.test.invalid/stack.json", secret)
+			.to_link(trinity_stack::DEFAULT_LINK_BASE)
+	};
+	let signed_elsewhere = elsewhere(Some(&key));
 	let other = test_stack_link(Some(&[0x22; 32]));
-	let unsigned_elsewhere = Pointer::new("https://mirror.test.invalid/stack.json", None)
-		.expect("test pointer is valid")
-		.to_link(trinity_stack::DEFAULT_LINK_BASE);
+	let unsigned_elsewhere = elsewhere(None);
 	let stack_id = |imported: Result<Option<Pointer>, StackError>| {
 		imported.map(|pointer| pointer.map(|pointer| pointer.stack_id()))
 	};
