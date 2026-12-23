@@ -54,7 +54,6 @@ private val PAYS_IN_DOTUSD = ChainFacts(
         token = Token(symbol = "dotUSD", decimals = 6u),
         pallet = "Assets",
         key = "0x01",
-        isSufficient = true,
     ),
 )
 
@@ -117,7 +116,7 @@ class RemoteConfigChainFetcherTest {
         val dotUsd = outdated.copy(
             symbol = "dotUSD",
             precision = 6,
-            typeExtras = mapOf("assetId" to "0x01", "palletName" to "Assets", "isSufficient" to true),
+            typeExtras = mapOf("assetId" to "0x01", "palletName" to "Assets"),
         )
         assertEquals(listOf(listOf(dotUsd), listOf(native("PAS"), dotUsd.copy(priceId = null, name = null))), assets)
     }
@@ -135,6 +134,21 @@ class RemoteConfigChainFetcherTest {
         )
 
         assertEquals(List(5) { true }, unread.map { runCatching { it.getChains() }.isFailure })
+    }
+
+    // The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's
+    // chains from it. A fresh install would have none.
+    @Test
+    fun `an entry that cannot be read is skipped`() = runTest {
+        val unreadable = """{ "chainId": "hydration", "assets": "none" }"""
+        val withoutName = """{ "chainId": "release-people", "addressPrefix": 7, "assets": [], "nodes": [] }"""
+
+        val chains = listOf(REMOTE_CONFIG_CHAINS.replaceFirst("[", "[$unreadable,"), "[$withoutName]")
+            .map { config -> fetcher(remoteConfigChains = Result.success(config)).getChains() }
+
+        val fromEntry = listOf(remoteChain(name = "People", addressPrefix = 7, assets = emptyList()))
+        val fromDefaults = listOf(remoteChain(name = "People", addressPrefix = 42, assets = listOf(native("PAS"))))
+        assertEquals(listOf(fromEntry, fromDefaults), chains)
     }
 
     private fun fetcher(

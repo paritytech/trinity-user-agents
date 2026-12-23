@@ -231,8 +231,8 @@ A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 The app lists the chains of the Trinity stack the core runs (§6) and no others, and takes each
 one's genesis hash, nodes, parent and, on Bulletin, HOP nodes from the stack. An entry says how
 the chain under its `chainId` looks, and the app ignores its `genesisHash`, `nodes`, `parentId`
-and `externalApi`. A stack chain without an entry is named after its role and gets the native
-token `DOT` with address prefix 0 in `release` builds, or `PAS` with prefix 42 in the others.
+and `externalApi`. A stack chain without an entry, or with one the app cannot read, is named after
+its role and gets the native token `DOT` with address prefix 0 in `release` builds, or `PAS` with prefix 42 in the others.
 Give a chain an entry when it needs another prefix or token, or more assets.
 
 The ids come from `chainIds` in the stack's build config: `preview-relay`, `preview-ah`,
@@ -241,15 +241,13 @@ paseo-next-v2 (nightly, safetynet), and with `release-` for Polkadot (release). 
 role `chainIds` does not list gets its stack's id and its role joined by `/`: the key in hex for
 a signed stack, such as `0x1fbc…0ed3/People` for pcf-devnet, or the URL for an unsigned one.
 
-The People entry's asset `1` (`65` for previewnet) and the Asset Hub entry's asset `3` are the
-stack's payment asset, issued on Asset Hub and paid in on People. Once the core has read the
-asset from those chains, both entries take its symbol, precision and sufficiency from the chains,
-and `type` `statemine`. On Asset Hub the pallet name and id are the ones the stack names; on
-People they are the `Assets` pallet and the asset's location. Both entries keep their name and
-price id, and an entry without the asset gets it. Until the core's first read, or once a
-chain no longer holds the asset, both entries stay as the list has them. The core reads the asset
-once its runtime starts, which the app builds on first use, such as opening a product, and the
-app syncs the chains again when what it read changes, so the asset takes effect in that launch.
+The People entry's asset `1` (`65` for previewnet) is the stack's payment asset. Once the core has
+read the asset from that chain, the entry takes its symbol and precision from the chain, `type`
+`statemine`, the `Assets` pallet and the asset's location. It keeps its name and price id, and an
+entry without the asset gets it. Until the core's first read, or once the chain no longer holds the
+asset, the entry stays as the list has it. The core reads the asset once its runtime starts, which
+the app builds on first use, such as opening a product, and the app syncs the chains again when
+what it read changes, so the asset takes effect in that launch.
 
 ### 4.2 Passkey domain (`gp`)
 
