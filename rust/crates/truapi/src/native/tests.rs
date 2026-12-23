@@ -21,6 +21,8 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
+	installation::{InstallationStatus},
+	reported_value::ReportedValue,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
@@ -705,6 +707,11 @@ impl NativeChatCallbacks for EventCallbacks {
 	}
 }
 
+/// The status of a phone that is the user's active installation.
+fn active_installation() -> Arc<ReportedValue<InstallationStatus>> {
+	Arc::new(ReportedValue::new(InstallationStatus::Active))
+}
+
 pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPlatform) {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let events = Arc::new(NativeEventBus::default());
@@ -712,6 +719,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 		callbacks: callbacks.clone(),
 		events: events.clone(),
 		storage_events: events.clone(),
+		installation_status: active_installation(),
 	};
 	(callbacks, events, platform)
 }
@@ -780,6 +788,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		// Every runtime opens its own database; the directory is left for the
 		// OS to clean so the fixture can stay a plain value.
 		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
+		installation_status: InstallationStatus::Active,
 		materials_enabled: false,
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
@@ -3924,6 +3933,7 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 				}),
 				events: Arc::default(),
 				storage_events: Arc::default(),
+				installation_status: active_installation(),
 			};
 			let review = UserConfirmationReview::IdentityDisclosure(
 				crate::platform::IdentityDisclosureReview {
