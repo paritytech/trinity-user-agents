@@ -1,12 +1,17 @@
+use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+use parity_scale_codec::{Decode, Encode};
 use subxt::{
-	ArcMetadata,
+	ArcMetadata, Metadata,
 	ext::scale_value::{self, Value},
 };
 
 use super::{
 	CallDecodeError, CallTextFormatter, DecodedCall, ss58_address, ss58_prefix, ss58_prefix_bytes,
 };
-use crate::test_support::asset_hub_fixture_metadata;
+use crate::{
+	chain::extrinsic::tests::ASSET_HUB, ss58::AddressPrefix,
+	test_support::asset_hub_fixture_metadata,
+};
 
 /// Alice's sr25519 public key, whose addresses Substrate documents.
 const ALICE: [u8; 32] = [
@@ -16,6 +21,30 @@ const ALICE: [u8; 32] = [
 
 /// Alice's address with the Polkadot prefix, 0, which the Asset Hub fixture declares.
 const ALICE_POLKADOT: &str = "15oF4uVJwmo4TdGW7VfQxNLavjCXviqxT9S1MgbjMNHr6Sp5";
+
+fn prefix(value: u16) -> AddressPrefix {
+	AddressPrefix::try_new(value).expect("SS58 holds the test's prefix")
+}
+
+/// Asset Hub's metadata, with `value` as the bytes of `System::SS58Prefix`, or
+/// without that constant.
+fn metadata_declaring(value: Option<Vec<u8>>) -> Metadata {
+	let RuntimeMetadataPrefixed(magic, RuntimeMetadata::V16(mut metadata)) =
+		RuntimeMetadataPrefixed::decode(&mut &ASSET_HUB[..]).expect("the fixture decodes")
+	else {
+		panic!("the Asset Hub fixture is V16");
+	};
+	let system = metadata.pallets.iter_mut().find(|pallet| pallet.name == "System");
+	let constants = &mut system.expect("the fixture has System").constants;
+	let index = constants.iter().position(|constant| constant.name == "SS58Prefix");
+	let index = index.expect("the fixture declares its prefix");
+	match value {
+		Some(value) => constants[index].value = value,
+		None => drop(constants.remove(index)),
+	}
+	Metadata::try_from(RuntimeMetadataPrefixed(magic, RuntimeMetadata::V16(metadata)))
+		.expect("the edited fixture is valid metadata")
+}
 
 /// `call` encoded as the chain's outer `Call` enum.
 fn encode_call(metadata: &ArcMetadata, call: &Value) -> Vec<u8> {
@@ -107,7 +136,10 @@ fn text_with_a_control_character_shows_as_hex() {
 /// of another type, such as a `Vec<u32>`, stay numbers.
 #[test]
 fn small_numbers_of_another_type_are_left_to_scale_value() {
-	let formatter = CallTextFormatter { metadata: asset_hub_fixture_metadata(), ss58_prefix: 0 };
+	let formatter = CallTextFormatter {
+		metadata: asset_hub_fixture_metadata(),
+		ss58_prefix: AddressPrefix::GENERIC,
+	};
 	let numbers =
 		Value::unnamed_composite([Value::u128(1), Value::u128(2)]).map_context(|()| u32::MAX);
 
@@ -163,13 +195,24 @@ fn a_call_of_an_unknown_pallet_is_refused() {
 /// The fixture's chain shows Polkadot addresses, which the transfer test relies on.
 #[test]
 fn the_asset_hub_fixture_names_the_polkadot_address_prefix() {
-	assert_eq!(ss58_prefix(&asset_hub_fixture_metadata()), 0);
+	assert_eq!(ss58_prefix(&asset_hub_fixture_metadata()), prefix(0));
+}
+
+/// The user reviews a call by the addresses in it, so a chain that declares no
+/// prefix, or one no address can hold, still gets readable ones. They use the
+/// generic prefix, since the low bits of a larger one can be another chain's.
+#[test]
+fn a_chain_without_a_valid_prefix_shows_the_generic_one() {
+	let shown = [None, Some(vec![7]), Some(16384_u16.encode()), Some(16383_u16.encode())]
+		.map(|value| ss58_prefix(&metadata_declaring(value)));
+
+	assert_eq!(shown, [prefix(42), prefix(42), prefix(42), prefix(16383)]);
 }
 
 /// Each prefix must give the address the chain's own tools show.
 #[test]
 fn an_address_matches_substrates_for_one_byte_prefixes() {
-	let addresses = [0, 2, 42].map(|prefix| ss58_address(ALICE, prefix));
+	let addresses = [0, 2, 42].map(|value| ss58_address(ALICE, prefix(value)));
 
 	assert_eq!(
 		addresses,
@@ -184,12 +227,5 @@ fn an_address_matches_substrates_for_one_byte_prefixes() {
 /// Prefixes from 64 take two bytes, laid out as Substrate's `to_ss58check_with_version`.
 #[test]
 fn a_prefix_from_64_takes_two_bytes() {
-	assert_eq!(ss58_prefix_bytes(1284), vec![0x41, 0x05]);
-}
-
-/// Substrate keeps a prefix's low 14 bits, so a prefix that masks below 64
-/// takes one byte.
-#[test]
-fn a_prefix_keeps_its_low_14_bits() {
-	assert_eq!(ss58_prefix_bytes(1 << 14), vec![0x00]);
+	assert_eq!(ss58_prefix_bytes(prefix(1284)), vec![0x41, 0x05]);
 }

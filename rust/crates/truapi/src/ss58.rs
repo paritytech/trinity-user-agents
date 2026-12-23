@@ -5,17 +5,21 @@ use serde::{Deserialize, Deserializer, Serialize};
 use subxt::Metadata;
 
 /// The largest prefix SS58 holds, in its 14 bits.
-pub const MAX_PREFIX: u16 = (1 << 14) - 1;
+const MAX_PREFIX: u16 = (1 << 14) - 1;
 
-/// The address prefix a chain's runtime declares in `System::SS58Prefix`.
+/// The prefix of a chain's SS58 addresses, which its runtime declares in
+/// `System::SS58Prefix`.
 ///
-/// It is at most [`MAX_PREFIX`], whether it was read from the runtime or
-/// parsed from the facts a build ships.
+/// It is at most [`MAX_PREFIX`].
 #[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct AddressPrefix(u16);
 
 impl AddressPrefix {
+	/// The prefix of the generic Substrate address format, for a chain that
+	/// declares no valid one.
+	pub const GENERIC: Self = Self(42);
+
 	/// The prefix the runtime with `metadata` declares.
 	///
 	/// `None` when the runtime declares none. A value that is not a `u16` up to
@@ -34,7 +38,7 @@ impl AddressPrefix {
 	}
 
 	/// `prefix`, `None` when it is beyond [`MAX_PREFIX`].
-	fn try_new(prefix: u16) -> Option<Self> {
+	pub fn try_new(prefix: u16) -> Option<Self> {
 		(prefix <= MAX_PREFIX).then_some(Self(prefix))
 	}
 }
