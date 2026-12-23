@@ -52,7 +52,8 @@ pub struct ChainFacts {
 	/// [`Token`]'s limits.
 	pub native_token: Option<Token>,
 	/// The stack's payment asset, on the chain that runs Coinage. `None` on the
-	/// others, and until the core has read it.
+	/// others, and until the core has read it. The core reads it from the
+	/// chain that issues it, and does not check that this chain holds it.
 	pub payment_asset: Option<HeldAsset>,
 }
 
