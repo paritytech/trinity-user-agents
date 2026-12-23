@@ -51,9 +51,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
 
-    /// Set once at startup, after the payment engines are assembled. Installed on the runtime when
-    /// it is built, or right away if it already is.
-    private var paymentsBridge: RustPaymentsBridge?
+    /// Installed on the runtime when it is built. Its calls wait until payments are attached.
+    private let paymentsBridge: RustPaymentsBridge
 
     init(
         chainRegistry: ChainRegistryProtocol,
@@ -83,6 +82,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.launchServices = launchServices
         self.stackNotices = stackNotices
         self.logger = logger
+        paymentsBridge = RustPaymentsBridge(logger: logger)
     }
 
     deinit {
@@ -112,28 +112,16 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     func attach(paymentsSupport: PaymentsSupport) {
         backedUpInstallation.attach(paymentsSupport.coinageService.backedUpInstallationProvider)
         let productsRouter = confirmationRouterFacade.productsRouter
-        let bridge = RustPaymentsBridge(
-            payments: ProductPayments(
-                support: paymentsSupport,
-                approvalRequester: PaymentApprovalRequesterFactory.create(
-                    router: productsRouter,
-                    paymentsSupport: paymentsSupport,
-                    chainRegistry: chainRegistry
-                ),
-                privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
-                recyclingStrategy: CoinageRecyclingStrategyStore.shared
+        paymentsBridge.attach(ProductPayments(
+            support: paymentsSupport,
+            approvalRequester: PaymentApprovalRequesterFactory.create(
+                router: productsRouter,
+                paymentsSupport: paymentsSupport,
+                chainRegistry: chainRegistry
             ),
-            logger: logger
-        )
-
-        lock.lock()
-        defer { lock.unlock() }
-
-        guard paymentsBridge == nil else { return }
-        paymentsBridge = bridge
-        if let cachedRuntime {
-            bridge.install(on: cachedRuntime)
-        }
+            privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
+            recyclingStrategy: CoinageRecyclingStrategyStore.shared
+        ))
     }
 
     /// Builds the runtime now, off the caller's thread, rather than on first
@@ -203,7 +191,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             visibility: ProductVisibility(application: UIApplication.shared)
         ))
         runtime.setStack(AppStackHostBridge(notices: stackNotices))
-        paymentsBridge?.install(on: runtime)
+        paymentsBridge.install(on: runtime)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the
         // host lists: the ones `funding_config` names.
