@@ -130,6 +130,19 @@ class StackServicesStoreTest {
         assertEquals(emptyList<String>(), unusable)
     }
 
+    // The features look a chain up under the id the chain sync keeps it under. If the two differed, the feature would
+    // wait for a chain that never comes.
+    @Test
+    fun `the features' chain ids are those of the stack's chains`() {
+        val stackChainIds = TrUAPIStack.launchServices(context()).chains.associate { it.role to it.chainId }
+
+        val featureChainIds = with(TrUAPIStack.knownChains(context())) {
+            mapOf("People" to people, "AssetHub" to assetHub, "Bulletin" to bulletIn)
+        }
+
+        assertEquals(stackChainIds.filterKeys { it in featureChainIds }, featureChainIds)
+    }
+
     private fun context(): Context = mockk {
         every { noBackupFilesDir } returns tempFolder.root
         // The stack assets this build type ships.

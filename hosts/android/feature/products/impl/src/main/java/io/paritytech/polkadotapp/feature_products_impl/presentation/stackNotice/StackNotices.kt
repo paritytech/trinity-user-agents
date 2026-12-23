@@ -15,8 +15,8 @@ import javax.inject.Singleton
  * What the app's stack banner shows, as [tracker] decides from each status of the stack the core runs. One instance
  * serves the whole process, so a notice the user closed stays closed until the app is started again.
  *
- * The tracker is made with the first status, which the core reports off the main thread: making it loads the core,
- * and the app builds this on the main thread at start.
+ * The tracker is made with the first status, which the core reports off the main thread, so that making it adds nothing
+ * to the app's start.
  */
 @Singleton
 class StackNotices @Inject constructor(private val tracker: Lazy<StackNoticeTracker>) {

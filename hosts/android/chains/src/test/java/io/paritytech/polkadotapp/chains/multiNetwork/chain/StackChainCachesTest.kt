@@ -63,19 +63,6 @@ class StackChainCachesTest {
         assertEquals(listOf(emptyList(), droppedFor(PEOPLE)), listOf(afterRelaunch, afterMove))
     }
 
-    // A sync without stack services saves Remote Config's chains under the stack ids, and they fill the caches. The app
-    // then forgets every key, so the next sync with services drops what those chains left.
-    @Test
-    fun `a sync without stack chains forgets the keys`() = runTest {
-        sync(listOf(people(cacheKey = "a")))
-        sync(emptyList())
-        dropped.clear()
-
-        caches.dropMoved(listOf(people(cacheKey = "a")))
-
-        assertEquals(droppedFor(PEOPLE), dropped)
-    }
-
     // The chain sync records the keys only once it has written the chains. One that fails to write them leaves the
     // database holding the old chains, so the next sync has to drop their caches again.
     @Test

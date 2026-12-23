@@ -33,7 +33,6 @@ class TrUAPIChainDirectory @Inject constructor(
         }
         // After the stack moves, the registry lists the chains the database kept from the last
         // launch until the chain sync writes the stack's, which can land after this snapshot.
-        // It also leaves out a stack chain Remote Config has no entry for.
         val stackEndpoints = stackServices.services().getOrNull()?.chains.orEmpty()
             .associate { chain -> chain.genesisHash.hexKey() to dialUrls(chain) }
             .filterValues { it.isNotEmpty() }
