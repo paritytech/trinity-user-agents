@@ -7,15 +7,10 @@ protocol ProductWorkerRuntimeProviding: Sendable {
 }
 
 struct ProductWorkerRuntimeProvider: ProductWorkerRuntimeProviding {
-    private weak var host: (any TrUAPIHostRuntimeProviding)?
-
-    init(host: any TrUAPIHostRuntimeProviding) {
-        self.host = host
-    }
+    let host: any TrUAPIHostRuntimeProviding
 
     func sharedRuntime() throws -> any ProductWorkerRuntime {
-        guard let host else { throw CancellationError() }
-        return try host.sharedRuntime()
+        try host.sharedRuntime()
     }
 }
 
@@ -37,7 +32,7 @@ extension WorkerState {
 extension ProductWorkerRuntime {
     /// Runs `body` on each execution the product's worker publishes, and cancels
     /// it when the worker stops running. Returns once the core stops reporting
-    /// the worker, which is at session end, or when the caller is cancelled.
+    /// the worker, or when the caller is cancelled.
     func withRunningWorker(
         _ productId: ProductId,
         _ body: @escaping @Sendable (WorkerExecution) async -> Void

@@ -5,7 +5,7 @@ import TrUAPIHost
 import UIKitExt
 
 /// What a product's worker is served through, made on first ask and kept for
-/// the session.
+/// the life of the core.
 ///
 /// The worker itself comes and goes with demand; these do not. A chat session
 /// binds the surface whether or not a worker is up, and every execution the

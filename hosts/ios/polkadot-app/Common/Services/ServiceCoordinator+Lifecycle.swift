@@ -68,19 +68,19 @@ extension ServiceCoordinator {
     @MainActor
     func stopAll() {
         interactiveStart.map(cancelInteractiveStart)
-        fundingService.dismissScreens()
+        // Before anything is throttled: a payment status the core follows would otherwise end with this
+        // session's Coinage instead of moving to the next session's.
+        core.detach()
         throttleSynchronousServices()
         durableTransactionEngine.txService.stop()
 
-        chatExtensionsRegistry.stop()
-
-        // The workers and the product behind an opened card belong to this
-        // session's runtime provider, so they go with the coordinator. Here
+        // The core outlives this session, so the chat bots and the Pocket give
+        // back the workers they hold there. The Pocket stops here
         // rather than in stopInteractive, because the Pocket is started once
         // when the coordinator is built and a coordinator kept alive by a
         // background run is started again when the dashboard returns.
+        chatExtensionsRegistry.stop()
         pocket.stop()
-        truapiRuntimeProvider.shutdownProductWorkers()
 
         Task {
             await throttleAsyncServices()

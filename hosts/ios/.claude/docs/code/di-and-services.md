@@ -26,6 +26,23 @@ Central hub managing the app's long-lived services. Created in MainTabBar module
 - `accountManager` — product account management
 - `allowanceManagerFacade` — transaction allowances
 
+### The Core outlives the coordinator
+
+`ServiceCoordinator` lives for one Dashboard session: from the start of the dashboard's services until they all
+stop. The TrUAPI core lives for the whole app process. `DashboardServices.coreModuleProvider` assembles one
+`CoreModule` on first ask and hands it to every coordinator through `ServiceCoordinatorFactory`. The module holds
+the runtime provider and what must live as long as the core: the worker engine, the per-product worker contexts,
+the router for the core's own prompts, the game reminders and `FundingService`.
+
+- `createDefault` calls `core.attach(paymentsSupport:)`, then `core.start()`.
+- `stopAll()` calls `core.detach()` before it throttles anything.
+- A factory reset keeps the process, so it calls `coreModuleProvider.signOut()` once the services stopped and before
+  it erases anything. Calls that wait for the next session then fail rather than run on the next wallet. A cancelled
+  device transfer keeps them, so `detach()` must not do this.
+- Anything the core calls back that belongs to one session goes through attach and detach. Never capture a
+  session's service, wallet or store in an object of the module.
+- Ask for the module only after launch readiness. It reads the chains and the bundled stack's services.
+
 ## Module Assembly (Wireframe)
 
 Each VIPER module is assembled in its Wireframe:

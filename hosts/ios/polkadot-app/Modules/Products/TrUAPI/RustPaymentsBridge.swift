@@ -22,8 +22,10 @@ import TrUAPIHost
 /// A follow call streams the engine's statuses to the runtime until a final one or the stream's end.
 /// The core never asks again for a follow that is open, and takes one that ends early as a payment
 /// that failed, so a follow stays open across a detach and continues on the next session's engine.
+/// One first asked while no session is attached fails instead: the core shows a silent follow as
+/// pending, and would refuse a funding provider's new top-up or payment as one the engine holds.
 final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostBridge, @unchecked Sendable {
-    private let slot = ProductPaymentsSlot()
+    private let slot = DashboardSessionSlot<any ProductPaymentServing>()
     private let logger: LoggerProtocol
     private let diagnostics: ProductPaymentDiagnostics
     private let target = StatusTarget()
@@ -61,6 +63,11 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
         slot.detach()
     }
 
+    /// Fails what waits for the next session, which will not belong to the user who asked.
+    func cancelWaitingCalls() {
+        slot.cancelWaits()
+    }
+
     // MARK: - TopUpHostBridge
 
     func topUp(productId: ProductId, request: HostPaymentTopUpRequest) async throws {
@@ -74,7 +81,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             throw TrUAPIHostPaymentTopUpError.InvalidSource
         }
 
-        let payments = try await nextAttachment().payments
+        let payments = try await nextAttachment().value
         do {
             try await payments.acceptTopUp(productId: productId, id: request.id, amount: amount, source: source)
         } catch {
@@ -84,6 +91,10 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
     }
 
     func followTopUp(productId: ProductId, id: Data) async throws {
+        guard slot.current != nil else {
+            throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: Self.statusUnavailable)
+        }
+
         do {
             try await follow {
                 try await $0.topUpStatuses(productId: productId, id: id)
@@ -141,6 +152,10 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
     }
 
     func followPayment(productId: ProductId, id: Data) async throws {
+        guard slot.current != nil else {
+            throw HostPaymentStatusSubscribeError.Unknown(reason: Self.statusUnavailable)
+        }
+
         do {
             try await follow {
                 $0.paymentStatuses(productId: productId, id: id)
@@ -184,17 +199,14 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
 // MARK: - Attached payments
 
 private extension RustPaymentsBridge {
-    typealias Attachment = ProductPaymentsSlot.Attachment
+    typealias Attachment = DashboardSessionSlot<any ProductPaymentServing>.Attachment
 
     /// The attached session's payments, or the next session's when none is attached.
     func nextAttachment() async throws -> Attachment {
         if let current = slot.current { return current }
 
         logger.debug("[truapi] a payment call waits for a Dashboard session")
-        for await case let attachment? in slot.changes() {
-            return attachment
-        }
-        throw CancellationError()
+        return try await slot.next()
     }
 
     /// The payments of the session that can pay `amount`. Nothing has started while the balance is
@@ -203,13 +215,13 @@ private extension RustPaymentsBridge {
         while true {
             try Task.checkCancellation()
             let attachment = try await nextAttachment()
-            let canSpend = try await whileAttached(attachment) {
-                try await attachment.payments.canSpend(amount)
+            let canSpend = try await slot.whileAttached(attachment) {
+                try await attachment.value.canSpend(amount)
             }
             guard let canSpend, slot.current === attachment else { continue }
             guard canSpend else { throw HostPaymentError.InsufficientBalance }
 
-            return attachment.payments
+            return attachment.value
         }
     }
 
@@ -222,43 +234,14 @@ private extension RustPaymentsBridge {
         var isDone = false
         while !isDone {
             let attachment = try await nextAttachment()
-            isDone = try await whileAttached(attachment) { [slot] in
-                for try await value in try await stream(attachment.payments) {
+            isDone = try await slot.whileAttached(attachment) { [slot] in
+                for try await value in try await stream(attachment.value) {
                     guard slot.current === attachment else { return false }
                     if try untilFinal(value) { return true }
                 }
                 return slot.current === attachment
             } ?? false
             try Task.checkCancellation()
-        }
-    }
-
-    /// The result of `work`, which is cancelled once `attachment` is replaced. Nil when it was cut
-    /// off that way: what a stopping session's engine fails with is not an answer.
-    func whileAttached<Output: Sendable>(
-        _ attachment: Attachment,
-        _ work: @escaping @Sendable () async throws -> Output
-    ) async throws -> Output? {
-        try await withThrowingTaskGroup(of: Output?.self) { [slot] group in
-            group.addTask {
-                do {
-                    return try await work()
-                } catch where slot.current !== attachment {
-                    return nil
-                }
-            }
-            group.addTask {
-                for await current in slot.changes() where current !== attachment {
-                    break
-                }
-                return nil
-            }
-
-            // Both are awaited, so a final status pushed during a detach still counts.
-            let first = try await group.next() ?? nil
-            group.cancelAll()
-            let second = try await group.next() ?? nil
-            return first ?? second
         }
     }
 }

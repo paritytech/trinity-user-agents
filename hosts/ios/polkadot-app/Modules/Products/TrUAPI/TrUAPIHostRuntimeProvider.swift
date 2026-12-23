@@ -1,5 +1,8 @@
 import AsyncExtensions
+import Coinage
+import CryptoKit
 import Foundation
+import os
 import UIKit
 import UIKitExt
 import TrUAPIHost
@@ -11,7 +14,7 @@ import SubstrateSdk
 import KeyDerivation
 import Keystore_iOS
 
-/// Shares one ``TrUAPIHostRuntime`` across the dashboard session's products.
+/// Shares one ``TrUAPIHostRuntime`` across the app's products and Dashboard sessions.
 protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading {
     /// Return the shared runtime, building and activating its local session on
     /// first use. Subsequent calls return the cached instance.
@@ -20,15 +23,15 @@ protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading
     /// Anchor the host's core confirmations (signing, permission prompts) to
     /// the given view. Until it is attached, host-level prompts deny.
     @MainActor func setPresentationView(_ view: ControllerBackedProtocol)
-
-    /// Stop this session's workers even when a consumer outlives sign-out.
-    func shutdownProductWorkers()
 }
 
 /// Builds one ``TrUAPIHostRuntime`` from host identity + the stack the build
-/// bundles + the local session secret, activates the local session once, and
-/// caches it. Built off the main thread by ``setup()``, or on first use
-/// before that, so startup is not blocked.
+/// bundles + the local session secret, activates the local session, and caches
+/// it for the life of the process. A build that fails is tried again by the next
+/// caller.
+///
+/// Dashboard sessions come and go, one at a time: each attaches what the runtime
+/// is served from, and detaches it when its services stop.
 final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Sendable {
     private let chainRegistry: ChainRegistryProtocol
     private let entropyManager: RootEntropyManaging
@@ -43,16 +46,21 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
     private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
+    private let contacts: SessionContacts
+    private let databaseDirectory: () throws -> String
     private let logger: CoreEventLoggerProtocol
 
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
-    private var sessionEnded = false
-    private var contactsSnapshotObserver: ContactsSnapshotObserver?
+    /// Identifies the wallet the runtime is signed in to without keeping its secret.
+    private var activatedWallet: SHA256.Digest?
     private var fundingProvidersObservation: Task<Void, Never>?
 
+    /// Set by each attach. Apart from `lock`, which a build holds for its whole length.
+    private let mayHaveNewWallet = OSAllocatedUnfairLock(initialState: false)
+
     /// Installed on the runtime when it is built. Its calls wait until payments are attached.
-    private let paymentsBridge: RustPaymentsBridge
+    let paymentsBridge: RustPaymentsBridge
 
     init(
         chainRegistry: ChainRegistryProtocol,
@@ -67,6 +75,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
         launchServices: StackServices?,
         stackNotices: StackStatusReceiving,
+        contacts: SessionContacts,
+        databaseDirectory: @escaping () throws -> String = { try TrUAPIHostRuntimeProvider.coreDatabaseDirectory() },
         logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
@@ -81,6 +91,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.deviceEncryptionKeys = deviceEncryptionKeys
         self.launchServices = launchServices
         self.stackNotices = stackNotices
+        self.contacts = contacts
+        self.databaseDirectory = databaseDirectory
         self.logger = logger
         paymentsBridge = RustPaymentsBridge(logger: logger)
     }
@@ -99,36 +111,53 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         runtime?.reloadWorker(productId: productId)
     }
 
-    func shutdownProductWorkers() {
-        let runtime = lock.withLock {
-            sessionEnded = true
-            return cachedRuntime
-        }
-        runtime?.shutdownProductWorkers()
-    }
-
     /// Serve top-ups, payments and balance to the core from `paymentsSupport`. Approvals and
     /// privacy warnings are presented like the core's own host-level prompts.
     func attach(paymentsSupport: PaymentsSupport) {
-        backedUpInstallation.attach(paymentsSupport.coinageService.backedUpInstallationProvider)
         let productsRouter = confirmationRouterFacade.productsRouter
-        paymentsBridge.attach(ProductPayments(
-            support: paymentsSupport,
-            approvalRequester: PaymentApprovalRequesterFactory.create(
-                router: productsRouter,
-                paymentsSupport: paymentsSupport,
-                chainRegistry: chainRegistry
+        attach(
+            payments: ProductPayments(
+                support: paymentsSupport,
+                approvalRequester: PaymentApprovalRequesterFactory.create(
+                    router: productsRouter,
+                    paymentsSupport: paymentsSupport,
+                    chainRegistry: chainRegistry
+                ),
+                privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
+                recyclingStrategy: CoinageRecyclingStrategyStore.shared
             ),
-            privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
-            recyclingStrategy: CoinageRecyclingStrategyStore.shared
-        ))
+            backedUpInstallation: paymentsSupport.coinageService.backedUpInstallationProvider
+        )
     }
 
-    /// Builds the runtime now, off the caller's thread, rather than on first
-    /// use: the core resumes the funding sessions a provider was still working
-    /// on when it starts. Called once, after payments are attached.
-    func setup() async throws -> TrUAPIHostRuntime {
-        try await Task.detached { [self] in try sharedRuntime() }.value
+    func attach(
+        payments: any ProductPaymentServing,
+        backedUpInstallation: any CoinageBackedUpInstallationProviding
+    ) {
+        mayHaveNewWallet.withLock { $0 = true }
+        contacts.attach()
+        self.backedUpInstallation.attach(backedUpInstallation)
+        paymentsBridge.attach(payments)
+    }
+
+    /// Payment and installation calls wait for the next session, and products are offered no contacts.
+    func detach() {
+        paymentsBridge.detach()
+        backedUpInstallation.detach()
+        contacts.detach()
+    }
+
+    /// For a factory reset, between two sessions: the runtime forgets the wallet, and calls that wait
+    /// for the next session fail rather than run on the next wallet. Blocks while a build runs.
+    func signOut() {
+        let runtime = lock.withLock {
+            mayHaveNewWallet.withLock { $0 = false }
+            activatedWallet = nil
+            return cachedRuntime
+        }
+        runtime?.disconnect()
+        paymentsBridge.cancelWaitingCalls()
+        backedUpInstallation.cancelWaitingCalls()
     }
 
     func sharedRuntime() throws -> TrUAPIHostRuntime {
@@ -136,9 +165,19 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         defer { lock.unlock() }
 
         if let cachedRuntime {
+            try activateNewWallet(on: cachedRuntime)
             return cachedRuntime
         }
 
+        let runtime = try buildRuntime()
+        cachedRuntime = runtime
+        fundingHandler.attach(runtime: runtime)
+        return runtime
+    }
+}
+
+private extension TrUAPIHostRuntimeProvider {
+    func buildRuntime() throws -> TrUAPIHostRuntime {
         let secret = try entropyManager.fetchRootEntropy()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
@@ -147,7 +186,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
                 liteUsername: settingsManager.string(for: .username),
                 deviceEncryptionKey: handedOverKey
             ),
-            databaseDirectory: Self.coreDatabaseDirectory(),
+            databaseDirectory: databaseDirectory(),
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
             launchServices: launchServices
         )
@@ -169,23 +208,19 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         )
 
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: workerEngine)
-        // A runtime built after the session ended still serves its other
-        // callers, with no workers.
-        if sessionEnded {
-            runtime.shutdownProductWorkers()
-        }
         if handedOverKey != nil {
             deviceEncryptionKeys.forgetHandedOverKey()
         }
         bridge.attach(runtime)
+        installHostBridges(on: runtime, hostBridge: bridge)
+        try activate(secret, on: runtime)
+        return runtime
+    }
+
+    func installHostBridges(on runtime: TrUAPIHostRuntime, hostBridge: RustHostRuntimeBridge) {
         // Before any product execution opens, so a product never sees the
         // window where the host lists no contacts.
-        let contactsBridge = AppContactsHostBridge(
-            repositoryFactory: ChatContactRepositoryFactory(),
-            operationQueue: OperationManagerFacade.sharedDefaultQueue,
-            routerFacade: confirmationRouterFacade
-        )
-        runtime.setContacts(contactsBridge)
+        runtime.setContacts(contacts.bridge)
         runtime.setScanner(AppScannerHostBridge(
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)
@@ -196,21 +231,37 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         // never answers unsupported. The core offers only the providers the
         // host lists: the ones `funding_config` names.
         runtime.setFunding(AppFundingHostBridge(handler: fundingHandler))
-        bridge.onWorkerCrashing { [weak fundingHandler] productId in
+        hostBridge.onWorkerCrashing { [weak fundingHandler] productId in
             fundingHandler?.workerCrashing(productId: productId)
         }
         listFundingProviders(on: runtime)
-        contactsSnapshotObserver = ContactsSnapshotObserver(
-            dataProviderFactory: ChatContactDataProviderFactory(),
-            logger: logger,
-            onSnapshot: { [weak contactsBridge] contacts in
-                contactsBridge?.update(contacts: contacts)
-            }
-        )
-        try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
+    }
 
-        cachedRuntime = runtime
-        return runtime
+    func activate(_ secret: Data, on runtime: TrUAPIHostRuntime) throws {
+        try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
+        activatedWallet = SHA256.hash(data: secret)
+    }
+
+    /// A factory reset keeps the process, so a session can attach with another wallet than the last one.
+    func activateNewWallet(on runtime: TrUAPIHostRuntime) throws {
+        let isCheckDue = mayHaveNewWallet.withLock { isDue in
+            defer { isDue = false }
+            return isDue
+        }
+        guard isCheckDue else { return }
+
+        do {
+            let secret = try entropyManager.fetchRootEntropy()
+            guard SHA256.hash(data: secret) != activatedWallet else { return }
+
+            // The reset erased the stored key. The core still has it in memory and never writes it again,
+            // so without this the next launch would create another and lose messages sent to this one.
+            try runtime.replaceDeviceEncryptionKey(secret: runtime.deviceEncryptionKey())
+            try activate(secret, on: runtime)
+        } catch {
+            mayHaveNewWallet.withLock { $0 = true }
+            throw error
+        }
     }
 }
 

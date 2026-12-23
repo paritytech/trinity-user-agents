@@ -1,4 +1,5 @@
 import Foundation
+import IssueMonitoring
 import SDKLogger
 import StructuredConcurrency
 import StructuredConcurrencyTestSupport
@@ -82,6 +83,17 @@ final class RecordingLogger: SDKLoggerProtocol, @unchecked Sendable {
         let line = Line(level: level, message: message)
         lock.withLock { recorded.append(line) }
         lineStream.continuation.yield(line)
+    }
+}
+
+extension RecordingLogger: CoreEventLoggerProtocol {
+    func log(level: HostLogLevel?, message: String, context _: CoreEventContext) {
+        switch level {
+        case .error: record(.error, message)
+        case .warning: record(.warning, message)
+        case .info: record(.info, message)
+        case nil: record(.debug, message)
+        }
     }
 }
 

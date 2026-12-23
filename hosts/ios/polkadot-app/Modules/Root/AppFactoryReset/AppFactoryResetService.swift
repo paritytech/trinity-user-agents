@@ -34,6 +34,7 @@
         func resetAllData() async {
             // The process survives the reset; the services must not outlive the data they were built on.
             await DashboardServices.manager.reset()
+            await DashboardServices.coreModuleProvider.signOut()
 
             if #available(iOS 26.0, *) {
                 clearAlarmKitAlarms()

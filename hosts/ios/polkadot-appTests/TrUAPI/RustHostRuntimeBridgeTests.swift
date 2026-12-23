@@ -140,36 +140,36 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
-    @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
+    @Test func aWorkerUpdateLeavesAnUnopenedRuntimeUnopened() throws {
         let provider = makeUnopenedProvider()
 
         try provider.reloadWorker(of: ProductId("shop.dot"))
     }
 
-    @Test func aWorkerConsumerCannotKeepItsSessionAlive() {
-        let workers: ProductWorkerRuntimeProvider
-        do {
-            let session = makeUnopenedProvider()
-            workers = ProductWorkerRuntimeProvider(host: session)
-        }
-
-        #expect(throws: CancellationError.self) { try workers.sharedRuntime() }
-    }
-
     private func makeUnopenedProvider() -> TrUAPIHostRuntimeProvider {
-        TrUAPIHostRuntimeProvider(
+        let routers = ProductRoutersFacade.worker()
+        return TrUAPIHostRuntimeProvider(
             chainRegistry: MockChainRegistry(),
             entropyManager: FixedRootEntropyManager {
-                Issue.record("Unexpectedly opened the session runtime")
+                Issue.record("Unexpectedly opened the runtime")
                 throw CancellationError()
             },
             settingsManager: InMemorySettingsManager(),
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
-            confirmationRouterFacade: ProductRoutersFacade.worker(),
+            confirmationRouterFacade: routers,
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
+            contacts: SessionContacts(
+                bridge: AppContactsHostBridge(
+                    repositoryFactory: MockChatContactRepositoryFactory(),
+                    operationQueue: OperationQueue(),
+                    routerFacade: routers
+                ),
+                dataProviderFactory: MockChatContactDataProviderFactory(),
+                logger: MockLogger()
+            ),
             logger: Logger.shared
         )
     }

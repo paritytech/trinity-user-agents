@@ -8,6 +8,7 @@ import TrUAPIHost
 
 /// The Core outlives Dashboard sessions and asks for each payment once, so what it asked must
 /// survive a change of session. A wrong answer here tells a product its user's money is lost.
+@Suite(.timeLimit(.minutes(1)))
 struct RustPaymentsBridgeSessionTests {
     private static let paymentId = Data(repeating: 1, count: 32)
     private static let waits = "waits for a Dashboard session"
@@ -140,6 +141,18 @@ struct RustPaymentsBridgeSessionTests {
         second.balances.continuation.yield(balance(7))
 
         #expect(try await receiver.nextReport() == .balance("7"))
+    }
+
+    /// Before it starts a funding provider's top-up or payment, the core follows its id to see whether the
+    /// engine holds it, and reads silence as yes. A deposit made during a transfer would be refused for good.
+    @Test
+    func aFollowFirstAskedWhileDetachedFailsRatherThanStaysSilent() async throws {
+        await #expect(throws: HostPaymentTopUpStatusSubscribeError.self) {
+            try await withTimeout(.hangGuard) { [bridge] in try await Ask.followTopUp.send(to: bridge) }
+        }
+        await #expect(throws: HostPaymentStatusSubscribeError.self) {
+            try await withTimeout(.hangGuard) { [bridge] in try await Ask.followPayment.send(to: bridge) }
+        }
     }
 
     @Test

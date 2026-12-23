@@ -62,10 +62,13 @@ final class MockFundingService: FundingServiceProtocol, @unchecked Sendable {
     private var _startResult: Result<Void, Error> = .success(())
     private var _cancelOfferAnswer: Result<CancelConfirmation, Error> = .success(.declined)
     private var _holdsCalls = false
+    private var _endedListFollows = 0
 
     var calls: [Call] { locked { recorded } }
     var spendableAsked: [Balance?] { locked { amountIssueAsks.map(\.spendable) } }
     var entryStateSubscriptions: Int { locked { entryFollowers.count } }
+    var listFollows: Int { locked { listFollowers.count } }
+    var endedListFollows: Int { locked { _endedListFollows } }
     var heldCallCount: Int { locked { heldCalls.count } }
 
     /// Hands `entry` to every screen following its session.
@@ -90,6 +93,10 @@ final class MockFundingService: FundingServiceProtocol, @unchecked Sendable {
 
     func subscribeEntries() -> AnyAsyncSequence<[FundingEntry]> {
         let (stream, continuation) = AsyncThrowingStream<[FundingEntry], Error>.makeStream()
+        continuation.onTermination = { [weak self] _ in
+            self?.locked { self?._endedListFollows += 1 }
+            self?.changes.signal()
+        }
         locked { listFollowers.append(continuation) }
         changes.signal()
         return stream.eraseToAnyAsyncSequence()
