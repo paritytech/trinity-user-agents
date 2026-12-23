@@ -15,7 +15,7 @@ use super::{
 	chain_facts::{ChainFacts, Token},
 	native_token::NativeToken,
 	payment_asset::PaymentAsset,
-	payment_asset_reads::{PaymentAssetChains, PaymentAssetFacts, PaymentAssetReadError},
+	payment_asset_reads::{IssuedPaymentAsset, PaymentAssetFacts, PaymentAssetReadError},
 };
 use crate::{
 	Spawner,
@@ -56,8 +56,8 @@ struct BundledChain {
 	address_prefix: Option<AddressPrefix>,
 }
 
-/// The payment asset as the descriptor names it, with what the chains say of
-/// it.
+/// The payment asset as the descriptor names it, with what the chain that
+/// issues it says of it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -81,7 +81,7 @@ pub enum ChainFactsReadError {
 		/// Why it could not be read.
 		failure: RuntimeFailure,
 	},
-	/// The payment asset could not be read from its two chains.
+	/// The payment asset could not be read from the chain that issues it.
 	#[error("the payment asset cannot be read")]
 	PaymentAsset(#[from] Box<PaymentAssetReadError>),
 }
@@ -134,10 +134,10 @@ impl BundledChainFacts {
 		});
 		let chains: BTreeMap<String, BundledChain> =
 			futures::future::try_join_all(chains).await?.into_iter().collect();
-		let payment_asset = match PaymentAssetChains::of(services) {
-			Some(chains) => {
-				let facts = chains.read(chain).await.map_err(Box::new)?;
-				let PaymentAsset { pallet, id, issuer_para_id, .. } = chains.asset().clone();
+		let payment_asset = match IssuedPaymentAsset::of(services) {
+			Some(issued) => {
+				let facts = issued.read(chain).await.map_err(Box::new)?;
+				let PaymentAsset { pallet, id, issuer_para_id, .. } = issued.asset().clone();
 				Some(BundledPaymentAsset { pallet, id, issuer_para_id, facts })
 			},
 			None => None,
@@ -157,13 +157,10 @@ impl BundledChainFacts {
 			})
 			.collect();
 		if let Some(asset) = &services.payment_asset &&
-			let Some(bundled) = self.payment_asset.as_ref().filter(|bundled| bundled.is(asset))
+			let Some(bundled) = self.payment_asset.as_ref().filter(|bundled| bundled.is(asset)) &&
+			let Some(chain) = facts.get_mut(&asset.chain_id)
 		{
-			for (chain_id, asset) in bundled.facts.held_assets(asset) {
-				if let Some(chain) = facts.get_mut(&chain_id) {
-					chain.payment_asset = Some(asset);
-				}
-			}
+			chain.payment_asset = Some(bundled.facts.held_asset(asset));
 		}
 		facts
 	}

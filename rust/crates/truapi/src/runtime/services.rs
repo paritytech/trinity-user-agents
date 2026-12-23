@@ -24,13 +24,12 @@ use crate::{
 	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, CoreStorageKey, GamePlatform, HostInfo,
-		PaymentPlatform, PeopleStorage, PermissionStatusHost, Platform, PocketPlatform, ProductId,
+		PaymentPlatform, PermissionStatusHost, Platform, PocketPlatform, ProductId,
 		ProductStorageScope, ScannerPlatform, Stack, TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc,
 		identity::{LookupOutcome, SessionAccounts},
-		people_chain_storage::PeopleChainStorage,
 		single_flight::SingleFlight,
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
@@ -352,12 +351,6 @@ impl RuntimeServices {
 	/// The stack the host runs.
 	pub fn stack(&self) -> &Stack {
 		&self.stack
-	}
-
-	/// Reads of the stack's People chain, for the stack refresh's check of
-	/// the DUB.
-	pub fn people_storage(&self) -> Box<dyn PeopleStorage> {
-		Box::new(PeopleChainStorage::new(self.statement_store.clone()))
 	}
 
 	/// Whether `product_id` gets every `RemotePermission` without a prompt:
@@ -811,10 +804,11 @@ impl RuntimeServices {
 	/// Keep a statement `product` submitted, so its own subscriptions show it
 	/// before the Statement Store does.
 	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.insert(product.clone(), statement, current_unix_secs());
+		self.statement_cache.lock().expect("statement cache mutex poisoned").insert(
+			product.clone(),
+			statement,
+			current_unix_secs(),
+		);
 	}
 
 	/// The unexpired statements `product` submitted that match a Statement
@@ -825,10 +819,12 @@ impl RuntimeServices {
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.matching(product, kind, topics, current_unix_secs())
+		self.statement_cache.lock().expect("statement cache mutex poisoned").matching(
+			product,
+			kind,
+			topics,
+			current_unix_secs(),
+		)
 	}
 
 	/// Drop kept statements once a remote subscription reports them, whichever

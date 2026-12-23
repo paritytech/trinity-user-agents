@@ -21,9 +21,9 @@ use std::{
 use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
-	PeopleStorage, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-	PermissionStatusHost, Platform, PocketPlatform, ProductContext, ProductId, ScannerPlatform,
-	SigningHostConfig, Stack, TopUpPlatform,
+	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
+	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
+	TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -330,14 +330,6 @@ impl<Role> HostRuntime<Role> {
 	/// The stack this host runs.
 	pub fn stack(&self) -> &Stack {
 		self.services.stack()
-	}
-
-	/// Reads of the stack's People chain, which [`StackRefresh::start`] takes
-	/// to check the stack's DUB.
-	///
-	/// [`StackRefresh::start`]: crate::platform::StackRefresh::start
-	pub fn people_storage(&self) -> Box<dyn PeopleStorage> {
-		self.services.people_storage()
 	}
 
 	/// Whether `product_id` gets every `RemotePermission` without a prompt:
@@ -1177,8 +1169,8 @@ impl HostRuntime<SigningHost> {
 	) -> Option<crate::BackgroundTask> {
 		let db = self.services.core_db().ok()?;
 		let chain = &self.services.chain;
-		let payment_asset = crate::stack::PaymentAssetChains::of(services).map(|chains| {
-			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, chains)
+		let payment_asset = crate::stack::IssuedPaymentAsset::of(services).map(|asset| {
+			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, asset)
 		});
 		let properties = crate::stack::ChainPropertyReads {
 			chain: chain.clone(),
@@ -1188,8 +1180,8 @@ impl HostRuntime<SigningHost> {
 		let chains = services.chains.clone();
 		Some(self.services.spawner.create_task(async move {
 			let payment_asset = async {
-				if let Some((reads, payment_chains)) = payment_asset {
-					reads.run(payment_chains, &changed).await;
+				if let Some((reads, asset)) = payment_asset {
+					reads.run(asset, &changed).await;
 				}
 			};
 			futures::join!(payment_asset, properties.run(chains, &changed));

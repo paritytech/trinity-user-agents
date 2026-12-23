@@ -3,8 +3,6 @@
 
 use trinity_stack::{Coinage, Descriptor};
 use truapi::Bytes20;
-#[cfg(not(target_arch = "wasm32"))]
-use truapi::latest::ChainIdentifier;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{StackError, held::HeldCopy};
@@ -50,6 +48,22 @@ pub struct StackServices {
 	pub payment_asset: Option<PaymentAsset>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl StackServices {
+	/// Whether a host that launched with `launched` can keep those while the
+	/// core runs on the copy these come from.
+	///
+	/// It can when [`HostChain::still_serves`] holds for each chain it launched
+	/// with and nothing else differs. A chain it did not launch with changes
+	/// nothing for it.
+	pub fn still_serves(&self, launched: &Self) -> bool {
+		let serves =
+			|launched: &HostChain| self.chains.iter().any(|now| now.still_serves(launched));
+		launched.chains.iter().all(serves) &&
+			*self == Self { chains: self.chains.clone(), ..launched.clone() }
+	}
+}
+
 /// The parts of [`StackServices`] that can be [filled](Self::filled_from)
 /// from the bundled copy, as one copy names them, each `None` when not named.
 #[derive(Clone, PartialEq)]
@@ -63,11 +77,6 @@ pub struct NamedServices {
 }
 
 impl NamedServices {
-	/// The DUB's base URL, or `None` when the copy names none.
-	pub fn dub(&self) -> Option<&str> {
-		self.dub.as_deref()
-	}
-
 	/// These, with gaps filled from `bundled` as [`StackServices`] says.
 	pub fn filled_from(&self, bundled: &Self) -> Self {
 		let dub_with_turn = if self.dub.is_some() && self.turn.is_some() { self } else { bundled };
@@ -80,19 +89,6 @@ impl NamedServices {
 			dotns_content_resolver: dotns.dotns_content_resolver,
 			coinage: self.coinage.clone().or_else(|| bundled.coinage.clone()),
 		}
-	}
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl StackServices {
-	/// The genesis hash of the stack's People chain, or `None` when the stack
-	/// names none.
-	pub fn people_genesis(&self) -> Option<[u8; 32]> {
-		let people: &str = ChainIdentifier::People.into();
-		self.chains
-			.iter()
-			.find(|chain| chain.role == people)
-			.map(|chain| chain.genesis_hash)
 	}
 }
 

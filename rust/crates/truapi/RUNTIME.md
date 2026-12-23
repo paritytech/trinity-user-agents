@@ -290,39 +290,6 @@ sixteen bytes long: a suffix listed before stays listed, and the allowance work
 fails with that error. A pairing host does no allowance work, so it never lists
 a suffix.
 
-The core also checks the DUB of the copy it runs. Once a host starts the
-refresh, through `set_stack_callbacks` or with `fetchStackDescriptor`, the
-core asks the DUB for its attester at `<dub>api/v1/attester` through the same
-callback. It then reads the attester's `PeopleLite.AttestationAllowance` entry
-on People, over the connections the genesis check vouches for. With no entry,
-or none left, People refuses the usernames the DUB attests, and
-`StackStatus::mismatches` lists `StackMismatch::DubAttester`. That is the state
-after a People wipe, until the DUB is attested again. `StackNoticeTracker`
-shows the DUB as out of service to testers only.
-
-While the DUB is listed, the core asks the DUB and People again every five
-minutes and fetches the descriptor as often, as it does for a chain. Once the
-DUB passes, the entry goes. The core checks a DUB that passed again an hour
-later, because its attestations can run out, and whenever the host calls
-`refresh_stack`. If the DUB or People cannot be reached, or takes longer than
-30 seconds to answer, a DUB listed before stays listed and the core tries
-again five minutes later. In a browser the core can read the DUB's answer only
-when the DUB allows the page's origin through CORS. The answer lives in memory
-only, and a new runtime lists no DUB until it has checked. Hosts that only
-take status reports do not check the DUB, and neither does the CLI.
-
-Native hosts claim usernames before they build a runtime, and run the same
-check first through `check_stack_dub_for_claim`. They pass their
-`BundledStack`, their database directory and the services they read at
-launch. Their `NativeDubCheckCallbacks` fetch over HTTP as
-`fetch_stack_descriptor` does and read People's storage over the host's own
-connection. That connection may still be on a People chain the stack has
-left. When the DUB cannot be asked or People holds no attestations, the core
-fetches the descriptor before it decides, and asks the host to restart if the
-next start would use another DUB or People chain.
-[claim_check.rs](src/stack/claim_check.rs) covers when People's answer counts,
-when each `DubCheckError` comes back and how long the check may take.
-
 #### Storage per stack
 
 Apart from `StackRecord`, the core's storage keys do not say which stack they

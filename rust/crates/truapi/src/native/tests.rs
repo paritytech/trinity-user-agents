@@ -6,9 +6,9 @@ use std::{
 };
 
 use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, DubCheckError, ExecutableKind,
-	HostChain, LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-	PermissionDecision, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
+	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
 	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
 	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
@@ -25,14 +25,14 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, Sufficiency, asset_details, assets_key},
+	test_support::{AssetMetadata, assets_key},
 };
 
 use super::{
-	callbacks::{HostCallbacks, NativeChatCallbacks, NativeDubCheckCallbacks, NativeGameCallbacks},
+	callbacks::{HostCallbacks, NativeChatCallbacks, NativeGameCallbacks},
 	config::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
-		ProductExecutionConfig, check_stack_dub_for_claim, native_host_platform,
+		ProductExecutionConfig, native_host_platform,
 	},
 	errors::HostRejection,
 	events::NativeEventBus,
@@ -2777,99 +2777,6 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	);
 }
 
-/// The account the DUB of [`ClaimHost`] names as its attester.
-const CLAIM_ATTESTER: [u8; 32] = [0xa7; 32];
-
-/// The DUB the stack of [`claim_stack`] names.
-const CLAIM_DUB: &str = "https://dub.test/";
-
-/// The genesis hash of the People chain of [`claim_stack`].
-const CLAIM_PEOPLE: [u8; 32] = [0xa2; 32];
-
-/// The stack a host bundles, on `paseo` with its DUB at [`CLAIM_DUB`].
-fn claim_stack() -> crate::native::BundledStack {
-	let descriptor =
-		crate::test_support::test_descriptor("paseo", CLAIM_PEOPLE, [0xbb; 32], [0xcc; 32]);
-	let descriptor = crate::test_support::with_host_services(descriptor, CLAIM_DUB);
-	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
-}
-
-/// A host with no runtime yet. Its DUB names [`CLAIM_ATTESTER`], its stack
-/// server serves `served`, and its People chain, [`CLAIM_PEOPLE`], holds
-/// `attestations_left` for the attester, or no entry when `None`.
-struct ClaimHost {
-	attestations_left: Option<u32>,
-	served: serde_json::Value,
-}
-
-#[async_trait::async_trait]
-impl NativeDubCheckCallbacks for ClaimHost {
-	async fn fetch_stack_descriptor(
-		&self,
-		request: StackFetchRequest,
-	) -> Result<StackFetchAnswer, HostRejection> {
-		let bytes = if request.url == format!("{CLAIM_DUB}api/v1/attester") {
-			crate::test_support::dub_attester_answer(&CLAIM_ATTESTER)
-		} else {
-			crate::test_support::sign_test_descriptor(&self.served).1
-		};
-		Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: bytes })
-	}
-
-	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-		if key == crate::test_support::block_zero_hash_key() {
-			return Ok(Some(CLAIM_PEOPLE.to_vec()));
-		}
-		let allowance_key = crate::test_support::attestation_allowance_key(&CLAIM_ATTESTER);
-		Ok(self
-			.attestations_left
-			.filter(|_| key == allowance_key)
-			.map(|left| left.encode()))
-	}
-}
-
-/// A host claims usernames before it has a runtime, so the check runs on the
-/// host's own callbacks. The claim gets the DUB's attester while People holds
-/// attestations for it. When People holds none, the core fetches the stack
-/// before it refuses. A newer copy with another DUB is stored and the host is
-/// told to restart; one with the same DUB leaves the claim refused.
-#[test]
-fn a_claim_checks_the_dub_through_the_hosts_callbacks() {
-	let newer = |dub| {
-		let descriptor = crate::test_support::published_test_descriptor(2, "first", CLAIM_PEOPLE);
-		crate::test_support::with_dub(descriptor, dub)
-	};
-	let check = |attestations_left, served| {
-		let directory = tempfile::tempdir().expect("a temporary directory");
-		let database_directory = directory.path().to_string_lossy().into_owned();
-		let services = claim_stack()
-			.launch_services(Some(database_directory.clone()))
-			.expect("the bundled copy names every service");
-		let host = Arc::new(ClaimHost { attestations_left, served });
-		let outcome = futures::executor::block_on(check_stack_dub_for_claim(
-			claim_stack(),
-			database_directory.clone(),
-			services,
-			host,
-		));
-		let next_start = claim_stack().launch_services(Some(database_directory));
-		(outcome, next_start.expect("the stored copy names every service").dub)
-	};
-
-	assert_eq!(
-		[
-			check(Some(3), newer("https://other-dub.test/")),
-			check(None, newer(CLAIM_DUB)),
-			check(None, newer("https://other-dub.test/")),
-		],
-		[
-			(Ok(CLAIM_ATTESTER), CLAIM_DUB.to_owned()),
-			(Err(DubCheckError::OutOfService { attester: CLAIM_ATTESTER }), CLAIM_DUB.to_owned()),
-			(Err(DubCheckError::RestartRequired), "https://other-dub.test/".to_owned()),
-		],
-	);
-}
-
 /// A record the database refuses must not send the host into a restart: the
 /// next runtime would read the old copy and be told to restart again. The
 /// status says why the copy waits instead.
@@ -3009,11 +2916,9 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
-	let app_ids = crate::stack::AppIds::try_new(
-		BTreeMap::new(),
-		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
-	)
-	.expect("no chain ids to share");
+	let app_ids =
+		crate::stack::AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
+			.expect("no chain ids to share");
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
@@ -3033,14 +2938,11 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 		.launch_services(Some(config.database_directory.clone()))
 		.expect("the bundled stack opens");
 	let asset = services.payment_asset.clone().expect("the stack pays in an asset");
-	let chain = |chain_id: &str| {
-		services
-			.chains
-			.iter()
-			.find(|chain| chain.chain_id == chain_id)
-			.expect("a stack chain")
-	};
-	let location = crate::stack::AssetLocation::new(&asset, 50);
+	let issuer = services
+		.chains
+		.iter()
+		.find(|chain| chain.chain_id == asset.issuer_chain_id)
+		.expect("the stack has the chain that issues the asset");
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut asset_hub = crate::chain::Node::new(3, 5);
 	asset_hub.metadata = ASSET_HUB_METADATA;
@@ -3055,31 +2957,14 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 		}
 		.encode(),
 	);
-	asset_hub.store_at_every_block(
-		assets_key("Asset", &asset.id.encode()),
-		asset_details(Sufficiency::Sufficient),
-	);
 	asset_hub.spec_properties = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
-	let mut people = crate::chain::Node::new(3, 5);
-	people.metadata = ASSET_HUB_METADATA;
-	people.store_at_every_block(
-		assets_key("Asset", &location.encode()),
-		asset_details(Sufficiency::Insufficient),
-	);
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },
 		no_workers(),
 	)
 	.expect("host runtime config should be valid");
-	let chains = serve_chains(
-		&callbacks,
-		&runtime,
-		vec![
-			(chain(&asset.issued.chain_id).genesis_hash, asset_hub),
-			(chain(&asset.paid.chain_id).genesis_hash, people),
-		],
-	);
+	let chains = serve_chains(&callbacks, &runtime, vec![(issuer.genesis_hash, asset_hub)]);
 	let (told, changes) = mpsc::channel();
 
 	assert!(
@@ -3108,27 +2993,23 @@ fn installing_the_stack_callbacks_reads_what_the_chains_say_and_tells_the_host()
 		crate::stack::Token::try_new(symbol.to_owned(), decimals)
 			.expect("the test token is within a token's limits")
 	};
-	let pusd = |kept: &crate::stack::KeptAsset, key: String, is_sufficient: bool| {
-		crate::stack::HeldAsset {
-			asset_id: kept.asset_id,
-			token: token("pUSD", 6),
-			pallet: "Assets".to_owned(),
-			key,
-			is_sufficient,
-		}
-	};
 	assert_eq!(
-		(facts.remove(&asset.issued.chain_id), facts.remove(&asset.paid.chain_id)),
+		(facts.remove(&asset.issuer_chain_id), facts.remove(&asset.chain_id)),
 		(
 			Some(crate::stack::ChainFacts {
 				native_token: Some(token("DOT", 10)),
 				address_prefix: Some(0),
-				payment_asset: Some(pusd(&asset.issued, asset.id.to_string(), true)),
+				payment_asset: None,
 			}),
 			Some(crate::stack::ChainFacts {
 				native_token: None,
 				address_prefix: Some(0),
-				payment_asset: Some(pusd(&asset.paid, location.to_string(), false)),
+				payment_asset: Some(crate::stack::HeldAsset {
+					asset_id: asset.asset_id,
+					token: token("pUSD", 6),
+					pallet: "Assets".to_owned(),
+					key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
+				}),
 			}),
 		)
 	);
