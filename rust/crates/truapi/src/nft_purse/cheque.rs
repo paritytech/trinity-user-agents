@@ -20,11 +20,10 @@ use crate::{
 	host_logic::x25519_seal::{SealError, SealedBox, X25519PrivateKey},
 	nft::{
 		HandedOffItem, HandoffError, HandoffRequest, HandoffTag, ImportedItem, ImportedItemKey,
-		ItemKey, ItemSecret, NftLedger, OperationKey, PurseId, ReclaimRequest, RevokeDetectionHint,
-		StartOperationError,
+		ItemKey, ItemSecret, LedgerReadError, NftLedger, OperationKey, PurseId, ReclaimRequest,
+		RevokeDetectionHint, StartOperationError,
 	},
 	platform::ProductId,
-	store::DbError,
 };
 
 /// Version of the cheque format this host writes.
@@ -108,14 +107,15 @@ impl NftPurses {
 	}
 
 	/// Every cheque `creator` made on this host, oldest first, each as
-	/// [`PreparedCheque::create`] returned it. Fails only when the database
-	/// fails or holds a cheque that does not decode.
+	/// [`PreparedCheque::create`] returned it. Fails only when the session
+	/// ends, or when the database fails or holds a cheque that does not decode.
 	pub async fn list_cheques(
 		&self,
 		creator: &ProductId,
-	) -> Result<Vec<NftPurseChequeRecord>, DbError> {
+	) -> Result<Vec<NftPurseChequeRecord>, LedgerReadError> {
+		self.ledger.wait_until_purses_ready().await?;
 		let creator = creator.clone();
-		self.db.read(move |conn| dao::cheques_of(conn, &creator)).await
+		Ok(self.db.read(move |conn| dao::cheques_of(conn, &creator)).await?)
 	}
 
 	/// Starts moving what sits at the keys of `creator`'s cheque `id` back

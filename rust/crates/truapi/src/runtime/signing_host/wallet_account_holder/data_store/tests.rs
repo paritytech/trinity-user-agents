@@ -39,10 +39,10 @@ fn only_records_encrypted_under_the_seed_decrypt_and_each_installation_comes_bac
 	assert_eq!(decrypt_installation_records(&key, &records), HashSet::from([PINNED_INSTALLATION]));
 }
 
-/// The apps' own vectors, pinned against polkadot-js: the seed's `//datastore`
-/// account and the key its records are encrypted under. A drift would make
-/// the core read another account's list, or decrypt nothing, without any
-/// error.
+/// The seed's `//datastore` account and the key its records are encrypted
+/// under, as `DataStoreKeyParityTest` pins them in both apps. With another
+/// account or key, recovery would find no earlier installation and miss its
+/// NFTs.
 #[test]
 fn the_data_store_account_and_record_key_match_the_apps() {
 	let mnemonic = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
@@ -53,7 +53,7 @@ fn the_data_store_account_and_record_key_match_the_apps() {
 			.try_into()
 			.unwrap();
 	let app_key = AeadKey::from_bytes(Zeroizing::new(
-		bytes("0xa217d0089ea2bc908772a8df8ab8f4aeb122eb1f41bbd26b6aff9c9386143f2a")
+		bytes("0xf7453a63782c0b1469c928ed8579a3c0dc32c9a9cc3449fe4ce85ed79b2777b6")
 			.try_into()
 			.unwrap(),
 	));

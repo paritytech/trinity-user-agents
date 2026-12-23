@@ -1660,11 +1660,21 @@ pub fn core_storage_test_key(key: CoreStorageKey) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[async_trait::async_trait]
-impl crate::installation::InstallationIdProvider for StubPlatform {
+impl crate::installation::InstallationProvider for StubPlatform {
 	async fn current_installation(
 		&self,
 	) -> Result<crate::installation::InstallationId, v01::GenericError> {
 		Ok(crate::nft::TEST_INSTALLATION)
+	}
+
+	fn current_status(&self) -> crate::installation::InstallationStatus {
+		crate::installation::InstallationStatus::Active
+	}
+
+	fn active_installation_status(
+		&self,
+	) -> futures::stream::BoxStream<'static, crate::installation::InstallationStatus> {
+		futures::stream::once(core::future::ready(self.current_status())).boxed()
 	}
 }
 
