@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.chains.multiNetwork.chain.remote
 
 import com.google.gson.Gson
+import com.google.gson.JsonElement
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainAssetRemote
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainNodeRemote
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainRemote
@@ -8,6 +9,7 @@ import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.utils.fromJson
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
+import timber.log.Timber
 import javax.inject.Inject
 import uniffi.truapi.HostChain
 
@@ -67,12 +69,21 @@ class RemoteConfigChainFetcher @Inject constructor(
             .getOrElse { throw IllegalStateException("Cannot fetch chains from Remote Config", it) }
         check(config.isNotBlank()) { "Remote Config has no $chainsKey" }
 
-        return try {
-            gson.fromJson<List<ChainRemote>>(config)
+        val entries = try {
+            gson.fromJson<List<JsonElement>>(config)
         } catch (e: Exception) {
             throw IllegalStateException("Cannot parse chains from Remote Config", e)
         }
+
+        return entries.mapNotNull { entry ->
+            runCatching { readEntry(entry) }
+                .onFailure { Timber.w(it, "Skipping an entry of Remote Config's chain list") }
+                .getOrNull()
+        }
     }
+
+    // Gson leaves a field the entry lacks null, whatever its Kotlin type. Copying the entry refuses those.
+    private fun readEntry(entry: JsonElement): ChainRemote = gson.fromJson<ChainRemote>(entry.toString()).copy()
 
     private fun defaultEntry(chain: HostChain): ChainRemote {
         val isProduction = environment == TestnetEnvironment.PRODUCTION
