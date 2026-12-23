@@ -11,7 +11,6 @@ use subxt::utils::H256;
 
 use super::{
 	StackServices,
-	address_prefix::AddressPrefix,
 	chain_facts::{ChainFacts, Token},
 	native_token::NativeToken,
 	payment_asset::PaymentAsset,
@@ -24,12 +23,13 @@ use crate::{
 		RuntimeFailure,
 	},
 	platform::ChainProvider,
-	ss58,
+	ss58::AddressPrefix,
 };
 
-/// The facts of a stack's chains that a host build ships: each chain's address
-/// prefix, which the core reads nowhere else, and the tokens a new install has
-/// before the core has read the chains.
+/// What a stack's chains say of themselves, as a host build ships it.
+///
+/// It has each chain's address prefix, which the core does not keep, and the
+/// tokens a new install has before the core has read the chains.
 ///
 /// [`Self::facts_of`] gives them for the chains of the same stack only, and
 /// the payment asset only while the stack names the same one. They stay in use
@@ -191,10 +191,9 @@ impl BundledChain {
 
 		let properties = chain.spec_properties("chain_spec_properties", genesis_hash).await?;
 		let client = chain.client_at_finalized_head(H256(*genesis_hash)).await?;
-		let prefix = ss58::declared_prefix(&client.metadata()).and_then(AddressPrefix::try_new);
 		Ok(Self {
 			native_token: NativeToken::from_properties(&properties).map(Token::from),
-			address_prefix: prefix,
+			address_prefix: AddressPrefix::declared_by(&client.metadata()),
 		})
 	}
 

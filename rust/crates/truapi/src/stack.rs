@@ -12,8 +12,6 @@
 //! signing host, People's `NetworkSuffix`, and the refresh reports what
 //! differs from the descriptor.
 
-#[cfg(not(target_arch = "wasm32"))]
-mod address_prefix;
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod bundled_chain_facts;
