@@ -113,6 +113,16 @@ struct DeviceTransferSenderModuleTests {
         #expect(core.log.last == "release")
     }
 
+    @Test("The core is also released when the sender services can't be built")
+    func failedServicesReleaseCore() async {
+        let presenter = makeModule(buildsServices: false)
+        presenter.setup()
+        await wireframe.waitForEvents(1)
+
+        #expect(core.log == ["handingOver", "reset", "release"])
+        #expect(wireframe.events == [.completeAfterFailure])
+    }
+
     @Test("Chats and coins still move when there is no core to export from")
     func missingCoreDoesNotStopTransfer() async {
         let presenter = makeModule(hasCore: false)
@@ -163,12 +173,13 @@ private extension DeviceTransferSenderModuleTests {
         )
     }
 
-    func makeModule(hasCore: Bool = true) -> DeviceTransferSenderPresenter {
+    func makeModule(hasCore: Bool = true, buildsServices: Bool = true) -> DeviceTransferSenderPresenter {
         let interactor = DeviceTransferSenderInteractor(
             coreFactory: FixedSenderCoreFactory(core: hasCore ? core : nil),
             servicesFactory: ScriptedSenderServicesFactory(
                 coordinator: coordinator,
-                installationService: installationService
+                installationService: installationService,
+                buildsServices: buildsServices
             ),
             dashboardServices: dashboardServices,
             screenSleep: screenSleep,
@@ -194,8 +205,11 @@ private struct FixedSenderCoreFactory: DeviceTransferSenderCoreMaking {
 private struct ScriptedSenderServicesFactory: DeviceTransferSenderServicesMaking {
     let coordinator: ScriptedSenderCoordinator
     let installationService: ScriptedSenderInstallationService
+    let buildsServices: Bool
 
     func makeSenderServices(core _: DeviceTransferCore?) throws -> DeviceTransferSenderServices {
+        guard buildsServices else { throw URLError(.cannotOpenFile) }
+
         let configuration = ActiveInstallationConfiguration(
             connection: MockStatementStore(),
             signer: StubStatementSigner(accountId: Data(repeating: 0x0A, count: 32)),

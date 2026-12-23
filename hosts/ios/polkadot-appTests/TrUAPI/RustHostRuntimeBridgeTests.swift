@@ -176,6 +176,19 @@ struct TrUAPIHostRuntimeProviderConfigTests {
         )
     }
 
+    /// Purse calls on an active phone would otherwise wait until the network answers.
+    @Test func anOfflineLaunchOfAnActivePhoneStartsActive() throws {
+        let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
+            session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
+            databaseDirectory: makeDatabaseDirectory(),
+            savedStatus: .active,
+            materialsEnabled: true,
+            launchServices: nil
+        )
+
+        #expect(config.installationStatus == .active)
+    }
+
     /// The core reads the build config and verifies the bundled descriptor
     /// under its link before it starts, so a stack the core refuses leaves the
     /// app with no runtime and no product can open.
@@ -183,7 +196,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
             databaseDirectory: makeDatabaseDirectory(),
-            installationStatus: .active,
+            savedStatus: .active,
             materialsEnabled: true,
             launchServices: nil
         )

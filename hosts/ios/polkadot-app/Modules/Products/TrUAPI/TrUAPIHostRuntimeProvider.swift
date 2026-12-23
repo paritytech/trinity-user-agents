@@ -163,7 +163,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
                 deviceEncryptionKey: handedOverKey
             ),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            installationStatus: TrUAPIInstallationStatus(installationStatusStore.status),
+            savedStatus: installationStatusStore.status,
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
             launchServices: launchServices
         )
@@ -246,7 +246,7 @@ extension TrUAPIHostRuntimeProvider {
     static func makeRuntimeConfig(
         session: LocalSession,
         databaseDirectory: String,
-        installationStatus: TrUAPIInstallationStatus,
+        savedStatus: SavedInstallationStatus?,
         materialsEnabled: Bool,
         launchServices: StackServices?
     ) throws -> HostRuntimeConfig {
@@ -262,7 +262,7 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
-            installationStatus: installationStatus,
+            installationStatus: TrUAPIInstallationStatus(savedStatus),
             materialsEnabled: materialsEnabled,
             localSessionSecret: session.secret,
             localSessionLiteUsername: session.liteUsername,

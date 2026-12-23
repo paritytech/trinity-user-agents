@@ -2,7 +2,6 @@ import Foundation
 import FoundationExt
 
 struct DeviceTransferClientDependencies {
-    /// `nil` on an old phone without a core, which then sends no NFT data.
     let core: DeviceTransferCore?
     let storageFacade: StorageFacadeProtocol
     let collector: DeviceTransferChangesCollecting

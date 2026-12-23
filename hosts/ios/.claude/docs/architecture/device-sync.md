@@ -96,13 +96,13 @@ DeviceSyncPeerEngineContext
 
 22. **NFT data travels between cores** — `nftPurses`, `nftHandoffs` and `nftCheques` carry what the TrUAPI core keeps
     about NFT purses. Only a device transfer sends them, once per connection and after everything else of the first
-    round, because the core's purses don't change during a hand-over. A failure to export or store them is logged and
+    round, because the core's purses don't change during a transfer. A failure to export or store them is logged and
     the transfer continues, which is the one exception to rule 18: the new phone's core finds the NFTs on chain again.
     The layout is shared with Android; `DeviceTransferNftTests` holds the vectors.
 
 ## The Core During a Transfer
 
-The core must know whether this phone is the active one. It starts with the saved status, and
+The core must know whether this phone is the active one. The core starts with the saved status, and
 `CoreInstallationStatusForwarder` passes on each change while the dashboard runs. Two cores must never run over one
 database, so the transfer screens get theirs from `DeviceTransferCoreFactory`:
 
@@ -112,9 +112,9 @@ database, so the transfer screens get theirs from `DeviceTransferCoreFactory`:
 | Receiver, after this launch had a dashboard | The dashboard's runtime. It is told that this phone was replaced. | Once this phone is active |
 | Receiver, otherwise | A runtime of its own, without products or prompts | Once this phone is active |
 
-The receiver can't start a transfer or activate this phone without a core: the core has to see that another phone was
-active, or it never scans for the NFTs that phone received. This is a workaround until the app has one core for its
-whole life.
+Both also release their core when the screen closes. The receiver can't start a transfer or activate this phone without
+a core, because a core that never saw another phone as active doesn't scan for the NFTs that phone received. A core per
+transfer screen is a workaround until the app has one core for its whole life.
 
 ## Connection Flow
 

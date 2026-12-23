@@ -117,12 +117,3 @@ extension Chat.DeviceSyncNftCheque: ScaleCodable {
         try cheque.encode(scaleEncoder: scaleEncoder)
     }
 }
-
-private extension ScaleEncoding {
-    func appendInstallationId(_ installationId: Data) throws {
-        guard installationId.count == ActiveInstallation.installationIdSize else {
-            throw ScaleCodingError.unexpectedDecodedValue
-        }
-        appendRaw(data: installationId)
-    }
-}

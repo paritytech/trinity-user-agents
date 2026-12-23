@@ -106,6 +106,16 @@ public final class TrUAPIV2SpecConnectionPool: TrUAPIChainConnecting, @unchecked
 
         sockets.forEach { $0.close() }
     }
+
+    /// Unlike `closeAll()`, tells the core about each close, so a request without an answer fails at once.
+    func closeAndReportAll() {
+        let (connectionIds, handler) = state.withLockUnchecked { (Array($0.sockets.keys), $0.eventHandler) }
+
+        for connectionId in connectionIds {
+            close(connectionId: connectionId)
+            handler?.chainDidClose(connectionId: connectionId)
+        }
+    }
 }
 
 extension TrUAPIV2SpecConnectionPool: ChainSocketDelegate {

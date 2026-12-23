@@ -1,35 +1,26 @@
 import Foundation
 import TrUAPIHost
 
-enum DeviceTransferNftError: Error {
-    case notNftEntity(String)
-}
-
-/// Stores received NFT data in the new phone's core.
 struct DeviceTransferNftApplier {
     let core: DeviceTransferCore
     let logger: LoggerProtocol
 
-    func apply(_ entity: Chat.DeviceSyncEntity) async throws {
-        try await core.apply(.nft(makeBatch(from: entity)))
+    func applyPurses(_ purses: [Chat.DeviceSyncNftPurse]) async throws {
+        try await core.apply(.nft(DeviceTransferNftBatch(purses: purses.map(\.corePurse))))
+    }
+
+    func applyHandoffs(_ handoffs: [Chat.DeviceSyncNftHandoff]) async throws {
+        try await core.apply(.nft(DeviceTransferNftBatch(handoffs: handoffs.map(\.coreHandoff))))
+    }
+
+    func applyCheques(_ cheques: [Chat.DeviceSyncNftCheque]) async throws {
+        let coreCheques = cheques.compactMap(makeCoreChequeOrSkip)
+        try await core.apply(.nft(DeviceTransferNftBatch(cheques: coreCheques)))
     }
 }
 
 private extension DeviceTransferNftApplier {
-    func makeBatch(from entity: Chat.DeviceSyncEntity) throws -> DeviceTransferNftBatch {
-        switch entity {
-        case let .nftPurses(purses):
-            DeviceTransferNftBatch(purses: purses.map(\.corePurse))
-        case let .nftHandoffs(handoffs):
-            DeviceTransferNftBatch(handoffs: handoffs.map(\.coreHandoff))
-        case let .nftCheques(cheques):
-            DeviceTransferNftBatch(cheques: cheques.compactMap(makeChequeOrSkip))
-        default:
-            throw DeviceTransferNftError.notNftEntity(entity.logLabel)
-        }
-    }
-
-    func makeChequeOrSkip(_ cheque: Chat.DeviceSyncNftCheque) -> TransferredCheque? {
+    func makeCoreChequeOrSkip(_ cheque: Chat.DeviceSyncNftCheque) -> TransferredCheque? {
         do {
             return try cheque.makeCoreCheque()
         } catch {

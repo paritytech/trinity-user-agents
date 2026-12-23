@@ -6,8 +6,8 @@ import KeyDerivation
 import Keystore_iOS
 import TrUAPIHost
 
-/// Builds a core for a transfer screen that opens before any dashboard: it signs in and stores data, but runs no
-/// products and answers no prompts.
+/// Builds a core for a transfer screen that opens before any dashboard. The core signs in and stores data, but runs
+/// no products and answers no prompts.
 struct StandaloneTransferCoreFactory {
     let logger: CoreEventLoggerProtocol
     var chainRegistry: ChainRegistryProtocol = ChainRegistryFacade.sharedRegistry
@@ -15,7 +15,7 @@ struct StandaloneTransferCoreFactory {
     var settingsManager: SettingsManagerProtocol = SettingsManager.shared
     var deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared
 
-    func makeCore(installationStatus: TrUAPIInstallationStatus) throws -> DeviceTransferCore {
+    func makeCore(savedStatus: SavedInstallationStatus?) throws -> DeviceTransferCore {
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let connections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
@@ -25,7 +25,7 @@ struct StandaloneTransferCoreFactory {
         let bridge = makeBridge(connections: connections)
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
-            runtimeConfig: makeConfig(installationStatus: installationStatus, deviceEncryptionKey: handedOverKey),
+            runtimeConfig: makeConfig(savedStatus: savedStatus, deviceEncryptionKey: handedOverKey),
             workerEngine: IdleWorkerEngine()
         )
         bridge.attach(runtime)
@@ -39,7 +39,7 @@ struct StandaloneTransferCoreFactory {
 
 private extension StandaloneTransferCoreFactory {
     func makeConfig(
-        installationStatus: TrUAPIInstallationStatus,
+        savedStatus: SavedInstallationStatus?,
         deviceEncryptionKey: Data?
     ) throws -> HostRuntimeConfig {
         try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
@@ -49,14 +49,14 @@ private extension StandaloneTransferCoreFactory {
                 deviceEncryptionKey: deviceEncryptionKey
             ),
             databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(),
-            installationStatus: installationStatus,
+            savedStatus: savedStatus,
             materialsEnabled: false,
             launchServices: TrUAPIBundledStack.openedServices?.services
         )
     }
 
-    /// The backed-up installation stays unattached: the core asks for it only once this phone is active. Its
-    /// transactions settle on the dashboard's runtime, so pending work starts no recovery run.
+    /// The backed-up installation stays unattached, because the core asks for it only once this phone is active.
+    /// Pending work starts no recovery run, because it settles on the dashboard's runtime.
     func makeBridge(connections: TrUAPIV2SpecConnectionPool) -> RustHostRuntimeBridge {
         RustHostRuntimeBridge(
             chainRegistry: chainRegistry,

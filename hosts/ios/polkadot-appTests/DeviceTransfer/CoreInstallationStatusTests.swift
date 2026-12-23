@@ -8,8 +8,8 @@ import TrUAPIHost
 struct CoreInstallationStatusTests {
     private let reported = DeviceSyncTestEventRecorder<TrUAPIInstallationStatus>()
 
-    @Test("A launch tells the core what was saved, so purse calls on an active phone work offline")
-    func savedStatusReachesTheCore() {
+    @Test("Each saved status has its counterpart in the core, and a record that can't be read still means inactive")
+    func savedStatusMapsToCoreStatus() {
         let otherPhone = makeInstallation()
 
         #expect(TrUAPIInstallationStatus(nil) == .unknown)

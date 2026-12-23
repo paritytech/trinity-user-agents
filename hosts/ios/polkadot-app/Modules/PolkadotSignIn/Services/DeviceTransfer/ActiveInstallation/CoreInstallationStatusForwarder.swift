@@ -25,7 +25,17 @@ final class CoreInstallationStatusForwarder: Sendable {
     }
 
     func setup() {
-        replaceForwarding(with: Task { [installationObserver, reportToCore, logger] in
+        replaceForwarding(with: makeForwardingTask())
+    }
+
+    func throttle() {
+        replaceForwarding(with: nil)
+    }
+}
+
+private extension CoreInstallationStatusForwarder {
+    func makeForwardingTask() -> Task<Void, Never> {
+        Task { [installationObserver, reportToCore, logger] in
             do {
                 for try await status in await installationObserver.statusStream {
                     guard !Task.isCancelled else { return }
@@ -35,15 +45,9 @@ final class CoreInstallationStatusForwarder: Sendable {
             } catch {
                 logger.error("The core no longer follows the installation status: \(error)")
             }
-        })
+        }
     }
 
-    func throttle() {
-        replaceForwarding(with: nil)
-    }
-}
-
-private extension CoreInstallationStatusForwarder {
     func replaceForwarding(with task: Task<Void, Never>?) {
         let replaced = forwarding.withLock { current in
             defer { current = task }

@@ -40,7 +40,7 @@ struct DeviceTransferNftTests {
         let core = RecordingTransferCore()
 
         try await DeviceTransferNftApplier(core: core, logger: MockLogger())
-            .apply(.nftCheques([invalid, Chat.DeviceSyncNftCheque(valid)]))
+            .applyCheques([invalid, Chat.DeviceSyncNftCheque(valid)])
 
         #expect(core.appliedBatches == [.nft(DeviceTransferNftBatch(cheques: [valid]))])
     }

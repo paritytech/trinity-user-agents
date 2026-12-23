@@ -92,6 +92,7 @@ final class DeviceSyncIncomingUpdateApplier {
 }
 
 private extension DeviceSyncIncomingUpdateApplier {
+    // swiftlint:disable:next cyclomatic_complexity
     func applyEntity(
         _ entity: Chat.DeviceSyncEntity,
         updateId: UInt32,
@@ -122,10 +123,12 @@ private extension DeviceSyncIncomingUpdateApplier {
                 try await coinageStateApplier.applyHandedOffCoins(coins)
             case let .coinageMessagesStatusUpdated(updates):
                 return try await coinageStateApplier.applyTransferStates(updates)
-            case .nftPurses,
-                 .nftHandoffs,
-                 .nftCheques:
-                await applyNftOrSkip(entity)
+            case let .nftPurses(purses):
+                await applyNftOrSkip(entity) { try await $0.applyPurses(purses) }
+            case let .nftHandoffs(handoffs):
+                await applyNftOrSkip(entity) { try await $0.applyHandoffs(handoffs) }
+            case let .nftCheques(cheques):
+                await applyNftOrSkip(entity) { try await $0.applyCheques(cheques) }
             }
         } catch {
             peerLogger.error(
@@ -165,14 +168,17 @@ private extension DeviceSyncIncomingUpdateApplier {
     }
 
     /// The core finds the NFTs themselves again, so a failure here must not hold back the chats and coins.
-    func applyNftOrSkip(_ entity: Chat.DeviceSyncEntity) async {
+    func applyNftOrSkip(
+        _ entity: Chat.DeviceSyncEntity,
+        apply: (DeviceTransferNftApplier) async throws -> Void
+    ) async {
         guard let nftApplier else {
             peerLogger.warning("Skipping \([entity].syncLogSummary): only a device transfer carries NFT data")
             return
         }
 
         do {
-            try await nftApplier.apply(entity)
+            try await apply(nftApplier)
         } catch {
             peerLogger.error("Skipping \([entity].syncLogSummary), the core didn't store it: \(error)")
             skippedEntityDiagnostic.recordFailure(

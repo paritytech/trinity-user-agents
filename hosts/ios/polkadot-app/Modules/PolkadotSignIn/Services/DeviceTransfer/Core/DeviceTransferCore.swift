@@ -2,7 +2,6 @@ import Foundation
 import os
 import TrUAPIHost
 
-/// The core whose data a device transfer moves.
 protocol DeviceTransferCore: Sendable {
     /// Products' purse calls wait from here on, and `export` works.
     func reportHandingOver()
@@ -44,9 +43,10 @@ final class RuntimeTransferCore: DeviceTransferCore {
         try await runningRuntime().applyDeviceTransferData(batch: batch)
     }
 
-    /// A connection that never answers keeps the runtime's database open for up to 30 seconds, so they close first.
+    /// A request that never gets an answer can keep the core's database open for 30 seconds, so the connections
+    /// close first, while the runtime can still be told.
     func release() {
-        ownedConnections?.closeAll()
+        ownedConnections?.closeAndReportAll()
         // Returned from the closure so that the runtime ends outside the lock.
         _ = runtime.withLock { current in
             defer { current = nil }

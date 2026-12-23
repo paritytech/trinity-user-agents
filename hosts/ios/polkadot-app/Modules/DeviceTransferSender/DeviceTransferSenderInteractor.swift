@@ -64,6 +64,7 @@ extension DeviceTransferSenderInteractor: DeviceTransferSenderInteractorInputPro
         } catch {
             logger.error("Device transfer sender services can't be built: \(error)")
             settings.setupDiagnostic.recordFailure(for: "sender", error: error, counters: [:])
+            core?.release()
             presenter?.didReceive(state: .failed(.failed))
         }
     }

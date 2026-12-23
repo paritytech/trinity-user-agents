@@ -1,6 +1,5 @@
 import Foundation
 import IssueMonitoring
-import StructuredConcurrency
 
 struct DeviceTransferReceiverModuleSettings {
     var clock: any Clock<Duration> = ContinuousClock()
@@ -18,7 +17,7 @@ final class DeviceTransferReceiverInteractor {
     private let screenSleep: OperatingSystemMediating
     private let settings: DeviceTransferReceiverModuleSettings
     private let logger: LoggerProtocol
-    private let coreBuild = CoalescingTask<DeviceTransferCore>()
+    private var coreBuild: Task<DeviceTransferCore, Error>?
     private var core: DeviceTransferCore?
     private var services: DeviceTransferReceiverServices?
     private var statesTask: Task<Void, Never>?
@@ -56,13 +55,13 @@ extension DeviceTransferReceiverInteractor: DeviceTransferReceiverInteractorInpu
     func setup() {
         presenter?.didReceive(oldPhone: statusStore.oldPhone)
 
-        Task { [weak self] in _ = await self?.servicesOrFailure() }
+        Task { [weak self] in _ = await self?.makeServicesOrShowFailure() }
     }
 
     /// Try again also rebuilds services that couldn't be built when the screen opened.
     func startTransfer() {
         Task { [weak self] in
-            guard let services = await self?.servicesOrFailure() else { return }
+            guard let services = await self?.makeServicesOrShowFailure() else { return }
             await services.coordinator.start(configuration: services.discoveryConfiguration)
         }
     }
@@ -93,7 +92,7 @@ extension DeviceTransferReceiverInteractor: DeviceTransferReceiverInteractorInpu
 
 @MainActor
 private extension DeviceTransferReceiverInteractor {
-    func servicesOrFailure() async -> DeviceTransferReceiverServices? {
+    func makeServicesOrShowFailure() async -> DeviceTransferReceiverServices? {
         let services = await makeServicesIfNeeded()
         if services == nil {
             presenter?.didReceive(state: .failed(.failed))
@@ -112,15 +111,21 @@ private extension DeviceTransferReceiverInteractor {
         }
     }
 
-    /// A retry reuses a core that was built: two cores must never run over one database.
+    /// Only a failed build is repeated, because two cores must never run over one database.
     func makeCoreIfNeeded() async throws -> DeviceTransferCore {
-        if let core {
-            return core
-        }
+        let build = coreBuild ?? Task { [coreFactory] in try await coreFactory.makeReceiverCore() }
+        coreBuild = build
 
-        let core = try await coreBuild.run { [coreFactory] in try await coreFactory.makeReceiverCore() }
-        self.core = core
-        return core
+        do {
+            let core = try await build.value
+            self.core = core
+            return core
+        } catch {
+            if coreBuild == build {
+                coreBuild = nil
+            }
+            throw error
+        }
     }
 
     func makeServices(core: DeviceTransferCore) throws -> DeviceTransferReceiverServices {

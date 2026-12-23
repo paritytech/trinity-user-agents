@@ -42,14 +42,20 @@ extension ActiveInstallation: ScaleCodable {
     }
 
     func encode(scaleEncoder: any ScaleEncoding) throws {
-        guard installationId.count == Self.installationIdSize else {
-            throw ScaleCodingError.unexpectedDecodedValue
-        }
-
-        scaleEncoder.appendRaw(data: installationId)
+        try scaleEncoder.appendInstallationId(installationId)
         try deviceModel.encode(scaleEncoder: scaleEncoder)
         try operatingSystem.encode(scaleEncoder: scaleEncoder)
         try activatedAt.encode(scaleEncoder: scaleEncoder)
+    }
+}
+
+extension ScaleEncoding {
+    func appendInstallationId(_ installationId: Data) throws {
+        guard installationId.count == ActiveInstallation.installationIdSize else {
+            throw ScaleCodingError.unexpectedDecodedValue
+        }
+
+        appendRaw(data: installationId)
     }
 }
 

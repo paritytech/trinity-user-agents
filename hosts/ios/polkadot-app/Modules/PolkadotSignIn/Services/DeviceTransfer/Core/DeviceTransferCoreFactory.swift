@@ -28,23 +28,23 @@ extension DeviceTransferCoreFactory: DeviceTransferSenderCoreMaking {
 }
 
 extension DeviceTransferCoreFactory: DeviceTransferReceiverCoreMaking {
-    /// Detached: building a runtime opens the database and signs in, which would block the screen.
+    /// Detached because building a runtime opens the database and signs in, which would block the screen.
     func makeReceiverCore() async throws -> DeviceTransferCore {
-        try await Task.detached { try makeReplacedPhoneCore() }.value
+        try await Task.detached { try makeCoreWithSavedStatus() }.value
     }
 }
 
 private extension DeviceTransferCoreFactory {
-    func makeReplacedPhoneCore() throws -> DeviceTransferCore {
-        let status = TrUAPIInstallationStatus(statusStore.status)
+    func makeCoreWithSavedStatus() throws -> DeviceTransferCore {
+        let savedStatus = statusStore.status
 
         guard let provider = dashboardRuntimeProvider() else {
-            return try StandaloneTransferCoreFactory(logger: logger).makeCore(installationStatus: status)
+            return try StandaloneTransferCoreFactory(logger: logger).makeCore(savedStatus: savedStatus)
         }
 
         let runtime = try provider.sharedRuntime()
         // The dashboard's forwarder can stop before it passes on that another phone took over.
-        runtime.notifyInstallationStatusChanged(status: status)
+        runtime.notifyInstallationStatusChanged(status: TrUAPIInstallationStatus(savedStatus))
         return RuntimeTransferCore(runtime: runtime, ownedConnections: nil)
     }
 }
