@@ -3037,7 +3037,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 		});
 	}
 	let facts = services
-		.chain_facts(config.database_directory.clone(), None)
+		.chain_facts(Some(config.database_directory.clone()), None)
 		.expect("the runtime's database reads");
 	*callbacks.on_chain_send.lock().unwrap() = None;
 	drop(runtime);

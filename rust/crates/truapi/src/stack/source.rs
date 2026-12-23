@@ -307,9 +307,8 @@ pub struct StackSource {
 	/// need, once [`Self::requiring_host_services`] says so.
 	#[cfg(not(target_arch = "wasm32"))]
 	requires_host_services: bool,
-	/// Whether the running copy no longer
-	/// [serves](StackServices::still_serves) what the host launched with, which
-	/// only a host restart fixes.
+	/// Whether the running copy no longer serves what the host launched with,
+	/// as `StackServices::still_serves` says, which only a host restart fixes.
 	host_must_restart: bool,
 	/// The `sequence` of the last copy refused for changing a pinned field.
 	/// The server keeps serving such a copy, and every hourly fetch refuses it

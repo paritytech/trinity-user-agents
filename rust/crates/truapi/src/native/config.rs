@@ -281,16 +281,18 @@ impl StackServices {
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///
-	/// Blocks while it opens and reads the database. When it cannot, every fact
-	/// comes from `bundled`, and without `bundled` it fails with
-	/// `DatabaseUnavailable`. Fails with `Invalid` when `bundled` is not such a
+	/// Blocks while it opens and reads the database. When it cannot, or the
+	/// host has no `database_directory`, every fact comes from `bundled`, if
+	/// that is of this stack and describes its payment asset. If it is not, the
+	/// call fails with `DatabaseUnavailable`, or without a directory with
+	/// `Invalid`. It also fails with `Invalid` when `bundled` is not such a
 	/// file.
 	///
 	/// [`HostChain::chain_id`]: crate::stack::HostChain::chain_id
 	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
 	pub fn chain_facts(
 		&self,
-		database_directory: String,
+		database_directory: Option<String>,
 		bundled: Option<Vec<u8>>,
 	) -> Result<HashMap<String, ChainFacts>, NativeRuntimeConfigError> {
 		let bundled =
@@ -300,13 +302,20 @@ impl StackServices {
 				.map_err(|error| NativeRuntimeConfigError::Invalid {
 					reason: format!("the bundled chain facts: {error}"),
 				})?;
-		let directory = Path::new(&database_directory);
-		let known = open_core_db(directory).and_then(|db| {
+		let read = |directory: String| {
+			let directory = Path::new(&directory);
+			let db = open_core_db(directory)?;
 			futures::executor::block_on(self.known_chain_facts(&db, bundled.as_ref()))
 				.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
-		});
+		};
+		let known = match database_directory {
+			Some(directory) => read(directory),
+			None => Err(NativeRuntimeConfigError::Invalid {
+				reason: "the host has no core database".to_owned(),
+			}),
+		};
 		match (known, bundled) {
-			(Err(error), Some(bundled)) => {
+			(Err(error), Some(bundled)) if bundled.describes(self) => {
 				tracing::warn!("taking every chain fact from the bundled file: {error}");
 				Ok(bundled.facts_of(self))
 			},
