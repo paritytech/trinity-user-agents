@@ -224,11 +224,11 @@ The core takes these ids from the `chainIds` of the build config each environmen
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
 People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`). Asset Hub's `3` and People's main asset are the stack's
-payment asset, and the core takes those two ids from the `paymentAssetIds` of the
-same build configs. Once the core has read the asset from the chains, its symbol,
-decimals, pallet and id there replace what both entries say of it, and an entry
-without the asset gets it. Its name, icon and `priceId` stay the entry's.
+(`65` in `UNSTABLE`). People's main asset is the stack's payment asset, and the
+core takes its id from the `paymentAssetIds` of the same build configs. Once the
+core has read the asset from Asset Hub, its symbol, decimals, pallet and id on
+People replace what the People entry says of it, and an entry without the asset
+gets it. Its name, icon and `priceId` stay the entry's.
 
 ---
 

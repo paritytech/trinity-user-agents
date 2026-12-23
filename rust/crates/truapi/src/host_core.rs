@@ -1169,8 +1169,8 @@ impl HostRuntime<SigningHost> {
 	) -> Option<crate::BackgroundTask> {
 		let db = self.services.core_db().ok()?;
 		let chain = &self.services.chain;
-		let payment_asset = crate::stack::PaymentAssetChains::of(services).map(|chains| {
-			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, chains)
+		let payment_asset = crate::stack::IssuedPaymentAsset::of(services).map(|asset| {
+			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, asset)
 		});
 		let tokens = crate::stack::ChainPropertyReads {
 			chain: chain.clone(),
@@ -1180,8 +1180,8 @@ impl HostRuntime<SigningHost> {
 		let chains = services.chains.clone();
 		Some(self.services.spawner.create_task(async move {
 			let payment_asset = async {
-				if let Some((reads, payment_chains)) = payment_asset {
-					reads.run(payment_chains, &changed).await;
+				if let Some((reads, asset)) = payment_asset {
+					reads.run(asset, &changed).await;
 				}
 			};
 			futures::join!(payment_asset, tokens.run(chains, &changed));

@@ -37,35 +37,23 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 		block_on(services.stored_chain_facts(&db)).expect("the database reads")
 	};
 	let before_any_read = facts(&services);
-	let read = PaymentAssetFacts {
-		pallet_index: 50,
-		token: token("pUSD", 6),
-		sufficient_where_issued: true,
-		sufficient_where_paid: false,
-	};
+	let read = PaymentAssetFacts { pallet_index: 50, token: token("pUSD", 6) };
 	let dot = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
-	let chains = PaymentAssetChains::of(&services).expect("the services name a payment asset");
+	let issued = IssuedPaymentAsset::of(&services).expect("the services name a payment asset");
 	let token_kept =
 		NativeToken::store(&db, &services.chains[0], NativeToken::from_properties(&dot));
 	block_on(token_kept).expect("the token is kept");
-	block_on(chains.store_facts(&db, Some(read))).expect("the facts are kept");
+	block_on(issued.store_facts(&db, Some(read))).expect("the facts are kept");
 
-	let pusd = |asset_id: u32, key: &str, is_sufficient: bool| {
-		Some(HeldAsset {
-			asset_id,
-			token: token("pUSD", 6),
-			pallet: "Assets".to_owned(),
-			key: key.to_owned(),
-			is_sufficient,
-		})
-	};
-	let asset_hub = ChainFacts {
-		native_token: Some(token("DOT", 10)),
-		payment_asset: pusd(3, "50000413", true),
-	};
+	let asset_hub = ChainFacts { native_token: Some(token("DOT", 10)), payment_asset: None };
 	let people = ChainFacts {
 		native_token: None,
-		payment_asset: pusd(1, "0x010300711704320576c8eb0b", false),
+		payment_asset: Some(HeldAsset {
+			asset_id: 1,
+			token: token("pUSD", 6),
+			pallet: "Assets".to_owned(),
+			key: "0x010300711704320576c8eb0b".to_owned(),
+		}),
 	};
 	assert_eq!(
 		[before_any_read, facts(&services), facts(&nightly("restarted"))],

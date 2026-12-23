@@ -8,8 +8,8 @@ protocol StackChainsSourceProtocol: AnyObject {
 }
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
-/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core read from
-/// the chain itself, its native token and the payment asset, replaces what the entry says of it.
+/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of the
+/// chain, its native token and the payment asset, replaces what the entry says of it.
 final class StackChainsSource: StackChainsSourceProtocol {
     // The facade holds the chain registry that holds this source.
     private unowned let remoteConfig: RemoteConfigManaging
@@ -105,7 +105,7 @@ private extension StackServices {
 }
 
 private extension [RemoteAssetModel] {
-    /// These assets as the chain that holds them describes them. The payment asset is added when it is not among them.
+    /// These assets as the core describes them in `facts`. The payment asset is added when it is not among them.
     /// The native token is not, so a chain that lists none still shows none.
     func describing(_ facts: ChainFacts?) -> [RemoteAssetModel] {
         let named = map { asset in

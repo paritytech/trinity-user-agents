@@ -215,13 +215,12 @@ private extension StackChainsSourceTests {
         "palletName": .stringValue("Assets")
     ])
 
-    /// pUSD as the core read it on People.
+    /// pUSD as the core describes it on People.
     static let heldPusd = HeldAsset(
         assetId: 1,
         token: Token(symbol: "pUSD", decimals: 6),
         pallet: "Assets",
-        key: "0x010300711704320576c8eb0b",
-        isSufficient: true
+        key: "0x010300711704320576c8eb0b"
     )
 
     /// pUSD as an entry lists it, with the name, icon and price the app shows.

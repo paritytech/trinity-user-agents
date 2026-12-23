@@ -1209,11 +1209,8 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 	let load_paying = || {
 		let (link, bytes) = sign_test_descriptor(&bundled);
 		let pointer = Pointer::from_link(&link).expect("test link reads");
-		let app_ids = AppIds::try_new(
-			BTreeMap::new(),
-			BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
-		)
-		.expect("no chain ids to share");
+		let app_ids = AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
+			.expect("no chain ids to share");
 		StackSource::load(pointer, &bytes, None, ReservedValuesPolicy::default(), app_ids, START)
 			.expect("bundled copy is valid")
 	};
@@ -1236,7 +1233,8 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 /// A copy that only moves a chain's endpoints runs at once, so a host that
 /// reads its chains from the status follows the move. A native host's own
 /// features took their chains at launch and keep them until it restarts, so
-/// that host is told to restart, and a host that took none is not. As with a
+/// once none of a chain's launch endpoints is left that host is told to
+/// restart, and a host that took none is not. As with a
 /// copy that waits for the next start, the host is told only once the record
 /// is stored: a restart before that would start from the old copy again.
 #[test]

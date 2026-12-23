@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use parity_scale_codec::{Decode, Encode, Input};
 
-use super::{StackServices, native_token::NativeToken, payment_asset_reads::PaymentAssetChains};
+use super::{StackServices, native_token::NativeToken, payment_asset_reads::IssuedPaymentAsset};
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
 	store::{Db, DbError},
@@ -61,27 +61,25 @@ pub struct ChainFacts {
 	/// until the core has read it, and when the spec names none within a
 	/// [`Token`]'s limits.
 	pub native_token: Option<Token>,
-	/// The stack's payment asset, on the chain that issues it and on the chain
-	/// that runs Coinage. `None` on the others, and until the core has read it.
+	/// The stack's payment asset, on the chain that runs Coinage. `None` on the
+	/// others, and until the core has read it.
 	pub payment_asset: Option<HeldAsset>,
 }
 
-/// An asset as the chain that holds it describes it.
+/// An asset a chain holds, as a host's own features pay in it.
 #[derive(PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct HeldAsset {
 	/// The id a host keeps the asset under among the chain's assets, as
-	/// [`KeptAsset::asset_id`](super::KeptAsset::asset_id) gives it.
+	/// [`PaymentAsset::asset_id`](super::PaymentAsset::asset_id) gives it.
 	pub asset_id: u32,
 	/// The asset's symbol and decimals.
 	pub token: Token,
 	/// The pallet that holds it, such as `Assets`.
 	pub pallet: String,
-	/// Its key in that pallet: a decimal number, or the `0x`-prefixed hex of a
-	/// SCALE-encoded XCM location.
+	/// Its key in that pallet, the `0x`-prefixed hex of its SCALE-encoded XCM
+	/// location.
 	pub key: String,
-	/// Whether an account on the chain can exist with only this asset.
-	pub is_sufficient: bool,
 }
 
 impl StackServices {
@@ -98,12 +96,12 @@ impl StackServices {
 		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().native_token = Some(token.into());
 		}
-		if let Some(chains) = PaymentAssetChains::of(self) &&
-			let Some(payment_asset) = chains.stored_facts(db).await?
+		if let Some(issued) = IssuedPaymentAsset::of(self) &&
+			let Some(payment_asset) = issued.stored_facts(db).await?
 		{
-			for (chain_id, asset) in payment_asset.held_assets(chains.asset()) {
-				facts.entry(chain_id).or_default().payment_asset = Some(asset);
-			}
+			let asset = issued.asset();
+			facts.entry(asset.chain_id.clone()).or_default().payment_asset =
+				Some(payment_asset.held_asset(asset));
 		}
 		Ok(facts)
 	}

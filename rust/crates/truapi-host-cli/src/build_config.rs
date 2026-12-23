@@ -33,8 +33,7 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// ignores such a role, so a misspelt one would leave the app's data under an
 /// id no chain has, or the app without a payment asset. It fails too when
 /// `paymentAssetIds` is set but leaves the core no payment asset to give the
-/// app, as when it lacks the chain that issues the asset or the chain that runs
-/// Coinage.
+/// app, as when it lacks the chain that runs Coinage.
 /// It fails when the copy lacks a service a native app launches with, such
 /// as the DUB or the Coinage instance, since a fresh install of that app
 /// would stop at launch.
@@ -76,7 +75,7 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 		bail!(
 			"paymentAssetIds is set, but the core keeps no payment asset of {copy_name} under it; \
 			 that needs a payment asset issued on a chain with a para id other than the one \
-			 running Coinage, and ids for both chains"
+			 running Coinage, and an id for the chain running Coinage"
 		);
 	}
 	Ok(())
