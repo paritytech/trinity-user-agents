@@ -176,7 +176,7 @@ fn a_signed_stack_matches_by_key_under_any_url() {
 #[test]
 fn signed_stacks_with_different_keys_do_not_match() {
 	let running = test_support::signed_test_stack();
-	let other = test_support::test_stack_pointer(Some(&[0x77; 32]));
+	let other = test_support::test_stack_pointer(Some(&test_support::IMPORTED_STACK_SECRET));
 
 	assert_eq!(
 		proposal_naming(&[other.stack_id()]).require_stack(&running),
