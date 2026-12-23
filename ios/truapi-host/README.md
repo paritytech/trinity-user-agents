@@ -119,8 +119,8 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `NotImported` when no copy of that stack is stored, and `ImportsNotAccepted`
 when the build does not accept imports.
 
-The app calls `importStack(stack:databaseDirectory:fetcher:)` before an imported
-stack's first run. The call fetches the stack's descriptor through a
+The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
+imported stack's first run. The call fetches the stack's descriptor through a
 `NativeStackFetcher`, saves it in that stack's database directory and returns
 what to show in the confirmation prompt. If the import fails, the
 `StackImportError` says why.

@@ -5495,11 +5495,9 @@ fn import_served(
 	directory: &std::path::Path,
 	served: Vec<u8>,
 ) -> Result<StackImport, StackImportError> {
-	futures::executor::block_on(super::config::import_stack(
-		stack,
-		directory.to_string_lossy().into_owned(),
-		Arc::new(ImportHost { served }),
-	))
+	let directory = directory.to_string_lossy().into_owned();
+	let fetcher = Arc::new(ImportHost { served });
+	futures::executor::block_on(stack.import_stack(directory, fetcher))
 }
 
 /// A link a person scans decides what the host runs. A link to the build's own

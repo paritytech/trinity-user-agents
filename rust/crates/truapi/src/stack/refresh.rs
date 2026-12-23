@@ -39,7 +39,7 @@ const MAX_DESCRIPTOR_BYTES: u32 = 1024 * 1024;
 /// How long a record's store has to finish before it counts as failed. A
 /// store that never finished would hold the loop, and no later fetch could
 /// start.
-const STORE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the core waits for the stored record, so that a host whose storage
 /// never answers cannot keep the runtime from starting. Past this,

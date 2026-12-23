@@ -12,7 +12,7 @@ use super::{
 	source::StackSource,
 };
 use crate::{
-	display_text::sanitize_for_display,
+	display_text,
 	time::{RealTimer, SystemClock, Timer},
 };
 
@@ -65,7 +65,8 @@ impl StackImportPrompt {
 		let service_urls = descriptor.services.iter().flat_map(|service| &service.urls);
 		let mut descriptor_urls = chain_urls.chain(service_urls);
 		Self {
-			name: sanitize_for_display(&descriptor.name, MAX_PROMPT_NAME_CHARS).unwrap_or_default(),
+			name: display_text::sanitize_for_display(&descriptor.name, MAX_PROMPT_NAME_CHARS)
+				.unwrap_or_default(),
 			unsigned: pointer.key().is_none(),
 			local_unencrypted: unencrypted(pointer.url().as_str()) ||
 				descriptor_urls.any(|url| unencrypted(url)),

@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
-use trinity_stack::{Pointer, SpecFile};
+use trinity_stack::{Fork, ForkSource, Pointer, Service, SpecFile};
 use truapi::latest::GenericError;
 
 use super::*;
@@ -40,7 +40,7 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 		Pointer::new("http://192.168.1.5/stack.json", None).expect("a private address may be http");
 	let tls = descriptor_with("testnet", "wss://people.test.invalid");
 	let mut http_service = tls.clone();
-	http_service.services.push(trinity_stack::Service {
+	http_service.services.push(Service {
 		kind: "ipfs-gateway".to_owned(),
 		urls: vec!["HTTP://10.0.0.2/ipfs/".to_owned()],
 		chain_id: None,
@@ -52,8 +52,8 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 	let mut http_light_spec = tls.clone();
 	http_light_spec.chains[0].light_spec = Some(http_spec);
 	let mut http_fork = tls.clone();
-	http_fork.fork = Some(trinity_stack::Fork {
-		of: trinity_stack::ForkSource { url: "http://10.0.0.2/stack.json".to_owned(), key: None },
+	http_fork.fork = Some(Fork {
+		of: ForkSource { url: "http://10.0.0.2/stack.json".to_owned(), key: None },
 		at: 1,
 	});
 	let prompt = |pointer: &Pointer, descriptor: &Descriptor| {
@@ -166,9 +166,6 @@ impl StackFetcher for Down {
 	}
 }
 
-/// Longer than the core waits on a store before it gives up.
-const STORE_WAIT: core::time::Duration = core::time::Duration::from_secs(30);
-
 /// The pointer of the stack a person imports, and its server serving
 /// `descriptor` signed by its publisher.
 fn imported_stack(descriptor: &serde_json::Value) -> (Pointer, Serving) {
@@ -205,8 +202,8 @@ fn import_into(
 }
 
 /// Imports the stack `server` serves into `records` in a build under
-/// `reserved_values`. Moves the clock on by [`STORE_WAIT`] if the import is
-/// still out.
+/// `reserved_values`. Moves the clock on by [`refresh::STORE_TIMEOUT`] if the
+/// import is still out.
 fn import_through(
 	server: &dyn StackFetcher,
 	reserved_values: serde_json::Value,
@@ -219,7 +216,7 @@ fn import_through(
 	if let Some(imported) = import.as_mut().now_or_never() {
 		return imported;
 	}
-	timer.advance(STORE_WAIT);
+	timer.advance(refresh::STORE_TIMEOUT);
 	import.now_or_never().expect("the import ends once the wait is over")
 }
 
