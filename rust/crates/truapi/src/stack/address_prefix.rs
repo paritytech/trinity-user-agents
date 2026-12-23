@@ -8,8 +8,8 @@ use crate::ss58;
 ///
 /// It is at most [`ss58::MAX_PREFIX`], whether it was read from the runtime or
 /// parsed from the facts a build ships.
-#[derive(Clone, Copy, PartialEq, Serialize)]
-#[cfg_attr(test, derive(Debug))]
+#[derive(Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct AddressPrefix(u16);
 
 impl AddressPrefix {

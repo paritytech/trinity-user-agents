@@ -27,8 +27,9 @@ use crate::{
 	ss58,
 };
 
-/// The facts of a stack's chains that a host build ships, so that a new
-/// install has them before the core has read the chains.
+/// The facts of a stack's chains that a host build ships: each chain's address
+/// prefix, which the core reads nowhere else, and the tokens a new install has
+/// before the core has read the chains.
 ///
 /// [`Self::facts_of`] gives them for the chains of the same stack only, and
 /// for the same payment asset. They stay in use after the chains restarted

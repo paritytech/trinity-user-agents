@@ -48,8 +48,8 @@ enum TrUAPIBundledStack {
         )
     }
 
-    /// What the stack's chains said of themselves when its copy was written, for `StackServices.chainFacts` to give
-    /// until the core has read the chains. `nil` when `bundle` ships none.
+    /// What the stack's chains said of themselves when its copy was written. `StackServices.chainFacts` takes the address
+    /// prefixes from it, and the tokens until the core has read the chains. `nil` when `bundle` ships none.
     static func chainFacts(from bundle: Bundle = .main) throws -> Data? {
         let resource = "stack.chain-facts"
         guard bundle.url(forResource: resource, withExtension: "json") != nil else { return nil }

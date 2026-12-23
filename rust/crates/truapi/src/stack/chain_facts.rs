@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 
-use parity_scale_codec::{Decode, Encode, Input};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
@@ -22,9 +21,9 @@ const MAX_SYMBOL_BYTES: usize = 50;
 /// shows them.
 ///
 /// Its symbol is 1 to 50 bytes long and it has at most 38 decimals, whether it
-/// was read from a chain, decoded from the core database or parsed from the
-/// facts a build ships.
-#[derive(Clone, Encode, PartialEq, Serialize, uniffi::Record)]
+/// was read from a chain, from the core database or from the facts a build
+/// ships.
+#[derive(Clone, PartialEq, Serialize, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Token {
 	symbol: String,
@@ -46,14 +45,6 @@ impl Token {
 	/// The number of decimals of the token's amounts.
 	pub fn decimals(&self) -> u8 {
 		self.decimals
-	}
-}
-
-impl Decode for Token {
-	fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
-		let symbol = String::decode(input)?;
-		let decimals = u8::decode(input)?;
-		Self::try_new(symbol, decimals).ok_or_else(|| "the token is outside the limits".into())
 	}
 }
 
@@ -89,7 +80,8 @@ pub struct ChainFacts {
 	/// the facts the build ships were written.
 	pub address_prefix: Option<u16>,
 	/// The stack's payment asset, on the chain that runs Coinage. `None` on the
-	/// others.
+	/// others. The core reads it from the chain that issues it, and does not
+	/// check that this chain holds it.
 	pub payment_asset: Option<HeldAsset>,
 }
 
@@ -139,8 +131,6 @@ impl StackServices {
 
 	/// What `db` keeps of these chains, by role.
 	async fn stored_chain_facts(&self, db: &Db) -> Result<HashMap<String, ChainFacts>, DbError> {
-		use super::chain_property::ChainProperty;
-
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
 		for (role, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(role).or_default().native_token = Some(token.into());

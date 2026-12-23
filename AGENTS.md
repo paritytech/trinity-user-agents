@@ -137,8 +137,8 @@ hosts/dotli/               dotli submodule
 stacks/                    generated copies, which host builds bundle, of each signed known stack's
                            link and descriptor, and in `light-specs/` the light specs truapi-host
                            ships for its built-ins, and in `chain-facts/` each chain's address
-                           prefix, and the tokens the iOS app uses until the core has read them
-                           from the chains; `scripts/update-stacks.sh` writes them from
+                           prefix, and the native tokens and payment asset the iOS app uses
+                           until the core has read them from the chains; `scripts/update-stacks.sh` writes them from
                            `rust/crates/trinity-stack/known-stacks.json`. Beside them, Parity's
                            host build configs (`*.build.json`), each naming one of those stacks,
                            in the format the core reads and `truapi-host stack verify --config` checks

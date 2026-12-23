@@ -189,8 +189,9 @@ e2e/host-playground/       host-playground suite run inside the native host apps
 e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
 stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
                            host builds bundle, in light-specs/ the light specs truapi-host ships for its
-                           built-ins, and in chain-facts/ each chain's address prefix, and the tokens
-                           the iOS app uses until the core has read them from the chains;
+                           built-ins, and in chain-facts/ each chain's address prefix, and the native
+                           tokens and payment asset the iOS app uses until the core has read them
+                           from the chains;
                            scripts/update-stacks.sh writes them from the crate's list.
                            Also Parity's host build configs (*.build.json), each naming one of those stacks
 docs/                      Design docs, RFCs, feature proposals

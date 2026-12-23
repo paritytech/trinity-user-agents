@@ -64,7 +64,7 @@ mod tests;
 pub use announcing_watched_storage::{
 	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
 };
-pub use assets_pallet::{AssetMetadata, assets_key};
+pub use assets_pallet::{AssetMetadata, asset_metadata_key};
 pub use dotns_usernames::{
 	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
 	dotns_usernames_responder, respond_to_lookup_reads,

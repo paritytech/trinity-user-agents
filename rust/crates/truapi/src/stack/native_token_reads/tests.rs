@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{
 	Spawner,
-	stack::{chain_property::ChainProperty, fixtures},
+	stack::fixtures,
 	store::open_memory_core_db,
 	test_support::ScriptedProvider,
 	time::{ManualTimer, RecordingTimer, within},
@@ -39,12 +39,12 @@ fn failed() -> Result<Value, &'static str> {
 	Err("the chain cannot be read")
 }
 
-fn kept(chain_ids: &[&str]) -> BTreeMap<String, NativeToken> {
+fn kept(roles: &[&str]) -> BTreeMap<String, NativeToken> {
 	let token = || {
 		let properties = dot().expect("the properties of a chain that answers");
 		NativeToken::from_properties(&properties).expect("a token")
 	};
-	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), token())).collect()
+	roles.iter().map(|role| ((*role).to_owned(), token())).collect()
 }
 
 /// The stack's chains, whose nodes answer `chainSpec_v1_properties` with
@@ -97,7 +97,7 @@ struct Run {
 
 fn run(chain: ChainRuntime, db: &Db) -> Run {
 	let timer = RecordingTimer::default();
-	let reads = ChainPropertyReads { chain, timer: timer.clone(), db: db.clone() };
+	let reads = NativeTokenReads { chain, timer: timer.clone(), db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
 	let tokens = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
@@ -146,7 +146,7 @@ fn the_host_is_told_only_of_tokens_that_changed() {
 fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	let db = open_memory_core_db();
 	run(nodes(vec![dot()], vec![Ok(json!({}))]), &db);
-	let reads = ChainPropertyReads {
+	let reads = NativeTokenReads {
 		chain: nodes(vec![failed()], vec![dot()]),
 		timer: ManualTimer::default(),
 		db: db.clone(),
