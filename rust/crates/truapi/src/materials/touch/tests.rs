@@ -132,6 +132,24 @@ fn a_tap_that_lands_or_lifts_outside_its_region_fires_nothing() {
 	);
 }
 
+/// A finger that slides off the node lifts outside every region, so sliding
+/// off a button drawn at the node's edge is a way out and not a press.
+#[test]
+fn a_touch_that_slides_off_the_node_from_its_edge_is_no_tap() {
+	let whole = Region { x: 0, y: 0, width: 1000, height: 1000 };
+	let mut area = TouchArea::new(props(None, vec![(TouchCondition::Tap(whole), "flip")]), 300.0, 200.0, 0.0);
+	let tap = |area: &mut TouchArea, up: f64| {
+		let mut actions = area.touch(TouchPhase::Down, 295.0, 100.0, 0.0);
+		actions.extend(area.touch(TouchPhase::Up, up, 100.0, 0.1));
+		actions
+	};
+
+	assert_eq!(
+		[tap(&mut area, 299.0), tap(&mut area, 302.0), tap(&mut area, 500.0)],
+		[vec!["flip".to_string()], Vec::new(), Vec::new()]
+	);
+}
+
 /// When the scroll around the node takes the finger, the shader sees it lift
 /// at that moment, and the lift that follows fires nothing.
 #[test]

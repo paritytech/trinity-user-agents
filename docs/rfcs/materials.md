@@ -209,8 +209,9 @@ pub enum MaterialFailure {
     /// `unsupported-version` and `unsupported-feature`.
     InvalidMaterial,
     /// The arguments do not match the declared parameters, an image is not
-    /// PNG, JPEG or WebP, or the noise image fills a parameter other than
-    /// `samplerFloat`.
+    /// PNG, JPEG or WebP, the noise image or the trail fills a parameter other
+    /// than `samplerFloat`, or a touch argument has no `Touch` node taking
+    /// touch around it.
     InvalidStack,
     /// The node breaks a limit.
     LimitExceeded,

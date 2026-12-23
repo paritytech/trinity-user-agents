@@ -100,6 +100,9 @@ struct ReplayClock {
 struct Contact {
 	down: Point,
 	at: Point,
+	/// Where it went down before clamping to the node, so a tap sees a finger
+	/// that slid off.
+	raw_down: Point,
 	moved: f64,
 }
 
@@ -136,6 +139,7 @@ impl TouchArea {
 	/// left, `at_seconds` on the host's clock, and returns the actions it
 	/// fires, in trigger order.
 	pub fn touch(&mut self, phase: TouchPhase, x: f64, y: f64, at_seconds: f64) -> Vec<String> {
+		let raw_point = Point { x, y };
 		let point = Point { x: x.clamp(0.0, self.width), y: y.clamp(0.0, self.height) };
 		let mut fired = Vec::new();
 		match phase {
@@ -145,7 +149,7 @@ impl TouchArea {
 				{
 					replay.started_at = at_seconds;
 				}
-				self.contact = Some(Contact { down: point, at: point, moved: 0.0 });
+				self.contact = Some(Contact { down: point, at: point, raw_down: raw_point, moved: 0.0 });
 				self.mark(point, point);
 				self.last =
 					Some(Sample { position: point, down: point, pressed: true, changed_at: at_seconds });
@@ -155,11 +159,13 @@ impl TouchArea {
 					return fired;
 				};
 				self.mark(contact.at, point);
-				let distance = (point.x - contact.down.x).hypot(point.y - contact.down.y);
+				let distance =
+					(raw_point.x - contact.raw_down.x).hypot(raw_point.y - contact.raw_down.y);
 				contact.moved = contact.moved.max(distance);
 				contact.at = point;
 				let lifted = phase == TouchPhase::Up;
-				self.fire_on_contact(&contact, lifted, &mut fired);
+				let lifted_at = lifted.then_some(raw_point);
+				self.fire_on_contact(&contact, lifted_at, &mut fired);
 				if let Some(last) = &mut self.last {
 					last.position = point;
 					if lifted {
@@ -223,14 +229,20 @@ impl TouchArea {
 			(top..=top + f64::from(region.height)).contains(&y)
 	}
 
-	fn fire_on_contact(&mut self, contact: &Contact, lifted: bool, fired: &mut Vec<String>) {
+	/// `lifted_at` is where the finger lifted, before clamping to the node, or
+	/// `None` while it is down.
+	fn fire_on_contact(
+		&mut self,
+		contact: &Contact,
+		lifted_at: Option<Point>,
+		fired: &mut Vec<String>,
+	) {
 		for (index, trigger) in self.props.triggers.iter().enumerate() {
 			let fires = match &trigger.when {
 				TouchCondition::Tap(region) => {
-					lifted &&
-						contact.moved < TAP_SLOP &&
-						self.inside(contact.down, region) &&
-						self.inside(contact.at, region)
+					contact.moved < TAP_SLOP &&
+						self.inside(contact.raw_down, region) &&
+						lifted_at.is_some_and(|point| self.inside(point, region))
 				},
 				TouchCondition::Drag { from, to } => {
 					!self.fired[index] &&

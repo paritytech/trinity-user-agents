@@ -157,6 +157,25 @@ fn a_touch_argument_needs_a_touch_node_around_it() {
 	assert_eq!(tree_failures(&touch(false, Vec::new(), vec![finger()])), [None]);
 }
 
+/// Only a node over a limit adds nothing to the totals. One refused for a
+/// touch argument nothing feeds still counts, and a limit it breaks is the
+/// reason it reports, so every host falls back at the same nodes.
+#[test]
+fn a_node_with_an_unfed_touch_argument_counts_toward_the_totals() {
+	let mut unfed_layers = layers(16, 0);
+	unfed_layers[0].args = vec![Parameter::Touch];
+	let unfed = node(unfed_layers, vec![]);
+	let full = node(layers(16, 0), vec![]);
+
+	assert_eq!(
+		[
+			tree_failures(&tree(vec![unfed.clone(), full.clone(), full.clone()])),
+			tree_failures(&tree(vec![full.clone(), full, unfed])),
+		],
+		[vec![INVALID, None, OVER], vec![None, None, OVER]]
+	);
+}
+
 /// A bleed of 64 covers the design's flash, 60 points past the card. More
 /// would let one card draw over a screen of its neighbours.
 #[test]

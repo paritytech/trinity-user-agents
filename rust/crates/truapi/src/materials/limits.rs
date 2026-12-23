@@ -17,19 +17,22 @@ const MAX_TREE_IMAGES: usize = 16;
 const MAX_BLEED: u64 = 64;
 
 /// Why each `Materials` node in `tree` falls back before anything loads, if
-/// it does, depth first. A node that falls back adds nothing to the tree's
-/// totals, so later nodes are decided the same way on every host.
+/// it does, depth first. A node over a limit adds nothing to the tree's
+/// totals and every other node counts, so later nodes are decided the same way
+/// on every host.
 pub fn tree_failures(tree: &RendererNode) -> Vec<Option<MaterialFailure>> {
 	let mut budget = TreeBudget::default();
 	let mut failures = Vec::new();
 	for node in materials_nodes(tree) {
-		failures.push(check_node(&node).and_then(|()| budget.admit(node.props)).err());
+		let checked = check_node(&node)
+			.and_then(|()| budget.admit(node.props))
+			.and_then(|()| check_touch_arguments(&node));
+		failures.push(checked.err());
 	}
 	failures
 }
 
-/// The limits a node meets on its own, and whether a `Touch` node feeds the
-/// touch arguments it takes.
+/// The limits a node meets on its own.
 fn check_node(node: &PlacedMaterials<'_>) -> Result<(), MaterialFailure> {
 	let props = node.props;
 	if node.nested {
@@ -45,6 +48,11 @@ fn check_node(node: &PlacedMaterials<'_>) -> Result<(), MaterialFailure> {
 	if props.layers.len() > MAX_NODE_LAYERS || too_many_images || props.bleed.0 > MAX_BLEED {
 		return Err(MaterialFailure::LimitExceeded);
 	}
+	Ok(())
+}
+
+/// Whether a `Touch` node around the node feeds the touch arguments it takes.
+fn check_touch_arguments(node: &PlacedMaterials<'_>) -> Result<(), MaterialFailure> {
 	let touch_fed = |argument: &Parameter| match argument {
 		Parameter::Touch | Parameter::TouchState => node.touch.is_some(),
 		Parameter::Replay => node.touch.is_some_and(|touch| touch.replay.is_some()),
@@ -54,7 +62,7 @@ fn check_node(node: &PlacedMaterials<'_>) -> Result<(), MaterialFailure> {
 		Parameter::SamplerVec4(ImageRef::Trail) => node.touch.is_some_and(|touch| touch.trail.is_some()),
 		_ => true,
 	};
-	if !props.layers.iter().flat_map(|layer| &layer.args).all(touch_fed) {
+	if !node.props.layers.iter().flat_map(|layer| &layer.args).all(touch_fed) {
 		return Err(MaterialFailure::InvalidStack);
 	}
 	Ok(())
