@@ -1,17 +1,17 @@
 use std::sync::Mutex;
 
 use futures::executor::block_on;
+use parity_scale_codec::Encode;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::{
 	chain::Node,
 	stack::{HeldAsset, PaymentAsset, fixtures},
-	test_support::ScriptedProvider,
+	test_support::{
+		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, ScriptedProvider, asset_metadata_key,
+	},
 };
-
-const BULLETIN: [u8; 32] = [0x27; 32];
-const RELAY: [u8; 32] = [0x91; 32];
 
 /// The file a build ships for the stack `0xkey`, as `stacks/chain-facts/`
 /// holds it.
@@ -85,65 +85,79 @@ fn a_token_or_a_prefix_outside_the_limits_is_refused() {
 	assert!(parse(&high_prefix).is_err(), "SS58 holds prefixes up to 16383");
 }
 
-/// The relay and the Bulletin, whose nodes run Paseo's Bulletin runtime and
-/// give `relay` and DOT as their spec's properties. A node with no properties
-/// to give answers with an error. The relay's node gives `relay_genesis` as
-/// its genesis hash.
-fn read(relay: Option<Value>, relay_genesis: [u8; 32]) -> Result<BundledChainFacts, String> {
-	let node = Mutex::new(Node::new(3, 5));
+/// Reads `services`, whose chains are those of [`fixtures::nightly`], from
+/// nodes that run their runtimes. Only Asset Hub's node holds pUSD, and it
+/// gives PAS as its spec's token. The People node gives `people` as its spec's
+/// properties, or an error without any, and `people_genesis` as its genesis
+/// hash.
+fn read(
+	services: &StackServices,
+	people: Option<Value>,
+	people_genesis: [u8; 32],
+) -> Result<BundledChainFacts, String> {
+	let mut asset_hub = Node::new(3, 5);
+	asset_hub.metadata = ASSET_HUB_METADATA_BYTES;
+	asset_hub.spec_properties = json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
+	let pusd = asset_metadata_key(fixtures::nightly_pusd().id);
+	asset_hub.store_at_every_block(pusd, fixtures::pusd_metadata().encode());
+	let mut people_node = Node::new(3, 5);
+	people_node.metadata = PEOPLE_METADATA;
+	let (asset_hub, people_node) = (Mutex::new(asset_hub), Mutex::new(people_node));
 	let provider = ScriptedProvider::per_chain(move |genesis_hash, request| {
 		let parsed: Value = serde_json::from_str(request).expect("a JSON-RPC request");
-		if parsed["method"] == "chainSpec_v1_genesisHash" {
-			let genesis = if genesis_hash == RELAY { relay_genesis } else { BULLETIN };
-			let answer = format!("0x{}", hex::encode(genesis));
-			return vec![
-				json!({ "jsonrpc": "2.0", "id": parsed["id"], "result": answer }).to_string(),
-			];
-		}
-		if parsed["method"] != "chainSpec_v1_properties" {
-			return node.lock().unwrap().respond(request);
-		}
-		let dot = json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
-		let properties = if genesis_hash == RELAY { relay.clone() } else { Some(dot) };
-		let (key, answer) = match properties {
-			Some(properties) => ("result", properties),
-			None => ("error", json!({ "code": -32000, "message": "no spec" })),
+		let is_people = genesis_hash == fixtures::PEOPLE;
+		let (key, answer) = match parsed["method"].as_str() {
+			Some("chainSpec_v1_genesisHash") => {
+				let genesis = if is_people { people_genesis } else { fixtures::ASSET_HUB };
+				("result", json!(format!("0x{}", hex::encode(genesis))))
+			},
+			Some("chainSpec_v1_properties") if is_people => match &people {
+				Some(properties) => ("result", properties.clone()),
+				None => ("error", json!({ "code": -32000, "message": "no spec" })),
+			},
+			_ => {
+				let node = if is_people { &people_node } else { &asset_hub };
+				return node.lock().unwrap().respond(request);
+			},
 		};
 		vec![json!({ "jsonrpc": "2.0", "id": parsed["id"], key: answer }).to_string()]
 	});
-	let chains = vec![
-		fixtures::chain("Relay", RELAY, "first"),
-		fixtures::chain("Bulletin", BULLETIN, "first"),
-	];
-	let services = fixtures::services(chains, Vec::new());
 	let read = BundledChainFacts::read_over(
 		"0xkey".to_owned(),
-		&services,
+		services,
 		Arc::new(provider),
 		Spawner::for_test(),
 	);
 	block_on(read).map_err(|error| error.to_string())
 }
 
-/// What the refresh job writes is what a build parses, and a chain whose spec
-/// names no token is written without one, since such a chain can still be
-/// shown with the prefix its runtime declares.
+/// What the refresh job writes is what a build parses. A new install pays in
+/// the asset as the file describes it, so the file names it as the stack does,
+/// with what the chain that issues it says of it. A chain whose spec names no
+/// token is written without one, since such a chain can still be shown with
+/// the prefix its runtime declares.
 #[test]
 fn a_written_file_holds_what_the_chains_say() {
-	let read = read(Some(json!({})), RELAY).expect("both chains answer");
+	let services = fixtures::nightly("0xkey:first");
+	let read = read(&services, Some(json!({})), fixtures::PEOPLE).expect("both chains answer");
 
-	let expected = json!({
-		"stack": "0xkey",
-		"chains": {
-			"Bulletin": {
-				"nativeToken": { "symbol": "DOT", "decimals": 10 },
-				"addressPrefix": 0,
-			},
-			"Relay": { "addressPrefix": 0 },
-		},
-	});
-	assert_eq!(serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"), expected);
+	assert_eq!(
+		serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"),
+		nightly_file()
+	);
 	assert_eq!(BundledChainFacts::parse(read.to_file().as_bytes()).expect("the file parses"), read);
+}
+
+/// A stack need not name a payment asset, and a new install on such a stack
+/// still needs its tokens and prefixes.
+#[test]
+fn a_stack_without_a_payment_asset_gets_a_file_without_one() {
+	let services = StackServices { payment_asset: None, ..fixtures::nightly("0xkey:first") };
+	let read = read(&services, Some(json!({})), fixtures::PEOPLE).expect("both chains answer");
+
+	let mut expected = nightly_file();
+	expected.as_object_mut().expect("the file is an object").remove("paymentAsset");
+	assert_eq!(serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"), expected);
 }
 
 /// A file without one of the chains would leave a new install without that
@@ -151,10 +165,11 @@ fn a_written_file_holds_what_the_chains_say() {
 /// fails and names the chain.
 #[test]
 fn a_chain_that_cannot_be_read_fails_the_read_by_name() {
-	let error = read(None, RELAY).expect_err("the relay gives no properties");
+	let error = read(&fixtures::nightly("0xkey:first"), None, fixtures::PEOPLE)
+		.expect_err("People gives no properties");
 
 	assert!(
-		error.starts_with("the Relay chain cannot be read: "),
+		error.starts_with("the People chain cannot be read: "),
 		"whoever reads the job's log has to see which chain failed: {error}"
 	);
 }
@@ -164,10 +179,11 @@ fn a_chain_that_cannot_be_read_fails_the_read_by_name() {
 /// install.
 #[test]
 fn a_node_of_another_chain_fails_the_read() {
-	let error = read(Some(json!({})), [0x92; 32]).expect_err("the relay's node is another chain's");
+	let error = read(&fixtures::nightly("0xkey:first"), Some(json!({})), [0xa2; 32])
+		.expect_err("the People node is another chain's");
 
 	assert!(
-		error.starts_with("the Relay chain cannot be read: ") && error.contains("genesis hash"),
+		error.starts_with("the People chain cannot be read: ") && error.contains("genesis hash"),
 		"the failure names the chain and why it is refused: {error}"
 	);
 }

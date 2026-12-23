@@ -1,6 +1,13 @@
 //! Chains the stack module's tests build.
 
 use super::{HeldAsset, HostChain, PaymentAsset, StackServices, Token};
+use crate::test_support::AssetMetadata;
+
+/// The genesis hash of [`nightly`]'s Asset Hub.
+pub const ASSET_HUB: [u8; 32] = [0xcc; 32];
+
+/// The genesis hash of [`nightly`]'s People chain.
+pub const PEOPLE: [u8; 32] = [0xa1; 32];
 
 /// The services of a stack with these chains and HOP nodes, paying in no
 /// asset.
@@ -33,8 +40,7 @@ pub fn chain(role: &str, genesis_hash: [u8; 32], cache_key: &str) -> HostChain {
 /// The nightly stack, paying in pUSD, whose chains run as `cache_key` names
 /// them.
 pub fn nightly(cache_key: &str) -> StackServices {
-	let chains =
-		vec![chain("AssetHub", [0xcc; 32], cache_key), chain("People", [0xa1; 32], cache_key)];
+	let chains = vec![chain("AssetHub", ASSET_HUB, cache_key), chain("People", PEOPLE, cache_key)];
 	StackServices { payment_asset: Some(nightly_pusd()), ..services(chains, Vec::new()) }
 }
 
@@ -48,6 +54,17 @@ pub fn nightly_pusd() -> PaymentAsset {
 		issuer_para_id: 1500,
 		pallet: "Assets".to_owned(),
 		id: 50_000_413,
+	}
+}
+
+/// What Asset Hub holds for [`nightly_pusd`] in `Assets.Metadata`.
+pub fn pusd_metadata() -> AssetMetadata {
+	AssetMetadata {
+		deposit: 0,
+		name: b"Digital Dollar".to_vec(),
+		symbol: b"pUSD".to_vec(),
+		decimals: 6,
+		is_frozen: false,
 	}
 }
 
