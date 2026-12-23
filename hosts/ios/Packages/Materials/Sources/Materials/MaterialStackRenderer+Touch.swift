@@ -64,21 +64,22 @@ extension MaterialStackRenderer {
         if let trail, trail.area == area, trail.revision == image.revision { return trail.texture }
         let width = Int(image.width)
         let height = Int(image.height)
-        let bytes = Data(image.bytes)
-        if let trail, trail.texture.width == width, trail.texture.height == height, bytes.count == width * height {
-            bytes.withUnsafeBytes { buffer in
+        let texture: MTLTexture
+        if let held = trail?.texture, held.width == width, held.height == height, image.bytes.count == width * height {
+            image.bytes.withUnsafeBytes { buffer in
                 guard let start = buffer.baseAddress else { return }
-                trail.texture.replace(
+                held.replace(
                     region: MTLRegionMake2D(0, 0, width, height),
                     mipmapLevel: 0,
                     withBytes: start,
                     bytesPerRow: width
                 )
             }
-            self.trail = UploadedTrail(area: area, revision: image.revision, texture: trail.texture)
-            return trail.texture
+            texture = held
+        } else {
+            guard let uploaded = try? context.texture(r8: image.bytes, width: width, height: height) else { return nil }
+            texture = uploaded
         }
-        guard let texture = try? context.texture(r8: bytes, width: width, height: height) else { return nil }
         trail = UploadedTrail(area: area, revision: image.revision, texture: texture)
         return texture
     }

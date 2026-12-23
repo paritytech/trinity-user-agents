@@ -115,7 +115,8 @@ private final class TouchRecognizer: UIGestureRecognizer {
         super.touchesEnded(touches, with: event)
         guard let tracked, touches.contains(tracked) else { return }
         let point = tracked.location(in: view)
-        // A quick flick can lift before any move is reported, and from the node's edge the core reads it as a tap.
+        // A quick flick can lift before any move is reported. One the chat scrolls with must not mark a trail or end
+        // a drag.
         guard state != .possible || decision(at: point) != .fail else {
             report(.cancel, at: point)
             state = .failed
@@ -148,7 +149,6 @@ private final class TouchRecognizer: UIGestureRecognizer {
 
     private func report(_ phase: WidgetTouchPhase, at point: CGPoint) {
         guard let area else { return }
-        let actions = area.touch(phase, at: point, time: CACurrentMediaTime())
-        if !actions.isEmpty { fire(actions) }
+        fire(area.touch(phase, at: point, time: CACurrentMediaTime()))
     }
 }

@@ -83,20 +83,6 @@ extension MaterialsFace {
     }
 }
 
-extension MaterialsFace {
-    /// Hands the widget view the state of each Touch node this face reads.
-    var touchAreas: WidgetTouchAreas {
-        WidgetTouchAreas(
-            lookUp: { [weak self] index, size in
-                self?.touchArea(at: Int(index), size: size)
-            },
-            make: { [weak self] index, size in
-                self?.makeTouchArea(at: Int(index), size: size)
-            }
-        )
-    }
-}
-
 /// A Touch node's state as the widget view's gesture overlay drives it.
 extension MaterialsTouchArea: @retroactive WidgetTouchTracking {
     public var accessibilityActions: [WidgetTouchAction] {

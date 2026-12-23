@@ -2,7 +2,7 @@ import TrUAPIHost
 
 /// The core's numbering of a tree's Materials and `Touch` nodes: each kind depth first, a node before its children,
 /// counting the nodes inside Text and Button children that a face does not draw.
-public struct MaterialsNumbering: Equatable {
+public struct MaterialsNumbering {
     /// One entry per `Touch` node. Nil where the core lets the node take no touch.
     public private(set) var touchProps: [TouchProps?] = []
     /// The `Touch` node a Materials node reads, by Materials index: the one around it that takes touch, through any
@@ -10,9 +10,11 @@ public struct MaterialsNumbering: Equatable {
     public private(set) var enclosingTouch: [Int: Int] = [:]
     private var materialsCount = 0
 
-    /// Asks the core once which `Touch` nodes take touch.
+    /// Asks the core once which `Touch` nodes take touch, and only for a tree that has one, because the question copies
+    /// the whole tree to the core.
     public init(tree: RendererNode) {
-        self.init(tree: tree, takesTouch: rendererTouchNodes(tree: tree))
+        let holdsTouch = Self.counts(in: [tree]).touch > 0
+        self.init(tree: tree, takesTouch: holdsTouch ? rendererTouchNodes(tree: tree) : [])
     }
 
     init() {}

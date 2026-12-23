@@ -82,10 +82,10 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
         guard makeMaterialsFace != nil else { return nil }
         return WidgetTouchAreas(
             lookUp: { [weak self] index, size in
-                self?.materialsFace?.touchAreas.area(index, size: size)
+                self?.materialsFace?.touchArea(at: Int(index), size: size)
             },
             make: { [weak self] index, size in
-                self?.materialsFace?.touchAreas.makeArea(index, size: size)
+                self?.materialsFace?.makeTouchArea(at: Int(index), size: size)
             }
         )
     }

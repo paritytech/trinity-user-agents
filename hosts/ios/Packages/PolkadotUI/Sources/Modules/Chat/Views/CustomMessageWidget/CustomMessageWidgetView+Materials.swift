@@ -72,10 +72,6 @@ struct WidgetLiftedSurface {
     let bounds: Anchor<CGRect>
     let bleed: CGFloat
     let surface: AnyView
-
-    static func stage(of nodeBounds: CGRect, bleed: CGFloat) -> CGRect {
-        nodeBounds.insetBy(dx: -bleed, dy: -bleed)
-    }
 }
 
 struct WidgetLiftedSurfacesKey: PreferenceKey {
@@ -111,7 +107,7 @@ struct WidgetLiftedSurfacesView: View {
     var body: some View {
         GeometryReader { proxy in
             ForEach(surfaces, id: \.index) { lifted in
-                let stage = WidgetLiftedSurface.stage(of: proxy[lifted.bounds], bleed: lifted.bleed)
+                let stage = proxy[lifted.bounds].insetBy(dx: -lifted.bleed, dy: -lifted.bleed)
                 lifted.surface
                     .frame(width: stage.width, height: stage.height)
                     .position(x: stage.midX, y: stage.midY)

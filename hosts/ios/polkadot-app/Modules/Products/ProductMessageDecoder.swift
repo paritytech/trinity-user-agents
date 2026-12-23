@@ -39,7 +39,7 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             messageData: data,
             runtime: runtime,
             logger: logger,
-            makeMaterialsFace: materialsFaceMaker(context: context)
+            makeMaterialsFace: messageMaterialsFaceMaker(context: context)
         )
         viewModels[context.messageId] = viewModel
 
@@ -82,7 +82,7 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
                 messageId: roomId,
                 render: { await handler.renderRoomFooter(roomId: roomId, messageType: messageType, payload: payload) },
                 logger: logger,
-                makeMaterialsFace: roomFooterMaterialsFaceMaker(roomId: roomId, messageType: messageType)
+                makeMaterialsFace: materialsFaceMaker(for: .chatRoomFooter(roomId: roomId, messageType: messageType))
             )
             roomFooterCards[roomId] = (footer, viewModel)
         }
@@ -122,19 +122,17 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
 typealias ChatMaterialsFaceMaking = @MainActor (_ context: RenderContext) -> MaterialsFace
 
 private extension ProductMessageDecoder {
-    func materialsFaceMaker(context: ChatMessageDecodingContext) -> (@MainActor () -> MaterialsFace)? {
-        guard let makeMaterialsFace, let roomId = context.roomId else { return nil }
-        let renderContext = RenderContext.chatMessage(
+    func messageMaterialsFaceMaker(context: ChatMessageDecodingContext) -> (@MainActor () -> MaterialsFace)? {
+        guard let roomId = context.roomId else { return nil }
+        return materialsFaceMaker(for: .chatMessage(
             roomId: roomId,
             messageId: context.messageId,
             messageType: context.identifier
-        )
-        return { makeMaterialsFace(renderContext) }
+        ))
     }
 
-    func roomFooterMaterialsFaceMaker(roomId: String, messageType: String) -> (@MainActor () -> MaterialsFace)? {
+    func materialsFaceMaker(for renderContext: RenderContext) -> (@MainActor () -> MaterialsFace)? {
         guard let makeMaterialsFace else { return nil }
-        let renderContext = RenderContext.chatRoomFooter(roomId: roomId, messageType: messageType)
         return { makeMaterialsFace(renderContext) }
     }
 }
