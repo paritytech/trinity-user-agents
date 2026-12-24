@@ -86,16 +86,20 @@ extension MainTabBarPresenter: MainTabBarInteractorOutputProtocol {
 
     /// Another phone took over, for example by activating without a transfer; the root routes away once.
     func didReceiveInstallationStatus(_ status: InstallationStatus) {
-        switch status {
-        case .inactive,
-             .unreadable:
-            guard !hasLeftReplacedInstallation else { return }
-            hasLeftReplacedInstallation = true
-            wireframe.leaveReplacedInstallation()
-        case .unknown,
-             .active:
-            break
-        }
+        #if E2E_TEST
+            // UI automation shares one test account across runs, so another installation is always the active one.
+        #else
+            switch status {
+            case .inactive,
+                 .unreadable:
+                guard !hasLeftReplacedInstallation else { return }
+                hasLeftReplacedInstallation = true
+                wireframe.leaveReplacedInstallation()
+            case .unknown,
+                 .active:
+                break
+            }
+        #endif
     }
 
     func didReceiveRestoredBalanceWaiting(_ isWaiting: Bool) {
