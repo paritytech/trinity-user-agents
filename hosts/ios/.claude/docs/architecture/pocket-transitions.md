@@ -1,6 +1,6 @@
 # Pocket Transitions
 
-This doc describes how a screen pushed on a navigation stack draws its own push and pop, and lets a left-edge swipe scrub its pop. Pocket items use it today: an Opened card, the Balance card's screen (titled Purse) and Collectibles. Any further screen with a custom push and pop follows the same approach; [Adding a Screen](#adding-a-screen) lists what it implements. The doc also covers the pull-down close and the fade used under Reduce Motion or when the Pocket has no slot for the item. For how the Docklet follows an interactive pop, see [tab-bar-container.md](tab-bar-container.md).
+This doc describes how a screen pushed on a navigation stack draws its own push and pop, and lets a left-edge swipe scrub its pop. Pocket items use it today: an Opened card, the Balance card's screen (titled Cash) and Collectibles. Any further screen with a custom push and pop follows the same approach; [Adding a Screen](#adding-a-screen) lists what it implements. The doc also covers the pull-down close and the fade used under Reduce Motion or when the Pocket has no slot for the item. For how the Docklet follows an interactive pop, see [tab-bar-container.md](tab-bar-container.md).
 
 ## Summary
 
@@ -32,7 +32,7 @@ AppNavigationController                  every stack: bar, back button, willShow
 Screen: NavigationTransitionAnimating    owns its page, its card copy and any pull-down
 │  + PocketFlightScreen                  when its item flies on the Pocket curve
 │                                        e.g. ExpandedPocketCardViewController (Opened card),
-│                                        AssetDetailsScreenViewController (Purse)
+│                                        AssetDetailsScreenViewController (titled Cash)
 │  or its own animators                  e.g. CollectiblesViewController, see Collectibles
 ▼
 PocketFlight                             one per transition; timed and scrubbed
@@ -46,7 +46,7 @@ Pocket SwiftUI (WalletView)              draws each card from PocketCardMotion
 
 ## The Two Seams
 
-`PocketFlightScreen` (`PocketFlight.swift`) is what a flight needs from a screen. It also inherits `pocketItem` and `statusStripTitle` from `PocketItemScreen`.
+`PocketFlightScreen` (`PocketFlight.swift`) is what a flight needs from a screen. It also inherits `pocketItem` and `topBarTitle` from `PocketItemScreen`.
 
 - `itemFrame(in:)`: the card's frame in a view, with any offset already applied.
 - `beginFlight()`: runs before layout. It clears the screen's background so the Pocket shows through.
@@ -80,7 +80,7 @@ The Pocket stays cleared while the item is open. `openItem` is set in `willMove(
 
 ## Timed Pop
 
-A pop that no finger drives runs the reverse. The pull-down close is one such pop, through `close()`.
+A pop that no finger drives runs the reverse. Back in the Top bar starts one, and so does the pull-down close, through `close()`.
 
 1. `navigationAnimator(for: .pop)` returns `PocketFlight(opening: false)` for the screen being popped.
 2. `prepare` places the Pocket under the screen at its final frame and measures the slot from where the card sits.
@@ -90,7 +90,7 @@ A pop that no finger drives runs the reverse. The pull-down close is one such po
 
 ## Pull-Down Close
 
-`PocketPullDown` gives a `PocketFlightScreen` a pull to close. The screen installs it on its view and passes its own close. Examples are the Opened card and Purse.
+`PocketPullDown` gives a `PocketFlightScreen` a pull to close. The screen installs it on its view and passes its own close. Examples are the Opened card and the Balance card's screen.
 
 - The pan starts only on the card, when the vertical velocity is larger than the horizontal one. It does not start during a transition. A screen can turn it off with `isEnabled`. The Opened card does so while the page covers the card (`setFaceCovered`).
 - At begin, it snapshots the card and the body, and blurs a copy of the body. The overlay goes over the screen. The body is a snapshot because a Pocket card's body is a web view that cannot follow the finger.
@@ -98,7 +98,7 @@ A pop that no finger drives runs the reverse. The pull-down close is one such po
 - A release past the collapse distance (`PocketClosePull.closes`) runs `closeCard`. It moves the real card to the overlay card's spot with `moveItem(by:)`, sets the page alpha to the body's alpha, removes the overlay, and calls `close()`. The pop is then a timed pop, which measures from that spot.
 - A release short of the distance, or a cancelled pan, runs `springBack`. It returns the overlay to rest over 0.45 s and removes it.
 
-**Invariant.** `itemFrame(in:)` returns the card where it is drawn, with the offset from `moveItem(by:)` counted exactly once. A flight measures from that frame. A screen that reads its card's frame from UIKit gets this by converting through the moved view, as the Opened card does through its stage. A screen that reads it from SwiftUI must store the frame without the offset and add the current offset when it reads it, as Purse does (`AssetDetailsScreenState.cardFrame` and `itemOffset`). A SwiftUI global frame may or may not include the hosting view's transform, depending on whether layout has run since the move.
+**Invariant.** `itemFrame(in:)` returns the card where it is drawn, with the offset from `moveItem(by:)` counted exactly once. A flight measures from that frame. A screen that reads its card's frame from UIKit gets this by converting through the moved view, as the Opened card does through its stage. A screen that reads it from SwiftUI must store the frame without the offset and add the current offset when it reads it, as the Balance card's screen does (`AssetDetailsScreenState.cardFrame` and `itemOffset`). A SwiftUI global frame may or may not include the hosting view's transform, depending on whether layout has run since the move.
 
 ## Scrubbed Pop (Left-Edge Swipe)
 

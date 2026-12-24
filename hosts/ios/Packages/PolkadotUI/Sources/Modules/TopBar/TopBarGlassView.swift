@@ -23,7 +23,7 @@ final class TopBarGlassView: UIView {
         let model = TopBarGlassModel()
         self.model = model
         hostingController = UIHostingController(rootView: TopBarGlass(model: model))
-        // The bar lies in the container's own top safe area, which would push the glass out of place.
+        // A screen may count the bar into its own top safe area, which would push the glass out of place.
         hostingController.safeAreaRegions = []
 
         super.init(frame: frame)

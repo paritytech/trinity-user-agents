@@ -1,13 +1,13 @@
 import UIKit
 import WebKit
 
-/// Reads the colour of the page band under the status strip from the web view's own pixels, without anything from the
+/// Reads the colour of the page band under the Top bar from the web view's own pixels, without anything from the
 /// product. It samples only when the page can have changed: a load, a navigation, a scroll of the web view, or a
 /// change a script of the host's own reports from inside the page (an inner scroll, a resize, a DOM change).
 @MainActor
-final class StatusStripPageSampler: NSObject {
-    private static let messageName = "statusStripPageChanged"
-    private static let contentWorld = WKContentWorld.world(name: "StatusStripPageSampler")
+final class TopBarPageSampler: NSObject {
+    private static let messageName = "topBarPageChanged"
+    private static let contentWorld = WKContentWorld.world(name: "TopBarPageSampler")
     private static let sampleDelay: TimeInterval = 0.2
     private static let minimumSampleInterval: TimeInterval = 1
     private static let snapshotWidth: CGFloat = 40
@@ -15,8 +15,8 @@ final class StatusStripPageSampler: NSObject {
 
     private static let changeScript = """
     (() => {
-        if (window.__statusStripPageWatch) { return; }
-        window.__statusStripPageWatch = true;
+        if (window.__topBarPageWatch) { return; }
+        window.__topBarPageWatch = true;
         let pending = null;
         const report = () => {
             if (pending) { return; }
@@ -63,13 +63,13 @@ final class StatusStripPageSampler: NSObject {
     }
 }
 
-extension StatusStripPageSampler: WKScriptMessageHandler {
+extension TopBarPageSampler: WKScriptMessageHandler {
     func userContentController(_: WKUserContentController, didReceive _: WKScriptMessage) {
         scheduleSample()
     }
 }
 
-private extension StatusStripPageSampler {
+private extension TopBarPageSampler {
     func observe(_ webView: WKWebView) {
         observations = [
             webView.observe(\.isLoading) { [weak self] webView, _ in

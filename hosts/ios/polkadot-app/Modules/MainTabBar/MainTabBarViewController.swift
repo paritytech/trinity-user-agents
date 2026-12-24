@@ -1,6 +1,5 @@
 // swiftlint:disable file_length
 import UIKit
-import SwiftUI
 import PolkadotUI
 import SnapKit
 import DesignSystem
@@ -21,14 +20,26 @@ final class MainTabBarViewController: UIViewController {
         updateWidgetLayout(for: chromeContext(for: container.selectedController))
     }
 
-    private lazy var chainStatusHost = UIHostingController(rootView: ChainStatusRingsView(models: []))
+    let chainStatusHost = ChainStatusRingsHostingController()
 
-    private let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
-    private let statusStripContainer = StatusStripContainerView()
+    let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
+    lazy var topBarBacking = TopBarBackingView(pageStyledView: chainStatusHost.view)
+    /// Whether the Top bar is on screen and is not fading in or out.
+    var isTopBarShown = false {
+        didSet {
+            guard isTopBarShown != oldValue else {
+                return
+            }
+            TabBarTips.isTopBarShown = isTopBarShown
+        }
+    }
+
+    /// The navigation transition that fades the Top bar. Nil while none runs.
+    var topBarTransitionID: UUID?
 
     lazy var container = TabBarContainer(hostController: self)
 
-    private var tabs: [TabBarItem] = []
+    private(set) var tabs: [TabBarItem] = []
     private var controllerByItem: [TabBarItem: UIViewController] = [:]
     var spaChipViewModels: [SPATabChipViewModel] = []
     var productGamePill: ProductGamePillViewModel?
@@ -74,7 +85,12 @@ final class MainTabBarViewController: UIViewController {
         installChromeController()
         installWidgets()
 
-        chromeController.statusStripAnchorProvider = { [weak self] in self?.chainStatusHost.view }
+        chromeController.topBarAnchorProvider = { [weak self] in
+            guard let self, isTopBarShown else {
+                return nil
+            }
+            return chainStatusHost.view
+        }
         chromeController.makeCenterContent = { [weak self] in self?.makeScanPanel() }
         chromeController.contentHeightForCenterPanel = { [weak self] panelWidth in
             let unfocusedHeight = ScanPanelViewLayout.declaredHeight(forPanelWidth: panelWidth)
@@ -131,7 +147,7 @@ final class MainTabBarViewController: UIViewController {
                 return
             }
             applyWidgetLayout(for: chromeContext(for: container.selectedController))
-            bindScrollEdgeInteraction()
+            followMountedController()
         }
 
         chromeController.onBottomClearanceInvalidated = { [weak self] in
@@ -175,88 +191,11 @@ final class MainTabBarViewController: UIViewController {
 // MARK: - Private
 
 private extension MainTabBarViewController {
-    func installTopBar() {
-        additionalSafeAreaInsets.top = TopBarView.safeAreaHeight
-
-        statusStripContainer.passesEmptyAreaTouches = true
-        view.addSubview(statusStripContainer)
-        statusStripContainer.snp.makeConstraints { make in
-            make.leading.trailing.top.equalToSuperview()
-            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.top)
-        }
-
-        statusStripContainer.addSubview(topBar)
-        topBar.snp.makeConstraints { make in
-            make.leading.trailing.equalTo(view.safeAreaLayoutGuide)
-            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.top).offset(-TopBarView.contentGap)
-        }
-
-        installChainStatus()
-    }
-
-    func installChainStatus() {
-        chainStatusHost.sizingOptions = .intrinsicContentSize
-        // The rings lie in the container's own top safe area, which would push them out of place.
-        chainStatusHost.safeAreaRegions = []
-        chainStatusHost.view.backgroundColor = .clear
-
-        addChild(chainStatusHost)
-        topBar.accessoryView = chainStatusHost.view
-        chainStatusHost.view.snp.makeConstraints { make in
-            // A tip does not show on an empty anchor, and the rings have no size until the first statuses arrive.
-            make.width.height.greaterThanOrEqualTo(1)
-        }
-        chainStatusHost.didMove(toParent: self)
-
-        statusStripContainer.pageStyledView = chainStatusHost.view
-    }
-
-    func makeTopBarItem(showing screen: UIViewController?) -> TopBarItem {
-        switch container.selection {
-        case let .spa(tabId):
-            let provider = container.selectedController as? StatusBarTitleProviding
-            return TopBarItem(
-                title: provider?.statusBarTitle ?? spaChipViewModels.first { $0.id == tabId }?.name ?? "",
-                showsLogo: true,
-                menu: provider?.makeStatusBarMenu()
-            )
-        case let .tab(index):
-            guard tabs.indices.contains(index) else {
-                return TopBarItem(title: "")
-            }
-            let item = tabs[index]
-            if item == .wallet, let navigation = container.selectedController as? UINavigationController {
-                return makeWalletTopBarItem(navigation: navigation, showing: screen)
-            }
-            return TopBarItem(title: Self.topBarTitle(for: item))
-        }
-    }
-
-    func makeWalletTopBarItem(
-        navigation: UINavigationController,
-        showing screen: UIViewController?
-    ) -> TopBarItem {
-        let shown = screen ?? navigation.topViewController
-        let openItem = shown as? PocketItemScreen
-        let backAction: (() -> Void)? = openItem == nil
-            ? nil
-            : { [weak navigation] in navigation?.popViewController(animated: true) }
-        return TopBarItem(
-            title: (openItem ?? navigation.nearestPocketItem)?.statusStripTitle ?? Self.topBarTitle(for: .wallet),
-            backAction: backAction
-        )
-    }
-
-    static func topBarTitle(for item: TabBarItem) -> String {
-        switch item {
-        case .chat: String(localized: .chatMainTitle)
-        case .wallet,
-             .browse,
-             .settings: String(localized: item.title)
-        }
-    }
-
     func installChromeController() {
+        // An open panel ends below the Top bar. On a screen without one it ends below the system navigation bar, which
+        // is about as tall, so the room does not change during a push or a pop.
+        chromeController.additionalSafeAreaInsets.top = TopBarView.safeAreaHeight
+
         addChild(chromeController)
         view.addSubview(chromeController.view)
 
@@ -381,7 +320,11 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         }
         content.forEach { entry in
             controllerByItem[entry.item] = entry.controller
-            (entry.controller as? AppNavigationController)?.transitionObserver = self
+            guard let navigation = entry.controller as? AppNavigationController else {
+                return
+            }
+            navigation.transitionObserver = self
+            navigation.topBarSafeAreaHeight = TopBarView.safeAreaHeight
         }
 
         tabs = content.map(\.item)
@@ -420,11 +363,10 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
     func showSPATabs(_ viewModels: [SPATabChipViewModel]) {
         spaChipViewModels = viewModels
         applyChips()
-        refreshTopBar()
     }
 
     func showChainStatus(_ models: [ChainConnectionStatusViewModel]) {
-        chainStatusHost.rootView = ChainStatusRingsView(models: models)
+        chainStatusHost.show(models)
         #if !FEATURE_PRODUCTS
             chromeController.setChainStatus(models)
         #endif
@@ -513,10 +455,6 @@ private extension MainTabBarViewController {
 }
 
 extension MainTabBarViewController {
-    func bindScrollEdgeInteraction() {
-        statusStripContainer.bindScrollEdge(toContentOf: container.selectedController)
-    }
-
     func refreshChrome() {
         applyChrome(chromeContext(for: container.selectedController))
         applyChips()
@@ -525,26 +463,7 @@ extension MainTabBarViewController {
     func applyChrome(_ context: TabBarChromeContext) {
         chromeController.apply(context)
         applyWidgetLayout(for: context)
-        refreshTopBar(showing: context.screen)
-    }
-
-    /// `screen` is the screen being shown. Nil reads the top of the selected Wallet stack.
-    func refreshTopBar(showing screen: UIViewController? = nil) {
-        topBar.bind(makeTopBarItem(showing: screen))
-    }
-
-    /// Crossfades the title to `screen`'s over `duration`, so it changes with the transition rather than after it.
-    func crossfadeTopBar(showing screen: UIViewController, duration: TimeInterval) {
-        topBar.bind(makeTopBarItem(showing: screen), fadeDuration: duration)
-    }
-}
-
-// MARK: - Navigation Stack
-
-private extension UINavigationController {
-    /// The topmost Pocket item on the stack, at the top or below a deeper screen.
-    var nearestPocketItem: PocketItemScreen? {
-        viewControllers.reversed().lazy.compactMap { $0 as? PocketItemScreen }.first
+        applyTopBar(for: context)
     }
 }
 

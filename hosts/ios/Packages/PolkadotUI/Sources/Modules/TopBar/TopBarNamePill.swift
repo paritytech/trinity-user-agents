@@ -3,7 +3,7 @@ import UIKit
 
 internal import SnapKit
 
-/// The name of what is on screen. A tap opens its menu, or goes back when there is no menu.
+/// The name of what is on screen. A tap opens its menu. Without a menu it is plain text on glass.
 final class TopBarNamePill: TopBarButton {
     private let nameLabel: Label = {
         let label = Label()
@@ -25,15 +25,12 @@ final class TopBarNamePill: TopBarButton {
 
     private var contentLeading: Constraint?
     private var outgoingContentView: UIView?
-    private var backAction: (() -> Void)?
 
     init(logo: UIImage) {
         super.init(frame: .zero)
         setupLogo(logo)
         setupContent()
         setupMenuAnchor()
-        setupLargeContentViewer()
-        addAction(UIAction { [weak self] _ in self?.backAction?() }, for: .touchUpInside)
     }
 
     @available(*, unavailable)
@@ -44,8 +41,7 @@ final class TopBarNamePill: TopBarButton {
     func bind(_ item: TopBarItem, fadeDuration: TimeInterval) {
         menu = item.menu
         showsMenuAsPrimaryAction = item.menu != nil
-        backAction = item.menu == nil ? item.backAction : nil
-        isActionable = item.menu != nil || item.backAction != nil
+        isActionable = item.menu != nil
 
         accessibilityLabel = item.title
         accessibilityTraits = isActionable ? .button : .staticText
@@ -54,7 +50,7 @@ final class TopBarNamePill: TopBarButton {
         guard nameLabel.text != item.title || logoView.isHidden == item.showsLogo else {
             return
         }
-        guard window != nil, !isHidden else {
+        guard window != nil, !isHidden, fadeDuration > 0 else {
             showContent(of: item)
             return
         }
@@ -146,11 +142,6 @@ private extension TopBarNamePill {
             make.top.equalTo(snp.bottom)
             make.height.equalTo(1)
         }
-    }
-
-    func setupLargeContentViewer() {
-        showsLargeContentViewer = true
-        addInteraction(UILargeContentViewerInteraction())
     }
 
     func makeMenuAnchorPreview() -> UITargetedPreview {

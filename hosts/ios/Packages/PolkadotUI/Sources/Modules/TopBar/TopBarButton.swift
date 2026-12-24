@@ -22,6 +22,8 @@ class TopBarButton: UIButton {
     override init(frame: CGRect) {
         super.init(frame: frame)
         setupGlass()
+        showsLargeContentViewer = true
+        addInteraction(UILargeContentViewerInteraction())
         addAction(UIAction { [weak self] _ in self?.playTouchFeedback() }, for: .touchDown)
     }
 

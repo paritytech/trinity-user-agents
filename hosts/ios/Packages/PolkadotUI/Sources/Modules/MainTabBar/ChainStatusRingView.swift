@@ -10,7 +10,7 @@ struct ChainStatusRingView: View, Hashable {
     var palette: ChainStatusRingPalette = .themed
 
     /// Stroke and dot scale with this, so the two hosts stay visually the same mark at
-    /// different sizes — the strip is bound by its 20pt band, the panel is not.
+    /// different sizes — the Top bar's rings are 20 pt, the panel is not.
     var diameter: CGFloat = 20
 
     var body: some View {

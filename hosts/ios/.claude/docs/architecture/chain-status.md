@@ -2,7 +2,7 @@
 
 ## Overview
 
-The app monitors connection state and block production across three chains (Individuality, Bulletin, Asset Hub), computing liveness as the fraction of block slots in a trailing window that produced a block. This feeds into a pure indication function that renders one of three states — normal, dead, or outage — as a ring on the status strip. The signal propagates from network status through debounce, anchor fetch, sample windows, indication derivation, dwell, and emission with no flicker.
+The app monitors connection state and block production across three chains (Individuality, Bulletin, Asset Hub), computing liveness as the fraction of block slots in a trailing window that produced a block. This feeds into a pure indication function that renders one of three states — normal, dead, or outage — as a ring in the Top bar. The signal propagates from network status through debounce, anchor fetch, sample windows, indication derivation, dwell, and emission with no flicker.
 
 ## Pipeline
 

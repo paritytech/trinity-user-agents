@@ -16,9 +16,20 @@ extension TabBarTip {
     var options: [any Option] { [MaxDisplayCount(1)] }
 }
 
-struct ChainStatusStripTip: TabBarTip {
+struct ChainStatusTip: TabBarTip {
+    /// TipKit stores under this id whether the user has seen the tip, so it must not change.
+    let id = "ChainStatusStripTip"
+
     var title: Text { Text(.Tips.chainStatusTitle) }
     var message: Text? { Text(.Tips.chainStatusMessage) }
+
+    var rules: [Rule] {
+        [
+            #Rule(TabBarTips.$isBarShownAtRoot) { $0 == true },
+            #Rule(TabBarTips.$isBarLaidOut) { $0 == true },
+            #Rule(TabBarTips.$isTopBarShown) { $0 == true }
+        ]
+    }
 }
 
 struct ScanActionTip: TabBarTip {

@@ -104,7 +104,7 @@ extension CollectiblesViewController: PocketItemScreen {
         .collectibles
     }
 
-    var statusStripTitle: String {
+    var topBarTitle: String {
         String(localized: .Products.collectibles)
     }
 }

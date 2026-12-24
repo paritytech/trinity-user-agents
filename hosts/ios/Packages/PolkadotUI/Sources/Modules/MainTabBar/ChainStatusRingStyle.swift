@@ -2,7 +2,7 @@ import SwiftUI
 import DesignSystem
 
 /// The single place that says how an indication is drawn. A normal chain is monochrome — a filled
-/// `.fgPrimary` disc with the icon knocked out — so anything muted on the strip reads as a chain
+/// `.fgPrimary` disc with the icon knocked out — so anything muted in the Top bar reads as a chain
 /// the app cannot reach.
 enum ChainStatusRingStyle {
     static func isFilled(for indication: ChainStatusIndication) -> Bool {
@@ -82,7 +82,7 @@ enum ChainStatusRingStyle {
     }
 }
 
-/// The neutral colours a ring is drawn in. The status strip draws over any page, so it takes `monochrome`.
+/// The neutral colours a ring is drawn in. The Top bar draws its rings over any page, so it takes `monochrome`.
 struct ChainStatusRingPalette: Hashable {
     let primary: Color
     let tertiary: Color

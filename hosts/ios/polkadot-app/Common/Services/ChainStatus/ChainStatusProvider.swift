@@ -94,7 +94,7 @@ extension ChainStatusProvider: ChainStatusProviding {
 
         isObserving = true
 
-        // Sampling runs for the app's lifetime because the top status strip is permanent.
+        // Sampling runs for the app's lifetime because the rings in the Top bar are permanent.
         // A host closing its subscription does not pause sampling.
         let activationTask = Task { [blockProvider] in
             await blockProvider.setActive(true)
@@ -222,7 +222,7 @@ extension ChainStatusProvider {
         }
     }
 
-    /// Entering dead is held for `deadDwell` so a flap shorter than that never darkens the strip;
+    /// Entering dead is held for `deadDwell` so a flap shorter than that never darkens a ring;
     /// leaving dead is immediate. A row that has never been emitted skips the hold, so a cold
     /// launch with no connectivity reads dead at once instead of normal for three seconds.
     private func applyDwell(

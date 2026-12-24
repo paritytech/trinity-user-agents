@@ -4,7 +4,7 @@ import UIKit
 
 public extension UIColor {
     /// `token` from Berlin Day in a light context and Berlin Night in a dark one, whatever the app theme. Content
-    /// over the strip's scroll edge effect gets its light or dark context from the page under it.
+    /// over the Top bar's scroll edge effect gets its light or dark context from the page under it.
     static func monochrome(_ token: ThemeColor) -> UIColor {
         UIColor { traits in
             let theme = traits.userInterfaceStyle == .dark ? MonochromeThemes.dark : MonochromeThemes.light

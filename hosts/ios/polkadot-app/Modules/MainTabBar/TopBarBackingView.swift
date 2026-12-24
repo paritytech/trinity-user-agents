@@ -1,28 +1,26 @@
-import DesignSystem
 import SnapKit
 import UIKit
 import WebKit
 
-/// Holds the status strip and draws under it the top scroll edge effect of the bound scroll view on iOS 26 and
+/// Holds the Top bar and draws under it the top scroll edge effect of the bound scroll view on iOS 26 and
 /// later, or a wash in the host theme where the system effect does not follow the theme.
-final class StatusStripContainerView: UIView {
-    /// Whether a touch outside the strip's content reaches the screen below.
-    var passesEmptyAreaTouches = false
-
-    /// The part of the strip that takes the light or dark style of the page under it. Nil styles the whole strip.
-    weak var pageStyledView: UIView?
+final class TopBarBackingView: UIView {
+    /// The part of the bar that takes the light or dark style of the page under it. The rest is on glass, which has a
+    /// fill in the host theme.
+    private let pageStyledView: UIView
 
     private var scrollEdgeInteraction: UIInteraction?
-    private let themeWash = StatusStripThemeWashView()
-    private var pageSampler: StatusStripPageSampler?
+    private let themeWash = TopBarThemeWashView()
+    private var pageSampler: TopBarPageSampler?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(pageStyledView: UIView) {
+        self.pageStyledView = pageStyledView
+        super.init(frame: .zero)
 
         addSubview(themeWash)
         themeWash.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()
-            make.bottom.equalToSuperview().offset(StatusStripThemeWashView.overhang)
+            make.bottom.equalToSuperview().offset(TopBarThemeWashView.overhang)
         }
         themeWash.isHidden = !Self.needsThemeWash
 
@@ -39,9 +37,10 @@ final class StatusStripContainerView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// A touch outside the bar's controls reaches the screen below.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hitView = super.hitTest(point, with: event)
-        return passesEmptyAreaTouches && hitView === self ? nil : hitView
+        return hitView === self ? nil : hitView
     }
 
     func bindScrollEdge(toContentOf controller: UIViewController?) {
@@ -67,22 +66,22 @@ final class StatusStripContainerView: UIView {
     }
 }
 
-private extension StatusStripContainerView {
-    /// The gap between the two keeps a page whose colour sits near the middle from flipping the strip back and forth.
+private extension TopBarBackingView {
+    /// The gap between the two keeps a page whose colour sits near the middle from flipping the rings back and forth.
     static let darkPageLuminance: CGFloat = 0.4
     static let lightPageLuminance: CGFloat = 0.6
 
-    /// Follows the colour of the page under the strip. The web view takes it as its background, which iOS 27 tints the
+    /// Follows the colour of the page under the bar. The web view takes it as its background, which iOS 27 tints the
     /// edge effect with, and the page-styled view takes its light or dark style.
     func followPageColor(of webView: WKWebView?) {
         pageSampler?.stop()
         pageSampler = nil
         guard let webView else {
-            applyPageStyle(.unspecified)
+            pageStyledView.overrideUserInterfaceStyle = .unspecified
             return
         }
 
-        pageSampler = StatusStripPageSampler(
+        pageSampler = TopBarPageSampler(
             webView: webView,
             applicationState: UIApplication.shared
         ) { [weak self, weak webView] color in
@@ -100,59 +99,20 @@ private extension StatusStripContainerView {
 
         let luminance = pageColor.luminance
         if luminance < Self.darkPageLuminance {
-            applyPageStyle(.dark)
+            pageStyledView.overrideUserInterfaceStyle = .dark
         } else if luminance > Self.lightPageLuminance {
-            applyPageStyle(.light)
+            pageStyledView.overrideUserInterfaceStyle = .light
         }
     }
 
-    func applyPageStyle(_ style: UIUserInterfaceStyle) {
-        (pageStyledView ?? self).overrideUserInterfaceStyle = style
-    }
-
-    /// Before iOS 26 there is no edge effect, so the wash is all the strip has. From iOS 26 the edge effect tints
-    /// the strip, and the page-styled view follows the page colour under it.
+    /// Before iOS 26 there is no edge effect, so the wash is all the bar has. From iOS 26 the edge effect tints
+    /// the band behind the bar, and the page-styled view follows the page colour under it.
     static var needsThemeWash: Bool {
         if #available(iOS 26.0, *) {
             return false
         }
 
         return true
-    }
-}
-
-/// A fade from the host background at the top of the screen to clear just below the strip.
-private final class StatusStripThemeWashView: UIView {
-    static let overhang: CGFloat = 16
-
-    private static let topAlpha: CGFloat = 0.7
-
-    override static var layerClass: AnyClass { CAGradientLayer.self }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-
-        isHidden = true
-        isUserInteractionEnabled = false
-        applyThemeColors()
-        registerForTraitChanges([DSThemeTrait.self, UITraitUserInterfaceStyle.self]) { (view: Self, _) in
-            view.applyThemeColors()
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-}
-
-private extension StatusStripThemeWashView {
-    func applyThemeColors() {
-        let background = UIColor.bgSurfaceMain.resolvedColor(with: traitCollection)
-        (layer as? CAGradientLayer)?.colors = [
-            background.withAlphaComponent(Self.topAlpha).cgColor,
-            background.withAlphaComponent(0).cgColor
-        ]
     }
 }
 
