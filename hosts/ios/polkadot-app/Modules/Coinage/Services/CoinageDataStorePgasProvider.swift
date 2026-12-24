@@ -9,7 +9,7 @@ import Operation_iOS
 import StructuredConcurrency
 import SubstrateSdk
 
-/// The transferable PGAS balance of the data store account. Asset Hub's runtime names the asset PGAS is.
+/// The transferable PGAS balance of the data store account. Asset Hub's runtime says which asset PGAS is.
 final class CoinageDataStorePgasProvider: PGASBalanceProviding, @unchecked Sendable {
     private let assetHubId: ChainModel.Id
     private let chainResource: ChainResourceProtocol

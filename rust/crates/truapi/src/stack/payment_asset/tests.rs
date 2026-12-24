@@ -64,9 +64,9 @@ fn the_asset_keeps_the_id_its_build_config_lists() {
 /// para id, so without one there is nothing to pay in. An asset issued on the
 /// chain that runs Coinage has no such copy, which this type does not
 /// describe. A stored copy may lack the chain the bundled copy runs Coinage
-/// on, which leaves no chain to pay in on, and without an id from the build
-/// config for that chain, the core would not know which of the app's assets
-/// there is the payment asset.
+/// on, which leaves no chain to pay on. Without an id from the build config for
+/// that chain, the core would not know which of the app's assets there is the
+/// payment asset.
 #[test]
 fn no_asset_is_described_without_a_copy_to_pay_in_or_an_id_to_keep_it_under() {
 	let paying = descriptor(|_| {});

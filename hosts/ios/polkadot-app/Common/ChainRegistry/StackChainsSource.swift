@@ -100,8 +100,8 @@ private extension HostChain {
         return ownChains.contains(role) ? [RemoteOnlyChainOptions.fullSyncByDefault.rawValue] : nil
     }
 
-    /// How long a transaction stays valid is counted in blocks, and the chains' runtimes do not say how long theirs
-    /// take.
+    /// How long a transaction stays valid is counted in blocks, and the chains' runtimes do not say how long a block
+    /// takes.
     var blockTime: JSON? {
         guard let target = ChainConnectionTarget.allCases.first(where: { $0.chainId == role }) else {
             return nil
