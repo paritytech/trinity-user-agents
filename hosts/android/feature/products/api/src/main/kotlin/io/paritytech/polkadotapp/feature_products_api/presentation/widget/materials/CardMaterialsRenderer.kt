@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.components.product.materials
+package io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
@@ -30,10 +30,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsMaterialsRenderer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-internal class PocketMaterials(
+internal class CardMaterialsRenderer(
     private val materials: CardMaterials,
     private val cardPicture: State<ImageBitmap?>,
     private val cardCoordinates: State<LayoutCoordinates?>,
@@ -101,7 +103,6 @@ internal class PocketMaterials(
     ) {
         val lifecycleOwner = LocalLifecycleOwner.current
         val surface = remember(this, node) { materials.surface(node) { shown(node) } }
-        val prepared by remember(node, draw, noiseSeed) { materials.prepared(node, draw, noiseSeed) }.collectAsState()
 
         DisposableEffect(surface) {
             onDispose {
@@ -122,8 +123,9 @@ internal class PocketMaterials(
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        LaunchedEffect(surface, prepared) {
-            prepared?.let { surface.setLayers(it.layers, it.images, it.noise) }
+        LaunchedEffect(surface, draw, noiseSeed) {
+            val prepared = materials.prepared(node, draw, noiseSeed).filterNotNull().first()
+            surface.setLayers(prepared.layers, prepared.images, prepared.noise)
         }
 
         LaunchedEffect(surface, base) {
@@ -152,6 +154,25 @@ internal class PocketMaterials(
         val width = rect.width.roundToInt().coerceAtMost(card.width - left)
         val height = rect.height.roundToInt().coerceAtMost(card.height - top)
         if (width <= 0 || height <= 0) return null
-        return Bitmap.createBitmap(card, left, top, width, height)
+        return Bitmap.createBitmap(card, left, top, width, height).withStraightAlpha()
     }
 }
+
+// The shaders read straight alpha, and a captured picture holds it premultiplied, which is the same for opaque pixels.
+internal fun Bitmap.withStraightAlpha(): Bitmap {
+    val row = IntArray(width)
+    val opaque = (0 until height).all { y ->
+        getPixels(row, 0, width, 0, y, width, 1)
+        row.all { it and OPAQUE == OPAQUE }
+    }
+    if (opaque) return this
+
+    val straight = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { isPremultiplied = false }
+    repeat(height) { y ->
+        getPixels(row, 0, width, 0, y, width, 1)
+        straight.setPixels(row, 0, width, 0, y, width, 1)
+    }
+    return straight
+}
+
+private const val OPAQUE = 0xFF shl 24

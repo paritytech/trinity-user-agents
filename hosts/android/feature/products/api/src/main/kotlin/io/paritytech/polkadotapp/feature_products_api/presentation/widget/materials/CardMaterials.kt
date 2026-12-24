@@ -1,18 +1,15 @@
-package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.components.product.materials
+package io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials
 
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableStateMapOf
 import io.parity.truapi.MaterialsResolution
-import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialImageRefused
-import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialsGl
-import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialsSurface
-import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.drawsSameAs
-import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.imageRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +46,7 @@ internal class CardMaterials(
     resolution: MaterialsResolution,
     private val gl: MaterialsGl,
     private val loadImage: suspend (ImageSource) -> Result<Bitmap>,
+    private val keepsPixelsWhenHidden: Boolean,
     private val scope: CoroutineScope,
 ) {
     private val shown = MutableStateFlow(resolution)
@@ -58,6 +56,7 @@ internal class CardMaterials(
     private val preparations = mutableMapOf<Int, Preparation>()
     private val pictures = mutableStateMapOf<Int, Pair<NodeDraw.Layers, Bitmap>>()
     private var noise: Pair<UInt, ByteArray>? = null
+    private var copies = 0
 
     val resolution: StateFlow<MaterialsResolution> = shown.asStateFlow()
 
@@ -67,6 +66,20 @@ internal class CardMaterials(
 
     fun show(resolution: MaterialsResolution) {
         shown.value = resolution
+    }
+
+    fun retain() {
+        copies++
+    }
+
+    fun release() {
+        copies--
+        if (copies > 0 || keepsPixelsWhenHidden) return
+        preparations.values.forEach { it.job.cancel() }
+        preparations.clear()
+        images.clear()
+        pictures.clear()
+        noise = null
     }
 
     fun draw(node: Int): NodeDraw {
@@ -118,6 +131,7 @@ internal class CardMaterials(
     }
 
     fun drew(node: Int, layers: List<ReadyLayer>, picture: Bitmap) {
+        if (copies == 0 && !keepsPixelsWhenHidden) return
         pictures[node] = NodeDraw.Layers(layers) to picture
     }
 
@@ -141,6 +155,8 @@ internal class CardMaterials(
             layer.args.forEachIndexed { argument, parameter ->
                 val source = (parameter.imageRef() as? ImageRef.Source)?.v1 ?: return@forEachIndexed
                 val image = images[node]?.get(source) ?: loadImage(source).getOrElse { failure ->
+                    // A resolver can turn the cancellation of a released card into a failure, which must not drop the node.
+                    currentCoroutineContext().ensureActive()
                     failed(node, layer.material, (failure as? MaterialImageRefused)?.reason ?: MaterialFailure.NOT_FOUND)
                     return null
                 }
@@ -148,6 +164,7 @@ internal class CardMaterials(
                 loaded[source] = image
             }
         }
+        currentCoroutineContext().ensureActive()
         images[node] = loaded
         return PreparedLayers(draw.layers, byArgument, noise(noiseSeed))
     }
@@ -173,17 +190,22 @@ internal class CardMaterials(
     private class Preparation(val draw: NodeDraw.Layers, val noiseSeed: UInt, val job: Job, val ready: StateFlow<PreparedLayers?>)
 }
 
-/** Holds one card's materials across its faces, loading their images in [scope] through [loadImage]. */
+/**
+ * Holds one card's materials across its faces, loading their images in [scope] through [loadImage].
+ *
+ * A card frees its images and noise once no copy of it is composed, unless [keepsPixelsWhenHidden] is set.
+ */
 class CardMaterialsSlot(
     private val gl: MaterialsGl,
     private val loadImage: suspend (ImageSource) -> Result<Bitmap>,
     private val scope: CoroutineScope,
+    val keepsPixelsWhenHidden: Boolean,
 ) {
     private var held: CardMaterials? = null
     private var drawsMaterials = false
 
     internal fun of(resolution: MaterialsResolution): CardMaterials =
-        held?.also { it.show(resolution) } ?: CardMaterials(resolution, gl, loadImage, scope).also { held = it }
+        held?.also { it.show(resolution) } ?: CardMaterials(resolution, gl, loadImage, keepsPixelsWhenHidden, scope).also { held = it }
 
     // Only a node that can draw layers needs GL; until the next resolution settles the card keeps its path.
     internal fun drawsMaterials(resolved: ResolvedMaterials?): Boolean {

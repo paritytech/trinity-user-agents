@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.worker
 
+import io.parity.truapi.MaterialsResolution
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
@@ -7,6 +8,9 @@ import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.JsEventDispatcher
 import kotlinx.coroutines.flow.Flow
+
+// The worker that drew the message owns the materials and closes them. A consumer only reads and reports.
+data class RenderedMessage(val widget: JsWidget, val materials: MaterialsResolution?)
 
 /**
  * A booted product worker that the chat surface drives: it delivers user messages, renders custom
@@ -21,7 +25,7 @@ interface ProductWorker : JsEventDispatcher {
         messageId: ChatMessageId,
         messageType: String,
         messageData: DataByteArray,
-    ): Flow<Result<JsWidget>>
+    ): Flow<Result<RenderedMessage>>
 
     /** Draws the card the product docked in the footer of [roomId]. */
     fun renderRoomFooter(roomId: ProductChatIdParameter, messageType: String, payload: DataByteArray): Flow<Result<JsWidget>>
