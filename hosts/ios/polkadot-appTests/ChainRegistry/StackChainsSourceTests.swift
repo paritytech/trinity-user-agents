@@ -59,7 +59,7 @@ struct StackChainsSourceTests {
         let source = Self.source(
             remoteConfig: remoteConfig,
             stackChains: [Self.stackPeople],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, paymentAsset: Self.heldPusd)]
         )
 
         let chains = try await source.chains()
@@ -76,7 +76,7 @@ struct StackChainsSourceTests {
         let source = Self.source(
             remoteConfig: remoteConfig,
             stackChains: [Self.stackPeople],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, paymentAsset: Self.heldPusd)]
         )
 
         let chains = try await source.chains()
@@ -94,6 +94,27 @@ struct StackChainsSourceTests {
             buyProviders: nil
         )
         #expect(chains.map(\.assets) == [[native, added]])
+    }
+
+    /// A build whose entry describes another network's token shows the token of the chain it runs on, so balances are
+    /// not off by a power of ten. A chain whose entry lists no native asset shows none, and reading its token must not
+    /// add one.
+    @Test
+    func theNativeAssetTakesTheTokenItsChainNames() async throws {
+        let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
+        let listed = Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
+        let remoteConfig = Self.remoteConfig(listing: [Self.people(assets: [ChainMock.makeRemoteAsset(), listed])])
+        let facts = ChainFacts(nativeToken: Token(symbol: "PAS", decimals: 12), paymentAsset: nil)
+        let source = Self.source(
+            remoteConfig: remoteConfig,
+            stackChains: [Self.stackPeople, bulletin],
+            chainFacts: [Self.stackPeople.chainId: facts, bulletin.chainId: facts]
+        )
+
+        let chains = try await source.chains()
+
+        let native = ChainMock.makeRemoteAsset(symbol: "PAS", precision: 12)
+        #expect(chains.map(\.assets) == [[native, listed], []])
     }
 
     /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's

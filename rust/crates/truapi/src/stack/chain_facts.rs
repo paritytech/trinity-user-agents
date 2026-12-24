@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::{StackServices, payment_asset_reads::IssuedPaymentAsset};
+use super::{StackServices, native_token::NativeToken, payment_asset_reads::IssuedPaymentAsset};
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
 	store::{Db, DbError},
@@ -15,7 +15,8 @@ const MAX_SYMBOL_BYTES: usize = 50;
 /// A token's symbol and the number of decimals of its amounts, as a host
 /// shows them.
 ///
-/// Its symbol is 1 to 50 bytes long and it has at most 38 decimals.
+/// Its symbol is 1 to 50 bytes long and it has at most 38 decimals, whether it
+/// was read from a chain or from the core database.
 #[derive(Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Token {
@@ -46,6 +47,10 @@ impl Token {
 #[derive(Default, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct ChainFacts {
+	/// The token the chain's balances are in, as its spec names it. `None`
+	/// until the core has read it, and when the spec names none within a
+	/// [`Token`]'s limits.
+	pub native_token: Option<Token>,
 	/// The stack's payment asset, on the chain that runs Coinage. `None` on the
 	/// others, and until the core has read it. The core reads it from the
 	/// chain that issues it, and does not check that this chain holds it.
@@ -77,6 +82,9 @@ impl StackServices {
 		db: &Db,
 	) -> Result<HashMap<String, ChainFacts>, DbError> {
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
+		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
+			facts.entry(chain_id).or_default().native_token = Some(token.into());
+		}
 		if let Some(issued) = IssuedPaymentAsset::of(self) &&
 			let Some(payment_asset) = issued.stored_facts(db).await?
 		{

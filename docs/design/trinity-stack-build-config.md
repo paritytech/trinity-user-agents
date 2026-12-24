@@ -107,7 +107,8 @@ The design has five parts:
   config that gives two roles the same id, since the apps would then keep two chains under one id.
 - `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment
   asset under on that chain. The core gives a native host the asset only when the map lists the chain that runs
-  Coinage, and it reads no other role.
+  Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it
+  to the payment asset.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 

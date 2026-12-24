@@ -21,6 +21,8 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
+	installation::{InstallationStatus},
+	reported_value::ReportedValue,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
@@ -717,6 +719,11 @@ impl NativeChatCallbacks for EventCallbacks {
 	}
 }
 
+/// The status of a phone that is the user's active installation.
+fn active_installation() -> Arc<ReportedValue<InstallationStatus>> {
+	Arc::new(ReportedValue::new(InstallationStatus::Active))
+}
+
 pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPlatform) {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let events = Arc::new(NativeEventBus::default());
@@ -724,6 +731,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 		callbacks: callbacks.clone(),
 		events: events.clone(),
 		storage_events: events.clone(),
+		installation_status: active_installation(),
 	};
 	(callbacks, events, platform)
 }
@@ -792,6 +800,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		// Every runtime opens its own database; the directory is left for the
 		// OS to clean so the fixture can stay a plain value.
 		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
+		installation_status: InstallationStatus::Active,
 		materials_enabled: false,
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
@@ -2896,13 +2905,13 @@ fn serve_chains(
 	})
 }
 
-/// The app lists the payment asset as its chains describe it only after the
-/// core has read it. Installing the stack callbacks starts that read for the
-/// services the app launched with. Once the core keeps what it read, it tells
-/// the app to take the chain facts again, and they describe the asset as the
-/// chains do.
+/// The app lists the payment asset and each chain's native token as the
+/// chains describe them only after the core has read them. Installing the
+/// stack callbacks starts those reads for the services the app launched with.
+/// Once the core keeps what it read, it tells the app to take the chain facts
+/// again, and they describe the asset and the token as the chains do.
 #[test]
-fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
+fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
 	let mut bundled =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
@@ -2957,6 +2966,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		}
 		.encode(),
 	);
+	asset_hub.spec_properties = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },
@@ -2970,9 +2980,11 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		runtime.set_stack_callbacks(Arc::new(ChainFactsWatcher { changes: told })),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
 	);
-	changes
-		.recv_timeout(std::time::Duration::from_secs(10))
-		.expect("the host is told to take the chain facts again");
+	for read in ["the payment asset", "Asset Hub's native token"] {
+		changes.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| {
+			panic!("the host is told to take the chain facts again after {read}")
+		});
+	}
 	let facts = services
 		.chain_facts(config.database_directory.clone())
 		.expect("the runtime's database reads");
@@ -2981,14 +2993,17 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	chains.join().expect("the scripted chains answer without panicking");
 
 	assert_eq!(
-		facts[&asset.chain_id].payment_asset,
-		Some(crate::stack::HeldAsset {
-			asset_id: asset.asset_id,
-			token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
-				.expect("pUSD is within a token's limits"),
-			pallet: "Assets".to_owned(),
-			key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
-		})
+		(&facts[&asset.issuer_chain_id].native_token, &facts[&asset.chain_id].payment_asset),
+		(
+			&crate::stack::Token::try_new("DOT".to_owned(), 10),
+			&Some(crate::stack::HeldAsset {
+				asset_id: asset.asset_id,
+				token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
+					.expect("pUSD is within a token's limits"),
+				pallet: "Assets".to_owned(),
+				key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
+			})
+		)
 	);
 }
 
@@ -4101,6 +4116,7 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 				}),
 				events: Arc::default(),
 				storage_events: Arc::default(),
+				installation_status: active_installation(),
 			};
 			let review = UserConfirmationReview::IdentityDisclosure(
 				crate::platform::IdentityDisclosureReview {

@@ -376,9 +376,9 @@ once and when such a host is told to restart. The host passes them to each runti
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_facts` gives what the core last read from
-those chains, such as the payment asset's symbol and decimals, as
+those chains, each one's native token and the payment asset, as
 [`src/stack/chain_facts.rs`](src/stack/chain_facts.rs) describes. The core reads
-the asset once per runtime, after the host installs its stack callbacks, and calls
+them once per runtime, after the host installs its stack callbacks, and calls
 `NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
@@ -443,11 +443,12 @@ missing or unwritable directory stops it from starting. Keep the directory out
 of device backups: it holds durable-transaction state that must not be restored
 onto another device. The required `HostRuntimeConfig.database_directory` sets
 it on iOS and Android, and `HostRuntime::<SigningHost>::set_core_db` on any other
-embedder. Such an embedder also sets the `InstallationIdProvider` whose id NFT
+embedder. Such an embedder also sets the `InstallationProvider` whose id NFT
 purse item keys are derived under with `set_installation_provider`, and the
 `EncryptedStorage` that keeps NFT receive key and deposited item secrets with
-`set_encrypted_storage`, then calls `start_core_services` once, which starts the durable engine and NFT purses over
-the database. `core_database_status()` reports the SQLite version, schema
+`set_encrypted_storage`, then awaits `start_core_services` once, which starts the durable engine and NFT purses over
+the database. The provider also says whether this installation is the user's active one. NFT recovery runs and product
+purse calls are served only while it is. `core_database_status()` reports the SQLite version, schema
 version and path. Web hosts do not compile the store.
 
 The database also holds the Pocket collection (`pocket_cards` module): the

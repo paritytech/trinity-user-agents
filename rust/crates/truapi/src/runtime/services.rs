@@ -41,7 +41,7 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
 	encrypted_storage::EncryptedStorage,
-	installation::InstallationIdProvider,
+	installation::InstallationProvider,
 	materials::Materials,
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
@@ -162,7 +162,7 @@ pub struct RuntimeServices {
 	holding_tracker: OnceLock<HoldingTracker>,
 	/// Provider of the installation id NFT purse item keys are derived under.
 	#[cfg(not(target_arch = "wasm32"))]
-	installation_provider: OnceLock<Arc<dyn InstallationIdProvider>>,
+	installation_provider: OnceLock<Arc<dyn InstallationProvider>>,
 	/// Host storage encrypted at rest, for secrets the core database must not
 	/// hold.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -657,13 +657,13 @@ impl RuntimeServices {
 	/// Install the provider of the installation id. Set-once; returns
 	/// whether this call installed it.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn install_installation_provider(&self, provider: Arc<dyn InstallationIdProvider>) -> bool {
+	pub fn install_installation_provider(&self, provider: Arc<dyn InstallationProvider>) -> bool {
 		self.installation_provider.set(provider).is_ok()
 	}
 
 	/// The provider of the installation id, once installed.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn installation_provider(&self) -> Option<Arc<dyn InstallationIdProvider>> {
+	pub fn installation_provider(&self) -> Option<Arc<dyn InstallationProvider>> {
 		self.installation_provider.get().cloned()
 	}
 
@@ -804,10 +804,11 @@ impl RuntimeServices {
 	/// Keep a statement `product` submitted, so its own subscriptions show it
 	/// before the Statement Store does.
 	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.insert(product.clone(), statement, current_unix_secs());
+		self.statement_cache.lock().expect("statement cache mutex poisoned").insert(
+			product.clone(),
+			statement,
+			current_unix_secs(),
+		);
 	}
 
 	/// The unexpired statements `product` submitted that match a Statement
@@ -818,10 +819,12 @@ impl RuntimeServices {
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.matching(product, kind, topics, current_unix_secs())
+		self.statement_cache.lock().expect("statement cache mutex poisoned").matching(
+			product,
+			kind,
+			topics,
+			current_unix_secs(),
+		)
 	}
 
 	/// Drop kept statements once a remote subscription reports them, whichever

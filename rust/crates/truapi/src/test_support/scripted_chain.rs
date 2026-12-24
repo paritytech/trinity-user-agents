@@ -27,7 +27,7 @@ use crate::{
 	time::ManualTimer,
 };
 
-type Responder = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+type Responder = Arc<dyn Fn(&[u8], &str) -> Vec<String> + Send + Sync>;
 
 /// One connection's response sender. The provider and the connection hold the
 /// same slot rather than a clone each, so dropping it through either ends that
@@ -74,6 +74,15 @@ impl ScriptedProvider {
 	where
 		F: Fn(&str) -> Vec<String> + Send + Sync + 'static,
 	{
+		Self::per_chain(move |_genesis_hash, request| respond(request))
+	}
+
+	/// Provider answering each request frame with every frame `respond`
+	/// returns for the genesis hash of the chain the request was sent to.
+	pub fn per_chain<F>(respond: F) -> Self
+	where
+		F: Fn(&[u8], &str) -> Vec<String> + Send + Sync + 'static,
+	{
 		let (tx, rx) = fut_mpsc::unbounded();
 		let first: Arc<SenderSlot> = Arc::new(Mutex::new(Some(tx)));
 		Self {
@@ -89,6 +98,8 @@ impl ScriptedProvider {
 
 struct ScriptedConnection {
 	respond: Responder,
+	/// The genesis hash of the chain the connection was opened for.
+	genesis_hash: Vec<u8>,
 	sent: Arc<Mutex<Vec<String>>>,
 	/// This connection's own sender, so an answer goes back on the socket that
 	/// asked rather than on whichever one connected first.
@@ -99,7 +110,7 @@ struct ScriptedConnection {
 impl JsonRpcConnection for ScriptedConnection {
 	fn send(&self, request: String) {
 		self.sent.lock().unwrap().push(request.clone());
-		let frames = (self.respond)(&request);
+		let frames = (self.respond)(&self.genesis_hash, &request);
 		if let Some(sender) = self.sender.lock().unwrap().as_ref() {
 			for frame in frames {
 				let _ = sender.unbounded_send(frame);
@@ -124,7 +135,7 @@ impl JsonRpcConnection for ScriptedConnection {
 impl RuntimeChainProvider for ScriptedProvider {
 	async fn connect(
 		&self,
-		_genesis_hash: Vec<u8>,
+		genesis_hash: Vec<u8>,
 	) -> Result<Arc<dyn JsonRpcConnection>, RuntimeFailure> {
 		self.connect_calls.fetch_add(1, Ordering::SeqCst);
 		// The first connection takes the channel built with the provider, so
@@ -132,6 +143,7 @@ impl RuntimeChainProvider for ScriptedProvider {
 		match self.receiver.lock().unwrap().take() {
 			Some(receiver) => Ok(Arc::new(ScriptedConnection {
 				respond: self.respond.clone(),
+				genesis_hash,
 				sent: self.sent.clone(),
 				sender: self.sender.clone(),
 				receiver: Mutex::new(Some(receiver)),
@@ -142,6 +154,7 @@ impl RuntimeChainProvider for ScriptedProvider {
 				self.later_senders.lock().unwrap().push(slot.clone());
 				Ok(Arc::new(ScriptedConnection {
 					respond: self.respond.clone(),
+					genesis_hash,
 					sent: self.sent.clone(),
 					sender: slot,
 					receiver: Mutex::new(Some(rx)),

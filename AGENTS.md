@@ -39,6 +39,10 @@ rust/crates/
                          and receive cheques over the statement store; recovery reads the
                          seed's installations through `installation_registry` and scans
                          keys with the generic `gap_scan`, which coinage can reuse; its
+                         `installation` module holds the installation's id and whether it is
+                         the user's active one, which NFT recovery and purse calls wait for,
+                         and its `device_transfer` module exports and applies the core data a
+                         host carries to the user's next phone; its
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;

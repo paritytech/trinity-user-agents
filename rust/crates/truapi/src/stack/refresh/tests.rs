@@ -1256,9 +1256,7 @@ fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 
 	std::assert_matches!(
 		read,
-		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
-			len: 0
-		}))),
+		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength { len: 0 }))),
 		"the empty suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1271,7 +1269,8 @@ fn a_people_suffix_that_is_missing_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(None);
 
 	std::assert_matches!(
-		read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
+		read,
+		Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
 		"the missing suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
