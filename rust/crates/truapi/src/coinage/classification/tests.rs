@@ -127,6 +127,10 @@ fn a_coin_takes_the_first_class_line_that_applies() {
 	wallet.register(mint(minting), "PENDING_SUCCESS", None);
 	assert_eq!(wallet.state(&minting).class, Class::Coin(CoinClass::Minting), "best-chain success settles nothing");
 
+	let received = wallet.coin(1, 0);
+	wallet.register(mint(received), "PENDING_SUCCESS", None);
+	assert_eq!(wallet.state(&received).class, Class::Coin(CoinClass::Available));
+
 	let void = wallet.allocate(AssetKind::Coin, 1);
 	wallet.register(mint(void), "FAILURE", Some("EXPIRED"));
 	assert_eq!(wallet.state(&void).class, Class::Coin(CoinClass::Void));

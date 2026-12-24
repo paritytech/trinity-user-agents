@@ -141,6 +141,7 @@ fn selection_fails_only_for_lack_of_value_or_tokens() {
 	let only_entries = SelectRequest { forms: Forms::EntriesOnly, ..request(Want::Amount(8)) };
 	allow(&db, 0);
 	assert_eq!(select_on(&db, only_entries, &chain_params()), Err(SelectError::NoUnloadToken));
+	assert!(select_on(&db, request(Want::Amount(2)), &chain_params()).is_ok(), "a coin covers it");
 	allow(&db, 1);
 	assert!(select_on(&db, only_entries, &chain_params()).is_ok());
 }
