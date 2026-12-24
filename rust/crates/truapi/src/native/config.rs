@@ -244,9 +244,9 @@ impl StackServices {
 	/// wrote for this build's config, gives the address prefixes and whatever
 	/// the core has not stored. An imported stack takes nothing from that file:
 	/// [`BundledStack::import_stack`] stored the same facts for it. Facts the
-	/// core read from before a chain restarted from genesis
-	/// or its stack started a new generation count as not stored. A chain that
-	/// none of these covers has no entry.
+	/// core read from before a chain restarted from genesis or its stack started
+	/// a new generation count as not stored. A chain that none of these covers
+	/// has no entry.
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///

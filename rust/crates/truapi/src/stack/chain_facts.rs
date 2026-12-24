@@ -1,5 +1,5 @@
-//! What a stack's chains say of themselves, as the core read it from them or
-//! as the build ships it, for a host's own features.
+//! What a stack's chains say of themselves, as a running core or the stack's
+//! import read it from them or as the build ships it, for a host's own features.
 
 use std::collections::HashMap;
 

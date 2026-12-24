@@ -219,7 +219,6 @@ pub enum StackImport {
 /// The copy an import settled on, before it stores anything.
 struct FoundStack {
 	stack_id: String,
-	source: StackSource,
 	/// The record to store, when the import fetched the copy.
 	fetched: Option<(Vec<u8>, ReplaceCheck)>,
 	prompt: StackImportPrompt,
@@ -291,8 +290,8 @@ impl BuildConfig {
 		spawner: Spawner,
 	) -> Result<StackImportPrompt, StackImportError> {
 		let timer = &RealTimer;
-		let found = self.find(bundled, pointer, db, fetcher, timer).await?;
-		let services = found.source.launch_services()?;
+		let (found, source) = self.find(bundled, pointer, db, fetcher, timer).await?;
+		let services = source.launch_services()?;
 		let stored = BundledChainFacts::stored(db, &services)
 			.await
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
@@ -321,13 +320,12 @@ impl BuildConfig {
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
 	) -> Result<StackImportPrompt, StackImportError> {
-		self.find(bundled, pointer, records, fetcher, timer)
-			.await?
-			.store(records, timer)
-			.await
+		let (found, _) = self.find(bundled, pointer, records, fetcher, timer).await?;
+		found.store(records, timer).await
 	}
 
-	/// The copy of the stack at `pointer` that [`Self::import`] settles on.
+	/// The copy of the stack at `pointer` that [`Self::import`] settles on, with
+	/// the stack it describes.
 	async fn find(
 		&self,
 		bundled: &[u8],
@@ -335,7 +333,7 @@ impl BuildConfig {
 		records: &dyn StackRecords,
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
-	) -> Result<FoundStack, StackImportError> {
+	) -> Result<(FoundStack, StackSource), StackImportError> {
 		let bundled = Stack::bundled(self.pointer(), bundled, self.reserved_values())
 			.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
 		let policy = self.reserved_values().for_imports();
@@ -367,7 +365,7 @@ impl BuildConfig {
 		};
 		refuse_unoffered(&source)?;
 		let prompt = StackImportPrompt::new(&pointer, source.descriptor(), &bundled.tld);
-		Ok(FoundStack { stack_id, source, fetched, prompt })
+		Ok((FoundStack { stack_id, fetched, prompt }, source))
 	}
 
 	/// Opens the stack a host runs in this build, imported or the build's own.

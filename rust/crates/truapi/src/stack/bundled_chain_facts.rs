@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// How often [`BundledChainFacts::read_from_nodes`] tries a chain that lists
-/// fewer nodes.
+/// fewer nodes and does not answer.
 const MIN_ATTEMPTS: usize = 3;
 
 /// What a stack's chains say of themselves, as a host build ships it for its
@@ -102,7 +102,7 @@ pub enum ChainFactsReadError {
 }
 
 impl ChainFactsReadError {
-	/// Whether reading again cannot help.
+	/// Whether reading the same node again cannot help.
 	pub fn is_permanent(&self) -> bool {
 		matches!(self, Self::PaymentAsset(cause) if cause.is_permanent())
 	}
@@ -130,10 +130,12 @@ impl BundledChainFacts {
 	/// Starts at a random node of each chain, so the hosts on a stack spread
 	/// over them. A chain whose node fails is read from its next one, while the
 	/// others keep what they have. It fails once each of its nodes was tried,
-	/// and three times when it lists fewer, or after `limit`. Dropping the
-	/// future stops the read.
+	/// and three times when it lists fewer and does not answer, or after
+	/// `limit`. Dropping the future stops the read; a connection being opened
+	/// then ends by itself.
 	///
-	/// Fails if a chain or the payment asset cannot be read. Leaves out a token
+	/// Fails if a chain or the payment asset cannot be read, permanently only
+	/// when every node gave a permanent failure. Leaves out a token
 	/// the chain's spec does not name and an address prefix its runtime does not
 	/// declare.
 	///
@@ -275,8 +277,9 @@ const STORE_FACTS: &str = r#"
 
 /// What `chain` says of itself, and of the asset `issued` when it issues it.
 ///
-/// Reads over what `connect` gives for each attempt, until one succeeds or
-/// trying again cannot help.
+/// Reads over what `connect` gives for each attempt. A node that still syncs
+/// lacks an asset the others have, so a permanent failure holds only once every
+/// node gave one.
 async fn read_with_retries(
 	chain: &HostChain,
 	issued: Option<&IssuedPaymentAsset>,
@@ -284,6 +287,7 @@ async fn read_with_retries(
 ) -> Result<(BundledChain, Option<BundledPaymentAsset>), ChainFactsReadError> {
 	let issued = issued.filter(|issued| issued.asset().issuer_chain_id == chain.chain_id);
 	let mut attempt = 0;
+	let mut passing_failure = None;
 	loop {
 		let runtime = connect(chain, attempt).checking_genesis(Arc::new(NobodyToTell));
 		let read = async {
@@ -298,12 +302,23 @@ async fn read_with_retries(
 			};
 			Ok::<_, ChainFactsReadError>((facts, asset))
 		};
+		let error = match read.await {
+			Ok(read) => return Ok(read),
+			Err(error) => error,
+		};
 		attempt += 1;
-		match read.await {
-			Err(error) if attempt < chain.rpc.len().max(MIN_ATTEMPTS) && !error.is_permanent() => {
-				tracing::warn!("reading a chain of the stack again: {error}");
-			},
-			read => return read,
+		let nodes = chain.rpc.len();
+		let attempts = if error.is_permanent() { nodes } else { nodes.max(MIN_ATTEMPTS) };
+		if attempt >= attempts {
+			return Err(if error.is_permanent() {
+				passing_failure.unwrap_or(error)
+			} else {
+				error
+			});
+		}
+		tracing::warn!("reading a chain of the stack again: {error}");
+		if !error.is_permanent() {
+			passing_failure = Some(error);
 		}
 	}
 }

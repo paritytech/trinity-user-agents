@@ -170,23 +170,67 @@ fn only_a_chain_whose_node_failed_is_read_again() {
 	);
 }
 
-/// Every node of the chain says the same of an asset the chain does not have,
-/// so asking the next one only keeps the person waiting.
-#[test]
-fn an_asset_its_chain_lacks_is_not_read_again() {
+/// `nightly` with `count` nodes listed for each chain.
+fn with_node_count(count: usize) -> StackServices {
 	let mut services = fixtures::nightly("0xkey:first");
-	services.payment_asset.as_mut().expect("nightly pays in pUSD").id += 1;
-	let last_attempt = Mutex::new(0);
-	let provider = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	for chain in &mut services.chains {
+		chain.rpc = vec!["wss://node.example".to_owned(); count];
+	}
+	services
+}
 
-	let error = read_over(&services, |_, attempt| {
-		*last_attempt.lock().unwrap() = attempt;
-		provider.clone()
-	})
-	.expect_err("Asset Hub holds no such asset");
+/// A stack can list many nodes with most of them down, and the import works as
+/// long as one does.
+#[test]
+fn every_node_of_a_chain_is_tried() {
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
 
-	assert!(error.starts_with("the payment asset cannot be read: "), "{error}");
-	assert_eq!(last_attempt.into_inner().unwrap(), 0);
+	let read =
+		read_over(
+			&with_node_count(5),
+			|_, attempt| {
+				if attempt < 4 { people_down.clone() } else { up.clone() }
+			},
+		);
+
+	assert!(read.is_ok(), "the fifth node answers: {read:?}");
+}
+
+/// A node that still syncs has not reached the block that made the asset, and
+/// a down one says nothing of it. So the stack is at fault only when all its
+/// nodes lack the asset, and then a person is not kept waiting for more reads.
+#[test]
+fn an_asset_is_missing_only_when_every_node_lacks_it() {
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let asset_hub_down = Arc::new(ScriptedProvider::per_chain(move |genesis_hash, request| {
+		let id = serde_json::from_str::<Value>(request).expect("a JSON-RPC request")["id"].clone();
+		assert_eq!(genesis_hash, fixtures::ASSET_HUB);
+		let error = json!({ "code": -32000, "message": "down" });
+		vec![json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()]
+	}));
+	let read_missing = |down_at: Option<usize>| {
+		let mut services = with_node_count(2);
+		services.payment_asset.as_mut().expect("nightly pays in pUSD").id += 1;
+		let attempts = Mutex::new(0);
+		let connect = |chain: &HostChain, attempt| {
+			let is_asset_hub = chain.role == "AssetHub";
+			*attempts.lock().unwrap() += usize::from(is_asset_hub);
+			let is_down = is_asset_hub && down_at == Some(attempt);
+			let node = if is_down { asset_hub_down.clone() } else { up.clone() };
+			ChainRuntime::new(node, Spawner::for_test())
+		};
+		let read = BundledChainFacts::read(
+			"0xkey".to_owned(),
+			&services,
+			Duration::from_secs(60),
+			connect,
+		);
+		let is_permanent = block_on(read).expect_err("no node has the asset").is_permanent();
+		(is_permanent, attempts.into_inner().unwrap())
+	};
+
+	assert_eq!([None, Some(0)].map(read_missing), [(true, 2), (false, 2)]);
 }
 
 /// What the refresh job writes is what a build parses. The file names the

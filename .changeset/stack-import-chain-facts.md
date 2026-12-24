@@ -15,5 +15,5 @@ again.
 Importing a stack again reads its chains only if the descriptor was fetched again or the saved facts are missing. The
 browser's `importStack` works as before.
 
-`truapi-host stack chain-facts` starts at a random node of each chain, and reads only
-a chain whose node failed again, from its next node.
+`truapi-host stack chain-facts` starts at a random node of each chain. When a node fails,
+it reads only that chain again, from its next node.

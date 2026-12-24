@@ -375,17 +375,18 @@ native only.
 
 No runtime exists yet, so the core dials the RPC nodes the descriptor lists
 itself. This happens before the person confirms the prompt. The stack's nodes
-see the device's address, as the descriptor's server does, and a descriptor can
-have the device dial `ws` nodes on private addresses.
+see the device's address, as the descriptor's server does. A descriptor can
+have the device dial `ws` nodes on private addresses, and a node can redirect it
+to any address.
 
 Each chain starts at a random node. When a node fails, that chain is read from
 its next one, and the others keep what they have read. A node also fails when it
 sends nothing for 30 seconds. If a chain cannot be read from any of its nodes,
-or not within 60 seconds, the import fails with `Unreachable`, whose `reason` says what went wrong,
-and trying again later may work. If the chain that issues the payment asset
-answers but does not have it, the import fails with `Refused`. It does not finish without the
-missing facts, because the app would then start without a wallet and nothing would
-say why.
+or not within 60 seconds, the import fails with `Unreachable`, whose `reason`
+says what went wrong, and trying again later may work. If every node of the
+chain that issues the payment asset answers and none has it, the import fails
+with `Refused`. It does not finish without the missing facts, because the app
+would then start without a wallet and nothing would say why.
 
 The facts are stored before the descriptor, so a first import that fails or is
 interrupted leaves no stack that starts without them.
@@ -518,13 +519,11 @@ those chains, each one's native token and the payment asset
 ([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). What it has not read
 comes from the file a build can ship beside its copy of the stack
 ([`src/stack/bundled_chain_facts.rs`](src/stack/bundled_chain_facts.rs)), which
-is also the only source of each chain's address prefix. An imported stack takes
-nothing from that file, and its
-[import](#reading-the-chains-during-a-native-import) stored the same facts
-instead. The core reads the tokens and the
-payment asset once per runtime, after the host installs its stack callbacks, and
-calls `NativeStackCallbacks::chain_facts_changed` when a read changes those
-facts.
+also gives each chain's address prefix. An imported stack takes nothing from
+that file, and its [import](#reading-the-chains-during-a-native-import) stored
+the same facts instead. The core reads the tokens and the payment asset once per
+runtime, after the host installs its stack callbacks, and calls
+`NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.
