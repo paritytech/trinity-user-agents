@@ -141,17 +141,12 @@ pub fn datastore_key(entropy: &[u8]) -> Result<(CoinSecret, [u8; 32]), InvalidEn
 pub struct RegistryKey([u8; 32]);
 
 impl RegistryKey {
-	/// The key of the seed whose `//datastore` secret is `datastore`.
-	pub fn of(datastore: &CoinSecret) -> Option<Self> {
-		let secret = schnorrkel::SecretKey::from_bytes(&datastore.0).ok()?;
-		Some(Self::from_ed25519_secret(&secret.to_ed25519_bytes()))
-	}
-
-	/// `BLAKE2b-256("encryption", key = secret)`, where `secret` is the
-	/// `//datastore` sr25519 secret in its ed25519-compatible form: the scalar
-	/// times 8, then the nonce half.
-	pub fn from_ed25519_secret(secret: &[u8; 64]) -> Self {
-		Self(keyed_hash(secret, b"encryption"))
+	/// The key of the seed whose `//datastore` secret is `datastore`:
+	/// `BLAKE2b-256("encryption", key = secret)`, over the secret as
+	/// [`CoinSecret`] holds it. The ed25519 form, whose scalar is multiplied
+	/// by 8, gives another key.
+	pub fn of(datastore: &CoinSecret) -> Self {
+		Self(keyed_hash(&datastore.0, b"encryption"))
 	}
 
 	/// `installation` sealed for the registry: `nonce(12) ‖ ciphertext(32) ‖
