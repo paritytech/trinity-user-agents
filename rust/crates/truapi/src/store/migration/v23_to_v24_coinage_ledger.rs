@@ -29,11 +29,13 @@ pub fn create_coinage_ledger() -> M<'static> {
 			subject BLOB PRIMARY KEY,
 			observed BLOB NOT NULL,
 			value BLOB,
-			included_at INTEGER
+			included_at INTEGER,
+			first_seen BLOB
 		) STRICT;
 		CREATE TABLE coinage_mark (
 			asset BLOB PRIMARY KEY,
-			committed INTEGER NOT NULL
+			committed INTEGER NOT NULL,
+			claimed_at INTEGER
 		) STRICT;
 		CREATE TABLE coinage_peer_secret (
 			account BLOB PRIMARY KEY,

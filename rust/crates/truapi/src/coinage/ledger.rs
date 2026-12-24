@@ -5,20 +5,36 @@
 //! computes it from a [`Snapshot`]. Every write takes the caller's store
 //! transaction, so it commits with whatever else the caller writes.
 
+mod disclosure_marks;
+mod observations;
+mod queries;
+
+pub use disclosure_marks::{
+	Mark, commit_disclosed, mark, mark_disclosed, record_final_claims, release_disclosed,
+	uncommitted,
+};
+pub use observations::{
+	CoinOnChain, CoinRead, EntryOnChain, EntryRead, Facts, FirstSeen, Observation, Observed, Read,
+	Subject, TokenId, observe,
+};
+
 use core::time::Duration;
 use std::collections::{BTreeMap, HashMap};
 
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, OptionalExtension, Transaction, named_params, types::Type};
+use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
+use self::{
+	disclosure_marks::{Disclosure, all_disclosures},
+	observations::{all_observations, record_first_read},
+	queries::{conversion_error, decode, read_setting, rows, write_setting},
+};
 use super::{
 	Exponent, HeldBackSpend, PrivacyPolicy, PurseId, ReadyRule, RecycleAge,
 	operation::{self, OpKey, OperationRecord},
 	registration::{self, Registrations},
 };
-use crate::{
-	installation::InstallationId, runtime::personhood::PersonhoodCollection, store::DbError,
-};
+use crate::{installation::InstallationId, store::DbError};
 
 /// One holding the layer tracks, named by its derivation indices, never by
 /// its account or member key (C1 invariant 6).
@@ -117,7 +133,7 @@ pub struct PurseRecord {
 	pub state: PurseState,
 }
 
-/// A finalized block: its number and hash.
+/// A block: its number and hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 #[derive(uniffi::Record)]
 pub struct BlockRef {
@@ -125,191 +141,6 @@ pub struct BlockRef {
 	pub number: u32,
 	/// The block's hash.
 	pub hash: [u8; 32],
-}
-
-/// One unload-token identity: a slot of the allowance that a personhood
-/// collection has in a period (D1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
-pub struct TokenId {
-	/// The collection whose key signs for the token.
-	pub collection: PersonhoodCollection,
-	/// The period.
-	pub period: u32,
-	/// The slot, that is the counter value, within the period.
-	pub slot: u32,
-}
-
-/// What F1 read, all at one block.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Facts {
-	/// The block every read was made at.
-	pub at: BlockRef,
-	/// The reads.
-	pub reads: Vec<(Subject, Read)>,
-}
-
-/// What a read is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
-pub enum Subject {
-	/// A coin or an entry.
-	Asset(Asset),
-	/// An unload-token identity.
-	Token(TokenId),
-	/// The free unload tokens the user's collection may spend in one period.
-	UnloadAllowance,
-}
-
-/// The outcome of one read.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum Read {
-	/// The read did not return (invariant 6).
-	Failed,
-	/// A coin's account.
-	Coin {
-		/// The coin in the account; none when the account is empty.
-		now: Option<CoinOnChain>,
-		/// For an exported coin, the transaction that emptied its account.
-		emptied_by: Option<Emptied>,
-	},
-	/// An entry's ring membership; none when its key is in no ring.
-	Entry(Option<EntryOnChain>),
-	/// Whether the chain records the token as consumed.
-	Token {
-		/// It does.
-		consumed: bool,
-	},
-	/// The free unload tokens of one period.
-	UnloadAllowance(u32),
-}
-
-impl Read {
-	/// Whether this is an entry whose key its ring's root includes.
-	fn shows_included_key(&self, page_size: u32) -> bool {
-		matches!(self, Self::Entry(Some(entry)) if entry.key_included(page_size))
-	}
-}
-
-/// The transaction that emptied an exported coin's account, as F1 found it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct Emptied {
-	/// Its hash.
-	pub by: [u8; 32],
-	/// Whether the block that included it was finalized at the read.
-	pub stable: bool,
-}
-
-/// A coin as the chain shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct CoinOnChain {
-	/// Its exponent.
-	pub exponent: Exponent,
-	/// Its age.
-	pub age: u32,
-	/// When its lock after a failed dispatch ends, in Unix seconds.
-	pub locked_until: Option<u64>,
-}
-
-/// An entry's place in its ring, as the chain shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct EntryOnChain {
-	/// The ring's index.
-	pub ring: u32,
-	/// The ring's current revision.
-	pub revision: u32,
-	/// The page of the ring the entry's key is on.
-	pub page: u32,
-	/// The key's position within that page.
-	pub position: u32,
-	/// How many members the ring has.
-	pub members: u32,
-	/// How many members the ring's root includes.
-	pub included: u32,
-	/// Whether the ring accepts no more members.
-	pub closed: bool,
-	/// When the ring expires, in Unix seconds, once it is closed.
-	pub expires_at: Option<u64>,
-	/// When the entry's alias lock ends, in Unix seconds.
-	pub locked_until: Option<u64>,
-	/// How many aliases an unload has marked in the ring; none when the
-	/// runtime keeps no such count, or the read failed.
-	pub unloaded: Option<u32>,
-}
-
-impl EntryOnChain {
-	/// Whether the ring's root includes the entry's key: the included count
-	/// passes the key's place in the whole ring, not just in its page
-	/// (B1 invariant 4).
-	pub fn key_included(&self, page_size: u32) -> bool {
-		let place = u64::from(self.page) * u64::from(page_size) + u64::from(self.position);
-		u64::from(self.included) > place
-	}
-}
-
-/// Whether the chain has reported on a subject: B1's third axis.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum Observed {
-	/// It never has.
-	Never,
-	/// It last reported at this block.
-	At(BlockRef),
-	/// Reads have failed since it last reported, at this block.
-	FailedSince(BlockRef),
-}
-
-/// What the ledger stores about a subject's chain state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Observation {
-	/// Whether, and when, the chain reported.
-	pub observed: Observed,
-	/// The last value the chain reported; never a failed read.
-	pub value: Option<Read>,
-	/// For an entry, when its key was first seen included in its ring's
-	/// root, in Unix seconds.
-	pub included_at: Option<u64>,
-}
-
-impl Observation {
-	/// The observation of a subject the chain has not reported on.
-	fn unobserved() -> Self {
-		Self { observed: Observed::Never, value: None, included_at: None }
-	}
-
-	/// This observation after `read` was made at `block`.
-	fn with_read(self, read: &Read, block: BlockRef, now: u64, page_size: u32) -> Self {
-		if *read == Read::Failed {
-			return self.with_failed_read();
-		}
-		Self {
-			observed: Observed::At(block),
-			value: Some(read.clone()),
-			included_at: self.included_at.or(read.shows_included_key(page_size).then_some(now)),
-		}
-	}
-
-	/// This observation after a read failed: the stored value stays.
-	fn with_failed_read(self) -> Self {
-		let observed = match self.observed {
-			Observed::Never => Observed::Never,
-			Observed::At(block) | Observed::FailedSince(block) => Observed::FailedSince(block),
-		};
-		Self { observed, ..self }
-	}
-
-	fn is_newer_than(&self, block: BlockRef) -> bool {
-		match self.observed {
-			Observed::Never => false,
-			Observed::At(stored) | Observed::FailedSince(stored) => block.number < stored.number,
-		}
-	}
-}
-
-/// A disclosure mark's phase (invariant 2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-	/// Written when an export reserved the asset; deleted at start.
-	Uncommitted,
-	/// Written once the secret is durable; never deleted.
-	Committed,
 }
 
 /// How far a reconstruction has scanned one installation. `resume` is F4's
@@ -352,7 +183,7 @@ pub struct Snapshot {
 	purses: BTreeMap<PurseId, PurseRecord>,
 	assets: BTreeMap<Asset, AssetRecord>,
 	observations: HashMap<Subject, Observation>,
-	marks: HashMap<Asset, Mark>,
+	disclosures: HashMap<Asset, Disclosure>,
 	policy: PrivacyPolicy,
 	installations: Vec<(InstallationId, ScanProgress)>,
 	current_installation: Option<InstallationId>,
@@ -423,7 +254,13 @@ impl Snapshot {
 
 	/// The asset's disclosure mark.
 	pub fn mark(&self, asset: &Asset) -> Option<Mark> {
-		self.marks.get(asset).copied()
+		self.disclosures.get(asset).map(|disclosure| disclosure.mark)
+	}
+
+	/// When the claim of a handed-out coin became final, in Unix seconds;
+	/// none while it is not.
+	pub fn claimed_at(&self, coin: &Asset) -> Option<u64> {
+		self.disclosures.get(coin)?.claimed_at
 	}
 
 	/// The stored privacy policy.
@@ -499,19 +336,6 @@ fn load(read: &Connection) -> Result<Snapshot, DbError> {
 		.into_iter()
 		.map(|record| (record.asset, record))
 		.collect();
-	let observations = rows(
-		read,
-		"SELECT subject, observed, value, included_at FROM coinage_observation",
-		|row| Ok((decode::<Subject>(row, 0)?, observation_columns(row, 1)?)),
-	)?
-	.into_iter()
-	.collect();
-	let marks = rows(read, "SELECT asset, committed FROM coinage_mark", |row| {
-		let mark = if row.get::<_, bool>(1)? { Mark::Committed } else { Mark::Uncommitted };
-		Ok((decode::<Asset>(row, 0)?, mark))
-	})?
-	.into_iter()
-	.collect();
 	let installations = rows(
 		read,
 		"SELECT id, progress, current FROM coinage_installation ORDER BY learned",
@@ -519,25 +343,17 @@ fn load(read: &Connection) -> Result<Snapshot, DbError> {
 	)?;
 	let current_installation = installations.iter().find(|(_, _, current)| *current).map(|(id, _, _)| *id);
 	let policy = read_policy(read)?;
-	let minted_at: Option<Vec<u8>> = read
-		.query_row(
-			"SELECT value FROM coinage_setting WHERE name = :name",
-			named_params! { ":name": MINTED_AT },
-			|row| row.get(0),
-		)
-		.optional()?;
-	let minted_at = minted_at.map(|bytes| decode_bytes::<u64>(&bytes, 0)).transpose()?;
 	let operations = operation::all(read)?.into_iter().map(|record| (record.key.clone(), record)).collect();
 	let registrations = registration::load(read)?;
 	Ok(Snapshot {
 		purses,
 		assets,
-		observations,
-		marks,
+		observations: all_observations(read)?,
+		disclosures: all_disclosures(read)?,
 		policy,
 		installations: installations.into_iter().map(|(id, progress, _)| (id, progress)).collect(),
 		current_installation,
-		minted_at,
+		minted_at: read_setting(read, MINTED_AT)?,
 		operations,
 		registrations,
 	})
@@ -660,27 +476,8 @@ pub fn adopt(
 ) -> Result<(), DbError> {
 	for (record, read) in found {
 		if insert_if_unknown(tx, record)? {
-			let observation = Observation::unobserved().with_read(read, block, now, page_size);
-			write_observation(tx, &Subject::Asset(record.asset), &observation)?;
+			record_first_read(tx, record.asset, read, block, now, page_size)?;
 		}
-	}
-	Ok(())
-}
-
-/// Stores what F1 read at `facts.at`. A value read at a block not older than
-/// the stored one replaces it; a failed read, or one at an older block,
-/// leaves the stored value and marks the subject *read failed since* its
-/// block (invariant 6). The first time an entry's key is seen included in its
-/// ring's root, its inclusion instant becomes `now`.
-pub fn observe(tx: &Transaction<'_>, facts: &Facts, now: u64, page_size: u32) -> Result<(), DbError> {
-	for (subject, read) in &facts.reads {
-		let stored = read_observation(tx, subject)?;
-		let observation = if stored.is_newer_than(facts.at) {
-			stored.with_failed_read()
-		} else {
-			stored.with_read(read, facts.at, now, page_size)
-		};
-		write_observation(tx, subject, &observation)?;
 	}
 	Ok(())
 }
@@ -725,58 +522,12 @@ pub fn forget_secrets(tx: &Transaction<'_>, accounts: &[[u8; 32]]) -> Result<(),
 	Ok(())
 }
 
-/// Writes uncommitted disclosure marks, or returns the first asset that is
-/// already marked or held as an input (C1); nothing is written then. For a
-/// coin an export hands out as it is, which no registration holds, this is
-/// what keeps another operation from selecting it (invariant 2).
-pub fn mark_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<Result<(), Asset>, DbError> {
-	for asset in assets {
-		if mark(tx, asset)?.is_some() || registration::held(tx, asset)? {
-			return Ok(Err(*asset));
-		}
-	}
-	for asset in assets {
-		tx.execute(
-			"INSERT INTO coinage_mark (asset, committed) VALUES (:asset, 0)",
-			named_params! { ":asset": asset.encode() },
-		)?;
-	}
-	Ok(Ok(()))
-}
-
-/// Makes disclosure marks committed.
-pub fn commit_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
-	for asset in assets {
-		tx.execute(
-			"UPDATE coinage_mark SET committed = 1 WHERE asset = :asset",
-			named_params! { ":asset": asset.encode() },
-		)?;
-	}
-	Ok(())
-}
-
-/// Deletes uncommitted disclosure marks; committed ones stay.
-pub fn release_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
-	for asset in assets {
-		tx.execute(
-			"DELETE FROM coinage_mark WHERE asset = :asset AND committed = 0",
-			named_params! { ":asset": asset.encode() },
-		)?;
-	}
-	Ok(())
-}
-
-/// Every asset with an uncommitted disclosure mark.
-pub fn uncommitted(conn: &Connection) -> Result<Vec<Asset>, DbError> {
-	rows(conn, "SELECT asset FROM coinage_mark WHERE committed = 0", |row| decode::<Asset>(row, 0))
-}
-
 /// The installation the layer allocates into.
 pub fn current_installation(conn: &Connection) -> Result<Option<InstallationId>, DbError> {
-	let bytes: Option<Vec<u8>> = conn
-		.query_row("SELECT id FROM coinage_installation WHERE current = 1", [], |row| row.get(0))
+	let id = conn
+		.query_row("SELECT id FROM coinage_installation WHERE current = 1", [], |row| decode(row, 0))
 		.optional()?;
-	bytes.map(|bytes| decode_bytes(&bytes, 0)).transpose().map_err(DbError::from)
+	Ok(id)
 }
 
 /// Records a fresh installation as current, minted at `now`, stores the
@@ -801,7 +552,7 @@ pub fn mint_installation(
 		named_params! { ":id": id.encode(), ":progress": ScanProgress::default().encode() },
 	)?;
 	set_policy(tx, policy)?;
-	write_setting(tx, MINTED_AT, &now.encode())?;
+	write_setting(tx, MINTED_AT, &now)?;
 	let main = PurseRecord { id: PurseId::MAIN, name: String::new(), created: now, tag: Vec::new(), state: PurseState::Open };
 	for purse in purses.into_iter().chain([main]) {
 		if read_purse(tx, purse.id)?.is_none() {
@@ -836,23 +587,13 @@ pub fn record_scan(tx: &Transaction<'_>, installation: InstallationId, progress:
 /// Replaces the stored policy. Nothing else stored changes with it
 /// (invariant 1).
 pub fn set_policy(tx: &Transaction<'_>, policy: &PrivacyPolicy) -> Result<(), DbError> {
-	write_setting(tx, POLICY, &StoredPolicy::from(policy).encode())
+	write_setting(tx, POLICY, &StoredPolicy::from(policy))
 }
 
 /// The next id for one of the layer's own operations (F2 invariant 3).
 pub fn next_operation_id(tx: &Transaction<'_>) -> Result<[u8; 32], DbError> {
-	let stored: Option<Vec<u8>> = tx
-		.query_row(
-			"SELECT value FROM coinage_setting WHERE name = :name",
-			named_params! { ":name": OWN_OPERATIONS },
-			|row| row.get(0),
-		)
-		.optional()?;
-	let counter = match stored {
-		Some(bytes) => decode_bytes::<u64>(&bytes, 0)? + 1,
-		None => 0,
-	};
-	write_setting(tx, OWN_OPERATIONS, &counter.encode())?;
+	let counter = read_setting(tx, OWN_OPERATIONS)?.map_or(0, |last: u64| last + 1);
+	write_setting(tx, OWN_OPERATIONS, &counter)?;
 	let mut id = [0u8; 32];
 	id[..8].copy_from_slice(&counter.to_le_bytes());
 	Ok(id)
@@ -954,37 +695,19 @@ impl From<StoredPolicy> for PrivacyPolicy {
 
 /// The stored policy; the *Fastest* preset until an installation stores one.
 fn read_policy(conn: &Connection) -> Result<PrivacyPolicy, DbError> {
-	let stored: Option<Vec<u8>> = conn
-		.query_row(
-			"SELECT value FROM coinage_setting WHERE name = :name",
-			named_params! { ":name": POLICY },
-			|row| row.get(0),
-		)
-		.optional()?;
-	match stored {
-		Some(bytes) => Ok(decode_bytes::<StoredPolicy>(&bytes, 0)?.into()),
-		None => Ok(PrivacyPolicy::fastest()),
-	}
-}
-
-fn write_setting(tx: &Transaction<'_>, name: &str, value: &[u8]) -> Result<(), DbError> {
-	tx.execute(
-		"INSERT INTO coinage_setting (name, value) VALUES (:name, :value)
-		 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
-		named_params! { ":name": name, ":value": value },
-	)?;
-	Ok(())
+	let stored: Option<StoredPolicy> = read_setting(conn, POLICY)?;
+	Ok(stored.map_or_else(PrivacyPolicy::fastest, PrivacyPolicy::from))
 }
 
 fn read_purse(conn: &Connection, id: PurseId) -> Result<Option<PurseRecord>, DbError> {
-	let bytes: Option<Vec<u8>> = conn
+	let purse = conn
 		.query_row(
 			"SELECT record FROM coinage_purse WHERE id = :id",
 			named_params! { ":id": id.0 },
-			|row| row.get(0),
+			|row| decode(row, 0),
 		)
 		.optional()?;
-	Ok(bytes.map(|bytes| decode_bytes(&bytes, 0)).transpose()?)
+	Ok(purse)
 }
 
 fn write_purse(tx: &Transaction<'_>, purse: &PurseRecord) -> Result<(), DbError> {
@@ -1025,88 +748,6 @@ fn insert_if_unknown(tx: &Transaction<'_>, record: &AssetRecord) -> Result<bool,
 		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
 	)?;
 	Ok(inserted > 0)
-}
-
-/// The asset's disclosure mark, as committed now.
-pub fn mark(conn: &Connection, asset: &Asset) -> Result<Option<Mark>, DbError> {
-	let committed: Option<bool> = conn
-		.query_row(
-			"SELECT committed FROM coinage_mark WHERE asset = :asset",
-			named_params! { ":asset": asset.encode() },
-			|row| row.get(0),
-		)
-		.optional()?;
-	Ok(committed.map(|committed| if committed { Mark::Committed } else { Mark::Uncommitted }))
-}
-
-fn read_observation(conn: &Connection, subject: &Subject) -> Result<Observation, DbError> {
-	let stored = conn
-		.query_row(
-			"SELECT observed, value, included_at FROM coinage_observation WHERE subject = :subject",
-			named_params! { ":subject": subject.encode() },
-			|row| observation_columns(row, 0),
-		)
-		.optional()?;
-	Ok(stored.unwrap_or_else(Observation::unobserved))
-}
-
-fn write_observation(
-	tx: &Transaction<'_>,
-	subject: &Subject,
-	observation: &Observation,
-) -> Result<(), DbError> {
-	tx.execute(
-		"INSERT INTO coinage_observation (subject, observed, value, included_at)
-		 VALUES (:subject, :observed, :value, :included_at)
-		 ON CONFLICT (subject) DO UPDATE SET
-		 observed = excluded.observed, value = excluded.value, included_at = excluded.included_at",
-		named_params! {
-			":subject": subject.encode(),
-			":observed": observation.observed.encode(),
-			":value": observation.value.as_ref().map(Encode::encode),
-			":included_at": observation.included_at.map(|at| at as i64),
-		},
-	)?;
-	Ok(())
-}
-
-/// The observation in the columns `observed, value, included_at` of `row`,
-/// starting at `first`.
-fn observation_columns(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Observation> {
-	let value = match row.get::<_, Option<Vec<u8>>>(first + 1)? {
-		Some(bytes) => Some(decode_bytes::<Read>(&bytes, first + 1)?),
-		None => None,
-	};
-	Ok(Observation {
-		observed: decode::<Observed>(row, first)?,
-		value,
-		included_at: row.get::<_, Option<i64>>(first + 2)?.map(|at| at as u64),
-	})
-}
-
-/// Every row of `sql`, mapped.
-fn rows<T>(
-	conn: &Connection,
-	sql: &str,
-	mut map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> Result<Vec<T>, DbError> {
-	let mut statement = conn.prepare_cached(sql)?;
-	let mapped = statement.query_map([], |row| map(row))?;
-	Ok(mapped.collect::<Result<_, _>>()?)
-}
-
-/// Column `index` of `row`, SCALE-decoded.
-fn decode<T: Decode>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
-	let bytes: Vec<u8> = row.get(index)?;
-	decode_bytes(&bytes, index)
-}
-
-fn decode_bytes<T: Decode>(mut bytes: &[u8], column: usize) -> rusqlite::Result<T> {
-	T::decode(&mut bytes).map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, Type::Blob, Box::new(error)))
-}
-
-fn conversion_error(column: usize, reason: &'static str) -> rusqlite::Error {
-	rusqlite::Error::FromSqlConversionFailure(column, Type::Integer, reason.into())
 }
 
 #[cfg(test)]
