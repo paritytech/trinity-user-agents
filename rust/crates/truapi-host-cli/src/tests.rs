@@ -514,6 +514,45 @@ async fn pairing_refuses_the_stack_before_announcing_anything() -> Result<()> {
 	Ok(())
 }
 
+/// A device that was answered counts itself paired, so a later failure must not
+/// drop its record or stop renewing the allowance it writes with. One that was
+/// not answered leaves neither behind.
+#[tokio::test]
+async fn a_failed_pairing_keeps_the_device_only_once_it_was_answered() -> Result<()> {
+	let base_path = tempfile::tempdir()?;
+	let mut session = unfinished_session(base_path.path(), "pending").await?;
+	finish_session_account(&session)?;
+	session.network = session.network.with_dub("http://127.0.0.1:1/");
+	switch_session(&mut session, "pending".to_string()).await?;
+	let reason = || "Disconnected".to_string();
+	let unanswered = PairedHost::new([1; 32], [11; 32], PairedHostMetadata::default());
+	let answered = PairedHost::new([2; 32], [12; 32], PairedHostMetadata::default());
+
+	for (host, error) in [
+		(&unanswered, PairingError::Rejected { reason: reason() }),
+		(&answered, PairingError::FailedAfterAnswer { reason: reason() }),
+	] {
+		let target = pairing_device_renewal_target(host.statement_account_id());
+		session.runtime.track_statement_renewal_targets(vec![target]).await.unwrap();
+		settle_pairing(&session, None, host, false, Err(error)).await.unwrap_err();
+	}
+
+	let tracked = session.runtime.statement_renewal_targets().await.unwrap();
+	let devices: Vec<_> = tracked
+		.into_iter()
+		.map(|tracked| tracked.target)
+		.filter(|target| *target != StatementRenewalTarget::WalletSso)
+		.collect();
+	assert_eq!(
+		(session.catalog.paired_hosts(session.profile.as_ref().unwrap())?, devices),
+		(
+			vec![answered.clone()],
+			vec![pairing_device_renewal_target(answered.statement_account_id())]
+		)
+	);
+	Ok(())
+}
+
 #[tokio::test]
 async fn responder_manager_keeps_unrelated_peers_and_replaces_only_the_same_peer() {
 	let mut manager = ResponderManager::default();

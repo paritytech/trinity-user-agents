@@ -273,9 +273,10 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	.expect_err("a rejected handshake submit fails the pairing");
 	// Without this the test would also pass on a failure from earlier,
 	// leaving the rule unexercised.
-	assert!(
-		failure.to_string().contains("statement_submit not accepted"),
-		"pairing failed before the handshake submit: {failure}"
+	std::assert_matches!(
+		&failure,
+		PairingError::Rejected { reason } if reason.contains("statement_submit not accepted"),
+		"pairing failed before the handshake submit"
 	);
 
 	assert_eq!(observer.paired(), Vec::new());
@@ -343,6 +344,57 @@ fn a_pairing_host_on_the_same_stack_is_answered() {
 		(observer.paired(), recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD)),
 		(vec![peer], 1)
 	);
+}
+
+/// The peer has its answer by the time the wallet turns out to be another one,
+/// so a host that undid the pairing would drop a device that counts itself
+/// paired. The new wallet's contacts are not told of the old wallet's device.
+#[test]
+fn a_wallet_replaced_while_the_answer_is_sent_fails_after_the_answer() {
+	let platform =
+		Arc::new(StubPlatform { rpc_method_responses: submit_answers("new", 1), ..Default::default() });
+	let (services, signing_host) = signing_fixture(platform.clone());
+	let observer = Arc::new(RecordingPairingObserver::default());
+	assert!(services.install_device_pairing_observer(observer.clone()));
+	let (accept_answer, answer_accepted) = futures::channel::oneshot::channel();
+	*platform.rpc_method_responses_gate.lock().unwrap() = Some(answer_accepted);
+	let submits = || recorded_rpc_method_count(&platform.sent_rpc, SUBMIT_STATEMENT_METHOD);
+
+	let deeplink = pairing_deeplink(paired_peer());
+	let replace_wallet = async {
+		while submits() == 0 {
+			futures_timer::Delay::new(Duration::from_millis(1)).await;
+		}
+		signing_host.activate_local_session(RootEntropy::new([0xCD; 16])).await.unwrap();
+		accept_answer.send(()).unwrap();
+	};
+	let (paired, ()) = futures::executor::block_on(futures::future::join(
+		signing_host.sso_responder().establish_pairing(&deeplink),
+		replace_wallet,
+	));
+
+	std::assert_matches!(paired, Err(PairingError::FailedAfterAnswer { .. }));
+	assert_eq!((observer.paired(), submits()), (Vec::new(), 1));
+}
+
+/// The device is paired and reported once it is answered, so a session that
+/// then cannot be served must not read as a pairing to undo.
+#[test]
+fn a_session_that_cannot_be_served_fails_after_the_answer() {
+	let peer = paired_peer();
+	let mut rpc_method_responses = submit_answers("new", 1);
+	rpc_method_responses.push(("statement_subscribeStatement", "null".to_string()));
+	let (services, signing_host) =
+		signing_fixture(Arc::new(StubPlatform { rpc_method_responses, ..Default::default() }));
+	let observer = Arc::new(RecordingPairingObserver::default());
+	assert!(services.install_device_pairing_observer(observer.clone()));
+
+	let served = futures::executor::block_on(
+		signing_host.sso_responder().respond_to_pairing(&pairing_deeplink(peer)),
+	);
+
+	std::assert_matches!(served, Err(PairingError::FailedAfterAnswer { .. }));
+	assert_eq!(observer.paired(), vec![peer]);
 }
 
 #[test]

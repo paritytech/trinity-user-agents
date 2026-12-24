@@ -891,7 +891,9 @@ const PEER: PairedSsoPeer =
 /// expected rather than the enum shape.
 pub fn pairing_rejection(failure: PairingError) -> String {
 	match failure {
-		PairingError::UndecodableDeeplink { reason } | PairingError::Rejected { reason } => reason,
+		PairingError::UndecodableDeeplink { reason } |
+		PairingError::FailedAfterAnswer { reason } |
+		PairingError::Rejected { reason } => reason,
 		PairingError::StackRefused { refusal } => refusal.to_string(),
 	}
 }

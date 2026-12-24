@@ -165,16 +165,27 @@ pub enum PairingError {
 		#[from]
 		refusal: PairingStackRefusal,
 	},
+	/// The peer was answered, and the call failed after that.
+	///
+	/// The peer is paired with the wallet that answered. The host stores it,
+	/// leaves its renewal target tracked, and owes it no
+	/// [`crate::HostRuntime::notify_pairing_failed`].
+	///
+	/// This happens when the wallet session ends or is replaced while the
+	/// answer is being sent. The [`DevicePairingObserver`] is then not told of
+	/// the peer. [`crate::HostRuntime::respond_to_pairing`] also fails this way
+	/// when serving the session fails.
+	#[error("the pairing host was answered, but the call then failed: {reason}")]
+	FailedAfterAnswer {
+		/// Human-readable failure reason.
+		reason: String,
+	},
 	/// The call failed for another reason.
 	///
-	/// The peer may already have been reached, or even answered. One that was
-	/// announced but not answered is still waiting on a
+	/// A pairing call that fails this way has no confirmed answer. A peer that
+	/// was announced is still waiting on a
 	/// [`crate::HostRuntime::notify_pairing_failed`], and a renewal target
 	/// tracked for it is still tracked.
-	///
-	/// [`crate::HostRuntime::respond_to_pairing`] also fails this way when
-	/// serving the session fails after the answer. The peer is then paired, so
-	/// the host keeps its renewal target.
 	#[error("{reason}")]
 	Rejected {
 		/// Human-readable rejection reason.
@@ -276,8 +287,8 @@ pub struct PairingProposal {
 pub trait DevicePairingObserver: Send + Sync {
 	/// `device` paired: its handshake answer is on the Statement Store.
 	///
-	/// At least once per pairing, so a device that pairs again is reported
-	/// again with the same value. The answer reaching the store is not proof
+	/// At least once per successful pairing, so a device that pairs again is
+	/// reported again with the same value. The answer reaching the store is not proof
 	/// the peer read it: one that cancelled or timed out waiting leaves a
 	/// device here that never connects.
 	fn device_paired(&self, device: PairedSsoPeer);
@@ -447,7 +458,7 @@ impl SsoResponderService {
 			established.wallet_session,
 		)
 		.await
-		.map_err(PairingError::from)
+		.map_err(|reason| PairingError::FailedAfterAnswer { reason })
 	}
 
 	/// Answer a pairing host's handshake without entering its long-lived serve loop.
@@ -471,7 +482,7 @@ impl SsoResponderService {
 		submit_handshake_answer(&self.services, &statement, "sso-responder handshake").await?;
 		self.wallet
 			.require_current_session(&wallet_session)
-			.map_err(|error| error.to_string())?;
+			.map_err(|error| PairingError::FailedAfterAnswer { reason: error.to_string() })?;
 		debug!("answered pairing handshake");
 		// The submit is the earliest point the peer could read the answer.
 		if let Some(observer) = self.services.device_pairing_observer() {

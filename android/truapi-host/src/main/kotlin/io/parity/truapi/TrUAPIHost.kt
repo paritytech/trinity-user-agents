@@ -416,7 +416,7 @@ interface HostBridge {
      *
      * The core has no chat of its own, so announcing the new device to the
      * user's existing contacts is the host's to do. At least once per
-     * pairing, and the host keeps its own record of which devices it has
+     * successful pairing, and the host keeps its own record of which devices it has
      * already seen: a resumed pairing reports nothing and the core has no
      * list to replay. Arrives on the thread answering the handshake, while
      * the pairing call is still running: marshal the work off rather than
@@ -1613,8 +1613,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * account is the other target, read with `parsePairingDeeplink` and
      * tracked before [establishPairing] runs. That call does not wait for the
      * allocation, so finish it first. The returned handle is owed a
-     * [notifyPairingFailed] if pairing then fails: the peer has dropped its QR
-     * and waits without a deadline of its own.
+     * [notifyPairingFailed] if pairing then fails before the peer is answered:
+     * the peer has dropped its QR and waits without a deadline of its own.
      *
      * The handle holds the responder statement secret the notice was signed
      * with, and nothing consumes it, so `destroy()` it once the pairing
@@ -1645,7 +1645,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * tracked and allocated, so the peer can write its own session statements.
      * Before tracking it, call `Stack.checkPairingDeeplink` to refuse a peer
      * on another stack. If the pairing fails after that, untrack the account
-     * unless the device was already paired.
+     * unless the device was already paired or the call threw
+     * `PairingException.FailedAfterAnswer`.
      *
      * A device that pairs here reaches [HostBridge.devicePaired]. Persist that
      * peer and serve the session with [resumePairing].

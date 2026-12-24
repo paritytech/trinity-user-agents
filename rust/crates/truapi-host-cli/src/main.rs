@@ -2633,21 +2633,39 @@ async fn establish_paired_host(
 		return Err(error);
 	}
 
-	let result = async {
-		session.runtime.establish_pairing(deeplink).await.map_err(|error| {
-			SessionOperationError::Pairing(GenericError { reason: error.to_string() })
-		})?;
-		persist_paired_host(session, &candidate)
+	let answered = session.runtime.establish_pairing(deeplink).await;
+	settle_pairing(session, announced.as_ref(), &candidate, candidate_is_existing, answered)
+		.await?;
+	Ok(candidate)
+}
+
+/// Records `candidate` as paired, or undoes its pairing when `answered` failed
+/// before the answer or the record cannot be written.
+///
+/// Fails when `answered` did, also when it leaves the device paired.
+async fn settle_pairing(
+	session: &SigningHostSession,
+	announced: Option<&AnnouncedPairing>,
+	candidate: &PairedHost,
+	candidate_is_existing: bool,
+	answered: Result<(), PairingError>,
+) -> Result<()> {
+	let is_paired_anyway = matches!(answered, Err(PairingError::FailedAfterAnswer { .. }));
+	let paired = answered.map_err(|error| {
+		SessionOperationError::Pairing(GenericError { reason: error.to_string() }).into()
+	});
+	if is_paired_anyway {
+		persist_paired_host(session, candidate)?;
+		return paired;
 	}
-	.await;
-	if let Err(error) = result {
-		if let Some(announced) = &announced {
+	if let Err(error) = paired.and_then(|()| persist_paired_host(session, candidate)) {
+		if let Some(announced) = announced {
 			report_pairing_failure(session, announced, &error).await;
 		}
-		discard_new_pairing_candidate(session, &candidate, candidate_is_existing).await;
+		discard_new_pairing_candidate(session, candidate, candidate_is_existing).await;
 		return Err(error);
 	}
-	Ok(candidate)
+	Ok(())
 }
 
 async fn discard_new_pairing_candidate(

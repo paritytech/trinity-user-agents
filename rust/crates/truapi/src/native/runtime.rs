@@ -782,9 +782,9 @@ impl NativeTrUApiHostRuntime {
 	/// names the other target. It does not wait for the allocation, so finish
 	/// that before calling it.
 	///
-	/// If the pairing then fails, pass the returned handle to
-	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and waits
-	/// without a deadline of its own. [`PairingError::UndecodableDeeplink`] and
+	/// If the pairing then fails before the peer is answered, pass the returned
+	/// handle to [`Self::notify_pairing_failed`]: the peer has dropped its QR and
+	/// waits without a deadline of its own. [`PairingError::UndecodableDeeplink`] and
 	/// [`PairingError::StackRefused`] come before anything reaches the peer.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
@@ -820,8 +820,9 @@ impl NativeTrUApiHostRuntime {
 	/// device statement account, which [`parse_pairing_deeplink`] reads, has to
 	/// be tracked and allocated, so the peer can write its own session
 	/// statements. If the pairing then fails, untrack that account unless the
-	/// device was already paired. [`PairingError`] says what else each failure
-	/// leaves to do.
+	/// device was already paired or the call failed with
+	/// [`PairingError::FailedAfterAnswer`]. [`PairingError`] says what else each
+	/// failure leaves to do.
 	///
 	/// A device that pairs here is reported to
 	/// [`HostCallbacks::device_paired`]. The host persists that peer and serves
