@@ -664,8 +664,9 @@ impl Stack {
 	///
 	/// The descriptor's `name`, or the stack's id for a stack built from genesis
 	/// hashes, as with [`Self::new`]. Control characters, line breaks,
-	/// bidirectional overrides and zero width spaces are left out, and the name
-	/// is cut to 128 characters. Empty when nothing remains.
+	/// bidirectional overrides, zero width spaces and tag characters are left
+	/// out, and the name is cut to 128 characters. Empty when nothing visible
+	/// remains.
 	pub fn name(&self) -> &str {
 		&self.name
 	}
@@ -851,7 +852,8 @@ const MAX_DISPLAY_NAME_CHARS: usize = 128;
 
 /// `name`, which a stack's publisher chose, as a host shows it to a person.
 ///
-/// Empty when nothing remains once what is unsafe to render is left out.
+/// Empty when nothing visible remains once what is unsafe to render is left
+/// out.
 fn display_name(name: &str) -> String {
 	display_text::sanitize_for_display(name, MAX_DISPLAY_NAME_CHARS).unwrap_or_default()
 }
