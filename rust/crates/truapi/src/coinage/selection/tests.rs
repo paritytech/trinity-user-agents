@@ -4,8 +4,8 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy,
-		ledger::{AssetKind, CoinOnChain, CoinRead, EntryOnChain, allocate, observe, snapshot},
+		PrivacyPolicy, PrivacyPreset, PrivacyThresholds,
+		ledger::{AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, allocate, observe, snapshot},
 		registration::Rows,
 		testing::{
 			chain_params, facts_at_block_one, observe_allowance, register_with_status, set_status,
@@ -41,7 +41,11 @@ fn coin_read(exponent: u8, locked_until: Option<u64>) -> Read {
 }
 
 fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
-	let read = Read::Entry(EntryRead::Included(EntryOnChain {
+	hold(db, AssetKind::Entry, exponent, Read::Entry(EntryRead::Included(place_in(ring))))
+}
+
+fn place_in(ring: u32) -> EntryOnChain {
+	EntryOnChain {
 		ring,
 		revision: 1,
 		page: 0,
@@ -52,8 +56,7 @@ fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
 		expires_at: None,
 		locked_until: None,
 		unloaded: None,
-	}));
-	hold(db, AssetKind::Entry, exponent, read)
+	}
 }
 
 fn request(want: Want) -> SelectRequest {
@@ -132,6 +135,24 @@ fn selection_fails_only_for_lack_of_value_or_tokens() {
 	assert_eq!(select_on(&db, only_entries, &chain_params()), Err(SelectError::NoUnloadToken));
 	allow(&db, 1);
 	assert!(select_on(&db, only_entries, &chain_params()).is_ok());
+}
+
+/// Taking a voucher before its time is up gives up some of the privacy it was
+/// loaded for. Only the user can decide that, and `held_back` carries the
+/// decision.
+#[test]
+fn a_voucher_that_is_not_ready_is_taken_only_with_held_back_value() {
+	let db = started_store(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
+	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
+	let place = EntryOnChain { unloaded: Some(2), ..place_in(0) };
+	let waiting = hold(&db, AssetKind::Entry, 3, Read::Entry(EntryRead::Included(place)));
+
+	let unconfirmed = request(Want::Amount(8));
+	let refused = Err(SelectError::InsufficientFunds { available: 0 });
+	assert_eq!(select_on(&db, unconfirmed, &chain_params()), refused);
+
+	let confirmed = SelectRequest { held_back: true, ..unconfirmed };
+	assert_eq!(select_on(&db, confirmed, &chain_params()).unwrap().inputs, [waiting]);
 }
 
 /// A received coin is worth spending as soon as a block holds it. Waiting for

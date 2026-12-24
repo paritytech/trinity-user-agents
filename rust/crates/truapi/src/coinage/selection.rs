@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
-	classification::{Arriving, HeldBack, Selectability, classify},
+	classification::{Arriving, Selectability, classify},
 	denominations::denominations,
 	split::plan_splits,
 	tokens::supply,
@@ -146,9 +146,7 @@ fn candidates(view: &Snapshot, request: SelectRequest, now: u64, params: &ChainP
 		match (state.selectability, is_entry) {
 			(Selectability::Now, _) => usable_now.push(candidate),
 			(Selectability::HeldBack(_), _) if request.held_back => usable_now.push(candidate),
-			(Selectability::HeldBack(HeldBack::RecycleDue), false) => {},
 			(Selectability::Arriving(Arriving::Locked), false) => usable_later.push(candidate),
-			(Selectability::HeldBack(HeldBack::Dwell), true) => usable_later.push(candidate),
 			_ => {},
 		}
 	}
