@@ -107,9 +107,9 @@ impl Stack {
 	/// Blocks while it opens the database, which it creates when it is missing.
 	///
 	/// Fails with `Invalid` when the build config, the link or the stack's copy
-	/// is refused, or an imported stack has no `database_directory`. An imported
-	/// stack can also fail with `ImportsNotAccepted`, `NotImported` or
-	/// `DatabaseUnavailable`.
+	/// is refused. An imported stack can also fail with `ImportsNotAccepted` or
+	/// `NotImported`, or with `DatabaseUnavailable` when it has no
+	/// `database_directory` or its database cannot be read.
 	#[uniffi::constructor(default(database_directory = None))]
 	pub fn open_bundled(
 		stack: BundledStack,

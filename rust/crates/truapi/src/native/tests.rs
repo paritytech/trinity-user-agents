@@ -22,12 +22,12 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
-	installation::{InstallationStatus},
-	reported_value::ReportedValue,
+	installation::InstallationStatus,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
+	reported_value::ReportedValue,
 	test_support::{AssetMetadata, asset_metadata_key},
 };
 
@@ -5611,10 +5611,8 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 		.map(|chain| chain.chain_id);
 	let opened = Stack::open_bundled(stack.clone(), Some(database_directory))
 		.expect("the imported stack opens from its database");
-	let without_a_directory =
-		Stack::open_bundled(stack.clone(), None).err().map(|error| error.to_string());
-	let services_without_a_directory =
-		stack.launch_services(None).err().map(|error| error.to_string());
+	let without_a_directory = Stack::open_bundled(stack.clone(), None).err();
+	let services_without_a_directory = stack.launch_services(None).err();
 	let once_imports_stop = importing_stack(false, Some(unsigned_link()));
 
 	assert_eq!(
@@ -5640,14 +5638,8 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			people_chain_id.clone(),
 			Some(people_chain_id),
 			"testnet".to_owned(),
-			Some(
-				"an imported stack opens from its database directory, and none was given"
-					.to_owned()
-			),
-			Some(
-				"an imported stack opens from its database directory, and none was given"
-					.to_owned()
-			),
+			Some(NativeRuntimeConfigError::no_database_directory()),
+			Some(NativeRuntimeConfigError::no_database_directory()),
 			Some(crate::platform::stack_storage_name(&stack_id)),
 			Some(crate::platform::stack_storage_name(&stack_id)),
 			Some(NativeRuntimeConfigError::ImportsNotAccepted),
