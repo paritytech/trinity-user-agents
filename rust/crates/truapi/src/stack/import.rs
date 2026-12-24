@@ -33,16 +33,15 @@ pub struct StackImportPrompt {
 	/// Whether the link carries no key, so whoever serves the descriptor
 	/// decides what it says.
 	pub unsigned: bool,
-	/// Whether the link or a URL the descriptor names is `http` or `ws`, so it
-	/// is reached without TLS.
+	/// Whether the link or a URL the descriptor names is `http` or `ws`.
 	///
 	/// Someone on the same network can then read and change what that URL
-	/// serves. For an unsigned stack that includes the descriptor itself. A
-	/// signed one still has to verify under the link's key.
+	/// serves. For an unsigned stack behind an `http` link, that is the
+	/// descriptor itself. A link allows `http` only for a private IP address.
 	///
 	/// The descriptor's URLs are its chains' RPC endpoints and spec files, and
-	/// its services. A fork's source does not count, since it is another
-	/// stack's descriptor. A link allows `http` only for a private IP address.
+	/// its services. A fork's source is another stack's descriptor and does not
+	/// count.
 	pub local_unencrypted: bool,
 	/// Whether the stack uses the TLD of the stack the build ships. Accounts
 	/// derive from the seed and the TLD, so it then sees the same accounts.
@@ -174,10 +173,8 @@ pub enum StackImport {
 	/// `prompt`.
 	///
 	/// Importing a stack again gives the same answer, so the host remembers
-	/// which stacks the person confirmed. If they decline a stack they never
-	/// confirmed, the host deletes its storage. If they had confirmed it
-	/// before, the host keeps the storage, which holds what they did on that
-	/// stack.
+	/// which stacks the person confirmed. It deletes the storage of a stack they
+	/// decline, unless they had confirmed that stack before.
 	Imported {
 		/// What the host shows before it runs the stack.
 		prompt: StackImportPrompt,

@@ -13,10 +13,8 @@ const VERSION: u32 = 1;
 
 /// A host build config.
 ///
-/// It holds the stack the build runs, by its link and the file name of its
-/// descriptor copy, the build's policy on reserved values, whether it accepts
-/// imported stacks, and the [`AppIds`] its apps keep the stack's chains and
-/// payment asset under.
+/// It holds the link of the stack the build runs, the build's policy on
+/// reserved values, whether it accepts imported stacks, and the [`AppIds`].
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays

@@ -236,14 +236,12 @@ impl StackRefresh {
 	///
 	/// An import stored that copy, and nothing is fetched before the stack
 	/// starts. On native the refresh refuses a newer copy that lacks a service
-	/// the host's own features need, as the import does. `app_ids` are the
-	/// build's, and the stack's chains and payment asset are kept under
-	/// [`AppIds::for_imports`] of them.
+	/// the host's own features need. `app_ids` are the build's, and the stack
+	/// runs under [`AppIds::for_imports`] of them.
 	///
-	/// Fails with [`StackError::RecordUnreadable`] when the record cannot be
-	/// read within a few seconds, with [`StackError::NotImported`] when
-	/// `records` holds no copy the core can run, and as [`Self::import`] does
-	/// for a stored copy that names a reserved value.
+	/// Fails with [`StackError::RecordUnreadable`] or
+	/// [`StackError::NotImported`], and as [`Self::import`] does for a stored
+	/// copy that names a reserved value.
 	pub async fn open_imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,

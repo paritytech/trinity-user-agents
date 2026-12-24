@@ -79,12 +79,8 @@ pub struct HostRuntimeConfig {
 
 /// The stack a host runs: the bundled one, or one the person imported.
 ///
-/// `config` and `descriptor` hold the bytes of files the build ships. The
-/// config gives the bundled stack's link, the build's policy on reserved
-/// values, whether the build accepts imports and the ids its apps keep the
-/// stack's chains and payment asset under.
-/// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes its
-/// format.
+/// `config` and `descriptor` hold the bytes of files the build ships.
+/// [`BuildConfig`](crate::platform::BuildConfig) says what the config holds.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
 	/// The build config's bytes, a `*.build.json` file.
@@ -109,18 +105,14 @@ impl BundledStack {
 	/// to each runtime as [`HostRuntimeConfig::launch_services`].
 	///
 	/// They come from the copy a runtime on `database_directory` would start
-	/// from. For an imported stack that is always the copy
-	/// [`Self::import_stack`] stored there. The bundled stack falls back to the
-	/// bundled copy when the database does not open or the host has no
-	/// `database_directory`. Blocks while it opens the database.
+	/// from. If the host has no such directory or the database does not open,
+	/// the bundled stack uses its bundled copy and an imported stack fails.
+	/// Blocks while it opens the database.
 	///
-	/// Fails with `Invalid` when the build config is refused. The bundled stack
-	/// also fails with `Invalid` when the bundled copy is refused or neither
-	/// copy names a service the host needs. An imported stack fails with
-	/// `Invalid` when its link does not read, its stored copy names a reserved
-	/// value or lacks a service, or there is no `database_directory`, and with
-	/// `ImportsNotAccepted`, `NotImported` or `DatabaseUnavailable` as
-	/// [`NativeRuntimeConfigError`] describes.
+	/// Fails with `Invalid` when the build config, the link or the stack's copy
+	/// is refused, a service the host needs is missing, or an imported stack has
+	/// no `database_directory`. An imported stack can also fail with
+	/// `ImportsNotAccepted`, `NotImported` or `DatabaseUnavailable`.
 	pub fn launch_services(
 		&self,
 		database_directory: Option<String>,
@@ -152,17 +144,14 @@ impl BundledStack {
 
 	/// The id the host's apps keep the stack's chain in `role` under.
 	///
-	/// For the bundled stack it is the build config's `chainIds` entry, such as
-	/// `release-people` for `People`, or else `<stack id>/<role>`. For an
-	/// imported stack it is a `stack-<hex>` name made from the stack id and the
-	/// role, safe in a file name.
-	/// [`HostChain::chain_id`](crate::platform::HostChain::chain_id) holds the
-	/// same id. Every copy of the stack gives the same one, so a host can read
-	/// it before the launch services.
+	/// [`AppIds::chain_id`](crate::platform::AppIds::chain_id) says how it is
+	/// made. It is the same for every copy of the stack and in
+	/// [`HostChain::chain_id`](crate::platform::HostChain::chain_id), so a host
+	/// can read it before the launch services.
 	///
-	/// Fails with `Invalid` when the build config is refused or the imported
-	/// link does not read, and with `ImportsNotAccepted` when the build does
-	/// not accept imports.
+	/// Fails with `Invalid` when the build config or the imported link is
+	/// refused, and with `ImportsNotAccepted` when the build does not accept
+	/// imports.
 	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
 		let role: &str = role.into();
@@ -227,11 +216,9 @@ impl BundledStack {
 	/// bundled one. An imported stack starts from the copy
 	/// [`Self::import_stack`] stored there.
 	///
-	/// Fails with `Invalid` when the build config or the bundled stack's copy
-	/// is refused. An imported stack fails with `Invalid` when its link does
-	/// not read or its stored copy names a reserved value, and with
-	/// `ImportsNotAccepted`, `NotImported` or `DatabaseUnavailable` as
-	/// [`NativeRuntimeConfigError`] describes.
+	/// Fails with `Invalid` when the build config, the link or the stack's copy
+	/// is refused. An imported stack can also fail with `ImportsNotAccepted`,
+	/// `NotImported` or `DatabaseUnavailable`.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
 		let imported = config.imported_pointer(self.imported.as_deref())?;
@@ -369,7 +356,9 @@ pub struct NativeResolvedHostRuntimeConfig {
 /// Why a native runtime or product configuration was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum NativeRuntimeConfigError {
-	/// A configuration field is invalid; `reason` names the field and value.
+	/// A configuration field is invalid, or the stack's copy is refused, such as
+	/// an imported stack's stored copy that names a reserved value or lacks a
+	/// service the host needs. `reason` names what was refused.
 	#[error("{reason}")]
 	Invalid {
 		/// Which field was refused, and why.

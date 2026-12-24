@@ -3,17 +3,16 @@
 //! The core takes all of its chain configuration from the stack. These start a
 //! stack that has a link, and keep its descriptor current while the core runs:
 //!
-//! - [`StackRefresh::load`] starts a stack its build bundles, checked against the key in its link,
-//!   when the link carries one, and the build's [`ReservedValuesPolicy`].
+//! - [`StackRefresh::load`] starts a stack its build bundles.
 //! - [`StackRefresh::import`] starts one the build ships no copy of, for a tool.
 //! - [`BuildConfig::import`] imports one a person picks from a link, and [`BuildConfig::open`]
 //!   opens it on each start.
 //!
-//! Each refuses a newer copy that changes a field the first copy pins: the TLD
-//! on every stack, and more on a stack the policy allows reserved values. A
-//! runtime built on the resulting [`Stack`] checks the genesis hash of each
-//! chain it connects to and, on a signing host, People's `NetworkSuffix`, and
-//! the refresh reports what differs from the descriptor.
+//! Each refuses a newer copy that changes a pinned field, which
+//! [`ReservedValuesPolicy`] lists. A runtime built on the resulting [`Stack`]
+//! checks the genesis hash of each chain it connects to and, on a signing host,
+//! People's `NetworkSuffix`, and the refresh reports what differs from the
+//! descriptor.
 
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]

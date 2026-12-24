@@ -103,17 +103,13 @@ impl Stack {
 	///
 	/// The bundled stack opens from the bundled copy alone, and
 	/// `database_directory` is ignored. An imported stack opens from the copy
-	/// [`BundledStack::import_stack`] stored in the core database in
-	/// `database_directory`, the stack's own. Blocks while it opens that
-	/// database, which it creates there when it is missing.
+	/// [`BundledStack::import_stack`] stored in that directory's core database.
+	/// Blocks while it opens the database, which it creates when it is missing.
 	///
-	/// Fails with `Invalid` when the build config is refused. The bundled stack
-	/// also fails with `Invalid` when its copy is refused, or when the config
-	/// allows reserved values and its link carries no key. An imported stack
-	/// fails with `Invalid` when its link does not read, its stored copy names
-	/// a reserved value or there is no `database_directory`, and with
-	/// `ImportsNotAccepted`, `NotImported` or `DatabaseUnavailable` as
-	/// [`NativeRuntimeConfigError`] describes.
+	/// Fails with `Invalid` when the build config, the link or the stack's copy
+	/// is refused, or an imported stack has no `database_directory`. An imported
+	/// stack can also fail with `ImportsNotAccepted`, `NotImported` or
+	/// `DatabaseUnavailable`.
 	#[uniffi::constructor(default(database_directory = None))]
 	pub fn open_bundled(
 		stack: BundledStack,

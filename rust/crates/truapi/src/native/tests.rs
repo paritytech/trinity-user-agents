@@ -5579,18 +5579,14 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	);
 }
 
-/// Every entry point a host calls with an imported stack runs that stack: the
-/// runtime, the launch services, the chain ids, the opened stack and the
-/// storage name.
+/// A host passes an imported stack to every entry point, and each has to run
+/// that stack.
 ///
-/// The chain ids come from the stack's own id, so the apps never keep its
-/// chains under the bundled stack's ids. They are safe as file names, since an
-/// unsigned stack's id is a URL. An opened stack needs the database the import
-/// stored it in.
-///
-/// The storage name depends on the link alone, so a build that stopped
-/// accepting imports can still find the storage to delete. A start in that
-/// build fails on that alone, so the host knows to run its bundled stack.
+/// Its chain ids come from its own id, so the apps never mix its chains with the
+/// bundled stack's, and are safe as file names. The storage name depends on the
+/// link alone, so a build that stopped accepting imports can still find the
+/// storage to delete. A start in that build fails on that alone, so the host
+/// knows to run its bundled stack.
 #[test]
 fn an_imported_stack_is_what_every_entry_point_runs() {
 	let mut descriptor = importable_descriptor("testnet");
