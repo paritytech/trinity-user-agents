@@ -22,12 +22,12 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
-	installation::{InstallationStatus},
-	reported_value::ReportedValue,
+	installation::InstallationStatus,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
+	reported_value::ReportedValue,
 	test_support::{AssetMetadata, asset_metadata_key},
 };
 
@@ -44,6 +44,8 @@ use super::{
 };
 use crate::platform::{CreateTransactionReview, LegacySigningAccount};
 use truapi::{Bytes32, v01::LegacyAccountTxPayload};
+
+mod imported_chains;
 
 pub type PreimageFixtureEntries = Vec<(Vec<u8>, Option<Vec<u8>>)>;
 
@@ -5473,10 +5475,11 @@ fn unsigned_link() -> String {
 	crate::test_support::test_stack_link(None)
 }
 
-/// The descriptor of a stack on `tld` that an app can launch on.
+/// The descriptor of a stack on `tld` that an app can launch on, whose chains
+/// are served on this machine.
 fn importable_descriptor(tld: &str) -> serde_json::Value {
 	let descriptor = crate::test_support::test_descriptor(tld, [0xa3; 32], [0xbd; 32], [0xce; 32]);
-	crate::test_support::with_host_services(descriptor)
+	imported_chains::served(crate::test_support::with_host_services(descriptor))
 }
 
 /// Imports `stack` into `directory`, its stack server serving `served`, an
@@ -5558,7 +5561,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 					prompt: StackImportPrompt {
 						name: "Test".to_owned(),
 						unsigned: true,
-						local_unencrypted: false,
+						local_unencrypted: true,
 						shares_bundled_tld: true,
 					},
 				}),
@@ -5566,7 +5569,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 					prompt: StackImportPrompt {
 						name: "Test".to_owned(),
 						unsigned: false,
-						local_unencrypted: false,
+						local_unencrypted: true,
 						shares_bundled_tld: true,
 					},
 				}),

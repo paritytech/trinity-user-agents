@@ -1,16 +1,23 @@
 //! The rules native and web hosts share for a stack a person picks from a link.
 //!
-//! [`BuildConfig::import`] imports the stack, and [`BuildConfig::open`] opens
+//! [`BuildConfig::import`] imports the stack, on native through
+//! `BuildConfig::import_with_chain_facts`, and [`BuildConfig::open`] opens
 //! it, or the build's own, on each start.
 
+#[cfg(not(target_arch = "wasm32"))]
+use core::time::Duration;
 use std::sync::Arc;
 
 use trinity_stack::{Descriptor, Pointer};
 
 use super::{
-	BuildConfig, Stack, StackError, StackFetcher, StackRecords, StackRefresh, refresh,
-	source::StackSource,
+	BuildConfig, ReplaceCheck, Stack, StackError, StackFetcher, StackRecords, StackRefresh,
+	refresh, source::StackSource,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{BundledChainFacts, ChainFactsReadError};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{Spawner, store::Db};
 use crate::{
 	display_text,
 	time::{RealTimer, SystemClock, Timer},
@@ -22,6 +29,12 @@ const MAX_PROMPT_NAME_CHARS: usize = 128;
 /// Longest reason a [`StackImportError`] takes from a [`StackError`]; the rest
 /// is dropped.
 const MAX_REASON_CHARS: usize = 512;
+
+/// How long an import waits for the stack's chains in each of the three
+/// attempts to read them. A person waits on the import, so a chain that never
+/// answers has to end it.
+#[cfg(not(target_arch = "wasm32"))]
+const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What a host shows a person before it first runs a stack they imported.
 ///
@@ -105,15 +118,18 @@ pub enum StackImportError {
 	#[display("this build does not accept imported stacks")]
 	ImportsNotAccepted,
 	/// There is no stored copy the core can run, and the descriptor could not
-	/// be fetched. Trying again later may work.
+	/// be fetched. Or, on native, one of the stack's chains could not be read.
+	/// Trying again later may work.
 	#[display("{reason}")]
 	Unreachable {
-		/// The host's error, or which of the core's limits the answer broke.
+		/// The host's error, which of the core's limits the answer broke, or
+		/// which chain could not be read.
 		reason: String,
 	},
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
 	/// does not verify under the link's key, names a reserved value or, on
-	/// native, lacks a service the host's own features need.
+	/// native, lacks a service the host's own features need or names a payment
+	/// asset its chain does not have.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
@@ -124,11 +140,11 @@ pub enum StackImportError {
 	/// work.
 	#[display("the stack's descriptor expired")]
 	Expired,
-	/// The fetched copy could not be stored, or was not stored within half a
-	/// minute. If this was the stack's first import, a later start may find no
-	/// copy to open. If it was meant to renew a copy from an earlier import,
-	/// the older copy still opens.
-	#[display("the stack's descriptor could not be stored: {reason}")]
+	/// The fetched copy, or what the stack's chains say of themselves, could not
+	/// be stored, or was not stored within half a minute. If this was the stack's first import, a
+	/// later start may find no copy to open. If it was meant to renew a copy from an earlier
+	/// import, the older copy still opens.
+	#[display("the stack could not be stored: {reason}")]
 	NotStored {
 		/// The store's error, or the wait that passed.
 		reason: String,
@@ -143,8 +159,7 @@ pub enum StackImportError {
 
 impl From<StackError> for StackImportError {
 	fn from(error: StackError) -> Self {
-		let reason = display_text::sanitize_for_display(&error.to_string(), MAX_REASON_CHARS)
-			.unwrap_or_default();
+		let reason = shown_reason(&error.to_string());
 		match error {
 			StackError::Pointer(_) => Self::InvalidLink { reason },
 			StackError::ImportsNotAccepted => Self::ImportsNotAccepted,
@@ -168,6 +183,30 @@ impl From<StackError> for StackImportError {
 	}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl From<ChainFactsReadError> for StackImportError {
+	fn from(error: ChainFactsReadError) -> Self {
+		match error {
+			ChainFactsReadError::PaymentAsset(cause) => {
+				let reason = shown_reason(&format!("the payment asset cannot be read: {cause}"));
+				if cause.is_permanent() {
+					Self::Refused { reason }
+				} else {
+					Self::Unreachable { reason }
+				}
+			},
+			ChainFactsReadError::Chain { .. } | ChainFactsReadError::TimedOut { .. } => {
+				Self::Unreachable { reason: shown_reason(&error.to_string()) }
+			},
+		}
+	}
+}
+
+/// `reason` made safe to show a person.
+fn shown_reason(reason: &str) -> String {
+	display_text::sanitize_for_display(reason, MAX_REASON_CHARS).unwrap_or_default()
+}
+
 /// The outcome of an import.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -185,6 +224,33 @@ pub enum StackImport {
 		/// What the host shows before it runs the stack.
 		prompt: StackImportPrompt,
 	},
+}
+
+/// The copy an import settled on, before it stores anything.
+struct FoundStack {
+	stack_id: String,
+	source: StackSource,
+	/// The record to store, when the import fetched the copy.
+	fetched: Option<(Vec<u8>, ReplaceCheck)>,
+	prompt: StackImportPrompt,
+}
+
+impl FoundStack {
+	/// Stores the copy in `records` if the import fetched it, and gives the
+	/// prompt for it.
+	async fn store(
+		self,
+		records: &dyn StackRecords,
+		timer: &dyn Timer,
+	) -> Result<StackImportPrompt, StackImportError> {
+		if let Some((record, check)) = self.fetched {
+			let write = records.write_stack_record(&self.stack_id, record, check);
+			refresh::within_store_timeout(write, timer)
+				.await
+				.map_err(|reason| StackImportError::NotStored { reason })?;
+		}
+		Ok(self.prompt)
+	}
 }
 
 impl BuildConfig {
@@ -212,6 +278,47 @@ impl BuildConfig {
 		self.import_on(bundled, pointer, records, fetcher, &RealTimer).await
 	}
 
+	/// [`Self::import`] into a native host's core database, together with what
+	/// the stack's chains say of themselves.
+	///
+	/// No build ships those facts for an imported stack, and a host's own
+	/// features need them before the core first runs it. The import reads them
+	/// on `spawner`'s runtime, over the RPC nodes the descriptor lists, and `db`
+	/// keeps them for `StackServices::chain_facts`. It reads them when it fetched
+	/// the descriptor, and when `db` has none for the stack and its payment
+	/// asset.
+	///
+	/// Also fails if a chain or the payment asset cannot be read, which takes up
+	/// to 45 seconds to find out. The descriptor is stored last, so a stack with
+	/// a stored copy has its facts, even if the import was interrupted.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn import_with_chain_facts(
+		&self,
+		bundled: &[u8],
+		pointer: Pointer,
+		db: &Db,
+		fetcher: &dyn StackFetcher,
+		spawner: Spawner,
+	) -> Result<StackImportPrompt, StackImportError> {
+		let timer = &RealTimer;
+		let found = self.find(bundled, pointer, db, fetcher, timer).await?;
+		let services = found.source.launch_services()?;
+		let stored = BundledChainFacts::stored(db, &services)
+			.await
+			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
+		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.describes(&services)) {
+			let stack_id = found.stack_id.clone();
+			let read =
+				BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner);
+			let facts = read.await?;
+			let write = async { facts.store(db).await.map_err(|error| error.to_string().into()) };
+			refresh::within_store_timeout(write, timer)
+				.await
+				.map_err(|reason| StackImportError::NotStored { reason })?;
+		}
+		found.store(db, timer).await
+	}
+
 	/// [`Self::import`], waiting on `timer`.
 	async fn import_on(
 		&self,
@@ -221,6 +328,21 @@ impl BuildConfig {
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
 	) -> Result<StackImportPrompt, StackImportError> {
+		self.find(bundled, pointer, records, fetcher, timer)
+			.await?
+			.store(records, timer)
+			.await
+	}
+
+	/// The copy of the stack at `pointer` that [`Self::import`] settles on.
+	async fn find(
+		&self,
+		bundled: &[u8],
+		pointer: Pointer,
+		records: &dyn StackRecords,
+		fetcher: &dyn StackFetcher,
+		timer: &dyn Timer,
+	) -> Result<FoundStack, StackImportError> {
 		let bundled = Stack::bundled(self.pointer(), bundled, self.reserved_values())
 			.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
 		let policy = self.reserved_values().for_imports();
@@ -251,13 +373,8 @@ impl BuildConfig {
 			},
 		};
 		refuse_unoffered(&source)?;
-		if let Some((record, check)) = fetched {
-			let write = records.write_stack_record(&stack_id, record, check);
-			refresh::within_store_timeout(write, timer)
-				.await
-				.map_err(|reason| StackImportError::NotStored { reason })?;
-		}
-		Ok(StackImportPrompt::new(&pointer, source.descriptor(), &bundled.tld))
+		let prompt = StackImportPrompt::new(&pointer, source.descriptor(), &bundled.tld);
+		Ok(FoundStack { stack_id, source, fetched, prompt })
 	}
 
 	/// Opens the stack a host runs in this build, imported or the build's own.

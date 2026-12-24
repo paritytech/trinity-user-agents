@@ -185,3 +185,30 @@ fn a_node_of_another_chain_fails_the_read() {
 		"the failure names the chain and why it is refused: {error}"
 	);
 }
+
+/// A person waits on an import, and a node can take a connection and then say
+/// nothing, so the read has to end by itself.
+#[test]
+fn a_chain_that_never_answers_ends_the_read() {
+	let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+	let url = format!("ws://{}", silent.local_addr().expect("a bound address"));
+	let mut services = fixtures::nightly("0xkey:first");
+	for chain in &mut services.chains {
+		chain.rpc = vec![url.clone()];
+	}
+	let runtime = tokio::runtime::Builder::new_multi_thread()
+		.worker_threads(1)
+		.enable_all()
+		.build()
+		.expect("a Tokio runtime");
+	let waited = Duration::from_millis(20);
+
+	let read = block_on(BundledChainFacts::read_from_nodes(
+		"0xkey".to_owned(),
+		services,
+		waited,
+		Spawner::new(runtime.handle().clone()),
+	));
+
+	std::assert_matches!(read, Err(ChainFactsReadError::TimedOut { waited: limit }) if limit == waited);
+}

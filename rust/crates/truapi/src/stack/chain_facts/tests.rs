@@ -155,3 +155,46 @@ fn without_a_database_the_facts_are_the_bundled_ones_or_a_failure() {
 		);
 	}
 }
+
+/// An imported stack has no file from the build, and its testnet restarts like
+/// any other. The facts its import stored then stand in as a shipped file would:
+/// they outlive the restart, what the core has read since comes first, and no
+/// other stack gets them.
+#[test]
+fn an_imports_facts_stand_in_as_a_shipped_file_does() {
+	let db = open_memory_core_db();
+	let imported = BundledChainFacts::parse(&bundled_file()).expect("a facts file");
+	block_on(imported.store(&db)).expect("the facts are kept");
+	let running = fixtures::nightly("0xkey:restarted");
+	let pas = serde_json::json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
+	let token_kept =
+		NativeToken::store(&db, &running.chains[0], NativeToken::from_properties(&pas));
+	block_on(token_kept).expect("the token is kept");
+	let facts = |services: StackServices| {
+		block_on(services.known_chain_facts(&db, None)).expect("the database reads")
+	};
+
+	let asset_hub = ChainFacts {
+		native_token: Some(fixtures::token("PAS", 10)),
+		address_prefix: Some(0),
+		payment_asset: None,
+	};
+	let people = ChainFacts {
+		native_token: None,
+		address_prefix: Some(42),
+		payment_asset: Some(HeldAsset {
+			token: fixtures::token("OLD", 12),
+			..fixtures::held_pusd()
+		}),
+	};
+	assert_eq!(
+		[facts(running), facts(fixtures::nightly("0xother:first"))],
+		[
+			HashMap::from([
+				("nightly-ah".to_owned(), asset_hub),
+				("nightly-people".to_owned(), people),
+			]),
+			HashMap::new(),
+		]
+	);
+}
