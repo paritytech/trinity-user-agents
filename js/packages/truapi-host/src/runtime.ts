@@ -85,12 +85,10 @@ export interface ReservedValuesPolicy {
 }
 
 /**
- * The Trinity stack a host runs: the bytes of its build config and of the
- * descriptor copy the config names, as the build ships them, and optionally the
- * link of a stack the person imported. The core reads the bundled stack's link,
- * the build's policy on reserved values and whether it accepts imports from the
- * config, and refuses a config it cannot read. `BuildConfig` in
- * `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ * The Trinity stack a host runs. `config` and `descriptor` are files the build
+ * ships, and `imported` is the link of a stack the person imported.
+ * `BuildConfig` in `rust/crates/truapi/src/stack/build_config.rs` has the
+ * config's format.
  */
 export interface BundledStack {
   /** The build config's bytes, a `*.build.json` file. */
