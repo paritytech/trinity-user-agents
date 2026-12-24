@@ -3,27 +3,16 @@
 //! `validate` checks, and [`CoinageChain`], which reads the pallet's storage
 //! and the members pallet's recycler rings at a block.
 
-use std::sync::Arc;
+mod storage;
+mod stored_values;
 
-use parity_scale_codec::Encode;
-use subxt::{
-	dynamic::At,
-	ext::{
-		frame_decode::storage::{IntoDecodableValues, IntoEncodableValues},
-		scale_decode::DecodeAsType,
-		scale_value::{Value, ValueDef},
-	},
-	storage::dynamic,
-	utils::{AccountId32, H256, MultiAddress},
-};
+pub use storage::CoinageStorage;
+
+use subxt::utils::H256;
 
 use crate::{
-	chain::{BlockBackend, ChainHeads, HashAndNumber, Heads, StorageEntryName, StorageWatchError, WatchedStorage},
-	chain_runtime::RuntimeFailure,
-	runtime::membership::{
-		MemberInclusion, MembersReadError, MembersStorage, RingCollectionId, RingSnapshot,
-		RingVrfPublicKey,
-	},
+	chain::{HashAndNumber, Heads, StorageWatchError},
+	runtime::membership::{MemberInclusion, MembersReadError, RingCollectionId, RingSnapshot},
 };
 
 /// The pallet's name in the runtime.
@@ -96,10 +85,6 @@ pub const RECYCLER_RING_EXPONENT: &str = "RecyclerRingExponent";
 pub const TOKEN_PERIOD: &str = "UnloadTokenTimePeriodPeopleLitePeople";
 /// The base of a coin's lock after a failed dispatch, in seconds.
 pub const COIN_FAILURE_LOCK_PERIOD: &str = "CoinFailureLockPeriod";
-
-/// The pallet's storage of each alias's lock or unload.
-const ALIAS_STATES: &str = "RecyclerAliasStates";
-const UNLOADED_COUNTS: &str = "RecyclersUnloadedCount";
 
 /// The identifier of the recycler ring collection for `exponent` of
 /// `instance`: `coinage/recycler`, the instance little-endian, the exponent
@@ -218,230 +203,6 @@ pub struct Emptying {
 	pub transaction: [u8; 32],
 	/// The number of the block that included it.
 	pub block: u64,
-}
-
-/// [`CoinageChain`] over the storage, heads and blocks of the People chain.
-pub struct CoinageStorage {
-	storage: Arc<dyn WatchedStorage>,
-	rings: MembersStorage,
-	heads: Arc<dyn ChainHeads>,
-	blocks: Arc<dyn BlockBackend>,
-	genesis: H256,
-	instance: u32,
-}
-
-impl CoinageStorage {
-	/// Reads of the pallet's `instance` on the chain with `genesis`.
-	pub fn new(
-		storage: Arc<dyn WatchedStorage>,
-		heads: Arc<dyn ChainHeads>,
-		blocks: Arc<dyn BlockBackend>,
-		genesis: H256,
-		instance: u32,
-	) -> Self {
-		let rings = MembersStorage::new(storage.clone());
-		Self { storage, rings, heads, blocks, genesis, instance }
-	}
-
-	/// The block at `number`, canonical up to the finalized height.
-	async fn block_at(&self, number: u64) -> Result<Option<HashAndNumber>, StorageWatchError> {
-		Ok(self.blocks.block_hash(self.genesis, number).await?.map(|hash| HashAndNumber { hash, number }))
-	}
-
-	/// The values of `pallet::entry` at `at` for each of `keys`, decoded as
-	/// dynamic values.
-	async fn values<K>(
-		&self,
-		at: H256,
-		pallet: &'static str,
-		entry: &'static str,
-		keys: &[K],
-	) -> Result<Vec<Option<Value>>, StorageWatchError>
-	where
-		K: IntoEncodableValues + IntoDecodableValues + Clone,
-	{
-		self.storage.read_entries_at(self.genesis, at, &dynamic::<K, Value>(pallet, entry), keys).await
-	}
-}
-
-#[derive(DecodeAsType)]
-#[decode_as_type(crate_path = "subxt::ext::scale_decode")]
-struct StoredCoin {
-	instance_id: u32,
-	value: i8,
-	age: u16,
-}
-
-#[async_trait::async_trait]
-impl CoinageChain for CoinageStorage {
-	async fn heads(&self) -> Result<Heads, StorageWatchError> {
-		Ok(self.heads.heads(self.genesis).await?)
-	}
-
-	async fn coins_at(&self, at: H256, accounts: &[[u8; 32]]) -> Result<Vec<Option<ChainCoin>>, StorageWatchError> {
-		let owners: Vec<(AccountId32,)> = accounts.iter().map(|account| (AccountId32(*account),)).collect();
-		let coins = self
-			.storage
-			.read_entries_at(self.genesis, at, &dynamic::<(AccountId32,), StoredCoin>(PALLET, "CoinsByOwner"), &owners)
-			.await?;
-		let locks = self.values(at, PALLET, "LockedCoins", &owners).await?;
-		Ok(coins
-			.into_iter()
-			.zip(locks)
-			.map(|(coin, lock)| {
-				coin.map(|coin| ChainCoin {
-					instance: coin.instance_id,
-					value: coin.value,
-					age: coin.age,
-					locked_until: lock.as_ref().and_then(|lock| number(lock, "until")).map(|until| until as u64),
-				})
-			})
-			.collect())
-	}
-
-	async fn members_at(&self, at: H256, members: &[[u8; 32]]) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError> {
-		let keys: Vec<([u8; 32],)> = members.iter().map(|member| (*member,)).collect();
-		self.storage
-			.read_entries_at(self.genesis, at, &dynamic::<([u8; 32],), (u32, i8)>(PALLET, "RecyclersCoinToRecycler"), &keys)
-			.await
-	}
-
-	async fn places_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		members: &[[u8; 32]],
-	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
-		let collection = recycler_collection(self.instance, exponent);
-		let keys: Vec<RingVrfPublicKey> = members.iter().copied().map(RingVrfPublicKey).collect();
-		self.rings.member_inclusions(self.genesis, at, collection, &keys).await
-	}
-
-	async fn aliases_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		ring: u32,
-		aliases: &[[u8; 32]],
-	) -> Result<Vec<Option<AliasState>>, StorageWatchError> {
-		let keys: Vec<(u32, i8, u32, [u8; 32])> =
-			aliases.iter().map(|alias| (self.instance, exponent, ring, *alias)).collect();
-		let states = self.values(at, PALLET, ALIAS_STATES, &keys).await?;
-		states
-			.iter()
-			.map(|state| match state {
-				None => Ok(None),
-				Some(value) => alias_state(value).map(Some).ok_or_else(|| StorageWatchError::Incompatible {
-					entry: StorageEntryName { pallet: PALLET.to_owned(), entry: ALIAS_STATES.to_owned() },
-					reason: "a stored value is not an AliasState".to_owned(),
-				}),
-			})
-			.collect()
-	}
-
-	async fn unloaded_at(&self, at: H256, exponent: i8, ring: u32) -> Result<Option<u32>, StorageWatchError> {
-		match self.values(at, PALLET, UNLOADED_COUNTS, &[((self.instance, exponent, ring),)]).await {
-			Ok(counts) => {
-				let count = counts.into_iter().flatten().next().and_then(|count| count.as_u128()).unwrap_or(0);
-				Ok(Some(u32::try_from(count).unwrap_or(u32::MAX)))
-			},
-			Err(StorageWatchError::Incompatible { .. }) => Ok(None),
-			Err(error) => Err(error),
-		}
-	}
-
-	async fn ring_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		ring: u32,
-	) -> Result<RingSnapshot, MembersReadError> {
-		let collection = recycler_collection(self.instance, exponent);
-		self.rings.read_ring_snapshot(self.genesis, at, collection, ring).await
-	}
-
-	async fn tokens_consumed_at(&self, at: H256, tokens: &[(u32, [u8; 32])]) -> Result<Vec<bool>, StorageWatchError> {
-		let consumed = self.values(at, PALLET, "ConsumedFreeUnloadTokens", tokens).await?;
-		Ok(consumed.into_iter().map(|entry| entry.is_some()).collect())
-	}
-
-	async fn nonce_at(&self, at: H256, account: [u8; 32]) -> Result<u32, StorageWatchError> {
-		let info = self.values(at, "System", "Account", &[(AccountId32(account),)]).await?;
-		Ok(info.into_iter().flatten().next().as_ref().and_then(|info| number(info, "nonce")).unwrap_or(0) as u32)
-	}
-
-	async fn funds_at(&self, at: H256, account: [u8; 32]) -> Result<u128, StorageWatchError> {
-		let instance = self.values(at, PALLET, "Instances", &[(self.instance,)]).await?.into_iter().flatten().next();
-		let Some(asset) = instance.as_ref().and_then(|record| record.at("asset_id")).cloned() else { return Ok(0) };
-		let held = self.values(at, "Assets", "Account", &[(asset, AccountId32(account))]).await?;
-		Ok(held.into_iter().flatten().next().as_ref().and_then(|held| number(held, "balance")).unwrap_or(0))
-	}
-
-	async fn free_token_limits_at(&self, at: HashAndNumber) -> Result<FreeTokenLimits, StorageWatchError> {
-		let client = self.storage.client_at(self.genesis, at).await?;
-		let call = subxt::view_functions::dynamic::<(), (u32, u32)>(PALLET, FREE_TOKEN_INFO, ());
-		let (people, lite_people) = client
-			.view_functions()
-			.call(call)
-			.await
-			.map_err(|error| RuntimeFailure::host_failure("coinage_free_token_limits", error.to_string()))?;
-		Ok(FreeTokenLimits { people, lite_people })
-	}
-
-	async fn emptied_by(
-		&self,
-		account: [u8; 32],
-		since: u64,
-		at: HashAndNumber,
-	) -> Result<Option<Emptying>, StorageWatchError> {
-		let (mut held, mut emptied) = (since, at);
-		while emptied.number > held + 1 {
-			let middle = held + (emptied.number - held) / 2;
-			let Some(block) = self.block_at(middle).await? else { return Ok(None) };
-			match self.coins_at(block.hash, &[account]).await?.first() {
-				Some(Some(_)) => held = middle,
-				_ => emptied = block,
-			}
-		}
-		let failure = |error: subxt::Error| RuntimeFailure::host_failure("coinage_emptied_by", error.to_string());
-		let client = self.storage.client_at(self.genesis, emptied).await?;
-		let extrinsics = client.extrinsics().fetch().await.map_err(|error| failure(error.into()))?;
-		let signer = MultiAddress::<AccountId32, ()>::Id(AccountId32(account)).encode();
-		for extrinsic in extrinsics.iter() {
-			let extrinsic = extrinsic.map_err(|error| failure(error.into()))?;
-			if extrinsic.address_bytes() == Some(signer.as_slice()) {
-				return Ok(Some(Emptying { transaction: extrinsic.hash().0, block: emptied.number }));
-			}
-		}
-		Ok(None)
-	}
-}
-
-/// The unsigned number in the named field of a composite value.
-fn number(value: &Value, field: &str) -> Option<u128> {
-	value.at(field).and_then(Value::as_u128)
-}
-
-/// An alias's state, from the pallet's `AliasState`; none when the value is
-/// not one, such as a lock without its end.
-fn alias_state(state: &Value) -> Option<AliasState> {
-	let variant = variant_name(state)?;
-	match variant {
-		"Unloaded" => Some(AliasState::Unloaded),
-		"Locked" => {
-			let until = state.at(0).and_then(|lock| number(lock, "until"))?;
-			Some(AliasState::Locked(u64::try_from(until).ok()?))
-		},
-		_ => None,
-	}
-}
-
-/// The variant name of an enum value.
-fn variant_name(value: &Value) -> Option<&str> {
-	match &value.value {
-		ValueDef::Variant(variant) => Some(variant.name.as_str()),
-		_ => None,
-	}
 }
 
 #[cfg(test)]
