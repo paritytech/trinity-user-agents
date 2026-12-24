@@ -372,7 +372,7 @@ export interface ProductRuntimeConfig {
     version?: string;
   };
   /**
-   * The stack the host build runs. Every chain the core uses, the network
+   * The stack the host runs. Every chain the core uses, the network
    * `getChainInfo` reports and the TLD a signing host derives its identities
    * under come from it.
    */

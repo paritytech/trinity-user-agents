@@ -33,7 +33,7 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
-`ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
+`ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host runs:
 
 - `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
   on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
@@ -60,6 +60,10 @@ The host shows the person what `prompt` holds and asks them to confirm:
 A link to the build's own stack, or no link, resolves to `{ kind: "bundled" }` and stores nothing. The host then drops
 the link and runs the bundled stack on that stack's own storage. Storage picked by the link would be empty, and the
 person would look signed out.
+
+`importStack` knows only the build config it is given. A host that ships several stacks first compares the link with the
+others, by `stackId(decodeLink(link))` of `@parity/trinity-stack`, and opens a stack it ships without an import.
+`sharesBundledTld` says nothing about those other stacks either.
 
 A refused import stores no record. `importStack` rejects with a `StackImportError`, an `Error` whose message starts
 `importStack:` and whose `kind` says why:
@@ -150,7 +154,8 @@ on them sees a refused chain only as failing calls.
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
 one stack, bundled or imported, gives each one its own `coreStorage` and `productStorage`, so a session, a permission or
 a product's data stored on one stack is not read on another. It can prefix the keys with `stackId(decodeLink(link))` of
-`@parity/trinity-stack`, where `link` is the one in a bundled stack's config or the imported stack's.
+`@parity/trinity-stack` and a space, where `link` is the one in a bundled stack's config or the imported stack's. The
+space keeps the prefixes apart: an unsigned stack's id is a URL, and one URL can start with another.
 `productStorage.keys` then lists only the keys under that stack's prefix and returns them without it. The stack whose
 data the host already keeps without a prefix can stay that way, and every other stack needs one.
 
