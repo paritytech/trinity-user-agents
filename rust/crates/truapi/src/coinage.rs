@@ -16,6 +16,8 @@ pub mod policy;
 pub mod registration;
 pub mod split;
 
+mod queries;
+
 #[cfg(test)]
 pub mod testing;
 

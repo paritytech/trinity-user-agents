@@ -5,7 +5,7 @@ use core::time::Duration;
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, Transaction};
 
-use super::queries::{read_setting, write_setting};
+use super::settings::{read_setting, write_setting};
 use crate::{
 	coinage::{HeldBackSpend, PrivacyPolicy, ReadyRule, RecycleAge},
 	store::DbError,

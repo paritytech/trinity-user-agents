@@ -1,12 +1,14 @@
 use futures::executor::block_on;
+use parity_scale_codec::Encode;
 
 use super::*;
 use crate::{
 	coinage::{
-		CoinSecret, PrivacyPreset, PrivacyThresholds,
+		CoinSecret, Exponent, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId,
+		operation::OpKey,
 		testing::{INSTALLATION, started_store},
 	},
-	installation::load_or_create_installation_id,
+	installation::{InstallationId, load_or_create_installation_id},
 	store::{Db, open_memory_core_db},
 };
 
@@ -271,7 +273,7 @@ fn a_committed_mark_is_never_released() {
 	assert_eq!(block_on(db.write(move |tx| mark_disclosed(tx, &[first, second]))).unwrap(), Ok(()));
 	assert_eq!(block_on(db.write(move |tx| mark_disclosed(tx, &[second]))).unwrap(), Err(second));
 	block_on(db.write(move |tx| commit_disclosed(tx, &[first]))).unwrap();
-	assert_eq!(block_on(db.read(uncommitted)).unwrap(), [second]);
+	assert_eq!(block_on(db.read(uncommitted_assets)).unwrap(), [second]);
 	block_on(db.write(move |tx| release_disclosed(tx, &[first, second]))).unwrap();
 	let snapshot = view(&db);
 	assert_eq!((snapshot.mark(&first), snapshot.mark(&second)), (Some(Mark::Committed), None));

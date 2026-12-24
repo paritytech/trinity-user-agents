@@ -7,10 +7,17 @@ use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
 use super::{
-	Asset, BlockRef,
-	queries::{decode, decode_optional, read_setting, rows, write_setting},
+	Asset,
+	settings::{read_setting, write_setting},
 };
-use crate::{coinage::Exponent, runtime::personhood::PersonhoodCollection, store::DbError};
+use crate::{
+	coinage::{
+		Exponent,
+		queries::{decode, decode_optional, rows},
+	},
+	runtime::personhood::PersonhoodCollection,
+	store::DbError,
+};
 
 /// The setting that holds the number of the highest finalized block seen.
 const HIGHEST_FINALIZED: &str = "highest_finalized";
@@ -25,6 +32,16 @@ pub struct TokenId {
 	pub period: u32,
 	/// The slot, that is the counter value, within the period.
 	pub slot: u32,
+}
+
+/// A block: its number and hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(uniffi::Record)]
+pub struct BlockRef {
+	/// The block's number.
+	pub number: u32,
+	/// The block's hash.
+	pub hash: [u8; 32],
 }
 
 /// What F1 read, all at one block.

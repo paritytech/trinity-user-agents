@@ -8,9 +8,8 @@ use parity_scale_codec::Encode;
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 use zeroize::Zeroizing;
 
-use super::queries::conversion_error;
 use crate::{
-	coinage::{CoinSecret, operation::OpKey},
+	coinage::{CoinSecret, operation::OpKey, queries::conversion_error},
 	store::DbError,
 };
 

@@ -116,5 +116,5 @@ fn the_snapshot_indexes_consumers_and_creators() {
 	assert_eq!(registrations.creator(&assets[1]).map(|facts| facts.record), Some(mint[0]));
 	let consumers: Vec<_> = registrations.consumers(&assets[1]).map(|facts| facts.record).collect();
 	assert_eq!(consumers, next);
-	assert_eq!(registrations.of_operation(&op(1)).count(), 1);
+	assert_eq!(registrations.operation_records(&op(1)).count(), 1);
 }

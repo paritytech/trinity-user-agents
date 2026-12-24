@@ -7,12 +7,16 @@
 //! the rows and the record commit together or not at all (invariant 1), and
 //! they are never deleted.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+mod registrations;
+mod row_check;
+
+pub use registrations::{RecordFacts, Registrations, load};
 
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, OptionalExtension, Transaction, named_params, types::Type};
+use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
-use super::{Asset, ledger, operation::OpKey};
+use self::row_check::RowCheck;
+use super::{Asset, operation::OpKey, queries::decode};
 use crate::{
 	durable::{self, DomainId, DurableTxId, DurableTxState, DurableTxStatus},
 	store::DbError,
@@ -78,51 +82,58 @@ pub fn register(
 	admission: Admission,
 	records: &[(DurableTxId, Rows)],
 ) -> Result<Result<(), RegisterError>, DbError> {
-	let mut inputs = HashSet::new();
-	let mut outputs = HashSet::new();
+	let mut check = RowCheck::new(tx, admission);
 	for (_, rows) in records {
-		for input in &rows.inputs {
-			if !inputs.insert(*input) || held(tx, input)? {
-				return Ok(Err(RegisterError::InputTaken(*input)));
-			}
-			let marked = ledger::mark(tx, input)?.is_some();
-			if marked && admission == Admission::Ordinary {
-				return Ok(Err(RegisterError::Disclosed(*input)));
-			}
-		}
-		for output in &rows.outputs {
-			let fresh = !matches!(output, Asset::PeerCoin(_)) && creator(tx, output)?.is_none();
-			if !outputs.insert(*output) || !fresh {
-				return Ok(Err(RegisterError::OutputNotFresh(*output)));
-			}
+		if let Some(refusal) = check.find_refusal(rows)? {
+			return Ok(Err(refusal));
 		}
 	}
-
 	for (record, rows) in records {
-		tx.execute(
-			"INSERT INTO coinage_record (record, domain, operation) VALUES (:record, :domain, :operation)",
-			named_params! { ":record": record.0, ":domain": domain.as_str(), ":operation": operation.encode() },
-		)?;
-		for input in &rows.inputs {
-			tx.execute(
-				"INSERT INTO coinage_input (asset, record) VALUES (:asset, :record)",
-				named_params! { ":asset": input.encode(), ":record": record.0 },
-			)?;
-		}
-		for output in &rows.outputs {
-			tx.execute(
-				"INSERT INTO coinage_output (asset, record) VALUES (:asset, :record)",
-				named_params! { ":asset": output.encode(), ":record": record.0 },
-			)?;
-		}
+		insert_record(tx, *record, domain, operation)?;
+		insert_rows(tx, *record, rows)?;
 	}
 	Ok(Ok(()))
 }
 
+fn insert_record(
+	tx: &Transaction<'_>,
+	record: DurableTxId,
+	domain: &DomainId,
+	operation: &OpKey,
+) -> Result<(), DbError> {
+	tx.execute(
+		"INSERT INTO coinage_record (record, domain, operation)
+		 VALUES (:record, :domain, :operation)",
+		named_params! {
+			":record": record.0,
+			":domain": domain.as_str(),
+			":operation": operation.encode(),
+		},
+	)?;
+	Ok(())
+}
+
+fn insert_rows(tx: &Transaction<'_>, record: DurableTxId, rows: &Rows) -> Result<(), DbError> {
+	for input in &rows.inputs {
+		tx.execute(
+			"INSERT INTO coinage_input (asset, record) VALUES (:asset, :record)",
+			named_params! { ":asset": input.encode(), ":record": record.0 },
+		)?;
+	}
+	for output in &rows.outputs {
+		tx.execute(
+			"INSERT INTO coinage_output (asset, record) VALUES (:asset, :record)",
+			named_params! { ":asset": output.encode(), ":record": record.0 },
+		)?;
+	}
+	Ok(())
+}
+
 /// Whether `asset` is an input of a transaction that has not failed: the
 /// layer's one form of mutual exclusion (invariant 2).
-pub fn held(conn: &Connection, asset: &Asset) -> Result<bool, DbError> {
-	any_not_failed(conn, &consumer_records(conn, asset)?)
+pub fn is_held(conn: &Connection, asset: &Asset) -> Result<bool, DbError> {
+	let consumers = consumer_records(conn, asset)?;
+	any_not_failed(conn, &consumers)
 }
 
 /// The one record that creates `asset` (invariant 3).
@@ -151,8 +162,9 @@ fn consumer_records(conn: &Connection, asset: &Asset) -> Result<Vec<DurableTxId>
 /// status.
 fn any_not_failed(conn: &Connection, records: &[DurableTxId]) -> Result<bool, DbError> {
 	for record in records {
-		let failed = matches!(state(conn, *record)?, Some(state) if matches!(state.status, DurableTxStatus::Failure(_)));
-		if !failed {
+		let status = read_state(conn, *record)?.map(|state| state.status);
+		let has_failed = matches!(status, Some(DurableTxStatus::Failure(_)));
+		if !has_failed {
 			return Ok(true);
 		}
 	}
@@ -160,139 +172,17 @@ fn any_not_failed(conn: &Connection, records: &[DurableTxId]) -> Result<bool, Db
 }
 
 /// The durability layer's state of one of this layer's records.
-fn state(conn: &Connection, record: DurableTxId) -> Result<Option<DurableTxState>, DbError> {
-	let stored: Option<(String, Vec<u8>)> = conn
+fn read_state(conn: &Connection, record: DurableTxId) -> Result<Option<DurableTxState>, DbError> {
+	let stored: Option<(String, OpKey)> = conn
 		.query_row(
 			"SELECT domain, operation FROM coinage_record WHERE record = :record",
 			named_params! { ":record": record.0 },
-			|row| Ok((row.get(0)?, row.get(1)?)),
+			|row| Ok((row.get(0)?, decode(row, 1)?)),
 		)
 		.optional()?;
 	let Some((domain, operation)) = stored else { return Ok(None) };
-	let operation = decode::<OpKey>(&operation)?;
 	let states = durable::group(conn, &DomainId::new(domain), &operation.group())?;
 	Ok(states.into_iter().find(|state| state.id == record))
-}
-
-/// One of this layer's records: its operation, its rows, and the durability
-/// layer's state of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordFacts {
-	/// The record's identity.
-	pub record: DurableTxId,
-	/// The domain it was registered in.
-	pub domain: DomainId,
-	/// The operation it belongs to.
-	pub operation: OpKey,
-	/// What it consumes and creates.
-	pub rows: Rows,
-	/// The durability layer's state of it.
-	pub state: DurableTxState,
-}
-
-/// Every record of this layer, with the indexes B1 reads: who consumes an
-/// asset, and who creates it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Registrations {
-	records: BTreeMap<DurableTxId, RecordFacts>,
-	consumers: HashMap<Asset, Vec<DurableTxId>>,
-	creators: HashMap<Asset, DurableTxId>,
-}
-
-impl Registrations {
-	/// One record.
-	pub fn record(&self, record: DurableTxId) -> Option<&RecordFacts> {
-		self.records.get(&record)
-	}
-
-	/// Every record, in registration order.
-	pub fn records(&self) -> impl Iterator<Item = &RecordFacts> {
-		self.records.values()
-	}
-
-	/// The records of one operation, in registration order.
-	pub fn of_operation<'a>(&'a self, operation: &'a OpKey) -> impl Iterator<Item = &'a RecordFacts> {
-		self.records.values().filter(move |facts| &facts.operation == operation)
-	}
-
-	/// Every record that has `asset` as an input.
-	pub fn consumers(&self, asset: &Asset) -> impl Iterator<Item = &RecordFacts> {
-		self.consumers.get(asset).into_iter().flatten().filter_map(|record| self.records.get(record))
-	}
-
-	/// The one record that creates `asset`.
-	pub fn creator(&self, asset: &Asset) -> Option<&RecordFacts> {
-		self.creators.get(asset).and_then(|record| self.records.get(record))
-	}
-}
-
-/// Every record of this layer with its rows and state, read from `conn`.
-pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
-	let headers = all(conn, "SELECT record, domain, operation FROM coinage_record ORDER BY record", |row| {
-		Ok((DurableTxId(row.get(0)?), DomainId::new(row.get::<_, String>(1)?), row.get::<_, Vec<u8>>(2)?))
-	})?;
-	let mut states = HashMap::new();
-	let mut operations = HashMap::new();
-	for (_, domain, operation) in &headers {
-		if operations.contains_key(operation) {
-			continue;
-		}
-		let key = decode::<OpKey>(operation)?;
-		for state in durable::group(conn, domain, &key.group())? {
-			states.insert(state.id, state);
-		}
-		operations.insert(operation.clone(), key);
-	}
-	let mut rows: HashMap<DurableTxId, Rows> = HashMap::new();
-	let mut consumers: HashMap<Asset, Vec<DurableTxId>> = HashMap::new();
-	let mut creators = HashMap::new();
-	for (asset, record) in pairs::<Asset>(conn, "SELECT asset, record FROM coinage_input ORDER BY record")? {
-		rows.entry(record).or_default().inputs.push(asset);
-		consumers.entry(asset).or_default().push(record);
-	}
-	for (asset, record) in pairs::<Asset>(conn, "SELECT asset, record FROM coinage_output ORDER BY record")? {
-		rows.entry(record).or_default().outputs.push(asset);
-		creators.insert(asset, record);
-	}
-	let records = headers
-		.into_iter()
-		.filter_map(|(record, domain, operation)| {
-			let state = states.remove(&record)?;
-			let facts = RecordFacts {
-				record,
-				domain,
-				operation: operations.get(&operation)?.clone(),
-				rows: rows.remove(&record).unwrap_or_default(),
-				state,
-			};
-			Some((record, facts))
-		})
-		.collect();
-	Ok(Registrations { records, consumers, creators })
-}
-
-fn pairs<T: Decode>(conn: &Connection, sql: &str) -> Result<Vec<(T, DurableTxId)>, DbError> {
-	all(conn, sql, |row| {
-		let bytes: Vec<u8> = row.get(0)?;
-		let value = T::decode(&mut bytes.as_slice())
-			.map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, Box::new(error)))?;
-		Ok((value, DurableTxId(row.get(1)?)))
-	})
-}
-
-fn all<T>(
-	conn: &Connection,
-	sql: &str,
-	map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> Result<Vec<T>, DbError> {
-	let mut statement = conn.prepare_cached(sql)?;
-	let rows = statement.query_map([], map)?;
-	Ok(rows.collect::<Result<_, _>>()?)
-}
-
-fn decode<T: Decode>(bytes: &[u8]) -> Result<T, DbError> {
-	T::decode(&mut &bytes[..])
-		.map_err(|error| DbError::Sqlite(rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, Box::new(error))))
 }
 
 #[cfg(test)]
