@@ -27,7 +27,7 @@ use crate::{
 		bulletin_rpc::BulletinSubmitError,
 		preimage_submit_error, remote_authority_call, remote_authority_context_until,
 		statement_allowance::{
-			fetch_bulletin_allowance, rpc::RpcClient, wait_bulletin_authorization,
+			fetch_bulletin_allowance, wait_bulletin_authorization,
 		},
 		versioning::version,
 	},
@@ -45,14 +45,13 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		allowance: BulletinAllowanceKey,
 		size: u64,
 	) -> Result<BulletinAllowanceKey, String> {
-		let rpc = RpcClient::new(
-			self.connection
-				.services
-				.bulletin
-				.client("Bulletin authorization")
-				.await
-				.map_err(|error| error.to_string())?,
-		);
+		let rpc = self
+			.connection
+			.services
+			.bulletin
+			.allowance_client("Bulletin authorization")
+			.await
+			.map_err(|error| error.to_string())?;
 		let target = allowance_signer(&allowance)?.account_id().0;
 		let current = fetch_bulletin_allowance(&rpc, &target)
 			.await

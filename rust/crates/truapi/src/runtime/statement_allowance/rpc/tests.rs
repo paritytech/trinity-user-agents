@@ -115,3 +115,37 @@ fn finalized_head_returns_the_hash() {
 	assert_eq!(head, "0xfeed");
 	assert_eq!(scripted.calls(), vec![("chain_getFinalizedHead".to_string(), "[]".to_string())],);
 }
+
+/// A read at a block the follow hub has unpinned asks the node for it.
+#[test]
+fn a_read_at_an_unpinned_block_asks_the_node() {
+	let mut node = crate::chain::Node::new(4, 6);
+	node.replayed_finalized = 1;
+	let unpinned = format!("{:?}", node.block(3).hash);
+	let (_node, provider, chain) = crate::chain::serve(node);
+	let rpc = futures::executor::block_on(RpcClient::on_chain(&chain, "test", [0xab; 32]))
+		.expect("the chain connects");
+
+	let value = futures::executor::block_on(rpc.get_storage_at(b"key", &unpinned));
+
+	let asked = crate::test_support::sent_count(&provider, "state_getStorage");
+	assert_eq!((value.ok(), asked), (Some(None), 1));
+}
+
+/// The heads of a client that reads through the follow hub are the hub's.
+#[test]
+fn heads_are_the_follow_hubs() {
+	let node = crate::chain::Node::new(4, 6);
+	let heads = [node.block(4).hash, node.block(6).hash].map(|hash| format!("{hash:?}"));
+	let (_node, provider, chain) = crate::chain::serve(node);
+	let rpc = futures::executor::block_on(RpcClient::on_chain(&chain, "test", [0xab; 32]))
+		.expect("the chain connects");
+
+	let read = futures::executor::block_on(async {
+		[rpc.finalized_head().await.ok(), rpc.best_head().await.ok()]
+	});
+
+	let legacy = ["chain_getFinalizedHead", "chain_getBlockHash"]
+		.map(|method| crate::test_support::sent_count(&provider, method));
+	assert_eq!((read, legacy), (heads.map(Some), [0, 0]));
+}

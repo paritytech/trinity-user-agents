@@ -79,13 +79,10 @@ impl WalletAccountHolder {
 		context: &'static str,
 		genesis: [u8; 32],
 	) -> Result<ChainClient, AllowanceAllocationError> {
-		let rpc = self
-			.services
-			.chain
-			.rpc_client("PGAS claim", &genesis)
+		let rpc = RpcClient::on_chain(&self.services.chain, "PGAS claim", genesis)
 			.await
 			.map_err(|source| AllowanceAllocationError::ChainRpcClient { context, source })?;
-		Ok(ChainClient::new(RpcClient::new(subxt_rpcs::RpcClient::new(rpc)), genesis))
+		Ok(ChainClient::new(rpc, genesis))
 	}
 }
 

@@ -13,6 +13,7 @@ use truapi::{CallContext, latest::GenericError};
 
 use super::*;
 use crate::{
+	chain::Node,
 	host_logic::root_entropy::RootEntropy,
 	platform::{HostInfo, ProductContext, ProductId},
 	runtime::{
@@ -1095,10 +1096,10 @@ const TEST_STACK_ASSET_HUB: [u8; 32] = [0xcc; 32];
 
 /// A runtime on the stack `refresh` hands out, over nodes that each name the
 /// chain they were dialled for, apart from People's, which names `genesis`.
-/// Each node serves a runtime version. People also serves its metadata and
+/// Each node serves a follow with the People runtime. People also serves
 /// `suffix` as its `NetworkSuffix`, or no suffix when `suffix` is `None`,
-/// which is what an allowance reads first. Any other storage is empty, and any
-/// other request gets a JSON-RPC error. Asset Hub is out of reach, so
+/// which is what an allowance reads first. Any other storage is empty, and a
+/// view function gets a JSON-RPC error. Asset Hub is out of reach, so
 /// activating a wallet looks up no username.
 fn runtime_on(
 	refresh: &StackRefresh,
@@ -1107,43 +1108,60 @@ fn runtime_on(
 ) -> (Arc<RuntimeServices>, Arc<StubPlatform>) {
 	let suffix_key = [twox_128(b"NetworkSuffix"), twox_128(b"NetworkSuffix")].concat();
 	let suffix_key = format!("0x{}", hex::encode(suffix_key));
+	// Each chain's follow, with the blocks and runtime the reads lease.
+	let follows = Mutex::new(HashMap::new());
 	let node = Arc::new(StubPlatform {
-		chain_rpc_responder: Some(Arc::new(move |chain, request| {
+		chain_rpc_responder: Some(Arc::new(move |chain, frame| {
 			let request: serde_json::Value =
-				serde_json::from_str(request).expect("the core sends JSON-RPC");
+				serde_json::from_str(frame).expect("the core sends JSON-RPC");
 			let people = chain == TEST_STACK_PEOPLE;
 			let named = if people { genesis } else { chain };
 			let as_hex = |bytes: &[u8]| serde_json::json!(format!("0x{}", hex::encode(bytes)));
-			let answer = match (request["method"].as_str(), request["params"][0].as_str()) {
-				(Some("chainSpec_v1_genesisHash" | "chain_getBlockHash"), _) => Ok(as_hex(&named)),
-				(Some("state_getRuntimeVersion"), _) => {
-					Ok(serde_json::json!({"specVersion": 1, "transactionVersion": 1}))
+			let reply = |result: serde_json::Value| {
+				serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+					.to_string()
+			};
+			let mut follows = follows.lock().unwrap();
+			let follow = follows.entry(chain).or_insert_with(|| {
+				let mut follow = Node::new(1, 1);
+				follow.metadata = PEOPLE_METADATA;
+				follow
+			});
+			let params = &request["params"];
+			match request["method"].as_str() {
+				Some("chainSpec_v1_genesisHash") => vec![reply(as_hex(&named))],
+				Some("chainHead_v1_storage") => {
+					let key = &params[2][0]["key"];
+					let stored = suffix.filter(|_| people && *key == suffix_key);
+					let items: Vec<serde_json::Value> = stored
+						.map(|suffix| {
+							let value = as_hex(&suffix.as_bytes().to_vec().encode());
+							serde_json::json!({"key": key, "value": value})
+						})
+						.into_iter()
+						.collect();
+					let read = [
+						serde_json::json!({"event": "operationStorageItems", "items": items}),
+						serde_json::json!({"event": "operationStorageDone"}),
+					];
+					follow.operation(&reply, params, read.to_vec())
 				},
-				(Some("state_call"), Some("Metadata_metadata_at_version")) if people => {
-					Ok(as_hex(&Some(PEOPLE_METADATA.to_vec()).encode()))
+				// An error, not a panic: a panic would end the node's answers,
+				// and the call waiting on one would never finish.
+				Some("chainHead_v1_call")
+					if params[2] == "RuntimeViewFunction_execute_view_function" =>
+				{
+					let error = serde_json::json!({"code": -32601, "message": "no such call"});
+					let refused =
+						serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "error": error});
+					vec![refused.to_string()]
 				},
-				(Some("state_getStorage"), Some(key)) if people && key == suffix_key => {
+				Some("state_getStorage") if people && params[0] == suffix_key => {
 					let stored = suffix.map(|suffix| as_hex(&suffix.as_bytes().to_vec().encode()));
-					Ok(stored.unwrap_or(serde_json::Value::Null))
+					vec![reply(stored.unwrap_or(serde_json::Value::Null))]
 				},
-				(Some("state_getStorage"), _) => Ok(serde_json::Value::Null),
-				(method, _) => Err(format!("the node serves no {method:?}")),
-			};
-			// An error, not a panic: a panic would end the node's answers, and
-			// the call waiting on one would never finish.
-			let frame = match answer {
-				Ok(answer) => serde_json::json!({
-					"jsonrpc": "2.0",
-					"id": request["id"],
-					"result": answer,
-				}),
-				Err(message) => serde_json::json!({
-					"jsonrpc": "2.0",
-					"id": request["id"],
-					"error": {"code": -32601, "message": message},
-				}),
-			};
-			vec![frame.to_string()]
+				_ => follow.respond(frame),
+			}
 		})),
 		unreachable_genesis: Some(TEST_STACK_ASSET_HUB),
 		..Default::default()
@@ -1193,7 +1211,7 @@ fn a_runtime_on_the_refreshed_stack_reports_a_people_suffix_that_is_not_the_tld(
 		(
 			read,
 			refresh.status().mismatches,
-			recorded_rpc_method_count(&node.sent_rpc, "state_getStorage"),
+			recorded_rpc_method_count(&node.sent_rpc, "chainHead_v1_storage"),
 		),
 		(Some(b"testnet".to_vec()), testnet_suffix_listed(), 1)
 	);

@@ -7,6 +7,7 @@ use crate::{
 	host_internal::sso_messages::OnExistingAllowancePolicy,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{statement_allowance, statement_allowance::slot},
+	test_support::{follow_of_block_one, people_chain},
 };
 
 const PRODUCT_ID: &str = "myapp.dot";
@@ -33,17 +34,9 @@ fn chain_with_allocated_slot() -> Arc<StubPlatform> {
 		&[Some(format!(r#""0x{}""#, hex::encode(&slot_entry)))],
 	);
 	Arc::new(StubPlatform {
-		rpc_method_responses: vec![
-			(
-				"state_getRuntimeVersion",
-				r#"{"specVersion":1000000,"transactionVersion":1}"#.to_string(),
-			),
-			("chain_getBlockHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
-			(
-				"Metadata_metadata_at_version",
-				format!(r#""0x{}""#, hex::encode(Some(PEOPLE_METADATA.to_vec()).encode()),),
-			),
-			(
+		rpc_method_responses: [
+			people_chain(PEOPLE_METADATA),
+			vec![(
 				"RuntimeViewFunction_execute_view_function",
 				format!(r#""0x{}""#, hex::encode(Ok::<Vec<u8>, ()>(20u32.encode()).encode()),),
 			),
@@ -51,11 +44,11 @@ fn chain_with_allocated_slot() -> Arc<StubPlatform> {
 				"RuntimeViewFunction_execute_view_function",
 				format!(r#""0x{}""#, hex::encode(Ok::<Vec<u8>, ()>(10u32.encode()).encode()),),
 			),
-			("state_getStorage", format!(r#""0x{}""#, hex::encode(TEST_NETWORK_SUFFIX.encode()))),
-			("state_queryStorageAt", people_row),
-			// The LitePeople row, read alongside People's, is empty.
-			("state_queryStorageAt", r#"[{"block":"0xb10c","changes":[]}]"#.to_string()),
-		],
+			("chainHead_v1_storage", format!(r#""0x{}""#, hex::encode(TEST_NETWORK_SUFFIX.encode()))),
+			("chainHead_v1_storage[]", people_row),
+			],
+		]
+		.concat(),
 		..Default::default()
 	})
 }
@@ -132,13 +125,8 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 		})
 		.collect();
 
-	// Reading a ring starts with the People chain's heads, which reads
-	// `chain_getFinalizedHead`, so none of these means no ring was read.
-	assert_eq!(
-		methods.iter().filter(|method| *method == "chain_getFinalizedHead").count(),
-		0,
-		"a ring was resolved for an allowance already in place: {methods:?}"
-	);
+	// The script answers no ring read, so resolving a ring would have blocked
+	// or failed the allocation above.
 	assert!(
 		!methods.iter().any(|method| method.starts_with("author_submit")),
 		"an extrinsic was submitted for an allowance already in place: {methods:?}"
@@ -192,19 +180,15 @@ fn bulletin_authorization(remaining: u64) -> String {
 /// rather than signed, rejected by the chain and signed again.
 #[test]
 fn a_preimage_larger_than_the_bulletin_authorization_extends_it_before_submitting() {
-	let header = r#"{"number":"0x1"}"#.to_string();
 	let platform = Arc::new(StubPlatform {
 		remote_permission_decisions: std::sync::Mutex::new(
 			[crate::platform::PermissionDecision::AllowAlways].into(),
 		),
-		rpc_method_responses: vec![
-			("state_getStorage", bulletin_authorization(4)),
-			("state_getStorage", bulletin_authorization(4)),
-			("state_getStorage", bulletin_authorization(4)),
-			("chain_getHeader", header.clone()),
-			("chain_getHeader", header.clone()),
-			("chain_getHeader", header),
-		],
+		rpc_method_responses: [
+			follow_of_block_one(),
+			vec![("chainHead_v1_storage", bulletin_authorization(4)); 3],
+		]
+		.concat(),
 		// The People chain is unreachable, so the extension itself fails.
 		unreachable_genesis: Some([0; 32]),
 		..Default::default()
@@ -233,11 +217,15 @@ fn a_preimage_larger_than_the_bulletin_authorization_extends_it_before_submittin
 		(submitted, sent_methods(&platform)),
 		(
 			false,
-			["state_getStorage", "chain_getHeader"]
-				.repeat(3)
-				.iter()
-				.map(|method| method.to_string())
-				.collect()
+			[
+				"chainHead_v1_follow",
+				"chainHead_v1_header",
+				"chainHead_v1_storage",
+				"chainHead_v1_storage",
+				"chainHead_v1_storage",
+			]
+			.map(String::from)
+			.to_vec()
 		),
 	);
 }
@@ -246,18 +234,20 @@ fn a_preimage_larger_than_the_bulletin_authorization_extends_it_before_submittin
 /// without asking for more.
 #[test]
 fn a_preimage_the_bulletin_authorization_holds_is_submitted_without_extending_it() {
-	let header = r#"{"number":"0x1"}"#.to_string();
 	let platform = Arc::new(StubPlatform {
 		remote_permission_decisions: std::sync::Mutex::new(
 			[crate::platform::PermissionDecision::AllowAlways].into(),
 		),
-		rpc_method_responses: vec![
-			("state_getStorage", bulletin_authorization(64)),
-			("state_getStorage", bulletin_authorization(64)),
-			("chain_getHeader", header.clone()),
-			("chain_getHeader", header),
-			("chainHead_v1_follow", "null".to_string()),
-		],
+		rpc_method_responses: [
+			follow_of_block_one(),
+			vec![
+				("chainHead_v1_storage", bulletin_authorization(64)),
+				("chainHead_v1_storage", bulletin_authorization(64)),
+				// The submission's own follow.
+				("chainHead_v1_follow", "null".to_string()),
+			],
+		]
+		.concat(),
 		unreachable_genesis: Some([0; 32]),
 		..Default::default()
 	});
@@ -287,10 +277,10 @@ fn a_preimage_the_bulletin_authorization_holds_is_submitted_without_extending_it
 		(
 			false,
 			[
-				"state_getStorage",
-				"chain_getHeader",
-				"state_getStorage",
-				"chain_getHeader",
+				"chainHead_v1_follow",
+				"chainHead_v1_header",
+				"chainHead_v1_storage",
+				"chainHead_v1_storage",
 				"chainHead_v1_follow",
 			]
 			.map(String::from)
