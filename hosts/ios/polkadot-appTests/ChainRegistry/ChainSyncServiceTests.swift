@@ -399,8 +399,8 @@ struct ChainSyncServiceTests {
         #expect(try await sut.fetchAll() == [ChainMock.makeChainModel(from: expected, order: 0)])
     }
 
-    /// Launch passes once the chains of the main and PGAS assets are saved. Saved without the assets, they would open an
-    /// app with no chats, no wallet and no Coinage registration instead of the setup error.
+    /// Launch passes once the chains of the main and PGAS assets are saved. Saved without the assets, they would open
+    /// an app with no chats, no wallet and no Coinage registration instead of the setup error.
     @Test("A new install does not save the chains of the assets it needs until they have an entry")
     func newInstallWaitsForTheAssetsItNeeds() async throws {
         let people = ChainMock.makeRemoteChain(id: AppConfig.Assets.mainAsset.chainId, name: "People")
