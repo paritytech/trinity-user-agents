@@ -39,7 +39,7 @@ class ChainSyncService @Inject constructor(
             val oldChainsById = oldChains.associateBy { it.id }
             val associatedOldAssets = oldAssets.associateBy { it.fullId() }
 
-            val remoteChains = retryUntilDone { chainFetcher.getChains() }
+            val remoteChains = retryUntilDone { chainFetcher.getChains(localChainsJoinedInfo) }
             val stackChains = stackServices.services().getOrNull()?.chains.orEmpty()
 
             val newChains = remoteChains.map { mapRemoteChainToLocal(it, oldChainsById[it.chainId], gson) }

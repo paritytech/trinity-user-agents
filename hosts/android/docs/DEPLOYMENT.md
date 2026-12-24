@@ -231,8 +231,9 @@ A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 The app lists the chains of the Trinity stack the core runs (§6) and no others, and takes each
 one's genesis hash, nodes, parent and, on Bulletin, HOP nodes from the stack. An entry says how
 the chain under its `chainId` looks, and the app ignores its `genesisHash`, `nodes`, `parentId`
-and `externalApi`. A stack chain without an entry, or with one the app cannot read, is named after
-its role and gets the native token `DOT` with address prefix 0 in `release` builds, or `PAS` with prefix 42 in the others.
+and `externalApi`. A stack chain without an entry, or with one the app cannot read, keeps the name,
+prefix, assets and explorers it is installed with. On a device that does not have the chain yet, it is
+named after its role and gets the native token `DOT` with address prefix 0 in `release` builds, or `PAS` with prefix 42 in the others.
 Give a chain an entry when it needs another prefix or token, or more assets.
 
 The ids come from `chainIds` in the stack's build config: `preview-relay`, `preview-ah`,

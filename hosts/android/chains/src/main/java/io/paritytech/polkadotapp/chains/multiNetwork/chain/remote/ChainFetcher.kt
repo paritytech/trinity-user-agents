@@ -2,19 +2,22 @@ package io.paritytech.polkadotapp.chains.multiNetwork.chain.remote
 
 import com.google.gson.Gson
 import com.google.gson.JsonElement
+import io.paritytech.polkadotapp.chains.multiNetwork.chain.mappers.mapLocalChainToRemoteEntry
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainAssetRemote
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainNodeRemote
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.model.ChainRemote
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.utils.fromJson
+import io.paritytech.polkadotapp.database.model.chain.JoinedChainInfo
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import timber.log.Timber
 import javax.inject.Inject
 import uniffi.truapi.HostChain
 
 interface ChainFetcher {
-    suspend fun getChains(): List<ChainRemote>
+    /** The chains to save over [installed], the ones the app has. */
+    suspend fun getChains(installed: List<JoinedChainInfo>): List<ChainRemote>
 }
 
 private const val CONFIG_CHAINS_KEY = "chains_v2"
@@ -27,7 +30,8 @@ private const val GENERIC_ADDRESS_PREFIX = 42
 /**
  * The chains of the Trinity stack the app launched on, so the wallet reaches each one on the nodes the core uses. The
  * entry Remote Config has under a chain's id says how the chain looks, such as its name, address prefix and assets. A
- * chain without an entry gets this build's defaults. Entries for chains outside the stack are left out.
+ * chain without an entry the app can read keeps the looks it was installed with, and a new one gets this build's
+ * defaults. Entries for chains outside the stack are left out.
  */
 class RemoteConfigChainFetcher @Inject constructor(
     private val remoteConfigService: RemoteConfigService,
@@ -40,14 +44,17 @@ class RemoteConfigChainFetcher @Inject constructor(
         TestnetEnvironment.TESTNET, TestnetEnvironment.NIGHTLY -> CONFIG_CHAINS_KEY
     }
 
-    override suspend fun getChains(): List<ChainRemote> {
+    override suspend fun getChains(installed: List<JoinedChainInfo>): List<ChainRemote> {
         val services = stackServices.services()
             .getOrElse { throw IllegalStateException("Cannot read the stack's services", it) }
         val entries = remoteEntries().associateBy { it.chainId }
+        val installedById = installed.associateBy { it.chain.id }
         val relayId = services.chains.find { it.role == RELAY_ROLE }?.chainId
 
         return services.chains.map { chain ->
-            val entry = entries[chain.chainId] ?: defaultEntry(chain)
+            val entry = entries[chain.chainId]
+                ?: installedById[chain.chainId]?.let { mapLocalChainToRemoteEntry(it, gson) }
+                ?: defaultEntry(chain)
             entry.copy(
                 genesisHash = chain.genesisHash.toHexString(),
                 nodes = chain.rpc.map { url -> ChainNodeRemote(url = url, name = url) },

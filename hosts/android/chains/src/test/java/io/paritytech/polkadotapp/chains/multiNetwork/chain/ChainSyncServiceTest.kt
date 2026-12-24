@@ -41,7 +41,7 @@ class ChainSyncServiceTest {
     private val sync = ChainSyncService(
         chainDao = chainDao,
         chainFetcher = mockk<ChainFetcher> {
-            coEvery { getChains() } answers {
+            coEvery { getChains(any()) } answers {
                 steps += "read chains"
                 emptyList()
             }
