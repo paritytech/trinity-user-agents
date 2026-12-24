@@ -193,6 +193,12 @@ impl From<GenericError> for PairingError {
 	}
 }
 
+impl From<String> for PairingError {
+	fn from(reason: String) -> Self {
+		Self::Rejected { reason }
+	}
+}
+
 /// Why [`crate::HostRuntime::resume_pairing`] stopped serving.
 ///
 /// Either way the peer is still paired.
@@ -440,7 +446,7 @@ impl SsoResponderService {
 			established.wallet_session,
 		)
 		.await
-		.map_err(|reason| PairingError::Rejected { reason })
+		.map_err(PairingError::from)
 	}
 
 	/// Answer a pairing host's handshake without entering its long-lived serve loop.
@@ -454,10 +460,6 @@ impl SsoResponderService {
 		deeplink: &str,
 	) -> Result<EstablishedPairing, PairingError> {
 		let peer = self.proposed_peer(deeplink)?;
-		self.answer_peer(peer).await.map_err(|reason| PairingError::Rejected { reason })
-	}
-
-	async fn answer_peer(&self, peer: PairedSsoPeer) -> Result<EstablishedPairing, String> {
 		let wallet_session = self.wallet_session()?;
 		let device_enc_secret = X25519PrivateKey::from(self.wallet.encryption_secret().await?);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
@@ -533,15 +535,6 @@ impl SsoResponderService {
 		deeplink: &str,
 	) -> Result<AnnouncedPairing, PairingError> {
 		let peer = self.proposed_peer(deeplink)?;
-		self.announce_allowance_allocation(peer)
-			.await
-			.map_err(|reason| PairingError::Rejected { reason })
-	}
-
-	async fn announce_allowance_allocation(
-		&self,
-		peer: PairedSsoPeer,
-	) -> Result<AnnouncedPairing, String> {
 		let wallet_session = self.wallet_session()?;
 		let transport = self
 			.wallet
