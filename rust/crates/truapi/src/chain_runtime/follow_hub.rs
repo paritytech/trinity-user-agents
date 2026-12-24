@@ -338,7 +338,14 @@ impl FollowHub {
 		let attempts = async {
 			let mut rerun = false;
 			loop {
-				let lease = self.lease(at).await.map_err(RunError::Hub)?;
+				let lease = match self.lease(at).await {
+					Ok(lease) => lease,
+					Err(HubError::Stopped) if !rerun => {
+						rerun = true;
+						continue;
+					},
+					Err(error) => return Err(RunError::Hub(error)),
+				};
 				let generation = lease.generation;
 				let result = op(lease).await;
 				let stopped = self.shared.state.lock().generation != generation;

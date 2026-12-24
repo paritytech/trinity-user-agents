@@ -104,6 +104,30 @@ fn a_stop_reruns_the_operation_on_a_new_follow_and_keeps_heads_open() {
 }
 
 #[test]
+fn a_stop_while_a_run_waits_for_its_block_moves_the_wait_to_the_new_follow() {
+	let mut node = Node::new(3, 6);
+	node.best = 5;
+	let sixth = node.block(6);
+	let (node, provider, chain, timer) = serve_timed(node);
+	let hub = &block_on(chain.follow_hub(GENESIS)).unwrap();
+	block_on(hub.current()).unwrap();
+
+	let read = thread::scope(|scope| {
+		let _end = EndRuns(&timer);
+		let op = |lease: Lease| async move { Ok::<_, HubError>(lease.block()) };
+		let run = scope.spawn(move || block_on(hub.run(At::Hash(sixth.hash), op)));
+		let deadline = Duration::from_secs(30);
+		wait_until(|| timer.remaining().contains(&deadline), "the run waits for block 6");
+		node.lock().unwrap().best = 6;
+		announce(&node, &provider, &json!({"event": "stop"}));
+		end_reopen_pause(&timer);
+		joined(run)
+	});
+
+	assert_eq!(read.unwrap(), sixth);
+}
+
+#[test]
 fn limit_reached_stops_the_follow_and_the_operation_reruns_once() {
 	let mut node = Node::new(3, 5);
 	node.storage_limit_reached = true;
