@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Write stacks/<name>.link and refresh stacks/<name>.json, the copies host builds bundle, for each
-# known stack in rust/crates/trinity-stack/known-stacks.json whose link carries a key, skipping
-# unsigned ones since Parity's builds ship only signed stacks, and delete the copies of any other stack.
-# A stack with a stacks/light-specs/<name>.json gets its light specs refreshed too; truapi-host ships
-# them so its light client starts without the spec servers.
-# A refreshed copy that fails a host build config in stacks/ naming its stack is replaced by the
-# previous copy and light specs, and the stack counts as not refreshed.
-# A stack such a config names also gets stacks/chain-facts/<name>.json, what its chains say of
-# themselves, which the apps ship beside the copy. When the chains cannot be read the previous file
-# stays, and the stack counts as not refreshed.
-# Fails when any stack was not refreshed; how the CLI uses the copies is in
-# rust/crates/truapi-host-cli/SPEC.md §14.1.
+# Refresh the stack copies host builds bundle, for each stack in
+# rust/crates/trinity-stack/known-stacks.json whose link carries a key, since Parity's builds ship
+# only signed stacks. Delete the copies of any other stack. Each stack gets, in stacks/:
+#   <name>.link              its link
+#   <name>.json              its descriptor
+#   light-specs/<name>.json  the light specs truapi-host starts from, only if the file already exists
+#   chain-facts/<name>.json  what its chains say of themselves, only if a build config here names it
+# When the new descriptor fails such a config, the previous one and its light specs stay. When the
+# chains cannot be read, the previous facts stay. Fails when any stack was not refreshed.
+# How the CLI uses the copies is in rust/crates/truapi-host-cli/SPEC.md §14.1.
 # Usage: TRUAPI_HOST=<truapi-host binary, default `truapi-host` on PATH> bash scripts/update-stacks.sh
 
 set -euo pipefail
