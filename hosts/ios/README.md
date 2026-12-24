@@ -80,8 +80,8 @@ as [device-uniqueness-backend-community](https://github.com/paritytech/device-un
 integrations (crash reporting) are enabled by filling in
 `polkadot-app/env-vars.sh`.
 
-The app talks to Polkadot system chains (People Chain, Asset Hub, Bulletin Chain); the chain set is
-delivered via remote config, and development and nightly builds are exercised against Polkadot's
+The app talks to Polkadot system chains (People Chain, Asset Hub, Bulletin Chain); the
+Trinity stack the build ships names the chains, and development and nightly builds are exercised against Polkadot's
 [Paseo](https://github.com/paseo-network) testnet contour.
 
 ### Build and test from the command line

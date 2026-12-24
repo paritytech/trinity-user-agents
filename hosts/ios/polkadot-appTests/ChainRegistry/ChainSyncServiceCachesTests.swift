@@ -18,7 +18,7 @@ struct ChainSyncServiceCachesTests {
         let caches = Fixture()
         try await caches.seed(metadataFor: ["release-people", "hydration"])
 
-        try await caches.sync([Self.people(cacheKey: "a")])
+        await caches.sync([Self.people(cacheKey: "a")])
 
         #expect(try await caches.cached() == Cached(metadataFor: ["hydration"], storageItems: 0))
     }
@@ -30,12 +30,12 @@ struct ChainSyncServiceCachesTests {
     func onlyAMovedKeyDropsTheCaches() async throws {
         let caches = Fixture()
         let assetHub = Self.chain(role: "AssetHub", chainId: "release-ah", cacheKey: "a")
-        try await caches.sync([Self.people(cacheKey: "a"), assetHub])
+        await caches.sync([Self.people(cacheKey: "a"), assetHub])
         try await caches.seed(metadataFor: ["release-people", "release-ah"])
 
-        try await caches.sync([Self.people(cacheKey: "a"), assetHub])
+        await caches.sync([Self.people(cacheKey: "a"), assetHub])
         let afterRelaunch = try await caches.cached()
-        try await caches.sync([Self.people(cacheKey: "b"), assetHub])
+        await caches.sync([Self.people(cacheKey: "b"), assetHub])
         let afterMove = try await caches.cached()
 
         #expect(afterRelaunch == Cached(metadataFor: ["release-ah", "release-people"], storageItems: 1))
@@ -47,17 +47,33 @@ struct ChainSyncServiceCachesTests {
     @Test
     func aFailedDeleteKeepsTheChainsAndStoresNoKey() async throws {
         let caches = Fixture()
-        caches.failingStorage.fails = true
+        caches.storage.failsDeleteAll = true
         try await caches.seed(metadataFor: ["release-people"])
 
-        try await caches.sync([Self.people(cacheKey: "a")])
+        await caches.sync([Self.people(cacheKey: "a")])
         let savedAfterFailure = try await caches.savedChainIds()
-        caches.failingStorage.fails = false
+        caches.storage.failsDeleteAll = false
         try await caches.seed(metadataFor: ["release-people"])
-        try await caches.sync([Self.people(cacheKey: "a")])
+        await caches.sync([Self.people(cacheKey: "a")])
 
         #expect(savedAfterFailure == [])
         #expect(try await caches.savedChainIds() == ["release-people"])
+        #expect(try await caches.cached() == Cached(metadataFor: [], storageItems: 0))
+    }
+
+    /// If the chains cannot be saved, the old ones stay in the database and can fill the caches again. So no key is
+    /// stored, and the next sync drops the caches before it saves the moved chain.
+    @Test
+    func aFailedSaveStoresNoKey() async throws {
+        let caches = Fixture()
+        await caches.sync([Self.people(cacheKey: "a")])
+        caches.chains.failsSaves = true
+        await caches.sync([Self.people(cacheKey: "b")])
+        try await caches.seed(metadataFor: ["release-people"])
+        caches.chains.failsSaves = false
+
+        await caches.sync([Self.people(cacheKey: "b")])
+
         #expect(try await caches.cached() == Cached(metadataFor: [], storageItems: 0))
     }
 
@@ -68,7 +84,7 @@ struct ChainSyncServiceCachesTests {
         try await caches.seed(metadataFor: ["release-people"])
         caches.source.errorToThrow = StackChainsSourceError.noStackServices
 
-        try await caches.sync([Self.people(cacheKey: "a")])
+        await caches.sync([Self.people(cacheKey: "a")])
 
         #expect(try await caches.cached() == Cached(metadataFor: ["release-people"], storageItems: 1))
     }
@@ -81,13 +97,13 @@ private struct Cached: Equatable {
 
 private struct Fixture {
     let runtimeMetadata = InMemoryDataProviderRepository<RuntimeMetadataItem>()
-    let failingStorage = FailingDeletesRepository()
+    let storage = FailingRepository<ChainStorageItem>()
     let source = MockStackChainsSource()
-    private let chains = InMemoryDataProviderRepository<ChainModel>()
+    let chains = FailingRepository<ChainModel>()
     private let settings = InMemorySettingsManager()
 
-    /// Runs one sync of `stackChains` to its end, as a launch does.
-    func sync(_ stackChains: [HostChain]) async throws {
+    /// Runs one sync of `stackChains` to its end, failed or not, and no retry.
+    func sync(_ stackChains: [HostChain]) async {
         source.chainsToReturn = stackChains.map { chain in
             StackChain(
                 hostChain: chain,
@@ -101,15 +117,15 @@ private struct Fixture {
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chains),
             runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadata),
-            storageRepository: AnyDataProviderRepository(failingStorage),
+            storageRepository: AnyDataProviderRepository(storage),
             settings: settings,
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
             logger: MockLogger()
         )
         service.syncUpChains()
-        let event = await eventCenter.waitForEvent { $0 is ChainSyncDidComplete || $0 is ChainSyncDidFail }
-        try #require(event is ChainSyncDidComplete)
+        _ = await eventCenter.waitForEvent { $0 is ChainSyncDidComplete || $0 is ChainSyncDidFail }
+        service.throttle()
     }
 
     func savedChainIds() async throws -> [String] {
@@ -129,49 +145,51 @@ private struct Fixture {
         }
         try await runtimeMetadata.saveOperation({ items }, { [] }).asyncExecute()
         let storageItem = ChainStorageItem(identifier: "0x01", data: Data([1]))
-        try await failingStorage.saveOperation({ [storageItem] }, { [] }).asyncExecute()
+        try await storage.saveOperation({ [storageItem] }, { [] }).asyncExecute()
     }
 
     func cached() async throws -> Cached {
         let metadata = try await runtimeMetadata.fetchAllOperation(with: .init()).asyncExecute()
-        let storageItems = try await failingStorage.fetchAllOperation(with: .init()).asyncExecute()
+        let storageItems = try await storage.fetchAllOperation(with: .init()).asyncExecute()
         return Cached(metadataFor: Set(metadata.map(\.chain)), storageItems: storageItems.count)
     }
 }
 
-/// Storage held in memory whose delete-all fails while `fails` is set.
-private final class FailingDeletesRepository: DataProviderRepositoryProtocol, @unchecked Sendable {
-    typealias Model = ChainStorageItem
-
-    var fails = false
-    private let items = InMemoryDataProviderRepository<ChainStorageItem>()
+/// Items held in memory whose saves or delete-all fail while the flag is set.
+private final class FailingRepository<Model: Operation_iOS.Identifiable>: DataProviderRepositoryProtocol,
+    @unchecked Sendable {
+    var failsSaves = false
+    var failsDeleteAll = false
+    private let items = InMemoryDataProviderRepository<Model>()
 
     func fetchOperation(
         by modelIdClosure: @escaping () throws -> String,
         options: RepositoryFetchOptions
-    ) -> BaseOperation<ChainStorageItem?> {
+    ) -> BaseOperation<Model?> {
         items.fetchOperation(by: modelIdClosure, options: options)
     }
 
-    func fetchAllOperation(with options: RepositoryFetchOptions) -> BaseOperation<[ChainStorageItem]> {
+    func fetchAllOperation(with options: RepositoryFetchOptions) -> BaseOperation<[Model]> {
         items.fetchAllOperation(with: options)
     }
 
     func fetchOperation(
         by request: RepositorySliceRequest,
         options: RepositoryFetchOptions
-    ) -> BaseOperation<[ChainStorageItem]> {
+    ) -> BaseOperation<[Model]> {
         items.fetchOperation(by: request, options: options)
     }
 
     func saveOperation(
-        _ updateModelsBlock: @escaping () throws -> [ChainStorageItem],
+        _ updateModelsBlock: @escaping () throws -> [Model],
         _ deleteIdsBlock: @escaping () throws -> [String]
     ) -> BaseOperation<Void> {
-        items.saveOperation(updateModelsBlock, deleteIdsBlock)
+        failsSaves
+            ? .createWithError(BaseOperationError.unexpectedDependentResult)
+            : items.saveOperation(updateModelsBlock, deleteIdsBlock)
     }
 
-    func replaceOperation(_ newModelsBlock: @escaping () throws -> [ChainStorageItem]) -> BaseOperation<Void> {
+    func replaceOperation(_ newModelsBlock: @escaping () throws -> [Model]) -> BaseOperation<Void> {
         items.replaceOperation(newModelsBlock)
     }
 
@@ -180,7 +198,7 @@ private final class FailingDeletesRepository: DataProviderRepositoryProtocol, @u
     }
 
     func deleteAllOperation() -> BaseOperation<Void> {
-        fails ? .createWithError(BaseOperationError.unexpectedDependentResult) : items.deleteAllOperation()
+        failsDeleteAll ? .createWithError(BaseOperationError.unexpectedDependentResult) : items.deleteAllOperation()
     }
 }
 

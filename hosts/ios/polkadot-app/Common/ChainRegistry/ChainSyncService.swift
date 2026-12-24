@@ -13,6 +13,8 @@ final class ChainSyncService: BaseSyncService {
     struct SyncModel {
         let newOrUpdated: [ChainModel]
         let removed: [ChainModel]
+        /// The core's record of the caches that match these chains, when it changed.
+        var cacheRecord: String?
     }
 
     // MARK: Properties
@@ -63,6 +65,11 @@ final class ChainSyncService: BaseSyncService {
                 let syncModel = try await fetchSyncModel()
                 let removedIds = syncModel.removed.map(\.chainId)
                 try await repository.saveOperation({ syncModel.newOrUpdated }, { removedIds }).asyncExecute()
+                // Stored only once the chains are saved. If the save fails, the chains still in the database could fill
+                // the caches again, and the next sync has to drop them.
+                if let cacheRecord = syncModel.cacheRecord {
+                    settings.set(string: cacheRecord, for: .stackChainCacheKeys)
+                }
                 try Task.checkCancellation()
                 complete(result: .success(syncModel))
             } catch {
@@ -108,9 +115,9 @@ final class ChainSyncService: BaseSyncService {
                 .filter { !remoteIds.contains($0.chainId) }
 
             // A failed drop keeps the local chains, which still match their caches.
-            try await dropStaleCaches(of: stackChains.map(\.hostChain))
+            let cacheRecord = try await dropStaleCaches(of: stackChains.map(\.hostChain))
 
-            return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove)
+            return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove, cacheRecord: cacheRecord)
         } catch {
             try Task.checkCancellation()
 
@@ -131,27 +138,24 @@ final class ChainSyncService: BaseSyncService {
             return updated
         }
         guard let localModel else {
-            // The launch waits for this chain, and the wallet, the chats and Coinage need its asset. Without the asset
-            // the launch has to stop at the setup error, where the user can retry.
-            return updated.chainId == AppConfig.Assets.mainAsset.chainId ? nil : updated
+            // The launch waits for the chains of these assets, and the wallet, the chats and Coinage need the assets.
+            // Without them the launch has to stop at the setup error, where the user can retry.
+            let neededAssets = [AppConfig.Assets.mainAsset, AppConfig.Assets.pgasAsset]
+            return neededAssets.contains { $0.chainId == updated.chainId } ? nil : updated
         }
         let model = updated.keepingEntryFields(of: localModel)
         return model != localModel ? model : nil
     }
 
-    /// Drops the cached data of the chains `staleChainCaches` names, and stores the core's record only once the drops
-    /// succeed. The storage cache is keyed by a hash of chain id and storage key, so it is dropped whole.
-    private func dropStaleCaches(of chains: [HostChain]) async throws {
+    /// Drops the cached data of the chains `staleChainCaches` names, and returns the core's new record, if it changed.
+    /// The storage cache is keyed by a hash of chain id and storage key, so it is dropped whole.
+    private func dropStaleCaches(of chains: [HostChain]) async throws -> String? {
         let stale = staleChainCaches(chains: chains, record: settings.string(for: .stackChainCacheKeys))
-        guard let record = stale.record else {
-            return
-        }
-
         if !stale.chainIds.isEmpty {
             try await runtimeMetadataRepository.saveOperation({ [] }, { stale.chainIds }).asyncExecute()
             try await storageRepository.deleteAllOperation().asyncExecute()
         }
-        settings.set(string: record, for: .stackChainCacheKeys)
+        return stale.record
     }
 
     private func complete(result: Result<SyncModel, Error>) {

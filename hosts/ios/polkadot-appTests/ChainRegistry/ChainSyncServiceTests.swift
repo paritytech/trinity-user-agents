@@ -4,6 +4,7 @@ import StructuredConcurrency
 import Testing
 import ChainRegistry
 import EventCenter
+import SubstrateSdk
 import Keystore_iOS
 import SubstrateStorageSubscription
 import TrUAPIHost
@@ -348,7 +349,30 @@ struct ChainSyncServiceTests {
     @Test("Keeps an installed chain's name and assets and takes its nodes from the stack when it has no entry")
     func keepsEntryFieldsWithoutAnEntry() async throws {
         let chainId = ChainMock.randomChainId()
-        let installed = ChainMock.makeRemoteChain(id: chainId, name: "Polkadot People", options: ["testnet"])
+        let icon = try #require(URL(string: "https://example.com/people.png"))
+        let types = ChainModel.TypesSettings(url: nil, overridesCommon: true)
+        let explorers = [ChainModel.Explorer(name: "Explorer", account: nil, extrinsic: nil, event: nil)]
+        let additional = JSON.dictionaryValue(["defaultBlockTime": .unsignedIntValue(6000)])
+        func entry(parentId: String?, nodes: [RemoteChainNodeModel], strategy: String?, genesis: String?)
+            -> RemoteChainModel {
+            RemoteChainModel(
+                chainId: chainId,
+                parentId: parentId,
+                name: "Polkadot People",
+                assets: [ChainMock.makeRemoteAsset()],
+                nodes: nodes,
+                nodeSelectionStrategy: strategy,
+                addressPrefix: 7,
+                genesisHash: genesis,
+                types: types,
+                icon: icon,
+                options: ["testnet"],
+                externalApi: nil,
+                explorers: explorers,
+                additional: additional
+            )
+        }
+        let installed = entry(parentId: nil, nodes: [], strategy: nil, genesis: nil)
         let withoutEntry = RemoteChainModel(
             chainId: chainId,
             parentId: "relay",
@@ -371,33 +395,19 @@ struct ChainSyncServiceTests {
         sut.service.syncUpChains()
         _ = try await sut.awaitSyncComplete()
 
-        let expected = RemoteChainModel(
-            chainId: chainId,
-            parentId: "relay",
-            name: "Polkadot People",
-            assets: installed.assets,
-            nodes: withoutEntry.nodes,
-            nodeSelectionStrategy: "uniform",
-            addressPrefix: installed.addressPrefix,
-            genesisHash: "ab",
-            types: nil,
-            icon: nil,
-            options: ["testnet"],
-            externalApi: nil,
-            explorers: nil,
-            additional: nil
-        )
+        let expected = entry(parentId: "relay", nodes: withoutEntry.nodes, strategy: "uniform", genesis: "ab")
         #expect(try await sut.fetchAll() == [ChainMock.makeChainModel(from: expected, order: 0)])
     }
 
-    /// Launch passes once the main asset's chain is saved. Saved without the asset, it would open an app with no chats
-    /// and no wallet instead of the setup error.
-    @Test("A new install does not save the main asset's chain until it has an entry")
-    func newInstallWaitsForTheMainAsset() async throws {
+    /// Launch passes once the chains of the main and PGAS assets are saved. Saved without the assets, they would open an
+    /// app with no chats, no wallet and no Coinage registration instead of the setup error.
+    @Test("A new install does not save the chains of the assets it needs until they have an entry")
+    func newInstallWaitsForTheAssetsItNeeds() async throws {
         let people = ChainMock.makeRemoteChain(id: AppConfig.Assets.mainAsset.chainId, name: "People")
+        let assetHub = ChainMock.makeRemoteChain(id: AppConfig.Assets.pgasAsset.chainId, name: "AssetHub")
         let other = ChainMock.makeRemoteChain(name: "Web3Storage")
         let sut = try await makeSUT()
-        sut.source.chainsToReturn = [people, other].map { Self.stackChain($0, hasEntry: false) }
+        sut.source.chainsToReturn = [people, assetHub, other].map { Self.stackChain($0, hasEntry: false) }
 
         sut.service.syncUpChains()
         _ = try await sut.awaitSyncComplete()
