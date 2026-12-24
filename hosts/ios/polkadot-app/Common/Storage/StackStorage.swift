@@ -6,7 +6,7 @@ import Foundation
 /// `name` is what the core's `BundledStack.storageName()` gives. The bundled stack has none and uses the plain paths
 /// and keys. Any other stack's data goes under its name. Chain ids and genesis hashes cannot take the name's place,
 /// because a fork has the same ones as its source.
-struct StackStorage: Equatable {
+struct StackStorage: Hashable {
     /// Holds one directory per named stack, in each container that has per-stack files.
     private static let stacksDirectory = "Stacks"
 

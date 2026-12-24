@@ -50,14 +50,15 @@
         /// Goes on past a failure and returns what it could not delete.
         func eraseFiles() -> [Error] {
             containers.flatMap { container in
-                let stacks = Self.named(in: container.url) + [StackStorage(name: nil)]
-                let erased = stacks.flatMap { stack in
+                let named = Self.named(in: container.url).filter { $0 != running }
+                let others = named.map { $0.directory(in: container.url) }
+                let known = Set([StackStorage(name: nil), running]).flatMap { stack in
                     container.directories
                         .filter { stack != running || !container.openDirectories.contains($0) }
                         .map { stack.directory(in: container.url).appendingPathComponent($0) }
                 }
 
-                return erased.compactMap(Self.remove)
+                return (others + known).compactMap(Self.remove)
             }
         }
 

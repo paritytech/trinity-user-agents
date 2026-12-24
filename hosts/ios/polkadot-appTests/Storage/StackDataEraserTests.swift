@@ -31,13 +31,14 @@
 
                 #expect(eraser.eraseFiles().isEmpty)
 
-                let left = (files + [logs]).filter { FileManager.default.fileExists(atPath: $0.path) }
-                #expect(left == [running.directory(in: container).appendingPathComponent("open"), logs])
+                let left = (files + [logs]).map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
+                #expect(left == [running.directory(in: container).appendingPathComponent("open").path, logs.path])
+                #expect(StackDataEraser.named(in: container) == [running].filter { $0.name != nil })
             }
         }
 
-        /// Uses where the stores really put their data, so a store the reset forgets fails here.
-        @Test("the reset knows every directory a stack keeps")
+        /// Uses where these stores really put their data, so one that moves fails here.
+        @Test("the reset deletes from where the stores keep their files")
         func eraserCoversTheStores() throws {
             let erased = Set(StackDataEraser.containers.flatMap { container in
                 container.directories.map { container.url.appendingPathComponent($0).path }
@@ -53,7 +54,9 @@
 
             let container = temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: container) }
-            try DotNsContentStorage(applicationSupport: container).saveContent(contentHash: "abcd") { _ in }
+            try DotNsContentStorage(applicationSupport: container).saveContent(contentHash: "abcd") { writer in
+                try writer("index.html") { sink in try sink(Data([1])) }
+            }
             try FileChatScriptStorage(applicationSupport: container)
                 .saveScript(productId: ProductId("product.dot"), content: "script")
             let productDirectories = try FileManager.default.contentsOfDirectory(atPath: container.path)
@@ -70,8 +73,9 @@
             try await keepCookie(in: identifier)
             #expect(await WKWebsiteDataStore.allDataStoreIdentifiers.contains(identifier))
 
-            _ = await StackDataEraser(running: Self.bundled).eraseWebsiteData()
+            let errors = await StackDataEraser(running: Self.bundled).eraseWebsiteData()
 
+            #expect(errors.isEmpty)
             #expect(await !WKWebsiteDataStore.allDataStoreIdentifiers.contains(identifier))
         }
     }

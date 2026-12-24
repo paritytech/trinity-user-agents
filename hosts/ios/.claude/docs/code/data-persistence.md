@@ -171,8 +171,8 @@ What an iOS device backup carries, and what the app does about it:
   creation writes a new key id, the CoreData directory was never in the backup, `deviceEncryptId` and the
   product resource store id index Keychain items that self-heal, and preferences belong to the device. A
   Keychain read error propagates and erases nothing. The TESTNET factory reset wipes every suite, the
-  Keychain, both (open) stores, and every stack's files and web storage on its own. The running stack's core database stays,
-  because the core has it open until the process ends. Add a new store's directory to `StackDataEraser`.
+  Keychain, both (open) stores, and every stack's files and web storage on its own. The running stack's core database and
+  runtime cache stay, because the process still uses them. Add a new store's directory to `StackDataEraser`.
 - `LegacyOnrampStateCleanup` runs on every launch from `AppDelegate` and removes the on-ramp ids the removed
   Meld integration left (`fiatOnrampSessionIds`, `fiatOnrampTrackedTransactionIds`), so upgraded installs
   drop them too.
