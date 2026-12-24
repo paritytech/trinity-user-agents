@@ -22,9 +22,12 @@ pub fn collection_entry() -> DynamicAddress<([u8; 32],), CollectionRecord> {
 	dynamic(MEMBERS_PALLET, "Collections")
 }
 
-/// `Members.RingKeysStatus[(collection, ring)]`: how many keys the root holds.
+/// The name of the entry that holds each ring's counts.
+pub const RING_STATUS_ENTRY: &str = "RingKeysStatus";
+
+/// `Members.RingKeysStatus[(collection, ring)]`: how many keys the ring has.
 pub fn ring_status_entry() -> DynamicAddress<([u8; 32], u32), RingStatusRecord> {
-	dynamic(MEMBERS_PALLET, "RingKeysStatus")
+	dynamic(MEMBERS_PALLET, RING_STATUS_ENTRY)
 }
 
 /// `Members.Root[(collection, ring)]`: the ring's current root.
@@ -55,6 +58,12 @@ pub enum MemberPosition {
 	Included {
 		/// The ring that holds the key.
 		ring_index: u32,
+		/// The page of the ring that lists the key.
+		#[cfg(not(target_arch = "wasm32"))]
+		ring_page: u32,
+		/// The key's position within that page.
+		#[cfg(not(target_arch = "wasm32"))]
+		ring_position: u32,
 	},
 	/// Suspended; the key no longer proves membership.
 	Suspended,
@@ -62,9 +71,9 @@ pub enum MemberPosition {
 
 impl MemberPosition {
 	/// The ring that holds the key, when the key is placed in one.
-	pub fn included_ring_index(self) -> Option<u32> {
+	pub fn included_ring_index(&self) -> Option<u32> {
 		match self {
-			Self::Included { ring_index } => Some(ring_index),
+			Self::Included { ring_index, .. } => Some(*ring_index),
 			Self::Onboarding {} | Self::Suspended => None,
 		}
 	}
@@ -77,11 +86,18 @@ pub struct CollectionRecord {
 	pub ring_size: RingExponent,
 }
 
-/// How many of a ring's keys its root holds, from `Members.RingKeysStatus`.
+/// How many keys a ring has, and since when it is full, from
+/// `Members.RingKeysStatus`.
 #[derive(Debug, DecodeAsType)]
 pub struct RingStatusRecord {
+	/// The number of keys the ring lists.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub total: u32,
 	/// The number of keys, from the start of the ring, the root commits to.
 	pub included: u32,
+	/// When the ring stopped accepting keys, in Unix seconds.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub immutable_since: Option<u64>,
 }
 
 /// The revision of a ring's root, decoded from `Members.Root`.

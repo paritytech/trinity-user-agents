@@ -94,8 +94,25 @@ pub fn included_member_in_collection(
 	member: RingVrfPublicKey,
 	ring_index: u32,
 ) -> RawEntry {
-	let (ring_page, ring_position) = (0u32, 0u32);
-	(member_key(collection, member), (1u8, ring_index, ring_page, ring_position).encode())
+	member_at_place(collection, member, RingPlace { ring_index, page: 0, position: 0 })
+}
+
+/// A place in a ring.
+#[derive(Clone, Copy)]
+pub struct RingPlace {
+	pub ring_index: u32,
+	pub page: u32,
+	pub position: u32,
+}
+
+/// The `Members.Members` entry putting `member` of `collection` at `place`.
+pub fn member_at_place(
+	collection: RingCollectionId,
+	member: RingVrfPublicKey,
+	place: RingPlace,
+) -> RawEntry {
+	let RingPlace { ring_index, page, position } = place;
+	(member_key(collection, member), (1u8, ring_index, page, position).encode())
 }
 
 /// The `Members.Members` entry of `member` while it onboards.
@@ -133,6 +150,13 @@ pub fn ring_in_collection(
 /// its pages.
 pub fn ring_header(ring_index: u32, total: usize, included: u32) -> Vec<RawEntry> {
 	ring_header_entries(RingKey { collection: COLLECTION, ring_index }, total, included)
+}
+
+/// The status entry of ring `ring_index`, which has been full with `total`
+/// keys since `immutable_since` and whose root is not built yet.
+pub fn full_ring_without_root(ring_index: u32, total: u32, immutable_since: u64) -> RawEntry {
+	let (ring, included) = (RingKey { collection: COLLECTION, ring_index }, 0u32);
+	(ring_map_key("RingKeysStatus", ring), (total, included, Some(immutable_since)).encode())
 }
 
 /// One ring of one collection, as the entries of the tests key it.
