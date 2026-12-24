@@ -105,9 +105,9 @@ impl Stack {
 	/// Blocks while it opens the database, which it creates when it is missing.
 	///
 	/// Fails with `Invalid` when the build config, the link or the stack's copy
-	/// is refused, or an imported stack has no `database_directory`. An imported
-	/// stack can also fail with `ImportsNotAccepted`, `NotImported` or
-	/// `DatabaseUnavailable`.
+	/// is refused. An imported stack can also fail with `ImportsNotAccepted` or
+	/// `NotImported`, or with `DatabaseUnavailable` when it has no
+	/// `database_directory` or its database cannot be read.
 	#[uniffi::constructor(default(database_directory = None))]
 	pub fn open_bundled(
 		stack: BundledStack,
@@ -329,24 +329,18 @@ pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
 /// Read what a pairing deeplink offers: the peer it advertises, and how that
 /// peer describes itself.
 ///
-/// A host needs the peer's `statement_account_id` before it answers: the
-/// peer's device statement account has to be a tracked renewal target by the
-/// time the session opens, or the peer has no allowance to author its own
-/// session statements under. It is also what a failed pairing untracks again,
-/// unless the device was already paired. Neither the notice, the answer, nor
-/// [`HostCallbacks::device_paired`] yields it in time for that, so the host
-/// reads it here first.
+/// A host calls this before it answers. The peer's `statement_account_id` has
+/// to be a tracked renewal target by the time the session opens, or the peer
+/// has no allowance for its own session statements, and no other call gives the
+/// id in time.
 ///
-/// The core prompts for nothing here, so the pairing prompt is the host's, and
-/// [`crate::PairingProposalMetadata`] is what it names the peer by. It arrives
-/// sanitized for rendering but unverified: nothing signs it, so it says what
-/// the peer calls itself and not who it is.
+/// The core shows no prompt, so the host shows one, naming the peer by its
+/// [`crate::PairingProposalMetadata`]. That is safe to render but unverified:
+/// nothing signs it, so it only says what the peer calls itself.
 ///
-/// This call does not check the stack the peer names; [`Stack::check_pairing_deeplink`]
-/// does.
-///
-/// Pure and stateless, and the same decoder the responder itself runs, so a
-/// deeplink this rejects is one no pairing call would have accepted either.
+/// Fails with [`PairingError::UndecodableDeeplink`] for a deeplink the other
+/// pairing calls would not decode either. It does not check the stack the peer
+/// names, which [`Stack::check_pairing_deeplink`] does.
 #[uniffi::export]
 pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, PairingError> {
 	Ok(PairingProposal::from_deeplink(&deeplink)?)

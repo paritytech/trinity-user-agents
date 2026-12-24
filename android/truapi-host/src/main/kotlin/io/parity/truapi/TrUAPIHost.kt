@@ -1639,19 +1639,16 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * Answer a pairing host's handshake deeplink, without serving the session
      * it opens.
      *
-     * The answer is signed by this host's own SSO statement identity, so the
-     * `WalletSso` renewal target has to be allocated for it to reach the
-     * Statement Store at all. The peer's device statement account is the other
-     * tracked target, since this host allocates the allowance the peer authors
-     * its own session statements under; read it from the deeplink with
-     * `parsePairingDeeplink`. A pairing that fails after that leaves the peer's
-     * target to untrack again, unless the device was already paired and the
-     * target still carries a live pairing. That includes `StackRefused`, even
-     * though nothing reached the peer. Check the deeplink with
-     * `Stack.checkPairingDeeplink` before tracking to get that refusal first.
+     * Two renewal targets come first. This host's `WalletSso` target has to be
+     * allocated, or the answer never reaches the Statement Store. The peer's
+     * device statement account, which `parsePairingDeeplink` reads, has to be
+     * tracked, so the peer can write its own session statements. Before
+     * tracking it, call `Stack.checkPairingDeeplink` to refuse a peer on
+     * another stack. If the pairing fails after that, untrack the account
+     * unless the device was already paired.
      *
-     * A device that pairs here reaches [HostBridge.devicePaired]. Serving the
-     * session is [resumePairing], called with the peer this host persisted.
+     * A device that pairs here reaches [HostBridge.devicePaired]. Persist that
+     * peer and serve the session with [resumePairing].
      */
     suspend fun establishPairing(deeplink: String) {
         inner.establishPairing(deeplink)

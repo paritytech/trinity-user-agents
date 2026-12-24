@@ -4,6 +4,9 @@ import StructuredConcurrency
 import Testing
 import ChainRegistry
 import EventCenter
+import Keystore_iOS
+import SubstrateStorageSubscription
+import TrUAPIHost
 
 @testable import polkadot_app
 
@@ -13,9 +16,9 @@ struct ChainSyncServiceTests {
 
     struct SUTModel {
         let service: ChainSyncService
+        let source: MockStackChainsSource
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
-        let remoteConfig: MockRemoteConfigManager
         let logger: MockLogger
 
         func fetchAll() async throws -> [ChainModel] {
@@ -46,9 +49,8 @@ struct ChainSyncServiceTests {
             storageFacade.createRepository(mapper: AnyCoreDataMapper(mapper))
         let repository = AnyDataProviderRepository(chainRepository)
 
-        let remoteConfig = MockRemoteConfigManager()
-        remoteConfig.chainsToReturn = remoteChains ?? []
-        remoteConfig.errorToThrow = remoteError
+        let source = MockStackChainsSource(chains: (remoteChains ?? []).map { Self.stackChain($0) })
+        source.errorToThrow = remoteError
 
         let eventCenter = MockEventCenter()
         let logger = MockLogger()
@@ -59,9 +61,12 @@ struct ChainSyncServiceTests {
         }
 
         let service = ChainSyncService(
-            chainsSource: remoteConfig,
+            chainsSource: source,
             chainConverter: ChainModelConverter(),
             repository: repository,
+            runtimeMetadataRepository: AnyDataProviderRepository(InMemoryDataProviderRepository<RuntimeMetadataItem>()),
+            storageRepository: AnyDataProviderRepository(InMemoryDataProviderRepository<ChainStorageItem>()),
+            settings: InMemorySettingsManager(),
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
             logger: logger
@@ -69,11 +74,22 @@ struct ChainSyncServiceTests {
 
         return SUTModel(
             service: service,
+            source: source,
             repository: repository,
             eventCenter: eventCenter,
-            remoteConfig: remoteConfig,
             logger: logger
         )
+    }
+
+    private static func stackChain(_ model: RemoteChainModel, hasEntry: Bool = true) -> StackChain {
+        let hostChain = HostChain(
+            role: model.name,
+            chainId: model.chainId,
+            genesisHash: Data(count: 32),
+            rpc: [],
+            cacheKey: "a"
+        )
+        return StackChain(hostChain: hostChain, model: model, hasEntry: hasEntry)
     }
 
     // MARK: - Create (New Chains)
@@ -328,6 +344,62 @@ struct ChainSyncServiceTests {
         #expect(stored.count == 2)
     }
 
+    // MARK: - Chains Without An Entry
+
+    /// Without the installed chains the source has no name or assets for a chain whose entry is missing, and the sync
+    /// would save it without them.
+    @Test("Gives the source the installed chains")
+    func givesTheSourceTheInstalledChains() async throws {
+        let installed = ChainMock.makeChainModel(from: ChainMock.makeRemoteChain(name: "People"), order: 0)
+        let sut = try await makeSUT(localChains: [installed])
+
+        sut.service.syncUpChains()
+        _ = try await sut.awaitSyncComplete()
+
+        #expect(sut.source.installedChains == [installed])
+    }
+
+    /// Launch passes once the chains of the main and PGAS assets are saved. Saved without the assets, they would open
+    /// an app with no chats, no wallet and no Coinage registration instead of the setup error.
+    @Test("A new install does not save the chains of the assets it needs until they have an entry")
+    func newInstallWaitsForTheAssetsItNeeds() async throws {
+        let people = ChainMock.makeRemoteChain(id: AppConfig.Assets.mainAsset.chainId, name: "People")
+        let assetHub = ChainMock.makeRemoteChain(id: AppConfig.Assets.pgasAsset.chainId, name: "AssetHub")
+        let other = ChainMock.makeRemoteChain(name: "Web3Storage")
+        let sut = try await makeSUT()
+        sut.source.chainsToReturn = [people, assetHub, other].map { Self.stackChain($0, hasEntry: false) }
+
+        sut.service.syncUpChains()
+        _ = try await sut.awaitSyncComplete()
+
+        #expect(try await sut.fetchAll().map(\.name) == ["Web3Storage"])
+    }
+
+    // MARK: - Stopping
+
+    /// A stopped sync must neither save nor report, or it would end the sync that replaced it.
+    @Test("A sync stopped midway saves nothing, and the next one completes")
+    func stoppedSyncSavesNothing() async throws {
+        let stopped = ChainMock.makeRemoteChain(name: "Stopped")
+        let next = ChainMock.makeRemoteChain(name: "Next")
+        let sut = try await makeSUT(remoteChains: [stopped])
+        await withCheckedContinuation { continuation in
+            sut.source.onRead = { [service = sut.service] in
+                service.throttle()
+                continuation.resume()
+            }
+            sut.service.syncUpChains()
+        }
+        sut.source.onRead = {}
+        sut.source.chainsToReturn = [Self.stackChain(next)]
+
+        sut.service.syncUpChains()
+        let result = try await sut.awaitSyncComplete()
+
+        #expect(result.newOrUpdatedChains.map(\.name) == ["Next"])
+        #expect(try await sut.fetchAll().map(\.name) == ["Next"])
+    }
+
     // MARK: - Stack Chain Facts
 
     /// The core usually reads the payment asset after the launch sync ended, and nothing else syncs the chains again
@@ -339,7 +411,7 @@ struct ChainSyncServiceTests {
         sut.service.syncUpChains()
         try await sut.awaitSyncStopped()
 
-        sut.remoteConfig.chainsToReturn = [after]
+        sut.source.chainsToReturn = [Self.stackChain(after)]
         sut.eventCenter.notify(with: StackChainFactsChanged())
 
         _ = await sut.awaitSyncComplete(saving: after)
@@ -352,12 +424,12 @@ struct ChainSyncServiceTests {
     func syncsAChainFactsChangeAfterTheRunningSync() async throws {
         let (before, after) = Self.chainBeforeAndAfterTheChange()
         let sut = try await makeSUT(remoteChains: [before])
-        sut.remoteConfig.holdNextChainsRead()
-        sut.service.syncUpChains()
+        sut.source.onRead = { [source = sut.source, eventCenter = sut.eventCenter] in
+            source.onRead = { source.chainsToReturn = [Self.stackChain(after)] }
+            eventCenter.notify(with: StackChainFactsChanged())
+        }
 
-        sut.remoteConfig.chainsToReturn = [after]
-        sut.eventCenter.notify(with: StackChainFactsChanged())
-        sut.remoteConfig.releaseHeldChainsRead()
+        sut.service.syncUpChains()
 
         _ = await sut.awaitSyncComplete(saving: after)
         #expect(try await sut.fetchAll().map(\.name) == [after.name])

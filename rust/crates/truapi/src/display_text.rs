@@ -1,27 +1,28 @@
 //! Text from outside the device, made safe to show a person.
 
-/// `value` made safe to show a person, cut to `max_chars` characters, or `None`
-/// when nothing visible remains.
+/// `value` made safe to show a person, or `None` when nothing visible remains.
 ///
 /// The characters [`is_display_unsafe`] names drop out, since they could
-/// reorder the rest of a prompt that shows this value. The cap keeps a long
-/// value from taking over that prompt.
+/// reorder the rest of a prompt that shows this value. The result starts at the
+/// first visible character and does not end in whitespace. It has at most
+/// `max_chars` characters, so a long value cannot take over that prompt.
 pub fn sanitize_for_display(value: &str, max_chars: usize) -> Option<String> {
-	let value: String = value
-		.trim()
+	let shown: String = value
 		.chars()
 		.filter(|character| !is_display_unsafe(*character))
+		.skip_while(|character| !is_visible(*character))
 		.take(max_chars)
 		.collect();
-	value.chars().any(is_visible).then_some(value)
+	let shown = shown.trim_end();
+	(!shown.is_empty()).then(|| shown.to_owned())
 }
 
 /// Whether `character` shows anything by itself.
 ///
 /// False for whitespace, the blank Braille pattern and the characters Unicode
 /// calls default ignorable, such as joiners, variation selectors and Hangul
-/// fillers. They stay in a value that shows something, since emoji and Persian
-/// text need some of them.
+/// fillers. They stay after the first visible character, since emoji and
+/// Persian text need some of them.
 fn is_visible(character: char) -> bool {
 	!character.is_whitespace() &&
 		!matches!(

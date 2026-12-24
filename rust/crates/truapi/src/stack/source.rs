@@ -262,8 +262,8 @@ pub struct StackStatus {
 	/// it, so a suffix that is not listed may not have been read yet. While a
 	/// chain is listed, a refresh that was started fetches the descriptor
 	/// every five minutes instead of every hour, until a newer copy that
-	/// names another genesis hash for it waits for the next start or the
-	/// published copy changes a pinned field, which only a new build takes.
+	/// names another genesis hash for it waits for the next start or the core
+	/// refuses the published copy because it changes a pinned field.
 	pub mismatches: Vec<StackMismatch>,
 }
 
@@ -297,9 +297,9 @@ pub struct StackSource {
 	/// Whether the record the last [`Self::fetched`] returned only drops the
 	/// `ETag` of the copy the core held, after a refused or failed fetch.
 	record_drops_etag: bool,
-	/// Whether the last copy the server gave changes a pinned field. Only a
-	/// new build takes such a copy, so fetching it sooner brings nothing.
-	needs_a_new_build: bool,
+	/// Whether the last copy the server gave changes a pinned field. The core
+	/// refuses such a copy each time, so fetching it sooner brings nothing.
+	served_changes_a_pin: bool,
 	/// What the host's own features launched with, once the host says.
 	#[cfg(not(target_arch = "wasm32"))]
 	host_launched_with: Option<StackServices>,
@@ -466,7 +466,7 @@ impl StackSource {
 			people_suffix: None,
 			before_store: None,
 			record_drops_etag: false,
-			needs_a_new_build: false,
+			served_changes_a_pin: false,
 			#[cfg(not(target_arch = "wasm32"))]
 			host_launched_with: None,
 			#[cfg(not(target_arch = "wasm32"))]
@@ -484,6 +484,20 @@ impl StackSource {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn requiring_host_services(self) -> Self {
 		Self { requires_host_services: true, ..self }
+	}
+
+	/// This source, running and reporting the copy [`Self::fetched`] took last.
+	///
+	/// A runtime reports that copy once its record is stored, and may run it
+	/// only from the next start. An import has no runtime yet and judges the
+	/// copy before it stores it.
+	#[must_use]
+	pub fn on_fetched_copy(mut self) -> Self {
+		self.before_store = None;
+		if let Some(copy) = self.unstored.take() {
+			self.running = copy;
+		}
+		self
 	}
 
 	/// The descriptor of the copy the core runs.
@@ -671,7 +685,7 @@ impl StackSource {
 		let chain_is_wrong = self.wrong_chains().next().is_some();
 		let waiting_copy_fixes =
 			self.next_start.as_ref().is_some_and(|next| !self.names_a_wrong_chain(next));
-		let sooner_helps = !waiting_copy_fixes && !self.needs_a_new_build;
+		let sooner_helps = !waiting_copy_fixes && !self.served_changes_a_pin;
 		let max_age = if chain_is_wrong && sooner_helps {
 			MISMATCH_REFRESH_MAX_AGE_SECS
 		} else {
@@ -710,7 +724,7 @@ impl StackSource {
 		let (served, unusable) = match answer {
 			Ok(served) => {
 				let refusal = self.refusal(served);
-				self.needs_a_new_build =
+				self.served_changes_a_pin =
 					matches!(refusal, Some((StackError::PinnedFieldChanged { .. }, _)));
 				if let Some((error @ StackError::PinnedFieldChanged { .. }, sequence)) = &refusal &&
 					self.warned_of_pinned_change != Some(*sequence)

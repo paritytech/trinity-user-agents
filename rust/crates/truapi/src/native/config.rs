@@ -110,9 +110,10 @@ impl BundledStack {
 	/// Blocks while it opens the database.
 	///
 	/// Fails with `Invalid` when the build config, the link or the stack's copy
-	/// is refused, a service the host needs is missing, or an imported stack has
-	/// no `database_directory`. An imported stack can also fail with
-	/// `ImportsNotAccepted`, `NotImported` or `DatabaseUnavailable`.
+	/// is refused or a service the host needs is missing. An imported stack can
+	/// also fail with `ImportsNotAccepted` or `NotImported`, or with
+	/// `DatabaseUnavailable` when it has no `database_directory` or its database
+	/// cannot be read.
 	pub fn launch_services(
 		&self,
 		database_directory: Option<String>,
@@ -265,9 +266,7 @@ impl StackServices {
 		};
 		let known = match database_directory {
 			Some(directory) => read(directory),
-			None => Err(NativeRuntimeConfigError::DatabaseUnavailable {
-				reason: "the host has no directory for it".to_owned(),
-			}),
+			None => Err(NativeRuntimeConfigError::no_database_directory()),
 		};
 		match (known, bundled) {
 			(Err(error), Some(bundled)) if bundled.describes(self) => {
@@ -282,19 +281,16 @@ impl StackServices {
 /// Opens the imported stack at `pointer` from the copy
 /// [`BundledStack::import_stack`] stored in `database_directory`.
 ///
-/// Blocks while it reads the database. Fails with `Invalid` when the host gave
-/// no directory, with `NotImported` when no copy is stored there, and with
-/// `DatabaseUnavailable` when the database does not open or its record cannot
-/// be read.
+/// Blocks while it reads the database. Fails with `NotImported` when no copy is
+/// stored there, and with `DatabaseUnavailable` when the host gave no directory,
+/// the database does not open or its record cannot be read.
 pub fn open_imported(
 	config: &BuildConfig,
 	pointer: Pointer,
 	database_directory: Option<String>,
 ) -> Result<StackRefresh, NativeRuntimeConfigError> {
-	let directory = database_directory.ok_or_else(|| NativeRuntimeConfigError::Invalid {
-		reason: "an imported stack opens from its database directory, and none was given"
-			.to_owned(),
-	})?;
+	let directory =
+		database_directory.ok_or_else(NativeRuntimeConfigError::no_database_directory)?;
 	let records = Box::new(open_core_db(Path::new(&directory))?);
 	Ok(futures::executor::block_on(config.open_imported(pointer, records))?)
 }
@@ -399,6 +395,11 @@ impl NativeRuntimeConfigError {
 	/// The core database in `directory` failed with `error`.
 	pub fn database_unavailable(directory: &Path, error: DbError) -> Self {
 		Self::DatabaseUnavailable { reason: format!("{}: {error}", directory.display()) }
+	}
+
+	/// The host gave no directory for the core database.
+	pub fn no_database_directory() -> Self {
+		Self::DatabaseUnavailable { reason: "the host has no directory for it".to_owned() }
 	}
 }
 
