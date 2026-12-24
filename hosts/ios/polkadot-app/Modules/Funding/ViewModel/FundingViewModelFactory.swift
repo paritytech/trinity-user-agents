@@ -77,10 +77,6 @@ extension FundingViewModelFactory {
         "\(cashFigure(amount)) \(cashSymbol)"
     }
 
-    func cashLabel(units: U128?) -> String? {
-        Balance(units: units).map(cashLabel)
-    }
-
     /// "+$50" for value moving in, "-$50" for value moving out.
     func signedCashFigure(_ amount: Balance, direction: FundingDirection) -> String {
         (direction == .in ? "+" : "-") + cashFigure(amount)
@@ -101,21 +97,21 @@ extension FundingViewModelFactory {
         assetAmount(amount.decimal(assetInfo: info), info: info)
     }
 
-    func assetAmount(units: U128, asset: String, decimals: UInt8) -> String? {
-        Balance(units: units).map { assetAmount($0, info: .from(assetCode: asset, decimals: Int16(decimals))) }
+    func assetAmount(_ amount: Balance, asset: String, decimals: UInt8) -> String {
+        assetAmount(amount, info: .from(assetCode: asset, decimals: Int16(decimals)))
     }
 
-    /// `units` of `quote`'s provider-side asset.
-    func quoteAmount(_ units: U128, of quote: FundingQuote, in model: FundingEntryModel) -> String? {
-        Balance(units: units).map { assetAmount($0, info: model.quoteUnit(quote)) }
+    /// `amount` of `quote`'s provider-side asset.
+    func quoteAmount(_ amount: Balance, of quote: FundingQuote, in model: FundingEntryModel) -> String {
+        assetAmount(amount, info: model.quoteUnit(quote))
     }
 
     func issueText(_ issue: FundingAmountIssue) -> String {
         switch issue {
         case let .belowMinimum(minimum):
-            String(localized: .Funding.amountMinimum(amount: cashLabel(units: minimum) ?? ""))
+            String(localized: .Funding.amountMinimum(amount: cashLabel(minimum)))
         case let .aboveMaximum(maximum):
-            String(localized: .Funding.errorMaximum(amount: cashLabel(units: maximum) ?? ""))
+            String(localized: .Funding.errorMaximum(amount: cashLabel(maximum)))
         case .notEnoughBalance:
             String(localized: .Funding.errorNotEnough(symbol: cashSymbol))
         }
@@ -159,9 +155,9 @@ extension FundingViewModelFactory: FundingViewModelFactoryProtocol {
 
     func makeSummaryViewModel(for model: FundingEntryModel) -> FundingSummaryViewModel {
         let quote = model.selectedQuote
-        let payout = quote.flatMap { quote in
+        let payout = quote.map { quote in
             model.direction == .in
-                ? cashLabel(units: quote.receiveAmount)
+                ? cashLabel(quote.receiveAmount)
                 : quoteAmount(quote.receiveAmount, of: quote, in: model)
         }
 
@@ -171,7 +167,7 @@ extension FundingViewModelFactory: FundingViewModelFactoryProtocol {
             showsCountry: model.rail != .crypto,
             country: model.country,
             provider: model.selectedProviderId.map(model.brand(for:)),
-            headline: quote.flatMap { quote in
+            headline: quote.map { quote in
                 quoteAmount(model.direction == .in ? quote.sendAmount : quote.receiveAmount, of: quote, in: model)
             },
             isQuoting: model.isQuoting,
@@ -282,7 +278,7 @@ extension FundingViewModelFactory: FundingViewModelFactoryProtocol {
     }
 
     func makeEndedViewModel(for ended: FundingEndedSession) -> FundingEndedViewModel {
-        let refunded = Balance(units: ended.summary.refunded).map(cashLabel)
+        let refunded = ended.summary.refunded.map(cashLabel)
 
         return FundingEndedViewModel(
             figure: ended.cashAmount.map { amount in
@@ -378,16 +374,16 @@ private extension FundingViewModelFactory {
         let fees = FundingFees(quote: quote, direction: model.direction, cashPrecision: cashInfo.assetPrecision)
         // Fees are counted in what the user pays: the ask's asset for value
         // in, the balance for value out.
-        let feeText: (Balance?) -> String? = { [self] amount in
-            amount.map { model.direction == .in ? assetAmount($0, info: model.quoteUnit(quote)) : cashLabel($0) }
+        let feeText: (Balance) -> String = { [self] amount in
+            model.direction == .in ? quoteAmount(amount, of: quote, in: model) : cashLabel(amount)
         }
 
         return FundingFeesViewModel.Breakdown(
             amount: feeText(fees.net),
-            providerFee: feeText(Balance(units: quote.providerFee)),
-            networkFee: feeText(Balance(units: quote.networkFee)),
+            providerFee: feeText(quote.providerFee),
+            networkFee: feeText(quote.networkFee),
             total: feeText(fees.total),
-            pay: feeText(Balance(units: quote.sendAmount)),
+            pay: feeText(quote.sendAmount),
             rate: rate(fees, of: quote, in: model)
         )
     }
@@ -414,8 +410,8 @@ private extension FundingViewModelFactory {
             let providerSide = model.direction == .in ? quote.sendAmount : quote.receiveAmount
             let cashSide = model.direction == .in ? quote.receiveAmount : quote.sendAmount
             return .quoted(
-                provider: quoteAmount(providerSide, of: quote, in: model).map { "≈ " + $0 },
-                cash: cashLabel(units: cashSide).map { String(localized: .Funding.providersFor(amount: $0)) }
+                provider: "≈ " + quoteAmount(providerSide, of: quote, in: model),
+                cash: String(localized: .Funding.providersFor(amount: cashLabel(cashSide)))
             )
         case .unavailable:
             return .unavailable
@@ -427,11 +423,9 @@ private extension FundingViewModelFactory {
     func unavailableText(_ reason: FundingQuoteUnavailable) -> String {
         switch reason {
         case let .refused(.belowMinimum(min)):
-            cashLabel(units: min).map { String(localized: .Funding.amountMinimum(amount: $0)) }
-                ?? String(localized: .Funding.providersUnavailable)
+            String(localized: .Funding.amountMinimum(amount: cashLabel(min)))
         case let .refused(.aboveMaximum(max)):
-            cashLabel(units: max).map { String(localized: .Funding.errorMaximum(amount: $0)) }
-                ?? String(localized: .Funding.providersUnavailable)
+            String(localized: .Funding.errorMaximum(amount: cashLabel(max)))
         case .refused(.countryUnsupported):
             String(localized: .Funding.providersCountryUnsupported)
         case .timeout,

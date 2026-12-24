@@ -14,7 +14,7 @@ struct FundingServiceTests {
 
         service.quote(amount: 50_000_000, for: intent)
         try await waitUntil { runtime.asks.count == 1 }
-        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
+        push(quotes(1, [("routed", quote("q1", send: 5_200))], best: "routed"), runtime, service)
 
         try await waitUntil { await state(service).quotes?.requestId == 1 }
         let shown = await state(service)
@@ -32,10 +32,10 @@ struct FundingServiceTests {
         service.quote(amount: 60_000_000, for: intent)
         try await waitUntil { runtime.asks.count == 2 }
 
-        push(quotes(1, [("routed", quote("old", send: "1"))], best: "routed"), runtime, service)
+        push(quotes(1, [("routed", quote("old", send: 1))], best: "routed"), runtime, service)
         #expect(await state(service).quotes == nil)
 
-        push(quotes(2, [("routed", quote("new", send: "1"))], best: "routed"), runtime, service)
+        push(quotes(2, [("routed", quote("new", send: 1))], best: "routed"), runtime, service)
         try await waitUntil { await state(service).quotes?.requestId == 2 }
         #expect(await state(service).quotes?.requestId == 2)
     }
@@ -67,7 +67,7 @@ struct FundingServiceTests {
         service.select(selection(.card), for: intent)
         service.quote(amount: 50_000_000, for: intent)
         try await waitUntil { runtime.asks.count == 1 }
-        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
+        push(quotes(1, [("routed", quote("q1", send: 5_200))], best: "routed"), runtime, service)
         try await waitUntil { await state(service).quotes != nil }
 
         service.quote(amount: 50_000_000, for: intent)
@@ -84,7 +84,7 @@ struct FundingServiceTests {
         service.select(selection(.card), for: intent)
         service.quote(amount: 50_000_000, for: intent)
         try await waitUntil { runtime.asks.count == 1 }
-        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
+        push(quotes(1, [("routed", quote("q1", send: 5_200))], best: "routed"), runtime, service)
         try await waitUntil { await state(service).quotes != nil }
 
         push(nil, runtime, service)
@@ -99,7 +99,7 @@ struct FundingServiceTests {
         service.select(selection(.card), for: intent)
         service.quote(amount: 50_000_000, for: intent)
         try await waitUntil { runtime.asks.count == 1 }
-        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
+        push(quotes(1, [("routed", quote("q1", send: 5_200))], best: "routed"), runtime, service)
         try await waitUntil { await state(service).quotes != nil }
 
         service.quote(amount: nil, for: intent)
@@ -113,8 +113,8 @@ struct FundingServiceTests {
         let runtime = MockFundingRuntime(candidates: [candidate("routed", routes: [route(.card)])])
         let service = makeService(runtime)
 
-        runtime.answerAmounts(with: .belowMinimum(min: "10000000"))
-        #expect(service.amountIssue(5_000_000, spendable: nil, for: intent) == .belowMinimum(min: "10000000"))
+        runtime.answerAmounts(with: .belowMinimum(min: 10_000_000))
+        #expect(service.amountIssue(5_000_000, spendable: nil, for: intent) == .belowMinimum(min: 10_000_000))
     }
 
     @Test
@@ -126,7 +126,7 @@ struct FundingServiceTests {
         service.select(selection(.card), for: intent)
         service.quote(amount: 50_000_000, for: intent)
         try await waitUntil { runtime.asks.count == 1 }
-        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
+        push(quotes(1, [("routed", quote("q1", send: 5_200))], best: "routed"), runtime, service)
         try await waitUntil { await state(service).quotes != nil }
 
         try await service.start(intent, provider: provider("routed"))
@@ -479,7 +479,7 @@ private extension FundingServiceTests {
         service.select(selection(.card), for: intent)
         service.quote(amount: 50_000_000, for: intent)
         try await waitUntil { runtime.asks.count == 1 }
-        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
+        push(quotes(1, [("routed", quote("q1", send: 5_200))], best: "routed"), runtime, service)
         try await waitUntil { await state(service).quotes != nil }
         runtime.holdSelection()
         return (runtime, service, outcome)
@@ -499,7 +499,7 @@ private extension FundingServiceTests {
             rows: rows.map { FundingQuoteRow(providerId: provider($0.provider), state: .quoted(quote: $0.quote)) },
             best: best.map(provider),
             refreshAtMs: 0,
-            amount: "0",
+            amount: 0,
             refusal: nil,
             issue: nil,
             complete: !rows.isEmpty
@@ -512,7 +512,7 @@ private extension FundingServiceTests {
             intent: intent,
             ownerProductId: nil,
             direction: .in,
-            amount: "50000000",
+            amount: 50_000_000,
             stage: .open,
             openedAtMs: 1,
             deadlineMs: 86_400_000,
@@ -522,7 +522,7 @@ private extension FundingServiceTests {
             cancel: nil,
             updates: [],
             started: [],
-            choice: FundingChoice(quote: quote("q1", send: "5200"), rail: .crypto, asset: "USDC", network: "polkadot"),
+            choice: FundingChoice(quote: quote("q1", send: 5_200), rail: .crypto, asset: "USDC", network: "polkadot"),
             refund: nil,
             detail: nil
         )
@@ -533,8 +533,8 @@ private extension FundingServiceTests {
             intent: id,
             ownerProductId: nil,
             direction: .in,
-            amount: "50000000",
-            stage: .delivered(credited: "50000000", settledAtMs: openedAtMs + 1),
+            amount: 50_000_000,
+            stage: .delivered(credited: 50_000_000, settledAtMs: openedAtMs + 1),
             openedAtMs: openedAtMs,
             providerId: provider("ramp"),
             choice: nil,
@@ -548,7 +548,7 @@ private extension FundingServiceTests {
                 atMs: openedAtMs + 1,
                 outcome: .succeeded,
                 payoutState: nil,
-                cashAmount: "50000000",
+                cashAmount: 50_000_000,
                 differingRequested: nil,
                 stoppedAt: nil,
                 steps: [.started, .received, .added],
@@ -561,9 +561,9 @@ private extension FundingServiceTests {
         FundingQuote(
             quoteId: id,
             sendAmount: send,
-            receiveAmount: "50000000",
-            providerFee: "0",
-            networkFee: "0",
+            receiveAmount: 50_000_000,
+            providerFee: 0,
+            networkFee: 0,
             etaSecs: nil,
             expiresAt: nil,
             assetDecimals: 2

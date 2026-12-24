@@ -156,15 +156,11 @@ class TrUAPIPaymentPlatformsTest {
     }
 
     @Test
-    fun `a top-up of nothing, or of no number, is an invalid amount`() = runBlocking<Unit> {
-        val key = ByteArray(64) { 1 }
+    fun `a top-up of nothing is an invalid amount`() = runBlocking<Unit> {
+        val request = topUpRequest(NativeTopUpSource.PrivateKey(ByteArray(64) { 1 })).copy(amount = 0.toBigInteger())
+        val error = runCatching { platforms.topUp(product, request) }.exceptionOrNull()
 
-        for (amount in listOf("0", "-5", "ten")) {
-            val request = topUpRequest(NativeTopUpSource.PrivateKey(key)).copy(amount = amount)
-            val error = runCatching { platforms.topUp(product, request) }.exceptionOrNull()
-
-            assertTrue("$amount: $error", error is HostPaymentTopUpException.InvalidAmount)
-        }
+        assertTrue("$error", error is HostPaymentTopUpException.InvalidAmount)
     }
 
     @Test
@@ -238,20 +234,18 @@ class TrUAPIPaymentPlatformsTest {
         assertEquals(
             listOf(
                 HostPaymentStatusSubscribeItem.Processing,
-                HostPaymentStatusSubscribeItem.ClaimedPartially(actualClaimed = "9"),
+                HostPaymentStatusSubscribeItem.ClaimedPartially(actualClaimed = 9.toBigInteger()),
             ),
             pushedPayments,
         )
     }
 
     @Test
-    fun `a payment of nothing, or of no number, is an invalid amount`() = runBlocking<Unit> {
-        for (amount in listOf("0", "-5", "ten")) {
-            val error = runCatching { platforms.requestPayment(product, paymentRequest().copy(amount = amount)) }
-                .exceptionOrNull()
+    fun `a payment of nothing is an invalid amount`() = runBlocking<Unit> {
+        val error = runCatching { platforms.requestPayment(product, paymentRequest().copy(amount = 0.toBigInteger())) }
+            .exceptionOrNull()
 
-            assertTrue("$amount: $error", error is HostPaymentException.InvalidAmount)
-        }
+        assertTrue("$error", error is HostPaymentException.InvalidAmount)
     }
 
     @Test
@@ -320,10 +314,10 @@ class TrUAPIPaymentPlatformsTest {
     }
 
     private fun topUpRequest(source: NativeTopUpSource) =
-        HostPaymentTopUpRequest(into = null, amount = "25", source = source, id = rawId)
+        HostPaymentTopUpRequest(into = null, amount = 25.toBigInteger(), source = source, id = rawId)
 
     private fun paymentRequest() =
-        HostPaymentRequest(from = null, amount = "25", destination = ByteArray(32) { 7 }, id = rawId)
+        HostPaymentRequest(from = null, amount = 25.toBigInteger(), destination = ByteArray(32) { 7 }, id = rawId)
 
     private fun balance(availablePrivate: Int, gainingPrivacy: Int) = CoinageBalance(
         availablePrivate = planks(availablePrivate),

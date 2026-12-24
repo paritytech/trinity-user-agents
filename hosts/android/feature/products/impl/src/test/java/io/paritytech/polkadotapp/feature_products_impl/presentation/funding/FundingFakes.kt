@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FakeFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingEntry
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFrameEvent
@@ -11,7 +12,6 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingPro
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingQuotes
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingQuotesShown
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingSessions
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -165,7 +165,7 @@ object FundingFixtures {
         progress = progress,
         summary = null,
         options = options,
-        askedAmount = quotes?.amount?.toBalanceOrNull(),
+        askedAmount = quotes?.amount?.intoBalance(),
         quotes = quotes,
         quotesFailed = false,
         isPresented = isPresented,

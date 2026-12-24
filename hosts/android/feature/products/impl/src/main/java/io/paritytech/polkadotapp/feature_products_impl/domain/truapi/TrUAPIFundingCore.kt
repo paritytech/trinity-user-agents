@@ -28,7 +28,7 @@ class TrUAPIFundingCore @Inject constructor(
     override suspend fun available(): Result<Boolean> = runtimeProvider.runtime().mapCatching { it.fundingAvailable() }
 
     override suspend fun open(direction: FundingDirection, amount: Balance?): Result<FundingIntentId?> =
-        runtimeProvider.runtime().flatMap { runtime -> runCancellableCatching { runtime.openFunding(direction, amount?.toU128())?.let(::FundingIntentId) } }
+        runtimeProvider.runtime().flatMap { runtime -> runCancellableCatching { runtime.openFunding(direction, amount?.value)?.let(::FundingIntentId) } }
 
     override suspend fun session(intentId: FundingIntentId): Result<FundingSession?> =
         runtimeProvider.runtime().mapCatching { it.fundingSession(intentId.value) }
@@ -55,13 +55,13 @@ class TrUAPIFundingCore @Inject constructor(
         runtimeProvider.runtime().mapCatching { it.selectFundingOptions(intentId.value, selection) }
 
     override suspend fun requestQuote(intentId: FundingIntentId, amount: Balance): Result<ULong?> =
-        runtimeProvider.runtime().mapCatching { it.getFundingQuote(intentId.value, amount.toU128()) }
+        runtimeProvider.runtime().mapCatching { it.getFundingQuote(intentId.value, amount.value) }
 
     override suspend fun startWhenQuoted(intentId: FundingIntentId, requestId: ULong): Result<Unit> =
         runtimeProvider.runtime().mapCatching { it.startFundingWhenQuoted(intentId.value, requestId) }
 
     override suspend fun amountIssue(intentId: FundingIntentId, amount: Balance, spendable: Balance?): Result<FundingAmountIssue?> =
-        runtimeProvider.runtime().mapCatching { it.fundingAmountIssue(intentId.value, amount.toU128(), spendable?.toU128()) }
+        runtimeProvider.runtime().mapCatching { it.fundingAmountIssue(intentId.value, amount.value, spendable?.value) }
 
     override suspend fun selectProvider(intentId: FundingIntentId, providerId: ProductId, quoteId: String): Result<Boolean> =
         runtimeProvider.runtime().flatMap { runtime -> runCancellableCatching { runtime.selectFundingProvider(intentId.value, providerId, quoteId) } }

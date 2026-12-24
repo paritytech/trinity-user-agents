@@ -80,12 +80,12 @@ class FundingSessionsTest {
         quotes.quote(100.intoBalance(), INTENT)
         quotes.quote(200.intoBalance(), INTENT)
         advanceUntilIdle()
-        core.quotes["intent"] = FakeFundingCore.list(1uL, "100", ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
+        core.quotes["intent"] = FakeFundingCore.list(1uL, 100.toBigInteger(), ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
         quotes.onQuotesChanged(INTENT)
         advanceUntilIdle()
         assertNull(service.entryState(INTENT).first().quotes)
 
-        core.quotes["intent"] = FakeFundingCore.list(2uL, "200", ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-2")))
+        core.quotes["intent"] = FakeFundingCore.list(2uL, 200.toBigInteger(), ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-2")))
         quotes.onQuotesChanged(INTENT)
         advanceUntilIdle()
         val entry = service.entryState(INTENT).first()
@@ -112,7 +112,7 @@ class FundingSessionsTest {
         val outcome = presented(service)
         quotes.quote(100.intoBalance(), INTENT)
         advanceUntilIdle()
-        core.quotes["intent"] = FakeFundingCore.list(1uL, "100", ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
+        core.quotes["intent"] = FakeFundingCore.list(1uL, 100.toBigInteger(), ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
         quotes.onQuotesChanged(INTENT)
         advanceUntilIdle()
 
@@ -143,7 +143,7 @@ class FundingSessionsTest {
         core.providerTakes = false
         quotes.quote(100.intoBalance(), INTENT)
         advanceUntilIdle()
-        core.quotes["intent"] = FakeFundingCore.list(1uL, "100", ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
+        core.quotes["intent"] = FakeFundingCore.list(1uL, 100.toBigInteger(), ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
         quotes.onQuotesChanged(INTENT)
         advanceUntilIdle()
 
@@ -379,7 +379,7 @@ class FundingSessionsTest {
         presented(service)
         quotes.quote(100.intoBalance(), INTENT)
         advanceUntilIdle()
-        core.quotes["intent"] = FakeFundingCore.list(1uL, "100", ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
+        core.quotes["intent"] = FakeFundingCore.list(1uL, 100.toBigInteger(), ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
         quotes.onQuotesChanged(INTENT)
         advanceUntilIdle()
 

@@ -1,13 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
-import io.paritytech.polkadotapp.chains.network.binding.orZero
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingFailureReason
 import io.paritytech.polkadotapp.feature_products_api.presentation.funding.FundingReasonText
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingProviderBrand
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.isPending
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.quote
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -78,12 +77,12 @@ fun FundingFlowState.toSummaryUiState(
     return FundingSummaryUiState(
         isWithdraw = !inbound,
         rail = rail,
-        headline = quote?.let { if (inbound) unitOf(it).format(it.sendAmount.balance()) else cashLabel(it.sendAmount) },
+        headline = quote?.let { if (inbound) unitOf(it).format(it.sendAmount.intoBalance()) else cashLabel(it.sendAmount) },
         isQuoting = isQuoting,
         showCountry = rail != FundingRail.CRYPTO,
         country = country?.toUi(refused = false, minimum = null, selected = true),
         provider = selectedProviderId?.let { brands.brandOf(it) },
-        payout = quote?.let { if (inbound) cashLabel(it.receiveAmount) else unitOf(it).format(it.receiveAmount.balance()) },
+        payout = quote?.let { if (inbound) cashLabel(it.receiveAmount) else unitOf(it).format(it.receiveAmount.intoBalance()) },
         eta = quote?.etaSecs?.let(::etaOf),
         bankRateNoteSymbol = format.symbol().takeIf { rail == FundingRail.BANK && inbound },
         problem = summaryProblem(start, failure),
@@ -142,25 +141,25 @@ fun FundingFlowState.toFeesUiState(): FundingFeesUiState? {
             else -> FundingPayTitle.AMOUNT_TO_SEND
         },
         amount = feeText(quote.netOfFees()),
-        providerFee = feeText(quote.providerFee.balance()),
-        networkFee = feeText(quote.networkFee.balance()),
+        providerFee = feeText(quote.providerFee.intoBalance()),
+        networkFee = feeText(quote.networkFee.intoBalance()),
         totalFee = feeText(total),
-        pay = if (inbound) quoteUnit.format(quote.sendAmount.balance()) else cashLabel(quote.sendAmount),
+        pay = if (inbound) quoteUnit.format(quote.sendAmount.intoBalance()) else cashLabel(quote.sendAmount),
         rate = rateOf(quote),
     )
 }
 
-private fun FundingQuote.totalFee(): Balance = providerFee.balance() + networkFee.balance()
+private fun FundingQuote.totalFee(): Balance = providerFee.intoBalance() + networkFee.intoBalance()
 
-private fun FundingQuote.netOfFees(): Balance = (sendAmount.balance() - totalFee()).atLeastZero()
+private fun FundingQuote.netOfFees(): Balance = (sendAmount.intoBalance() - totalFee()).atLeastZero()
 
 // Net of fees, as the amount line.
 private fun FundingFlowState.rateOf(quote: FundingQuote): FundingRate? {
     val inbound = direction == FundingDirection.IN
     val quoteUnit = unitOf(quote)
     val net = quote.netOfFees()
-    val providerSide = quoteUnit.decimal(if (inbound) net else quote.receiveAmount.balance())
-    val cashSide = cashAmount(if (inbound) quote.receiveAmount.balance() else net)
+    val providerSide = quoteUnit.decimal(if (inbound) net else quote.receiveAmount.intoBalance())
+    val cashSide = cashAmount(if (inbound) quote.receiveAmount.intoBalance() else net)
     if (cashSide.signum() <= 0) return null
 
     val perCash = providerSide.divide(cashSide, RATE_SCALE, RoundingMode.HALF_EVEN)
@@ -260,7 +259,7 @@ private fun FundingFlowState.providerPrice(state: FundingQuoteState, stale: Fund
         val inbound = direction == FundingDirection.IN
         val quote = state.quote
         FundingProviderPrice.Quoted(
-            price = unitOf(quote).formatWithCode((if (inbound) quote.sendAmount else quote.receiveAmount).balance()),
+            price = unitOf(quote).formatWithCode((if (inbound) quote.sendAmount else quote.receiveAmount).intoBalance()),
             forAmount = forAmount(quote),
         )
     }
@@ -304,7 +303,7 @@ fun FundingFlowState.toDepositUiState(
             progress?.hasReceived() == true -> FundingDepositContent.ProgressOnly
             else -> FundingDepositContent.Crypto(
                 qrPayload = deposit.uri ?: deposit.address,
-                amount = FundingAssetUnit.of(deposit.asset, deposit.decimals.toInt()).format(deposit.amount.balance()),
+                amount = FundingAssetUnit.of(deposit.asset, deposit.decimals.toInt()).format(deposit.amount.intoBalance()),
                 exact = deposit.exact,
                 address = deposit.address,
                 networkName = fundingNetworkName(deposit.network),
@@ -313,7 +312,7 @@ fun FundingFlowState.toDepositUiState(
         }
 
         is FundingDeposit.Bank -> FundingDepositContent.Bank(
-            amount = FundingAssetUnit.of(deposit.currency, deposit.decimals.toInt()).format(deposit.amount.balance()),
+            amount = FundingAssetUnit.of(deposit.currency, deposit.decimals.toInt()).format(deposit.amount.intoBalance()),
             beneficiary = deposit.beneficiary,
             account = deposit.account,
             bankCode = deposit.bankCode,
@@ -399,7 +398,7 @@ private fun FundingFlowState.cancelUi(cancel: FundingCancel): FundingCancelUiSta
     FundingCancel.Requested -> FundingCancelUiState.Requested
     is FundingCancel.Refused -> FundingCancelUiState.Refused(cancel.reason)
     is FundingCancel.Offered -> FundingCancelUiState.Offered(
-        fee = format.cost(cashAmount(cancel.fee.balance())),
+        fee = format.cost(cashAmount(cancel.fee.intoBalance())),
         refund = cashLabel(cancel.refund),
         expiresAt = cancel.expiresAt?.let { Instant.fromEpochMilliseconds(it.toLong()) },
     )
@@ -407,6 +406,4 @@ private fun FundingFlowState.cancelUi(cancel: FundingCancel): FundingCancelUiSta
     FundingCancel.Declined, is FundingCancel.Overtaken -> null
 }
 
-private fun FundingFlowState.cashLabel(units: U128): String = format.label(cashAmount(units.balance()))
-
-private fun U128.balance(): Balance = toBalanceOrNull().orZero()
+private fun FundingFlowState.cashLabel(units: U128): String = format.label(cashAmount(units.intoBalance()))

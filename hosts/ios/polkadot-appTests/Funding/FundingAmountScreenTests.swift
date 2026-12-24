@@ -15,7 +15,7 @@ struct FundingAmountScreenTests {
     @Test
     func anAmountTheCoreRejectsBlocksContinue() throws {
         let harness = FundingScreenHarness(entry: FundingFixtures.selecting())
-        harness.service.amountIssueAnswer = .belowMinimum(min: "10000000")
+        harness.service.amountIssueAnswer = .belowMinimum(min: 10_000_000)
         let presenter = harness.amount()
         presenter.setup()
 

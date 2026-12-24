@@ -120,16 +120,12 @@ private extension FundingProviderListView {
             }
         case let .quoted(providerAmount, cashAmount):
             VStack(alignment: .trailing, spacing: DSSpacings.extraTiny) {
-                if let providerAmount {
-                    Text(verbatim: providerAmount)
-                        .typography(.bodyMediumEmphasized)
-                        .foregroundStyle(.fgPrimary)
-                }
-                if let cashAmount {
-                    Text(verbatim: cashAmount)
-                        .typography(.captionSmall)
-                        .foregroundStyle(.fgSecondary)
-                }
+                Text(verbatim: providerAmount)
+                    .typography(.bodyMediumEmphasized)
+                    .foregroundStyle(.fgPrimary)
+                Text(verbatim: cashAmount)
+                    .typography(.captionSmall)
+                    .foregroundStyle(.fgSecondary)
             }
         case .unavailable:
             EmptyView()

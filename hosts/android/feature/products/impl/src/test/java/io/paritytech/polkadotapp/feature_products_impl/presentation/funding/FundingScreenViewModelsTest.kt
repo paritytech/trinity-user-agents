@@ -2,9 +2,9 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
 import io.mockk.coVerify
 import io.mockk.mockk
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FakeFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingStartError
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingFixtures.entry
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingFixtures.flow
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingFixtures.ramp
@@ -135,7 +135,7 @@ class FundingScreenViewModelsTest {
 
     @Test
     fun `starting hands the session to the quoted provider, and a refusal lets the user try again`() = runTest(testDispatcher) {
-        val sheet = FakeFundingSheet(quotedByRamp().let { flow().withQuotes(it, it.amount.toBalanceOrNull(), failed = false) }, entry())
+        val sheet = FakeFundingSheet(quotedByRamp().let { flow().withQuotes(it, it.amount.intoBalance(), failed = false) }, entry())
         val model = FundingSummaryViewModel(sheet, service)
         model.state.launchIn(backgroundScope)
         service.startResult = Result.failure(FundingStartError.NotSelected(null))
@@ -189,7 +189,7 @@ class FundingScreenViewModelsTest {
     // Accepting names the terms on screen, so the core accepts nothing but the offer the user saw.
     @Test
     fun `accepting the provider's offer answers with the terms shown`() = runTest(testDispatcher) {
-        val offered = FakeFundingCore.session("intent", providerId = ramp).copy(cancel = FundingCancel.Offered("1", "9", null))
+        val offered = FakeFundingCore.session("intent", providerId = ramp).copy(cancel = FundingCancel.Offered(1.toBigInteger(), 9.toBigInteger(), null))
         val sheet = FakeFundingSheet(flow(), entry(session = offered))
         val model = FundingCancelOfferViewModel(sheet, service)
         service.answerResult = Result.success(CancelConfirmation.ACCEPTED)
@@ -197,10 +197,10 @@ class FundingScreenViewModelsTest {
         model.onAccept()
         advanceUntilIdle()
 
-        assertEquals(CancelTerms(fee = "1", refund = "9"), service.answeredTerms)
+        assertEquals(CancelTerms(fee = 1.toBigInteger(), refund = 9.toBigInteger()), service.answeredTerms)
         assertEquals(listOf("pop CANCEL_OFFER"), sheet.actions)
         assertEquals(listOf(RCommon.string.funding_cancel_accepted), sheet.messages)
     }
 
-    private fun quotedByRamp() = FakeFundingCore.list(1uL, "50000000", ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
+    private fun quotedByRamp() = FakeFundingCore.list(1uL, 50000000.toBigInteger(), ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
 }

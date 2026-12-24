@@ -1,11 +1,11 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.chains.util.amountFromPlanks
 import io.paritytech.polkadotapp.chains.util.planksFromAmount
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.isPending
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.quote
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import uniffi.truapi.FundingAmountIssue
 import uniffi.truapi.FundingAmountLimits
 import uniffi.truapi.FundingCandidate
@@ -224,7 +224,7 @@ data class FundingFlowState(
         maximum = this?.max?.let(::cashDecimal),
     )
 
-    private fun cashDecimal(units: U128): BigDecimal? = units.toBalanceOrNull()?.let(::cashAmount)
+    private fun cashDecimal(units: U128): BigDecimal = cashAmount(units.intoBalance())
 }
 
 val FUNDING_RAIL_ORDER: List<FundingRail> = listOf(FundingRail.CRYPTO, FundingRail.CARD, FundingRail.BANK)

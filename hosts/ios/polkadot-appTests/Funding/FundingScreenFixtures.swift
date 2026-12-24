@@ -15,13 +15,13 @@ enum FundingFixtures {
         try! ProductId("\(name).dot")
     }
 
-    static func quote(_ id: String = "quote", send: U128 = "5200") -> FundingQuote {
+    static func quote(_ id: String = "quote", send: U128 = 5_200) -> FundingQuote {
         FundingQuote(
             quoteId: id,
             sendAmount: send,
-            receiveAmount: "50000000",
-            providerFee: "0",
-            networkFee: "0",
+            receiveAmount: 50_000_000,
+            providerFee: 0,
+            networkFee: 0,
             etaSecs: nil,
             expiresAt: nil,
             assetDecimals: 2
@@ -35,7 +35,7 @@ enum FundingFixtures {
             rows: rows.map { FundingQuoteRow(providerId: provider($0.provider), state: $0.state) },
             best: best.map(provider),
             refreshAtMs: nowMs + 60_000,
-            amount: "50000000",
+            amount: 50_000_000,
             refusal: nil,
             issue: nil,
             complete: true
@@ -49,7 +49,7 @@ enum FundingFixtures {
         FundingOptions(
             candidates: [],
             countries: [],
-            limits: FundingAmountLimits(min: "1000000", max: nil),
+            limits: FundingAmountLimits(min: 1_000_000, max: nil),
             networks: [FundingNetworkLimits(network: "polkadot", limits: FundingAmountLimits(min: nil, max: nil))],
             rails: rails,
             asset: "EUR",
@@ -88,7 +88,7 @@ enum FundingFixtures {
             intent: entryId,
             ownerProductId: nil,
             direction: .in,
-            amount: "50000000",
+            amount: 50_000_000,
             stage: stage,
             openedAtMs: nowMs,
             deadlineMs: nowMs + 86_400_000,
@@ -149,7 +149,7 @@ enum FundingFixtures {
         address: "0xaddress",
         network: "polkadot",
         asset: "USDC",
-        amount: "5200",
+        amount: 5_200,
         decimals: 2,
         exact: true,
         uri: nil,

@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
 import io.paritytech.polkadotapp.chains.network.binding.intoBalance
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -78,7 +77,7 @@ class FundingFlowStateTest {
 
     @Test
     fun `the core's amount issue holds back continuing`() {
-        val issue = FundingAmountIssue.BelowMinimum("10000000")
+        val issue = FundingAmountIssue.BelowMinimum(10000000.toBigInteger())
 
         assertFalse(state(options(), amount = "5").withAmountIssue(issue).canContinue)
         assertTrue(state(options(), amount = "50").withAmountIssue(null).canContinue)
@@ -99,14 +98,14 @@ class FundingFlowStateTest {
 
         assertTrue(asked.isQuoting)
         assertTrue(pending.isQuoting)
-        assertFalse(asked.received(list(quoted(providerA, send = "500"), best = providerA)).isQuoting)
+        assertFalse(asked.received(list(quoted(providerA, send = 500), best = providerA)).isQuoting)
     }
 
     // A provider asked again keeps its last price greyed until it answers.
     @Test
     fun `asking the same amount again keeps the quotes on screen until their providers answer`() {
         val quoted = state(options(asset = "EUR"), amount = "50").asked()
-            .received(list(quoted(providerA, send = "500"), best = providerA))
+            .received(list(quoted(providerA, send = 500), best = providerA))
 
         val again = quoted.asked()
         val pending = again.received(list(FundingQuoteRow(providerA, FundingQuoteState.Pending), complete = false))
@@ -119,7 +118,7 @@ class FundingFlowStateTest {
     @Test
     fun `a list the core withdrew drops the quotes`() {
         val quoted = state(options(asset = "EUR"), amount = "50").asked()
-            .received(list(quoted(providerA, send = "500"), best = providerA))
+            .received(list(quoted(providerA, send = 500), best = providerA))
 
         val withdrawn = quoted.received(null)
 
@@ -130,7 +129,7 @@ class FundingFlowStateTest {
 
     @Test
     fun `the refusals' amount issue explains a list no provider quoted`() {
-        val issue = FundingAmountIssue.AboveMaximum("1000")
+        val issue = FundingAmountIssue.AboveMaximum(1000.toBigInteger())
         val refused = state(options(asset = "EUR"), amount = "50").asked()
             .received(list(FundingQuoteRow(providerA, FundingQuoteState.Unavailable(FundingQuoteUnavailable.Timeout)), issue = issue))
 
@@ -142,7 +141,7 @@ class FundingFlowStateTest {
     fun `the core's best quote is selected until the user picks another`() {
         val quoted = state(options(asset = "EUR"), amount = "50").let { start ->
             start.asked()
-                .received(list(quoted(providerA, send = "5200"), quoted(providerB, send = "5100"), best = providerB))
+                .received(list(quoted(providerA, send = 5200), quoted(providerB, send = 5100), best = providerB))
         }
 
         assertEquals(listOf(providerB, providerA), listOf(quoted.selectedProviderId, quoted.withChosenProvider(providerA).selectedProviderId))
@@ -156,7 +155,7 @@ class FundingFlowStateTest {
             options(
                 countries = listOf(
                     CoreFundingCountry("fr", FundingCountrySupport.Unsupported),
-                    CoreFundingCountry("DE", FundingCountrySupport.Supported(min = "20000000")),
+                    CoreFundingCountry("DE", FundingCountrySupport.Supported(min = 20000000.toBigInteger())),
                     CoreFundingCountry("PT", FundingCountrySupport.Supported(min = null)),
                 ),
             ),
@@ -172,7 +171,7 @@ class FundingFlowStateTest {
             options(
                 defaultRail = FundingRail.CRYPTO,
                 networks = listOf(
-                    FundingNetworkLimits("ethereum", FundingAmountLimits(min = "30000000", max = null)),
+                    FundingNetworkLimits("ethereum", FundingAmountLimits(min = 30000000.toBigInteger(), max = null)),
                     FundingNetworkLimits("polkadot", FundingAmountLimits(min = null, max = null)),
                 ),
             ),
@@ -194,7 +193,7 @@ class FundingFlowStateTest {
     private fun FundingFlowState.asked(): FundingFlowState = withQuotes(null, askAmount, failed = false)
 
     // No list is the core withdrawing it, which drops the ask.
-    private fun FundingFlowState.received(list: FundingQuoteList?): FundingFlowState = withQuotes(list, list?.let { askedAmount ?: it.amount.toBalanceOrNull() }, failed = false)
+    private fun FundingFlowState.received(list: FundingQuoteList?): FundingFlowState = withQuotes(list, list?.let { askedAmount ?: it.amount.intoBalance() }, failed = false)
 
     private fun state(
         options: FundingOptions?,
@@ -248,21 +247,21 @@ class FundingFlowStateTest {
         rows = rows.toList(),
         best = best,
         refreshAtMs = REFRESH_AT_MS,
-        amount = "50000000",
+        amount = 50000000.toBigInteger(),
         refusal = null,
         issue = issue,
         complete = complete,
     )
 
-    private fun quoted(providerId: ProductId, send: String) = FundingQuoteRow(
+    private fun quoted(providerId: ProductId, send: Int) = FundingQuoteRow(
         providerId = providerId,
         state = FundingQuoteState.Quoted(
             FundingQuote(
                 quoteId = "q-$providerId",
-                sendAmount = send,
-                receiveAmount = "50000000",
-                providerFee = "100",
-                networkFee = "5",
+                sendAmount = send.toBigInteger(),
+                receiveAmount = 50000000.toBigInteger(),
+                providerFee = 100.toBigInteger(),
+                networkFee = 5.toBigInteger(),
                 etaSecs = 300uL,
                 expiresAt = 60_000uL,
                 assetDecimals = 2u,

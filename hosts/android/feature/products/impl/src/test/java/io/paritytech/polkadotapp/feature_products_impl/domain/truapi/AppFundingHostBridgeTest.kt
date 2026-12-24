@@ -36,7 +36,7 @@ class AppFundingHostBridgeTest {
 
         assertEquals(
             FundingPresentOutcome.STARTED,
-            bridge.presentFunding(ProductId.parse("market.dot").getOrThrow(), "intent", CoreFundingDirection.OUT, "1000"),
+            bridge.presentFunding(ProductId.parse("market.dot").getOrThrow(), "intent", CoreFundingDirection.OUT, 1000.toBigInteger()),
         )
     }
 

@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
+import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingActivity
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingActivityItem
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingDirection
@@ -68,7 +69,7 @@ private fun InFlight.toItem(): FundingActivityItem {
         direction = session.direction.toDomain(),
         rail = session.choice?.rail?.toType(),
         // In flight, only a released withdrawal has settled an amount.
-        amount = ((session.stage as? FundingStage.Released)?.debited ?: session.amount ?: quoted)?.toBalanceOrNull(),
+        amount = ((session.stage as? FundingStage.Released)?.debited ?: session.amount ?: quoted)?.intoBalance(),
         date = Instant.fromEpochMilliseconds(session.openedAtMs.toLong()),
         status = progress.status.toActivityStatus(),
     )
@@ -78,7 +79,7 @@ private fun FundingSessionSummary.toItem() = FundingActivityItem(
     id = intent,
     direction = direction.toDomain(),
     rail = choice?.rail?.toType(),
-    amount = ended.cashAmount?.toBalanceOrNull(),
+    amount = ended.cashAmount?.intoBalance(),
     date = Instant.fromEpochMilliseconds(ended.atMs.toLong()),
     // A cancel that still settled or refunded something reads as cancelled.
     status = if (status == FundingStatus.Failed(FundingFailure.Cancelled)) {
