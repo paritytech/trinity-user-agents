@@ -278,11 +278,13 @@ impl StackServices {
 	}
 }
 
-/// Opens the imported stack at `pointer` from the copy
-/// [`BundledStack::import_stack`] stored in `database_directory`.
+/// Opens the imported stack at `pointer` from `database_directory`.
 ///
-/// Blocks while it reads the database. Fails with `NotImported` when no copy is
-/// stored there, and with `DatabaseUnavailable` when the host gave no directory,
+/// It opens the copy [`BundledStack::import_stack`] stored there, and blocks
+/// while it reads the database. Fails with `Invalid` when that copy names a
+/// reserved value or `config` reserves a TLD no stack can have, and with
+/// `NotImported` when no copy is stored or the core cannot run it for another
+/// reason. Fails with `DatabaseUnavailable` when the host gave no directory,
 /// the database does not open or its record cannot be read.
 pub fn open_imported(
 	config: &BuildConfig,
