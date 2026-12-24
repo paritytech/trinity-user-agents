@@ -486,8 +486,7 @@ impl StackSource {
 		Self { requires_host_services: true, ..self }
 	}
 
-	/// This source, running and reporting the copy the last [`Self::fetched`]
-	/// took.
+	/// This source, running and reporting the copy [`Self::fetched`] took last.
 	///
 	/// A runtime reports that copy once its record is stored, and may run it
 	/// only from the next start. An import has no runtime yet and judges the
