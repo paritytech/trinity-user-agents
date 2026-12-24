@@ -351,8 +351,10 @@ fn a_pairing_host_on_the_same_stack_is_answered() {
 /// paired. The new wallet's contacts are not told of the old wallet's device.
 #[test]
 fn a_wallet_replaced_while_the_answer_is_sent_fails_after_the_answer() {
-	let platform =
-		Arc::new(StubPlatform { rpc_method_responses: submit_answers("new", 1), ..Default::default() });
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: submit_answers("new", 1),
+		..Default::default()
+	});
 	let (services, signing_host) = signing_fixture(platform.clone());
 	let observer = Arc::new(RecordingPairingObserver::default());
 	assert!(services.install_device_pairing_observer(observer.clone()));
