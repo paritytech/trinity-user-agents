@@ -12,6 +12,8 @@ import io.paritytech.polkadotapp.database.model.ChatMessageSearchRow
 import io.paritytech.polkadotapp.database.model.TransferRetryStateLocal
 import kotlinx.coroutines.flow.Flow
 
+private const val UPDATED_AT_OR_TIMESTAMP = "(CASE WHEN updatedAt > 0 THEN updatedAt ELSE timestamp END)"
+
 @Dao
 abstract class ChatMessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -66,6 +68,7 @@ abstract class ChatMessageDao {
                 val sortOrder = getSortOrder(placement.messageId) ?: return allocateLatest()
                 associate { it.id to sortOrder }
             }
+            is Placement.AtSortOrder -> associate { it.id to placement.sortOrder }
         }
     }
 
@@ -136,6 +139,34 @@ abstract class ChatMessageDao {
 
     @Query("SELECT * FROM chat_messages WHERE updatedAt > :after ORDER BY updatedAt ASC")
     abstract suspend fun getMessagesUpdatedAfter(after: Long): List<ChatMessageLocal>
+
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE $UPDATED_AT_OR_TIMESTAMP > :updatedAfter AND $UPDATED_AT_OR_TIMESTAMP <= :updatedUpTo
+        AND (
+            :afterSortOrder IS NULL
+            OR sortOrder > :afterSortOrder
+            OR (sortOrder = :afterSortOrder AND timestamp > :afterTimestamp)
+            OR (sortOrder = :afterSortOrder AND timestamp = :afterTimestamp AND id > :afterId)
+        )
+        ORDER BY sortOrder ASC, timestamp ASC, id ASC
+        LIMIT :limit
+        """
+    )
+    abstract suspend fun getMessagesUpdatedInRange(
+        updatedAfter: Long,
+        updatedUpTo: Long,
+        afterSortOrder: Long?,
+        afterTimestamp: Long?,
+        afterId: String?,
+        limit: Int,
+    ): List<ChatMessageLocal>
+
+    @Query(
+        "SELECT COUNT(*) FROM chat_messages WHERE $UPDATED_AT_OR_TIMESTAMP > :updatedAfter AND $UPDATED_AT_OR_TIMESTAMP <= :updatedUpTo"
+    )
+    abstract suspend fun countMessagesUpdatedInRange(updatedAfter: Long, updatedUpTo: Long): Int
 
     @Query("SELECT * FROM chat_messages WHERE id = :messageId")
     abstract suspend fun getMessage(messageId: String): ChatMessageLocal?
@@ -241,6 +272,28 @@ abstract class ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND type = 'UNSUPPORTED'")
     abstract suspend fun getUnsupportedMessages(chatId: ByteArray): List<ChatMessageLocal>
 
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND type = 'CHAT_ACCEPTED'")
+    abstract suspend fun getChatAcceptedMessages(chatId: ByteArray): List<ChatMessageLocal>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE chatId = :chatId AND isInternal = 0 AND type NOT IN ('CHAT_REQUEST', 'CHAT_ACCEPTED'))")
+    abstract suspend fun hasConversationMessages(chatId: ByteArray): Boolean
+
+    @Query("SELECT * FROM chat_messages WHERE type = 'RICH_TEXT' ORDER BY timestamp DESC")
+    abstract suspend fun getRichTextMessages(): List<ChatMessageLocal>
+
+    @Query("SELECT * FROM chat_messages WHERE type = 'PAYMENT'")
+    abstract suspend fun getPayments(): List<ChatMessageLocal>
+
+    @Query(
+        """
+        SELECT m.* FROM chat_messages m
+        INNER JOIN chat_message_processing p ON p.messageId = m.id AND p.middlewareId = :extensionId
+        WHERE m.type = 'PAYMENT'
+          AND (:processedAfter IS NULL OR p.processedAt > :processedAfter)
+        """
+    )
+    abstract suspend fun getPaymentsProcessedAfter(extensionId: String, processedAfter: Long?): List<ChatMessageLocal>
+
     @Query("DELETE FROM chat_messages WHERE chatId = :chatId")
     abstract suspend fun deleteAllMessageRows(chatId: ByteArray)
 
@@ -281,6 +334,8 @@ abstract class ChatMessageDao {
         data object ByTimestamp : Placement
 
         data class SameAs(val messageId: String) : Placement
+
+        data class AtSortOrder(val sortOrder: Long) : Placement
     }
 
     data class MessageStatusProjection(
@@ -299,9 +354,4 @@ abstract class ChatMessageDao {
         val type: ChatMessageLocal.Type,
         val updatedAt: Long
     )
-
-    companion object {
-        // SQLITE_MAX_VARIABLE_NUMBER of the SQLite shipped with API 29 and 30
-        private const val SQLITE_VARIABLE_LIMIT = 999
-    }
 }

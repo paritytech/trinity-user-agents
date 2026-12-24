@@ -1,0 +1,41 @@
+# Account side: waits for the peer's REPLY in the chat, then sends it AMOUNT and waits for the
+# chat to report the payment received.
+appId: ${APP_ID}
+name: Chat pay
+---
+- runFlow: ../flows/launch.yaml
+- runFlow: ../flows/dismiss-banner.yaml
+- tapOn: ${PEER}
+- extendedWaitUntil:
+    visible: ${REPLY}
+    timeout: 180000
+- tapOn:
+    id: chat_send_funds_button
+- extendedWaitUntil:
+    visible:
+      id: transfer_amount_input
+    timeout: 30000
+- inputText: ${AMOUNT}
+# A freshly restored account shows no ready cash until its coins load, and Send stays disabled.
+- extendedWaitUntil:
+    visible:
+      id: transfer_amount_submit_button
+      enabled: true
+    timeout: 180000
+- tapOn:
+    id: transfer_amount_submit_button
+    enabled: true
+# The app asks first when part of the amount is still being made private.
+- extendedWaitUntil:
+    visible: "(Send .* anyway|You sent)"
+    timeout: 120000
+- runFlow:
+    when:
+      visible: "Send .* anyway"
+    commands:
+      - tapOn: "Send .* anyway"
+- extendedWaitUntil:
+    visible:
+      id: chat_transfer_status_label
+      text: Received by ${PEER}
+    timeout: 300000

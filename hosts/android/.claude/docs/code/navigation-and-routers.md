@@ -22,7 +22,7 @@ interface FooRouter : ReturnableRouter {
 - Common bases:
   - **`ReturnableRouter`** — `back()`, `backWithResult(key, value)`.
   - **`TabRouter`** — `openWalletTab()`, `openChatsTab()`, `openSettingsTab()`.
-  - Domain mix-ins where reused, e.g. `SigningRouter` for signing flows shared across features.
+  - Domain mix-ins where reused, for sub-flows shared across features.
 - Routers may extend more than one base: `interface ChatsRouter : ReturnableRouter, TabRouter`.
 
 ViewModels and screens consume the interface. They have **no** dependency on `NavController`, fragment IDs, or `app/`.
@@ -98,7 +98,7 @@ The router interface is the binding target. Feature code injects `FooRouter`; Hi
 5. **Tab navigation** uses `TabRouter` and goes through `openBottomTabListener` set up by `RootActivity` — not a `performNavigation`.
 6. **One navigator per feature**, even when the feature spans multiple graphs. Conditional `performNavigation(cases = ...)` handles multi-origin actions.
 7. **Result delivery** — use `backWithResult(key, result)` + `SavedStateHandle.getStateFlow(key)` in the caller's VM. Don't reach for a shared singleton or pass a callback through navigation args.
-8. **Signing / Scan / Reusable flows** — when multiple features need the same sub-flow (signing, QR scan, address picker), expose a small mix-in interface in `api` (`SigningRouter`, `ScanRouter`) and have features' routers inherit it.
+8. **Signing / Scan / Reusable flows** — when multiple features need the same sub-flow (signing, QR scan, address picker), expose a small mix-in interface in `api` (`ScanRouter`) and have features' routers inherit it.
 
 ---
 
@@ -108,7 +108,7 @@ The router interface is the binding target. Feature code injects `FooRouter`; Hi
 |---|---|
 | New router interface | `feature/<X>/api/.../<X>Router.kt` |
 | Router method | added to the interface in `api`; implemented in `app/.../navigation/<x>/<X>Navigator.kt` |
-| Cross-feature router mix-in | `feature/<X>/api/.../<X>Router.kt` as a sibling interface (e.g. `SigningRouter`) |
+| Cross-feature router mix-in | `feature/<X>/api/.../<X>Router.kt` as a sibling interface |
 | Navigation graph entry / action | XML under `app/src/main/res/navigation/` |
 | Payload type for navigation args | `feature/<X>/api/.../presentation/.../<X>Payload.kt` with `@Parcelize` |
 
@@ -192,7 +192,7 @@ class FooNavigator @Inject constructor(...) : BaseNavigator(...), FooRouter
 - **Hardcoded `Fragment` class names inside the feature.** The feature should never know `FooFragment` exists; it knows `FooRouter.openFoo()`.
 - **Singleton routers reaching out for side-effects** — routers should be thin shims. Anything more than a `performNavigation` call belongs in a ViewModel or interactor.
 - **Returning data from `router.openX()`** — navigation is fire-and-forget. Data comes back via `backWithResult` + `SavedStateHandle`.
-- **Reaching into another feature's router** — features depend on their own router only. If a feature needs to launch another feature, the necessary entry point belongs in a shared mix-in (`SigningRouter`, `ScanRouter`) that both feature routers extend.
+- **Reaching into another feature's router** — features depend on their own router only. If a feature needs to launch another feature, the necessary entry point belongs in a shared mix-in (`ScanRouter`) that both feature routers extend.
 
 ---
 
@@ -210,6 +210,5 @@ class FooNavigator @Inject constructor(...) : BaseNavigator(...), FooRouter
 
 - Standard router + navigator pair: `WalletRouter` / `WalletNavigator`.
 - Multi-base router: `ChatsRouter : ReturnableRouter, TabRouter`.
-- Cross-feature mix-in: `SigningRouter` (in `feature/products/api`) consumed by `ProductsRouter`.
 - Conditional navigation: any navigator using `performNavigation(cases = ...)`.
 - Result delivery: `backWithResult(key, result)` callers in scan / address picker flows.

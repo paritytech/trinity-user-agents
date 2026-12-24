@@ -1,14 +1,15 @@
 import Foundation
 import PolkadotUI
 
-/// Drives the reused `PolkadotSigningViewController` for rust-core signing
-/// confirmations: the sign action approves the request instead of signing.
+/// Drives `PolkadotSigningViewController` for core signing confirmations: the sign action approves the request instead
+/// of signing.
 @MainActor
 final class ProductsSignConfirmPresenter {
     weak var view: PolkadotSigningViewProtocol?
 
     private let interactor: ProductsSignConfirmInteractorInputProtocol
     private let wireframe: ProductsSignConfirmWireframeProtocol
+    private let imageLoader: CIDImageLoader?
 
     private var model: ProductsSignConfirmModel?
     private var isInProgress = false
@@ -16,10 +17,12 @@ final class ProductsSignConfirmPresenter {
 
     init(
         interactor: ProductsSignConfirmInteractorInputProtocol,
-        wireframe: ProductsSignConfirmWireframeProtocol
+        wireframe: ProductsSignConfirmWireframeProtocol,
+        imageLoader: CIDImageLoader?
     ) {
         self.interactor = interactor
         self.wireframe = wireframe
+        self.imageLoader = imageLoader
     }
 }
 
@@ -80,12 +83,16 @@ private extension ProductsSignConfirmPresenter {
         } else if let model {
             view?.didReceive(viewModel: .result(.init(
                 hostName: model.requester.name,
-                iconViewModel: model.requester.iconUrl.map {
-                    RemoteImageViewModel(url: $0)
-                },
-                transactionDescription: model.descriptionText
+                iconViewModel: requesterIconViewModel(for: model.requester),
+                transactionDescription: model.descriptionText,
+                signingAccount: model.signingAccountText
             )))
         }
+    }
+
+    func requesterIconViewModel(for requester: PolkadotSigningRequester) -> ImageViewModelProtocol? {
+        guard let icon = requester.icon, let imageLoader else { return nil }
+        return CIDImageViewModel(reference: icon, imageLoader: imageLoader)
     }
 
     /// A localized failure title plus the specific mapping error, so a failed

@@ -54,6 +54,12 @@ final class ContactChatSubmitter: TransferSubmitting {
             throw TransferSubmitterError.noChatContact
         }
 
+        guard !contact.isPeerLeft else {
+            logger?.error("Peer left the chat \(recipient.toHex()) — the memo would never be read")
+
+            throw TransferSubmitterError.peerLeftChat
+        }
+
         let message = createMessageFactory.transferMessage(
             to: Chat.Id.person(contact.accountId),
             memo: memo,
@@ -69,6 +75,8 @@ final class ContactChatSubmitter: TransferSubmitting {
 enum TransferSubmitterError: Error {
     /// The recipient has no chat contact, so no message can carry the memo.
     case noChatContact
+    /// The peer left the chat, so no message reaches them.
+    case peerLeftChat
 }
 
 /// A transport for flows that carry the memo themselves. There is nothing to be atomic with, so the

@@ -20,9 +20,6 @@ class LeafCallVisit(
     override val callOrigin: AccountId
 ) : CallVisit
 
-val CallVisit.isLeaf: Boolean
-    get() = this is LeafCallVisit
-
 interface BatchCallVisit : CallVisit {
     val batchedCalls: List<GenericCall.Instance>
 }

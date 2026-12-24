@@ -4,6 +4,7 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -35,6 +36,11 @@ internal class DotNsLoadProgressRegistry {
 
     fun markFailed(domain: String, cause: Throwable) {
         flowFor(domain).value = DotNsLoadProgress.Failed(cause)
+    }
+
+    /** Reports a domain whose last attempt failed as resolving, for a new attempt that has not reported yet. */
+    fun clearFailure(domain: String) {
+        flowFor(domain).update { if (it is DotNsLoadProgress.Failed) DotNsLoadProgress.Resolving else it }
     }
 
     fun clear() {

@@ -1,18 +1,26 @@
 use core::num::NonZeroU32;
+use std::{collections::BTreeMap, pin::pin, sync::Arc};
 
-use futures::executor::block_on;
+use futures::{FutureExt, executor::block_on};
 use tempfile::TempDir;
 use truapi::latest::{NftPurseReceiveKey, X25519PublicKey};
 
 use super::*;
 use crate::{
 	host_logic::x25519_seal::X25519Keypair,
-	nft::{HeldItem, ItemRefusal, PageRequest},
+	installation::InstallationStatus,
+	nft::{
+		ItemRefusal, NftLedgerDeps, PageRequest, TEST_INSTALLATION, TestInstallation,
+		scarcity_revoke_hint, test_ledger_deps, unmoved_holding,
+	},
 	nft_purse::test_purses,
 	store::open_temporary_core_db,
 };
 
 const FROM: PurseId = PurseId(0);
+
+/// The creation time test cheques are created at, in Unix milliseconds.
+const CREATED_AT: u64 = 1_700_000_000_000;
 
 /// Purse calls over a fresh database whose purse 0 holds `count` items.
 fn purses_holding(count: u32) -> (TempDir, NftPurses, Vec<ItemKey>) {
@@ -21,9 +29,8 @@ fn purses_holding(count: u32) -> (TempDir, NftPurses, Vec<ItemKey>) {
 	block_on(purses.create_purse(&creator("tickets.dot"), "Tickets".to_owned())).unwrap();
 	let count = NonZeroU32::new(count).unwrap();
 	let keys = block_on(purses.ledger.allocate_items(FROM, count)).unwrap();
-	let holding = |(index, key): (usize, &ItemKey)| {
-		(*key, Some(HeldItem { collection: 1, item: 1, instance: 100 + index as u64 }))
-	};
+	let holding =
+		|(index, key): (usize, &ItemKey)| (*key, Some(unmoved_holding(100 + index as u64)));
 	block_on(purses.ledger.record_holdings(keys.iter().enumerate().map(holding).collect()))
 		.unwrap();
 	(dir, purses, keys)
@@ -41,13 +48,13 @@ fn create_test_cheque(
 ) -> Result<NftPurseCheque, HandoffError<SealError>> {
 	let items = keys.iter().copied().collect();
 	let prepared = block_on(purses.prepare_cheque(&creator(product), FROM, to, items))?;
-	block_on(prepared.create())
+	block_on(prepared.create(CREATED_AT))
 }
 
 /// The keys `cheque` opens to with `secret`.
 fn opened_keys(secret: &X25519PrivateKey, cheque: &NftPurseCheque) -> Vec<ItemKey> {
 	let opened = open_cheque(secret, cheque).expect("the recipient opens the cheque");
-	opened.iter().map(ImportedItemKey::key).collect()
+	opened.iter().map(|item| item.key.key()).collect()
 }
 
 /// A cheque of `count` items sealed to a fresh ephemeral key, with that key.
@@ -67,7 +74,7 @@ fn resealed(cheque: NftPurseCheque, recipient: &X25519Keypair, plaintext: &[u8])
 }
 
 fn available_keys(purses: &NftPurses) -> Vec<ItemKey> {
-	let page = PageRequest { index: 0, size: NonZeroU32::new(100).unwrap() };
+	let page = PageRequest { index: 0, size: const { NonZeroU32::new(100).unwrap() } };
 	block_on(purses.ledger.available_items(FROM, page)).unwrap().items
 }
 
@@ -109,7 +116,7 @@ fn the_receive_key_holder_opens_the_cheque_and_rebuilds_every_listed_key() {
 	let mut sorted = keys.clone();
 	sorted.sort();
 	let expected = NftPurseCheque {
-		version: 0,
+		version: 1,
 		id: cheque_id_for(&to),
 		recipient: NftPurseChequeRecipient::Ephemeral(NftPurseReceiveKey(public)),
 		items: sorted.iter().map(|key| NftPurseItemKey(key.0)).collect(),
@@ -134,7 +141,7 @@ fn a_static_cheque_keeps_its_given_id_and_opens_with_the_static_key() {
 	let cheque = create_test_cheque(&purses, "tickets.dot", &to, &keys).unwrap();
 
 	let expected = NftPurseCheque {
-		version: 0,
+		version: 1,
 		id: cheque_id,
 		recipient: NftPurseChequeRecipient::Static,
 		items: vec![NftPurseItemKey(keys[0].0)],
@@ -158,7 +165,7 @@ fn a_cheque_id_is_unique_per_creating_product() {
 	let again = create_test_cheque(&purses, "tickets.dot", &to, &keys[1..2]);
 	let other_product = create_test_cheque(&purses, "other.dot", &to, &keys[2..]);
 
-	assert!(matches!(again, Err(HandoffError::TagInUse(_))));
+	std::assert_matches!(again, Err(HandoffError::TagInUse(_)));
 	assert!(other_product.is_ok());
 }
 
@@ -174,7 +181,7 @@ fn a_cheque_to_a_low_order_key_is_refused_and_spends_nothing() {
 
 	let refused = create_test_cheque(&purses, "tickets.dot", &to, &keys);
 
-	assert!(matches!(refused, Err(HandoffError::Seal(SealError::LowOrderKey(_)))));
+	std::assert_matches!(refused, Err(HandoffError::Seal(SealError::LowOrderKey(_))));
 	assert_eq!(available_keys(&purses), keys);
 }
 
@@ -190,20 +197,37 @@ fn an_item_in_a_cheque_cannot_go_into_another() {
 
 	let refused = create_test_cheque(&purses, "tickets.dot", &second, &keys);
 
-	assert!(
-		matches!(refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == keys[0])
+	std::assert_matches!(
+		refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == keys[0]
 	);
+}
+
+/// The recipient's deposit gives up once the sender's revoke takes an NFT,
+/// which it can only tell by the revision the sender sealed for each key.
+#[test]
+fn the_recipient_opens_the_revision_the_sender_sealed_for_each_key() {
+	let (_dir, purses, keys) = purses_holding(2);
+	let recipient = X25519Keypair::generate().unwrap();
+	let to = NftPurseChequeDestination::Ephemeral(NftPurseReceiveKey(recipient.public_key().0));
+	let cheque = create_test_cheque(&purses, "tickets.dot", &to, &keys).unwrap();
+
+	let opened = open_cheque(recipient.private_key(), &cheque).unwrap();
+
+	let hints: BTreeMap<_, _> =
+		opened.iter().map(|item| (item.key.key(), item.revoke_hint.clone())).collect();
+	let hint_at = |index: usize| (keys[index], Some(scarcity_revoke_hint(100 + index as u64, 0)));
+	assert_eq!(hints, BTreeMap::from([hint_at(0), hint_at(1)]));
 }
 
 /// Only this format is understood, so a cheque in another is not guessed at.
 #[test]
 fn a_cheque_of_another_version_is_corrupted() {
 	let (_dir, cheque, recipient) = sealed_test_cheque(1);
-	let other_version = NftPurseCheque { version: 1, ..cheque };
+	let other_version = NftPurseCheque { version: 0, ..cheque };
 
 	let opened = open_cheque(recipient.private_key(), &other_version);
 
-	assert!(matches!(opened, Err(CorruptedCheque::UnknownVersion(1))));
+	assert!(matches!(opened, Err(CorruptedCheque::UnknownVersion(0))));
 }
 
 /// One key cannot be imported twice into the same deposit.
@@ -272,7 +296,8 @@ fn a_cheque_listing_more_items_than_it_holds_secrets_is_corrupted() {
 #[test]
 fn a_cheque_whose_secret_is_not_a_secret_key_is_corrupted() {
 	let (_dir, cheque, recipient) = sealed_test_cheque(1);
-	let not_a_key = resealed(cheque, &recipient, &vec![[0xff_u8; 64]].encode());
+	let entry = SealedChequeItem { secret: [0xff; 64], revoke_hint: None };
+	let not_a_key = resealed(cheque, &recipient, &vec![entry].encode());
 
 	let opened = open_cheque(recipient.private_key(), &not_a_key);
 
@@ -291,4 +316,116 @@ fn a_cheque_whose_secrets_sign_for_other_items_is_corrupted() {
 	assert!(
 		matches!(opened, Err(CorruptedCheque::KeyMismatch { listed, .. }) if listed == swapped.items[0])
 	);
+}
+
+fn listed_cheques(purses: &NftPurses, product: &str) -> Vec<NftPurseChequeRecord> {
+	block_on(purses.list_cheques(&creator(product))).unwrap()
+}
+
+fn listed_cheque_ids(purses: &NftPurses, product: &str) -> Vec<NftPurseChequeId> {
+	listed_cheques(purses, product)
+		.into_iter()
+		.map(|record| record.cheque.id)
+		.collect()
+}
+
+fn static_cheque_to_fresh_key(cheque_id: [u8; 32]) -> NftPurseChequeDestination {
+	let public = X25519Keypair::generate().unwrap().public_key().0;
+	NftPurseChequeDestination::Static {
+		encryption_key: X25519PublicKey(public),
+		cheque_id: NftPurseChequeId(cheque_id),
+	}
+}
+
+/// A product that lost a cheque delivers it again from the list, so the list
+/// must give back the very bytes it was handed, not a resealed copy.
+#[test]
+fn a_created_cheque_is_listed_as_it_was_returned() {
+	let (_dir, purses, keys) = purses_holding(1);
+	let to = static_cheque_to_fresh_key([9; 32]);
+
+	let cheque = create_test_cheque(&purses, "tickets.dot", &to, &keys).unwrap();
+
+	let expected = NftPurseChequeRecord {
+		cheque,
+		from: NftPurseId(FROM.0),
+		destination: to,
+		created_at: CREATED_AT,
+	};
+	assert_eq!(listed_cheques(&purses, "tickets.dot"), vec![expected]);
+}
+
+/// Cheques come back in the order they were created, which is not the order
+/// of their ids, and only to the product that created them, so one product
+/// never sees another's, even under the same static cheque id.
+#[test]
+fn cheques_are_listed_oldest_first_to_their_creator_only() {
+	let (_dir, purses, keys) = purses_holding(3);
+	let first = create_test_cheque(
+		&purses,
+		"tickets.dot",
+		&static_cheque_to_fresh_key([9; 32]),
+		&keys[..1],
+	);
+	let foreign =
+		create_test_cheque(&purses, "other.dot", &static_cheque_to_fresh_key([9; 32]), &keys[1..2]);
+	let second = create_test_cheque(
+		&purses,
+		"tickets.dot",
+		&static_cheque_to_fresh_key([1; 32]),
+		&keys[2..],
+	);
+
+	let own = listed_cheque_ids(&purses, "tickets.dot");
+	let others = listed_cheque_ids(&purses, "other.dot");
+
+	assert_eq!(own, vec![first.unwrap().id, second.unwrap().id]);
+	assert_eq!(others, vec![foreign.unwrap().id]);
+}
+
+/// A cheque refused for reusing an id handed nothing off and reached nobody,
+/// so there is nothing to recover and it must not be listed.
+#[test]
+fn a_refused_cheque_is_not_listed() {
+	let (_dir, purses, keys) = purses_holding(2);
+	let to = static_cheque_to_fresh_key([9; 32]);
+	let cheque = create_test_cheque(&purses, "tickets.dot", &to, &keys[..1]).unwrap();
+
+	let reused_id = create_test_cheque(
+		&purses,
+		"tickets.dot",
+		&static_cheque_to_fresh_key([9; 32]),
+		&keys[1..],
+	);
+
+	std::assert_matches!(reused_id, Err(HandoffError::TagInUse(_)));
+	assert_eq!(listed_cheque_ids(&purses, "tickets.dot"), vec![cheque.id]);
+}
+
+/// The user can confirm a cheque after the old phone read its purses for the
+/// transfer. The new phone would not know of the cheque and could spend its
+/// items. The cheque is therefore created only if this phone becomes active
+/// again.
+#[test]
+fn a_cheque_confirmed_during_a_handover_waits_until_the_handover_ends() {
+	let (_dir, mut purses, keys) = purses_holding(1);
+	let installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+	purses.ledger = NftLedger::new(NftLedgerDeps {
+		installation: installation.clone(),
+		..test_ledger_deps(purses.db.clone())
+	});
+	let to = NftPurseChequeDestination::Ephemeral(NftPurseReceiveKey([9; 32]));
+	let items = keys.iter().copied().collect();
+	let prepared =
+		block_on(purses.prepare_cheque(&creator("tickets.dot"), FROM, &to, items)).unwrap();
+
+	installation.report(InstallationStatus::HandingOver);
+	let mut created = pin!(prepared.create(CREATED_AT));
+	assert!(created.as_mut().now_or_never().is_none());
+	let recorded = purses.db.read(|conn| dao::cheques_of(conn, &creator("tickets.dot")));
+	let during_handover = block_on(recorded).unwrap();
+	installation.report(InstallationStatus::Active);
+
+	assert_eq!(during_handover, []);
+	assert!(block_on(created).is_ok());
 }

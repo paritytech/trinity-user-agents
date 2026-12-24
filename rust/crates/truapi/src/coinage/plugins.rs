@@ -18,7 +18,7 @@ use subxt::utils::H256;
 
 use super::{
 	Asset, ChainParams, CoinSecret, Snapshot,
-	assembly::{self, Build, Context, Funding, Keys, Personhood, Ring, Transaction},
+	assembly::{self, Build, Context, Funding, Keys, Ring, Transaction},
 	chain::{AliasState, ChainCoin, CoinageChain, RingPosition},
 	ledger::{self, Mark, Read, Subject},
 	namespace::{RegistryKey, coin_key, datastore_key, entry_seed},
@@ -33,12 +33,12 @@ use crate::{
 	chain_runtime::RuntimeFailure,
 	durable::{
 		self, CompletionOracle, DeferredDurableTx, DurableRegistry, DurableTxEntry, DurableTxId, DurableTxStatus,
-		HeadKind, PassScope, PolicyError, PolicyParams, Preparation, SubmissionPolicy, Unobservable,
-		VerdictFailureKind, Window,
+		GiveUpReason, HeadKind, PassScope, PolicyError, PolicyParams, Preparation, SubmissionPolicy,
+		Unobservable, VerdictFailureKind, WaitCondition, Window,
 	},
 	runtime::{
 		Vrf, load_vrf,
-		statement_allowance::{PersonhoodSigner, ring::RingParams},
+		personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver},
 	},
 	store::Db,
 };
@@ -95,9 +95,15 @@ pub trait Seed: Send + Sync {
 /// The person whose free tokens pay for unloads.
 #[async_trait::async_trait]
 pub trait PersonhoodSource: Send + Sync {
-	/// The person's keys and the ring that includes them, at a root
-	/// revision, or none while unavailable.
-	async fn person(&self) -> Option<(Arc<dyn PersonhoodSigner>, RingParams, u32)>;
+	/// A prover over the person's keys, or none while they are unavailable.
+	async fn prover(&self) -> Option<PersonhoodProver<'static>>;
+}
+
+/// The person's membership in the strongest personhood collection whose ring
+/// holds them, or none while they are in no ring or the rings cannot be read.
+pub async fn strongest_membership<'a>(prover: &'a PersonhoodProver<'_>) -> Option<PersonhoodMembership<'a>> {
+	let strongest_first = prover.memberships(&PersonhoodCollection::ALL).await.ok()?;
+	strongest_first.into_iter().next()
 }
 
 impl<Source: Seed> Seed for std::sync::Weak<Source> {
@@ -108,8 +114,8 @@ impl<Source: Seed> Seed for std::sync::Weak<Source> {
 
 #[async_trait::async_trait]
 impl<Source: PersonhoodSource> PersonhoodSource for std::sync::Weak<Source> {
-	async fn person(&self) -> Option<(Arc<dyn PersonhoodSigner>, RingParams, u32)> {
-		self.upgrade()?.person().await
+	async fn prover(&self) -> Option<PersonhoodProver<'static>> {
+		self.upgrade()?.prover().await
 	}
 }
 
@@ -177,18 +183,18 @@ impl SubmissionPolicy for RegistryPolicy {
 
 	async fn prepare(&self, batch: &[DeferredDurableTx]) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
 		let deps = &self.0;
-		let Some(registry) = &deps.registry else { return Ok(HashMap::new()) };
+		let Some(registry) = &deps.registry else { return Ok(ask_again(batch)) };
 		if deps.running.state().is_none() {
-			return Ok(HashMap::new());
+			return Ok(ask_again(batch));
 		}
-		let Some(entropy) = deps.seed.entropy() else { return Ok(HashMap::new()) };
+		let Some(entropy) = deps.seed.entropy() else { return Ok(ask_again(batch)) };
 		let (datastore, _) = datastore_key(&entropy).map_err(policy_error)?;
-		let key = RegistryKey::of(&datastore).ok_or_else(|| policy_error("the datastore secret is not a key"))?;
+		let key = RegistryKey::of(&datastore);
 		let mut answers = HashMap::new();
 		for waiting in batch {
 			let call = RecordParams::from_params(&waiting.plan.params).map(|params| params.call);
 			let Some(Call::AppendRegistryRecord(installation)) = call else {
-				answers.insert(waiting.id, Preparation::GiveUp);
+				answers.insert(waiting.id, give_up());
 				continue;
 			};
 			let extrinsic = registry.append(&datastore, &key.seal(installation)).await.map_err(policy_error)?;
@@ -196,6 +202,17 @@ impl SubmissionPolicy for RegistryPolicy {
 		}
 		Ok(answers)
 	}
+}
+
+/// The answer that leaves every record of `batch` waiting, to be asked about
+/// again.
+fn ask_again(batch: &[DeferredDurableTx]) -> HashMap<DurableTxId, Preparation> {
+	batch.iter().map(|waiting| (waiting.id, Preparation::Wait(WaitCondition::AskAgain))).collect()
+}
+
+/// The answer that fails a record, naming no reason.
+fn give_up() -> Preparation {
+	Preparation::GiveUp(GiveUpReason::default())
 }
 
 /// Whether a record whose parameters are `params` is built again after
@@ -226,15 +243,15 @@ impl SubmissionPolicy for CoinagePolicy {
 
 	async fn prepare(&self, batch: &[DeferredDurableTx]) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
 		let deps = &self.0;
-		let Some(running) = deps.running.state() else { return Ok(HashMap::new()) };
+		let Some(running) = deps.running.state() else { return Ok(ask_again(batch)) };
 		if running.check_failed {
-			return Ok(HashMap::new());
+			return Ok(ask_again(batch));
 		}
-		let Some(entropy) = deps.seed.entropy() else { return Ok(HashMap::new()) };
+		let Some(entropy) = deps.seed.entropy() else { return Ok(ask_again(batch)) };
 		let view = deps.store.read(ledger::snapshot).await.map_err(policy_error)?;
 		let now = (deps.clock)();
 		if deps.registry.is_some() && !view.installation_registered() {
-			return Ok(HashMap::new());
+			return Ok(ask_again(batch));
 		}
 		let round = BuildRound {
 			view,
@@ -246,9 +263,8 @@ impl SubmissionPolicy for CoinagePolicy {
 		};
 		let mut answers = HashMap::new();
 		for waiting in batch {
-			if let Some(answer) = self.decide(waiting, &round).await {
-				answers.insert(waiting.id, answer);
-			}
+			let answer = self.decide(waiting, &round).await;
+			answers.insert(waiting.id, answer.unwrap_or(Preparation::Wait(WaitCondition::AskAgain)));
 		}
 		Ok(answers)
 	}
@@ -270,14 +286,14 @@ impl CoinagePolicy {
 		let deps = &self.0;
 		let BuildRound { view, heads, vrf, running, entropy, now } = round;
 		let now = *now;
-		let Some(params) = RecordParams::from_params(&waiting.plan.params) else { return Some(Preparation::GiveUp) };
+		let Some(params) = RecordParams::from_params(&waiting.plan.params) else { return Some(give_up()) };
 		let facts = view.registrations().record(waiting.id)?;
 		let cancelled =
 			view.operation(&facts.operation).is_some_and(|operation| operation.cancel_requested || operation.released);
 		let past_deadline = matches!(params.retry, Retry::Until(deadline) if now > deadline);
 		let inputs_gone = matches!(params.call, Call::Load(_)) || facts.rows.inputs.iter().any(|input| gone(input, view));
 		if cancelled || (past_deadline && inputs_gone) {
-			return Some(Preparation::GiveUp);
+			return Some(give_up());
 		}
 		let uncommitted_export = facts.rows.outputs.iter().any(|output| view.mark(output) == Some(Mark::Uncommitted));
 		if uncommitted_export || !facts.rows.inputs.iter().all(|input| buildable(input, view, now)) {
@@ -285,23 +301,25 @@ impl CoinagePolicy {
 		}
 		let tx = transaction(facts, params.call, view)?;
 		let mut context = Context::default();
+		let prover;
 		let person = match params.call {
 			Call::UnloadToCoins | Call::UnloadToExternal(_) => {
 				let (exponent, ring, revision) = ring_of(view, facts.rows.inputs.first()?)?;
 				let members = deps.people.ring_members_at(heads.finalized.hash, exponent, ring).await.ok()?;
 				match alias_check(deps, facts, (exponent, ring), round).await? {
 					AliasCheck::Clear => {},
-					AliasCheck::Consumed => return Some(Preparation::GiveUp),
+					AliasCheck::Consumed => return Some(give_up()),
 				}
 				context.ring = Some(Ring { index: ring, revision, members });
-				Some(deps.personhood.person().await?)
+				prover = deps.personhood.prover().await?;
+				Some(strongest_membership(&prover).await?)
 			},
 			_ => None,
 		};
 		let funding = match params.call {
 			Call::Load(from) => {
 				let funding = running.funding.get(&facts.operation).cloned();
-				let Some(funding) = funding else { return Some(Preparation::GiveUp) };
+				let Some(funding) = funding else { return Some(give_up()) };
 				if earlier_load_open(view, waiting.id, from) {
 					return None;
 				}
@@ -326,7 +344,7 @@ impl CoinagePolicy {
 			vrf,
 			imported: imported.as_ref(),
 			funding,
-			person: person.as_ref().map(|(signer, ring, revision)| Personhood { signer: signer.as_ref(), ring, revision: *revision }),
+			person: person.as_ref(),
 		};
 		let build = Build {
 			service: &deps.extrinsics,
@@ -336,7 +354,7 @@ impl CoinagePolicy {
 		};
 		match assembly::assemble(&build, &tx, &context, &keys, &running.params).await {
 			Ok(Some(extrinsic)) => Some(Preparation::Ready { extrinsic, params: None }),
-			Ok(None) => Some(Preparation::GiveUp),
+			Ok(None) => Some(give_up()),
 			Err(_) => None,
 		}
 	}
@@ -766,16 +784,20 @@ async fn token_guards(
 		return guards;
 	}
 	let running = deps.running.state();
-	let person = deps.personhood.person().await;
+	let prover = deps.personhood.prover().await;
+	let person = match &prover {
+		Some(prover) => strongest_membership(prover).await,
+		None => None,
+	};
 	for facts in presenting {
 		let guard = async {
 			let running = running.as_ref()?;
-			let (signer, ring, _) = person.as_ref()?;
+			let person = person.as_ref()?;
 			let token = *facts.rows.tokens.first()?;
 			let grace = running.params.config().token_grace.as_secs();
 			let accepted = token.period >= period_of(now.saturating_sub(grace), &running.params);
 			let context = assembly::free_token_context(token);
-			let alias = signer.alias(ring.collection, &context).ok()?;
+			let alias = person.signer().alias(&context).ok()?;
 			let consumed = deps.people.tokens_consumed_at(heads.finalized.hash, &[(token.period, alias)]).await.ok()?;
 			Some(accepted && !consumed.first().copied().unwrap_or(true))
 		};

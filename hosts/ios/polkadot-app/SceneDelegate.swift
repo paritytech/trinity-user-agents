@@ -9,6 +9,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     let linkHandler: DeferredLinkHandling = DeferredLinkHandler.shared
 
     private var presenter: RootPresenterProtocol?
+    private var appUpdatePromptPresenter: AppUpdatePromptPresenter?
 
     #if TESTNET_FEATURE
         private var stallBannerPresenter: StallBannerPresenter?
@@ -62,6 +63,7 @@ extension SceneDelegate {
         window = rootWindow
 
         attachRootPresenter(to: rootWindow)
+        setupAppUpdatePrompt(in: scene)
 
         #if TESTNET_FEATURE
             // Package-level instrumentation is inert until this is set.
@@ -79,6 +81,11 @@ extension SceneDelegate {
         #endif
 
         window?.makeKeyAndVisible()
+    }
+
+    private func setupAppUpdatePrompt(in scene: UIWindowScene) {
+        appUpdatePromptPresenter = AppUpdatePromptPresenterFactory.createPresenter(in: scene)
+        appUpdatePromptPresenter?.setup()
     }
 
     private func handleContexts(with contexts: Set<UIOpenURLContext>) {

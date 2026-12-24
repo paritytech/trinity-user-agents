@@ -22,7 +22,6 @@ final class AlarmKitGameReminder: GameStartReminderServicing {
     private let settingsManager: SettingsManagerProtocol
     private let keys: GameReminderStorageKeys
     private let logger: LoggerProtocol
-    private let diagnostics: GameReminderDiagnostics
     private let taskLock = NSLock()
     private var lastTask: Task<Void, Never>?
 
@@ -30,14 +29,12 @@ final class AlarmKitGameReminder: GameStartReminderServicing {
         alarmManger: GameAlarmManaging,
         settingsManager: SettingsManagerProtocol,
         keys: GameReminderStorageKeys,
-        logger: LoggerProtocol = Logger.shared,
-        diagnostics: GameReminderDiagnostics = GameReminderDiagnostics()
+        logger: LoggerProtocol = Logger.shared
     ) {
         self.alarmManger = alarmManger
         self.settingsManager = settingsManager
         self.keys = keys
         self.logger = logger
-        self.diagnostics = diagnostics
     }
 
     func scheduleReminder(gameDate: Date, productId: ProductId) {
@@ -71,13 +68,11 @@ final class AlarmKitGameReminder: GameStartReminderServicing {
     private func performScheduleReminder(gameDate fireDate: Date, productId: ProductId) async {
         guard alarmManger.isAuthorized else {
             logger.debug("Not authorized, skipping schedule")
-            diagnostics.notScheduled(productId: productId, startsAt: fireDate, reason: .notAuthorized)
             return
         }
 
         guard fireDate > Date() else {
             logger.debug("Fire date is in the past, skipping")
-            diagnostics.notScheduled(productId: productId, startsAt: fireDate, reason: .startInPast)
             performCancelReminder(alarmId: nil)
             return
         }
@@ -103,10 +98,8 @@ final class AlarmKitGameReminder: GameStartReminderServicing {
             settingsManager.set(string: newAlarmId.uuidString, for: keys.alarmId)
             settingsManager.set(value: Int(fireDate.timeIntervalSinceReferenceDate), for: keys.alarmFireDate)
             logger.debug("Alarm scheduled \(newAlarmId) for \(fireDate)")
-            diagnostics.scheduled(productId: productId, startsAt: fireDate, delivery: .alarm)
         } catch {
             logger.error("Failed to schedule AlarmKit alarm: \(error)")
-            diagnostics.notScheduled(productId: productId, startsAt: fireDate, reason: .failed)
         }
     }
 

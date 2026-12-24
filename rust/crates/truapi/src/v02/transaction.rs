@@ -19,9 +19,8 @@ pub enum HostCreateTransactionError {
 		/// Human-readable failure reason.
 		reason: String,
 	},
-	/// A contact handle is unknown, missing from the call, or used without
-	/// being declared. One error for all three, so it does not reveal whether
-	/// a handle is current.
+	/// Deprecated: the host ignores the `contacts` a caller declares, so no
+	/// call fails with this.
 	UnknownContact,
 	/// The chain stayed unreachable, such as during a halt, so nothing was
 	/// signed. Safe to retry, with a bound on the attempts.

@@ -10,6 +10,10 @@ protocol ContactsLocalStorageServicing {
         by accountId: AccountId
     ) -> BaseOperation<Chat.Contact?>
 
+    func getContacts(
+        by accountIds: [AccountId]
+    ) -> BaseOperation<[Chat.Contact]>
+
     func getContact(
         byPushId pushId: String
     ) -> CompoundOperationWrapper<Chat.Contact?>
@@ -45,6 +49,23 @@ final class ContactsLocalStorageService: ContactsLocalStorageServicing {
         )
 
         return repository.fetchOperation(by: { accountId.toHex() }, options: .init())
+    }
+
+    func getContacts(
+        by accountIds: [AccountId]
+    ) -> BaseOperation<[Chat.Contact]> {
+        let filter = NSPredicate(
+            format: "%K IN %@",
+            #keyPath(CDChatContact.identifier),
+            accountIds.map { $0.toHex() }
+        )
+
+        return storageFacade.createRepository(
+            filter: filter,
+            sortDescriptors: [],
+            mapper: AnyCoreDataMapper(ChatContactMapper())
+        )
+        .fetchAllOperation(with: .init())
     }
 
     func getContact(

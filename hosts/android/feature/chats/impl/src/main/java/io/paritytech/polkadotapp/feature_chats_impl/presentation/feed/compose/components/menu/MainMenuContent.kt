@@ -14,6 +14,7 @@ import io.paritytech.polkadotapp.design.components.icon.vectors.Block
 import io.paritytech.polkadotapp.design.components.icon.vectors.ContentCopy
 import io.paritytech.polkadotapp.design.components.icon.vectors.Leave
 import io.paritytech.polkadotapp.design.components.menu.NovaMenuOption
+import io.paritytech.polkadotapp.design.components.menu.NovaMenuOptionStyle
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatMenuAction
@@ -41,7 +42,6 @@ fun MainMenuContent(
                     NovaMenuOption(
                         text = stringResource(RCommon.string.chat_copy_username),
                         icon = NovaIcons.ContentCopy,
-                        color = PolkadotTheme.colors.fg.tertiary,
                         onClick = onCopyUsernameClick
                     )
                 }
@@ -50,7 +50,7 @@ fun MainMenuContent(
                     NovaMenuOption(
                         text = stringResource(RCommon.string.chat_leave_chat),
                         icon = NovaIcons.Leave,
-                        color = PolkadotTheme.colors.fg.error,
+                        style = NovaMenuOptionStyle.Destructive,
                         onClick = onLeaveChatClick
                     )
                 }
@@ -59,7 +59,7 @@ fun MainMenuContent(
                     NovaMenuOption(
                         text = stringResource(RCommon.string.chat_block_user),
                         icon = NovaIcons.Block,
-                        color = PolkadotTheme.colors.fg.error,
+                        style = NovaMenuOptionStyle.Destructive,
                         onClick = onBlockUserClick
                     )
                 }

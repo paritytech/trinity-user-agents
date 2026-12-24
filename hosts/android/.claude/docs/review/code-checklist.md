@@ -105,7 +105,7 @@ Walk this for every file the diff touches. Cite the rule's doc and section. Tag 
 - **major** — Router method named generically (`navigate`, `handleAction`) instead of semantic intent (`openContactDetails`).
 - **major** — Router method that does more than navigate (state mutation, suspending business logic).
 - **major** — Loose primitives in router method signatures where a payload class is appropriate.
-- **major** — Feature directly invoking another feature's router instead of going through a shared mix-in (`SigningRouter`, `ScanRouter`).
+- **major** — Feature directly invoking another feature's router instead of going through a shared mix-in (`ScanRouter`).
 - **minor** — Returning data from `router.openX()` instead of using `backWithResult` / `SavedStateHandle`.
 
 ## Workers / Background sync (`code/workers-and-background-sync.md`)
@@ -151,6 +151,12 @@ Walk this for every file the diff touches. Cite the rule's doc and section. Tag 
 - **major** — Feature-specific entity in shared `database/.../entity/` without a feature-prefixed class name.
 - **major** — DAO returning `List<…>` to check existence; should be `SELECT EXISTS(...)`.
 - **minor** — New entity using legacy `Entry<N>Encoders` backward-compat layer (only for migration of old data).
+
+---
+
+## Device authentication (`architecture/device-auth.md`)
+
+- **major** — Any CASH spend, with or without a confirm control, runs without `PaymentAuthenticationUseCase.authenticateIfRequired`, or a non-payment confirm control adds a device authentication gate that iOS does not have.
 
 ---
 

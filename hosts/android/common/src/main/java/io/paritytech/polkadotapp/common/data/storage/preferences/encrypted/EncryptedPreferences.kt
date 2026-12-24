@@ -17,6 +17,8 @@ interface EncryptedPreferences {
 
     fun hasKey(field: String): Boolean
 
+    fun keysStartingWith(prefix: String): List<String>
+
     fun removeKey(field: String)
 
     fun decryptedStringFlow(field: String): Flow<String?>

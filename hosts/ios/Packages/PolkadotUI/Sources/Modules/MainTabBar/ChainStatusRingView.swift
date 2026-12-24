@@ -7,6 +7,8 @@ import DesignSystem
 struct ChainStatusRingView: View, Hashable {
     let viewModel: ChainConnectionStatusViewModel
 
+    var palette: ChainStatusRingPalette = .themed
+
     /// Stroke and dot scale with this, so the two hosts stay visually the same mark at
     /// different sizes — the strip is bound by its 20pt band, the panel is not.
     var diameter: CGFloat = 20
@@ -91,11 +93,11 @@ private extension ChainStatusRingView {
         }
     }
 
-    var arcColor: Color { ChainStatusRingStyle.arcColor(for: indication) }
+    var arcColor: Color { ChainStatusRingStyle.arcColor(for: indication, palette: palette) }
 
-    var trackColor: Color { ChainStatusRingStyle.trackColor(for: indication) }
+    var trackColor: Color { ChainStatusRingStyle.trackColor(for: indication, palette: palette) }
 
-    var iconColor: Color { ChainStatusRingStyle.iconColor(for: indication) }
+    var iconColor: Color { ChainStatusRingStyle.iconColor(for: indication, palette: palette) }
 
     var indicationAnimation: Animation { .easeOut(duration: 0.3) }
 

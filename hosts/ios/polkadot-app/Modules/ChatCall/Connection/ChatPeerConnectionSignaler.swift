@@ -256,4 +256,9 @@ extension ChatPeerConnectionSignaler: ChatCallMessageHandling {
 
         messageEventsSubject.send(.offerDelivered)
     }
+
+    func closeLocally() async {
+        logger.debug("Closing call locally with \(peerAccountId.toHex())")
+        subject.send(.closed)
+    }
 }

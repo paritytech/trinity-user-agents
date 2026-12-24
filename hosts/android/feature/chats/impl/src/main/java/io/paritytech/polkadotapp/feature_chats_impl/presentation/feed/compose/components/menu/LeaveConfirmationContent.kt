@@ -65,7 +65,7 @@ fun LeaveConfirmationContent(
 
             PolkadotTextButton(
                 modifier = buttonModifier,
-                text = stringResource(RCommon.string.common_delete),
+                text = stringResource(RCommon.string.chat_leave_chat_confirm_button),
                 style = PolkadotButtonStyle.destructive(),
                 onClick = onConfirm
             )

@@ -11,16 +11,20 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.ChatPushToken
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage.Content
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.DeviceInfo
 import java.util.UUID
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 typealias ChatMessageId = String
 
 data class ChatMessage(
     val id: ChatMessageId,
     val chatId: ChatId,
+    @Deprecated("Use timestampInstant", ReplaceWith("timestampInstant"))
     val timestamp: Timestamp,
     val origin: ChatMessageOrigin,
     val content: Content,
     val status: Status,
+    val sortOrder: Long?,
     val replyToMessageId: String? = null
 ) : Identifiable {
     companion object {
@@ -41,12 +45,18 @@ data class ChatMessage(
                 content = content,
                 chatId = chatId,
                 status = status,
+                sortOrder = null,
                 replyToMessageId = replyToMessageId
             )
         }
     }
 
     override val identifier = id
+
+    @OptIn(ExperimentalTime::class)
+    @Suppress("DEPRECATION")
+    val timestampInstant: Instant
+        get() = Instant.fromEpochMilliseconds(timestamp)
 
     sealed interface Content {
         class Text(val text: String) : Content
@@ -74,6 +84,10 @@ data class ChatMessage(
                 data class Transferred(val amount: Balance) : Status
                 data object FailedDetection : Status
                 data object FailedTransfer : Status
+                data object ClaimWindowExpired : Status
+                data object Reclaiming : Status
+                data class Reclaimed(val amount: Balance) : Status
+                data object ReclaimFailed : Status
             }
         }
 
@@ -164,6 +178,7 @@ data class ChatMessage(
         PROCESSING(0),
         NEW(1),
         IS_SENT(2),
+        IS_DELIVERED(3),
         IS_READ(3),
 
         DELIVERY_FAILED(1)
