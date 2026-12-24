@@ -14,7 +14,10 @@
 
 mod build_config;
 mod fetcher;
+#[cfg(test)]
+mod fixtures;
 mod held;
+mod host_chain;
 mod pinned;
 mod records;
 mod refresh;
@@ -29,8 +32,9 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
-pub use build_config::{BuildConfig, BuildConfigError};
+pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 pub use fetcher::StackFetcher;
+pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
@@ -50,7 +54,8 @@ const POLKADOT_ASSET_HUB_GENESIS: [u8; 32] = [
 	0x75, 0x26, 0x54, 0xe9, 0x06, 0x14, 0x7f, 0x7e, 0x43, 0xe9, 0xd5, 0x39, 0xd7, 0xc3, 0xde, 0x2f,
 ];
 
-const POLKADOT_PEOPLE_GENESIS: [u8; 32] = [
+/// The genesis hash of Polkadot's People chain.
+pub const POLKADOT_PEOPLE_GENESIS: [u8; 32] = [
 	0x67, 0xfa, 0x17, 0x7a, 0x09, 0x7b, 0xfa, 0x18, 0xf7, 0x7e, 0xa9, 0x5a, 0xb5, 0x6e, 0x9b, 0xcd,
 	0xfe, 0xb0, 0xe5, 0xb8, 0xa4, 0x0e, 0x46, 0x29, 0x8b, 0xb9, 0x3e, 0x16, 0xb6, 0xfc, 0x50, 0x08,
 ];

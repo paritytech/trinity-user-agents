@@ -78,7 +78,7 @@ fn an_adopted_coin_of_a_sent_payment_is_marked_and_joins_its_export() {
 /// Secrets are kept no longer than the claim needs them.
 #[test]
 fn a_received_payment_is_forgotten_once_its_claim_started() {
-	let payment = |id| IncomingPayment { id: [id; 32], claim_by: 10, coins: vec![CoinSecret([id; 64])] };
+	let payment = |id| IncomingPayment { id: [id; 32], claim_by: 10, coins: vec![CoinSecret::from([id; 64])] };
 	let db = recorded(&handed(Vec::new(), vec![payment(6), payment(7)]));
 	block_on(db.write(|tx| forget_incoming(tx, [6; 32]))).unwrap();
 	let incoming = block_on(db.read(read)).unwrap().map(|handover| handover.incoming);

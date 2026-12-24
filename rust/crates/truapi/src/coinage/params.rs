@@ -8,10 +8,10 @@
 use core::time::Duration;
 
 use scale_info::{PortableRegistry, TypeDef};
-use subxt::{Metadata, ext::scale_decode::DecodeAsType};
+use subxt::{Metadata, ext::scale_decode::DecodeAsType, utils::H256};
 
 use super::{Exponent, chain};
-use crate::durable::MAX_REBUILD_COOLDOWN;
+use crate::{durable::MAX_REBUILD_COOLDOWN, stack::POLKADOT_PEOPLE_GENESIS};
 
 /// The configuration of one network, fixed when the layer is constructed. It
 /// names the coinage instance the layer serves and gives every limit the
@@ -21,8 +21,6 @@ pub struct ChainConfig {
 	/// The coinage instance the layer serves. The runtime cannot say which of
 	/// its instances that is.
 	pub instance: u32,
-	/// The extension pipeline that carries the coinage origins.
-	pub extension_version: u8,
 	/// How long a full recycler ring stays usable before it expires.
 	pub ring_lifetime: Duration,
 	/// How many members one page of a ring holds (B1 invariant 4).
@@ -47,19 +45,32 @@ pub struct ChainConfig {
 	pub max_claim_window: u32,
 }
 
+const SECONDS_PER_DAY: u64 = 24 * 3600;
+
+/// How long a full recycler ring stays usable on the People chain with
+/// `people_genesis`: the runtime's `RecyclerExpirationTime`, which it does not
+/// publish.
+///
+/// A network the core does not know counts as a test network. If its rings
+/// live shorter, their entries are rescued too late.
+fn ring_lifetime(people_genesis: H256) -> Duration {
+	let days = if people_genesis.0 == POLKADOT_PEOPLE_GENESIS { 365 } else { 90 };
+	Duration::from_secs(days * SECONDS_PER_DAY)
+}
+
 impl ChainConfig {
 	/// The limits the coinage pallet does not publish, as the shipped
-	/// pallet sets them, for `instance` on the People chain.
-	pub fn shipped(instance: u32) -> Self {
+	/// pallet sets them, for `instance` on the People chain with
+	/// `people_genesis`.
+	pub fn shipped(instance: u32, people_genesis: H256) -> Self {
 		Self {
 			instance,
-			extension_version: 0,
-			ring_lifetime: Duration::from_secs(90 * 24 * 3600),
+			ring_lifetime: ring_lifetime(people_genesis),
 			ring_page_size: 255,
 			token_grace: Duration::from_secs(3600),
 			external_minimum_balance: 1,
-			block_time: Duration::from_secs(6),
-			rescue_margin: Duration::from_secs(7 * 24 * 3600),
+			block_time: Duration::from_secs(2),
+			rescue_margin: Duration::from_secs(7 * SECONDS_PER_DAY),
 			reserve_share: 20,
 			fallback_age_cutoff: 14,
 			longest_window: 64,
@@ -174,15 +185,18 @@ impl UnsupportedRuntime {
 /// runs with.
 ///
 /// `runtime` is the runtime description, `instance` the record of the
-/// configured instance (none when the chain has no such instance), and
+/// configured instance (none when the chain has no such instance),
 /// `maximum_age` the maximum coin age the runtime reports (none when it
-/// reports none, or its read failed). Calls and origins are looked up by name
+/// reports none, or its read failed), and `extension_version` the extension
+/// pipeline the host builds the People chain's transactions with (none when
+/// the host maps the chain to no pipeline). Calls and origins are looked up by name
 /// (invariant 1); the age cutoff is two below `maximum_age`, or the configured
 /// fallback (invariant 2); and the relations of invariant 3 are checked.
 pub fn validate(
 	runtime: &Metadata,
 	instance: Option<&InstanceRecord>,
 	maximum_age: Option<u16>,
+	extension_version: Option<u8>,
 	config: ChainConfig,
 ) -> Result<ChainParams, UnsupportedRuntime> {
 	let pallet = runtime
@@ -196,7 +210,8 @@ pub fn validate(
 	if pallet.view_function_by_name(chain::FREE_TOKEN_INFO).is_none() {
 		return Err(UnsupportedRuntime::new(format!("no view function {}::{}", chain::PALLET, chain::FREE_TOKEN_INFO)));
 	}
-	check_origins(runtime, config.extension_version)?;
+	let extension_version = require_extension_version(extension_version)?;
+	check_origins(runtime, extension_version)?;
 
 	let constant = |name: &str| {
 		pallet
@@ -264,8 +279,19 @@ pub fn validate(
 	})
 }
 
+/// The extension pipeline the host maps the People chain to.
+fn require_extension_version(mapped: Option<u8>) -> Result<u8, UnsupportedRuntime> {
+	mapped.ok_or_else(|| {
+		UnsupportedRuntime::new("the host maps the People chain to no extension pipeline")
+	})
+}
+
 /// Checks that pipeline `extension_version` carries the coinage origins and
 /// the signature a coin origin needs, and that the origins exist by name.
+///
+/// Every coinage transaction is built with the host's pipeline. Without this
+/// check, a wrong mapping would show only when the chain refuses the first
+/// transaction.
 fn check_origins(runtime: &Metadata, extension_version: u8) -> Result<(), UnsupportedRuntime> {
 	let pipeline = runtime
 		.extrinsic()
@@ -274,15 +300,12 @@ fn check_origins(runtime: &Metadata, extension_version: u8) -> Result<(), Unsupp
 		.map(|extension| (extension.identifier().to_owned(), extension.extra_ty()))
 		.collect::<Vec<_>>();
 	let declared = |name: &str| pipeline.iter().find(|(identifier, _)| identifier == name);
+	let missing =
+		|name: &str| UnsupportedRuntime::new(format!("pipeline {extension_version} has no {name}"));
+	let (_, origin_type) = declared(chain::EXTENSION).ok_or_else(|| missing(chain::EXTENSION))?;
 	if declared(chain::VERIFY_SIGNATURE).is_none() {
-		return Err(UnsupportedRuntime::new(format!(
-			"pipeline {extension_version} has no {}",
-			chain::VERIFY_SIGNATURE
-		)));
+		return Err(missing(chain::VERIFY_SIGNATURE));
 	}
-	let (_, origin_type) = declared(chain::EXTENSION).ok_or_else(|| {
-		UnsupportedRuntime::new(format!("pipeline {extension_version} has no {}", chain::EXTENSION))
-	})?;
 	let origins = origin_names(runtime.types(), *origin_type)
 		.ok_or_else(|| UnsupportedRuntime::new(format!("{} names no origins", chain::EXTENSION)))?;
 	for origin in chain::ORIGINS {
@@ -336,20 +359,41 @@ fn ring_exponent<'a>(
 	(9..=16).contains(&exponent).then_some(exponent).ok_or_else(unknown)
 }
 
-/// The checks on the configuration alone and against the token period
-/// (invariants 2 and 3).
-fn check_configuration(config: &ChainConfig, token_period: Duration) -> Result<(), UnsupportedRuntime> {
+/// The shortest validity window an era can encode, in blocks.
+const SHORTEST_WINDOW: u32 = 4;
+
+/// The longest validity window an era encodes exactly, in blocks. A longer one
+/// can only start at some block numbers, so a transaction could not start at
+/// the block its inputs were read at.
+const LONGEST_WINDOW: u32 = 4_096;
+
+/// Checks that an era encodes the longest validity window exactly, and that a
+/// claim with it ends within the maximum claim window (invariant 2).
+fn check_longest_window(config: &ChainConfig) -> Result<(), UnsupportedRuntime> {
 	let window = config.longest_window;
-	if !window.is_power_of_two() || !(4..=65_536).contains(&window) {
-		return Err(UnsupportedRuntime::new("the longest validity window is not a power of two from 4 to 65536"));
+	if !window.is_power_of_two() || !(SHORTEST_WINDOW..=LONGEST_WINDOW).contains(&window) {
+		return Err(UnsupportedRuntime::new(format!(
+			"the longest validity window is {window} blocks, not a power of two from {SHORTEST_WINDOW} to {LONGEST_WINDOW}"
+		)));
 	}
 	if window > config.max_claim_window {
 		return Err(UnsupportedRuntime::new("the longest validity window exceeds the maximum claim validity window"));
 	}
+	Ok(())
+}
+
+/// The checks on the configuration alone and against the token period
+/// (invariants 2 and 3).
+fn check_configuration(
+	config: &ChainConfig,
+	token_period: Duration,
+) -> Result<(), UnsupportedRuntime> {
+	check_longest_window(config)?;
 	if config.reserve_share > 100 {
 		return Err(UnsupportedRuntime::new("the token reserve share is above 100 percent"));
 	}
-	let longest_wait = token_period + config.block_time * window + MAX_REBUILD_COOLDOWN;
+	let longest_wait =
+		token_period + config.block_time * config.longest_window + MAX_REBUILD_COOLDOWN;
 	if config.rescue_margin <= longest_wait {
 		return Err(UnsupportedRuntime::new(
 			"the rescue margin does not exceed a token period, the longest validity window and the longest rebuild wait",

@@ -12,7 +12,7 @@ use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params, types::Type};
 
 use super::{
-	Exponent, HeldBackSpend, MemberThreshold, PrivacyPolicy, PurseId, ReadyRule, RecycleAge,
+	Exponent, HeldBackSpend, PrivacyPolicy, PurseId, ReadyRule, RecycleAge,
 	handover::{HandOverProgress, Handover},
 	operation::{self, OpKey, OperationRecord},
 	registration::{self, Registrations},
@@ -671,7 +671,7 @@ pub fn keep_secrets(tx: &Transaction<'_>, secrets: &[([u8; 32], super::CoinSecre
 	for (account, secret) in secrets {
 		tx.execute(
 			"INSERT OR REPLACE INTO coinage_peer_secret (account, secret) VALUES (:account, :secret)",
-			named_params! { ":account": account.as_slice(), ":secret": secret.0.as_slice() },
+			named_params! { ":account": account.as_slice(), ":secret": secret.as_bytes().as_slice() },
 		)?;
 	}
 	Ok(())
@@ -689,7 +689,7 @@ pub fn secret(conn: &Connection, account: &[u8; 32]) -> Result<Option<super::Coi
 	bytes
 		.map(|bytes| {
 			<[u8; 64]>::try_from(bytes.as_slice())
-				.map(super::CoinSecret)
+				.map(super::CoinSecret::from)
 				.map_err(|_| DbError::Sqlite(conversion_error(0, "a coin secret is 64 bytes")))
 		})
 		.transpose()
@@ -866,7 +866,7 @@ pub fn purse_backup(conn: &Connection) -> Result<Vec<u8>, DbError> {
 /// The policy as stored: durations in seconds.
 #[derive(Encode, Decode)]
 struct StoredPolicy {
-	ready_when: Vec<(StoredThreshold, u64)>,
+	ready_when: Vec<StoredReadyRule>,
 	recycle_at: StoredRecycleAge,
 	max_unavailable_share: u8,
 	held_back_for_user: u8,
@@ -875,15 +875,37 @@ struct StoredPolicy {
 }
 
 #[derive(Encode, Decode)]
-enum StoredThreshold {
-	Count(u32),
-	PercentOfRingSize(u8),
+enum StoredReadyRule {
+	RingFill(u8),
+	SharedTime { seconds: u64, members: u32 },
 }
 
 #[derive(Encode, Decode)]
 enum StoredRecycleAge {
 	Age(u32),
 	CutoffDividedBy(u32),
+}
+
+impl From<&ReadyRule> for StoredReadyRule {
+	fn from(rule: &ReadyRule) -> Self {
+		match *rule {
+			ReadyRule::RingFill(percent) => Self::RingFill(percent),
+			ReadyRule::SharedTime { time, members } => {
+				Self::SharedTime { seconds: time.as_secs(), members }
+			},
+		}
+	}
+}
+
+impl From<StoredReadyRule> for ReadyRule {
+	fn from(stored: StoredReadyRule) -> Self {
+		match stored {
+			StoredReadyRule::RingFill(percent) => Self::RingFill(percent),
+			StoredReadyRule::SharedTime { seconds, members } => {
+				Self::SharedTime { time: Duration::from_secs(seconds), members }
+			},
+		}
+	}
 }
 
 impl From<&PrivacyPolicy> for StoredPolicy {
@@ -894,17 +916,7 @@ impl From<&PrivacyPolicy> for StoredPolicy {
 			HeldBackSpend::Always => 2,
 		};
 		Self {
-			ready_when: policy
-				.ready_when
-				.iter()
-				.map(|rule| {
-					let threshold = match rule.members {
-						MemberThreshold::Count(count) => StoredThreshold::Count(count),
-						MemberThreshold::PercentOfRingSize(percent) => StoredThreshold::PercentOfRingSize(percent),
-					};
-					(threshold, rule.dwell.as_secs())
-				})
-				.collect(),
+			ready_when: policy.ready_when.iter().map(StoredReadyRule::from).collect(),
 			recycle_at: match policy.recycle_at {
 				RecycleAge::Age(age) => StoredRecycleAge::Age(age),
 				RecycleAge::CutoffDividedBy(divisor) => StoredRecycleAge::CutoffDividedBy(divisor),
@@ -925,17 +937,7 @@ impl From<StoredPolicy> for PrivacyPolicy {
 			_ => HeldBackSpend::Always,
 		};
 		Self {
-			ready_when: stored
-				.ready_when
-				.into_iter()
-				.map(|(threshold, dwell)| ReadyRule {
-					members: match threshold {
-						StoredThreshold::Count(count) => MemberThreshold::Count(count),
-						StoredThreshold::PercentOfRingSize(percent) => MemberThreshold::PercentOfRingSize(percent),
-					},
-					dwell: Duration::from_secs(dwell),
-				})
-				.collect(),
+			ready_when: stored.ready_when.into_iter().map(ReadyRule::from).collect(),
 			recycle_at: match stored.recycle_at {
 				StoredRecycleAge::Age(age) => RecycleAge::Age(age),
 				StoredRecycleAge::CutoffDividedBy(divisor) => RecycleAge::CutoffDividedBy(divisor),

@@ -1,7 +1,10 @@
 use futures::executor::block_on;
 
 use super::*;
-use crate::store::{Db, open_memory_core_db};
+use crate::{
+	coinage::{PrivacyPreset, PrivacyThresholds},
+	store::{Db, open_memory_core_db},
+};
 
 const INSTALLATION: InstallationId = InstallationId([9; 32]);
 
@@ -13,11 +16,19 @@ fn block(number: u32) -> BlockRef {
 	BlockRef { number, hash: [number as u8; 32] }
 }
 
+fn balanced() -> PrivacyPolicy {
+	PrivacyPreset::Balanced.policy(&PrivacyThresholds::default())
+}
+
+fn most_private() -> PrivacyPolicy {
+	PrivacyPreset::MostPrivate.policy(&PrivacyThresholds::default())
+}
+
 /// A database with a minted installation and the balanced policy.
 fn ledger() -> Db {
 	let db = open_memory_core_db();
 	block_on(db.write(|tx| {
-		mint_installation(tx, INSTALLATION, &PrivacyPolicy::balanced(), None, 0)?.unwrap();
+		mint_installation(tx, INSTALLATION, &balanced(), None, 0)?.unwrap();
 		Ok(())
 	}))
 	.unwrap();
@@ -194,9 +205,9 @@ fn earlier_installations_count_toward_the_main_purse() {
 #[test]
 fn the_policy_and_the_purse_backup_round_trip() {
 	let db = ledger();
-	assert_eq!(view(&db).policy(), &PrivacyPolicy::balanced());
-	block_on(db.write(|tx| set_policy(tx, &PrivacyPolicy::most_private()))).unwrap();
-	assert_eq!(view(&db).policy(), &PrivacyPolicy::most_private());
+	assert_eq!(view(&db).policy(), &balanced());
+	block_on(db.write(|tx| set_policy(tx, &most_private()))).unwrap();
+	assert_eq!(view(&db).policy(), &most_private());
 	block_on(db.write(|tx| create_purse(tx, "tickets".into(), b"product".to_vec(), 7).map(|_| ()))).unwrap();
 	let backup = block_on(db.read(purse_backup)).unwrap();
 	let restored = open_memory_core_db();
@@ -228,9 +239,9 @@ fn operation_ids_count_up() {
 #[test]
 fn peer_secrets_are_kept_until_forgotten() {
 	let db = ledger();
-	let secret = super::super::CoinSecret([5; 64]);
+	let secret = super::super::CoinSecret::from([5; 64]);
 	block_on(db.write(move |tx| keep_secrets(tx, &[([1; 32], secret)]))).unwrap();
-	assert_eq!(block_on(db.read(|conn| super::secret(conn, &[1; 32]))).unwrap(), Some(super::super::CoinSecret([5; 64])));
+	assert_eq!(block_on(db.read(|conn| super::secret(conn, &[1; 32]))).unwrap(), Some(super::super::CoinSecret::from([5; 64])));
 	block_on(db.write(|tx| forget_secrets(tx, &[[1; 32]]))).unwrap();
 	assert_eq!(block_on(db.read(|conn| super::secret(conn, &[1; 32]))).unwrap(), None);
 }
