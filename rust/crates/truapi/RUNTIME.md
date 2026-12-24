@@ -739,38 +739,37 @@ request channel. The responder reads statements while it serves a request, so a
 a withdrawn request posts no response. See the
 [SSO request cancellation RFC](../../../docs/rfcs/sso-request-cancellation.md).
 
-The pairing handshake names the pairing host's stack, bundled or imported. Its
-metadata carries a custom `stack` entry with the stack's id: the key in hex, or
-the normalised URL when the stack was opened by a link without a key. A stack
-with no pointer, such as one read from a local descriptor file, adds no entry.
-The deeplink keeps its `polkadotapp://pair?handshake=<hex>` shape, so signing
-hosts that predate the entry still decode the handshake and ignore the entry.
+The pairing handshake tells the signing host which stack the pairing host runs,
+bundled or imported. Its metadata carries the stack's id in a custom `stack`
+entry. The id comes from the link that opened the stack: the key in hex if the
+link has one, otherwise the normalised URL. A stack with no link, such as one
+read from a local descriptor file, adds no entry. Signing hosts that predate the
+entry ignore it.
 
-Before it sends the pairing host anything, the signing host compares every
-`stack` entry with its own stack's id and refuses the handshake when one
-differs. A signed stack opened by its bare URL has that URL as its id, so it
-does not match the same stack opened by the link with its key. A signing host
-whose own stack has no pointer refuses any handshake that names a stack. See
+The signing host checks the handshake before it sends the pairing host anything,
+and refuses it if any `stack` entry differs from its own stack's id. If its own
+stack has no link, it refuses every handshake that names a stack. See
 [`VersionedHandshakeProposal::require_stack`](src/host_logic/sso/pairing.rs).
 
-The phone decides which stack paired hosts run, so the pairing host is the one
-that switches. When the ids differ, the refusal gives the name and link of the
-signing host's stack. Opening that link on the pairing host fixes the mismatch
-when the pairing host's build ships that stack or can import it. App and browser
-builds never import a stack that names a reserved value, such as the `dot` TLD
-(see [Running an imported stack](#running-an-imported-stack)), so they open such
-a stack only if they ship it. A CLI pairing host opens a fork of Polkadot with
-`--allow-reserved-values`.
+The signing host, usually the phone, decides which stack its paired hosts run,
+so the pairing host has to switch. When the ids differ, the refusal gives the
+name and link of the signing host's stack. The person opens that link on the
+pairing host and scans its new code. This does not work in two cases:
 
-A signed stack's link without its key helps less. The signing host then names
-the stack by its URL, and a build that ships the stack names it by its key, so
-the link helps only on a build that can import the stack. It does not help on a
-CLI pairing host when the stack is one of the CLI's built-in networks, because
-the CLI reads their links with the key. Where a link without the key does not
-help, the signing host has to open the stack by its link with the key.
+- The pairing host does not ship the stack and cannot import it. App and browser
+  builds never import a stack that names a
+  [reserved value](#running-an-imported-stack), such as the `dot` TLD. A CLI
+  pairing host opens one with `--allow-reserved-values`.
+- The signing host opened a signed stack by a link without its key, so its id
+  for the stack is the URL. A build that ships the stack uses the key, and so
+  does the CLI for its built-in networks. The ids then match only on a pairing
+  host that can import the stack from that link, which the CLI does not do for a
+  built-in network. On any other pairing host, the fix is to open the stack on
+  the signing host by the link with its key.
 
-A native host gets `PairingError::StackRefused` with the `PairingStackRefusal`.
-`Stack::check_pairing_deeplink` runs the same check before the host prompts.
+A native host can run the same check before it prompts, with
+`Stack::check_pairing_deeplink`. A refusal arrives as
+`PairingError::StackRefused`, which carries the `PairingStackRefusal`.
 
 When a device finishes pairing, the signing host reports it to the embedder's
 [`DevicePairingObserver`](src/runtime/sso_responder_service.rs), installed
