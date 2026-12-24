@@ -226,25 +226,22 @@ impl BundledStack {
 
 #[uniffi::export]
 impl StackServices {
-	/// What the stack's chains say of themselves, by
-	/// [`HostChain::chain_id`].
+	/// What the stack's chains say of themselves, by [`HostChain::chain_id`].
 	///
-	/// It is what the core last read from the chains and keeps in the core
-	/// database in `database_directory`, leaving out facts read before a chain
-	/// restarted from genesis or its stack started a new generation. A fact the
-	/// database does not hold, because the core has not read it yet or the
-	/// chain gave none, comes from `bundled`, the file `truapi-host stack
-	/// chain-facts` wrote for the build config this build ships. The address
-	/// prefix always does, since the core does not read it. A chain neither
-	/// says anything of has no entry.
+	/// The core reads these facts from the chains and stores them in
+	/// `database_directory`. `bundled`, the file `truapi-host stack chain-facts`
+	/// wrote for this build's config, gives the address prefixes and whatever
+	/// the core has not stored. Facts from before a chain restarted from genesis
+	/// or its stack started a new generation count as not stored. A chain that
+	/// neither covers has no entry.
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///
-	/// Blocks while it opens and reads the database. When it cannot, or the
-	/// host has no `database_directory`, every fact comes from `bundled`, if
-	/// that is of this stack and describes its payment asset. If it is not, the
-	/// call fails with `DatabaseUnavailable`. It fails with `Invalid` when
-	/// `bundled` does not parse, whether or not the database opens.
+	/// Blocks while it opens and reads the database. If it cannot, or there is
+	/// no `database_directory`, every fact comes from `bundled`. The call then
+	/// fails with `DatabaseUnavailable` if `bundled` is missing, is another
+	/// stack's or does not describe this stack's payment asset. It fails with
+	/// `Invalid` whenever `bundled` does not parse.
 	///
 	/// [`HostChain::chain_id`]: crate::stack::HostChain::chain_id
 	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
