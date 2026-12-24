@@ -16,8 +16,8 @@ On native, `importStack` is a method on `BundledStack`. It takes a database dire
 the same directory to open an imported stack. On the web, `importStack` is in `@parity/truapi-host/wasm/web`, and the
 `/web` entry cannot import a stack yet.
 
-The details another device sends when pairing, such as its name, now also lose zero-width spaces, line and paragraph
-separators and tag characters before a host shows them. A detail with nothing visible left is dropped.
+The details `parsePairingDeeplink` returns about another device, such as its name, now also lose zero-width spaces, line
+and paragraph separators and tag characters. A detail with nothing visible left is dropped.
 
 Breaking: `NativeRuntimeConfigError` has two more cases, so a native host that handles every case has to add them. The
 core fails with `NotImported` when it has no stored copy of the stack it can run, and with `ImportsNotAccepted` when the
