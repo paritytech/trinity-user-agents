@@ -3,8 +3,11 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		Exponent, PrivacyPreset, PrivacyThresholds,
-		ledger::{AssetKind, allocate, mark_disclosed, observe, record_final_claims, snapshot},
+		Exponent, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId, RecycleAge,
+		ledger::{
+			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, Read, allocate,
+			mark_disclosed, observe, record_final_claims, snapshot,
+		},
 		registration::{Admission, Rows},
 		testing::{
 			chain_params, facts_at_block_one, observe_allowance, register_rows, set_status,

@@ -5,7 +5,10 @@ use super::*;
 use crate::{
 	coinage::{
 		PrivacyPolicy,
-		ledger::{AssetKind, CoinOnChain, EntryOnChain, allocate, observe, snapshot},
+		ledger::{
+			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, Read, Subject, allocate,
+			observe, snapshot,
+		},
 		operation::OpKey,
 		registration::{Admission, Rows},
 		testing::{
