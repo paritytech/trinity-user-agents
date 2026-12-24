@@ -251,7 +251,7 @@ impl StackRefresh {
 		clock: Box<dyn Clock>,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		let stored = read_record(records.as_ref(), &pointer.stack_id(), &*timer).await?;
+		let stored = read_record(records.as_ref(), &pointer.stack_id(), timer.as_ref()).await?;
 		let now = unix_now(clock.as_ref());
 		let source =
 			StackSource::import(&pointer, stored.as_deref(), &reserved_values, &app_ids, now)?

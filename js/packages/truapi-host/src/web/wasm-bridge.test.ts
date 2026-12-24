@@ -489,8 +489,6 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       ...createWasmRawCallbacks(mock.callbacks),
       startWorker: () => ({ stop() {} }),
       fetchStackDescriptor: async (asked: StackFetchRequest) => {
-        // The runtime also asks the stack's DUB through this callback.
-        if (asked.url !== paseoUrl) throw new Error("no DUB here");
         fetched.push(asked.url);
         return { status: 200, body: new Uint8Array(paseo) };
       },
@@ -522,7 +520,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     });
 
     try {
-      expect([beforeTheImport, outcomes, fetched.length]).toEqual([
+      expect([beforeTheImport, outcomes, fetched]).toEqual([
         "runtimeConfig.stack: the imported stack has no stored copy the core can run; import it first",
         [
           { kind: "bundled" },
@@ -537,7 +535,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
             },
           },
         ],
-        1,
+        [paseoUrl],
       ]);
       expect(JSON.parse(runtime.stackStatus().descriptor).id).toBe(
         "paseo-next-v2",
