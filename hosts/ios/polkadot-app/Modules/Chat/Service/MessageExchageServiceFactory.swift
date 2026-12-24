@@ -12,7 +12,8 @@ protocol MessageExchageServiceMaking {
         statementStoreConnection: StatementStoreConnecting,
         statementSignerResolver: PeerSessionSignerResolving,
         delegate: AnyPeerSessionDelegate<M>,
-        compactorFactory: AnyMessageCompactorFactory<M>?
+        compactorFactory: AnyMessageCompactorFactory<M>?,
+        coalescer: AnyMessageCoalescer<M>
     ) throws -> AnyMessageExchangeService<M>
 }
 
@@ -26,7 +27,8 @@ extension MessageExchageServiceMaking {
             statementStoreConnection: statementStoreConnection,
             statementSignerResolver: statementSignerResolver,
             delegate: delegate,
-            compactorFactory: nil
+            compactorFactory: nil,
+            coalescer: .none
         )
     }
 }
@@ -39,6 +41,8 @@ final class MessageExchangeServiceFactory {
     let workQueue: DispatchQueue
     let operationQueue: OperationQueue
     let maxStatementSize: Int
+    let accountProvider: PeerSessionAccountProviding
+    let priorityFactory: StatementPriorityMaking
     let logger: LoggerProtocol
 
     init(
@@ -47,11 +51,15 @@ final class MessageExchangeServiceFactory {
         encryptionManager: MessageExchangeEncryptionManaging,
         deviceEncryptionKeyFactory: MessageExchangeEncryptionMaking?,
         maxStatementSize: Int,
+        accountProvider: PeerSessionAccountProviding,
+        priorityFactory: StatementPriorityMaking = StatementPriorityFactory(),
         workQueue: DispatchQueue = DispatchQueue(label: "message.exchange.work.queue"),
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.signManager = signManager
+        self.accountProvider = accountProvider
+        self.priorityFactory = priorityFactory
         self.encryptionManager = encryptionManager
         self.deviceEncryptionKeyFactory = deviceEncryptionKeyFactory
         self.messageExchangeModeProvider = messageExchangeModeProvider
@@ -70,12 +78,15 @@ final class MessageExchangeServiceFactory {
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
         logger: LoggerProtocol = Logger.shared
     ) {
+        let signManager = ChatSignerManager(entropyManager: entropyManager)
+
         self.init(
             messageExchangeModeProvider: messageExchangeModeProvider,
-            signManager: ChatSignerManager(entropyManager: entropyManager),
+            signManager: signManager,
             encryptionManager: ChatEncryptionManager(entropyManager: entropyManager),
             deviceEncryptionKeyFactory: deviceEncryptionKeyFactory,
             maxStatementSize: maxStatementSize,
+            accountProvider: SignerSessionAccountProvider(signerManager: signManager),
             workQueue: workQueue,
             operationQueue: operationQueue,
             logger: logger
@@ -88,7 +99,8 @@ extension MessageExchangeServiceFactory: MessageExchageServiceMaking {
         statementStoreConnection: StatementStoreConnecting,
         statementSignerResolver: PeerSessionSignerResolving,
         delegate: AnyPeerSessionDelegate<M>,
-        compactorFactory: AnyMessageCompactorFactory<M>?
+        compactorFactory: AnyMessageCompactorFactory<M>?,
+        coalescer: AnyMessageCoalescer<M>
     ) throws -> AnyMessageExchangeService<M> {
         let subscriptionFactory = StatementSubscriptionFactory(
             statementStoreFetcher: statementStoreConnection,
@@ -105,13 +117,15 @@ extension MessageExchangeServiceFactory: MessageExchageServiceMaking {
             encryptionManager: encryptionManager,
             deviceEncryptionKeyFactory: deviceEncryptionKeyFactory,
             messageExchangeModeProvider: messageExchangeModeProvider,
-            signerManager: signManager,
+            accountProvider: accountProvider,
             sessionIdFactory: PeerSessionIdFactory(),
             channelFactory: ChatStatementChannelFactory(),
             preSendHandler: AnyPeerSessionPreSendHandler.empty(),
             subscriptionFactory: subscriptionFactory,
             maxStatementSize: maxStatementSize,
+            priorityFactory: priorityFactory,
             compactorFactory: compactorFactory,
+            coalescer: coalescer,
             operationQueue: operationQueue,
             logger: logger
         )

@@ -7,9 +7,8 @@
 
 use thiserror::Error;
 
+use super::keyed_hash;
 use crate::platform::ProductId;
-
-const DOMAIN_SEPARATOR: &[u8] = b"product-entropy-derivation";
 
 /// Error deriving product-scoped entropy.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -20,22 +19,6 @@ pub enum ProductEntropyError {
 	/// Session has no entropy secret to derive from.
 	#[error("entropy secret is missing")]
 	MissingSecret,
-}
-
-/// Derive product-scoped entropy from the session root entropy secret.
-pub fn derive_product_entropy(
-	entropy_secret: &[u8],
-	product_id: &ProductId,
-	key: &[u8],
-) -> Result<[u8; 32], ProductEntropyError> {
-	derive_product_entropy_from_source(&root_entropy_source(entropy_secret), product_id, key)
-}
-
-/// Pre-hashed root entropy source (RFC-0007 layer 1). Signing hosts share this
-/// value with paired hosts during the SSO handshake so both sides derive the
-/// same product entropy.
-pub fn root_entropy_source(entropy_secret: &[u8]) -> [u8; 32] {
-	blake2b256_keyed(entropy_secret, DOMAIN_SEPARATOR)
 }
 
 /// Derive product-scoped entropy when the session already stores the
@@ -49,19 +32,9 @@ pub fn derive_product_entropy_from_source(
 		return Err(ProductEntropyError::InvalidKeyLength(key.len()));
 	}
 
-	let product_id_hash = blake2b256_keyed(product_id.as_str().as_bytes(), &[]);
-	let per_product_entropy = blake2b256_keyed(root_entropy_source, &product_id_hash);
-	Ok(blake2b256_keyed(&per_product_entropy, key))
-}
-
-fn blake2b256_keyed(message: &[u8], key: &[u8]) -> [u8; 32] {
-	blake2b_simd::Params::new()
-		.hash_length(32)
-		.key(key)
-		.hash(message)
-		.as_bytes()
-		.try_into()
-		.expect("hash_length(32) configures BLAKE2b output to exactly 32 bytes; qed")
+	let product_id_hash = keyed_hash::blake2b_256_keyed(product_id.as_str().as_bytes(), &[]);
+	let per_product_entropy = keyed_hash::blake2b_256_keyed(root_entropy_source, &product_id_hash);
+	Ok(keyed_hash::blake2b_256_keyed(&per_product_entropy, key))
 }
 
 #[cfg(test)]

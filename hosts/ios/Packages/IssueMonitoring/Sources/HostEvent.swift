@@ -11,6 +11,10 @@ public enum HostEventValue: Sendable, Equatable {
 /// A native host event: tags are indexed, extras are not, and `fingerprint` is
 /// what the reporting backend groups on, so one name stays one group.
 public struct HostEvent: Sendable, Equatable {
+    /// The value of the `tag` attribute Sentry holds a host event under, which
+    /// keeps them apart from the `truapi.` lines on that attribute.
+    static let logTag = "host.telemetry"
+
     public let name: String
     public let level: HostLogLevel
     public let fingerprint: [String]
@@ -24,7 +28,7 @@ public struct HostEvent: Sendable, Equatable {
     /// the backend as a structured context rather than as extras.
     public init(
         name: String,
-        level: HostLogLevel = .info,
+        level: HostLogLevel,
         fingerprint: [String]? = nil,
         tags: [String: String],
         extras: [String: HostEventValue],
@@ -44,7 +48,7 @@ public struct HostEvent: Sendable, Equatable {
         name: String,
         origin: HostEventOrigin,
         monotonicMilliseconds: Int,
-        level: HostLogLevel = .info,
+        level: HostLogLevel,
         fingerprint: [String]? = nil,
         tags: [String: String] = [:],
         extras: [String: HostEventValue] = [:],
@@ -66,40 +70,6 @@ public struct HostEvent: Sendable, Equatable {
             tags: sharedTags,
             extras: sharedExtras,
             counters: counters
-        )
-    }
-
-    /// The event for the app process finishing launch.
-    public static func processStarted(
-        origin: HostEventOrigin,
-        truapiHostVersion: String,
-        monotonicMilliseconds: Int
-    ) -> HostEvent {
-        make(
-            name: "host.process.started",
-            origin: origin,
-            monotonicMilliseconds: monotonicMilliseconds,
-            tags: [
-                "truapi.host_version": truapiHostVersion,
-                "host.os_version": origin.osVersion
-            ],
-            extras: ["app.launch_id": .string(origin.launchID.uuidString.lowercased())]
-        )
-    }
-
-    /// The event for a product WebView; `hostSessionID` is the id its page reads from `__trinityHostTelemetry`.
-    public static func webViewCreated(
-        hostSessionID: UUID,
-        origin: HostEventOrigin,
-        truapiHostVersion: String,
-        monotonicMilliseconds: Int
-    ) -> HostEvent {
-        make(
-            name: "host.webview.created",
-            origin: origin,
-            monotonicMilliseconds: monotonicMilliseconds,
-            tags: ["truapi.host_version": truapiHostVersion],
-            extras: ["host.session_id": .string(hostSessionID.uuidString.lowercased())]
         )
     }
 }

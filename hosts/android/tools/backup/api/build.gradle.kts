@@ -8,4 +8,5 @@ android {
 
 dependencies {
     api(project(":common"))
+    api(project(":tools:passkeys:api"))
 }

@@ -25,6 +25,7 @@ import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ChatPlaceholder
 import io.paritytech.polkadotapp.design.components.icon.vectors.Leave
 import io.paritytech.polkadotapp.design.components.menu.NovaMenuOption
+import io.paritytech.polkadotapp.design.components.menu.NovaMenuOptionStyle
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
@@ -93,7 +94,6 @@ private fun MainContent(
         NovaMenuOption(
             text = stringResource(RCommon.string.product_chat_menu_open_app, appName.capitalize()),
             icon = NovaIcons.ChatPlaceholder,
-            color = PolkadotTheme.colors.fg.primary,
             onClick = onOpenAppClick
         )
 
@@ -101,7 +101,7 @@ private fun MainContent(
             NovaMenuOption(
                 text = stringResource(RCommon.string.product_chat_menu_remove_chat),
                 icon = NovaIcons.Leave,
-                color = PolkadotTheme.colors.fg.error,
+                style = NovaMenuOptionStyle.Destructive,
                 onClick = onRemoveChatClick
             )
         }

@@ -19,24 +19,32 @@ mod capabilities;
 mod chat;
 pub mod contacts;
 mod dotns_lookup;
-pub use dotns_lookup::{DotnsLookup, DotnsLookupKind};
+pub use dotns_lookup::DotnsLookup;
 mod funding;
 mod funding_providers;
 mod funding_quotes;
+mod funding_telemetry;
+#[cfg(not(target_arch = "wasm32"))]
+mod honour;
 mod host_accounts;
 mod host_grants;
 mod host_session;
 mod identity;
+mod key_hash;
 pub mod login_failure;
+pub mod membership;
 mod pairing_host;
 mod payment_id;
+pub mod personhood;
 mod product_accounts;
 mod product_consent;
 pub mod product_manifest;
 mod product_subtree;
 mod remote_account_holder;
 mod renderer;
+mod review_content;
 mod ring_vrf_registry;
+mod served;
 /// Role-neutral runtime services shared by product-facing runtimes.
 pub mod services;
 mod signing_host;
@@ -58,6 +66,7 @@ pub use statement_store_rpc::{LIVE_WAIT, LivePeopleStatements};
 mod test_resource_controls;
 mod versioning;
 mod vrf;
+pub mod worker_manager;
 
 use core::{future::Future, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,8 +79,6 @@ use std::{
 pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
-pub use chat::chat_platform_for;
-pub use contacts::ContactResolutionError;
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
 pub use remote_account_holder::RemoteAccountHolder;
@@ -79,35 +86,34 @@ pub use remote_account_holder::RemoteAccountHolder;
 /// The host's contact picker plus the key its handles are minted under:
 /// everything one `contacts.pick` call needs from the connection.
 type ContactsPicker =
-	(Arc<dyn crate::platform::ContactsPlatform>, crate::runtime::contacts::ContactHandles);
+	(Arc<dyn crate::platform::ContactsPlatform>, crate::runtime::contacts::ContactHandleKey);
 use futures::{FutureExt, StreamExt, pin_mut};
+#[cfg(not(target_arch = "wasm32"))]
+pub use honour::with_honour;
 pub use host_accounts::HostAccounts;
-#[cfg(test)]
-use pairing_host::PairingHost;
-pub use pairing_host::PairingHost as PairingHostRole;
+pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
-pub use renderer::renderer_access_for;
+pub use renderer::{RendererObserver, renderer_access_for};
+pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;
-pub use signing_host::{LocalActivation, SigningHost as SigningHostRole};
+pub use signing_host::{LocalActivation, SigningHost};
 pub use sso_account_holder_service::SsoAccountHolderService;
 pub use sso_responder_service::{
 	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
 	PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
-	SsoResponderService,
 };
 use versioning::version;
 #[cfg(all(target_arch = "wasm32", feature = "test-host"))]
 pub use vrf::ring_vrf_member;
 #[cfg(not(target_arch = "wasm32"))]
 pub use vrf::Vrf;
+pub use worker_manager::WorkerHold;
 // `TrackedStatementRenewalTarget` is only read back by the native renewal
 // reporting, so re-exporting it on wasm leaves an unused import.
 use crate::platform::{
 	ChatFieldError, IdentityDisclosureReview, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus, PermissionDecision, Platform, ProductContext, ProductId,
-	ProductStorageKey, SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
-	validate_chat_custom_message, validate_chat_icon, validate_chat_message_content,
-	validate_chat_name,
+	SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
 };
 pub use signing_host::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,20 +121,15 @@ pub use signing_host::TrackedStatementRenewalTarget;
 use tracing::{instrument, warn};
 use truapi::{
 	CallContext, CallError, CancellationReason, Subscription,
-	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Renderer},
-	latest, v01,
+	api::{Contacts, Funding, FundingProvider, Pocket, Renderer},
+	latest,
 	versioned::{
 		IntoLatest,
-		chat::{
-			HostChatActionSubscribeError, HostChatActionSubscribeItem,
-			HostChatActionSubscribeRequest, HostChatCreateRoomError, HostChatCreateRoomRequest,
-			HostChatCreateRoomResponse, HostChatListSubscribeError, HostChatListSubscribeItem,
-			HostChatListSubscribeRequest, HostChatPostMessageError, HostChatPostMessageRequest,
-			HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-			HostChatRegisterBotResponse, HostChatSetRoomFooterError, HostChatSetRoomFooterRequest,
-			HostChatSetRoomFooterResponse,
+		contacts::{
+			HostContactsPickError, HostContactsPickRequest, HostContactsPickResponse,
+			HostContactsUsernamesError, HostContactsUsernamesRequest,
+			HostContactsUsernamesResponse,
 		},
-		contacts::{HostContactsPickError, HostContactsPickRequest, HostContactsPickResponse},
 		funding::{
 			HostFundingError, HostFundingRequest, HostFundingResponse,
 			HostFundingStatusSubscribeError, HostFundingStatusSubscribeItem,
@@ -147,7 +148,8 @@ use truapi::{
 		},
 		renderer::{
 			HostRendererActionSubscribeError, HostRendererActionSubscribeItem,
-			HostRendererActionSubscribeRequest,
+			HostRendererActionSubscribeRequest, HostRendererFailureSubscribeError,
+			HostRendererFailureSubscribeItem, HostRendererFailureSubscribeRequest,
 		},
 	},
 };
@@ -176,7 +178,7 @@ pub const PERMISSION_DENIED_REASON: &str = "Permission denied";
 /// Host-spec B.6.2 recommends timing out unanswered SSO application requests
 /// after 180 seconds:
 /// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L303-L307>
-pub const DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
+pub const DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(3);
 /// After a cancel or deadline, how long a remote authority call is given to
 /// observe the cancellation and unwind (unsubscribing its statement streams)
 /// before it is dropped. A call parked in the statement-store setup, which does
@@ -187,12 +189,16 @@ const AUTHORITY_CANCEL_UNWIND_GRACE: Duration = Duration::from_secs(2);
 /// propagation before the signing host can truthfully report `Allocated`.
 /// Keep this above the signing host's 240-second propagation ceiling while
 /// still bounding an unanswered request.
-const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+/// An Honour vote or clear waits on the user's sheet, then for its proof and
+/// registration.
+const HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// End-to-end timeout for an in-core Bulletin preimage submit, starting after
 /// the permission check. It covers allowance allocation, chain submission, and
 /// one optional allowance refresh and retry. A first live allocation may need
 /// to fund and register the identity before the submit can start.
-const PREIMAGE_SUBMIT_TIMEOUT: Duration = Duration::from_secs(360);
+const PREIMAGE_SUBMIT_TIMEOUT: Duration = Duration::from_mins(6);
 /// Per-request cap for obtaining or refreshing the Bulletin allowance. The
 /// end-to-end submit deadline may reduce it further.
 const PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration =
@@ -208,7 +214,7 @@ const LEGACY_ACCOUNT_UNAVAILABLE_REASON: &str = "Account is not available in the
 
 #[derive(Clone)]
 enum LegacySigner {
-	Product(latest::ProductAccountId),
+	Product(Served<latest::ProductAccountId>),
 	Identity([u8; 32]),
 }
 
@@ -334,6 +340,18 @@ fn authority_cancellation_error(cx: &CallContext, reason: CancellationReason) ->
 	AuthorityError::Cancelled(AuthorityCancelError::new(cx.request_id(), reason))
 }
 
+/// The accounts and session that a host shares with its product connections.
+pub trait HostRole {
+	/// Holder used for product account requests.
+	type Holder: AccountHolder;
+
+	/// Account policy and grants for this host.
+	fn accounts(&self) -> &Arc<HostAccounts<Self::Holder>>;
+
+	/// Session used for product login, identity and disconnection.
+	fn host_session(self: &Arc<Self>) -> Arc<dyn HostSession>;
+}
+
 /// Product adapter for the generated TrUAPI dispatcher.
 pub struct ProductRuntimeHost<H: AccountHolder> {
 	connection: Arc<ProductConnection>,
@@ -364,6 +382,10 @@ pub trait ProductRuntimeAdmin: truapi::api::TrUApi {
 		product_id: &ProductId,
 		timeout: Duration,
 	) -> Result<Option<[u8; 32]>, AuthorityError>;
+
+	/// This device's X25519 encryption secret, as the connection's account
+	/// holder keeps it.
+	async fn device_encryption_secret(&self) -> Result<Option<[u8; 32]>, AuthorityError>;
 }
 
 #[async_trait::async_trait]
@@ -393,10 +415,15 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 	) -> Result<Option<[u8; 32]>, AuthorityError> {
 		self.accounts.product_subtree_public_key_within(product_id, timeout).await
 	}
+
+	async fn device_encryption_secret(&self) -> Result<Option<[u8; 32]>, AuthorityError> {
+		self.accounts.device_encryption_secret().await
+	}
 }
 
-/// Per-connection adapters, permissions, channels and open operation demand.
+/// Per-connection adapters, permissions and channels.
 pub struct ProductConnection {
+	worker_transport: std::sync::OnceLock<Arc<worker_manager::WorkerConnection>>,
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
 	chat_platform: Option<Arc<dyn crate::platform::ChatPlatform>>,
@@ -411,13 +438,20 @@ pub struct ProductConnection {
 	/// concurrent operations per connection, so a connection shared with another
 	/// product makes those budgets collide.
 	chain: crate::chain_runtime::ChainRuntime,
-	chat: Arc<ActionChannel<HostChatActionSubscribeItem>>,
-	renderer: Arc<ActionChannel<HostRendererActionSubscribeItem>>,
+	chat: Arc<ActionChannel<latest::HostChatActionSubscribeItem>>,
+	renderer: Arc<ActionChannel<latest::HostRendererActionSubscribeItem>>,
+	renderer_failures: Arc<ActionChannel<latest::HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
-	/// Control of the card face above this connection's Widget, when the host draws one.
+	/// Control of the card face under this connection's Widget, when the host draws one.
 	expanded_card: Option<Arc<dyn crate::platform::ExpandedCardHost>>,
-	open_operations: Mutex<HashSet<u32>>,
+	/// Cards whose back this connection has drawn. A press on a back reaches
+	/// the product only for these: a product whose SDK predates
+	/// `PocketCardBack` cannot decode one and would lose its whole action
+	/// stream, and one that drew a back has shown it can. A press on a cached
+	/// back before this connection's back render yields its first tree is
+	/// dropped too, as the Pocket RFC lets presses on a cached back go nowhere.
+	drawn_backs: Mutex<HashSet<String>>,
 }
 
 /// How long after a tap a Worker may still open the scanner, as browsers bound
@@ -428,11 +462,56 @@ impl Drop for ProductConnection {
 	fn drop(&mut self) {
 		// This runtime owns its chain connections outright, so they go with it.
 		self.chain.release_scope();
-		self.release_open_operations();
 	}
 }
 
 impl ProductConnection {
+	/// Bind this connection to the worker execution that opened it.
+	///
+	/// Every caller for this product connection shares the same readiness reports.
+	pub fn bind_worker(
+		&self,
+		execution: &Arc<crate::WorkerExecution>,
+		socket: &Arc<crate::host_core::WorkerSocket>,
+		disposed: Arc<std::sync::atomic::AtomicBool>,
+	) {
+		self.worker_transport
+			.get_or_init(|| worker_manager::WorkerConnection::new(execution, socket, disposed));
+	}
+
+	/// Report that this socket can take the core's calls, if it belongs to a worker.
+	pub fn worker_connected(self: &Arc<Self>) {
+		if let Some(binding) = self.worker_transport.get() {
+			binding.connected();
+		} else {
+			self.resume_funding();
+		}
+	}
+
+	/// A provider cannot answer a handover until a user session is current.
+	pub fn resume_funding(self: &Arc<Self>) {
+		let connection = Arc::downgrade(self);
+		let mut changes = self.session_state.subscribe();
+		self.services.spawner.spawn(async move {
+			while changes.next().await.is_some() {
+				let Some(connection) = connection.upgrade() else { return };
+				if connection.session_state.current().is_some() {
+					connection.services.funding().connected(&connection.product.product_id);
+					return;
+				}
+			}
+		});
+	}
+
+	/// Report the loss of this socket if it belongs to a worker.
+	///
+	/// Other live sockets can keep the worker available.
+	pub fn worker_disconnected(&self) {
+		if let Some(binding) = self.worker_transport.get() {
+			binding.disconnected();
+		}
+	}
+
 	/// Whether the host published a renderer action, which only the user
 	/// causes, within the last [`USER_TAP_WINDOW_SECS`]. A Worker may scan only
 	/// shortly after one, because it has no screen the user could be looking at.
@@ -445,10 +524,27 @@ impl ProductConnection {
 		&self.services
 	}
 
+	/// Products' durable transactions. `Unsupported` on a host that runs no
+	/// durable engine, such as a pairing host.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions<E>(
+		&self,
+	) -> Result<&crate::product_transactions::ProductTransactions, CallError<E>> {
+		self.services.product_transactions().ok_or(CallError::Unsupported)
+	}
+
 	fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
-		PermissionsService::new(self.platform.as_ref(), self.platform.as_ref(), &self.product)
-			.with_status_host(self.permission_status.as_deref())
-			.with_temporary_permissions(self.temporary_permissions.clone())
+		PermissionsService::new(
+			self.platform.as_ref(),
+			self.platform.as_ref(),
+			&self.product,
+			self.services.stack(),
+		)
+		.with_trusted_remote_permissions(
+			self.services.has_trusted_remote_permissions(&self.product.product_id),
+		)
+		.with_status_host(self.permission_status.as_deref())
+		.with_temporary_permissions(self.temporary_permissions.clone())
 	}
 
 	/// Trusted executable kind attached to this product connection.
@@ -476,21 +572,48 @@ impl ProductConnection {
 		&self.product.product_id
 	}
 
-	// Foreign reads must keep the authorized owner, not the calling product.
-	fn product_storage_key(&self, owner: &ProductId, key: String) -> String {
-		ProductStorageKey::new(owner.clone(), key).encode()
+	/// `value` as [`Served`], naming each product by the id the stack serves
+	/// it under. A request that names a product the stack does not serve is
+	/// malformed, and nothing is looked up for it.
+	fn serve<T: NamesProducts, D>(&self, value: T) -> Result<Served<T>, CallError<D>> {
+		Ok(serve(self.services.stack(), value)?)
 	}
 
 	fn follow_id(&self, id: &str) -> String {
 		format!("c{}:{id}", self.core_instance)
 	}
 
+	/// Refuses a host's permission call that names a product by an id the
+	/// stack serves it under another: this connection's own product, or one a
+	/// request names.
+	///
+	/// A status under such a name is one no product reads, so a host that set
+	/// it would take the product that name runs as for changed. The error
+	/// names that product's id. An id the stack serves nothing under passes:
+	/// its record is all there is to administer.
+	fn refuse_names_served_under_another_id(
+		&self,
+		requests: &mut [PermissionAuthorizationRequest],
+	) -> Result<(), latest::GenericError> {
+		let stack = self.services.stack();
+		let named = requests.iter_mut().flat_map(NamesProducts::products);
+		for product_id in core::iter::once(self.product_id()).chain(named.map(|named| &*named)) {
+			if let Err(unserved) = stack.require_served(product_id) &&
+				unserved.served_as.is_some()
+			{
+				return Err(latest::GenericError { reason: unserved.to_string() });
+			}
+		}
+		Ok(())
+	}
+
 	/// Read stored authorization, including the current OS gate for device access.
 	#[instrument(skip_all, fields(runtime.method = "permissions.authorization_status"))]
 	pub async fn permission_authorization_status(
 		&self,
-		request: PermissionAuthorizationRequest,
+		mut request: PermissionAuthorizationRequest,
 	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
+		self.refuse_names_served_under_another_id(core::slice::from_mut(&mut request))?;
 		let service = self.permissions_service();
 		service.authorization_status(&request).await
 	}
@@ -499,8 +622,9 @@ impl ProductConnection {
 	#[instrument(skip_all, fields(runtime.method = "permissions.authorization_statuses"))]
 	pub async fn permission_authorization_statuses(
 		&self,
-		requests: Vec<PermissionAuthorizationRequest>,
+		mut requests: Vec<PermissionAuthorizationRequest>,
 	) -> Result<Vec<PermissionAuthorizationStatus>, latest::GenericError> {
+		self.refuse_names_served_under_another_id(&mut requests)?;
 		let service = self.permissions_service();
 		service.authorization_statuses(&requests).await
 	}
@@ -509,9 +633,10 @@ impl ProductConnection {
 	#[instrument(skip_all, fields(runtime.method = "permissions.set_authorization_status"))]
 	pub async fn set_permission_authorization_status(
 		&self,
-		request: PermissionAuthorizationRequest,
+		mut request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), latest::GenericError> {
+		self.refuse_names_served_under_another_id(core::slice::from_mut(&mut request))?;
 		let service = self.permissions_service();
 		service.set_authorization_status(&request, status).await
 	}
@@ -577,15 +702,14 @@ impl ProductConnection {
 		}
 
 		// A dismissed confirmation must not persist a refusal.
-		let decision = match self
+		let Ok(decision) = self
 			.platform
 			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
 				IdentityDisclosureReview { product_id: self.product_id().clone() },
 			))
 			.await
-		{
-			Ok(decision) => decision,
-			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+		else {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		let status = match decision {
 			PermissionDecision::AllowOnce => return Ok(PermissionAuthorizationStatus::Authorized),
@@ -599,14 +723,14 @@ impl ProductConnection {
 		Ok(status)
 	}
 
-	/// Chat access policy for this connection; see [`chat_platform_for`].
+	/// Chat access policy for this connection; see [`chat::chat_access_for`].
 	fn native_chat_platform(
 		&self,
 	) -> Result<Arc<dyn crate::platform::ChatPlatform>, crate::host_core::ProductRuntimeError> {
-		chat_platform_for(
+		chat::chat_access_for(
 			self.product.execution_kind,
 			self.session_state.current().is_some(),
-			self.chat_platform.as_ref(),
+			self.chat_platform.clone(),
 		)
 	}
 
@@ -619,7 +743,7 @@ impl ProductConnection {
 
 	/// End this connection's Chat action stream.
 	pub fn detach_chat(&self) {
-		self.chat.detach();
+		self.chat.detach(self.core_instance);
 	}
 
 	/// Buffer one host-authored Chat action for this connection's product,
@@ -629,7 +753,22 @@ impl ProductConnection {
 		action: truapi::versioned::chat::HostChatActionSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
 		self.native_chat_platform()?;
-		self.chat.publish(action)
+		self.chat.publish(action.into_latest())
+	}
+
+	/// Open one more Chat action stream for this connection's product.
+	///
+	/// The stream first hears the actions buffered while none was open. A
+	/// product that [`chat::chat_access_for`] refuses reads `Denied` or
+	/// `Unsupported` as the interrupt, and a channel the execution closed
+	/// interrupts with `HostFailure`.
+	pub fn subscribe_chat_actions<E: Send + 'static>(
+		&self,
+	) -> Subscription<latest::HostChatActionSubscribeItem, CallError<E>> {
+		match self.chat_platform::<E>() {
+			Ok(_) => self.chat.subscribe(self.core_instance),
+			Err(error) => Subscription::interrupted(error),
+		}
 	}
 
 	/// Renderer access policy for this connection; see [`renderer_access_for`].
@@ -637,80 +776,36 @@ impl ProductConnection {
 		renderer_access_for(self.product.execution_kind)
 	}
 
-	/// Hold worker demand until the matching [`Self::release_worker_reference`].
-	pub fn acquire_worker_reference(&self) {
-		self.services.worker_ledger.acquire(&self.product.product_id);
-	}
-
-	/// Release one core-held reference on this connection's product worker.
-	pub fn release_worker_reference(&self) {
-		self.services.worker_ledger.release(&self.product.product_id);
-	}
-
-	/// Hold this connection's product worker until the hold is dropped.
-	pub(crate) fn hold_worker(&self) -> funding_quotes::WorkerHold {
-		funding_quotes::WorkerHold::acquire(&self.services, &self.product.product_id)
-	}
-
-	/// Begin off-dispatch so cancellation cannot strand an unreported host operation.
-	async fn begin_operation_with_host(
-		&self,
-		label: String,
-	) -> Result<latest::HostWorkerBeginOperationResponse, latest::HostWorkerOperationError> {
-		let (tx, rx) = futures::channel::oneshot::channel();
-		let platform = self.platform.clone();
-		let product = self.product.clone();
-		self.services.spawner.spawn(async move {
-			let begun = platform.begin_operation(&product, label).await;
-			if let Err(Ok(response)) = tx.send(begun) {
-				let _ = platform.end_operation(&product, response.id).await;
-			}
-		});
-		rx.await.unwrap_or_else(|_| {
-			Err(latest::HostWorkerOperationError::Unknown {
-				reason: "the host did not answer".to_string(),
-			})
-		})
-	}
-
-	/// Hold worker demand until this operation ends or the connection closes.
-	fn hold_worker_for_operation(&self, id: u32) {
-		if self.open_operations.lock().expect("open operations mutex poisoned").insert(id) {
-			self.acquire_worker_reference();
-		}
-	}
-
-	/// Release all operation demand immediately and schedule host cleanup.
-	/// Repeated calls leave already released operations alone.
-	pub fn release_open_operations(&self) {
-		let open = core::mem::take(
-			&mut *self.open_operations.lock().expect("open operations mutex poisoned"),
-		);
-		if open.is_empty() {
-			return;
-		}
-		for _ in &open {
-			self.release_worker_reference();
-		}
-		let platform = self.platform.clone();
-		let product = self.product.clone();
-		self.services.spawner.spawn(async move {
-			for id in open {
-				let _ = platform.end_operation(&product, id).await;
-			}
-		});
-	}
-
-	/// Release one open operation's demand; unknown ids leave demand unchanged.
-	fn release_worker_for_operation(&self, id: u32) {
-		if self.open_operations.lock().expect("open operations mutex poisoned").remove(&id) {
-			self.release_worker_reference();
-		}
-	}
-
-	/// End the renderer action stream this connection's product is reading.
+	/// End the renderer action and failure streams this connection's product
+	/// is reading.
 	pub fn detach_renderer(&self) {
-		self.renderer.detach();
+		self.renderer.detach(self.core_instance);
+		self.renderer_failures.detach(self.core_instance);
+	}
+
+	/// Buffer one report of a `Materials` node that fell back for this
+	/// connection's product.
+	pub fn publish_renderer_failure(
+		&self,
+		item: HostRendererFailureSubscribeItem,
+	) -> Result<(), crate::host_core::ProductRuntimeError> {
+		self.renderer_failures.publish(item.into_latest())
+	}
+
+	/// Open one more stream of the `Materials` nodes that fell back for this
+	/// connection's product.
+	///
+	/// The stream first hears the reports buffered while none was open. A
+	/// product that [`renderer_access_for`] refuses reads `Denied` as the
+	/// interrupt, and a channel the execution closed interrupts with
+	/// `HostFailure`.
+	pub fn subscribe_renderer_failures<E: Send + 'static>(
+		&self,
+	) -> Subscription<latest::HostRendererFailureSubscribeItem, CallError<E>> {
+		if self.renderer_access().is_err() {
+			return Subscription::interrupted(CallError::Denied);
+		}
+		self.renderer_failures.subscribe(self.core_instance)
 	}
 
 	/// Buffer one renderer action for this connection's product.
@@ -719,7 +814,57 @@ impl ProductConnection {
 		item: HostRendererActionSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
 		self.renderer_access()?;
-		self.renderer.publish(item)
+		self.renderer.publish(item.into_latest())
+	}
+
+	/// Open one more renderer action stream for this connection's product.
+	///
+	/// The stream first hears the actions buffered while none was open, and
+	/// never a press on the back of a card this connection has not drawn. A
+	/// product that [`renderer_access_for`] refuses reads `Denied` as the
+	/// interrupt, and a channel the execution closed interrupts with
+	/// `HostFailure`.
+	pub fn subscribe_renderer_actions<E: Send + 'static>(
+		self: &Arc<Self>,
+	) -> Subscription<latest::HostRendererActionSubscribeItem, CallError<E>> {
+		if self.renderer_access().is_err() {
+			return Subscription::interrupted(CallError::Denied);
+		}
+		let connection = self.clone();
+		Subscription::new(self.renderer.subscribe(self.core_instance).filter(move |item| {
+			core::future::ready(item.as_ref().map_or(true, |item| connection.delivers(item)))
+		}))
+	}
+
+	/// Record one side of this product's card when the host keeps faces for offline display.
+	pub fn record_pocket_face(
+		&self,
+		card_id: &str,
+		side: latest::PocketCardSide,
+	) -> Option<crate::PocketFaceRecorder> {
+		Some(self.services.pocket_face_store()?.open_recorder(
+			self.product_id(),
+			card_id,
+			side,
+			&self.services.spawner,
+		))
+	}
+
+	/// Records that this connection's product drew the back of `card_id`, so
+	/// presses on that back may reach it.
+	pub fn mark_back_drawn(&self, card_id: String) {
+		self.drawn_backs.lock().expect("drawn backs mutex poisoned").insert(card_id);
+	}
+
+	/// Whether `item` may reach this connection's product: anything but a
+	/// press on a back it has not drawn.
+	fn delivers(&self, item: &truapi::latest::HostRendererActionSubscribeItem) -> bool {
+		match &item.context {
+			truapi::latest::RenderContext::PocketCardBack { card_id } => {
+				self.drawn_backs.lock().expect("drawn backs mutex poisoned").contains(card_id)
+			},
+			_ => true,
+		}
 	}
 
 	fn pocket_platform<E>(&self) -> Result<Arc<dyn crate::platform::PocketPlatform>, CallError<E>> {
@@ -768,12 +913,14 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			product,
 			core_instance,
 			chain,
-			chat: adapters.chat,
-			renderer: adapters.renderer,
+			chat: adapters.actions.chat,
+			renderer: adapters.actions.renderer,
+			renderer_failures: adapters.actions.renderer_failures,
 			pocket_platform: adapters.pocket_platform,
 			game_platform: adapters.game_platform,
 			expanded_card: adapters.expanded_card,
-			open_operations: Mutex::new(HashSet::new()),
+			drawn_backs: Mutex::new(HashSet::new()),
+			worker_transport: Default::default(),
 		});
 		let accounts = ProductAccounts::new(accounts, connection.clone());
 		Self { connection, accounts, host_session }
@@ -843,23 +990,6 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		}
 	}
 
-	async fn legacy_slot_zero_public_key(
-		&self,
-		cx: &CallContext,
-		session: &AuthoritySession,
-	) -> Result<[u8; 32], AuthorityError> {
-		self.accounts
-			.product_account_public_key(
-				cx,
-				session,
-				&latest::ProductAccountId {
-					dot_ns_identifier: self.connection.product_id().clone(),
-					derivation_index: latest::DerivationIndex::Index(0),
-				},
-			)
-			.await
-	}
-
 	async fn classify_legacy_address_signer(
 		&self,
 		cx: &CallContext,
@@ -881,79 +1011,19 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		if session.identity_account_id == Some(requested_key) {
 			return Ok(LegacySigner::Identity(requested_key));
 		}
-		let product_public_key = self.legacy_slot_zero_public_key(cx, session).await?;
-		if requested_key == product_public_key {
-			return Ok(LegacySigner::Product(latest::ProductAccountId {
+		let slot_zero = serve(
+			self.connection.services.stack(),
+			latest::ProductAccountId {
 				dot_ns_identifier: self.connection.product_id().clone(),
 				derivation_index: latest::DerivationIndex::Index(0),
-			}));
+			},
+		)
+		.map_err(AuthorityError::from)?;
+		let public_key = self.accounts.product_account_public_key(cx, session, &slot_zero).await?;
+		if requested_key == public_key {
+			return Ok(LegacySigner::Product(slot_zero));
 		}
 		Err(LegacySignerError::Unavailable)
-	}
-
-	/// Replace declared contact handles with their accounts before review or signing.
-	pub async fn substitute_declared_contacts(
-		&self,
-		call_data: Vec<u8>,
-		declared: &[v01::ContactHandle],
-	) -> Result<Vec<u8>, ContactResolutionError> {
-		let cache = &self.connection.services.contact_handles;
-		let declared_bytes: Vec<[u8; 32]> = declared.iter().map(|handle| handle.bytes).collect();
-		if cache.has_undeclared_handle(&call_data, &declared_bytes) {
-			return Err(ContactResolutionError::UnknownContact);
-		}
-		if declared.is_empty() {
-			return Ok(call_data);
-		}
-		let (platform, handles) = self.contacts_picker().map_err(|error| match error {
-			CallError::Unsupported => ContactResolutionError::Unsupported,
-			CallError::Domain(v01::HostContactsPickError::NotConnected) => {
-				ContactResolutionError::NotConnected
-			},
-			CallError::Domain(v01::HostContactsPickError::Unknown { reason }) => {
-				ContactResolutionError::Host(reason)
-			},
-			other => ContactResolutionError::Host(format!("{other:?}")),
-		})?;
-		let mut resolved: Vec<([u8; 32], Option<[u8; 32]>)> = declared_bytes
-			.iter()
-			.map(|handle| (*handle, cache.get(handle, &handles)))
-			.collect();
-		// The host is asked only about handles the cache cannot answer, all
-		// of them in one lookup.
-		let misses: Vec<[u8; 32]> = resolved
-			.iter()
-			.filter(|(_, account)| account.is_none())
-			.map(|(handle, _)| *handle)
-			.collect();
-		if !misses.is_empty() {
-			let generation = cache.generation();
-			let lookup = handles.lookup(misses);
-			let matches = platform
-				.contacts(&lookup)
-				.await
-				.map_err(|error| ContactResolutionError::Host(error.reason))?;
-			// One answer per handle, or the answers cannot be paired up.
-			if matches.accounts.len() != lookup.handles.len() {
-				return Err(ContactResolutionError::Host(format!(
-					"contacts lookup answered {} of {} handles",
-					matches.accounts.len(),
-					lookup.handles.len()
-				)));
-			}
-			let mut answers = matches.accounts.into_iter();
-			for (handle, account) in resolved.iter_mut().filter(|(_, account)| account.is_none()) {
-				let answer = answers.next().expect("one answer per miss; qed");
-				// A host answer is checked, not trusted: an account that does
-				// not hash to its handle is treated as no contact at all.
-				*account = answer.filter(|account| handles.names(handle, account));
-				if let Some(account) = account {
-					cache.insert(*handle, *account, generation);
-				}
-			}
-		}
-		crate::host_logic::contact_substitution::substitute(&call_data, &resolved)
-			.map_err(|_| ContactResolutionError::UnknownContact)
 	}
 
 	/// The contact picker for this connection, plus the key its handles are
@@ -971,15 +1041,16 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.accounts
 			.current_session()
 			.ok_or(CallError::Domain(latest::HostContactsPickError::NotConnected))?;
-		let handles = self.accounts.contact_handles(&session).map_err(|error| match error {
-			AuthorityError::Disconnected => {
-				CallError::Domain(latest::HostContactsPickError::NotConnected)
-			},
-			other => CallError::Domain(latest::HostContactsPickError::Unknown {
-				reason: other.to_string(),
-			}),
-		})?;
-		Ok((platform, handles))
+		let handle_key =
+			self.accounts.contact_handle_key(&session).map_err(|error| match error {
+				AuthorityError::Disconnected => {
+					CallError::Domain(latest::HostContactsPickError::NotConnected)
+				},
+				other => CallError::Domain(latest::HostContactsPickError::Unknown {
+					reason: other.to_string(),
+				}),
+			})?;
+		Ok((platform, handle_key))
 	}
 }
 
@@ -1071,6 +1142,19 @@ fn report_chain_call_failure(failure: &RuntimeFailure) {
 			"chain call failed"
 		),
 	}
+	// The line above keeps the reason for whoever reads the device. What leaves
+	// carries the kind, the method, the chain and the count, so a failing chain
+	// is visible remotely without its reason text going with it. The method is
+	// a tag written in this crate, and `seen` counts that method's own run of
+	// failures, so without it two methods failing at once read as one series.
+	let mut reported = crate::logging::CoreEvent::new(crate::markers::CHAIN_CALL_FAILED)
+		.label("kind", failure.kind())
+		.label("method", failure.method())
+		.count("seen", seen);
+	if let Some(chain) = failure.chain() {
+		reported = reported.text("chain", hex::encode(chain));
+	}
+	reported.emit();
 }
 
 /// Whether the `seen`th failure of one condition is one of the reported ones.
@@ -1115,20 +1199,31 @@ pub(crate) fn forget_chain_failures() {
 	CHAIN_FAILURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
 }
 
-/// Host-UI projection of an active session for `AuthState::Connected`.
-fn connected_session_ui_info(session: &SessionInfo) -> SessionUiInfo {
+/// Host-UI projection of an active session for `AuthState::Connected`, with
+/// the public half of the device encryption key the session's account holder
+/// serves.
+fn connected_session_ui_info(
+	session: &SessionInfo,
+	device_enc_public_key: Option<[u8; 32]>,
+) -> SessionUiInfo {
 	SessionUiInfo {
 		public_key: session.public_key,
 		identity_account_id: session.identity_account_id,
 		chat_public_key: session
 			.identity_chat_private_key
 			.map(|secret| X25519PrivateKey::from(secret).public_key().0),
-		device_enc_public_key: session.device_enc_public_key,
+		peer_device_enc_public_key: session.peer_device_enc_public_key,
 		peer_statement_account_id: session.sso.as_ref().map(|sso| sso.identity_account_id),
 		device_statement_account_id: session.sso.as_ref().map(|sso| sso.ss_public_key),
+		device_enc_public_key,
 		lite_username: session.lite_username.clone(),
 		full_username: session.full_username.clone(),
 	}
+}
+
+/// Public half of a device encryption secret, as `SessionUiInfo` names it.
+fn device_enc_public_key(secret: [u8; 32]) -> [u8; 32] {
+	X25519PrivateKey::from(secret).public_key().0
 }
 
 const MAX_VRF_TRANSCRIPT_ITEMS: usize = 32;
@@ -1306,7 +1401,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 	) -> Result<HostContactsPickResponse, CallError<HostContactsPickError>> {
 		version(request)
 			.exec(|_request| async move {
-				let (platform, handles) = self.contacts_picker()?;
+				let (platform, handle_key) = self.contacts_picker()?;
 
 				let unknown = |error: latest::GenericError| {
 					CallError::Domain(latest::HostContactsPickError::Unknown {
@@ -1314,9 +1409,6 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					})
 				};
 
-				// Read before the picker opens: a removal signalled while the user is
-				// choosing must not be undone by caching their choice.
-				let generation = self.connection.services.contact_handles.generation();
 				let outcome =
 					match until_cancelled(cx, platform.pick_contact(&self.connection.product))
 						.await
@@ -1328,11 +1420,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 						.map_err(unknown)?
 					{
 						crate::platform::HostContactPick::Picked { account } => {
-							let handle = handles.mint(&account);
-							self.connection
-								.services
-								.contact_handles
-								.insert(handle, account, generation);
+							let handle = handle_key.mint(&account);
 							latest::ContactPickOutcome::Picked {
 								handle: latest::ContactHandle { bytes: handle },
 							}
@@ -1353,176 +1441,49 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 			})
 			.await
 	}
-}
 
-#[async_trait::async_trait]
-impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
-	#[instrument(skip_all, fields(runtime.method = "chat.create_room"))]
-	async fn create_room(
+	#[instrument(skip_all, fields(runtime.method = "contacts.usernames"))]
+	async fn usernames(
 		&self,
-		_cx: &CallContext,
-		request: HostChatCreateRoomRequest,
-	) -> Result<HostChatCreateRoomResponse, CallError<HostChatCreateRoomError>> {
+		cx: &CallContext,
+		request: HostContactsUsernamesRequest,
+	) -> Result<HostContactsUsernamesResponse, CallError<HostContactsUsernamesError>> {
 		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
-					.map_err(chat_create_room_field_error)?;
-				request.name = validate_chat_name("name", &request.name)
-					.map_err(chat_create_room_field_error)?;
-				request.icon = validate_chat_icon("icon", &request.icon)
-					.map_err(chat_create_room_field_error)?;
-				platform
-					.create_chat_room(&self.connection.product, request)
-					.await
-					.map_err(CallError::Domain)
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.register_bot"))]
-	async fn register_bot(
-		&self,
-		_cx: &CallContext,
-		request: HostChatRegisterBotRequest,
-	) -> Result<HostChatRegisterBotResponse, CallError<HostChatRegisterBotError>> {
-		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				request.bot_id = normalize_chat_identifier("botId", &request.bot_id)
-					.map_err(chat_register_bot_field_error)?;
-				request.name = validate_chat_name("name", &request.name)
-					.map_err(chat_register_bot_field_error)?;
-				request.icon = validate_chat_icon("icon", &request.icon)
-					.map_err(chat_register_bot_field_error)?;
-				platform
-					.register_chat_bot(&self.connection.product, request)
-					.await
-					.map_err(CallError::Domain)
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.list_subscribe"))]
-	async fn list_subscribe(
-		&self,
-		_cx: &CallContext,
-		request: HostChatListSubscribeRequest,
-	) -> Subscription<HostChatListSubscribeItem, CallError<HostChatListSubscribeError>> {
-		version(request)
-			.exec(|()| async move {
-				let platform = match self.connection.chat_platform::<latest::GenericError>() {
-					Ok(platform) => platform,
-					Err(error) => return Subscription::interrupted(error),
-				};
-				Subscription::new(platform.subscribe_chat_rooms(&self.connection.product).map(
-					|item| {
-						item.map_err(|error| {
-							warn!(
-								reason = %error.reason,
-								"chat room list platform stream failed"
-							);
-							CallError::HostFailure { reason: error.reason }
-						})
+			.exec(|request| async move {
+				let latest::HostContactsUsernamesRequest {} = request;
+				if !self.connection.product.product_id.is_game_product() {
+					return Err(CallError::Unsupported);
+				}
+				let platform =
+					self.connection.services.contacts_platform().ok_or(CallError::Unsupported)?;
+				if self.accounts.current_session().is_none() {
+					return Err(CallError::Domain(latest::GenericError {
+						reason: "No active session".to_string(),
+					}));
+				}
+				let listing =
+					until_cancelled(cx, platform.contact_usernames(&self.connection.product))
+						.await
+						.map_err(|cancelled| {
+							CallError::Domain(latest::GenericError {
+								reason: cancelled.to_string(),
+							})
+						})?
+						.map_err(CallError::Domain)?;
+				match listing {
+					crate::platform::HostContactUsernames::Listed { mut usernames } => {
+						usernames.retain(|username| {
+							crate::dotns_name::is_dns_label(username) ||
+								crate::host_logic::dotns_gateway::is_dotted_lite_username(
+									username,
+								)
+						});
+						Ok(latest::HostContactsUsernamesResponse { usernames })
 					},
-				))
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.post_message"))]
-	async fn post_message(
-		&self,
-		_cx: &CallContext,
-		request: HostChatPostMessageRequest,
-	) -> Result<HostChatPostMessageResponse, CallError<HostChatPostMessageError>> {
-		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				// The same normalization create_room applied, so a product's own
-				// spelling of a room id still resolves to the stored room.
-				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
-					.map_err(chat_post_field_error)?;
-				// Content is product-authored and host-rendered, so it gets the same
-				// treatment the room fields get rather than reaching a host raw.
-				request.payload = validate_chat_message_content(request.payload)
-					.map_err(chat_post_field_error)?;
-				request.alt = request
-					.alt
-					.map(|alt| validate_chat_name("alt", &alt))
-					.transpose()
-					.map_err(chat_post_field_error)?
-					.filter(|alt| !alt.is_empty())
-					.filter(|_| {
-						matches!(request.payload, truapi::latest::ChatMessageContent::Custom(_))
-					});
-				platform
-					.post_chat_message(&self.connection.product, request)
-					.await
-					.map_err(CallError::Domain)
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.set_room_footer"))]
-	async fn set_room_footer(
-		&self,
-		_cx: &CallContext,
-		request: HostChatSetRoomFooterRequest,
-	) -> Result<HostChatSetRoomFooterResponse, CallError<HostChatSetRoomFooterError>> {
-		version(request)
-			.exec(|mut request| async move {
-				let platform = self.connection.chat_platform()?;
-				let failure = |reason: String| {
-					CallError::Domain(latest::HostChatSetRoomFooterError::Unknown { reason })
-				};
-				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
-					.map_err(|error| failure(error.to_string()))?;
-				if let latest::ChatRoomFooter::Card(card) = request.footer {
-					request.footer = latest::ChatRoomFooter::Card(
-						validate_chat_custom_message(card)
-							.map_err(|error| failure(error.to_string()))?,
-					);
+					crate::platform::HostContactUsernames::Unsupported => {
+						Err(CallError::Unsupported)
+					},
 				}
-
-				// Checked here rather than by each host, so every host answers a room
-				// the product never created the same way.
-				let rooms =
-					match platform.subscribe_chat_rooms(&self.connection.product).next().await {
-						Some(Ok(item)) => item.rooms,
-						Some(Err(error)) => return Err(failure(error.reason)),
-						None => return Err(failure("the host published no room list".to_string())),
-					};
-				let created = rooms.iter().any(|room| {
-					room.room_id == request.room_id &&
-						room.participating_as == latest::ChatRoomParticipation::RoomHost
-				});
-				if !created {
-					return Err(CallError::Domain(latest::HostChatSetRoomFooterError::UnknownRoom));
-				}
-
-				platform
-					.set_chat_room_footer(&self.connection.product, request)
-					.await
-					.map_err(|error| failure(error.reason))
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "chat.action_subscribe"))]
-	async fn action_subscribe(
-		&self,
-		_cx: &CallContext,
-		request: HostChatActionSubscribeRequest,
-	) -> Subscription<HostChatActionSubscribeItem, CallError<HostChatActionSubscribeError>> {
-		version(request)
-			.exec(|()| async move {
-				if let Err(error) = self.connection.chat_platform::<latest::GenericError>() {
-					return Subscription::interrupted(error);
-				}
-				Subscription::new(
-					self.connection.chat.subscribe().map(|item| item.map(IntoLatest::into_latest)),
-				)
 			})
 			.await
 	}
@@ -1538,17 +1499,19 @@ impl<H: AccountHolder> Renderer for ProductRuntimeHost<H> {
 	) -> Subscription<HostRendererActionSubscribeItem, CallError<HostRendererActionSubscribeError>>
 	{
 		version(request)
-			.exec(|()| async move {
-				if self.connection.renderer_access().is_err() {
-					return Subscription::interrupted(CallError::Denied);
-				}
-				Subscription::new(
-					self.connection
-						.renderer
-						.subscribe()
-						.map(|item| item.map(IntoLatest::into_latest)),
-				)
-			})
+			.exec(|()| async move { self.connection.subscribe_renderer_actions() })
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "renderer.failure_subscribe"))]
+	async fn failure_subscribe(
+		&self,
+		_cx: &CallContext,
+		request: HostRendererFailureSubscribeRequest,
+	) -> Subscription<HostRendererFailureSubscribeItem, CallError<HostRendererFailureSubscribeError>>
+	{
+		version(request)
+			.exec(|()| async move { self.connection.subscribe_renderer_failures() })
 			.await
 	}
 }
@@ -1593,35 +1556,29 @@ impl<H: AccountHolder> FundingProvider for ProductRuntimeHost<H> {
 				let services = &self.connection.services;
 				let provider = &self.connection.product;
 				if matches!(target, latest::FundingFrameTarget::App { .. }) {
-					use crate::host_logic::funding_providers::FundingProviderApp;
-					let has_app = match services.funding_providers().app(&provider.product_id) {
-						FundingProviderApp::Shipped => true,
-						FundingProviderApp::Absent => false,
-						FundingProviderApp::Unknown => {
-							crate::runtime::product_manifest::publishes_app(
-								services,
-								services.platform.as_ref(),
-								&provider.product_id,
-								APP_LOOKUP_CEILING,
-							)
-							.await
-							.unwrap_or(false)
-						},
-					};
+					let has_app = crate::runtime::product_manifest::publishes_app(
+						services,
+						services.platform.as_ref(),
+						&provider.product_id,
+						APP_LOOKUP_CEILING,
+					)
+					.await
+					.unwrap_or(false);
 					if !has_app {
 						return Err(domain(latest::HostFundingPresentFrameError::NoApp));
 					}
 				}
 				// The worker never puts a screen in front of the user on its own:
 				// the host opens it, at once or from a notice the user taps.
-				let mut frame = services.funding().request_frame(&intent, provider.clone());
+				let shows = crate::runtime::funding_telemetry::FrameTarget::of(&target);
+				let mut frame = services.funding().request_frame(&intent, provider.clone(), shows);
 				if let Some(outcome) = frame.opened().await {
 					return Ok(latest::HostFundingPresentFrameResponse { outcome });
 				}
-				let outcome = platform
-					.present_provider_frame(provider, intent, target)
-					.await
-					.map_err(|error| CallError::HostFailure { reason: error.reason })?;
+				let shown = platform.present_provider_frame(provider, intent, target).await;
+				frame.closed(crate::runtime::funding_telemetry::FrameClose::of(&shown));
+				let outcome =
+					shown.map_err(|error| CallError::HostFailure { reason: error.reason })?;
 				Ok(latest::HostFundingPresentFrameResponse { outcome })
 			})
 			.await
@@ -1785,39 +1742,6 @@ fn pocket_field_error(error: ChatFieldError) -> CallError<latest::HostPocketRemo
 	CallError::Domain(latest::HostPocketRemoveCardError::Unknown { reason: error.to_string() })
 }
 
-/// Report a rejected chat bot field as a bot-registration domain error.
-fn chat_register_bot_field_error(
-	error: crate::platform::ChatFieldError,
-) -> CallError<latest::HostChatRegisterBotError> {
-	CallError::Domain(latest::HostChatRegisterBotError::Unknown { reason: error.to_string() })
-}
-
-/// Fields whose rejection a product resolves by sending less content, and the
-/// only ones the fieldless `MessageTooLarge` can describe.
-const CHAT_SIZED_CONTENT_FIELDS: [&str; 2] = ["text", "payload"];
-
-/// Maps a rejected `post_message` field onto the wire error, reporting a size
-/// rejection as the size variant the protocol declares for it.
-fn chat_post_field_error(error: ChatFieldError) -> CallError<latest::HostChatPostMessageError> {
-	let payload = match error {
-		// `MessageTooLarge` names no field, so it is reserved for the content
-		// a product shrinks by sending less. Every other rejection reports
-		// through `Unknown`, whose reason names the field and its limit.
-		ChatFieldError::TooLong { field, .. } if CHAT_SIZED_CONTENT_FIELDS.contains(&field) => {
-			latest::HostChatPostMessageError::MessageTooLarge
-		},
-		error => latest::HostChatPostMessageError::Unknown { reason: error.to_string() },
-	};
-	CallError::Domain(payload)
-}
-
-/// Report a rejected chat room field as a room-creation domain error.
-fn chat_create_room_field_error(
-	error: crate::platform::ChatFieldError,
-) -> CallError<latest::HostChatCreateRoomError> {
-	CallError::Domain(latest::HostChatCreateRoomError::Unknown { reason: error.to_string() })
-}
-
 impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// Cache a just-submitted preimage under its key for immediate lookups.
 	fn prime_preimage_cache(&self, key: &[u8], value: Vec<u8>) {
@@ -1884,7 +1808,7 @@ impl ProductRuntimeHost<RemoteAccountHolder> {
 				platform: truapi::latest::HostPlatform::Web,
 			},
 			crate::platform::PlatformInfo::default(),
-			crate::test_support::paseo_test_stack(),
+			crate::test_support::dot_test_stack(),
 			"polkadotapp".to_string(),
 		)
 		.expect("compat runtime config is valid")
@@ -1935,6 +1859,10 @@ impl ProductRuntimeHost<RemoteAccountHolder> {
 			pairing.session().clone(),
 			product,
 		);
+		let sessions = host.test_session_state();
+		futures::FutureExt::now_or_never(sessions.mark_restored())
+			.expect("nothing else marks a new session holder restored");
+		sessions.confirm_signed_out();
 		(host, pairing)
 	}
 }

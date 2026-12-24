@@ -32,6 +32,8 @@ internal class RealEncryptedPreferences @Inject constructor(
         return preferences.contains(field)
     }
 
+    override fun keysStartingWith(prefix: String): List<String> = preferences.fieldsStartingWith(prefix)
+
     override fun removeKey(field: String) {
         preferences.removeField(field)
     }

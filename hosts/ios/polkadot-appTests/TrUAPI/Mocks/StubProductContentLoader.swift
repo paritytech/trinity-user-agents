@@ -9,8 +9,10 @@ import Products
 final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable {
     private struct State {
         var openedIds: [ProductId] = []
+        var openedStrategies: [ExecutableKindStrategy] = []
         var openedWorkerIds: [ProductId] = []
         var refreshedIds: [ProductId] = []
+        var refreshedKinds: [Set<ExecutableKind>] = []
         var appliedUpdates: [ExecutableRelease] = []
         var contentHash = "00"
         var refreshWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -25,14 +27,18 @@ final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable
     private let updateStream = AsyncStream<ExecutableRelease>.makeStream()
 
     private let product: ResolvedProduct?
+    private let applyGate: AsyncStream<Void>?
 
-    init(product: ResolvedProduct? = nil) {
+    init(product: ResolvedProduct? = nil, applyGate: AsyncStream<Void>? = nil) {
         self.product = product
+        self.applyGate = applyGate
     }
 
     var openedIds: [ProductId] { state.withLock { $0.openedIds } }
+    var openedStrategies: [ExecutableKindStrategy] { state.withLock { $0.openedStrategies } }
     var openedWorkerIds: [ProductId] { state.withLock { $0.openedWorkerIds } }
     var refreshedIds: [ProductId] { state.withLock { $0.refreshedIds } }
+    var refreshedKinds: [Set<ExecutableKind>] { state.withLock { $0.refreshedKinds } }
     var appliedUpdates: [ExecutableRelease] { state.withLock { $0.appliedUpdates } }
     var keptHashesOnRemoval: [Set<String>] { state.withLock { $0.keptHashesOnRemoval } }
 
@@ -60,16 +66,18 @@ final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable
 
     func open(
         _ productId: ProductId,
-        kind: ExecutableKind,
+        strategy: ExecutableKindStrategy,
         policy _: ProductLoadPolicy,
         onPhase _: @escaping ProductLoadPhaseHandler
     ) async throws -> ProductContent {
         let contentHash = state.withLock { state in
             state.openedIds.append(productId)
+            state.openedStrategies.append(strategy)
             return state.contentHash
         }
 
         let resolved = product ?? .legacy(id: productId)
+        let kind = try resolved.servedKind(for: strategy)
         let archive = try DotNsResolvedContent(
             contentHash: contentHash,
             localURL: contentURL.appendingPathComponent(resolved.contentId(for: kind).rawValue)
@@ -84,9 +92,10 @@ final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable
     }
 
     @discardableResult
-    func refresh(_ productId: ProductId) async -> [ExecutableRelease] {
+    func refresh(_ productId: ProductId, including kinds: Set<ExecutableKind>) async -> [ExecutableRelease] {
         let ready = state.withLock { state in
             state.refreshedIds.append(productId)
+            state.refreshedKinds.append(kinds)
             let count = state.refreshedIds.count
             let ready = state.refreshWaiters.filter { $0.count <= count }
             state.refreshWaiters.removeAll { $0.count <= count }
@@ -107,6 +116,9 @@ final class StubProductContentLoader: ProductContentLoading, @unchecked Sendable
         }
 
         ready.forEach { $0.continuation.resume() }
+        if let applyGate {
+            for await _ in applyGate {}
+        }
     }
 
     func waitForApplies(_ count: Int) async {

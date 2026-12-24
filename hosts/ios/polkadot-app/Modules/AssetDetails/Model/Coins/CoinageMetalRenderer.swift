@@ -1,3 +1,4 @@
+import GPURendering
 import Metal
 import MetalKit
 
@@ -7,7 +8,10 @@ import MetalKit
 ///
 /// One instanced draw per (geometry, level of detail) in use, which is five to ten in practice and
 /// twenty-eight at worst. Everything else is a single pass.
-final class CoinageMetalRenderer {
+///
+/// Unchecked: the loader builds it once off the main thread and hands it over, and from then on only
+/// the main thread draws with it.
+final class CoinageMetalRenderer: @unchecked Sendable {
     /// What one coin hands the GPU: four `float4`, interleaved, 64 bytes.
     struct Instance {
         /// World x, world y (up, so the caller negates screen y), lift z, height. All in points.
@@ -29,7 +33,6 @@ final class CoinageMetalRenderer {
     }
 
     enum Failure: Error {
-        case noDevice
         case shaderMissing(String)
     }
 
@@ -60,16 +63,14 @@ final class CoinageMetalRenderer {
     /// the draw call, and nothing before it would say so.
     private(set) var sampleCount = 1
 
-    init(bundle: Bundle = .main) throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-            throw Failure.noDevice
-        }
+    init(context: GPUContextProtocol, bundle: Bundle = .main) async throws {
+        let device = context.device
 
         self.device = device
-        self.queue = queue
-        store = try CoinageAssetStore(device: device, bundle: bundle)
+        queue = context.queue(for: .coinage)
+        store = try await CoinageAssetStore(context: context, bundle: bundle)
 
-        guard let library = try? device.makeDefaultLibrary(bundle: bundle),
+        guard let library = try? context.defaultLibrary(bundle: bundle),
               let vertex = library.makeFunction(name: "coinVertex"),
               let fragment = library.makeFunction(name: "coinFragment")
         else {

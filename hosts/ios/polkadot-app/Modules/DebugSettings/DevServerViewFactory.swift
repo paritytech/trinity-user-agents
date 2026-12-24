@@ -6,15 +6,14 @@
     /// Debug-only assembly for a product served from a development server on the developer's
     /// machine. Presentation belongs to ``DebugSettingsWireframe``.
     enum DevServerViewFactory {
-        /// Always the rust runtime, like the playground: the core runs the product under the
-        /// identifier it gave it, whichever runtime the debug toggle selects.
+        /// The core runs the product under the identifier it gave it.
         /// Throws the core's ``DevServerError`` when `address` is not a development server or its
-        /// `product_id` is refused, and the TLD lookup's error when the network has no TLD yet.
+        /// `product_id` is refused.
         @MainActor
         static func createView(
             address: String,
             flowStateProvider: any SPAFlowStateProviding
-        ) async throws -> SPAViewProtocol? {
+        ) throws -> SPAViewProtocol? {
             let product = try parseDevServer(input: address)
 
             guard let url = URL(string: product.url) else {
@@ -24,10 +23,10 @@
             let flowState = flowStateProvider.flowState()
 
             // The page's host only gives the screen its structure; the product runs under
-            // `productId`. `resolveHost(label:)` takes a bare label, so separators become hyphens.
+            // `productId`. `host(label:)` takes a bare label, so separators become hyphens.
             let label = "dev-" + String(product.productId.rawValue.map { $0.isLetter || $0.isNumber ? $0 : "-" })
 
-            guard let host = try await flowState.hostProvider.resolveHost(label: label) else {
+            guard let host = flowState.hostProvider.host(label: label) else {
                 return nil
             }
 
@@ -39,7 +38,7 @@
                 contentSource: .devServer(url: url, productId: product.productId)
             )
 
-            return SPAViewFactory.createRustView(
+            return SPAViewFactory.createView(
                 configuration: configuration,
                 flowState: flowState
             )

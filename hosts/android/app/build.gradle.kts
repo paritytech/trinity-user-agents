@@ -4,12 +4,14 @@ plugins {
     id("polkadotapp.android.application")
     id("polkadotapp.android.compose")
     id("polkadotapp.android.hilt")
-    alias(libs.plugins.firebase.crashlytics)
     alias(libs.plugins.google.services)
     alias(libs.plugins.sentry.android.gradle)
 }
 
 val localProperties = gradleLocalProperties(rootDir, providers)
+
+// A debug build made on a developer machine is named and badged apart from the one CI distributes.
+val isCiBuild = providers.environmentVariable("CI").isPresent
 
 android {
     namespace = "io.paritytech.polkadotapp.app"
@@ -76,7 +78,7 @@ android {
                 ?.takeIf { Regex("^[0-9a-f]{40}$").matches(it) }
                 ?.let { "+$it" }
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("DEBUG_APPLICATION_NAME")
-                ?: "[Debug] ${localProperties.readSecretOrThrow("APPLICATION_NAME")}"
+                ?: if (isCiBuild) "Debug Parity" else "Local"
 
             buildConfigField("String", "BuildType", "\"debug\"")
         }
@@ -86,7 +88,7 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".nightly"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("NIGHTLY_APPLICATION_NAME")
-                ?: localProperties.readSecretOrThrow("APPLICATION_NAME")
+                ?: "Nightly Parity"
         }
         getByName("safetynet") {
             matchingFallbacks.addAll(listOf("nightly", "debug"))
@@ -94,11 +96,12 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".safetynet"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("SAFETYNET_APPLICATION_NAME")
-                ?: "[Safetynet] ${localProperties.readSecretOrThrow("APPLICATION_NAME")}"
+                ?: "Safetynet"
         }
     }
 
     sourceSets.getByName("safetynet").manifest.srcFile("src/nightly/AndroidManifest.xml")
+    sourceSets.getByName("debug").res.srcDir(if (isCiBuild) "src/debugCi/res" else "src/debugLocal/res")
 
     flavorDimensions += "distribution"
 
@@ -124,14 +127,13 @@ dependencies {
 
     implementation(project(":common"))
     implementation(libs.sentry)
+    implementation(libs.sentry.android)
     implementation(project(":design"))
     implementation(project(":chains"))
     implementation(project(":database"))
 
     // Region features
     implementation(project(":feature:backup:impl"))
-    implementation(project(":feature:xcm:impl"))
-    implementation(project(":feature:swap:impl"))
     implementation(project(":feature:chats:impl"))
     implementation(project(":feature:device-sync:impl"))
     implementation(project(":feature:people:impl"))
@@ -139,7 +141,6 @@ dependencies {
     implementation(project(":feature:wallet:impl"))
     implementation(project(":feature:tokens:impl"))
     implementation(project(":feature:splash:impl"))
-    implementation(project(":feature:prices:impl"))
     implementation(project(":feature:account:impl"))
     implementation(project(":feature:settings:impl"))
     implementation(project(":feature:balances:impl"))
@@ -150,8 +151,6 @@ dependencies {
     implementation(project(":feature:statement-store:impl"))
     implementation(project(":feature:transaction-storage:impl"))
     implementation(project(":feature:pgas:impl"))
-    implementation(project(":feature:chain-resources:impl"))
-    implementation(project(":feature:cross-chain-transfers:impl"))
     implementation(project(":feature:sso:impl"))
     implementation(project(":feature:scan:impl"))
     implementation(project(":feature:products:impl"))
@@ -165,26 +164,21 @@ dependencies {
     implementation(project(":feature:connection-status:impl"))
     implementation(project(":feature:revive:impl"))
     implementation(project(":feature:w3s-pay:impl"))
+    implementation(project(":feature:app-update:impl"))
     // Endregion features
 
     // Region tools
-    implementation(project(":tools:auth:impl"))
     implementation(project(":tools:backup:impl"))
+    implementation(project(":tools:passkeys:impl"))
     implementation(project(":tools:integrity:impl"))
     implementation(project(":tools:jwt-auth:impl"))
     implementation(project(":tools:biometrics:impl"))
     implementation(project(":tools:remoteconfig:impl"))
     implementation(project(":tools:ipfs:impl"))
-    implementation(project(":tools:assethub-sdk:impl"))
-    implementation(project(":tools:hydration-sdk:impl"))
     implementation(project(":tools:push-notifications:impl"))
     implementation(project(":tools:media-connection:impl"))
     implementation(project(":tools:media-connection:api"))
     // Endregion tools
-
-    "gpImplementation"(platform(libs.firebase.bom))
-    "gpImplementation"(libs.firebase.crashlytics)
-    "gpImplementation"(libs.firebase.analytics)
 
     "gpImplementation"(libs.google.play.services.mlkit)
     "vanillaImplementation"(libs.google.mlkit.barcode.scanning)
@@ -230,9 +224,17 @@ sentry {
     }
 }
 
-// The iOS host turns no log line into a Sentry event, and SentryLogTree covers the truapi lines.
+// The iOS host turns no log line into a Sentry event, and HostLogSinkTree already matches the truapi lines.
 configurations.configureEach {
     exclude(group = "io.sentry", module = "sentry-android-timber")
 }
 
 apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))
+
+// The SDK bundle :bindings:truapi-host builds for instrumentation test pages.
+android.sourceSets.getByName("androidTest").assets.srcDir(
+    project(":bindings:truapi-host").layout.buildDirectory.dir("generated/truapi-test-assets"),
+)
+tasks.matching { it.name.endsWith("AndroidTestAssets") }.configureEach {
+    dependsOn(":bindings:truapi-host:copyTrUAPITestSdk")
+}

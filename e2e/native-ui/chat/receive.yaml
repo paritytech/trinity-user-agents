@@ -1,0 +1,12 @@
+# Peer side: waits for the payment from ACCOUNT to reach its balance.
+appId: ${APP_ID}
+name: Chat receive
+---
+- runFlow: ../flows/launch.yaml
+- runFlow: ../flows/dismiss-banner.yaml
+- tapOn: ${ACCOUNT}
+- extendedWaitUntil:
+    visible:
+      id: chat_transfer_status_label
+      text: Added to your balance
+    timeout: 300000

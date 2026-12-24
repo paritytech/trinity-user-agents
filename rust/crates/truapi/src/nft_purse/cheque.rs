@@ -7,26 +7,27 @@ use parity_scale_codec::{Decode, Encode};
 use sp_crypto_hashing::blake2_256;
 use truapi::latest::{
 	NftPurseCheque, NftPurseChequeDestination, NftPurseChequeId, NftPurseChequeRecipient,
-	NftPurseItemKey, X25519PublicKey,
+	NftPurseChequeRecord, NftPurseId, NftPurseItemKey, X25519PublicKey,
 };
 use zeroize::Zeroizing;
 
 use super::{
-	NftPurses,
+	NftPurses, dao,
 	operation::{cheque_idempotency_key, operation_key},
 };
 use crate::{
 	durable::RegistrationError,
 	host_logic::x25519_seal::{SealError, SealedBox, X25519PrivateKey},
 	nft::{
-		HandoffError, HandoffRequest, HandoffTag, ImportedItemKey, ItemKey, ItemSecret, NftLedger,
-		OperationKey, PurseId, ReclaimRequest, StartOperationError,
+		HandedOffItem, HandoffError, HandoffRequest, HandoffTag, ImportedItem, ImportedItemKey,
+		ItemKey, ItemSecret, LedgerReadError, NftLedger, OperationKey, PurseId, ReclaimRequest,
+		RevokeDetectionHint, StartOperationError,
 	},
 	platform::ProductId,
 };
 
 /// Version of the cheque format this host writes.
-const CHEQUE_VERSION: u8 = 0;
+const CHEQUE_VERSION: u8 = 1;
 
 /// Domain of the hash that derives an ephemeral cheque's id from its receive key.
 const CHEQUE_ID_DOMAIN: &[u8] = b"nft-purse/cheque-id";
@@ -53,17 +54,36 @@ pub fn cheque_id_for(destination: &NftPurseChequeDestination) -> NftPurseChequeI
 /// creator and its items idle. Creating it checks both again.
 pub struct PreparedCheque {
 	ledger: NftLedger,
+	creator: ProductId,
 	to: NftPurseChequeDestination,
 	id: NftPurseChequeId,
 	request: HandoffRequest,
 }
 
 impl PreparedCheque {
-	/// Hands the items off in the cheque. They are spent from then on.
-	pub async fn create(self) -> Result<NftPurseCheque, HandoffError<SealError>> {
-		let Self { ledger, to, id, request } = self;
+	/// Hands the items off in the cheque and keeps the cheque, with
+	/// `created_at` in Unix milliseconds, for [`NftPurses::list_cheques`]. The
+	/// items are spent from then on.
+	pub async fn create(self, created_at: u64) -> Result<NftPurseCheque, HandoffError<SealError>> {
+		let Self { ledger, creator, to, id, request } = self;
 		let items = request.keys.clone();
-		ledger.hand_off(request, |secrets| seal_cheque(&to, id, &items, secrets)).await
+		let from = NftPurseId(request.from.0);
+		let destination = to.clone();
+		ledger
+			.hand_off(
+				request,
+				|secrets| seal_cheque(&to, id, &items, secrets),
+				move |tx, cheque| {
+					let record = NftPurseChequeRecord {
+						cheque: cheque.clone(),
+						from,
+						destination,
+						created_at,
+					};
+					dao::insert_cheque(tx, &creator, &record)
+				},
+			)
+			.await
 	}
 }
 
@@ -82,7 +102,20 @@ impl NftPurses {
 		let id = cheque_id_for(to);
 		let request = HandoffRequest { from, keys: items, tag: handoff_tag(creator, &id) };
 		self.ledger.validate_can_handoff(&request).await?;
-		Ok(PreparedCheque { ledger: self.ledger.clone(), to: to.clone(), id, request })
+		let ledger = self.ledger.clone();
+		Ok(PreparedCheque { ledger, creator: creator.clone(), to: to.clone(), id, request })
+	}
+
+	/// Every cheque `creator` made on this host, oldest first, each as
+	/// [`PreparedCheque::create`] returned it. Fails only when the session
+	/// ends, or when the database fails or holds a cheque that does not decode.
+	pub async fn list_cheques(
+		&self,
+		creator: &ProductId,
+	) -> Result<Vec<NftPurseChequeRecord>, LedgerReadError> {
+		self.ledger.wait_until_purses_ready().await?;
+		let creator = creator.clone();
+		Ok(self.db.read(move |conn| dao::cheques_of(conn, &creator)).await?)
 	}
 
 	/// Starts moving what sits at the keys of `creator`'s cheque `id` back
@@ -113,16 +146,32 @@ fn handoff_tag(creator: &ProductId, id: &NftPurseChequeId) -> HandoffTag {
 	HandoffTag([creator.as_str().as_bytes(), HANDOFF_TAG_SEPARATOR, &id.0].concat())
 }
 
+/// One item's entry in the plaintext a cheque seals.
+#[derive(Encode, Decode, zeroize::ZeroizeOnDrop)]
+struct SealedChequeItem {
+	/// The secret of the item's key.
+	secret: [u8; 64],
+	/// Where the item's NFT stood at its key when the cheque was made.
+	#[zeroize(skip)]
+	revoke_hint: Option<RevokeDetectionHint>,
+}
+
+impl From<&HandedOffItem> for SealedChequeItem {
+	fn from(handed_off: &HandedOffItem) -> Self {
+		let secret = *handed_off.secret.as_bytes();
+		Self { secret, revoke_hint: handed_off.revoke_hint.clone() }
+	}
+}
+
 /// The cheque for `to` carrying `items`, whose `secrets` are in the same order.
 fn seal_cheque(
 	to: &NftPurseChequeDestination,
 	id: NftPurseChequeId,
 	items: &BTreeSet<ItemKey>,
-	secrets: &[ItemSecret],
+	secrets: &[HandedOffItem],
 ) -> Result<NftPurseCheque, SealError> {
-	let secret_bytes: Zeroizing<Vec<[u8; 64]>> =
-		Zeroizing::new(secrets.iter().map(|secret| *secret.as_bytes()).collect());
-	let plaintext = Zeroizing::new(secret_bytes.encode());
+	let entries: Vec<SealedChequeItem> = secrets.iter().map(SealedChequeItem::from).collect();
+	let plaintext = Zeroizing::new(entries.encode());
 	let sealed = SealedBox::seal(recipient_key(to), &plaintext)?;
 	Ok(NftPurseCheque {
 		version: CHEQUE_VERSION,
@@ -188,25 +237,29 @@ pub enum CorruptedCheque {
 	},
 }
 
-/// Each item of `cheque` with its secret, opened with the recipient's X25519
-/// `secret`. Fails unless every listed item comes with the secret that signs
-/// for it, in the listed order.
+/// Each item of `cheque` with its secret and the sender's hint, opened with
+/// the recipient's X25519 `secret`. Fails unless every listed item comes with
+/// the secret that signs for it, in the listed order.
 pub fn open_cheque(
 	secret: &X25519PrivateKey,
 	cheque: &NftPurseCheque,
-) -> Result<Vec<ImportedItemKey>, CorruptedCheque> {
+) -> Result<Vec<ImportedItem>, CorruptedCheque> {
 	if cheque.version != CHEQUE_VERSION {
 		return Err(CorruptedCheque::UnknownVersion(cheque.version));
 	}
 	reject_duplicate_items(&cheque.items)?;
-	let secrets = decrypt_secrets(secret, &cheque.encrypted_secrets)?;
-	let keys = secrets
+	let entries = decrypt_items(secret, &cheque.encrypted_secrets)?;
+	let keys = entries
 		.iter()
 		.enumerate()
-		.map(|(position, secret)| imported_key_at(position, secret))
+		.map(|(position, entry)| imported_key_at(position, &entry.secret))
 		.collect::<Result<Vec<_>, _>>()?;
 	validate_metadata_matches_secrets(&cheque.items, &keys)?;
-	Ok(keys)
+	let items = keys
+		.into_iter()
+		.zip(&entries)
+		.map(|(key, entry)| ImportedItem { key, revoke_hint: entry.revoke_hint.clone() });
+	Ok(items.collect())
 }
 
 /// Fails on the first item of `items` listed twice.
@@ -216,15 +269,15 @@ fn reject_duplicate_items(items: &[NftPurseItemKey]) -> Result<(), CorruptedCheq
 	duplicate.map_or(Ok(()), |item| Err(CorruptedCheque::DuplicateItem(*item)))
 }
 
-/// The secrets sealed in `encrypted_secrets`, which is `ephemeral public key ‖
-/// nonce ‖ ciphertext`.
-fn decrypt_secrets(
+/// The item entries sealed in `encrypted_secrets`, which is `ephemeral public
+/// key ‖ nonce ‖ ciphertext`.
+fn decrypt_items(
 	secret: &X25519PrivateKey,
 	encrypted_secrets: &[u8],
-) -> Result<Zeroizing<Vec<[u8; 64]>>, CorruptedCheque> {
+) -> Result<Vec<SealedChequeItem>, CorruptedCheque> {
 	let sealed = SealedBox::from_bytes(encrypted_secrets)?;
 	let plaintext = Zeroizing::new(sealed.open(secret)?);
-	Ok(Zeroizing::new(Vec::<[u8; 64]>::decode(&mut plaintext.as_slice())?))
+	Ok(Vec::<SealedChequeItem>::decode(&mut plaintext.as_slice())?)
 }
 
 /// The key the secret at `position` of a cheque signs for, with that secret.

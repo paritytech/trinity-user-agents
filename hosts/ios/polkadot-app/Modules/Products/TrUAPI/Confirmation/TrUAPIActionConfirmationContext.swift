@@ -1,3 +1,5 @@
+import enum TrUAPIHost.HonourAction
+import enum TrUAPIHost.HonourSheet
 import struct TrUAPIHost.ProductId
 import Foundation
 import Products
@@ -13,6 +15,9 @@ enum TrUAPIActionConfirmationRequest: Equatable, Sendable {
         itemCount: UInt32,
         destination: NftPurseDrainTarget
     )
+    /// Cast or clear the user's Honour vote, or state why it is not
+    /// submitted.
+    case honour(productId: ProductId, subject: String, action: HonourAction, sheet: HonourSheet)
 }
 
 /// Where drained NFT items go.

@@ -22,6 +22,7 @@ dependencies {
     implementation(libs.androidx.exifinterface)
 
     implementation(libs.bundles.androidx.media3)
+    implementation(libs.telephoto.zoomable.image.coil)
 
     implementation(libs.hilt.lifecycle.viewmodel.compose)
     implementation(libs.androidx.fragment.ktx)
@@ -31,14 +32,14 @@ dependencies {
 
     implementation(project(":feature:tokens:api"))
     implementation(project(":feature:wallet:api"))
-    implementation(project(":feature:transfers:api"))
-    implementation(project(":feature:chain-resources:api"))
+    implementation(project(":feature:dotns-gateway:api"))
     implementation(project(":feature:statement-store:api"))
     implementation(project(":feature:calls:api"))
     implementation(project(":feature:coinage:api"))
     implementation(project(":feature:sso:api"))
     implementation(project(":feature:transaction-storage:api"))
     implementation(project(":feature:scan:api"))
+    implementation(project(":feature:device-sync:api"))
 
     implementation(project(":tools:push-notifications:api"))
     implementation(project(":tools:ipfs:api"))

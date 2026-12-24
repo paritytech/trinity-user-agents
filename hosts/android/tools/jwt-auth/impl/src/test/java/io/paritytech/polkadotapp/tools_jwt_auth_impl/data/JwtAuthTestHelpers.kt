@@ -35,6 +35,7 @@ internal fun createFakeTokenStore(): JWTTokenStore {
         }
         override fun getDecryptedString(field: String): String? = storage[field]
         override fun hasKey(field: String): Boolean = storage.containsKey(field)
+        override fun keysStartingWith(prefix: String): List<String> = storage.keys.filter { it.startsWith(prefix) }
         override fun removeKey(field: String) { storage.remove(field) }
         override fun decryptedStringFlow(field: String) = kotlinx.coroutines.flow.flowOf(storage[field])
     }

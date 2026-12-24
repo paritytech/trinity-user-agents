@@ -55,6 +55,7 @@ class MigrationTest {
 
 private class NoOpPreferences : Preferences {
     override fun contains(field: String) = false
+    override fun fieldsStartingWith(prefix: String): List<String> = emptyList()
     override fun putString(field: String, value: String?) = Unit
     override fun getString(field: String, defaultValue: String) = defaultValue
     override fun getString(field: String): String? = null

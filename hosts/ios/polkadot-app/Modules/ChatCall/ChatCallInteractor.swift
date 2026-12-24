@@ -16,12 +16,14 @@ final class ChatCallInteractor {
     let backgroundTaskManager: CallBackgroundTaskManaging
     let operatingSystemMediator: OperatingSystemMediating
     let permissionsService: CallPermissionsServicing
+    let ringbackController: CallRingbackControlling
 
     private var stateObserverTask: Task<Void, Never>?
     private var callKitAnswerTask: Task<Void, Never>?
     private var callKitEndTask: Task<Void, Never>?
     private var callKitMutedTask: Task<Void, Never>?
-    private var audioRouteTask: Task<Void, Never>?
+    var audioRouteTask: Task<Void, Never>?
+    var audioSessionActivityTask: Task<Void, Never>?
     private var remoteMediaStateTask: Task<Void, Never>?
     private var videoStateTask: Task<Void, Never>?
     private var videoCaptureFailureTask: Task<Void, Never>?
@@ -35,6 +37,7 @@ final class ChatCallInteractor {
         backgroundTaskManager: CallBackgroundTaskManaging,
         operatingSystemMediator: OperatingSystemMediating,
         permissionsService: CallPermissionsServicing,
+        ringbackController: CallRingbackControlling,
         role: CallRole,
         peer: CallPeer,
         callType: ChatCallType = .video,
@@ -46,12 +49,14 @@ final class ChatCallInteractor {
         self.operatingSystemMediator = operatingSystemMediator
         self.backgroundTaskManager = backgroundTaskManager
         self.permissionsService = permissionsService
+        self.ringbackController = ringbackController
         self.role = role
         self.peer = peer
         self.logger = logger
         self.callType = callType
         setupCallKit()
         observeCallEngineState()
+        observeAudioSessionActivity()
     }
 
     deinit {
@@ -141,6 +146,9 @@ private extension ChatCallInteractor {
         audioRouteTask?.cancel()
         audioRouteTask = nil
 
+        audioSessionActivityTask?.cancel()
+        audioSessionActivityTask = nil
+
         remoteMediaStateTask?.cancel()
         remoteMediaStateTask = nil
 
@@ -223,6 +231,8 @@ private extension ChatCallInteractor {
 
     @MainActor
     func handleCallEngineState(_ state: CallEngineState) async {
+        ringbackController.didUpdateCallState(state)
+
         switch state {
         case .contacting:
             logger.debug("Contacting peer...")
@@ -280,10 +290,10 @@ private extension ChatCallInteractor {
 
         await applyInitialVideoState()
 
+        setupAudioSession()
         callKitManager.startOutgoingCall(with: makeCallKitInput())
         discoverCapabilities()
         callEngine.connect()
-        setupAudioSession()
         operatingSystemMediator.disableScreenSleep()
     }
 
@@ -297,6 +307,8 @@ private extension ChatCallInteractor {
 
         await applyInitialVideoState()
 
+        setupAudioSession()
+
         if notifiesCallKit {
             callKitManager.answerFromAppOrEnsureStarted(with: makeCallKitInput())
         }
@@ -305,7 +317,6 @@ private extension ChatCallInteractor {
 
         discoverCapabilities()
         callEngine.connect()
-        setupAudioSession()
         operatingSystemMediator.disableScreenSleep()
     }
 
@@ -335,6 +346,7 @@ private extension ChatCallInteractor {
             return
         }
         isEnding = true
+        ringbackController.didEndCallLocally()
 
         cancelSubscriptions()
 
@@ -419,22 +431,6 @@ private extension ChatCallInteractor {
             observeAudioRoute()
         } catch {
             logger.error("Can't configure audio session")
-        }
-    }
-
-    func observeAudioRoute() {
-        audioRouteTask?.cancel()
-        audioRouteTask = Task { [weak self] in
-            guard let sequence = self?.audioSessionManager.observeRouteState() else {
-                return
-            }
-            do {
-                for try await state in sequence {
-                    await self?.presenter?.didUpdateAudioRoute(state)
-                }
-            } catch {
-                self?.logger.error("Audio route task failure: \(error.localizedDescription)")
-            }
         }
     }
 

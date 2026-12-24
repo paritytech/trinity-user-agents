@@ -19,6 +19,9 @@ public protocol CoinageServicing: Actor {
     /// Claims coins a peer handed us, driven off the durability group `groupId = messageId`.
     nonisolated var claimCoinsService: any ClaimCoinsServicing { get }
 
+    /// Takes back the coins of a handed-off payment that no peer claimed.
+    nonisolated var reclaimCoinsService: any ReclaimCoinsServicing { get }
+
     /// The Appendix-A derived payment status of coins we handed off.
     nonisolated var transferStatusService: any CoinageTransferStatusServicing { get }
 
@@ -38,6 +41,9 @@ public protocol CoinageServicing: Actor {
     /// - Parameter asset: The asset providing decimal precision
     /// - Throws: Errors from context loading
     func setup(with asset: AssetProtocol) async throws
+
+    /// Nothing coinage writes or submits afterwards; the next `setup(with:)` resumes everything.
+    func throttle() async
 
     /// Load vouchers for a given amount, signed by the wallet that holds the external asset.
     /// Suspends and waits if the service has not been configured with an asset yet.
@@ -105,12 +111,6 @@ public protocol CoinageServicing: Actor {
     /// The current installation once its on-chain registration has completed, as allocations get it.
     nonisolated var backedUpInstallationProvider: any CoinageBackedUpInstallationProviding { get }
 
-    /// See `TransferClaimServicing.transferCoinsFromSecretKeys`.
-    func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool
-    ) async throws -> BigUInt
-
     /// Recover spent coins by re-sweeping them back into the user's balance.
     /// Enumerates locally spent coins and delegates to
     /// `OngoingTransferServicing.recoverSpentCoins(spentCoins:context:)`, which transfers
@@ -132,6 +132,7 @@ public actor CoinageService {
     public nonisolated let ongoingTransferService: any OngoingTransferServicing
     public nonisolated let txService: any CoinageTxServicing
     public nonisolated let claimCoinsService: any ClaimCoinsServicing
+    public nonisolated let reclaimCoinsService: any ReclaimCoinsServicing
     public nonisolated let transferStatusService: any CoinageTransferStatusServicing
 
     // Sync services
@@ -144,6 +145,7 @@ public actor CoinageService {
 
     // Recycling strategy evaluation — the evaluator is built lazily once the context resolves.
     private nonisolated let recyclingStrategySettings: any CoinageRecyclingStrategyProviding
+    private nonisolated let privacyConfigProvider: any CoinagePrivacyConfigProviding
     private let recyclingStrategyResolver: any RecyclingStrategyProviding
     private let ringCapacityProvider: any RingCapacityProviding
     private let preClassificator: any CoinageAssetsPreClassificating
@@ -187,6 +189,7 @@ public actor CoinageService {
         ongoingTransferService: any OngoingTransferServicing,
         txService: any CoinageTxServicing,
         claimCoinsService: any ClaimCoinsServicing,
+        reclaimCoinsService: any ReclaimCoinsServicing,
         transferStatusService: any CoinageTransferStatusServicing,
         externalPaymentService: any ExternalPaymentServicing,
         contextLoader: DenominationContextLoaderProtocol,
@@ -194,6 +197,7 @@ public actor CoinageService {
         voucherLocationService: VoucherLocationService,
         recyclingService: any CoinageRecyclingServicing,
         recyclingStrategySettings: any CoinageRecyclingStrategyProviding,
+        privacyConfigProvider: any CoinagePrivacyConfigProviding,
         recyclingStrategyResolver: any RecyclingStrategyProviding,
         ringCapacityProvider: any RingCapacityProviding,
         preClassificator: any CoinageAssetsPreClassificating,
@@ -216,6 +220,7 @@ public actor CoinageService {
         self.voucherLocationService = voucherLocationService
         self.recyclingService = recyclingService
         self.recyclingStrategySettings = recyclingStrategySettings
+        self.privacyConfigProvider = privacyConfigProvider
         self.recyclingStrategyResolver = recyclingStrategyResolver
         self.ringCapacityProvider = ringCapacityProvider
         self.preClassificator = preClassificator
@@ -226,6 +231,7 @@ public actor CoinageService {
         self.backedUpInstallation = backedUpInstallation
         self.txService = txService
         self.claimCoinsService = claimCoinsService
+        self.reclaimCoinsService = reclaimCoinsService
         self.transferStatusService = transferStatusService
         self.incomingPaymentService = incomingPaymentService
         self.logger = logger
@@ -309,7 +315,7 @@ extension CoinageService: CoinageServicing {
             externalPaymentService.setup(with: context)
             incomingPaymentService.setup(with: context)
 
-            ensureRecyclingEvaluator(context: context)
+            ensureRecyclingEvaluator(context: context).start()
 
             // Before the engine's first recovery pass, which the app starts once setup returns, so nothing
             // is decided against a mark that is about to disappear.
@@ -326,19 +332,16 @@ extension CoinageService: CoinageServicing {
         }
     }
 
-    // MARK: Coinage Transfers
-
-    public func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool
-    ) async throws -> BigUInt {
-        let context = try await requireContext()
-        return try await ongoingTransferService.transferCoinsFromSecretKeys(
-            secretKeys: secretKeys,
-            transferCoins: transferCoins,
-            context: context
-        )
+    public func throttle() async {
+        coinStateSyncService.throttle()
+        voucherLocationService.throttle()
+        await externalPaymentService.throttle()
+        incomingPaymentService.throttle()
+        await recyclingEvaluator?.stop()
+        await recoveryService.stop()
     }
+
+    // MARK: Coinage Transfers
 
     public func previewTransfer(for amount: BigUInt) async throws -> TransferPreview {
         guard let denominationContext = breakdownContext else {
@@ -425,6 +428,7 @@ extension CoinageService: CoinageServicing {
             databaseFactory: databaseFactory,
             verdicts: evaluator.verdicts,
             settings: recyclingStrategySettings,
+            privacyConfigProvider: privacyConfigProvider,
             strategyResolver: recyclingStrategyResolver,
             ringCapacityProvider: ringCapacityProvider,
             preClassificator: preClassificator,

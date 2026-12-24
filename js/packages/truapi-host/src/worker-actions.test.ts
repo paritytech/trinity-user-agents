@@ -6,17 +6,14 @@ import {
   handlePublishAction,
   type ActionEntryPoint,
 } from "./worker-actions.js";
-import type { WorkerProductRuntime } from "./wasm-module.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 
-function fakeCore(log: string[]): WorkerProductRuntime {
+function fakeExecution(log: string[]) {
   return {
-    receiveFrame: async () => {},
-    dispose: () => {},
-    free: () => {},
-    publishChatAction: (action) => log.push(`chat:${action.join(",")}`),
-    publishRendererAction: (item) => log.push(`renderer:${item.join(",")}`),
-    render: () => ({ cancel: () => {}, free: () => {} }),
+    publishChatAction: (action: Uint8Array) =>
+      log.push(`chat:${action.join(",")}`),
+    publishRendererAction: (item: Uint8Array) =>
+      log.push(`renderer:${item.join(",")}`),
   };
 }
 
@@ -25,7 +22,7 @@ const entryPoints: {
   entryPoint: ActionEntryPoint;
   responseKind: string;
   logged: string;
-  deny: (core: WorkerProductRuntime) => void;
+  deny: (core: ReturnType<typeof fakeExecution>) => void;
 }[] = [
   {
     entryPoint: CHAT_ACTION_ENTRY_POINT,
@@ -52,14 +49,13 @@ const entryPoints: {
 describe("worker action entry points", () => {
   for (const { entryPoint, responseKind, logged, deny } of entryPoints) {
     describe(entryPoint.name, () => {
-      it("answers for an unknown core instead of throwing", () => {
+      it("answers for a closed execution instead of throwing", () => {
         const messages: WorkerToMain[] = [];
 
         handlePublishAction(
           entryPoint,
           undefined,
           (msg) => messages.push(msg),
-          4,
           9,
           new Uint8Array([1]),
         );
@@ -69,21 +65,20 @@ describe("worker action entry points", () => {
             kind: responseKind,
             requestId: 9,
             ok: false,
-            error: `${entryPoint.name} received for unknown core 4`,
+            error: "worker execution is closed",
           },
         ] as WorkerToMain[]);
       });
 
       it("reports a core that refuses the action rather than dropping it", () => {
         const messages: WorkerToMain[] = [];
-        const core = fakeCore([]);
+        const core = fakeExecution([]);
         deny(core);
 
         handlePublishAction(
           entryPoint,
           core,
           (msg) => messages.push(msg),
-          1,
           3,
           new Uint8Array([7]),
         );
@@ -99,9 +94,8 @@ describe("worker action entry points", () => {
 
         handlePublishAction(
           entryPoint,
-          fakeCore(log),
+          fakeExecution(log),
           (msg) => messages.push(msg),
-          1,
           2,
           new Uint8Array([7]),
         );

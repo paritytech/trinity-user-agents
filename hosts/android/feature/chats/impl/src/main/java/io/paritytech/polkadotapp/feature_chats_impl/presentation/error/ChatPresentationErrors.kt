@@ -9,6 +9,8 @@ import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresent
 import io.paritytech.polkadotapp.common.utils.InformationSize
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.AttachmentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.ChatRequestError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MediaShareError
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ReclaimHandedOffCoinsError
 import io.paritytech.polkadotapp.common.R as RCommon
 
 fun AttachmentError.toPresentationError(): PresentationThrowable = when (this) {
@@ -22,6 +24,38 @@ fun ChatRequestError.toPresentationError(): PresentationThrowable = when (this) 
 
     is ChatRequestError.Unknown -> UnexpectedPresentationError(this)
 }
+
+fun MediaShareError.toPresentationError(): PresentationThrowable = when (this) {
+    MediaShareError.NoAccount -> MediaShareNoAccountPresentationError(this)
+
+    MediaShareError.NothingToShare -> NothingToSharePresentationError(this)
+
+    is MediaShareError.Unknown -> UnexpectedPresentationError(this)
+}
+
+fun ReclaimHandedOffCoinsError.toPresentationError(): PresentationThrowable = when (this) {
+    ReclaimHandedOffCoinsError.ClaimWindowOpen -> ClaimWindowOpenPresentationError(this)
+
+    ReclaimHandedOffCoinsError.NothingToReclaim -> NothingToReclaimPresentationError(this)
+
+    is ReclaimHandedOffCoinsError.Unknown -> UnexpectedPresentationError(this)
+}
+
+class ClaimWindowOpenPresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.chat_payment_reclaim_error_claim_window_open)
+
+class NothingToReclaimPresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.chat_payment_reclaim_error_nothing_to_reclaim)
+
+class MediaShareNoAccountPresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.share_to_chat_error_no_account)
+
+class NothingToSharePresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.share_to_chat_error_nothing_to_share)
 
 class ContactNotFoundPresentationError(cause: Throwable) :
     PresentationThrowable(cause),
@@ -42,3 +76,16 @@ class FileTooLargePresentationError(
 class BusyInAnotherChatPresentationError :
     PresentationThrowable(cause = null),
     PresentationError by StringResPresentationError(RCommon.string.chat_call_busy_in_another_chat)
+
+class PeerLeftChatPresentationError(
+    private val peerUsername: String,
+) : PresentationThrowable(cause = null) {
+    @Composable
+    override fun message(): String {
+        return stringResource(RCommon.string.chat_user_left_chat, peerUsername)
+    }
+}
+
+class SaveToGalleryFailedPresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.chat_media_viewer_save_failed)

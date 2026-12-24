@@ -5,7 +5,6 @@ import EventCenter
 
 final class BalanceTrackingService {
     private var substrateService: SubstrateAssetsUpdatingService?
-    private var hydraEvmService: OrmlHydrationEvmWalletSyncService?
 
     let wallet: MetaAccountModelProtocol
     let chainRegistry: ChainRegistryProtocol
@@ -60,50 +59,20 @@ private extension BalanceTrackingService {
 
         substrateService?.setup()
     }
-
-    func setupHydraEvmAssetService(
-        callBackQueue: DispatchQueue,
-        callbackClosure: @escaping BalanceProcessorCallback
-    ) {
-        let hydraEvmSyncFactory = OrmlHydrationEvmWalletSyncFactory(
-            chainRegistry: chainRegistry,
-            balanceUpdateProcessor: CallbackBalanceUpdateProcessor(
-                transactionHandler: nil,
-                callbackQueue: callBackQueue,
-                callbackClosure: callbackClosure
-            ),
-            operationQueue: operationQueue,
-            logger: logger
-        )
-
-        hydraEvmService = OrmlHydrationEvmWalletSyncService(
-            selectedAccount: wallet,
-            syncServiceFactory: hydraEvmSyncFactory,
-            chainRegistry: chainRegistry,
-            eventCenter: eventCenter,
-            logger: logger
-        )
-
-        hydraEvmService?.setup()
-    }
 }
 
 extension BalanceTrackingService {
     func setup(callBackQueue: DispatchQueue, callbackClosure: @escaping BalanceProcessorCallback) {
-        guard substrateService == nil, hydraEvmService == nil else {
+        guard substrateService == nil else {
             logger.warning("Already running")
             return
         }
 
         setupSubstrateAssetService(callBackQueue: callBackQueue, callbackClosure: callbackClosure)
-        setupHydraEvmAssetService(callBackQueue: callBackQueue, callbackClosure: callbackClosure)
     }
 
     func throttle() {
         substrateService?.throttle()
         substrateService = nil
-
-        hydraEvmService?.throttle()
-        hydraEvmService = nil
     }
 }

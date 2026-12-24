@@ -11,9 +11,12 @@ import io.paritytech.polkadotapp.feature_account_api.presentation.address.model.
 import kotlinx.collections.immutable.toImmutableList
 import io.paritytech.polkadotapp.common.R as RCommon
 
-internal fun AddressCandidates.toSearchResults(hiddenAccountIds: Set<AccountId>): PaymentSearchResults {
+internal fun AddressCandidates.toSearchResults(
+    hiddenAccountIds: Set<AccountId>,
+    leftChatAccountIds: Set<AccountId>,
+): PaymentSearchResults {
     val allUsers = ExtractedAddressesSection.general(remote.results.sortedBy { it.display.lowercase() })
-    val sections = (local + allUsers).toSearchSections(hiddenAccountIds)
+    val sections = (local + allUsers).toSearchSections(hiddenAccountIds, leftChatAccountIds)
 
     return if (sections.isNotEmpty()) {
         PaymentSearchResults.Sections(sections.toImmutableList())
@@ -25,7 +28,10 @@ internal fun AddressCandidates.toSearchResults(hiddenAccountIds: Set<AccountId>)
     }
 }
 
-private fun List<ExtractedAddressesSection>.toSearchSections(hiddenAccountIds: Set<AccountId>): List<PaymentSearchSectionUiModel> {
+private fun List<ExtractedAddressesSection>.toSearchSections(
+    hiddenAccountIds: Set<AccountId>,
+    leftChatAccountIds: Set<AccountId>,
+): List<PaymentSearchSectionUiModel> {
     val shownAccountIds = hiddenAccountIds.toMutableSet()
 
     return mapNotNull { section ->
@@ -41,7 +47,7 @@ private fun List<ExtractedAddressesSection>.toSearchSections(hiddenAccountIds: S
             PaymentSearchSectionUiModel(
                 key = section.category.sectionKey(),
                 titleRes = section.category.titleRes(),
-                items = sectionAddresses.map { it.toUi() }.toImmutableList()
+                items = sectionAddresses.map { it.toUi(hasLeftChat = it.accountId in leftChatAccountIds) }.toImmutableList()
             )
         }
     }
@@ -67,12 +73,13 @@ private fun ExtractedAddressesCategory.titleRes(): Int {
     }
 }
 
-private fun ExtractedAddress.toUi(): PaymentSearchResultUiModel {
+private fun ExtractedAddress.toUi(hasLeftChat: Boolean): PaymentSearchResultUiModel {
     return PaymentSearchResultUiModel(
         extractedAddress = this,
         avatarModel = AvatarUiModel.Name(
             name = display,
             colorScheme = AvatarColorScheme.from(accountId.value)
         ),
+        hasLeftChat = hasLeftChat,
     )
 }

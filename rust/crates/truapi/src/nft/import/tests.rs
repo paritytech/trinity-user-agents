@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::Arc,
+};
 
 use futures::{StreamExt, executor::block_on};
 use tempfile::TempDir;
@@ -7,8 +10,9 @@ use super::*;
 use crate::{
 	encrypted_storage::MemoryEncryptedStorage,
 	nft::{
-		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag, UnknownPurse,
-		testing::{imported_test_key, test_ledger_deps},
+		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag,
+		RevokeDetectionHint, UnknownPurse,
+		testing::{imported_test_key, scarcity_revoke_hint, test_ledger_deps, unhinted_item},
 	},
 	store::{Db, open_temporary_core_db},
 };
@@ -37,7 +41,8 @@ fn operation(byte: u8) -> OperationKey {
 }
 
 fn import_request(operation: OperationKey, into: PurseId, count: u32) -> ImportRequest {
-	ImportRequest { operation, into, keys: (0..count).map(imported_test_key).collect() }
+	let items = (0..count).map(imported_test_key).map(unhinted_item).collect();
+	ImportRequest { operation, into, items }
 }
 
 /// The params of every registered move, as the policy reads them back.
@@ -89,14 +94,46 @@ fn an_import_registers_one_waiting_move_per_key_into_fresh_keys_of_the_purse() {
 	assert_eq!(sources, expected_sources);
 	assert_eq!(destinations.len(), 2);
 	for params in &params {
-		let expected =
-			TransferParams { signer: TransferSigner::Imported, submitted_attempt: None, ..*params };
+		let expected = TransferParams {
+			signer: TransferSigner::Imported,
+			source_revision: SourceRevision::Unknown,
+			..*params
+		};
 		assert_eq!(*params, expected);
 		let owner = block_on(importer.ledger.purse_of(params.destination)).unwrap();
 		assert_eq!(owner, Some(INTO));
 		let limit = params.give_up_after - before;
 		assert!((IMPORT_WAIT_LIMIT_SECS..=IMPORT_WAIT_LIMIT_SECS + 5).contains(&limit), "{limit}");
 	}
+}
+
+/// The sender's hint gives the move the revision its NFT has at the key, so
+/// the move gives up once the sender's revoke takes the NFT. A key without a
+/// hint, or with a hint in another format, starts with no revision.
+#[test]
+fn an_import_starts_each_move_at_the_revision_its_hint_gives() {
+	let importer = importer();
+	let hinted = imported_test_key(0).key();
+	let other_format = imported_test_key(1).key();
+	let unknown_tag = RevokeDetectionHint { tag: *b"othernft", ..scarcity_revoke_hint(9, 9) };
+	let hints = [Some(scarcity_revoke_hint(42, 3)), Some(unknown_tag), None];
+	let items = (0..3)
+		.zip(hints)
+		.map(|(index, revoke_hint)| ImportedItem { key: imported_test_key(index), revoke_hint });
+	let request = ImportRequest { operation: operation(1), into: INTO, items: items.collect() };
+
+	block_on(importer.ledger.start_imports(request)).unwrap();
+
+	let revisions: BTreeMap<_, _> = stored_params(&importer)
+		.iter()
+		.map(|params| (params.source, params.source_revision))
+		.collect();
+	let expected = BTreeMap::from([
+		(hinted, SourceRevision::HandedOff(InstanceRevision { instance: 42, state_nonce: 3 })),
+		(other_format, SourceRevision::Unknown),
+		(imported_test_key(2).key(), SourceRevision::Unknown),
+	]);
+	assert_eq!(revisions, expected);
 }
 
 /// A deposit retried under the same key must not move the items twice.
@@ -107,12 +144,12 @@ fn a_repeated_import_is_refused_and_registers_nothing_new() {
 
 	let repeated = block_on(importer.ledger.start_imports(import_request(operation(1), INTO, 1)));
 
-	assert!(matches!(
+	std::assert_matches!(
 		repeated,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::OperationExists
 		)))
-	));
+	);
 	let moves = block_on(importer.ledger.observe_operation(&operation(1)).next()).unwrap();
 	assert_eq!(moves.unwrap().len(), 1);
 }
@@ -128,12 +165,12 @@ fn an_import_of_a_key_another_import_moves_is_refused_before_storing_secrets() {
 		block_on(importer.ledger.start_imports(import_request(operation(2), INTO, 2)));
 
 	let moved = imported_test_key(0).key();
-	assert!(matches!(
+	std::assert_matches!(
 		overlapping,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::ItemUnavailable(key)
 		))) if key == moved
-	));
+	);
 	let unmoved = block_on(importer.imported.secret_of(&imported_test_key(1).key())).unwrap();
 	assert!(unmoved.is_none());
 }
@@ -147,13 +184,13 @@ fn an_import_into_an_unknown_purse_is_refused() {
 	let refused =
 		block_on(importer.ledger.start_imports(import_request(operation(1), PurseId(7), 1)));
 
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::Allocate(AllocateItemsError::UnknownPurse(UnknownPurse(PurseId(
 				7
 			))))
 		)))
-	));
+	);
 	assert_eq!(stored_params(&importer), vec![]);
 }

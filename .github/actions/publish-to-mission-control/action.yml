@@ -1,0 +1,125 @@
+name: "Publish a build to mission-control"
+description: >-
+  Records a build on mission-control's Builds page through its internal ingest,
+  published on arrival. Android points at an APK already hosted elsewhere, iOS
+  uploads the IPA itself. The ingest upserts on platform, channel and build, so
+  a re-run replaces the build rather than adding a second one.
+inputs:
+  platform:
+    description: "android or ios."
+    required: true
+  channel:
+    description: "The mission-control channel the build lands on."
+    required: false
+    default: "nightly"
+  version:
+    description: "The marketing version, versionName or CFBundleShortVersionString."
+    required: true
+  build:
+    description: "The build number, versionCode or CFBundleVersion. A positive integer."
+    required: true
+  notes:
+    description: "Release notes shown on the Builds page."
+    required: false
+    default: ""
+  file_url:
+    description: "Android: where the APK already lives."
+    required: false
+    default: ""
+  file:
+    description: "iOS: path to the IPA to upload."
+    required: false
+    default: ""
+  url:
+    description: "mission-control's base URL."
+    required: true
+  token:
+    description: "mission-control's internal secret."
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Post the build
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        CHANNEL: ${{ inputs.channel }}
+        VERSION: ${{ inputs.version }}
+        BUILD: ${{ inputs.build }}
+        NOTES: ${{ inputs.notes }}
+        FILE_URL: ${{ inputs.file_url }}
+        FILE: ${{ inputs.file }}
+        MC_URL: ${{ inputs.url }}
+        MC_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+
+        if [ -z "${MC_URL}" ] || [ -z "${MC_TOKEN}" ]; then
+          echo "::error::mission-control's URL or token is not set"
+          exit 1
+        fi
+        case "${BUILD}" in
+          ''|*[!0-9]*|0)
+            echo "::error::Build '${BUILD}' is not a positive integer"
+            exit 1
+            ;;
+        esac
+
+        # --form-string sends each value as text, so a leading @ or < in the
+        # notes is never read as a file to attach.
+        form=(
+          --form-string "channel=${CHANNEL}"
+          --form-string "version=${VERSION}"
+          --form-string "build=${BUILD}"
+          --form-string "notes=${NOTES}"
+          --form-string "published=1"
+        )
+        case "${PLATFORM}" in
+          android)
+            if [ -z "${FILE_URL}" ]; then
+              echo "::error::Android needs file_url"
+              exit 1
+            fi
+            form+=(--form-string "apk_url=${FILE_URL}")
+            ;;
+          ios)
+            if [ ! -s "${FILE}" ]; then
+              echo "::error::iOS needs file, an IPA that exists and is not empty"
+              exit 1
+            fi
+            form+=(-F "ipa=@${FILE};type=application/octet-stream")
+            ;;
+          *)
+            echo "::error::Unknown platform '${PLATFORM}'"
+            exit 1
+            ;;
+        esac
+
+        # The server's host is internal and this log is public. GitHub masks
+        # the whole secret but not the bare host, which curl names in its own
+        # error messages, so those are dropped and only the exit code is
+        # reported. The body carries the release it recorded or the
+        # validation message, never the host.
+        response="${RUNNER_TEMP}/mission-control-response.json"
+        curl_exit=0
+        status="$(curl -s -o "${response}" -w '%{http_code}' \
+          --retry 3 --retry-all-errors --max-time 600 \
+          -H "Authorization: Bearer ${MC_TOKEN}" \
+          -H "Accept: application/json" \
+          "${form[@]}" \
+          "${MC_URL%/}/internal/${PLATFORM}/releases" 2>/dev/null)" || curl_exit=$?
+        if [ "${curl_exit}" -ne 0 ]; then
+          echo "::error::The request did not complete, curl exit ${curl_exit}"
+          exit 1
+        fi
+
+        case "${status}" in
+          200|201)
+            jq -c '{platform, channel, version, build, published_at}' "${response}" || cat "${response}"
+            ;;
+          *)
+            echo "::error::mission-control answered ${status}"
+            cat "${response}" || true
+            exit 1
+            ;;
+        esac

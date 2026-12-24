@@ -1,0 +1,201 @@
+name: Release PR
+
+# Opens and updates a release PR for the changesets on main, the way the
+# Changesets Version Packages PR works. Its squash merge is the `release:`
+# commit that release.yml publishes. See docs/RELEASE_PROCESS.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_BRANCH: changeset-release/main
+
+jobs:
+  release-pr:
+    name: Update the release PR
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The App credentials are secrets of this environment, which only main can use.
+    environment: main
+    steps:
+      # A pull request opened or pushed with GITHUB_TOKEN doesn't start a
+      # workflow, so the required CI and PR title checks would never report on
+      # it. `workflows` lets the push move the branch onto a main whose
+      # workflow files changed.
+      - name: Mint an installation token
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      # Full history and tags: cut-version.sh writes the root changelog from the
+      # commits since the last release tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Rebuilding restarts the PR's checks, so a push to main leaves the PR as it
+      # is while it has the changesets on main, merges cleanly, and its title
+      # names what its branch publishes. A run stopped between the push and the
+      # PR edit leaves a title that doesn't.
+      - name: Decide whether to rebuild the release PR
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          number="$(gh pr list --head "${RELEASE_BRANCH}" --base main --state open --json number,isCrossRepository \
+            --jq 'map(select(.isCrossRepository | not))[0].number // empty')"
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+          changesets="$(find .changeset -maxdepth 1 -type f -name '*.md' ! -name README.md -print)"
+          if [ -z "${changesets}" ]; then
+            if [ -n "${number}" ]; then
+              gh pr close "${number}" --delete-branch --comment "main doesn't have changesets left to release."
+            fi
+            exit 0
+          fi
+          list_npm_targets() {
+            sed 's/^release://' | tr ',' '\n' | sed 's/^ *//; s/ *$//' \
+              | grep -vE '^@parity/(ios|android)-host ' | LC_ALL=C sort || true
+          }
+          if [ -n "${number}" ] && [ "${EVENT}" = push ]; then
+            # The release commit, below any merge of main from "Update branch".
+            release_commit="$(git rev-list -1 --first-parent --no-merges "origin/${RELEASE_BRANCH}")"
+            base="$(git merge-base HEAD "${release_commit}")"
+            pr_title="$(gh pr view "${number}" --json title --jq .title)"
+            branch_subject="$(git log -1 --format=%s "${release_commit}")"
+            if [ "$(list_npm_targets <<<"${pr_title}")" = "$(list_npm_targets <<<"${branch_subject}")" ] \
+              && git diff --quiet "${base}" HEAD -- .changeset \
+              && git merge-tree --write-tree HEAD "origin/${RELEASE_BRANCH}" >/dev/null; then
+              echo "::notice::#${number} already has the changesets on main"
+              exit 0
+            fi
+          fi
+          echo "rebuild=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.plan.outputs.rebuild == 'true'
+        uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # stable
+        with:
+          toolchain: stable
+
+      - if: steps.plan.outputs.rebuild == 'true'
+        uses: ./.github/actions/rust-nightly
+        with:
+          components: rustfmt
+
+      # cut-version.sh runs the same codegen as ci.yml's codegen job, which owns
+      # the cache. The key hashes the default toolchain, so this comes after
+      # both toolchains, in the same order as there.
+      - if: steps.plan.outputs.rebuild == 'true'
+        uses: ./.github/actions/rust-cache
+        with:
+          shared-key: codegen
+          save: "false"
+
+      - if: steps.plan.outputs.rebuild == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - if: steps.plan.outputs.rebuild == 'true'
+        run: npm ci
+
+      - name: Apply the changesets
+        if: steps.plan.outputs.rebuild == 'true'
+        run: |
+          set -euo pipefail
+          protocol_version="$(jq -r .version js/packages/truapi/package.json)"
+          npm run version-packages
+          if [ "$(jq -r .version js/packages/truapi/package.json)" != "${protocol_version}" ]; then
+            scripts/cut-version.sh
+          fi
+
+      - name: Open or update the release PR
+        if: steps.plan.outputs.rebuild == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          NUMBER: ${{ steps.plan.outputs.number }}
+        run: |
+          set -euo pipefail
+          releases="$(
+            for manifest in js/packages/*/package.json; do
+              [ "$(jq -r '.private // false' "${manifest}")" = false ] || continue
+              version="$(jq -r .version "${manifest}")"
+              [ "$(git show "HEAD:${manifest}" | jq -r .version)" != "${version}" ] || continue
+              echo "$(jq -r .name "${manifest}") ${version} $(dirname "${manifest}")"
+            done | LC_ALL=C sort
+          )"
+          if [ -z "${releases}" ]; then
+            echo "::notice::The changesets on main don't publish a package"
+            if [ -n "${NUMBER}" ]; then
+              gh pr close "${NUMBER}" --delete-branch --comment "The changesets on main don't publish a package."
+            fi
+            exit 0
+          fi
+
+          body="${RUNNER_TEMP}/body.md"
+          cat >"${body}" <<'EOF'
+          Merging this PR releases the packages below, with the changelog entries their changesets wrote. Leave the `release:` subject unchanged in the merge dialog, since release.yml publishes only a commit that starts with it.
+
+          A change to the release goes in a changeset on main, since the Release PR workflow rebuilds this branch from main and drops commits pushed to it. To also publish `@parity/ios-host` or `@parity/android-host`, add it to the title. The rebuild rules are in https://github.com/paritytech/trinity-user-agents/blob/main/docs/RELEASE_PROCESS.md#how-to-release.
+          EOF
+          title="release:"
+          while read -r name version dir; do
+            title+=" ${name} ${version},"
+            {
+              echo
+              echo "## ${name} ${version}"
+              awk '/^## /{ sections++; next } sections == 1' "${dir}/CHANGELOG.md"
+            } >>"${body}"
+          done <<<"${releases}"
+          # The tree doesn't record the native host versions, so a person adds
+          # them to the title.
+          if [ -n "${NUMBER}" ]; then
+            pr_title="$(gh pr view "${NUMBER}" --json title --jq .title)"
+            native="$(grep -oE '@parity/(ios|android)-host [^,]+' <<<"${pr_title}" || true)"
+            while read -r entry; do
+              [ -z "${entry}" ] || title+=" ${entry},"
+            done <<<"${native}"
+          fi
+          title="${title%,}"
+
+          # GitHub rejects a body over 65536 characters.
+          node -e '
+            const fs = require("node:fs");
+            const text = fs.readFileSync(process.argv[1], "utf8");
+            if (text.length > 60000) {
+              fs.writeFileSync(process.argv[1], text.slice(0, 60000) + "\n\nThe rest is in the changelogs this PR changes.\n");
+            }
+          ' "${body}"
+
+          bot_id="$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git switch --quiet --force-create "${RELEASE_BRANCH}"
+          git add --all
+          git status --short
+          git commit --quiet --message "${title}"
+          gh auth setup-git
+          git push --force origin "HEAD:refs/heads/${RELEASE_BRANCH}"
+
+          if [ -n "${NUMBER}" ]; then
+            gh pr edit "${NUMBER}" --title "${title}" --body-file "${body}"
+          else
+            gh pr create --base main --head "${RELEASE_BRANCH}" --title "${title}" --body-file "${body}"
+          fi

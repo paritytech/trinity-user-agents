@@ -4,22 +4,18 @@
 //! so no chain metadata is needed for the standard Substrate extensions. The
 //! payload's `signed_extensions` list supplies runtime order; extensions whose
 //! bytes cannot be represented by [`HostSignPayloadData`] are rejected instead
-//! of being silently omitted. Preimages longer than 256 bytes are BLAKE2b-256
-//! hashed before signing (standard Substrate signed-payload rule).
+//! of being silently omitted. What the signature covers follows the V4 rule in
+//! [`v4_signer_payload`].
 
 use parity_scale_codec::Encode;
-use sp_crypto_hashing::blake2_256;
 use subxt::utils::{AccountId32, MultiSignature};
 use thiserror::Error;
 use truapi::latest::{HostSignPayloadData, HostSignPayloadResponse, TxPayloadExtension};
 
 use crate::{
-	host_internal::extrinsic::build_signed_extrinsic_v4_with_signature,
+	host_internal::extrinsic::{build_signed_extrinsic_v4_with_signature, v4_signer_payload},
 	host_logic::product_account::SR25519_SIGNING_CONTEXT,
 };
-
-/// Preimages longer than this are hashed before signing.
-const MAX_SIGNED_PREIMAGE_LEN: usize = 256;
 
 /// Error assembling a Substrate extrinsic signing preimage.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -133,35 +129,15 @@ pub fn extrinsic_payload_extensions(
 		.collect()
 }
 
-/// Signing preimage for an extrinsic payload:
-/// `method ++ Σextension.extra ++ Σextension.additional_signed`, with both
-/// extension sequences following the declared runtime order.
+/// Signing preimage for an extrinsic payload: [`v4_signer_payload`] over the
+/// extensions in the declared runtime order.
+///
+/// Fails as [`extrinsic_payload_extensions`] does, for a signed extension the
+/// payload has no fields for or `CheckMetadataHash` fields that do not encode.
 pub fn extrinsic_payload_preimage(
 	payload: &HostSignPayloadData,
 ) -> Result<Vec<u8>, ExtrinsicPayloadError> {
-	let extensions = extrinsic_payload_extensions(payload)?;
-
-	let mut preimage = Vec::new();
-	preimage.extend_from_slice(&payload.method);
-	for extension in &extensions {
-		preimage.extend_from_slice(&extension.extra);
-	}
-	for extension in &extensions {
-		preimage.extend_from_slice(&extension.additional_signed);
-	}
-	Ok(hash_large_preimage(preimage))
-}
-
-fn hash_large_preimage(preimage: Vec<u8>) -> Vec<u8> {
-	if preimage.len() > MAX_SIGNED_PREIMAGE_LEN {
-		// This is the same primitive and threshold used by Subxt's
-		// `frame_decode::extrinsics::encode_v4_signer_payload`. That builder
-		// itself is not applicable here because this API receives pre-encoded
-		// fields without runtime metadata or structured call arguments.
-		blake2_256(&preimage).to_vec()
-	} else {
-		preimage
-	}
+	Ok(v4_signer_payload(&payload.method, &extrinsic_payload_extensions(payload)?))
 }
 
 #[cfg(test)]

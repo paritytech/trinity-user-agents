@@ -10,8 +10,12 @@
         android:label="UsernamesClaimFragment">
 
         <action
-            android:id="@+id/action_claim_username_to_backupFoundBottomSheet"
-            app:destination="@id/backupFoundBottomSheet" />
+            android:id="@+id/action_claim_username_to_createWalletFragment"
+            app:destination="@id/createWalletFragment" />
+
+        <action
+            android:id="@+id/action_claim_username_to_writeDownPhraseFragment"
+            app:destination="@id/writeDownPhraseFragment" />
 
         <action
             android:id="@+id/action_claim_username_to_recoverOptionsBottomSheet"
@@ -26,12 +30,7 @@
     <fragment
         android:id="@+id/claimUnavailableFragment"
         android:name="io.paritytech.polkadotapp.feature_usernames_impl.presentation.claimUnavailable.ClaimUnavailableFragment"
-        android:label="ClaimUnavailableFragment">
-
-        <action
-            android:id="@+id/action_claim_unavailable_to_recoverOptionsBottomSheet"
-            app:destination="@id/recoverOptionsBottomSheet" />
-    </fragment>
+        android:label="ClaimUnavailableFragment" />
 
     <fragment
         android:id="@+id/integrityFailedFragment"
@@ -55,9 +54,29 @@
             app:popUpToInclusive="true" />
     </dialog>
 
-    <dialog
-        android:id="@+id/backupFoundBottomSheet"
-        android:name="io.paritytech.polkadotapp.feature_backup_impl.backupFound.compose.components.BackupFoundBottomSheet"
-        android:label="BackupFoundBottomSheet" />
+    <fragment
+        android:id="@+id/createWalletFragment"
+        android:name="io.paritytech.polkadotapp.feature_backup_impl.presentation.createWallet.CreateWalletFragment"
+        android:label="CreateWalletFragment">
+
+        <action
+            android:id="@+id/action_create_wallet_to_writeDownPhraseFragment"
+            app:destination="@id/writeDownPhraseFragment" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/writeDownPhraseFragment"
+        android:name="io.paritytech.polkadotapp.feature_backup_impl.presentation.writeDownPhrase.WriteDownPhraseFragment"
+        android:label="WriteDownPhraseFragment">
+
+        <action
+            android:id="@+id/action_write_down_phrase_to_confirmMnemonicFragment"
+            app:destination="@id/confirmMnemonicFragment" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/confirmMnemonicFragment"
+        android:name="io.paritytech.polkadotapp.feature_backup_impl.mnemonic.confirm.ConfirmMnemonicFragment"
+        android:label="ConfirmMnemonicFragment" />
 
 </navigation>

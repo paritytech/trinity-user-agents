@@ -55,7 +55,7 @@ final class TrUAPIStorageTests {
             productId: try! ProductId("oracle.paseo"),
             defaults: defaults
         )
-        let key = "truapi:product-storage:v1:13:counter.paseo:count"
+        let key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
 
         try owner.write(key: key, value: Data([0x07]))
 
@@ -73,7 +73,7 @@ final class TrUAPIStorageTests {
             productId: try! ProductId("oracle.paseo"),
             defaults: defaults
         )
-        let key = "truapi:product-storage:v1:13:counter.paseo:count"
+        let key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
         try owner.write(key: key, value: Data([0x01]))
 
         try other.write(key: key, value: Data([0x02]))
@@ -87,23 +87,30 @@ final class TrUAPIStorageTests {
             productId: try! ProductId("counter.paseo"),
             defaults: defaults
         )
-        let key = "truapi:product-storage:v1:13:counter.paseo:count"
+        let key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
 
         try storage.write(key: key, value: Data([0x01]))
 
         #expect(defaults.data(forKey: "io.polkadotapp.truapi.product.store.counter.paseo.\(key)") == Data([0x01]))
     }
 
-    @Test func ownerIsReadFromTheCoreKeyFormat() {
-        #expect(ProductStorageKey
-            .owner(of: "truapi:product-storage:v1:13:counter.paseo:a:b") == (try! ProductId("counter.paseo")))
-        #expect(ProductStorageKey.owner(of: "truapi:product-storage:v1:7:caf\u{e9}.p:k") == nil)
-        #expect(ProductStorageKey.owner(of: "truapi:product-storage:v1:13:counter.paseo") == nil)
-        #expect(ProductStorageKey.owner(of: "truapi:product-storage:v1:12:counter.paseo:k") == nil)
-        #expect(ProductStorageKey.owner(of: "truapi:product-storage:v1:99:counter.paseo:k") == nil)
-        #expect(ProductStorageKey.owner(of: "truapi:product-storage:v1:x:counter.paseo:k") == nil)
-        #expect(ProductStorageKey.owner(of: "truapi:product-storage:v1:4:caf\u{e9}.p:k") == nil)
-        #expect(ProductStorageKey.owner(of: "k") == nil)
+    /// The core lists a product's unscoped keys to move or clear their
+    /// values, so a listing holds only the caller's own keys.
+    @Test func keysListOnlyTheCallersKeysUnderThePrefix() throws {
+        let storage = TrUAPILocalStorage.createProductLocalStorage(
+            productId: try! ProductId("counter.paseo"),
+            defaults: defaults
+        )
+        let other = TrUAPILocalStorage.createProductLocalStorage(
+            productId: try! ProductId("oracle.paseo"),
+            defaults: defaults
+        )
+        let prefix = "truapi:product-storage:v1:13:counter.paseo:"
+        try storage.write(key: "\(prefix)count", value: Data([0x01]))
+        try storage.write(key: "truapi:product-storage:v2:13:counter.paseo:anonymous:count", value: Data([0x02]))
+        try other.write(key: "\(prefix)total", value: Data([0x03]))
+
+        #expect(try storage.keys(prefix: prefix) == ["\(prefix)count"])
     }
 
     @Test func coreStorageRoundTrip() throws {

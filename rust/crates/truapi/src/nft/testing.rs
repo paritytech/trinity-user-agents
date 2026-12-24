@@ -2,32 +2,41 @@
 
 use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 
-use futures::executor::block_on;
+use futures::{executor::block_on, stream::BoxStream};
 use truapi::latest::GenericError;
 
 use super::{
-	holding::HeldItem,
+	holding::{HeldItem, TrackedHolding},
+	import::ImportedItem,
 	imported_secrets::ImportedSecretStore,
 	keys::{
 		ImportedItemKey, ItemIndex, ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSigner,
-		ItemSlot, item_keys_from_entropy, item_secrets_from_entropy, item_signer_from_entropy,
+		ItemSlot,
 	},
 	ledger::{NftLedger, NftLedgerDeps},
 	operation::nft_domain,
 	purse::PurseId,
-	scarcity::TransferParams,
+	recovery::NftRecovery,
+	revoke_hint::RevokeDetectionHint,
+	scarcity::{FixedMoveBudget, InstanceRevision, MoveBudget, TransferParams},
 };
 use crate::{
 	durable::{
 		DeferredDurableTx, DurableRegistry, DurableTxEngine, DurableTxEntry, DurableTxId,
 		PolicyError, PolicyParams, Preparation, SubmissionPolicy, Unobservable, VerdictFailureKind,
-		engine_on,
+		WaitCondition, engine_on,
 	},
 	encrypted_storage::MemoryEncryptedStorage,
 	host_internal::extrinsic::Sr25519Signer,
-	installation::{InstallationId, InstallationIdProvider},
+	host_logic::{root_entropy::RootEntropy, session::SessionState},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	pgas_claims::{
+		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims, with_pgas_claims,
+	},
+	reported_value::ReportedValue,
 	runtime::AuthorityError,
 	store::Db,
+	test_support::session_info,
 };
 
 /// The installation every test ledger allocates under.
@@ -35,6 +44,9 @@ pub const TEST_INSTALLATION: InstallationId = InstallationId([0x1d; 32]);
 
 /// The entropy every test ledger derives item keys from.
 pub const TEST_ENTROPY: [u8; 16] = [0x42; 16];
+
+/// The fee-less move budget of every test ledger, as on Paseo Next.
+pub const TEST_MAXIMUM_MOVES: u16 = 16;
 
 /// A ledger over `db` that allocates under [`TEST_INSTALLATION`] and
 /// derives from [`TEST_ENTROPY`].
@@ -45,26 +57,54 @@ pub fn test_ledger(db: Db) -> NftLedger {
 /// What [`test_ledger`] runs on, for tests that replace one part. Transfers are
 /// registered with an engine that never builds them.
 pub fn test_ledger_deps(db: Db) -> NftLedgerDeps {
+	let durable = unbuilt_transfers_engine(db.clone());
+	test_ledger_deps_with_engine(db, durable)
+}
+
+/// [`test_ledger_deps`] registering transfers with `durable`.
+pub fn test_ledger_deps_with_engine(db: Db, durable: Arc<DurableTxEngine>) -> NftLedgerDeps {
+	let entropy = Arc::new(FixedEntropy::new(TEST_ENTROPY));
 	NftLedgerDeps {
-		db: db.clone(),
-		installation: Arc::new(FixedInstallation(TEST_INSTALLATION)),
-		keys: Arc::new(FixedEntropy(TEST_ENTROPY.to_vec())),
-		durable: unbuilt_transfers_engine(db),
-		secrets: Arc::new(FixedEntropy(TEST_ENTROPY.to_vec())),
+		db,
+		installation: Arc::new(TestInstallation::active(TEST_INSTALLATION)),
+		keys: entropy.clone(),
+		durable: durable.clone(),
+		secrets: entropy,
 		imported: ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default())),
+		recovery: Arc::new(NftRecovery::off()),
+		session_state: signed_in_session(),
+		budget: Arc::new(FixedMoveBudget(MoveBudget::new(TEST_MAXIMUM_MOVES))),
+		claims: PgasClaims::new(durable),
 	}
 }
 
-/// An engine over `db` that serves the NFT domain, whose transfers stay waiting
-/// to be built.
+/// An engine over `db` that serves the NFT domain and the PGAS claims its
+/// paid moves wait for, whose transactions all stay waiting to be built.
 pub fn unbuilt_transfers_engine(db: Db) -> Arc<DurableTxEngine> {
-	let registry = DurableRegistry::new().with_domain(
-		nft_domain(),
-		subxt::utils::H256::zero(),
-		Arc::new(Unobservable),
-		Arc::new(NeverBuilds),
-	);
-	engine_on(db, registry)
+	nft_engine_with_policy(db, Arc::new(NeverBuilds))
+}
+
+/// An engine over `db` that serves the NFT domain with `policy`. It also
+/// serves the PGAS claims that paid moves wait for, and never builds them.
+pub fn nft_engine_with_policy(db: Db, policy: Arc<dyn SubmissionPolicy>) -> Arc<DurableTxEngine> {
+	let genesis = subxt::utils::H256::zero();
+	let registry =
+		DurableRegistry::new().with_domain(nft_domain(), genesis, Arc::new(Unobservable), policy);
+	engine_on(db, with_pgas_claims(registry, genesis, Arc::new(NoSessionClaimBuilder)))
+}
+
+/// Builds no PGAS claim, since no session is ever signed in, so claims wait.
+struct NoSessionClaimBuilder;
+
+#[async_trait::async_trait]
+impl PgasClaimBuilder for NoSessionClaimBuilder {
+	async fn build_claim(
+		&self,
+		_: subxt::utils::AccountId32,
+		_: &std::collections::BTreeSet<ClaimSlot>,
+	) -> Result<BuiltClaim, ClaimBuildError> {
+		Err(ClaimBuildError::NoSession)
+	}
 }
 
 /// A transfer policy that leaves every transfer waiting.
@@ -78,42 +118,83 @@ impl SubmissionPolicy for NeverBuilds {
 
 	async fn prepare(
 		&self,
-		_: &[DeferredDurableTx],
+		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		Ok(HashMap::new())
+		let waiting = Preparation::Wait(WaitCondition::AskAgain);
+		Ok(batch.iter().map(|deferred| (deferred.id, waiting.clone())).collect())
 	}
 }
 
-/// Always the same installation.
-pub struct FixedInstallation(pub InstallationId);
+/// The state of a user who is signed in.
+pub fn signed_in_session() -> Arc<SessionState> {
+	let session_state = SessionState::new();
+	session_state.set_session(session_info());
+	session_state
+}
+
+/// An installation whose id never changes and whose status the test reports.
+pub struct TestInstallation {
+	id: InstallationId,
+	status: ReportedValue<InstallationStatus>,
+}
+
+impl TestInstallation {
+	/// The installation `id`, active until [`Self::report`] changes that.
+	pub fn active(id: InstallationId) -> Self {
+		Self { id, status: ReportedValue::new(InstallationStatus::Active) }
+	}
+
+	/// Changes the status, like a report from a host.
+	pub fn report(&self, status: InstallationStatus) {
+		self.status.report(status);
+	}
+}
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for FixedInstallation {
+impl InstallationProvider for TestInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
-		Ok(self.0)
+		Ok(self.id)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		self.status.current()
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		self.status.subscribe()
 	}
 }
 
 /// Item keys derived from one entropy.
-pub struct FixedEntropy(pub Vec<u8>);
+pub struct FixedEntropy(RootEntropy);
+
+impl FixedEntropy {
+	/// Derives every key from `entropy`.
+	pub fn new(entropy: impl Into<Vec<u8>>) -> Self {
+		Self(RootEntropy::new(entropy))
+	}
+}
 
 impl ItemKeyDeriver for FixedEntropy {
 	fn derive_item_keys(&self, slots: &[ItemSlot]) -> Result<Vec<ItemKey>, AuthorityError> {
-		item_keys_from_entropy(&self.0, slots)
+		self.0
+			.item_keys(slots)
 			.map_err(|error| AuthorityError::Unavailable { reason: error.to_string() })
 	}
 }
 
 impl ItemSecrets for FixedEntropy {
 	fn derive_item_secrets(&self, slots: &[ItemSlot]) -> Result<Vec<ItemSecret>, AuthorityError> {
-		item_secrets_from_entropy(&self.0, slots)
+		self.0
+			.item_secrets(slots)
 			.map_err(|error| AuthorityError::Unavailable { reason: error.to_string() })
 	}
 }
 
 impl ItemSigner for FixedEntropy {
 	fn item_signer(&self, slot: ItemSlot) -> Result<Sr25519Signer, AuthorityError> {
-		item_signer_from_entropy(&self.0, slot)
+		self.0
+			.item_signer(slot)
 			.map_err(|error| AuthorityError::Unavailable { reason: error.to_string() })
 	}
 }
@@ -125,8 +206,14 @@ const SENDER_ENTROPY: [u8; 16] = [0x77; 16];
 pub fn imported_test_key(index: u32) -> ImportedItemKey {
 	let slot =
 		ItemSlot { purse: PurseId(0), installation: TEST_INSTALLATION, index: ItemIndex(index) };
-	let secret = item_secrets_from_entropy(&SENDER_ENTROPY, &[slot]).unwrap().remove(0);
+	let sender = RootEntropy::new(SENDER_ENTROPY);
+	let secret = sender.item_secrets(&[slot]).unwrap().remove(0);
 	ImportedItemKey::from_secret(secret).expect("a derived secret is valid")
+}
+
+/// `key` as a cheque item that carries no hint.
+pub fn unhinted_item(key: ImportedItemKey) -> ImportedItem {
+	ImportedItem { key, revoke_hint: None }
 }
 
 /// Records `key` at `index` of purse 0 under [`TEST_INSTALLATION`], as an
@@ -150,9 +237,7 @@ pub fn allocate_held_items(ledger: &NftLedger, purse: PurseId, count: u32) -> Ve
 	let holdings = keys
 		.iter()
 		.enumerate()
-		.map(|(index, key)| {
-			(*key, Some(HeldItem { collection: 1, item: 1, instance: 100 + index as u64 }))
-		})
+		.map(|(index, key)| (*key, Some(unmoved_holding(100 + index as u64))))
 		.collect();
 	block_on(ledger.record_holdings(holdings)).expect("holdings are recorded");
 	keys
@@ -161,7 +246,8 @@ pub fn allocate_held_items(ledger: &NftLedger, purse: PurseId, count: u32) -> Ve
 /// The params of every registered transfer, in registration order.
 pub fn stored_transfer_params(db: &Db) -> Vec<TransferParams> {
 	let stored = |conn: &rusqlite::Connection| {
-		let mut statement = conn.prepare("SELECT policy_params FROM durable_tx ORDER BY id")?;
+		let mut statement =
+			conn.prepare("SELECT policy_params FROM durable_tx WHERE domain = 'nft' ORDER BY id")?;
 		let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
 		Ok(rows.collect::<Result<Vec<_>, _>>()?)
 	};
@@ -191,4 +277,21 @@ fn update_transfer(db: &Db, id: DurableTxId, statement: &'static str) {
 		Ok(())
 	});
 	block_on(written).expect("status is written");
+}
+
+/// A holding of `instance` in collection 1, item 1, with every fee-less
+/// move left.
+pub fn unmoved_holding(instance: u64) -> TrackedHolding {
+	TrackedHolding { item: HeldItem { collection: 1, item: 1, instance }, state_nonce: 0, moves: 0 }
+}
+
+/// The hint a cheque carries for a key holding the Scarcity `instance` at
+/// `state_nonce`.
+pub fn scarcity_revoke_hint(instance: u64, state_nonce: u64) -> RevokeDetectionHint {
+	RevokeDetectionHint::from(InstanceRevision { instance, state_nonce })
+}
+
+/// [`unmoved_holding`] of an NFT that used `moves` fee-less moves.
+pub fn holding_after_moves(instance: u64, moves: u16) -> TrackedHolding {
+	TrackedHolding { moves, ..unmoved_holding(instance) }
 }

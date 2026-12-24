@@ -7,14 +7,20 @@ import UIKitExt
 final class MockNavigationRouter: ProductsNavigationRouting {
     var openedURL: URL?
     var navigatedPage: ProductPage?
+    var openedNotificationSettings = false
     var errorToThrow: Error?
 
     func setPresentationView(_: ControllerBackedProtocol) {}
 
     var isReady: Bool { false }
 
-    @discardableResult
-    func present(view _: ControllerBackedProtocol) -> Bool { false }
+    func present(
+        view _: ControllerBackedProtocol,
+        onDrop: @escaping @MainActor () -> Void
+    ) -> ProductPresentationCancellation {
+        onDrop()
+        return .none
+    }
 
     func navigateTo(destination: ProductPage) async throws {
         if let error = errorToThrow { throw error }
@@ -24,5 +30,10 @@ final class MockNavigationRouter: ProductsNavigationRouting {
     func openExternalURL(_ url: URL) async throws {
         if let error = errorToThrow { throw error }
         openedURL = url
+    }
+
+    func openNotificationSettings() async throws {
+        if let error = errorToThrow { throw error }
+        openedNotificationSettings = true
     }
 }

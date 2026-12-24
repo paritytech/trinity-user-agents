@@ -20,8 +20,7 @@ extension DotNsResolverError: @retroactive ErrorContentConvertible {
 extension DotNsContractError: @retroactive ErrorContentConvertible {
     public func toErrorContent() -> ErrorContent {
         switch self {
-        case .contentHashNotFound,
-             .tldNotFound:
+        case .contentHashNotFound:
             .productLoadNotFound
         case .contentHashTooShort,
              .unsupportedEip1577Prefix:

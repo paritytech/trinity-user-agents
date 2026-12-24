@@ -12,7 +12,6 @@
 /bindings @valentunn
 /tools/car-parser @valentunn
 /tools/ipfs @valentunn
-/tools/auth @mikyar
 /tools/backup @mikyar @valentunn
 /tools/integrity @mikyar
 /tools/remoteconfig @mikyar @valentunn
@@ -24,15 +23,12 @@
 /feature/statement-store @valentunn
 /feature/videogame @valentunn
 /feature/balances @valentunn @mikyar
-/feature/cross-chain-transfers @valentunn
 /feature/backup @valentunn @mikyar
 /feature/sso @valentunn
 /feature/tokens @valentunn @mikyar
 /feature/transactions @valentunn @mikyar
 /feature/usernames @mikyar @valentunn
 /feature/wallet @mikyar @valentunn
-/feature/xcm @valentunn
-/feature/swap @valentunn
 /feature/account @valentunn @mikyar
 /feature/transfers @valentunn
 /feature/dotns @valentunn
@@ -45,3 +41,4 @@
 /feature/transaction-storage @valentunn
 /feature/connection-status @valentunn @subhannaeem
 /feature/device-sync @valentunn
+/feature/app-update @pgherveou

@@ -35,7 +35,3 @@ data class Username private constructor(
         }
     }
 }
-
-fun Username.encoded(): ByteArray {
-    return getDisplayUsername().encodeToByteArray()
-}

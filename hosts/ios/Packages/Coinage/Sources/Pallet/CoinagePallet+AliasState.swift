@@ -1,8 +1,10 @@
 import SubstrateSdk
 
 extension CoinagePallet {
-    enum AliasState: Decodable, Equatable {
-        case locked(LockInfo)
+    /// `Locked` carries `LockInfo { reason, until }` on chain; nothing here reads it, so it is skipped
+    /// rather than modelled, which also keeps a payload change from turning every lock into a decode failure.
+    enum AliasState: Decodable, Equatable, Sendable {
+        case locked
         case unloaded
 
         init(from decoder: Decoder) throws {
@@ -12,8 +14,7 @@ extension CoinagePallet {
 
             switch state {
             case "Locked":
-                let lockInfo = try container.decode(LockInfo.self)
-                self = .locked(lockInfo)
+                self = .locked
             case "Unloaded":
                 self = .unloaded
             default:
@@ -23,10 +24,5 @@ extension CoinagePallet {
                 )
             }
         }
-    }
-
-    struct LockInfo: Decodable, Equatable {
-        @StringCodable var retries: UInt8
-        @StringCodable var until: UInt64
     }
 }

@@ -4,13 +4,13 @@ import Testing
 
 @testable import polkadot_app
 
-/// The renderer holds the meshes, the studio and the compiled pipeline: the same for every coin on
-/// every screen, and none of it changes while the app runs. Building it took the best part of a
-/// second with the main thread held, which was the whole of the pause on opening the view.
+/// Holders of the renderer share one instance, and it is freed when the last of them lets go. The
+/// loader keeps no reference of its own, so these check the sharing while someone holds it and the
+/// freeing once nobody does.
 @Suite("Coin renderer loader", .serialized)
 struct CoinageRendererLoaderTests {
-    /// The process-wide one, deliberately: these check that it hands everybody the same renderer,
-    /// which a fresh instance per test could not show.
+    /// The shared one, deliberately: these check that everyone who holds a renderer from it gets
+    /// the same instance, which a fresh instance per test could not show.
     private var loader: CoinageRendererLoader { .shared }
 
     @Test("Asking for the renderer does not make the caller wait for it")
@@ -73,5 +73,29 @@ struct CoinageRendererLoaderTests {
         // A view and a pipeline that disagree here fail validation at the draw call, with nothing
         // before it to say why.
         #expect(loader.sampleCount(for: device) == renderer?.sampleCount)
+    }
+
+    @Test("A renderer nobody holds is freed, and the next caller gets a new one")
+    func unheldRendererIsFreedAndRebuilt() async {
+        let ownLoader = CoinageRendererLoader()
+        weak var released: CoinageMetalRenderer?
+        do {
+            let renderer: CoinageMetalRenderer? = await withCheckedContinuation { continuation in
+                ownLoader.load { continuation.resume(returning: $0) }
+            }
+            released = renderer
+        }
+
+        // The delivery runs on the main queue and holds the renderer until it returns. This hop is
+        // queued after it, so once it resumes the delivery has finished.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(released == nil)
+
+        let rebuilt: CoinageMetalRenderer? = await withCheckedContinuation { continuation in
+            ownLoader.load { continuation.resume(returning: $0) }
+        }
+        #expect(rebuilt != nil)
     }
 }

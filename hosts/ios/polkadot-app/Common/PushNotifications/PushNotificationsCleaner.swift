@@ -2,12 +2,15 @@ import Foundation
 import UserNotifications
 import Operation_iOS
 import StructuredConcurrency
+import SubstrateSdk
 
 protocol PushNotificationsCleaning: AnyObject {
     func cleanNotifications(
         for chatId: Chat.Id,
         messageIds: [Chat.MessageId]
     ) async throws
+
+    func cleanNotifications(from accountIds: Set<AccountId>) async
 }
 
 final class PushNotificationsCleaner {
@@ -67,5 +70,46 @@ extension PushNotificationsCleaner: PushNotificationsCleaning {
             return
         }
         notificationService.removeDeliveredNotifications(withIdentifiers: notificationIdentifiers)
+    }
+
+    func cleanNotifications(from accountIds: Set<AccountId>) async {
+        let requests = await notificationService.deliveredNotifications().map(\.request)
+        let identifiers = requests.identifiers(from: accountIds)
+
+        guard !identifiers.isEmpty else {
+            return
+        }
+        notificationService.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+}
+
+extension [UNNotificationRequest] {
+    func identifiers(from accountIds: Set<AccountId>) -> [String] {
+        filter { request in
+            guard let accountId = request.content.userInfo[PushNotificationKeys.accountId] as? AccountId else {
+                return false
+            }
+            return accountIds.contains(accountId)
+        }
+        .map(\.identifier)
+    }
+}
+
+extension PushNotificationsCleaner {
+    convenience init(
+        storageFacade: StorageFacadeProtocol,
+        notificationService: UserNotificationServicing = UserNotificationService.shared
+    ) {
+        self.init(
+            notificationService: notificationService,
+            contactRepository: AnyDataProviderRepository(
+                storageFacade.createRepository(
+                    filter: nil,
+                    sortDescriptors: [],
+                    mapper: AnyCoreDataMapper(ChatContactMapper())
+                )
+            ),
+            messageDecoder: ChatPushMessageCoder(encryptionManager: ChatEncryptionManager())
+        )
     }
 }

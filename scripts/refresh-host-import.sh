@@ -198,7 +198,25 @@ cmd_refresh() {
   # which the deletion filter does not see and --name-only lists by its new
   # path alone, so the old path is neither removed nor accounted for and reads
   # as upstream work that was dropped.
-  git diff --no-renames --binary --diff-filter=d "$base_tree" HEAD -- "hosts/${host}" > "$patch"
+  #
+  # A file this repository changed and the source has since deleted is left
+  # out too. git apply has no file to merge the change into, rejects it with
+  # "does not exist in index", and discards every other adaptation with it.
+  # Those files stay deleted, as the source has them, and are listed below so
+  # each change can be carried into whatever replaced the file, or dropped.
+  local removed_list
+  removed_list="$(scratch)"
+  local path
+  while IFS= read -r -d '' path; do
+    if ! git cat-file -e "${target}:${path#"hosts/${host}/"}" 2>/dev/null; then
+      printf '%s\0' "$path" >> "$removed_list"
+    fi
+  done < <(git diff --no-renames -z --name-only --diff-filter=M "$base_tree" HEAD -- "hosts/${host}")
+  local pathspecs=("hosts/${host}")
+  while IFS= read -r -d '' path; do
+    pathspecs+=(":(exclude,literal)${path}")
+  done < "$removed_list"
+  git diff --no-renames --binary --diff-filter=d "$base_tree" HEAD -- "${pathspecs[@]}" > "$patch"
   git diff --no-renames -z --name-only --diff-filter=D "$base_tree" HEAD -- "hosts/${host}" > "$deleted_list"
   local adapted_list
   adapted_list="$(scratch)"
@@ -262,6 +280,12 @@ cmd_refresh() {
   done < "$deleted_list"
   if [ "$resurrected" -ne 0 ]; then
     die "${resurrected} path(s) this repository deleted are back in the index. Recover with: git reset --hard HEAD"
+  fi
+
+  if [ -s "$removed_list" ]; then
+    echo
+    note "the source deleted $(tr -cd '\0' < "$removed_list" | wc -c | tr -d ' ') file(s) this repository changed; they stay deleted, and each change must be carried into what replaced the file or dropped:"
+    tr '\0' '\n' < "$removed_list" | sed 's/^/      /'
   fi
 
   manifest_set_ref "$host" "$target"

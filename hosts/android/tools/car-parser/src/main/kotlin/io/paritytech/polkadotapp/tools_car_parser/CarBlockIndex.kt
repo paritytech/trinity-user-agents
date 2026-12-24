@@ -51,7 +51,7 @@ internal class CarBlockIndex(
 
     override fun close() = file.close()
 
-    private class RegionInputStream(
+    internal class RegionInputStream(
         private val file: RandomAccessFile,
         private val start: Long,
         private val length: Int

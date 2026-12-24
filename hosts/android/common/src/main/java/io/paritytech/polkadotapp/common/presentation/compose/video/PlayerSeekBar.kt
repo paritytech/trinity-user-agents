@@ -11,7 +11,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.common.listen
@@ -43,7 +42,7 @@ fun PlayerSeekBar(
                 modifier = Modifier
                     .size(24.dp)
                     .clip(PolkadotTheme.shapes.full)
-                    .background(Color.White)
+                    .background(PolkadotTheme.colors.fg.primary)
             )
         },
         track = { sliderState ->
@@ -57,7 +56,8 @@ fun PlayerSeekBar(
 
 @Composable
 private fun rememberPlayerPositionState(player: Player): PlayerProgressState {
-    val state = remember { PlayerProgressState(player) }
+    val scope = rememberCoroutineScope()
+    val state = remember { PlayerProgressState(player, scope) }
     LaunchedEffect(player) {
         state.observe()
     }
@@ -72,7 +72,10 @@ private fun rememberPlayerPositionState(player: Player): PlayerProgressState {
     return state
 }
 
-private class PlayerProgressState(private val player: Player) {
+private class PlayerProgressState(
+    private val player: Player,
+    private val scope: CoroutineScope
+) {
     private var positionUpdateJob: Job? = null
     var currentPosition by mutableLongStateOf(player.currentPosition.coerceAtLeast(0))
     var totalDuration by mutableLongStateOf(player.duration.coerceAtLeast(1L))
@@ -128,10 +131,10 @@ private class PlayerProgressState(private val player: Player) {
     }
 
     private fun startPositionUpdateJob() {
-        positionUpdateJob = CoroutineScope(Dispatchers.Main).launch {
+        positionUpdateJob?.cancel()
+        positionUpdateJob = scope.launch {
             while (isActive) {
-                updatePosition()
-                delay(500)
+                withFrameMillis { updatePosition() }
             }
         }
     }

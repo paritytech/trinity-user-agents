@@ -7,6 +7,8 @@ typealias InitialValueProducer<T> = suspend () -> T
 interface Preferences {
     fun contains(field: String): Boolean
 
+    fun fieldsStartingWith(prefix: String): List<String>
+
     fun putString(
         field: String,
         value: String?,

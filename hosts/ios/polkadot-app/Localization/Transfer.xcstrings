@@ -18,7 +18,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "In this payment you are using funds that have not yet been fully processed by the privacy system."
+            "value": "This payment uses funds the privacy system hasn't finished processing yet."
           }
         }
       }
@@ -29,7 +29,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Send %@ anyway"
+            "value": "Send %@ Anyway"
           }
         }
       }

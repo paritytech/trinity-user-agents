@@ -10,14 +10,9 @@ protocol ChatEngineFactoryProtocol {
 
 final class ChatEngineFactory: ChatEngineFactoryProtocol {
     let flowState: ChatFlowState
-    let tldProvider: DotNsTldProviding
 
-    init(
-        flowState: ChatFlowState,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
-    ) {
+    init(flowState: ChatFlowState) {
         self.flowState = flowState
-        self.tldProvider = tldProvider
     }
 
     func createChatEngine(for model: Chat.Id) throws -> any ChatEngineProtocol {
@@ -43,8 +38,12 @@ final class ChatEngineFactory: ChatEngineFactoryProtocol {
         let storageFacade = UserDataStorageFacade.shared
         let leaveChatService = LeaveChatService(
             outboxService: flowState.outboxService,
-            allowanceCleanupService: flowState.allowanceCleanupService,
-            signingConsentStore: ChatSigningConsentStore(storageFacade: storageFacade)
+            removalCleanupService: ChatRemovalCleanupService(
+                allowanceCleanupService: flowState.allowanceCleanupService,
+                signingConsentStore: ChatSigningConsentStore(storageFacade: storageFacade),
+                notificationsCleaner: flowState.notificationsCleaner
+            ),
+            callCoordinator: flowState.callCoordinator
         )
         let blockUserService = BlockUserService(allowanceCleanupService: flowState.allowanceCleanupService)
 
@@ -55,6 +54,7 @@ final class ChatEngineFactory: ChatEngineFactoryProtocol {
                 pushIdFactory: chatIdFactory,
                 deviceEncryptionKeyManager: DeviceEncryptionKeyManager.shared
             ),
+            cancelService: flowState.chatRequestCancelService,
             tokenProvider: APNSTokenProviderFacade.sharedManager,
             storageFacade: storageFacade
         )
@@ -67,7 +67,8 @@ final class ChatEngineFactory: ChatEngineFactoryProtocol {
             chatProvider: ChatContactDataProviderFactory(),
             settings: SettingsManager.shared,
             leaveChatService: leaveChatService,
-            blockUserService: blockUserService
+            blockUserService: blockUserService,
+            seenReceiptService: flowState.seenReceiptService
         )
     }
 }

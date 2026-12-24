@@ -14,6 +14,9 @@ public protocol CoinageBackupRecoveryServicing: Sendable {
     /// not completed.
     func start() async
 
+    /// Waits for the pass to unwind; a cut-short pass publishes no completion, so the next `start()` runs again.
+    func stop() async
+
     /// Another look, `deepSearchBatchCount` batches past every previous installation's cursor.
     func deepSearch() async
 
@@ -77,6 +80,13 @@ actor CoinageBackupRecoveryService: CoinageBackupRecoveryServicing {
         launchPass = Task { await self.runLaunchPass() }
     }
 
+    func stop() async {
+        let pass = launchPass
+        launchPass = nil
+        pass?.cancel()
+        await pass?.value
+    }
+
     func runLaunchPass() async {
         await recoverNewInstallations()
     }
@@ -134,6 +144,7 @@ private extension CoinageBackupRecoveryService {
 private extension CoinageBackupRecoveryService {
     func recoverNewInstallations() async {
         let discovery = await discoverRegisteredInstallations()
+        guard !Task.isCancelled else { return }
 
         let previous = await previousInstallations()
         let pending = previous.filter { !$0.initialScanCompleted }
@@ -154,6 +165,11 @@ private extension CoinageBackupRecoveryService {
             var recovered: [RecoveredAssets] = []
             for installation in pending {
                 await recovered.append(initialScan(installation))
+                // Announced as syncing already, so a cut-short pass reports what it is: not a reading.
+                guard !Task.isCancelled else {
+                    progress.send(.initial(.failed))
+                    return
+                }
             }
             logger?.info("Recovery finished: \(recovered.describe()) across \(pending.count) installation(s)")
 
@@ -249,6 +265,12 @@ private extension CoinageBackupRecoveryService {
         let found: Int
     }
 
+    /// One scanned batch: the assets it saved, and how many keys were in use, which decides whether it is empty.
+    struct ScannedBatch {
+        let found: Int
+        let used: Int
+    }
+
     /// A failed scan counts nothing and leaves the installation for the next launch to finish.
     struct RecoveredAssets {
         let coins: Result<Int, Error>
@@ -280,13 +302,13 @@ private extension CoinageBackupRecoveryService {
         limit: ScanLimit
     ) async -> Result<Int, Error> {
         let scanned = await gapScan(from: startIndex, limit: limit) { [scanner, assetStore] batchStart in
-            let coins = try await scanner.scanCoins(
+            let batch = try await scanner.scanCoins(
                 installation: installation,
                 startIndex: batchStart,
                 count: Config.batchSize
             )
-            try await assetStore.saveNew(coins: coins)
-            return coins.count
+            try await assetStore.saveNew(coins: batch.coins)
+            return ScannedBatch(found: batch.coins.count, used: batch.usedCount)
         }
         return await scanned
             .mapError { error in
@@ -313,7 +335,7 @@ private extension CoinageBackupRecoveryService {
                 count: Config.batchSize
             )
             try await assetStore.saveNew(vouchers: vouchers)
-            return vouchers.count
+            return ScannedBatch(found: vouchers.count, used: vouchers.count)
         }
         return await scanned
             .mapError { error in
@@ -331,7 +353,7 @@ private extension CoinageBackupRecoveryService {
     func gapScan(
         from startIndex: DerivationIndex,
         limit: ScanLimit,
-        scanBatch: (_ batchStart: DerivationIndex) async throws -> Int
+        scanBatch: (_ batchStart: DerivationIndex) async throws -> ScannedBatch
     ) async -> Result<GapScanResult, Error> {
         var nextIndex = startIndex
         var batches = 0
@@ -339,15 +361,15 @@ private extension CoinageBackupRecoveryService {
         var found = 0
 
         while !limit.isReached(batches: batches, emptyBatchesInARow: emptyBatchesInARow) {
-            let foundInBatch: Int
+            let batch: ScannedBatch
             do {
-                foundInBatch = try await scanBatch(nextIndex)
+                batch = try await scanBatch(nextIndex)
             } catch {
                 return .failure(error)
             }
 
-            found += foundInBatch
-            emptyBatchesInARow = foundInBatch > 0 ? 0 : emptyBatchesInARow + 1
+            found += batch.found
+            emptyBatchesInARow = batch.used > 0 ? 0 : emptyBatchesInARow + 1
             batches += 1
             nextIndex += Config.batchSize
         }

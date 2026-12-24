@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain
 
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -15,6 +16,7 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.DeviceSy
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.LocalSyncTrigger
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.SyncEntityApplier
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.SyncEntityCollector
+import io.paritytech.polkadotapp.feature_device_sync_impl.domain.fileTransfer.SyncFileTransfer
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.session.DevicesSessionManager
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.session.OwnDeviceSession
 import io.paritytech.polkadotapp.feature_sso_api.domain.OwnDevicesJournal
@@ -39,9 +41,11 @@ class RealDeviceSyncCoordinator @Inject constructor(
     private val knownChains: KnownChains,
     private val ownDevicesJournal: OwnDevicesJournal,
     private val syncUpdateIdProvider: SyncUpdateIdProvider,
-    private val collector: SyncEntityCollector,
+    private val collectors: List<@JvmSuppressWildcards SyncEntityCollector>,
     private val applier: SyncEntityApplier,
     private val localSyncTrigger: LocalSyncTrigger,
+    private val fileTransferFactory: SyncFileTransfer.Factory,
+    private val databaseWriteLock: DatabaseWriteLock,
     dispatchers: CoroutineDispatchers,
 ) : DeviceSyncCoordinator, CoroutineScope {
     override val coroutineContext = dispatchers.io + SupervisorJob()
@@ -71,9 +75,11 @@ class RealDeviceSyncCoordinator @Inject constructor(
                 peerChannelFactory = peerChannelFactory,
                 ownDevicesJournal = ownDevicesJournal,
                 updateIdProvider = syncUpdateIdProvider,
-                collector = collector,
+                collectors = collectors,
                 applier = applier,
                 localSyncTrigger = localSyncTrigger,
+                fileTransferFactory = fileTransferFactory,
+                databaseWriteLock = databaseWriteLock,
                 scope = engineScope,
             )
             engine.start()

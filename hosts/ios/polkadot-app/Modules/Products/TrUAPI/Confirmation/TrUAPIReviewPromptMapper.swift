@@ -16,17 +16,17 @@ struct TrUAPIAllowanceRequest: Equatable {
 }
 
 /// Maps rust-core prompt reviews into the request models of the existing
-/// native prompt surfaces (permission, create-proof, allowance, sign-vrf)
-/// and the statement-sign prompt.
+/// native prompt surfaces (permission, create-proof, allowance) and the
+/// statement-sign prompt.
 protocol TrUAPIReviewPromptMapping: Sendable {
     func makePermissionRequest(from review: IdentityDisclosureReview) -> TrUAPIPermissionRequest
     func makePermissionRequest(from review: AccountAccessReview) -> TrUAPIPermissionRequest
     func makeActionRequest(from review: ProductSubtreeReview) -> TrUAPIActionConfirmationRequest
     func makeActionRequest(from review: NftPurseDrainReview) -> TrUAPIActionConfirmationRequest
+    func makeActionRequest(from review: HonourReview) -> TrUAPIActionConfirmationRequest
     func makePermissionRequest(from review: AccountAliasReview) -> TrUAPIPermissionRequest
     func makeCreateProofRequest(from review: CreateProofReview) throws -> CreateProofConfirmationRequest
     func makeAllowanceRequest(from review: ResourceAllocationReview) throws -> TrUAPIAllowanceRequest
-    func makeSignVrfRequest(from review: SignVrfReview) throws -> SignVrfConfirmationRequest
     func makeStatementSignRequest(
         from review: StatementStoreProductSignReview
     ) -> StatementSignConfirmationRequest
@@ -73,6 +73,16 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
         )
     }
 
+    func makeActionRequest(from review: HonourReview) -> TrUAPIActionConfirmationRequest {
+        let subject =
+            switch review.subject {
+            case let .dotNs(name): name.rawValue
+            case let .tag(tag): "#\(tag)"
+            case let .item(scope, id): "\(scope.rawValue)/\(id)"
+            }
+        return .honour(productId: review.callingProductId, subject: subject, action: review.action, sheet: review.sheet)
+    }
+
     /// An alias is derived within the context product's ring, so it is presented
     /// as the calling product requesting access to that product's account.
     func makePermissionRequest(from review: AccountAliasReview) -> TrUAPIPermissionRequest {
@@ -102,17 +112,6 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
         )
     }
 
-    func makeSignVrfRequest(from review: SignVrfReview) throws -> SignVrfConfirmationRequest {
-        try SignVrfConfirmationRequest(
-            callingProductId: review.callingProductId,
-            payload: SignVrfPayload(
-                account: review.request.account.toAppAccount(),
-                transcriptLabel: review.request.transcriptLabel,
-                items: review.request.items.map(makeTranscriptItem)
-            )
-        )
-    }
-
     func makeStatementSignRequest(
         from review: StatementStoreProductSignReview
     ) -> StatementSignConfirmationRequest {
@@ -137,11 +136,5 @@ private extension TrUAPIReviewPromptMapper {
         case .autoSigning:
             .autoSigning
         }
-    }
-
-    func makeTranscriptItem(
-        from item: TrUAPIHostVrfTranscriptItem
-    ) -> KeyDerivation.VrfTranscriptItem {
-        KeyDerivation.VrfTranscriptItem(label: item.label, value: item.value)
     }
 }

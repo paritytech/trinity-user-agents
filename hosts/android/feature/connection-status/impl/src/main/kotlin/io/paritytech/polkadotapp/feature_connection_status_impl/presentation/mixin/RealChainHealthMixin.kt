@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_connection_status_impl.presentation.mix
 import io.paritytech.polkadotapp.feature_connection_status_impl.presentation.mixin.mapper.statementStoreIndicator
 import io.paritytech.polkadotapp.feature_connection_status_impl.presentation.mixin.mapper.toIndicator
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.StatementStorePeer
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivity
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -38,7 +39,7 @@ internal class RealChainHealthMixin(
     override val model: StateFlow<ChainHealthIndicatorsModel> = appLifecycleObserver.subscribeIsForeground()
         .flatMapLatest { inForeground ->
             if (inForeground) {
-                combine(monitor.observeChainsHealth(), peer.observeAnswered(), ::Reading)
+                combine(monitor.observeChainsHealth(), peer.observeActivity(), ::Reading)
             } else {
                 emptyFlow()
             }
@@ -50,7 +51,7 @@ internal class RealChainHealthMixin(
         val chains = healths.map { health -> toItem(health, previous) }
         val store = ChainHealthItemModel(
             row = IndicatorRow.StatementStore,
-            indicator = healths.firstOrNull { it.chainId == peer.chainId }.statementStoreIndicator(answered),
+            indicator = healths.firstOrNull { it.chainId == peer.chainId }.statementStoreIndicator(activity),
         )
 
         return ChainHealthIndicatorsModel((chains + store).toImmutableList())
@@ -70,7 +71,11 @@ internal class RealChainHealthMixin(
 
     private fun ChainHealthIndicator.isProduction(): Boolean = when (this) {
         is ChainHealthIndicator.Healthy, is ChainHealthIndicator.Production, ChainHealthIndicator.Outage -> true
-        ChainHealthIndicator.Connecting, ChainHealthIndicator.Disconnected, ChainHealthIndicator.Offline -> false
+        ChainHealthIndicator.Connecting,
+        ChainHealthIndicator.Disconnected,
+        ChainHealthIndicator.Offline,
+        ChainHealthIndicator.Unavailable,
+        -> false
     }
 
     private fun rowFor(chainId: ChainId): IndicatorRow = when (chainId) {
@@ -79,7 +84,7 @@ internal class RealChainHealthMixin(
         else -> IndicatorRow.People
     }
 
-    private data class Reading(val healths: List<ChainHealth>, val answered: Boolean)
+    private data class Reading(val healths: List<ChainHealth>, val activity: StatementStoreActivity)
 
     private companion object {
         val EMPTY_MODEL = ChainHealthIndicatorsModel(persistentListOf())

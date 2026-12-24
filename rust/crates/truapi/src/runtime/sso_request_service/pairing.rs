@@ -60,7 +60,7 @@ const PAIRING_QUERY_TIMEOUT_TICKS: u8 = 10;
 
 // Bound silent handshakes, including storage and RPC setup before the first answer.
 #[cfg(not(test))]
-const PAIRING_DEADLINE: Duration = Duration::from_secs(300);
+const PAIRING_DEADLINE: Duration = Duration::from_mins(5);
 #[cfg(test)]
 const PAIRING_DEADLINE: Duration = Duration::from_millis(200);
 
@@ -254,7 +254,7 @@ impl<'a> SsoPairingFlow<'a> {
 			root_entropy_source: Some(response.success.root_entropy_source),
 			identity_account_id: Some(response.success.identity_account_id),
 			identity_chat_private_key: Some(response.success.identity_chat_private_key),
-			device_enc_public_key: Some(response.success.device_enc_pub_key),
+			peer_device_enc_public_key: Some(response.success.device_enc_pub_key),
 			lite_username: None,
 			full_username: None,
 		};
@@ -283,6 +283,9 @@ impl<'a> SsoPairingFlow<'a> {
 			self.host.discard_login_session().await;
 			return Ok(SsoPairingOutcome::Cancelled);
 		}
+		self.host.record_unscoped_storage_owner(&session).await;
+		self.host.record_paired_session_times(&session).await;
+		self.host.discard_committed_pairing_keys().await;
 		Ok(SsoPairingOutcome::Success)
 	}
 }

@@ -5,6 +5,6 @@ import io.paritytech.polkadotapp.common.presentation.ui.errors.PresentationThrow
 import io.paritytech.polkadotapp.common.presentation.ui.errors.StringResPresentationError
 import io.paritytech.polkadotapp.common.R as RCommon
 
-class AuthenticationFailedPresentationError(cause: Throwable) :
+class PasskeyCheckFailedPresentationError(cause: Throwable) :
     PresentationThrowable(cause),
-    PresentationError by StringResPresentationError(RCommon.string.backup_error_authentication_failed)
+    PresentationError by StringResPresentationError(RCommon.string.settings_backup_passkey_check_failed)

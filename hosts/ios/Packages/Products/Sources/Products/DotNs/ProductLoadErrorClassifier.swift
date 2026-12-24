@@ -8,8 +8,7 @@ struct ProductLoadErrorClassifier: RetryErrorClassifying {
 
     func isRetryable(_ error: Error) -> Bool {
         switch error {
-        case is BackgroundExecutionExpiredError,
-             is ProductUpdateFetchError:
+        case is BackgroundExecutionExpiredError:
             true
         case let contractError as DotNsContractError:
             Self.isRetryable(contractError)

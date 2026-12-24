@@ -1,10 +1,11 @@
-import struct TrUAPIHost.ProductId
+import TrUAPIHost
 import Foundation
 
 protocol TrUAPILocalStoring: AnyObject, Sendable {
     func read(key: String) throws -> Data?
     func write(key: String, value: Data) throws
     func clear(key: String) throws
+    func keys(prefix: String) throws -> [String]
 }
 
 /// UserDefaults-backed KV store for the TrUAPI core; values are stored as
@@ -34,8 +35,8 @@ final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
     }
 
     /// Reads go to the product the core named as the key's owner, which is
-    /// another product on a granted foreign read. Writes and clears stay in
-    /// `productId`'s store.
+    /// another product on a granted foreign read. Writes, clears and key
+    /// listings stay in `productId`'s store.
     static func createProductLocalStorage(
         productId: ProductId,
         defaults: UserDefaults = .standard
@@ -43,7 +44,7 @@ final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
         let ownPrefix = "\(productKeyPrefix).\(productId)"
         let ownId = productId
         return TrUAPILocalStorage(keyPrefix: ownPrefix, defaults: defaults) { key in
-            guard let owner = ProductStorageKey.owner(of: key), owner != ownId else { return ownPrefix }
+            guard let owner = productStorageKeyOwner(key: key), owner != ownId else { return ownPrefix }
             return "\(productKeyPrefix).\(owner)"
         }
     }
@@ -65,34 +66,17 @@ final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
     func clear(key: String) throws {
         defaults.removeObject(forKey: storageKey(key))
     }
+
+    func keys(prefix: String) throws -> [String] {
+        let storePrefix = storageKey("")
+        return defaults.dictionaryRepresentation().keys
+            .filter { $0.hasPrefix(storePrefix + prefix) }
+            .map { String($0.dropFirst(storePrefix.count)) }
+    }
 }
 
 private extension TrUAPILocalStorage {
     func storageKey(_ key: String) -> String {
         "\(keyPrefix).\(key)"
-    }
-}
-
-/// Mirrors `ProductStorageKey::decode` in truapi:
-/// `truapi:product-storage:v1:<byte length>:<product id>:<key>`.
-enum ProductStorageKey {
-    private static let prefix = "truapi:product-storage:v1:"
-
-    /// The owning product id, or nil when `key` has any other shape.
-    static func owner(of key: String) -> ProductId? {
-        guard key.hasPrefix(prefix) else { return nil }
-        let rest = key.utf8.dropFirst(prefix.utf8.count)
-        guard let colon = rest.firstIndex(of: UInt8(ascii: ":")),
-              let lengthText = String(bytes: rest[..<colon], encoding: .utf8),
-              let length = Int(lengthText),
-              length > 0
-        else { return nil }
-        let start = rest.index(after: colon)
-        guard let end = rest.index(start, offsetBy: length, limitedBy: rest.endIndex),
-              end < rest.endIndex,
-              rest[end] == UInt8(ascii: ":"),
-              let input = String(bytes: rest[start ..< end], encoding: .utf8)
-        else { return nil }
-        return try? ProductId(input)
     }
 }

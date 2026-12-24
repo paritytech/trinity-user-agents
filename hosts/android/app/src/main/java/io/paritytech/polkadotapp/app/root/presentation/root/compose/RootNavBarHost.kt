@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import io.paritytech.polkadotapp.app.root.presentation.root.DockletCatchStrip
 import io.paritytech.polkadotapp.app.root.presentation.root.DockletInput
 import io.paritytech.polkadotapp.app.root.presentation.root.RootNavBarViewModel
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthIndicatorsModel
@@ -21,6 +22,7 @@ fun RootNavBarHost(
     chainsHealth: ChainHealthIndicatorsModel,
     dockletInputs: Flow<DockletInput>,
     backdropSource: View,
+    onDockletCatchStrip: (DockletCatchStrip?) -> Unit,
 ) {
     val viewModel: RootNavBarViewModel = hiltViewModel()
 
@@ -31,6 +33,7 @@ fun RootNavBarHost(
     val openApps by viewModel.openApps.collectAsStateWithLifecycle()
     val tooltipVisible by viewModel.isScannerTooltipVisible.collectAsStateWithLifecycle()
     val dockletTip by viewModel.dockletTip.collectAsStateWithLifecycle()
+    val dockletAutoHideEnabled by viewModel.dockletAutoHideEnabled.collectAsStateWithLifecycle()
 
     RootNavBarOverlay(
         barMode = barMode,
@@ -42,8 +45,10 @@ fun RootNavBarHost(
         scannerTooltipVisible = tooltipVisible,
         openScanPanelRequests = viewModel.scanPanelOpenRequests,
         dockletTip = dockletTip,
+        dockletAutoHideEnabled = dockletAutoHideEnabled,
         dockletInputs = dockletInputs,
         backdropSource = backdropSource,
+        onDockletCatchStrip = onDockletCatchStrip,
         onTabSelected = viewModel::onTabSelected,
         onScannerTooltipDismiss = viewModel::dismissScannerTooltip,
         onDockletHidden = viewModel::onDockletHidden,

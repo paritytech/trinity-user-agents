@@ -9,7 +9,6 @@
 //! defer a transaction for a [`SubmissionPolicy`] to build, and a policy
 //! builds again any failure it accepts to retry.
 
-#[macro_use]
 mod dao;
 mod engine;
 mod ladder;
@@ -18,21 +17,29 @@ mod oracle;
 mod ownership;
 mod policy;
 mod search;
+mod wait_tag_signals;
 
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
-pub use testing::engine_on;
+pub use testing::{
+	FakeChain, GENESIS, ScriptedPolicy, block, block_hash, engine_on, engine_with, extrinsic,
+	live_engine,
+};
 
-pub use dao::{group, group_exists};
+pub use dao::{LIVE_STATUSES, STATUS_COLUMNS, group, group_exists, undecided_entries};
 pub use engine::{
-	DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine, DurableWorkObserver,
-	EmptyRequest, MAX_REBUILD_COOLDOWN, RecoveryError, RegistrationError,
+	DeferredSubmission, DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine,
+	DurableWorkObserver, EmptyRequest, MAX_REBUILD_COOLDOWN, RecoveryError, RegistrationError,
 };
 pub use model::{
-	DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId, DurableTxState,
-	DurableTxStatus, GroupId, HeadKind, PolicyParams, SubmissionPlan, Verdict, VerdictFailureKind,
-	VerdictStatus, Window,
+	DeferredDurableTx, DependencyStatus, DependencyStatusRecord, DomainId, DurableTxEntry,
+	DurableTxFailureKind, DurableTxId, DurableTxState, DurableTxStatus, GroupId, HeadKind,
+	OnDependencyFailure, PolicyParams, SubmissionPlan, TransactionDependency, Verdict,
+	VerdictFailureKind, VerdictStatus, Window,
 };
 pub use oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable};
-pub use policy::{PolicyError, Preparation, SubmissionPolicy};
+pub use policy::{
+	GiveUpReason, PendingSubmissionWaitTag, PolicyError, Preparation, SubmissionPolicy,
+	WaitCondition,
+};

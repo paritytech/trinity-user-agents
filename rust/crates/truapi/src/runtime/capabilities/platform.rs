@@ -1,13 +1,11 @@
 //! Product-facing platform capability adapters.
 
-use std::sync::Arc;
-
 use crate::platform::{ExecutableKind, PermissionAuthorizationStatus};
 use futures::StreamExt;
 use tracing::{instrument, warn};
 use truapi::{
 	CallContext, CallError, Subscription,
-	api::{LocalStorage, Locale, Notifications, Permissions, System, Theme, Worker},
+	api::{LocalStorage, Locale, Notifications, Permissions, System, Theme},
 	latest,
 	versioned::{
 		local_storage::{
@@ -35,18 +33,13 @@ use truapi::{
 			HostNavigateToError, HostNavigateToRequest, HostNavigateToResponse,
 		},
 		theme::{HostThemeSubscribeError, HostThemeSubscribeItem, HostThemeSubscribeRequest},
-		worker::{
-			HostWorkerBeginOperationError, HostWorkerBeginOperationRequest,
-			HostWorkerBeginOperationResponse, HostWorkerEndOperationError,
-			HostWorkerEndOperationRequest, HostWorkerEndOperationResponse,
-		},
 	},
 };
 
 use crate::{
 	host_internal::product_manifest::Granted,
 	host_logic::{
-		dotns::{NavigateDecision, parse_navigate},
+		dotns::{NOTIFICATION_SETTINGS_URL, NavigateDecision, parse_navigate},
 		features::feature_supported,
 	},
 	runtime::{AccountHolder, PERMISSION_DENIED_REASON, ProductRuntimeHost, versioning::version},
@@ -66,21 +59,8 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 				truapi::v01::HostHandshakeError::UnsupportedProtocolVersion,
 			)));
 		}
-		// A worker that agreed the codec can take the core's calls, so a
-		// funding provider's is handed the sessions it serves. Its own calls
-		// are refused while no user session is current, so that waits for one.
 		if self.connection.product.execution_kind == ExecutableKind::Worker {
-			let connection = Arc::downgrade(&self.connection);
-			let mut changes = self.connection.session_state.subscribe();
-			self.connection.services.spawner.spawn(async move {
-				while changes.next().await.is_some() {
-					let Some(connection) = connection.upgrade() else { return };
-					if connection.session_state.current().is_some() {
-						connection.services.funding().connected(&connection.product.product_id);
-						return;
-					}
-				}
-			});
+			self.connection.worker_connected();
 		}
 		Ok(HostHandshakeResponse::V1)
 	}
@@ -93,9 +73,14 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 	) -> Result<HostFeatureSupportedResponse, CallError<HostFeatureSupportedError>> {
 		version(request)
 			.exec(|inner| async move {
-				feature_supported(self.connection.platform.as_ref(), inner)
-					.await
-					.map_err(CallError::Domain)
+				let services = &self.connection.services;
+				feature_supported(
+					self.connection.platform.as_ref(),
+					|version, features| services.draws_materials(version, features),
+					inner,
+				)
+				.await
+				.map_err(CallError::Domain)
 			})
 			.await
 	}
@@ -127,7 +112,7 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 	) -> Result<HostNavigateToResponse, CallError<HostNavigateToError>> {
 		version(request)
 			.exec(|latest::HostNavigateToRequest { url }| async move {
-				let resolved = match parse_navigate(&url) {
+				let resolved = match parse_navigate(&url, self.connection.services.stack()) {
 					NavigateDecision::Reject { reason } => {
 						return Err(CallError::Domain(latest::HostNavigateToError::Unknown {
 							reason,
@@ -141,6 +126,7 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 					NavigateDecision::Localhost { canonical_url, .. } |
 					NavigateDecision::Pocket { canonical_url, .. } |
 					NavigateDecision::PocketCollection { canonical_url, .. } => canonical_url,
+					NavigateDecision::NotificationSettings => NOTIFICATION_SETTINGS_URL.to_owned(),
 					NavigateDecision::External { url } => {
 						let status = self
 							.connection
@@ -257,8 +243,9 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	) -> Result<RemotePermissionResponse, CallError<RemotePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
+				let inner = self.connection.serve(inner)?;
 				let service = self.connection.permissions_service();
-				match service.check_or_prompt_remote(inner).await {
+				match service.check_or_prompt_remote(inner.into_inner()).await {
 					Ok(decision) => Ok(latest::RemotePermissionResponse {
 						granted: decision == PermissionAuthorizationStatus::Authorized,
 					}),
@@ -289,6 +276,7 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 					|| CallError::Domain(latest::HostLocalStorageReadError::AccessNotGranted);
 				let owner = match product {
 					Some(target) => {
+						let target = self.connection.serve(target)?;
 						if !self
 							.connection
 							.holds_cross_product_scope(&target, Granted::Storage)
@@ -296,14 +284,19 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 						{
 							return Err(access_not_granted());
 						}
-						target
+						target.into_inner()
 					},
 					None => self.connection.product_id().clone(),
 				};
 
+				let key = self
+					.connection
+					.product_storage_key(&owner, key)
+					.await
+					.map_err(|err| CallError::Domain(err.into()))?;
 				self.connection
 					.platform
-					.read(self.connection.product_storage_key(&owner, key))
+					.read(key)
 					.await
 					.map(|value| latest::HostLocalStorageReadResponse { value })
 					.map_err(|err| CallError::Domain(err.into()))
@@ -319,8 +312,11 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 	) -> Result<HostLocalStorageWriteResponse, CallError<HostLocalStorageWriteError>> {
 		version(request)
 			.exec(|latest::HostLocalStorageWriteRequest { key, value }| async move {
-				let storage_key =
-					self.connection.product_storage_key(self.connection.product_id(), key);
+				let storage_key = self
+					.connection
+					.product_storage_key(self.connection.product_id(), key)
+					.await
+					.map_err(CallError::Domain)?;
 				self.connection
 					.platform
 					.write(storage_key, value)
@@ -338,11 +334,12 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 	) -> Result<HostLocalStorageClearResponse, CallError<HostLocalStorageClearError>> {
 		version(request)
 			.exec(|latest::HostLocalStorageClearRequest { key }| async move {
-				self.connection
-					.platform
-					.clear(self.connection.product_storage_key(self.connection.product_id(), key))
+				let key = self
+					.connection
+					.product_storage_key(self.connection.product_id(), key)
 					.await
-					.map_err(CallError::Domain)
+					.map_err(CallError::Domain)?;
+				self.connection.platform.clear(key).await.map_err(CallError::Domain)
 			})
 			.await
 	}
@@ -360,72 +357,24 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 				// know whether one reports repeats, and withholding the write instead
 				// would hide it from a host hanging quota or sync off it.
 				let mut delivered: Option<Option<Vec<u8>>> = None;
-				let stream = self
-					.connection
-					.platform
-					.subscribe_storage(
-						self.connection.product_storage_key(self.connection.product_id(), key),
-					)
-					.filter_map(move |item| {
-						let next = match item {
-							Ok(item) if delivered.as_ref() == Some(&item.value) => None,
-							Ok(item) => {
-								delivered = Some(item.value.clone());
-								Some(Ok(item))
-							},
-							Err(error) => {
-								warn!(
-									reason = %error.reason,
-									"local storage subscription platform stream failed"
-								);
-								Some(Err(CallError::HostFailure { reason: error.reason }))
-							},
-						};
-						futures::future::ready(next)
-					});
+				let stream = self.connection.subscribe_own_storage(key).filter_map(move |item| {
+					let next = match item {
+						Ok(item) if delivered.as_ref() == Some(&item.value) => None,
+						Ok(item) => {
+							delivered = Some(item.value.clone());
+							Some(Ok(item))
+						},
+						Err(error) => {
+							warn!(
+								reason = %error.reason,
+								"local storage subscription platform stream failed"
+							);
+							Some(Err(CallError::HostFailure { reason: error.reason }))
+						},
+					};
+					core::future::ready(next)
+				});
 				Subscription::new(stream)
-			})
-			.await
-	}
-}
-
-#[async_trait::async_trait]
-impl<H: AccountHolder> Worker for ProductRuntimeHost<H> {
-	#[instrument(skip_all, fields(runtime.method = "worker.begin_operation"))]
-	async fn begin_operation(
-		&self,
-		_cx: &CallContext,
-		request: HostWorkerBeginOperationRequest,
-	) -> Result<HostWorkerBeginOperationResponse, CallError<HostWorkerBeginOperationError>> {
-		version(request)
-			.exec(|latest::HostWorkerBeginOperationRequest { label }| async move {
-				let response = self
-					.connection
-					.begin_operation_with_host(label.unwrap_or_default())
-					.await
-					.map_err(CallError::Domain)?;
-				self.connection.hold_worker_for_operation(response.id);
-				Ok(response)
-			})
-			.await
-	}
-
-	#[instrument(skip_all, fields(runtime.method = "worker.end_operation"))]
-	async fn end_operation(
-		&self,
-		_cx: &CallContext,
-		request: HostWorkerEndOperationRequest,
-	) -> Result<HostWorkerEndOperationResponse, CallError<HostWorkerEndOperationError>> {
-		version(request)
-			.exec(|latest::HostWorkerEndOperationRequest { id }| async move {
-				let ended =
-					self.connection.platform.end_operation(&self.connection.product, id).await;
-				// The product has declared the operation over, so the core stops
-				// counting it whatever the host made of the call. A host that dropped
-				// the operation and still failed would otherwise leave demand standing
-				// with nothing left able to end it, and a retry releases nothing.
-				self.connection.release_worker_for_operation(id);
-				ended.map_err(CallError::Domain)
 			})
 			.await
 	}
@@ -487,7 +436,7 @@ impl<H: AccountHolder> Notifications for ProductRuntimeHost<H> {
 		request: HostPushNotificationRequest,
 	) -> Result<HostPushNotificationResponse, CallError<HostPushNotificationError>> {
 		version(request)
-			.exec(|inner| async move {
+			.exec(|mut notification| async move {
 				let status = self
 					.connection
 					.permissions_service()
@@ -506,7 +455,14 @@ impl<H: AccountHolder> Notifications for ProductRuntimeHost<H> {
 						reason: format!("notification {reason}"),
 					}));
 				}
-				self.connection.platform.push_notification(inner).await.map_err(|err| {
+				let trusted =
+					self.connection.services.stack().trusts(&self.connection.product.product_id);
+				notification.title = notification
+					.title
+					.filter(|_| trusted)
+					.map(|title| title.trim_matches(is_blank_title_char).to_string())
+					.filter(|title| !title.is_empty());
+				self.connection.platform.push_notification(notification).await.map_err(|err| {
 					CallError::Domain(latest::HostPushNotificationError::Unknown {
 						reason: err.reason,
 					})
@@ -531,4 +487,9 @@ impl<H: AccountHolder> Notifications for ProductRuntimeHost<H> {
 			})
 			.await
 	}
+}
+
+fn is_blank_title_char(character: char) -> bool {
+	character.is_whitespace() ||
+		matches!(character, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}')
 }

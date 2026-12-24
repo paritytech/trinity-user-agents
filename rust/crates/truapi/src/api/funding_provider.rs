@@ -93,7 +93,9 @@ pub trait FundingProvider: Send + Sync {
 	}
 
 	/// Hear whether the user accepted the provider's cancel offer. On
-	/// `Accepted` the provider returns the refund and reports `Failed`; on
+	/// `Accepted` the provider returns the refund: it reports `Refunding` on
+	/// an outbound session, and ends an inbound one with
+	/// `Failed { Refunded }`, the only failure the host takes there. On
 	/// `Declined` it carries on. The worker answers once it has the
 	/// decision.
 	///

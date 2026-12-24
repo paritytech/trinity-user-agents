@@ -19,7 +19,7 @@ struct PocketFaceConformanceTests {
     @Test(arguments: ["devicehood", "candidate"])
     func readsAndDrawsAPublishedFace(_ name: String) throws {
         let face = try parseRendererNodeJson(json: faceText(name))
-        let drawn = try #require(face.toWidgetNode(resolver: WidgetDesignTokenResolver()))
+        let drawn = try #require(face.toWidgetNode())
 
         // Drawn to pixels, not just mapped: a tree can map in full and still
         // reach the screen unpainted or as one flat fill. The surface is bars

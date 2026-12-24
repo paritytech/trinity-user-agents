@@ -29,7 +29,11 @@ use crate::{host_internal::sso_messages::RingVrfError, installation::Installatio
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 pub struct PurseId(pub u32);
 
-uniffi::custom_type!(PurseId, u32, {
+/// [`PurseId`] under the name it has over UniFFI, where the NFT purses' own
+/// `PurseId` takes the plain one.
+type CoinagePurseId = PurseId;
+
+uniffi::custom_type!(CoinagePurseId, u32, {
 	lower: |purse| purse.0,
 	try_lift: |id| Ok(PurseId(id)),
 });

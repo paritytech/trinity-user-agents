@@ -84,12 +84,15 @@ jobs:
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.should_release == 'true' }}
     uses: ./.github/workflows/ios-nightly.yml
     secrets: inherit
+    # id-token lets the update-prompt job exchange the run's identity for its
+    # Remote Config credential.
     permissions:
       contents: write
       actions: read
       issues: write
       pull-requests: write
       statuses: write
+      id-token: write
     with:
       release_branch: ${{ needs.prepare.outputs.release_branch }}
       release_pr_number: ${{ needs.prepare.outputs.release_pr_number }}

@@ -19,6 +19,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.Produc
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.NetworkAccessPermissionHandler
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -53,7 +54,9 @@ class WebViewPermissionClient(
 
     fun useTrUAPIPermissions(productId: ProductId, execution: TrUAPIProductExecution, scope: CoroutineScope) {
         remoteAuthorization = { caller, domain ->
-            caller == productId && withContext(scope.coroutineContext) {
+            // The product scope is main-bound: polling the core there lets a waker resume a second
+            // authorization inline, which deadlocks on the core's permission lock.
+            caller == productId && withContext(scope.coroutineContext + Dispatchers.IO) {
                 execution.authorizeRemotePermission(RemotePermissionRequest(RemotePermission.Remote(listOf(domain))))
             }
         }

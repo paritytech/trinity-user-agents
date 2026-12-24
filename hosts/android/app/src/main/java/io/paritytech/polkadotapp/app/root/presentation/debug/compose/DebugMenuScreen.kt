@@ -46,13 +46,12 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
     DebugMenuScreenInternal(
         state = state,
         onBackClick = contract::onBackClick,
-        onClearBackupClick = contract::onClearBackupClick,
         onShareLogsClick = contract::onShareLogsClick,
         onCopyWalletAccountClick = contract::onCopyWalletAccountClick,
         onCopyWalletMnemonicClick = contract::onCopyWalletMnemonicClick,
         onProductBotsClick = contract::onProductBotsClick,
+        onFeatureFlagsClick = contract::onFeatureFlagsClick,
         onPocketFacePreviewClick = contract::onPocketFacePreviewClick,
-        onRandomizeAccountClick = contract::onRandomizeAccountClick,
         onOpenSpaBrowserClick = contract::onOpenSpaBrowserClick,
         onSpaBrowserUrlEntered = contract::onSpaBrowserUrlEntered,
         onSpaBrowserDialogDismissed = contract::onSpaBrowserDialogDismissed,
@@ -62,9 +61,9 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
         onClearDotNsCacheClick = contract::onClearDotNsCacheClick,
         onClearJWTTokenClick = contract::onClearJWTTokenClick,
         onCoinageDebugWidgetsToggled = contract::onCoinageDebugWidgetsToggled,
-        onTruapiRuntimeToggled = contract::onTruapiRuntimeToggled,
-        onRuntimeRestartConfirmed = contract::onRuntimeRestartConfirmed,
-        onRuntimeRestartCancelled = contract::onRuntimeRestartCancelled,
+        onLightClientToggled = contract::onLightClientToggled,
+        onLightClientRestartConfirmed = contract::onLightClientRestartConfirmed,
+        onLightClientRestartCancelled = contract::onLightClientRestartCancelled,
     )
 }
 
@@ -73,13 +72,12 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
 private fun DebugMenuScreenInternal(
     state: DebugMenuState,
     onBackClick: () -> Unit,
-    onClearBackupClick: () -> Unit,
     onCopyWalletAccountClick: () -> Unit,
     onCopyWalletMnemonicClick: () -> Unit,
     onShareLogsClick: () -> Unit,
     onProductBotsClick: () -> Unit,
+    onFeatureFlagsClick: () -> Unit,
     onPocketFacePreviewClick: () -> Unit,
-    onRandomizeAccountClick: () -> Unit,
     onOpenSpaBrowserClick: () -> Unit,
     onSpaBrowserUrlEntered: (String) -> Unit,
     onSpaBrowserDialogDismissed: () -> Unit,
@@ -89,9 +87,9 @@ private fun DebugMenuScreenInternal(
     onClearDotNsCacheClick: () -> Unit,
     onClearJWTTokenClick: () -> Unit,
     onCoinageDebugWidgetsToggled: (Boolean) -> Unit,
-    onTruapiRuntimeToggled: (Boolean) -> Unit,
-    onRuntimeRestartConfirmed: () -> Unit,
-    onRuntimeRestartCancelled: () -> Unit,
+    onLightClientToggled: (Boolean) -> Unit,
+    onLightClientRestartConfirmed: () -> Unit,
+    onLightClientRestartCancelled: () -> Unit,
 ) {
     PolkadotSurface {
         Column(
@@ -120,20 +118,12 @@ private fun DebugMenuScreenInternal(
             VerticalSpacer { large }
 
             DebugMenuToggleItem(
-                title = stringResource(RCommon.string.debug_menu_truapi_runtime, state.truapiHostVersion),
-                checked = state.truapiRuntimeEnabled,
-                onCheckedChange = onTruapiRuntimeToggled
+                title = stringResource(RCommon.string.debug_menu_light_client),
+                checked = state.lightClientEnabled,
+                onCheckedChange = onLightClientToggled
             )
 
             VerticalSpacer { extraLargeIncreased }
-
-            DebugMenuItem(
-                title = stringResource(RCommon.string.debug_menu_clear_backup),
-                enabled = !state.isClearingBackup,
-                onClick = onClearBackupClick
-            )
-
-            VerticalSpacer { mediumIncreased }
 
             DebugMenuItem(
                 title = stringResource(RCommon.string.debug_menu_copy_deposit_account),
@@ -168,6 +158,14 @@ private fun DebugMenuScreenInternal(
             VerticalSpacer { mediumIncreased }
 
             DebugMenuItem(
+                title = stringResource(RCommon.string.debug_menu_feature_flags),
+                enabled = true,
+                onClick = onFeatureFlagsClick
+            )
+
+            VerticalSpacer { mediumIncreased }
+
+            DebugMenuItem(
                 title = stringResource(RCommon.string.debug_menu_pocket_face_preview),
                 enabled = true,
                 onClick = onPocketFacePreviewClick
@@ -192,16 +190,6 @@ private fun DebugMenuScreenInternal(
 
                 VerticalSpacer { mediumIncreased }
             }
-
-            VerticalSpacer { mediumIncreased }
-
-            DebugMenuItem(
-                title = stringResource(RCommon.string.debug_menu_randomize_account),
-                enabled = true,
-                onClick = onRandomizeAccountClick
-            )
-
-            VerticalSpacer { mediumIncreased }
 
             DebugMenuItem(
                 title = stringResource(RCommon.string.debug_menu_clear_dotns_cache),
@@ -242,17 +230,19 @@ private fun DebugMenuScreenInternal(
         )
     }
 
-    if (state.runtimeRestartRevertsTo != null) {
-        RuntimeRestartDialog(
-            onDismiss = onRuntimeRestartCancelled,
-            onConfirm = onRuntimeRestartConfirmed,
+    if (state.lightClientRestartRevertsTo != null) {
+        RestartDialog(
+            message = stringResource(RCommon.string.debug_menu_light_client_restart_message),
+            onDismiss = onLightClientRestartCancelled,
+            onConfirm = onLightClientRestartConfirmed,
         )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RuntimeRestartDialog(
+private fun RestartDialog(
+    message: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -274,7 +264,7 @@ private fun RuntimeRestartDialog(
                 VerticalSpacer { mediumIncreased }
 
                 NovaText(
-                    text = stringResource(RCommon.string.debug_menu_runtime_restart_message),
+                    text = message,
                     style = PolkadotTheme.typography.body.large,
                     color = PolkadotTheme.colors.fg.secondary
                 )
@@ -398,15 +388,14 @@ private fun DebugMenuToggleItem(
 private fun DebugMenuScreenPreview() {
     PolkadotTheme {
         DebugMenuScreenInternal(
-            state = DebugMenuState(truapiHostVersion = "0.24.0"),
+            state = DebugMenuState(),
             onBackClick = {},
-            onClearBackupClick = {},
             onCopyWalletAccountClick = {},
             onCopyWalletMnemonicClick = {},
             onShareLogsClick = {},
             onPocketFacePreviewClick = {},
             onProductBotsClick = {},
-            onRandomizeAccountClick = {},
+            onFeatureFlagsClick = {},
             onOpenSpaBrowserClick = {},
             onSpaBrowserUrlEntered = {},
             onSpaBrowserDialogDismissed = {},
@@ -416,9 +405,9 @@ private fun DebugMenuScreenPreview() {
             onClearDotNsCacheClick = {},
             onClearJWTTokenClick = {},
             onCoinageDebugWidgetsToggled = {},
-            onTruapiRuntimeToggled = {},
-            onRuntimeRestartConfirmed = {},
-            onRuntimeRestartCancelled = {},
+            onLightClientToggled = {},
+            onLightClientRestartConfirmed = {},
+            onLightClientRestartCancelled = {},
         )
     }
 }

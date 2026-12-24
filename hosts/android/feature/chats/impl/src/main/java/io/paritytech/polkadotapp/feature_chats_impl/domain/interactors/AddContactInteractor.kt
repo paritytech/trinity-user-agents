@@ -7,7 +7,6 @@ import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.data.repository.getWalletAccountIdIn
-import io.paritytech.polkadotapp.feature_chain_resources_api.data.repository.ResourcesRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.isContactChat
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSearchRecentsRepository
@@ -17,6 +16,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ContactSearchR
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.StartChatData
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.StartChatDataUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SubscribeActiveChatsUseCase
+import io.paritytech.polkadotapp.feature_dotns_gateway_api.data.repository.DotNsGatewayRepository
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.FoundUser
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.SearchUsernamesUseCase
 import kotlinx.coroutines.flow.Flow
@@ -39,7 +39,7 @@ class RealAddContactInteractor @Inject constructor(
     private val knownChains: KnownChains,
     private val chainRegistry: ChainRegistry,
     private val accountRepository: AccountRepository,
-    private val resourcesRepository: ResourcesRepository,
+    private val dotNsGatewayRepository: DotNsGatewayRepository,
     private val searchUsernamesUseCase: SearchUsernamesUseCase,
     private val startChatDataUseCase: StartChatDataUseCase,
     private val subscribeActiveChats: SubscribeActiveChatsUseCase,
@@ -59,13 +59,13 @@ class RealAddContactInteractor @Inject constructor(
     private suspend fun mergedResult(foundUsers: List<FoundUser>): Result<List<ContactSearchResult>> {
         if (foundUsers.isEmpty()) return Result.success(emptyList())
 
-        return resourcesRepository.resolveConsumers(knownChains.assetHub, foundUsers.map { it.accountId })
-            .map { onChainUsers ->
+        return dotNsGatewayRepository.getAccountNames(foundUsers.map { it.accountId })
+            .map { namesByAccount ->
                 foundUsers
                     .filter {
-                        val onChainUser = onChainUsers[it.accountId] ?: return@filter false
+                        val names = namesByAccount[it.accountId] ?: return@filter false
                         val displayUsername = it.username.getDisplayUsername()
-                        onChainUser.liteUsername == displayUsername || onChainUser.fullUsername == displayUsername
+                        names.liteLabel == displayUsername || names.fullLabel == displayUsername
                     }
                     .map {
                         ContactSearchResult(accountId = it.accountId, username = it.username)

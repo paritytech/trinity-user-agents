@@ -1,11 +1,10 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.usecase
 
-import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.flowOfAll
-import io.paritytech.polkadotapp.feature_chain_resources_api.data.repository.ResourcesRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.Username
+import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObservePeerUsernameUseCase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emptyFlow
@@ -13,17 +12,14 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
 class SyncContactUsernameUseCase @Inject constructor(
-    knownChains: KnownChains,
-    private val resourcesRepository: ResourcesRepository,
+    private val observePeerUsernameUseCase: ObservePeerUsernameUseCase,
     private val contactsRepository: ContactsRepository
 ) {
-    private val chainId = knownChains.assetHub
-
     fun sync(accountId: AccountId): Flow<Result<Unit>> = flowOfAll {
         if (contactsRepository.getContact(accountId)?.username.isFull()) return@flowOfAll emptyFlow()
 
-        resourcesRepository.consumerInfoFlow(chainId, accountId)
-            .map { onChainInfo -> writeIfUpgraded(accountId, onChainInfo?.username) }
+        observePeerUsernameUseCase(accountId)
+            .map { freshUsername -> writeIfUpgraded(accountId, freshUsername?.getDisplayUsername()) }
             .catch { emit(Result.failure(it)) }
     }
 

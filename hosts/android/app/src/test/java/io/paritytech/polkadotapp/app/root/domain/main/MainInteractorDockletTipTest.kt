@@ -19,6 +19,8 @@ class MainInteractorDockletTipTest {
         messageSender = mockk(relaxed = true),
         observeTabWarningsUseCase = mockk(relaxed = true),
         tooltipStorage = tooltipStorage,
+        activeInstallationStateProvider = mockk(relaxed = true),
+        dockletAutoHideStorage = mockk(),
     )
 
     @Test

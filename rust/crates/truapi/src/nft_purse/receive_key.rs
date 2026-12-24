@@ -8,7 +8,7 @@ use truapi::latest::{GenericError, NftPurseReceiveKey, X25519PublicKey};
 use super::{NftPurses, dao};
 use crate::{
 	host_logic::x25519_seal::{X25519Keypair, X25519PrivateKey},
-	nft::PurseId,
+	nft::{LedgerReadError, PurseId},
 	platform::ProductId,
 	runtime::AuthorityError,
 	store::DbError,
@@ -29,7 +29,10 @@ pub enum CreateReceiveKeyError {
 	/// The host did not store the secret.
 	#[error("the receive key secret was not stored: {}", .0.reason)]
 	SecretNotStored(GenericError),
-	/// The database failed.
+	/// The purse could not be read.
+	#[error(transparent)]
+	Read(#[from] LedgerReadError),
+	/// The key was not recorded.
 	#[error(transparent)]
 	Db(#[from] DbError),
 }
@@ -110,7 +113,8 @@ impl NftPurses {
 		&self,
 		creator: &ProductId,
 		key: NftPurseReceiveKey,
-	) -> Result<Option<PurseId>, DbError> {
+	) -> Result<Option<PurseId>, LedgerReadError> {
+		self.ledger.wait_until_purses_ready().await?;
 		let record = self.db.read(move |conn| dao::find_receive_key(conn, &key)).await?;
 		Ok(record
 			.filter(|record| record.creator == creator.as_str())

@@ -38,7 +38,7 @@ typealias FilePath = String
  * @see DagPbDecoder
  */
 object UnixFsDecoder {
-    fun reconstructFileTree(
+    internal fun reconstructFileTree(
         rootCid: Cid,
         blocks: Map<Cid, BlockData>
     ): Map<FilePath, FileContent> {

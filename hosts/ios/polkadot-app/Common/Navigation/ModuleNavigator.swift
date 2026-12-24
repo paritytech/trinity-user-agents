@@ -11,7 +11,7 @@ protocol ModuleNavigating: AnyObject {
     func openProduct(page: ProductPage)
     func presentProduct(page: ProductPage)
     func openPocket()
-    func openScanPanel()
+    func openContactSearch()
     func openBackupSettings()
 }
 
@@ -37,7 +37,7 @@ extension ModuleNavigator: ModuleNavigating {
         else { return }
 
         let wasOnScreen = view.container.selectedController === wallet
-        PresentedPageDismissal.dismissingPresented(on: view, unless: Self.isPinnedPresentation) { [weak view] in
+        view.dismissPresented(unless: Self.isPinnedPresentation) { [weak view] in
             view?.select(tab: .wallet)
             show(wallet, wasOnScreen)
         }
@@ -48,7 +48,7 @@ extension ModuleNavigator: ModuleNavigating {
             return
         }
 
-        PresentedPageDismissal.dismissingPresented(on: view, unless: Self.isPinnedPresentation) { [weak view] in
+        view.dismissPresented(unless: Self.isPinnedPresentation) { [weak view] in
             guard let view else {
                 return
             }
@@ -67,14 +67,14 @@ extension ModuleNavigator: ModuleNavigating {
     /// An open card stays open, as the Pocket shows it.
     func openPocket() {
         openWallet { wallet, _ in
-            guard !(wallet.topViewController is PocketCardScreenViewController) else { return }
+            guard !(wallet.topViewController is ExpandedPocketCardViewController) else { return }
 
             wallet.popToRootViewController(animated: true)
         }
     }
 
-    func openScanPanel() {
-        UIApplication.shared.mainTabBarController?.openScanPanel()
+    func openContactSearch() {
+        UIApplication.shared.mainTabBarController?.openContactSearch()
     }
 
     func openBackupSettings() {

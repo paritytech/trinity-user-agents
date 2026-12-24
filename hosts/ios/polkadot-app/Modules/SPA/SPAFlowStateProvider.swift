@@ -30,9 +30,7 @@ final class SPAFlowStateProvider: SPAFlowStateProviding {
             return cached
         }
 
-        guard let config = try? AppConfig.DotNs.config() else {
-            fatalError("DotNs config unavailable - remote config not loaded")
-        }
+        let config = AppConfig.DotNs.config()
 
         let contractApi = ReviveDotNsContractApi(
             contractApi: ReviveContractApi(
@@ -43,7 +41,7 @@ final class SPAFlowStateProvider: SPAFlowStateProviding {
             configProvider: { config }
         )
 
-        let hostProvider = ProductHostFactory(tldProvider: DotNsTldProviderFacade.shared)
+        let hostProvider = ProductHostFactory(stack: TrUAPIBundledStack.stack)
 
         let carFetcher = CarFetcher(gatewayBaseUrl: config.ipfsGatewayBaseUrl)
         let contentStorage = DotNsContentStorage()
@@ -115,7 +113,7 @@ private extension SPAFlowStateProvider {
             cache: ProductContentCache(
                 store: ProductManifestFileStore(),
                 storage: storage,
-                tldProvider: DotNsTldProviderFacade.shared,
+                stack: TrUAPIBundledStack.stack,
                 resolverFactory: resolverFactory,
                 logger: Logger.shared
             ),

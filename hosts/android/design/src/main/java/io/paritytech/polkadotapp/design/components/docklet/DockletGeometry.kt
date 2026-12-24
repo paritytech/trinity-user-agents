@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.design.components.docklet
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import kotlin.math.min
@@ -49,12 +50,12 @@ object DockletGeometry {
     internal val CutoutRadius = 34.dp
     internal val CutoutOverhang = CutoutRadius - CutoutCenterY
     val SlotWidth = 80.dp
+    val SlotIconSize = 28.dp
     val ItemRowPadding = 4.dp
     val ItemRowHeight = 54.dp
     val CardCornerRadius = 32.dp
     val LobeDepth = 31.dp
     val LobeHalfWidth = 44.dp
-    val Step1BodyHeight = 204.dp
     val Step1Rise = 2.dp
     val CardBodyBelowDockTop = 22.dp
     val KeyboardGap = 4.dp
@@ -68,8 +69,15 @@ object DockletGeometry {
     private val GestureInsetTrim = 7.dp
     private val MinBottomGap = 12.dp
     private val ThreeButtonGap = 8.dp
+    private val HighlightIconClearance = 4.dp
+    private val MinHighlightWidth = SlotIconSize + HighlightIconClearance * 2
 
     val FieldHeight = 48.dp
+    val ScanFrameTop = 14.dp
+    val ScanFrameInset = 15.dp
+    val ScanFrameRadius = 24.dp
+    val ScanFrameSearchGap = 13.5.dp
+    val ScanStepBottom = 19.5.dp
     val Step2ContentTop = 18.dp
     val Step2ContentBottom = 14.dp
     private val Step2HeaderLine = 16.dp
@@ -135,6 +143,13 @@ object DockletGeometry {
         )
     }
 
+    // On narrow docks neighbouring icons sit closer than SlotWidth; shrink only enough to clear the neighbour's glyph.
+    fun highlightWidth(dockWidth: Dp): Dp {
+        val centres = slotCentres(dockWidth)
+        val clearHalfWidth = centres[1] - centres[0] - SlotIconSize / 2 - HighlightIconClearance
+        return (clearHalfWidth * 2).coerceIn(MinHighlightWidth, SlotWidth)
+    }
+
     fun touchSpans(dockWidth: Dp): List<DockletSpan> {
         val centres = slotCentres(dockWidth)
         val centre = dockWidth / 2
@@ -148,9 +163,13 @@ object DockletGeometry {
         )
     }
 
-    fun step1CardFrame(dock: DockletFrame): DockletFrame {
+    fun step1BodyHeight(cardWidth: Dp): Dp =
+        ScanFrameTop + (cardWidth - ScanFrameInset * 2) + ScanFrameSearchGap + FieldHeight + ScanStepBottom
+
+    fun step1CardFrame(dock: DockletFrame, statusInset: Dp): DockletFrame {
         val bodyBottom = dock.top - Step1Rise + CardBodyBelowDockTop
-        return DockletFrame(dock.left, bodyBottom - Step1BodyHeight, dock.width, Step1BodyHeight)
+        val top = max((statusInset + Step2TopGap).value, (bodyBottom - step1BodyHeight(dock.width)).value).dp
+        return DockletFrame(dock.left, top, dock.width, (bodyBottom - top).coerceAtLeast(0.dp))
     }
 
     fun step1DockTop(dock: DockletFrame): Dp = dock.top - Step1Rise

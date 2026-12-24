@@ -8,6 +8,11 @@ public enum ProductLoadPolicy: Equatable, Sendable {
     case attempts(Int)
 }
 
+public enum ExecutableKindStrategy: Equatable, Sendable {
+    case fixed(ExecutableKind)
+    case withAppFallback(ExecutableKind)
+}
+
 public enum ProductLoadPhase: Equatable, Sendable {
     case resolving
     case downloading(downloadedBytes: Int64, totalBytes: Int64?)
@@ -52,17 +57,19 @@ public struct ExecutableRelease: Equatable, Sendable {
 }
 
 public protocol ProductContentLoading: Sendable {
+    /// `content.kind` is the kind actually served.
     func open(
         _ productId: ProductId,
-        kind: ExecutableKind,
+        strategy: ExecutableKindStrategy,
         policy: ProductLoadPolicy,
         onPhase: @escaping ProductLoadPhaseHandler
     ) async throws -> ProductContent
     /// A failed worker download keeps the declared worker instead of falling back to legacy.
     func openWorker(_ productId: ProductId, policy: ProductLoadPolicy) async throws -> ResolvedProduct
-    /// Covers only applied executables; the rest are downloaded when first opened.
+    /// Covers applied executables, plus `kinds` the product publishes: one of those with no applied
+    /// archive is downloaded and applied without a release.
     @discardableResult
-    func refresh(_ productId: ProductId) async -> [ExecutableRelease]
+    func refresh(_ productId: ProductId, including kinds: Set<ExecutableKind>) async -> [ExecutableRelease]
     func apply(_ release: ExecutableRelease) async
     /// Applied archives are always kept; `pinnedHashes` adds pending and served ones.
     func removeSupersededContent(keeping pinnedHashes: Set<String>) async
@@ -70,7 +77,16 @@ public protocol ProductContentLoading: Sendable {
 }
 
 public extension ProductContentLoading {
-    func open(_ productId: ProductId, kind: ExecutableKind, policy: ProductLoadPolicy) async throws -> ProductContent {
-        try await open(productId, kind: kind, policy: policy, onPhase: { _ in })
+    @discardableResult
+    func refresh(_ productId: ProductId) async -> [ExecutableRelease] {
+        await refresh(productId, including: [])
+    }
+
+    func open(
+        _ productId: ProductId,
+        strategy: ExecutableKindStrategy,
+        policy: ProductLoadPolicy
+    ) async throws -> ProductContent {
+        try await open(productId, strategy: strategy, policy: policy, onPhase: { _ in })
     }
 }

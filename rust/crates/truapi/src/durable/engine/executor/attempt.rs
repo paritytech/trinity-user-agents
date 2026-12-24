@@ -15,6 +15,7 @@ use crate::{
 			tracker::{Attempt, spawn_watch},
 		},
 		model::{DurableTxId, PolicyParams},
+		policy::GiveUpReason,
 	},
 	store::DbError,
 };
@@ -39,9 +40,9 @@ pub async fn start_built_attempt(
 	spawn_watch(engine, attempt, extrinsic.extrinsic);
 }
 
-/// Fails waiting row `id`.
-pub async fn give_up_submission(engine: &DurableTxEngine, id: DurableTxId) {
-	let abandon = move |tx: &rusqlite::Transaction<'_>| dao::abandon_submission(tx, id);
+/// Fails waiting row `id`, keeping `reason`.
+pub async fn give_up_submission(engine: &DurableTxEngine, id: DurableTxId, reason: GiveUpReason) {
+	let abandon = move |tx: &rusqlite::Transaction<'_>| dao::abandon_submission(tx, id, &reason);
 	let failure = "durable submission could not be abandoned";
 	write_or_warn(engine, id, failure, abandon).await;
 }

@@ -2,16 +2,12 @@ package io.paritytech.polkadotapp.feature_sso_impl.domain.session
 
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.bytes
 import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapError
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session.decodeAlwaysDecodableSsoMessagePart
-import io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session.toEncodedMessage
-import io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session.toSsoSessionRequest
 import io.paritytech.polkadotapp.feature_sso_impl.domain.model.SsoSessionData
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SendMessageError
-import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionRequest
-import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionRequestId
-import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionResponse
+import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoHostMessage
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSession
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.CommunicationSessionEvent
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.EncodedMessage
@@ -24,23 +20,27 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.SsoAccountHolderService
 
 class SsoCommunicationSession(
     scope: CoroutineScope,
     private val session: SsoSessionData,
     private val communicationSession: CommunicationSession,
-    private val dotNsTldProvider: DotNsTldProvider,
+    private val openCoreService: suspend () -> Result<SsoAccountHolderService>,
 ) : CoroutineScope by scope {
     val id = session.id
 
     val sessionData: SsoSessionData
         get() = session
 
-    private val _requests = MutableSharedFlow<SsoSessionRequest>()
-    val requests: Flow<SsoSessionRequest> = _requests.asSharedFlow()
+    private val _messages = MutableSharedFlow<SsoHostMessage>()
+    val messages: Flow<SsoHostMessage> = _messages.asSharedFlow()
 
     private val sentMessagesStream = MutableSharedFlow<SentMessageOutcome>(replay = 1, extraBufferCapacity = 10, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    private var coreService: SsoAccountHolderService? = null
 
     init {
         subscribeSessionEvents()
@@ -93,52 +93,49 @@ class SsoCommunicationSession(
 
     private suspend fun handleNewMessagesReceived(messages: List<EncodedMessage>) {
         for (message in messages) {
-            dotNsTldProvider.getTld()
-                .flatMap { tld -> message.toSsoSessionRequest(session.id, tld) }
-                .onSuccess { request -> _requests.emit(request) }
+            message.decodeAlwaysDecodableSsoMessagePart()
+                .onSuccess { decodableSsoMessagePart ->
+                    _messages.emit(SsoHostMessage(session.id, decodableSsoMessagePart.id, message))
+                }
                 .onFailure { error ->
-                    Timber.e(error, "Failed to decode SSO message for session ${session.name}")
+                    Timber.e(error, "Failed to read SSO message id for session ${session.name}")
                 }
         }
     }
 
-    suspend fun sendRequestAndAwaitSent(request: SsoSessionRequest): Result<Unit> {
-        return initiateRequestSend(request)
-            .mapError(SendMessageError::SubmissionFailed)
-            .flatMap { awaitSent(request.requestId) }
+    /** The core's side of this paired host, opened on first use. A failed open is tried again by the next call. */
+    suspend fun coreService(): Result<SsoAccountHolderService> {
+        coreService?.let { return Result.success(it) }
+
+        return openCoreService().onSuccess { coreService = it }
     }
 
-    suspend fun sendResponseAndAwaitSent(response: SsoSessionResponse): Result<Unit> {
-        return initiateResponseSend(response)
+    /** Posts [message] without holding the caller until the statement store has taken it. */
+    fun post(message: EncodedMessage) = launch {
+        sendAndAwaitSent(message).logFailure("Failed to post SSO message to ${session.name}")
+    }
+
+    suspend fun sendAndAwaitSent(message: EncodedMessage): Result<Unit> {
+        return message.decodeAlwaysDecodableSsoMessagePart()
+            .mapCatching { decodableSsoMessagePart ->
+                communicationSession.sendMessage(message)
+                decodableSsoMessagePart.id
+            }
             .mapError(SendMessageError::SubmissionFailed)
-            .flatMap { awaitSent(response.ownRequestId) }
+            .flatMap { messageId -> awaitSent(messageId) }
     }
 
     fun dispose() {
         cancel()
     }
 
-    private fun initiateRequestSend(request: SsoSessionRequest): Result<Unit> {
-        return runCatching {
-            val encodedMessage = request.toEncodedMessage()
-            communicationSession.sendMessage(encodedMessage)
-        }
-    }
-
-    private fun initiateResponseSend(response: SsoSessionResponse): Result<Unit> {
-        return runCatching {
-            val encodedMessage = response.toEncodedMessage()
-            communicationSession.sendMessage(encodedMessage)
-        }
-    }
-
-    private suspend fun awaitSent(requestId: SsoSessionRequestId): Result<Unit> {
-        val outcome = sentMessagesStream.first { it.requestId == requestId }
+    private suspend fun awaitSent(messageId: String): Result<Unit> {
+        val outcome = sentMessagesStream.first { it.messageId == messageId }
         return outcome.result
     }
 
     private class SentMessageOutcome(
-        val requestId: SsoSessionRequestId,
+        val messageId: String,
         val result: Result<Unit>,
     )
 }

@@ -6,6 +6,7 @@ import uniffi.truapi.BundledStack
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
@@ -42,17 +43,17 @@ class InertHostBridge(
 /** A runtime config whose core database lives in [databaseDirectory]. */
 fun instrumentedRuntimeConfig(databaseDirectory: String) = HostRuntimeConfig(
     hostName = "Instrumented test host",
-    stack = previewnetStack(),
+    stack = bundledStack(),
     databaseDirectory = databaseDirectory,
+    installationStatus = InstallationStatus.Active,
 )
 
-/** Previewnet's signed descriptor and link, from the stack assets this module syncs from the core checkout. */
-fun previewnetStack(): BundledStack {
+/**
+ * The stack the debug build ships, from the stack assets this module syncs from the core checkout: its build config
+ * selects previewnet, whose `testnet` TLD the tests' products are under.
+ */
+fun bundledStack(): BundledStack {
     val assets = InstrumentationRegistry.getInstrumentation().context.assets
-    fun asset(name: String) = assets.open(name).use { it.readBytes() }
-    return BundledStack(
-        pointer = asset("stacks/previewnet.link").decodeToString().trim(),
-        descriptor = asset("stacks/previewnet.json"),
-        allowsReservedValues = false,
-    )
+    fun asset(name: String) = assets.open("stacks/$name").use { it.readBytes() }
+    return BundledStack(config = asset("stack.build.json"), descriptor = asset("stack.json"))
 }

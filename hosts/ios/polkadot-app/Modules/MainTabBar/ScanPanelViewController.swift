@@ -87,11 +87,11 @@ final class ScanPanelViewController: UIViewController, ViewHolder {
     }
 
     /// The height this panel declares. The tab bar chrome reads it whenever it sizes the open panel.
-    func declaredContentHeight() -> TabBarCenterContentHeight {
+    func declaredContentHeight(forPanelWidth panelWidth: CGFloat) -> TabBarCenterContentHeight {
         guard !isSearchFocused, !isSearchPending else {
             return .fill
         }
-        return .fits(ScanPanelViewLayout.declaredHeight)
+        return .fits(ScanPanelViewLayout.declaredHeight(forPanelWidth: panelWidth))
     }
 }
 

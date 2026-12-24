@@ -9,8 +9,6 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.paritytech.polkadotapp.common.utils.FeatureFlags
 import io.paritytech.polkadotapp.common.utils.FeatureOption
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -18,6 +16,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Test
+import uniffi.truapi.PrivilegedProductEntry
+import uniffi.truapi.PrivilegedProductUsage
+import uniffi.truapi.ProductId
+import uniffi.truapi.Stack
 
 class CollectiblesUrlResolverTest {
     private val remoteConfigService: RemoteConfigService = mockk {
@@ -34,49 +36,43 @@ class CollectiblesUrlResolverTest {
     @After
     fun tearDown() = unmockkAll()
 
-    // dotNS names live under each network's own suffix, so a fixed suffix opens a page that exists on
-    // one network only.
+    // The stack names the network's Collectibles product, so a fixed name opens a page that exists on one network only.
     @Test
-    fun `opens the stash product under the active network's suffix`() = runTest {
-        for (network in listOf("paseo", "dot")) {
-            val stashPage = pageAt("https://stash.$network")
-
-            assertSame(network, stashPage, resolverOn(tldReads(network)).resolveUrl().getOrThrow())
-        }
-    }
-
-    // The Pocket tab asks once, often before the people chain answers, and "no page" would hide the card
-    // until the screen is built again.
-    @Test
-    fun `waits out a failed suffix read instead of hiding the card`() = runTest {
+    fun `opens the Collectibles product the stack names`() = runTest {
         val stashPage = pageAt("https://stash.paseo")
 
-        assertSame(stashPage, resolverOn(tldReads("paseo", failuresFirst = 1)).resolveUrl().getOrThrow())
+        assertSame(stashPage, resolverOn(stackNaming("stash.paseo")).resolveUrl().getOrThrow())
     }
 
-    // The remote switch is how the card is pulled from every installed app without a release. A switched-off
-    // app must not read the chain either, since the suffix read retries for as long as it goes unanswered.
+    // A build whose stack cannot be opened has no Collectibles product to open.
     @Test
-    fun `no page and no chain read when the remote switch is off`() = runTest {
+    fun `no page without a stack`() = runTest {
+        assertNull(resolverOn(null).resolveUrl().getOrThrow())
+    }
+
+    // The remote switch is how the card is pulled from every installed app without a release.
+    @Test
+    fun `no page when the remote switch is off`() = runTest {
         coEvery { remoteConfigService.getSyncedBoolean("collectibles_enabled") } returns Result.success(false)
 
-        assertNull(resolverOn(mockk()).resolveUrl().getOrThrow())
+        assertNull(resolverOn(stackNaming("stash.paseo")).resolveUrl().getOrThrow())
     }
 
     // Release and safetynet builds ship without collectibles whatever the remote switch says.
     @Test
-    fun `no page and no chain read in builds without collectibles`() = runTest {
+    fun `no page in builds without collectibles`() = runTest {
         every { FeatureFlags.isEnabled(FeatureOption.COLLECTIBLES) } returns false
 
-        assertNull(resolverOn(mockk()).resolveUrl().getOrThrow())
+        assertNull(resolverOn(stackNaming("stash.paseo")).resolveUrl().getOrThrow())
     }
 
     private fun pageAt(url: String): Uri = mockk<Uri>().also { every { Uri.parse(url) } returns it }
 
-    private fun tldReads(network: String, failuresFirst: Int = 0): DotNsTldProvider = mockk {
-        val failures = List(failuresFirst) { Result.failure<DotNsTld>(IllegalStateException("chain unreachable")) }
-        coEvery { getTld() } returnsMany failures + Result.success(DotNsTld.parse(network)!!)
+    private fun stackNaming(collectibles: String): Stack = mockk {
+        every { privilegedProducts() } returns listOf(
+            PrivilegedProductEntry(ProductId.parse(collectibles).getOrThrow(), listOf(PrivilegedProductUsage.Collectibles))
+        )
     }
 
-    private fun resolverOn(tldProvider: DotNsTldProvider) = CollectiblesUrlResolver(tldProvider, remoteConfigService)
+    private fun resolverOn(stack: Stack?) = CollectiblesUrlResolver(stack, remoteConfigService)
 }

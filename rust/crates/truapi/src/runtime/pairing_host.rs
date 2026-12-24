@@ -6,12 +6,12 @@ mod tests;
 use std::sync::Arc;
 
 use super::{
-	AccountHolder, HostAccounts, HostSession, RemoteAccountHolder,
+	HostAccounts, HostRole, HostSession, RemoteAccountHolder,
 	host_grants::{GrantBarrier, HostGrantStore},
+	membership::MembershipProver,
 	product_consent::ProductConsent,
 	ring_vrf_registry::RingVrfRegistryStore,
 	services::RuntimeServices,
-	signing_host::ring_vrf::ChainRingResolver,
 	sso_request_service::{PairedSessionOwner, SsoRequestService},
 };
 use crate::{
@@ -55,11 +55,26 @@ impl PairedSessionOwner for PairedGrants {
 	}
 }
 
-/// Builds a paired host's parts and serves the intents that span them.
+/// A host that reaches the user's wallet over a paired SSO session.
+///
+/// Construct its [`HostRuntime`](crate::HostRuntime) with
+/// `HostRuntime::<PairingHost>::new`.
 pub struct PairingHost {
 	accounts: Arc<HostAccounts<RemoteAccountHolder>>,
 	/// The paired session, selected and served by [`SsoRequestService`].
 	session: Arc<SsoRequestService>,
+}
+
+impl HostRole for PairingHost {
+	type Holder = RemoteAccountHolder;
+
+	fn accounts(&self) -> &Arc<HostAccounts<Self::Holder>> {
+		&self.accounts
+	}
+
+	fn host_session(self: &Arc<Self>) -> Arc<dyn HostSession> {
+		self.session.clone()
+	}
 }
 
 impl PairingHost {
@@ -67,10 +82,11 @@ impl PairingHost {
 	/// accounts that keep its grants.
 	pub fn new(services: Arc<RuntimeServices>, host_config: PairingHostConfig) -> Arc<Self> {
 		let platform = services.platform.clone();
-		let session_state = SessionState::new();
-		let consent = Arc::new(ProductConsent::new(platform.clone()));
+		let session_state = SessionState::new_awaiting_restore();
+		let consent = Arc::new(ProductConsent::new(platform.clone(), services.stack().clone()));
 		let grants = Arc::new(HostGrantStore::new(
 			platform.clone(),
+			services.stack().run(),
 			RemoteAccountHolder::GRANT_KEEPING,
 			session_state.clone(),
 		));
@@ -80,7 +96,7 @@ impl PairingHost {
 			session_state,
 			Arc::new(PairedGrants { grants: grants.clone(), consent: consent.clone() }),
 		);
-		let ring_vrf_registry = RingVrfRegistryStore::new(platform);
+		let ring_vrf_registry = RingVrfRegistryStore::new(platform, services.stack());
 		let accounts = Arc::new(HostAccounts::new(
 			services.clone(),
 			Arc::new(RemoteAccountHolder::new(
@@ -89,18 +105,13 @@ impl PairingHost {
 				services.spawner.clone(),
 			)),
 			grants,
-			ChainRingResolver::new(services.chain.clone()),
+			MembershipProver::over_chain(&services.chain),
 			ring_vrf_registry,
 			consent,
 			#[cfg(feature = "test-host")]
 			Arc::default(),
 		));
 		Arc::new(Self { accounts, session })
-	}
-
-	/// Account calls for products served by this host.
-	pub fn accounts(&self) -> &Arc<HostAccounts<RemoteAccountHolder>> {
-		&self.accounts
 	}
 
 	/// The paired session: login, replacement and disconnection.

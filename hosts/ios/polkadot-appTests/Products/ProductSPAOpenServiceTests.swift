@@ -24,17 +24,9 @@ struct ProductSPAOpenServiceTests {
     private func makeService(navigator: ProductLinkNavigator) -> ProductSPAOpenService {
         ProductSPAOpenService(
             moduleNavigator: navigator,
-            hostProvider: ProductHostFactory(tldProvider: ProductLinkTldProvider())
+            hostProvider: ProductHostFactory(stack: try! TestStacks.polkadot())
         )
     }
-}
-
-private struct ProductLinkTldProvider: DotNsTldProviding {
-    func currentTld() -> String? { "dot" }
-    func resolveTld() async throws -> String { "dot" }
-    func currentTldElseResolve() async throws -> String { "dot" }
-    func refresh() {}
-    func reset() {}
 }
 
 @MainActor
@@ -51,6 +43,6 @@ private final class ProductLinkNavigator: ModuleNavigating {
     func openWallet(then _: @escaping @MainActor (UINavigationController, _ wasOnScreen: Bool) -> Void) {}
     func presentProduct(page _: ProductPage) {}
     func openPocket() {}
-    func openScanPanel() {}
+    func openContactSearch() {}
     func openBackupSettings() {}
 }

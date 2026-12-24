@@ -19,26 +19,12 @@ import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.config.RemoteCo
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.repository.RealDotNsGatewayRepository
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.signer.origins.DotNsGatewayOrigins
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.signer.origins.RealDotNsGatewayOrigins
-import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.updater.AccountAliasUpdater
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.updater.AccountNamesUpdater
 
 @Module
 @InstallIn(SingletonComponent::class)
 internal interface DotNsGatewayFeatureModule {
     companion object {
-        @Provides
-        fun provideAccountAliasUpdater(
-            @WalletAccount accountUpdateScope: Updater.NoChainScope<MetaAccount>,
-            chainRegistry: ChainRegistry,
-            storageCache: StorageCache
-        ): AccountAliasUpdater {
-            return AccountAliasUpdater(
-                chainRegistry,
-                storageCache,
-                accountUpdateScope
-            )
-        }
-
         @Provides
         fun provideAccountNamesUpdater(
             @WalletAccount accountUpdateScope: Updater.NoChainScope<MetaAccount>,
@@ -56,11 +42,10 @@ internal interface DotNsGatewayFeatureModule {
         fun provideDotNsGatewayUpdateSystem(
             knownChains: KnownChains,
             updateSystemFactory: UpdateSystemFactory,
-            accountAliasUpdater: AccountAliasUpdater,
             accountNamesUpdater: AccountNamesUpdater
         ): DotNsGatewayUpdateSystem {
             val updateSystem = updateSystemFactory.createConstantSingleChain(
-                listOf(accountAliasUpdater, accountNamesUpdater),
+                listOf(accountNamesUpdater),
                 knownChains.assetHub
             )
             return DotNsGatewayUpdateSystem(updateSystem)

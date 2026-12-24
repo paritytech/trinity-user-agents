@@ -12,6 +12,7 @@ protocol ChatAttachmentsPresenterProtocol: AnyObject {
     func setup()
     func send(with text: String)
     func cancel()
+    func didDismissExternally()
 }
 
 protocol ChatAttachmentsInteractorInputProtocol: AnyObject {

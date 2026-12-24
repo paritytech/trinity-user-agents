@@ -132,7 +132,7 @@ fn an_uncached_lookup_reports_why_it_read_no_manifest() {
 				version: None,
 				platform: truapi::latest::HostPlatform::Unknown,
 			},
-			crate::test_support::paseo_test_stack(),
+			crate::test_support::dot_test_stack(),
 			crate::Spawner::for_test(),
 		);
 		futures::executor::block_on(root_manifest_within(
@@ -163,7 +163,10 @@ fn an_uncached_lookup_reports_why_it_read_no_manifest() {
 			(
 				None,
 				ManifestSource::LookupFailed {
-					reason: "Asset Hub follow stopped before initialization".to_string(),
+					reason:
+						"Asset Hub connection: legacy_connection: remote_chain_connect: Host { \
+					         reason: \"fixture serves no chain\" }"
+							.to_string(),
 				},
 			),
 			(None, ManifestSource::TimedOut),
@@ -172,9 +175,9 @@ fn an_uncached_lookup_reports_why_it_read_no_manifest() {
 }
 
 /// Lookups for one product that start while none has finished share one
-/// lookup, so a burst of them holds one Asset Hub follow, not one each.
+/// read of Asset Hub, not one each.
 #[test]
-fn concurrent_lookups_for_one_product_open_one_follow() {
+fn concurrent_lookups_for_one_product_read_asset_hub_once() {
 	let platform = std::sync::Arc::new(crate::test_support::StubPlatform::default());
 	let services = RuntimeServices::new(
 		platform.clone(),
@@ -184,7 +187,7 @@ fn concurrent_lookups_for_one_product_open_one_follow() {
 			version: None,
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
-		crate::test_support::paseo_test_stack(),
+		crate::test_support::dot_test_stack(),
 		crate::Spawner::for_test(),
 	);
 	let product = ProductId::for_test("peopl.dot");
@@ -194,7 +197,117 @@ fn concurrent_lookups_for_one_product_open_one_follow() {
 	));
 
 	assert_eq!(
-		crate::test_support::recorded_rpc_method_count(&platform.sent_rpc, "chainHead_v1_follow"),
+		crate::test_support::recorded_rpc_method_count(&platform.sent_rpc, "chain_getBlockHash"),
 		1
 	);
+}
+
+/// Worker manifest lookups for one product that fail together log the failure
+/// once, as the one read they share, since a host is sent every warning.
+#[test]
+fn a_failed_shared_lookup_is_logged_once() {
+	let platform = std::sync::Arc::new(crate::test_support::StubPlatform {
+		chain_connect_error: Some("fixture serves no chain"),
+		..crate::test_support::StubPlatform::default()
+	});
+	let services = RuntimeServices::new(
+		platform.clone(),
+		crate::platform::HostInfo {
+			name: "Polkadot Mobile".to_string(),
+			icon: None,
+			version: None,
+			platform: truapi::latest::HostPlatform::Unknown,
+		},
+		crate::test_support::dot_test_stack(),
+		crate::Spawner::for_test(),
+	);
+	let product = ProductId::for_test("fundtest.dot");
+
+	let lines = crate::logging::testing::host_sink_lines(|| {
+		futures::executor::block_on(futures::future::join_all((0..4).map(|_| {
+			read_worker_manifest(&services, platform.as_ref(), &product, CachePolicy::UseCache)
+		})));
+	});
+
+	assert_eq!(
+		lines
+			.iter()
+			.filter(|line| line.contains("worker manifest lookup failed"))
+			.count(),
+		1
+	);
+}
+
+/// A live read goes to dotNS past a fresh cached entry and replaces it, so a
+/// funding provider republished within the cache's lifetime is seen at once;
+/// a cached read still answers from the entry, and then from the new one.
+#[test]
+fn a_live_read_replaces_a_fresh_cached_entry() {
+	use crate::platform::CoreStorage;
+	let platform = crate::test_support::StubPlatform::default();
+	let key = worker_manifest_cache_key(&ProductId::for_test("fundtest.dot"));
+	let run = crate::test_support::paseo_test_stack().run();
+	let read = |policy: CachePolicy| {
+		cached_dotns_json(&platform, &run, key.clone(), policy, || async {
+			Ok::<_, String>(Some("republished".to_string()))
+		})
+	};
+
+	let (before, live, after) = futures::executor::block_on(async {
+		platform
+			.write_core_storage(
+				key.clone(),
+				encode_cached_root_manifest(&run, Some("published"), current_unix_secs()),
+			)
+			.await
+			.expect("seeded");
+		let before = read(CachePolicy::UseCache).await.expect("cached");
+		let live = read(CachePolicy::Refresh).await.expect("live");
+		let after = read(CachePolicy::UseCache).await.expect("cached");
+		(before, live, after)
+	});
+
+	assert_eq!(
+		[
+			(before.0, matches!(before.1, DotnsRead::Cached { .. })),
+			(live.0, matches!(live.1, DotnsRead::Fetched)),
+			(after.0, matches!(after.1, DotnsRead::Cached { .. })),
+		],
+		[
+			(Some("published".to_string()), true),
+			(Some("republished".to_string()), true),
+			(Some("republished".to_string()), true),
+		]
+	);
+}
+
+/// A wipe replaces the chains a cached manifest was read from, so an entry
+/// another run cached is read again from dotNS and replaced.
+#[test]
+fn a_manifest_another_run_cached_is_read_again() {
+	use crate::platform::CoreStorage;
+	let before_the_wipe = crate::test_support::test_run([0x77; 32]);
+	let run = crate::test_support::paseo_test_stack().run();
+	let key = worker_manifest_cache_key(&ProductId::for_test("fundtest.dot"));
+	let platform = crate::test_support::StubPlatform::default();
+
+	let (read, cached) = futures::executor::block_on(async {
+		let entry =
+			encode_cached_root_manifest(&before_the_wipe, Some("cached"), current_unix_secs());
+		platform.write_core_storage(key.clone(), entry).await.expect("seeded");
+		let read =
+			cached_dotns_json(&platform, &run, key.clone(), CachePolicy::UseCache, || async {
+				Ok::<_, String>(Some("read".to_string()))
+			})
+			.await
+			.expect("read");
+		let stored = platform.read_core_storage(key.clone()).await.unwrap().unwrap();
+		let cached = run
+			.read_stamped(&stored)
+			.and_then(|entry| CachedManifest::decode(&mut &*entry).ok())
+			.and_then(|entry| entry.json);
+		(read.0, cached)
+	});
+
+	assert_eq!((read, cached), (Some("read".to_string()), Some("read".to_string())));
 }

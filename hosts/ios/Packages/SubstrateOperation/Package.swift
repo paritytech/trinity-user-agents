@@ -17,7 +17,6 @@ let package = Package(
             url: "https://github.com/novasamatech/substrate-sdk-ios",
             from: "5.11.0"
         ),
-        .package(path: "../XcmDefinition"),
         .package(path: "../ChainStore"),
         .package(path: "../StructuredConcurrency"),
         .package(path: "../SubstrateSdkExt"),
@@ -30,7 +29,6 @@ let package = Package(
                 .product(name: "SubstrateSdk", package: "substrate-sdk-ios"),
                 .product(name: "SubstrateStateCall", package: "substrate-sdk-ios"),
                 .product(name: "SubstrateStorageQuery", package: "substrate-sdk-ios"),
-                "XcmDefinition",
                 "ChainStore",
                 "StructuredConcurrency",
                 "SubstrateSdkExt",

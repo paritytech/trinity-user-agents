@@ -75,21 +75,34 @@ pub async fn evaluate_ladder(
 	if let DurableTxStatus::PendingSuccess { at } = tx.status {
 		return recorded_inclusion(tx, at, scope, &heads, recorded_canonical);
 	}
-	// One block past the era's death, as on Android, so a terminal verdict
-	// never rests on the death block itself.
-	let window_closed = heads.finalized.number > tx.window.death();
-	if let Some(outcome) = oracle_rules(tx, scope, &heads, window_closed) {
+	let last_includable = last_includable_block(tx, scope, &heads);
+	if let Some(outcome) = oracle_rules(tx, scope, &heads, last_includable.is_some()) {
 		return outcome;
 	}
-	search_rule(tx, view, window_closed).await
+	search_rule(tx, view, last_includable).await
+}
+
+/// The last block that can include `tx`, once one is known. That is its death
+/// once the finalized head has passed it, or the finalized head when the
+/// domain proves no later block can include it.
+fn last_includable_block(tx: &DurableTxEntry, scope: &dyn PassScope, heads: &Heads) -> Option<u64> {
+	let death = tx.window.death();
+	// One block past the era's death, as on Android, so a terminal verdict
+	// never rests on the death block itself.
+	if heads.finalized.number > death {
+		return Some(death);
+	}
+	scope.proven_unincludable(tx, HeadKind::Finalized).then_some(heads.finalized.number)
 }
 
 /// Rules 1 to 4: what the domain's oracle proved, if it proved anything.
+/// `inclusion_closed` says no block after the finalized head can include
+/// `tx`.
 fn oracle_rules(
 	tx: &DurableTxEntry,
 	scope: &dyn PassScope,
 	heads: &Heads,
-	window_closed: bool,
+	inclusion_closed: bool,
 ) -> Option<RuleOutcome> {
 	if scope.proven_completed(tx, HeadKind::Finalized) {
 		return Some(decided(VerdictStatus::FinalizedSuccess { at: None }));
@@ -97,11 +110,12 @@ fn oracle_rules(
 	if scope.proven_completed(tx, HeadKind::Best) {
 		return Some(decided(VerdictStatus::PendingSuccess { at: heads.best }));
 	}
-	if window_closed && scope.proven_not_completed(tx, HeadKind::Finalized) {
+	if inclusion_closed && scope.proven_not_completed(tx, HeadKind::Finalized) {
 		return Some(decided(VerdictStatus::Failure(VerdictFailureKind::Expired)));
 	}
-	// Past the era the search is the only thing left that can decide it.
-	let short_circuit = !window_closed && scope.proven_not_completed(tx, HeadKind::Best);
+	// Once no later block can include it, the search is the only thing left
+	// that can decide it.
+	let short_circuit = !inclusion_closed && scope.proven_not_completed(tx, HeadKind::Best);
 	short_circuit.then(|| decided(VerdictStatus::Pending))
 }
 
@@ -111,19 +125,19 @@ fn oracle_rules(
 async fn search_rule(
 	tx: &DurableTxEntry,
 	view: &dyn PinnedView,
-	window_closed: bool,
+	last_includable: Option<u64>,
 ) -> RuleOutcome {
 	let from = tx.scanned_to.map_or(tx.window.birth, |scanned| scanned + 1);
 	let to = tx.window.death().min(view.heads().finalized.number);
 	if from > to {
-		return absent(tx, None, window_closed);
+		return absent(tx, None, last_includable);
 	}
 	let result = view.search(from, to, tx.tx_hash).await;
-	searched(tx, result, window_closed)
+	searched(tx, result, last_includable)
 }
 
 /// The verdict a search result supports.
-fn searched(tx: &DurableTxEntry, result: SearchResult, window_closed: bool) -> RuleOutcome {
+fn searched(tx: &DurableTxEntry, result: SearchResult, last_includable: Option<u64>) -> RuleOutcome {
 	match result {
 		SearchResult::Found { block, outcome: Some(DispatchOutcome::Succeeded) } => {
 			decided(VerdictStatus::FinalizedSuccess { at: Some(block) })
@@ -131,18 +145,24 @@ fn searched(tx: &DurableTxEntry, result: SearchResult, window_closed: bool) -> R
 		SearchResult::Found { outcome: Some(DispatchOutcome::Failed(_)), .. } => {
 			decided(VerdictStatus::Failure(VerdictFailureKind::DispatchFailed))
 		},
-		SearchResult::NotFound { read_advanced_to } => absent(tx, read_advanced_to, window_closed),
+		SearchResult::NotFound { read_advanced_to } => {
+			absent(tx, read_advanced_to, last_includable)
+		},
 		SearchResult::Found { outcome: None, .. } => decided(VerdictStatus::Pending),
 	}
 }
 
 /// Not found in any block searched so far, now read through
 /// `read_advanced_to` or the recorded cursor. Absence fails the transaction
-/// only once a closed window was read through its death.
-fn absent(tx: &DurableTxEntry, read_advanced_to: Option<u64>, window_closed: bool) -> RuleOutcome {
+/// only once every block up to `last_includable` was read.
+fn absent(
+	tx: &DurableTxEntry,
+	read_advanced_to: Option<u64>,
+	last_includable: Option<u64>,
+) -> RuleOutcome {
 	let scanned_to = read_advanced_to.or(tx.scanned_to);
-	let read_to_death = scanned_to.is_some_and(|scanned| scanned >= tx.window.death());
-	if window_closed && read_to_death {
+	let read_to_last = scanned_to.zip(last_includable).is_some_and(|(scanned, last)| scanned >= last);
+	if read_to_last {
 		return decided(VerdictStatus::Failure(VerdictFailureKind::Expired));
 	}
 	RuleOutcome::Decided(Verdict { status: VerdictStatus::Pending, scanned_to: read_advanced_to })

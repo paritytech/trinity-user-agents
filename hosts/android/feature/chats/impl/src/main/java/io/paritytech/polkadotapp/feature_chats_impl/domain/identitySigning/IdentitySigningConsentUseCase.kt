@@ -1,9 +1,11 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning
 
 import io.paritytech.polkadotapp.common.domain.model.AccountId
+import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.contactOrNull
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.IdentitySigningConsentRepository
@@ -58,6 +60,13 @@ class IdentitySigningConsentUseCase @Inject constructor(
     /** Forgets the user's answer, so the chat asks again before its next identity signature. */
     suspend fun revoke(contactAccountId: AccountId) {
         consentRepository.clear(contactAccountId)
+    }
+
+    suspend fun reopenIfDeclined(chatId: ChatId) {
+        val contactChat = chatId.contactOrNull() ?: return
+
+        reopenIfDeclined(contactChat.contactAccountId)
+            .logFailure("Failed to reopen the identity signing consent")
     }
 
     /** A message the user sends after declining asks again, should it need the identity signer too. */

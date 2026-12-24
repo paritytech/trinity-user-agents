@@ -2,19 +2,19 @@ package io.paritytech.polkadotapp.feature_sso_impl.data.repository
 
 import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
 import io.paritytech.polkadotapp.database.model.SsoHandledRequestLocal
-import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionRequest
+import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoHostMessage
 import javax.inject.Inject
 
 class SsoHandledRequestRepository @Inject constructor(
     private val ssoHandledRequestDao: SsoHandledRequestDao,
 ) {
-    suspend fun wasHandled(request: SsoSessionRequest): Boolean {
-        return ssoHandledRequestDao.isHandled(request.sessionId.value, request.requestId)
+    suspend fun wasHandled(message: SsoHostMessage): Boolean {
+        return ssoHandledRequestDao.isHandled(message.sessionId.value, message.id)
     }
 
-    suspend fun markHandled(request: SsoSessionRequest) {
+    suspend fun markHandled(message: SsoHostMessage) {
         ssoHandledRequestDao.insert(
-            SsoHandledRequestLocal(sessionId = request.sessionId.value, requestId = request.requestId)
+            SsoHandledRequestLocal(sessionId = message.sessionId.value, requestId = message.id)
         )
     }
 }

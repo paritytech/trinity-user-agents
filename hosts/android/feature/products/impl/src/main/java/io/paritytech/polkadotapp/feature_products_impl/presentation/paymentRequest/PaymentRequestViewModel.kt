@@ -4,6 +4,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.withAmount
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
+import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
@@ -13,10 +14,8 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotMa
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.mapper.TokenAmountMapper
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
@@ -28,27 +27,20 @@ class PaymentRequestViewModel @Inject constructor(
     @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider,
     private val tokenAmountMapper: TokenAmountMapper,
 ) : BaseViewModel(), PaymentRequestContract {
-    private val stepIndex = MutableStateFlow(0)
-
-    override val state: StateFlow<LoadingState<PaymentRequestUiState>> = stepIndex
-        .map { index ->
-            PaymentRequestUiState(
-                productId = context.productId,
-                amount = tokenAmountMapper.mapFrom(chainAssetProvider.asset().withAmount(context.amount)),
-                step = context.steps[index],
-            )
-        }
+    override val state: StateFlow<LoadingState<PaymentRequestUiState>> = flowOf {
+        PaymentRequestUiState(
+            productId = context.productId,
+            amount = tokenAmountMapper.mapFrom(chainAssetProvider.asset().withAmount(context.amount)),
+            step = context.step,
+        )
+    }
         .withLoading("PaymentRequest")
         .inBackground()
         .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
     override fun onApproveClicked() = launchUnit {
-        if (stepIndex.value < context.steps.lastIndex) {
-            stepIndex.value += 1
-        } else {
-            context.deliverApproved()
-            router.back()
-        }
+        context.deliverApproved()
+        router.back()
     }
 
     override fun onRejectClicked() = launchUnit {
@@ -58,6 +50,7 @@ class PaymentRequestViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        holder.clear()
+        context.deliverRejected()
+        holder.clear(context)
     }
 }

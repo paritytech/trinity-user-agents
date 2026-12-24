@@ -6,8 +6,8 @@ import kotlinx.serialization.Serializable
 
 /**
  * The W3S-specific data carried inside the opaque `submitterPayload` of a
- * `TransferMethodPayload.CoinsViaSubmitter`. Built when a `pay-w3s` deeplink / DSFinV-K receipt is
- * scanned and decoded back by [io.paritytech.polkadotapp.feature_w3spay_impl.domain.W3sCoinsSubmitter].
+ * `TransferMethodPayload.CoinsViaSubmitter`. Built when a `pay/cheque` deeplink is scanned or opened,
+ * and decoded back by [io.paritytech.polkadotapp.feature_w3spay_impl.domain.W3sCoinsSubmitter].
  */
 @Serializable
 @Keep
@@ -35,9 +35,9 @@ class W3sPaymentDataV1(
 )
 
 /**
- * ECIES envelope put into the statement `data`: the AES-256-GCM ciphertext (IV ‖ ciphertext ‖ tag)
- * of a SCALE-encoded [W3sPaymentDataV1] together with the ephemeral X25519 public key the merchant
- * needs to reconstruct the shared secret. Mirrors the SSO pairing `HandshakeAnswerV1Scale`.
+ * ECIES envelope put into the statement `data`: the ChaCha20-Poly1305 ciphertext (nonce ‖ ciphertext ‖ tag)
+ * of a SCALE-encoded [W3sPaymentDataV1], keyed by HKDF-SHA256 over the X25519 shared secret, together
+ * with the ephemeral X25519 public key the merchant needs to reconstruct that secret.
  */
 @Serializable
 @Keep

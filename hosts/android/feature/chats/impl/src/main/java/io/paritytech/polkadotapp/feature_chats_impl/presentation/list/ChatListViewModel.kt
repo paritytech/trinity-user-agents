@@ -122,7 +122,7 @@ class ChatListViewModel @Inject constructor(
 
         return ChatListUiState.ChatItem(
             chatId = id,
-            display = display.toUi(),
+            display = display.toUi(forceFresh = false),
             badge = unreadBadge.toUi(),
             preview = previewModel,
             // TODO: wire mute state from domain Chat once the field exists.
@@ -192,13 +192,13 @@ class ChatListViewModel @Inject constructor(
             )
 
             is ChatMessage.Content.CoinagePayment -> {
-                val tokenAmount = messageMappingHelper.extractTokenAmount(content)
+                val shownAmount = (content.status as? ChatMessage.Content.CoinagePayment.Status.Reclaimed)?.amount ?: content.totalValue
 
                 Payment(
                     timestamp = timestamp,
                     isIncoming = isIncoming,
-                    tokenAmount = tokenAmount,
-                    paymentStatus = messageMappingHelper.mapPaymentStatus(content.status)
+                    tokenAmount = messageMappingHelper.extractTokenAmount(shownAmount),
+                    paymentStatus = messageMappingHelper.mapPaymentStatus(content)
                 )
             }
 

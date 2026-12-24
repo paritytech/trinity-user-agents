@@ -11,6 +11,35 @@ struct ExternalPaymentServiceTests {
 
     private let voucher = Factory.voucher(index: 1)
 
+    // MARK: - Throttle
+
+    @Test func throttleLeavesTheRunningPaymentResumableAndTheNextSetupFinishesIt() async throws {
+        let payment = Factory.payment(stage: .plan)
+        let store = InMemoryExternalPaymentStore(seed: [payment])
+        let harness = Factory.makeHarness(store: store, vouchers: [voucher])
+        let planned = AsyncStream.makeStream(of: Void.self)
+        harness.planner.blockUntilCancelled()
+        harness.planner.setHandler { _ in
+            planned.continuation.yield()
+            return .success(Factory.unloadPreview([voucher]))
+        }
+
+        harness.service.setup(with: Factory.denomination)
+        for await _ in planned.stream {
+            break
+        }
+        await harness.service.throttle()
+
+        #expect(store.payment(id: payment.identifier)?.stage == .plan)
+        #expect(harness.txService.registrations.isEmpty)
+
+        harness.planner.unblock()
+        harness.service.setup(with: Factory.denomination)
+
+        _ = try await store.awaitPayment(id: payment.identifier) { $0.stage == .completed }
+        #expect(harness.planner.calls.count == 2)
+    }
+
     // MARK: - Registration
 
     @Test func initiatePersistsAPlanRowUnderTheProductScopedId() async throws {

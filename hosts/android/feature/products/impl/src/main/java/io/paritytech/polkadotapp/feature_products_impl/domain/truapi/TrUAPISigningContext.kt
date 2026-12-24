@@ -1,33 +1,31 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SignedTransaction
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 import kotlinx.coroutines.CompletableDeferred
 
 /**
  * A core signing request, presented on the app's own signing sheet.
  *
  * Confirm-only, so the sheet's Sign button resolves a yes rather than producing
- * a signature: the core holds the key and signs once it hears the answer. That
- * is the only difference from [ProductSigningContext]; decoding, the details
- * modal and the layout are the native path's.
+ * a signature: the core holds the key and signs once it hears the answer.
  */
 class TrUAPISigningContext(
     override val requesterName: String,
+    override val requesterIconUrl: String,
     override val signingRequestBody: SigningRequestBody,
     override val signingAccount: SigningAccount,
 ) : SigningContext {
-    // Matches the native host, which has no icon for a product either.
-    override val requesterIconUrl: String = ""
-
     private val decision = CompletableDeferred<Boolean>()
 
-    override suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit> {
-        decision.complete(true)
-        return Result.success(Unit)
-    }
+    // A sheet that outlives its request, withdrawn while the app was off screen, must not report a signature.
+    override suspend fun approve(): Result<Unit> =
+        if (decision.complete(true)) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("the signing request was withdrawn"))
+        }
 
     /** Also the answer for a dismissed sheet, so an abandoned prompt fails closed. */
     override suspend fun deliverRejection(): Result<Unit> {
@@ -44,5 +42,5 @@ class TrUAPISigningContext(
         decision.complete(false)
     }
 
-    suspend fun await(): Boolean = decision.await()
+    override suspend fun await(): Boolean = decision.await()
 }

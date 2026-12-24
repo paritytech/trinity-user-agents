@@ -20,6 +20,9 @@ import io.paritytech.polkadotapp.common.R
 
 const val SYSTEM_EMAIL_ACTION_PREFIX = "mailto:"
 
+private const val CHROME_PACKAGE = "com.android.chrome"
+private const val CHROME_STORE_URL = "https://play.google.com/store/apps/details?id=$CHROME_PACKAGE"
+
 fun Context.browseUrl(url: String): Boolean {
     val fixedUrl = when {
         url.startsWith("https://") -> url
@@ -36,15 +39,6 @@ fun Context.openPdf(uri: Uri): Boolean {
     val intent = Intent(ACTION_VIEW).apply {
         setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or FLAG_ACTIVITY_NEW_TASK or FLAG_GRANT_READ_URI_PERMISSION)
         setDataAndType(uri, "application/pdf")
-    }
-
-    return tryStartActivity(intent)
-}
-
-fun Context.openImage(uri: Uri): Boolean {
-    val intent = Intent(ACTION_VIEW).apply {
-        setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or FLAG_ACTIVITY_NEW_TASK or FLAG_GRANT_READ_URI_PERMISSION)
-        setDataAndType(uri, "image/*")
     }
 
     return tryStartActivity(intent)
@@ -82,10 +76,19 @@ fun Context.openUri(uri: Uri): Boolean {
         // SpaBrowserViewModel / RealSpaHost). The safetyStart helpers only
         // add NEW_TASK on SDK >= R, so on API 29 (minSdk) startActivity
         // throws AndroidRuntimeException — which is NOT one of the caught
-        // exception types. Set it unconditionally, like openPdf/openImage.
+        // exception types. Set it unconditionally, like openPdf.
         addFlags(FLAG_ACTIVITY_NEW_TASK)
     }
     return tryStartActivity(intent)
+}
+
+// Resolving Chrome's launch intent needs the <queries> entry for CHROME_PACKAGE in the app manifest.
+fun Context.openChrome(): Boolean {
+    val launchIntent = packageManager.getLaunchIntentForPackage(CHROME_PACKAGE)
+        ?: return openUri(Uri.parse(CHROME_STORE_URL))
+
+    launchIntent.addFlags(FLAG_ACTIVITY_NEW_TASK)
+    return tryStartActivity(launchIntent)
 }
 
 private fun Context.tryStartActivity(intent: Intent) =

@@ -42,6 +42,10 @@ inline fun <R> runCancellableCatching(block: () -> R): Result<R> {
     }
 }
 
+inline fun <T, R> Result<T>.mapCancellableCatching(transform: (T) -> R): Result<R> {
+    return flatMap { value -> runCancellableCatching { transform(value) } }
+}
+
 fun <T> Result<List<T>>.getOrEmpty(): List<T> {
     return getOrElse { emptyList() }
 }

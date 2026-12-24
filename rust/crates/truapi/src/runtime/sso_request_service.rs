@@ -2,6 +2,7 @@
 
 mod channel;
 mod pairing;
+mod rotation;
 #[cfg(test)]
 mod tests;
 
@@ -9,26 +10,35 @@ use super::{
 	HostSession,
 	auth_state::AuthStateMachine,
 	authority::{AuthoritySession, authority_session},
-	connected_session_ui_info,
+	connected_session_ui_info, device_enc_public_key,
 	host_grants::GrantBarrier,
-	identity::resolve_session_identity_with_chain,
+	identity::{lookup_session_identity, resolve_session_identity_with_chain},
 	services::{DotnsReads, RuntimeServices},
 	sso_remote::{SSO_PEER_DISCONNECT_REASON, SessionDisconnects, SsoSessionKey},
 	statement_store_rpc::StatementStoreRpc,
 	vrf,
 };
 use crate::{
-	Spawner,
+	BackgroundTask, Spawner,
 	chain_runtime::ChainRuntime,
 	host_logic::{
-		session::{SessionInfo, SessionState, encode_persisted_session},
+		session::{SessionInfo, SessionState, SsoSessionInfo, encode_persisted_session},
 		session_store::SessionStoreChangeNotifier,
+		session_times::{SessionTimes, StoredSessionTimes},
 	},
-	platform::{CoreStorageKey, PairingHostConfig, Platform, ProductContext},
+	logging::CoreEvent,
+	markers,
+	platform::{CoreStorageKey, PairingHostConfig, Platform, ProductContext, SessionUiInfo},
 	session_usernames::SessionUsernames,
+	time::{RealTimer, Timer},
+	unix_time::current_unix_secs,
 };
 use channel::SsoDisconnectMonitor;
-use futures::{StreamExt, channel::oneshot};
+use futures::{
+	StreamExt,
+	channel::oneshot,
+	future::{Either, select},
+};
 use pairing::{SsoPairingFlow, SsoPairingOutcome};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,6 +48,24 @@ use truapi::{
 	CallError, latest as api,
 	latest::{HostRequestLoginError, HostRequestLoginResponse},
 };
+
+/// The session to install from a stored or host-supplied `session` while
+/// `selected` is selected: `selected` itself when it is the same session and
+/// has a username or `session` has none, so installing a blob again does not
+/// undo a username lookup, and `session` otherwise, so usernames another
+/// origin stored are shown while this core's own lookup has not answered. Its
+/// usernames are looked up once it is installed.
+fn session_to_install(session: SessionInfo, selected: Option<SessionInfo>) -> SessionInfo {
+	match selected {
+		Some(selected)
+			if selected.is_same_session(&session) &&
+				(selected.has_username() || !session.has_username()) =>
+		{
+			selected
+		},
+		_ => session,
+	}
+}
 
 /// Keeps grants for the paired session and hears when that session changes.
 #[async_trait::async_trait]
@@ -116,6 +144,8 @@ enum StoredSessionActivationError {
 	Missing,
 	#[display("invalid stored auth session: {_0}")]
 	Invalid(String),
+	#[display("stored auth session expired")]
+	Expired,
 	#[display("failed to read stored auth session: {_0}")]
 	Read(String),
 	#[display("stored auth session changed during activation")]
@@ -155,7 +185,23 @@ pub struct SsoRequestService {
 	login_in_flight: Mutex<Option<LoginInFlight>>,
 	selection: Mutex<Selection>,
 	owner: Arc<dyn PairedSessionOwner>,
+	/// Records the wallet of the first session this service installs as the
+	/// owner of unscoped product storage values
+	/// ([`CoreStorageKey::UnscopedProductStorageOwner`]).
+	services: Arc<RuntimeServices>,
 	session_store_activation: futures::lock::Mutex<()>,
+	/// The username lookup of the session last restored from the slot or
+	/// passed in by the host; a login starts none. Replacing it, or dropping
+	/// the service, stops it, and a lookup stopped while it waits on dotNS
+	/// writes nothing.
+	username_lookup: Mutex<Option<BackgroundTask>>,
+	/// Held while this instance changes the session's keys.
+	rotation: futures::lock::Mutex<()>,
+	/// Keys the signing host disconnected while a change of them was pending.
+	disconnected_during_rotation: Mutex<Option<SsoSessionKey>>,
+	/// Session whose key change the signing host refused, asked again only
+	/// at the next restore rather than at every periodic check.
+	refused_rotation: Mutex<Option<SsoSessionKey>>,
 	#[cfg(test)]
 	external_session_activation_pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 	#[cfg(test)]
@@ -165,6 +211,90 @@ pub struct SsoRequestService {
 }
 
 impl SsoRequestService {
+	/// Looks up the usernames of `installed`, a session installed without
+	/// waiting for them, and puts what it finds in the session while it is
+	/// still selected, and in the `AuthSession` slot while that still holds
+	/// `stored`, the blob `installed` came from. A failed lookup changes
+	/// nothing, so a device that was offline keeps the stored usernames.
+	fn look_up_usernames_in_background(&self, installed: SessionInfo, stored: Option<Vec<u8>>) {
+		let task = self.spawner.create_task(self.look_up_usernames(installed, stored));
+		*self.username_lookup.lock().expect("username lookup mutex poisoned") = Some(task);
+	}
+
+	/// The lookup [`Self::look_up_usernames_in_background`] runs. Until dotNS
+	/// answers it holds the service only by a weak reference, so it does not
+	/// keep the service alive.
+	fn look_up_usernames(
+		&self,
+		installed: SessionInfo,
+		stored: Option<Vec<u8>>,
+	) -> impl Future<Output = ()> + Send + 'static {
+		let (reads, chain) = (self.dotns_reads.clone(), self.chain.clone());
+		let asset_hub = self.host_config.stack.chains().asset_hub;
+		let service = self.weak_self.clone();
+		async move {
+			let outcome = lookup_session_identity(&reads, &chain, asset_hub, &installed).await;
+			let Some(named) = outcome.named(&installed) else {
+				return;
+			};
+			if let Some(service) = service.upgrade() {
+				service.name_session(&installed, named, stored).await;
+			}
+		}
+	}
+
+	/// Puts `named`, which is `installed` with the usernames a lookup found,
+	/// in its place while `installed` is still selected. While `named` is then
+	/// selected, whether this call or another lookup of the same session put
+	/// it there, it is stored in the `AuthSession` slot if that still holds
+	/// `stored`.
+	///
+	/// It waits for an activation in progress. An activation reads the slot
+	/// twice and rejects with `Changed` on a change between the two reads, and
+	/// nothing tells the core of a write it made itself, so that activation
+	/// would fail with nothing to retry it.
+	async fn name_session(
+		&self,
+		installed: &SessionInfo,
+		named: SessionInfo,
+		stored: Option<Vec<u8>>,
+	) {
+		let _activation = self.session_store_activation.lock().await;
+		let barrier = self.owner.write_barrier().await;
+		self.drain_session_deletions(&barrier).await;
+		let renamed = self.session_state.replace_session_if_current(installed, named.clone());
+		if renamed && named != *installed {
+			self.auth_state.connected(&Self::session_ui_info(&named));
+		}
+		let selected = renamed || self.session_state.current().as_ref() == Some(&named);
+		if let Some(stored) = stored.filter(|_| selected) {
+			self.store_named_session(&stored, &named).await;
+		}
+		self.drain_session_deletions(&barrier).await;
+	}
+
+	/// Rewrites the `AuthSession` slot with `named` while it still holds
+	/// `stored`.
+	async fn store_named_session(&self, stored: &[u8], named: &SessionInfo) {
+		match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
+			Ok(Some(latest)) if latest == stored => {},
+			Ok(_) => return,
+			Err(error) => {
+				warn!(reason = %error.reason, "reading the stored session to name it failed");
+				return;
+			},
+		}
+		let blob = encode_persisted_session(named);
+		if blob == stored {
+			return;
+		}
+		if let Err(error) =
+			self.platform.write_core_storage(CoreStorageKey::AuthSession, blob).await
+		{
+			warn!(reason = %error.reason, "storing the session's usernames failed");
+		}
+	}
+
 	/// Select paired sessions in `session_state` for `owner`, which keeps their grants.
 	pub fn new(
 		services: Arc<RuntimeServices>,
@@ -189,7 +319,12 @@ impl SsoRequestService {
 			login_in_flight: Mutex::new(None),
 			selection: Mutex::new(Selection::default()),
 			owner,
+			services: services.clone(),
 			session_store_activation: futures::lock::Mutex::new(()),
+			username_lookup: Mutex::new(None),
+			rotation: futures::lock::Mutex::new(()),
+			disconnected_during_rotation: Mutex::new(None),
+			refused_rotation: Mutex::new(None),
 			#[cfg(test)]
 			external_session_activation_pause: Mutex::new(None),
 			#[cfg(test)]
@@ -259,6 +394,21 @@ impl SsoRequestService {
 		self.session_state.current().as_ref().map(authority_session)
 	}
 
+	/// This device's X25519 encryption secret: the key its pairing proposal
+	/// advertised, which the wallet registered. `None` before pairing.
+	pub fn device_encryption_secret(&self) -> Option<[u8; 32]> {
+		pairing_encryption_secret(&self.session_state.current()?)
+	}
+
+	/// `AuthState::Connected` projection of a paired `session`, naming this
+	/// device by the key its pairing proposal advertised.
+	pub fn session_ui_info(session: &SessionInfo) -> SessionUiInfo {
+		connected_session_ui_info(
+			session,
+			pairing_encryption_secret(session).map(device_enc_public_key),
+		)
+	}
+
 	/// Start the disconnect monitor when a session is already active.
 	#[cfg(test)]
 	pub fn start_remote_monitor_for_current_session(&self) {
@@ -277,18 +427,17 @@ impl SsoRequestService {
 	async fn install_external_session(&self, blob: &[u8]) -> Result<(), String> {
 		let _activation = self.session_store_activation.lock().await;
 		let session = crate::host_logic::session::decode_persisted_session(blob)?;
+		let session = session_to_install(session, self.session_state.current());
 		self.invalidate_login_attempts();
 		let activation_epoch = self.advance_session_lifecycle();
-		let resolved = resolve_session_identity_with_chain(
-			&self.dotns_reads,
-			&self.chain,
-			self.host_config.stack.chains().asset_hub,
-			session,
-		)
-		.await;
 		#[cfg(test)]
 		self.wait_at_external_session_activation_pause().await;
-		self.set_connected_session_if_current(resolved, activation_epoch, true).await;
+		let installed = self
+			.set_connected_session_if_current(session.clone(), activation_epoch, true)
+			.await;
+		if installed {
+			self.look_up_usernames_in_background(session, None);
+		}
 		Ok(())
 	}
 
@@ -298,6 +447,7 @@ impl SsoRequestService {
 			.reconcile_stored_session(true, false)
 			.await
 			.map_err(|error| error.to_string());
+		self.session_state.mark_restored().await;
 		self.auth_state.announce_current();
 		restored
 	}
@@ -327,6 +477,7 @@ impl SsoRequestService {
 			Ok(Some(blob)) => blob,
 			Ok(None) => {
 				self.clear_disconnected_session(false, Some(activation_epoch)).await;
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Missing);
 			},
 			Err(error) => {
@@ -339,16 +490,16 @@ impl SsoRequestService {
 			Ok(session) => session,
 			Err(error) => {
 				self.clear_disconnected_session(true, Some(activation_epoch)).await;
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Invalid(error));
 			},
 		};
-		let resolved = resolve_session_identity_with_chain(
-			&self.dotns_reads,
-			&self.chain,
-			self.host_config.stack.chains().asset_hub,
-			session,
-		)
-		.await;
+		let session = session_to_install(session, self.session_state.current());
+		let now = current_unix_secs();
+		let stored_times = match session.sso.as_ref() {
+			Some(sso) => self.read_session_times(sso).await.map(|times| (sso, times)),
+			None => None,
+		};
 		let barrier = self.owner.write_barrier().await;
 		self.drain_session_deletions(&barrier).await;
 		if self.session_epoch() != activation_epoch {
@@ -357,33 +508,108 @@ impl SsoRequestService {
 		let latest = self.platform.read_core_storage(CoreStorageKey::AuthSession).await;
 		let error = match latest {
 			Ok(latest) if latest.as_deref() == Some(blob.as_slice()) => None,
+			// The selected session stored again, as another origin sharing the
+			// slot does after its own lookup, or any blob while none is
+			// selected, ends nothing: the change notification reconciles it.
+			Ok(Some(latest))
+				if self.session_state.current().is_none_or(|selected| {
+					crate::host_logic::session::decode_persisted_session(&latest)
+						.is_ok_and(|latest| latest.is_same_session(&selected))
+				}) =>
+			{
+				return Err(StoredSessionActivationError::Changed);
+			},
 			Ok(_) => Some((false, StoredSessionActivationError::Changed)),
 			Err(error) => {
 				Some((clear_after_read_error, StoredSessionActivationError::Read(error.reason)))
 			},
 		};
 		if let Some((clear_auth, error)) = error {
-			if self.begin_session_clear(clear_auth, Some(activation_epoch), None) {
+			if self.begin_session_clear(clear_auth, Some(activation_epoch), None, None) {
 				self.drain_session_deletions(&barrier).await;
 			}
 			return Err(error);
 		}
-		self.prepare_session_installation(&barrier, &resolved).await;
+		match stored_times {
+			Some((_, StoredSessionTimes::Current(times))) if times.is_expired(now) => {
+				if !self.begin_session_clear(true, Some(activation_epoch), None, Some(&session)) {
+					return Err(StoredSessionActivationError::Changed);
+				}
+				self.drain_session_deletions(&barrier).await;
+				CoreEvent::new(markers::SESSION_EXPIRED).emit();
+				self.session_state.confirm_signed_out();
+				return Err(StoredSessionActivationError::Expired);
+			},
+			Some((sso, StoredSessionTimes::Replaceable)) => {
+				self.write_session_times(SessionTimes::first_seen(sso, now)).await;
+			},
+			Some((_, StoredSessionTimes::Current(_) | StoredSessionTimes::Unreadable)) | None => {},
+		}
+		self.prepare_session_installation(&barrier, &session).await;
 		if self.session_epoch() != activation_epoch {
 			return Err(StoredSessionActivationError::Changed);
 		}
-		let resolved_blob = encode_persisted_session(&resolved);
-		if !self.install_session_if_current(resolved, activation_epoch, false, None) {
+		if !self.install_session_if_current(session.clone(), activation_epoch, false, None) {
 			return Err(StoredSessionActivationError::Changed);
 		}
-		if resolved_blob != blob && self.session_epoch() == activation_epoch {
-			let _ = self
-				.platform
-				.write_core_storage(CoreStorageKey::AuthSession, resolved_blob)
-				.await;
-		}
+		self.record_unscoped_storage_owner(&session).await;
+		self.look_up_usernames_in_background(session, Some(blob));
 		self.drain_session_deletions(&barrier).await;
+		self.discard_committed_pairing_keys().await;
+		*self.refused_rotation.lock().expect("refused rotation mutex poisoned") = None;
+		self.rotate_keys_when_due();
 		Ok(())
+	}
+
+	/// What the session times slot holds for `sso`, `None` when storage cannot
+	/// say, which never ends a session.
+	async fn read_session_times(&self, sso: &SsoSessionInfo) -> Option<StoredSessionTimes> {
+		match self.platform.read_core_storage(CoreStorageKey::SessionTimes).await {
+			Ok(stored) => Some(SessionTimes::from_stored(stored.as_deref(), sso)),
+			Err(error) => {
+				warn!(reason = %error.reason, "session times read failed");
+				None
+			},
+		}
+	}
+
+	async fn write_session_times(&self, times: SessionTimes) {
+		if let Err(error) =
+			self.platform.write_core_storage(CoreStorageKey::SessionTimes, times.to_stored()).await
+		{
+			warn!(reason = %error.reason, "session times write failed");
+		}
+	}
+
+	/// Record `session` as paired now, unless another tab's login has replaced
+	/// it in the session slot.
+	async fn record_paired_session_times(&self, session: &SessionInfo) {
+		let Some(sso) = session.sso.as_ref() else {
+			return;
+		};
+		let blob = encode_persisted_session(session);
+		match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
+			Ok(stored) if stored == Some(blob) => {
+				self.write_session_times(SessionTimes::paired(sso, current_unix_secs())).await;
+			},
+			Ok(_) => {},
+			Err(error) => warn!(reason = %error.reason, "session times write skipped"),
+		}
+	}
+
+	/// Delete the pairing keys a committed session no longer needs.
+	async fn discard_committed_pairing_keys(&self) {
+		let stored = self.platform.read_core_storage(CoreStorageKey::PairingDeviceIdentity).await;
+		let result = match stored {
+			Ok(None) => return,
+			Ok(Some(_)) => {
+				self.platform.clear_core_storage(CoreStorageKey::PairingDeviceIdentity).await
+			},
+			Err(error) => Err(error),
+		};
+		if let Err(error) = result {
+			warn!(reason = %error.reason, "pairing device identity delete failed");
+		}
 	}
 
 	/// Reconcile at boot and after storage notifications, reporting auth state.
@@ -398,13 +624,24 @@ impl SsoRequestService {
 			let mut ticks = booting.session_store_changes.subscribe();
 			let mut sync = SessionStoreSync::default();
 			sync.reconcile(&booting).await;
+			booting.session_state.mark_restored().await;
 			booting.auth_state.announce_current();
 			drop(booting);
-			while ticks.next().await.is_some() {
+			let mut check = RealTimer.sleep(rotation::ROTATION_CHECK_INTERVAL);
+			loop {
+				let changed = select(ticks.next(), &mut check).await;
 				let Some(service) = service.upgrade() else {
 					break;
 				};
-				sync.reconcile(&service).await;
+				match changed {
+					Either::Left((None, _)) => break,
+					Either::Left((Some(()), _)) => sync.reconcile(&service).await,
+					Either::Right(_) => {
+						check = RealTimer.sleep(rotation::ROTATION_CHECK_INTERVAL);
+						service.rotate_keys_when_due();
+						continue;
+					},
+				}
 				#[cfg(test)]
 				service.session_store_change_ticks.fetch_add(1, Ordering::SeqCst);
 			}
@@ -535,19 +772,20 @@ impl SsoRequestService {
 			.login_in_flight
 			.lock()
 			.expect("login in-flight mutex poisoned")
-			.take()
-			.map(|in_flight| in_flight.waiters)
-			.unwrap_or_default();
+			.take().map_or_default(|in_flight| in_flight.waiters);
 		for waiter in waiters {
 			let _ = waiter.send(result.clone());
 		}
 	}
 
+	/// Clear the selected session, and `stored` too when it is a stored
+	/// session other than the selected one, so the grants of both are revoked.
 	fn begin_session_clear(
 		&self,
 		clear_auth_session: bool,
 		expected_epoch: Option<u64>,
 		expected_peer: Option<SsoSessionKey>,
+		stored: Option<&SessionInfo>,
 	) -> bool {
 		let mut selection = self.selection.lock().expect("session selection mutex poisoned");
 		if expected_epoch.is_some_and(|epoch| selection.session_epoch != epoch) ||
@@ -558,6 +796,15 @@ impl SsoRequestService {
 		let previous = self.session_state.current();
 		selection.advance_epoch();
 		self.owner.session_ended(previous.as_ref(), true);
+		let previous_key = previous
+			.as_ref()
+			.and_then(|session| session.sso.as_ref())
+			.map(|sso| sso.ss_public_key);
+		if let Some(stored) =
+			stored.filter(|stored| stored.sso.as_ref().map(|sso| sso.ss_public_key) != previous_key)
+		{
+			self.owner.session_ended(Some(stored), true);
+		}
 		selection.pending_auth_deletion |= clear_auth_session;
 		selection.external_session_active = false;
 		self.session_state.clear_session();
@@ -595,9 +842,31 @@ impl SsoRequestService {
 		} else {
 			Ok(())
 		};
+		if pending_auth_deletion && auth_result.is_ok() {
+			self.clear_records_of_deleted_session().await;
+		}
 		let grants_result = self.owner.finish_cleanup(barrier).await;
 		if let Err(reason) = auth_result.and(grants_result) {
 			warn!(%reason, "session cleanup remains pending");
+		}
+	}
+
+	/// Clear the times and pending key change of the session just deleted,
+	/// unless another tab has stored a session since, whose records they may
+	/// already be.
+	async fn clear_records_of_deleted_session(&self) {
+		match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
+			Ok(None) => {},
+			Ok(Some(_)) => return,
+			Err(error) => {
+				warn!(reason = %error.reason, "session record delete failed");
+				return;
+			},
+		}
+		for key in [CoreStorageKey::SessionTimes, CoreStorageKey::PendingSessionRotation] {
+			if let Err(error) = self.platform.clear_core_storage(key).await {
+				warn!(reason = %error.reason, "session record delete failed");
+			}
 		}
 	}
 
@@ -607,7 +876,7 @@ impl SsoRequestService {
 		clear_auth_session: bool,
 		expected_epoch: Option<u64>,
 	) {
-		if !self.begin_session_clear(clear_auth_session, expected_epoch, None) {
+		if !self.begin_session_clear(clear_auth_session, expected_epoch, None, None) {
 			return;
 		}
 		let barrier = self.owner.write_barrier().await;
@@ -621,6 +890,16 @@ impl SsoRequestService {
 			.await;
 	}
 
+	/// Record the wallet of `session`, which this service has just installed,
+	/// as the owner of unscoped product storage values unless one is set.
+	/// Runs once the host has heard the session connect, so a host that keeps
+	/// core storage apart per wallet has selected that wallet's store.
+	async fn record_unscoped_storage_owner(&self, session: &SessionInfo) {
+		if let Err(error) = self.services.unscoped_storage_owner(session.storage_scope()).await {
+			warn!(%error, "recording the owner of unscoped product storage failed");
+		}
+	}
+
 	async fn set_connected_session_if_current(
 		&self,
 		session: SessionInfo,
@@ -632,7 +911,16 @@ impl SsoRequestService {
 			return false;
 		}
 		self.prepare_session_installation(&barrier, &session).await;
-		self.install_session_if_current(session, activation_epoch, external_session, None)
+		let installed = self.install_session_if_current(
+			session.clone(),
+			activation_epoch,
+			external_session,
+			None,
+		);
+		if installed {
+			self.record_unscoped_storage_owner(&session).await;
+		}
+		installed
 	}
 
 	fn install_session_if_current(
@@ -656,7 +944,9 @@ impl SsoRequestService {
 				selection.login_generation = selection.login_generation.wrapping_add(1);
 			}
 			let previous = self.session_state.current();
-			let detached = (previous.as_ref() != Some(&session)).then(|| {
+			let replaced =
+				!previous.as_ref().is_some_and(|previous| previous.is_same_session(&session));
+			let detached = replaced.then(|| {
 				self.owner.session_ended(previous.as_ref(), false);
 				let monitor = channel::detach_session_channel(self);
 				(previous, monitor)
@@ -671,7 +961,7 @@ impl SsoRequestService {
 		}
 		channel::start_disconnect_monitor(self, &session);
 		vrf::prefetch(&self.spawner);
-		self.auth_state.connected(&connected_session_ui_info(&session));
+		self.auth_state.connected(&Self::session_ui_info(&session));
 		true
 	}
 
@@ -685,7 +975,16 @@ impl SsoRequestService {
 	// Stale peer notifications wake only their own waiters.
 	async fn handle_signing_host_disconnected(&self, key: SsoSessionKey) {
 		self.session_disconnects.notify_key(key, SSO_PEER_DISCONNECT_REASON);
-		if !self.begin_session_clear(true, None, Some(key)) {
+		if self.change_pending_for(key).await {
+			self.follow_disconnect_during_rotation(key);
+		} else {
+			self.end_session_unless_stored_elsewhere(key).await;
+		}
+	}
+
+	/// End the session on `key` after its signing host disconnected it.
+	async fn end_disconnected_session(&self, key: SsoSessionKey) {
+		if !self.begin_session_clear(true, None, Some(key), None) {
 			return;
 		}
 		let barrier = self.owner.write_barrier().await;
@@ -698,11 +997,15 @@ impl SsoRequestService {
 	}
 
 	/// Resolve missing identity information for the selected session.
+	///
+	/// The usernames found go in through [`Self::name_session`], so they wait
+	/// for an activation in progress, and over whatever blob of this session
+	/// the `AuthSession` slot holds, so a blob from before a wipe gets them too.
+	/// A slot that holds no session or another one is left alone: an external
+	/// session is not copied there, and another origin's sign-in is not
+	/// overwritten.
 	async fn refresh_current_session_identity(&self) -> Option<AuthoritySession> {
-		let (current, epoch) = {
-			let selection = self.selection.lock().expect("session selection mutex poisoned");
-			(self.session_state.current()?, selection.session_epoch)
-		};
+		let current = self.session_state.current()?;
 		if current.has_username() {
 			return Some(authority_session(&current));
 		}
@@ -714,29 +1017,19 @@ impl SsoRequestService {
 			current.clone(),
 		)
 		.await;
-		if resolved == current {
-			return self.current_session();
+		if resolved != current {
+			let stored = match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
+				Ok(stored) => stored.filter(|blob| {
+					crate::host_logic::session::decode_persisted_session(blob)
+						.is_ok_and(|stored| stored.is_same_session(&current))
+				}),
+				Err(error) => {
+					warn!(reason = %error.reason, "reading the stored session to name it failed");
+					None
+				},
+			};
+			self.name_session(&current, resolved, stored).await;
 		}
-
-		let barrier = self.owner.write_barrier().await;
-		self.drain_session_deletions(&barrier).await;
-		{
-			let selection = self.selection.lock().expect("session selection mutex poisoned");
-			if selection.session_epoch != epoch ||
-				!self.session_state.replace_session_if_current(&current, resolved.clone())
-			{
-				return self.current_session();
-			}
-		}
-		self.auth_state.connected(&connected_session_ui_info(&resolved));
-		if let Err(err) = self
-			.platform
-			.write_core_storage(CoreStorageKey::AuthSession, encode_persisted_session(&resolved))
-			.await
-		{
-			warn!(reason = %err.reason, "refreshed session identity persist failed");
-		}
-		self.drain_session_deletions(&barrier).await;
 		self.current_session()
 	}
 }
@@ -756,7 +1049,7 @@ impl HostSession for SsoRequestService {
 	) -> Result<HostRequestLoginResponse, CallError<HostRequestLoginError>> {
 		let _ = product;
 		if let Some(session) = self.session_state.current() {
-			self.auth_state.connected(&connected_session_ui_info(&session));
+			self.auth_state.connected(&Self::session_ui_info(&session));
 			return Ok(api::HostRequestLoginResponse::AlreadyConnected);
 		}
 
@@ -827,6 +1120,11 @@ impl HostSession for SsoRequestService {
 			.primary_username()
 			.map(str::to_string)
 	}
+}
+
+/// The secret a paired session's pairing proposal advertised for this device.
+fn pairing_encryption_secret(session: &SessionInfo) -> Option<[u8; 32]> {
+	Some(session.sso.as_ref()?.enc_secret)
 }
 
 fn login_error_reason(err: &CallError<HostRequestLoginError>) -> String {

@@ -5,8 +5,11 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-	durable::RegistrationError,
-	nft::{HeldItem, NftLedger, PageRequest, PurseTag, testing::test_ledger},
+	durable::{GiveUpReason, RegistrationError},
+	nft::{
+		NftLedger, PageRequest, PurseTag,
+		testing::{test_ledger, unmoved_holding},
+	},
 	store::{Db, open_temporary_core_db},
 };
 
@@ -31,9 +34,8 @@ fn purses_holding(count: u32) -> Purses {
 	}
 	let count = NonZeroU32::new(count).unwrap();
 	let held = block_on(ledger.allocate_items(FROM, count)).unwrap();
-	let holding = |(index, key): (usize, &ItemKey)| {
-		(*key, Some(HeldItem { collection: 1, item: 1, instance: 100 + index as u64 }))
-	};
+	let holding =
+		|(index, key): (usize, &ItemKey)| (*key, Some(unmoved_holding(100 + index as u64)));
 	block_on(ledger.record_holdings(held.iter().enumerate().map(holding).collect())).unwrap();
 	Purses { _dir: dir, db, ledger, held }
 }
@@ -55,7 +57,7 @@ fn start_operation(
 }
 
 fn available_keys(purses: &Purses, purse: PurseId) -> Vec<ItemKey> {
-	let page = PageRequest { index: 0, size: NonZeroU32::new(100).unwrap() };
+	let page = PageRequest { index: 0, size: const { NonZeroU32::new(100).unwrap() } };
 	block_on(purses.ledger.available_items(purse, page)).unwrap().items
 }
 
@@ -77,6 +79,31 @@ fn set_transfer_status(purses: &Purses, status: &str) {
 		Ok(())
 	};
 	block_on(purses.db.write(update)).unwrap();
+}
+
+/// Fails every transfer as its policy would on giving it up for `failure`.
+fn give_up_transfers(purses: &Purses, failure: TransferFailure) {
+	let reason = GiveUpReason::from(failure).0;
+	let update = move |tx: &rusqlite::Transaction<'_>| {
+		let sql = "UPDATE durable_tx SET status = 'FAILURE', failure_kind = 'ABANDONED',
+			give_up_reason = ?1";
+		tx.execute(sql, [reason])?;
+		Ok(())
+	};
+	block_on(purses.db.write(update)).unwrap();
+}
+
+/// The cause the policy gave a transfer up for reaches the operation's
+/// progress, where the status reads it.
+#[test]
+fn a_given_up_transfer_reports_the_cause_it_was_given_up_for() {
+	let purses = purses_holding(1);
+	start_operation(&purses, rebalance_request(operation(1), &purses.held)).unwrap();
+
+	give_up_transfers(&purses, TransferFailure::MovedByOtherParty);
+
+	let failed = TransferState::Failed(TransferFailure::MovedByOtherParty);
+	assert_eq!(transfers_of(&purses, &operation(1))[0].state, failed);
 }
 
 #[test]
@@ -111,7 +138,10 @@ fn an_item_is_available_again_once_its_transfer_failed() {
 	set_transfer_status(&purses, "FAILURE");
 
 	assert_eq!(available_keys(&purses, FROM), purses.held);
-	assert_eq!(transfers_of(&purses, &operation(1))[0].state, TransferState::Failed);
+	assert_eq!(
+		transfers_of(&purses, &operation(1))[0].state,
+		TransferState::Failed(TransferFailure::Other)
+	);
 }
 
 #[test]
@@ -130,8 +160,8 @@ fn a_handed_off_item_is_not_available_whatever_its_transfers_say() {
 	let refused = start_operation(&purses, rebalance_request(operation(1), &purses.held));
 
 	assert_eq!(available_keys(&purses, FROM), vec![]);
-	assert!(
-		matches!(refused, Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(item))) if item == key)
+	std::assert_matches!(
+		refused, Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(item))) if item == key
 	);
 }
 
@@ -142,7 +172,7 @@ fn a_second_registration_under_the_same_key_is_refused_and_writes_nothing() {
 
 	let again = start_operation(&purses, rebalance_request(operation(1), &purses.held[1..]));
 
-	assert!(matches!(again, Err(RegistrationError::Hook(StartOperationError::OperationExists))));
+	std::assert_matches!(again, Err(RegistrationError::Hook(StartOperationError::OperationExists)));
 	assert_eq!(transfers_of(&purses, &operation(1)).len(), 1);
 	assert_eq!(item_rows(&purses), 3);
 }
@@ -155,8 +185,8 @@ fn a_new_operation_over_an_item_in_use_is_refused() {
 	let overlapping = start_operation(&purses, rebalance_request(operation(2), &purses.held));
 
 	let in_use = StartOperationError::ItemUnavailable(purses.held[0]);
-	assert!(
-		matches!(overlapping, Err(RegistrationError::Hook(refusal)) if refusal.to_string() == in_use.to_string())
+	std::assert_matches!(
+		overlapping, Err(RegistrationError::Hook(refusal)) if refusal.to_string() == in_use.to_string()
 	);
 }
 
@@ -168,8 +198,8 @@ fn a_refused_operation_allocates_no_destination_key() {
 	let refused =
 		start_operation(&purses, rebalance_request(operation(1), &[purses.held[0], not_held]));
 
-	assert!(
-		matches!(refused, Err(RegistrationError::Hook(StartOperationError::ItemNotFound(item))) if item == not_held)
+	std::assert_matches!(
+		refused, Err(RegistrationError::Hook(StartOperationError::ItemNotFound(item))) if item == not_held
 	);
 	assert_eq!(item_rows(&purses), 1);
 	assert_eq!(transfers_of(&purses, &operation(1)), vec![]);
@@ -222,7 +252,7 @@ fn only_the_latest_move_of_each_key_is_kept_in_registration_order() {
 		tx_hash: None,
 		state,
 	};
-	let first_failed = progress(1, TransferState::Failed);
+	let first_failed = progress(1, TransferState::Failed(TransferFailure::Other));
 	let other = progress(2, TransferState::Waiting);
 	let retried = progress(1, TransferState::Landed { finalized: true });
 

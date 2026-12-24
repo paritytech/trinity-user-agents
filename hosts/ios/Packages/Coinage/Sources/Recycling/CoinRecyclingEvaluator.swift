@@ -65,8 +65,9 @@ public actor CoinRecyclingEvaluator {
         Task { [weak self] in await self?.run() }
     }
 
-    public nonisolated func stop() {
-        Task { [weak self] in await self?.cancelTasks() }
+    /// Returns once the tasks are cancelled, so a `start()` issued afterwards is a restart, not a race.
+    public func stop() {
+        cancelTasks()
     }
 }
 
@@ -87,6 +88,8 @@ private extension CoinRecyclingEvaluator {
     }
 
     func run() {
+        guard inputTask == nil else { return }
+
         let coinsStream = databaseFactory.makeTrackedCoinSnapshotStream()
         let vouchersStream = databaseFactory.makeTrackedVoucherSnapshotStream()
 
@@ -132,6 +135,8 @@ private extension CoinRecyclingEvaluator {
     func cancelTasks() {
         inputTask?.cancel()
         recycleTask?.cancel()
+        inputTask = nil
+        recycleTask = nil
     }
 
     func publishVerdicts(for input: Input) async -> PendingRecycle? {

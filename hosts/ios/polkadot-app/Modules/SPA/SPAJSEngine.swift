@@ -223,7 +223,8 @@ extension SPAJSEngine: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        logger.error("WebView process terminated, attempting recovery reload")
+        let page = webView.url?.logDescription ?? "no page"
+        logger.error("WebView process terminated, attempting recovery reload: \(page)")
         webView.reload()
     }
 }

@@ -1,63 +1,44 @@
 import Foundation
+import BulletinChain
 import Products
 import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-/// A product the app ships runs its worker from its own files: the builder
-/// never asks the content loader, so no dotNS read happens for it.
 struct TrUAPIWorkerBuilderTests {
+    @MainActor
     @Test
-    func runsABundledWorkerWithoutOpeningItsContent() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bundled-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let script = root.appendingPathComponent("provider.dot/worker/index.js")
-        try FileManager.default.createDirectory(
-            at: script.deletingLastPathComponent(),
-            withIntermediateDirectories: true
+    func fetchesThePublishedWorkerArchiveBeforeReturningItsEntry() async throws {
+        let id = try ProductId("provider.dot")
+        let archive = try ProductId("worker.provider.dot")
+        let worker = ProductExecutable.Worker(
+            identifier: archive, appVersion: .zero, entrypoint: "chat.js", modalities: [.chat]
         )
-        try Data("export {}".utf8).write(to: script)
-
-        let id = try ProductId("provider.dot")
-        let loader = StubProductContentLoader()
+        let loader = StubProductContentLoader(product: ResolvedProduct(
+            id: id, displayName: "Provider", description: nil, icon: nil,
+            executables: ProductExecutables(app: nil, widget: nil, worker: worker), hasManifest: true
+        ))
         let resolver = StubDotNsResolver()
-        let bundled = BundledProducts(root: root)
-        let builder = makeBuilder(loader: loader, resolver: resolver, bundled: bundled)
-
-        let product = try #require(bundled.product(id))
-        let (source, files) = try await builder.workerSource(for: id)
-
-        #expect(source == .bundled(product))
-        #expect(files.load(for: id, relativePath: "worker/index.js") == Data("export {}".utf8))
-        #expect(loader.openedWorkerIds.isEmpty)
-        #expect(resolver.resolvedNames.isEmpty)
-    }
-
-    @Test
-    func opensTheContentOfAProductItDoesNotShip() async throws {
-        let id = try ProductId("provider.dot")
-        let loader = StubProductContentLoader()
-        let builder = makeBuilder(loader: loader, resolver: StubDotNsResolver(), bundled: .none)
-
-        _ = try? await builder.workerSource(for: id)
-
-        #expect(loader.openedWorkerIds == [id])
-    }
-
-    private func makeBuilder(
-        loader: StubProductContentLoader,
-        resolver: StubDotNsResolver,
-        bundled: BundledProducts
-    ) -> TrUAPIWorkerBuilder {
-        TrUAPIWorkerBuilder(
-            environment: { throw NoEnvironment() },
+        let builder = TrUAPIWorkerBuilder(
             contentLoader: loader,
             dotNsResolver: resolver,
             productFileProvider: NoChatProductFiles(),
-            bundledProducts: bundled
+            contexts: ProductWorkerContexts(presentationFallback: { nil }),
+            services: ProductExecutionServices(
+                hostProvider: StubProductHostProvider(labelHost: nil),
+                gameReminders: nil,
+                logger: Logger.shared,
+                chainRegistry: MockChainRegistry(),
+                notificationScheduler: MockNotificationScheduler(),
+                ipfsFetcher: IpfsFetcher(ipfsBaseURL: .temporaryDirectory),
+                themeManager: MockThemeManager()
+            )
         )
+
+        let source = try await builder.workerSource(for: id)
+
+        #expect(loader.openedWorkerIds == [id])
+        #expect(resolver.resolvedNames == [archive.rawValue])
+        #expect(source == ProductWorkerSource(contentId: archive, entryRelativePath: "chat.js"))
     }
 }
-
-private struct NoEnvironment: Error {}

@@ -120,6 +120,8 @@ enum LoginErr {
 
 5. **No implicit login on permission/signing requests.** When a product calls `host_sign_payload` or similar while unauthenticated, the host must return `NotConnected` rather than chaining into a login flow. The rationale: combining login with a signing prompt creates a confusing UX where the user is asked to approve a transaction they haven't had time to review in context. Login and action authorization should be separate, deliberate steps.
 
+6. **Each account keeps its own product storage, and so does the Anonymous state.** `host_local_storage_*` reach the values of whoever is signed in now, or the Anonymous values when nobody is. A sign-in, a sign-out or a switch to another account changes which values a product reads and writes, and a storage subscription moves to the value of the new state. Anonymous values are never carried into an account, and an account's values are never shown in the Anonymous state, so on a shared device nobody reads what another person stored while signed in to their own account. Values a product stored without an account scope all go to one owner. A pairing host gives them to the first account it restores or signs in, so they stay with that account if it signs out before a product reads them. Until then, the first product that has such values and uses its own storage chooses: the account signed in then, or the Anonymous state once the host is known to hold no session.
+
 ### Product SDK Guidance
 
 The Product SDK should provide ergonomic helpers for the common pattern:

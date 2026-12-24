@@ -12,9 +12,10 @@ data class SettingsUiState(
     val productSettingsEnabled: Boolean,
     val isLanguageSettingsAvailable: Boolean,
     val selectedTheme: PolkadotAppTheme,
+    val dockletAutoHideEnabled: Boolean,
     /** Null until the stored preference has been read — the selector stays hidden rather than showing a guess. */
     val privacyMode: RecyclingStrategyType?,
     val paymentsBackupStatus: CoinageAccountBackupStatus?,
-    val isBackupMissing: Boolean = false,
+    val backupRow: BackupRowUiState?,
     val hasBlockedUsers: Boolean = false,
 )
