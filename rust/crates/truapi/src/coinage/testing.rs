@@ -117,6 +117,23 @@ pub fn register_rows(
 	register_records(engine, operation, admission, records)
 }
 
+/// Registers one record with `rows` as the operation `id` and writes its
+/// `status`, and `failure` when it failed.
+pub fn register_with_status(
+	db: &Db,
+	id: u8,
+	rows: Rows,
+	status: &'static str,
+	failure: Option<&'static str>,
+) -> DurableTxId {
+	let engine = unbuilt_engine(db.clone());
+	let operation = OpKey { scope: b"test".to_vec(), id: [id; 32] };
+	let record = register_rows(&engine, &operation, Admission::Ordinary, vec![rows])
+		.expect("the rows are free")[0];
+	set_status(db, record, status, failure);
+	record
+}
+
 /// Registers one record per entry of `records` under `operation`, writing C1's
 /// rows in the registration callback, and returns their identities.
 pub fn register_records(

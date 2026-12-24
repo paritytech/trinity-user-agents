@@ -6,7 +6,11 @@ use crate::{
 	coinage::{
 		PrivacyPolicy,
 		ledger::{AssetKind, CoinOnChain, CoinRead, EntryOnChain, allocate, observe, snapshot},
-		testing::{chain_params, facts_at_block_one, observe_allowance, started_store},
+		registration::Rows,
+		testing::{
+			chain_params, facts_at_block_one, observe_allowance, register_with_status, set_status,
+			started_store,
+		},
 	},
 	store::Db,
 };
@@ -128,6 +132,37 @@ fn selection_fails_only_for_lack_of_value_or_tokens() {
 	assert_eq!(select_on(&db, only_entries, &chain_params()), Err(SelectError::NoUnloadToken));
 	allow(&db, 1);
 	assert!(select_on(&db, only_entries, &chain_params()).is_ok());
+}
+
+/// A received coin is worth spending as soon as a block holds it. Waiting for
+/// finality would keep it out of a payment for no reason, because a
+/// reorganisation only makes the payment wait.
+#[test]
+fn a_coin_in_a_best_block_can_be_spent() {
+	let db = wallet();
+	let received = coin(&db, 3);
+	register_with_status(&db, 1, mint_of(received), "PENDING_SUCCESS", None);
+	let payment = select_on(&db, request(Want::Amount(8)), &chain_params()).unwrap();
+	assert_eq!(payment.inputs, [received]);
+}
+
+/// The change of a payment made a second ago does not exist on chain yet, and
+/// its transaction can still fail. A payment that took it could stay without
+/// an input for good.
+#[test]
+fn a_coin_still_being_minted_is_not_spent() {
+	let db = wallet();
+	let change = hold(&db, AssetKind::Coin, 3, Read::Coin(CoinRead::Absent));
+	let split = register_with_status(&db, 1, mint_of(change), "PENDING", None);
+	let refused = Err(SelectError::InsufficientFunds { available: 0 });
+	assert_eq!(select_on(&db, request(Want::Amount(8)), &chain_params()), refused);
+
+	set_status(&db, split, "FINALIZED_SUCCESS", None);
+	assert_eq!(select_on(&db, request(Want::Amount(8)), &chain_params()), refused);
+}
+
+fn mint_of(output: Asset) -> Rows {
+	Rows { outputs: vec![output], ..Rows::default() }
 }
 
 #[test]

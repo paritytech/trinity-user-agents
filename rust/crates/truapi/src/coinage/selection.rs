@@ -7,6 +7,9 @@
 //! through A5's plan, or unload recycler entries. Every tie is broken by
 //! exponent, then by the asset's own identity, so two implementations choose
 //! the same assets.
+//!
+//! Only an asset that the best block shows is ever taken, so no transaction is
+//! built on an output that may never exist.
 
 use std::collections::BTreeMap;
 
@@ -14,12 +17,9 @@ use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	classification::{Arriving, HeldBack, Selectability, classify},
 	denominations::denominations,
-	ledger::{EntryRead, Mark, Read, Subject},
-	operation::OpKind,
 	split::plan_splits,
 	tokens::supply,
 };
-use crate::durable::{DurableTxId, DurableTxStatus};
 
 /// How much to select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +89,6 @@ struct Candidate {
 	asset: Asset,
 	exponent: Exponent,
 	ring: Option<(u32, u32)>,
-	minted_by: Option<DurableTxId>,
 	gaining_privacy: bool,
 }
 
@@ -138,15 +137,10 @@ fn candidates(view: &Snapshot, request: SelectRequest, now: u64, params: &ChainP
 			continue;
 		}
 		let state = classify(&record.asset, view, now, params);
-		let minting = view
-			.registrations()
-			.creator(&record.asset)
-			.filter(|facts| !matches!(facts.state.status, DurableTxStatus::FinalizedSuccess { .. }));
 		let candidate = Candidate {
 			asset: record.asset,
 			exponent: record.exponent,
-			ring: ring_of(view, &record.asset),
-			minted_by: minting.map(|facts| facts.record),
+			ring: view.entry_in_ring(&record.asset).map(|entry| (entry.ring, entry.revision)),
 			gaining_privacy: is_entry && matches!(state.selectability, Selectability::HeldBack(_)),
 		};
 		match (state.selectability, is_entry) {
@@ -154,9 +148,6 @@ fn candidates(view: &Snapshot, request: SelectRequest, now: u64, params: &ChainP
 			(Selectability::HeldBack(_), _) if request.held_back => usable_now.push(candidate),
 			(Selectability::HeldBack(HeldBack::RecycleDue), false) => {},
 			(Selectability::Arriving(Arriving::Locked), false) => usable_later.push(candidate),
-			(Selectability::Arriving(Arriving::Minting), false) if mintable(view, &candidate) => {
-				usable_later.push(candidate)
-			},
 			(Selectability::HeldBack(HeldBack::Dwell), true) => usable_later.push(candidate),
 			_ => {},
 		}
@@ -170,24 +161,6 @@ fn candidates(view: &Snapshot, request: SelectRequest, now: u64, params: &ChainP
 	usable_now.sort_by(order);
 	usable_later.sort_by(order);
 	(usable_now, usable_later)
-}
-
-/// Whether a coin still being minted may be taken as a dependency: never one
-/// an export mints before its handoff is committed (C2 invariant 5).
-fn mintable(view: &Snapshot, candidate: &Candidate) -> bool {
-	let Some(record) = candidate.minted_by.and_then(|record| view.registrations().record(record)) else {
-		return false;
-	};
-	let exporting = view.operation(&record.operation).is_some_and(|operation| operation.kind == OpKind::Export);
-	let uncommitted = record.rows.outputs.iter().any(|output| view.mark(output) == Some(Mark::Uncommitted));
-	!(exporting && uncommitted)
-}
-
-fn ring_of(view: &Snapshot, asset: &Asset) -> Option<(u32, u32)> {
-	match view.observation(&Subject::Asset(*asset))?.value.as_ref()? {
-		Read::Entry(EntryRead::Included(entry)) => Some((entry.ring, entry.revision)),
-		_ => None,
-	}
 }
 
 /// A drain: every candidate, coins transferred as they are and entries

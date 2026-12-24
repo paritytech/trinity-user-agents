@@ -264,6 +264,22 @@ impl Snapshot {
 		self.observations.get(subject)
 	}
 
+	/// Whether the last block read shows `asset`.
+	pub fn shows_asset(&self, asset: &Asset) -> bool {
+		self.observation(&Subject::Asset(*asset)).is_some_and(Observation::shows_asset)
+	}
+
+	/// The coin that the last block read shows for `asset`.
+	pub fn coin_on_chain(&self, asset: &Asset) -> Option<&CoinOnChain> {
+		self.observation(&Subject::Asset(*asset))?.coin_on_chain()
+	}
+
+	/// The place in a ring that the last block read shows for the entry
+	/// `asset`.
+	pub fn entry_in_ring(&self, asset: &Asset) -> Option<&EntryOnChain> {
+		self.observation(&Subject::Asset(*asset))?.entry_in_ring()
+	}
+
 	/// The free unload tokens of one period, as F1 last read them; none
 	/// before the first read.
 	pub fn unload_allowance(&self) -> Option<UnloadAllowance> {

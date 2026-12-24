@@ -209,6 +209,28 @@ impl Observation {
 		Self { observed: Observed::Never, value: None, included_at: None, first_seen: None }
 	}
 
+	/// Whether the last value read shows the asset itself: a coin of this
+	/// layer's instance, or an entry's key wherever it stands.
+	pub fn shows_asset(&self) -> bool {
+		self.value.as_ref().is_some_and(Read::shows_asset)
+	}
+
+	/// The coin that the last value read shows.
+	pub fn coin_on_chain(&self) -> Option<&CoinOnChain> {
+		match self.value.as_ref()? {
+			Read::Coin(CoinRead::Present(coin)) => Some(coin),
+			_ => None,
+		}
+	}
+
+	/// The place in a ring that the last value read shows for an entry.
+	pub fn entry_in_ring(&self) -> Option<&EntryOnChain> {
+		match self.value.as_ref()? {
+			Read::Entry(EntryRead::Included(entry)) => Some(entry),
+			_ => None,
+		}
+	}
+
 	/// This observation after `read` was made at `block`.
 	fn with_read(self, read: &Read, block: BlockRef, now: u64, page_size: u32) -> Self {
 		if *read == Read::Failed {
