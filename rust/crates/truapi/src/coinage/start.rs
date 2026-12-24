@@ -110,7 +110,8 @@ pub async fn start(
 	request: Request,
 	now: u64,
 ) -> Result<Registered, StartError> {
-	let step = Step { key: key.clone(), begin: None, retry, request, now };
+	let params = launcher.params.clone();
+	let step = Step { key: key.clone(), begin: None, retry, request, now, params };
 	match launch(launcher, step).await? {
 		Launched::New(registered) => Ok(registered),
 		// Only a start that begins the operation can find it existing.
@@ -129,7 +130,9 @@ pub async fn begin_and_start(
 	request: Request,
 	now: u64,
 ) -> Result<Launched, StartError> {
-	launch(launcher, Step { key: key.clone(), begin: Some(begin), retry, request, now }).await
+	let params = launcher.params.clone();
+	let step = Step { key: key.clone(), begin: Some(begin), retry, request, now, params };
+	launch(launcher, step).await
 }
 
 /// What one start does, on its own so that the plan callback can own it.
@@ -140,25 +143,25 @@ struct Step {
 	retry: Retry,
 	request: Request,
 	now: u64,
+	params: ChainParams,
 }
 
 impl Step {
 	/// The plan callback: records a new operation, then prepares the step.
-	fn plan(&self, tx: &Transaction<'_>, params: &ChainParams) -> Result<Prepared, Refusal> {
+	fn plan(&self, tx: &Transaction<'_>) -> Result<Prepared, Refusal> {
 		if let Some(begin) = &self.begin {
 			begin_operation(tx, &self.key, begin)?;
 		}
-		prepare(tx, &self.key, &self.request, self.now, params)
+		prepare(tx, &self.key, &self.request, self.now, &self.params)
 	}
 }
 
 async fn launch(launcher: &Launcher<'_>, step: Step) -> Result<Launched, StartError> {
 	let (domain, key) = (domain_of(&step.request), step.key.clone());
-	let params = launcher.params.clone();
 	let prepared: Arc<Mutex<Option<Prepared>>> = Arc::default();
 	let planned = prepared.clone();
 	let request = DurableRequest::deferred_in(domain.clone(), Some(key.group()), move |tx| {
-		let ready = step.plan(tx, &params)?;
+		let ready = step.plan(tx)?;
 		let submissions = ready.submissions(step.retry);
 		*planned.lock().expect("no holder of the plan panics") = Some(ready);
 		Ok(submissions)
