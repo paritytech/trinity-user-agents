@@ -186,6 +186,7 @@ class TrUAPIHostRuntimeProviderTest {
             val connectionId = callbacks.captured.chainConnect(genesisHash)!!
             callbacks.captured.chainSend(connectionId, GENESIS_HASH_REQUEST)
             answeredDuringInstall = delivered.await(10, TimeUnit.SECONDS)
+            callbacks.captured.chainClose(connectionId)
             true
         }
 
@@ -197,6 +198,10 @@ class TrUAPIHostRuntimeProviderTest {
     private val echo = object : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
             webSocket.send(text)
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
         }
     }
 
