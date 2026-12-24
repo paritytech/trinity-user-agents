@@ -8,8 +8,9 @@ use crate::{
 		ledger::{self, Mark},
 		planning::account_of,
 		record_params::{Call, RecordParams},
-		registration::RegisterError,
-		testing::{NOW, TestWallet, chain_params, unbuilt_engine},
+		registration::{RegisterError, Rows},
+		selection::Selection,
+		testing::{NOW, TestWallet, chain_params, observe_allowance, register_with_status, unbuilt_engine},
 	},
 	durable::DurableTxStatus,
 };
@@ -100,6 +101,35 @@ fn held_back_value_needs_the_users_confirmation_under_balanced() {
 	assert!(started(&wallet, &key(1), confirmed).is_ok(), "confirmed, it spends the held-back coin");
 }
 
+/// Each accepted unload uses one of the day's free tokens. Without this check a
+/// second payment would hold its coins and vouchers until its deadline, and
+/// never be built.
+#[test]
+fn a_send_with_too_few_tokens_is_refused_and_writes_nothing() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	block_on(wallet.db.write(|tx| observe_allowance(tx, 1))).unwrap();
+	let earlier = Rows { inputs: vec![wallet.entry(2, 0)], ..Rows::default() };
+	register_with_status(&wallet.db, 9, earlier, "PENDING_SUBMISSION", None);
+	let coin = wallet.coin(1);
+	let voucher = wallet.entry(3, 0);
+	let before = wallet.view();
+
+	let selected = begun(&wallet, &key(1), pay(10, Destination::Export(PurseId::MAIN)));
+	assert!(matches!(selected, Err(StartError::NoUnloadToken)), "{selected:?}");
+	assert_eq!(wallet.view(), before);
+
+	let selection = Selection {
+		purse: PurseId::MAIN,
+		inputs: vec![coin, voucher],
+		splits: Vec::new(),
+		outputs: vec![exponent(1), exponent(3)],
+	};
+	let spend = PlanInput::Spend { selection, to: Destination::Export(PurseId::MAIN) };
+	let given = begun(&wallet, &key(2), Request::Given(spend));
+	assert!(matches!(given, Err(StartError::NoUnloadToken)), "{given:?}");
+	assert_eq!(wallet.view(), before);
+}
+
 /// The key of an import's coin is needed when its claim is built, which can be
 /// days later. Two claims of one coin each keep their own.
 #[test]
@@ -120,4 +150,17 @@ fn peer_coin_secret() -> CoinSecret {
 	let seed = schnorrkel::MiniSecretKey::from_bytes(&[8; 32]).unwrap();
 	let secret = seed.expand(schnorrkel::ExpansionMode::Ed25519);
 	CoinSecret::from(secret.to_bytes())
+}
+
+fn exponent(raw: u8) -> Exponent {
+	Exponent::new(raw).unwrap()
+}
+
+/// Begins the operation `key` with `request`.
+fn begun(wallet: &TestWallet, key: &OpKey, request: Request) -> Result<Launched, StartError> {
+	let engine = unbuilt_engine(wallet.db.clone());
+	let params = chain_params();
+	let launcher = Launcher { engine: &engine, params: &params, entropy: &ENTROPY };
+	let begin = Begin { kind: OpKind::Export, arguments: Vec::new() };
+	block_on(begin_and_start(&launcher, key, begin, Retry::Never, request, NOW))
 }

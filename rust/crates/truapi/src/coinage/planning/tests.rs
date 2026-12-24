@@ -73,8 +73,8 @@ fn each_unload_group_needs_its_own_token_and_conserves_value() {
 	wallet.entry(4, 0);
 	wallet.entry(4, 1);
 	let input = spend_of(&wallet, 20, Destination::External([7; 32]), Forms::EntriesOnly);
-	assert_eq!(tokens_needed(&input, &wallet.view(), &chain_params()), 2, "one per ring");
 	let plan = plan(&input, &wallet.view(), &chain_params());
+	assert_eq!(plan.tokens_needed(), 2, "one per ring");
 	assert_eq!(plan.transactions.len(), 2);
 	let change: u64 = plan.transactions.iter().map(outputs_value).sum();
 	assert_eq!(change, 32 - 20, "the surplus is reloaded as entries");
@@ -82,6 +82,37 @@ fn each_unload_group_needs_its_own_token_and_conserves_value() {
 		assert_eq!(planned.call, Call::UnloadToExternal([7; 32]));
 		assert!(planned.outputs.iter().all(|output| output.kind == AssetKind::Entry && !output.delivered));
 	}
+}
+
+/// The chain creates at most 32 coins in one unload and refuses a call that asks
+/// for more. The payee would then hold keys to coins that never appear. The
+/// rescue of an expiring ring plans its unload the same way.
+#[test]
+fn an_unload_into_more_than_32_coins_is_split() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	let params = chain_params();
+	let largest = params.largest_exponent();
+	let entries: Vec<Asset> = (0..40).map(|_| wallet.entry(largest.get(), 0)).collect();
+	let value = 40 * largest.value();
+	let selection = Selection {
+		purse: PurseId::MAIN,
+		inputs: entries.clone(),
+		splits: Vec::new(),
+		outputs: denominations(value - 1, &params),
+	};
+	let input = PlanInput::Spend { selection, to: Destination::Export(PurseId::MAIN) };
+
+	let plan = plan(&input, &wallet.view(), &params);
+
+	assert_eq!(plan.tokens_needed(), 3);
+	for planned in &plan.transactions {
+		assert!(planned.outputs.len() <= params.max_split_outputs() as usize);
+		assert_eq!(outputs_value(planned), value_of(&wallet, &planned.inputs));
+	}
+	assert_eq!(delivered(&plan), value - 1);
+	let unloaded: Vec<Asset> =
+		plan.transactions.iter().flat_map(|planned| planned.inputs.clone()).collect();
+	assert_eq!(unloaded, entries);
 }
 
 #[test]

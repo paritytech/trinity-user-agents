@@ -1119,19 +1119,24 @@ struct Planned {
     outputs: Vec<Output>,       // the caller binds each to a fresh index (E3)
 }
 
-fn tokens_needed(input: PlanInput, view: Snapshot, params: ChainParams) -> u32;
-fn plan(input: PlanInput, view: Snapshot, params: ChainParams) -> Vec<Planned>;
+struct Plan {
+    transactions: Vec<Planned>,
+    handed_out: Vec<Asset>,     // coins an export hands out as they are, with no transaction (G1 invariant 5)
+}
+
+fn plan(input: PlanInput, view: Snapshot, params: ChainParams) -> Plan;
+fn tokens_needed(plan: Plan) -> u32;
 ```
 
-- **`tokens_needed`** counts the unload transactions `plan` will produce for this input, which is the number of tokens the operation needs. An unload group that a cap splits counts once for each part (invariant 4).
+- **`tokens_needed`** counts the unload transactions of a plan, which is the number of tokens the operation needs. An unload group that a cap splits counts once for each part (invariant 4).
 - **`plan`** returns the transactions in a fixed order, each with its call, its inputs and the kind, purse and denomination of each output. A `Spend` produces the splits of the selection, transfers of coins already in shape, and one unload per unload group; for `Destination::Export`, a coin already in the right denomination is handed out as it is, with no transaction (G1 invariant 5), and every other coin is minted into a fresh account of the payer's own purse. An `Import` or a `Reclaim` produces one transfer per coin into a fresh account of `into`. For `Destination::Purse`, coins move by direct transfer, or by recycling into entries of the destination purse when A4's `move_through_recycler` is on. A `Load` produces the loads that turn `amount` from `from` into entries of `into`. A `Recycle` produces one recycle per coin, into fresh entries of `into`.
 
 **Invariants**
 1. **A payment's transactions are independent of one another.** Both split and unload name a destination for each coin they produce, so a payment's coins are minted directly where they end up: into fresh accounts of the payer's own, whose secrets are then exported. A payment never needs to mint a coin and then move it, and when one transaction fails, the others do not depend on it.
 2. **No transaction depends on another one.** Selection takes only coins a best block shows (B3), so an operation never plans a spend of an output that is still being minted. The exception is a reclaim of a coin whose minting is open, and it waits for the coin, not for the transaction (C1 invariant 5). A5 guarantees that no split consumes another split's output, so a whole split plan is submitted in one round. And an offload plans each phase only from what a best block shows (F3 invariant 2).
 3. Each unload group is one ring at one revision, and presents its own token. The reason is that a proof built against one ring revision does not verify against another, so grouping entries by ring index alone produces transactions the chain refuses. The group's outputs equal its inputs in value, and the group's own change takes the remainder. **No transaction mints into more than one purse**, except a move between purses, where the user chose to link the two purses (A4).
-4. Per-transaction caps are chain limits, and they are enforced here, before anything is derived. An unload has two caps, on its entries and on its outputs. A group over either one is split across several transactions, each with its own token, so no transaction is built over a cap.
-5. **Planning is deterministic.** Outputs take the allocated indices in order, and an over-cap group is cut at a fixed size. A plan names no unload token. The start only counts how many the plan needs, and each build picks its own (D1).
+4. Per-transaction caps are chain limits, and they are enforced here, before anything is derived. An unload has two caps, on its entries and on its outputs. A group over either one is split across several transactions, each with its own token, so no transaction is built over a cap. How many outputs a group has depends on where its value divides into delivered value and change. So a group is planned first and cut in half until its outputs fit, as in the shipped iOS wallet.
+5. **Planning is deterministic.** Outputs take the allocated indices in order, a group with too many entries is cut at a fixed size, and one with too many outputs in half. A plan names no unload token. The start only counts how many the plan needs, and each build picks its own (D1).
 
 **Verified by** checking value conservation per group and cap compliance, and that no planned transaction consumes an output of the same plan.
 
@@ -1192,14 +1197,15 @@ fn needs_confirmation(view: Snapshot, request: Request, now: Time, params: Chain
 
 ```
 1. Plan       the plan callback, inside the registration's store transaction (§1), reading through it:
-              for Select, B3 chooses the inputs; refuse with NoUnloadToken when the tokens
-              needed (E1 tokens_needed) are more than D1 free_for_new; plan the transactions (E1 plan);
+              for Select, B3 chooses the inputs; plan the transactions (E1 plan); refuse with
+              NoUnloadToken when the plan needs more tokens (E1 tokens_needed) than D1 free_for_new;
               allocate a fresh index for each planned output (B2 allocate);
+              for an export, write the uncommitted disclosure marks (B2 mark_disclosed);
               for an import, keep the peer coins' secrets under this operation (B2 keep_secrets);
               return each planned transaction's call, retry policy and unpicked token as its policy parameters
 2. Rows       the registration callback, in the same store transaction, with the records'
               identities in the order step 1 planned them: write C1's rows (C1 register);
-              for an export, write the uncommitted disclosure marks (B2 mark_disclosed)
+              for an export, record its coins with the operation (B4)
                                                                 → waiting to be built
 ```
 
