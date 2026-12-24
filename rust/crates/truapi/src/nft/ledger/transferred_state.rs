@@ -1,6 +1,7 @@
 //! The part of the ledger that a device transfer carries. The old phone reads
 //! it, and the new phone stores it.
 
+use itertools::Itertools;
 use rusqlite::{Connection, Transaction};
 
 use super::NftLedger;
@@ -22,7 +23,8 @@ use crate::{
 /// Everything in the ledger that the user's next phone needs.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TransferredLedger {
-	/// Every purse, the main one included.
+	/// Every purse with its items. The main purse is left out while it has no
+	/// items, because every phone has one.
 	pub purses: Vec<TransferredPurse>,
 	/// Every item handed off in a cheque.
 	pub handoffs: Vec<TransferredHandoff>,
@@ -146,8 +148,13 @@ fn read_transferred_ledger(conn: &Connection) -> Result<TransferredLedger, DbErr
 			let highest_indices = dao::highest_item_indices(conn, record.id)?;
 			Ok(TransferredPurse { record, highest_indices })
 		})
+		.filter_ok(|purse| !is_unused_main_purse(purse))
 		.collect::<Result<_, DbError>>()?;
 	Ok(TransferredLedger { purses, handoffs: dao::handoffs(conn)? })
+}
+
+fn is_unused_main_purse(purse: &TransferredPurse) -> bool {
+	purse.record.id == PurseId::MAIN && purse.highest_indices.is_empty()
 }
 
 /// Every item of `purses` up to its highest indices, with its key.

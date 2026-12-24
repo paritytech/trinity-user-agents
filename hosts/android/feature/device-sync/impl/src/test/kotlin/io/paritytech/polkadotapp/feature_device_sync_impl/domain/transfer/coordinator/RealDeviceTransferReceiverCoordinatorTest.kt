@@ -17,7 +17,10 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protoc
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protocol.DeviceTransferProtocolFactory
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protocol.DeviceTransferReceiver
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protocol.ReconnectableDataTransport
+import io.paritytech.polkadotapp.feature_products_api.domain.deviceTransfer.CoreDeviceTransferUseCase
 import io.paritytech.polkadotapp.test_shared.any
+import io.paritytech.polkadotapp.test_shared.assertFailure
+import io.paritytech.polkadotapp.test_shared.assertSuccess
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.thenSuspend
 import io.paritytech.polkadotapp.test_shared.whenever
@@ -33,7 +36,9 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import java.util.concurrent.TimeoutException
@@ -48,6 +53,7 @@ class RealDeviceTransferReceiverCoordinatorTest {
     private val sessionFactory: DeviceTransferSessionFactory = mock(DeviceTransferSessionFactory::class.java)
     private val protocolFactory: DeviceTransferProtocolFactory = mock(DeviceTransferProtocolFactory::class.java)
     private val processedRequestStorage: DeviceTransferProcessedRequestStorage = mock(DeviceTransferProcessedRequestStorage::class.java)
+    private val coreDeviceTransferUseCase: CoreDeviceTransferUseCase = mock(CoreDeviceTransferUseCase::class.java)
     private val session: DeviceTransferSession = mock(DeviceTransferSession::class.java)
     private val receiver: DeviceTransferReceiver = mock(DeviceTransferReceiver::class.java)
 
@@ -121,6 +127,7 @@ class RealDeviceTransferReceiverCoordinatorTest {
         withOldPhoneActive()
         withPublishedRequests("first")
         withSessionWherePeer(isFound = false)
+        withCoreStarting(Result.success(Unit))
         withActivationSucceeding()
         val coordinator = coordinator()
 
@@ -133,7 +140,29 @@ class RealDeviceTransferReceiverCoordinatorTest {
     }
 
     @Test
+    fun `starts the core before it publishes this phone as active without a transfer`() = runTest {
+        withCoreStarting(Result.success(Unit))
+        withActivationSucceeding()
+
+        val result = with(StalenessReportCollector.NoOp) { coordinator().activateWithoutTransfer() }
+
+        assertSuccess(result)
+        verifyCoreStartedBeforeActivation()
+    }
+
+    @Test
+    fun `does not publish this phone as active when the core cannot start`() = runTest {
+        withCoreStarting(Result.failure(IllegalStateException("no database")))
+
+        val result = with(StalenessReportCollector.NoOp) { coordinator().activateWithoutTransfer() }
+
+        assertFailure(result)
+        verifyNotActivated()
+    }
+
+    @Test
     fun `fails activation without a transfer when the active record is still being published after 30 s`() = runTest {
+        withCoreStarting(Result.success(Unit))
         withActivationSucceedingAfter10Minutes()
 
         val result = with(StalenessReportCollector.NoOp) { coordinator().activateWithoutTransfer() }
@@ -169,6 +198,10 @@ class RealDeviceTransferReceiverCoordinatorTest {
         whenever(receiver.run(any())).thenSuspend { awaitCancellation() }
     }
 
+    private suspend fun withCoreStarting(result: Result<Unit>) {
+        whenever(coreDeviceTransferUseCase.ensureCoreStarted()).thenReturn(result)
+    }
+
     private suspend fun withActivationSucceeding() {
         whenever(with(StalenessReportCollector.NoOp) { activeInstallationManager.activateThisInstallation() })
             .thenReturn(Result.success(Unit))
@@ -187,6 +220,16 @@ class RealDeviceTransferReceiverCoordinatorTest {
 
     private suspend fun verifyRequestsPublished(count: Int) {
         verify(requestPublisher, times(count)).publishRequest()
+    }
+
+    private suspend fun verifyCoreStartedBeforeActivation() {
+        val order = inOrder(coreDeviceTransferUseCase, activeInstallationManager)
+        order.verify(coreDeviceTransferUseCase).ensureCoreStarted()
+        with(StalenessReportCollector.NoOp) { order.verify(activeInstallationManager).activateThisInstallation() }
+    }
+
+    private suspend fun verifyNotActivated() {
+        with(StalenessReportCollector.NoOp) { verify(activeInstallationManager, never()).activateThisInstallation() }
     }
 
     private fun connection(state: MutableStateFlow<DataTransportState>): ReconnectableDataTransport {
@@ -209,6 +252,7 @@ class RealDeviceTransferReceiverCoordinatorTest {
         protocolFactory = protocolFactory,
         finalizer = mock(DeviceTransferFinalizer::class.java),
         processedRequestStorage = processedRequestStorage,
+        coreDeviceTransferUseCase = coreDeviceTransferUseCase,
         dispatchers = testDispatchers(),
     ).also { coordinator = it }
 

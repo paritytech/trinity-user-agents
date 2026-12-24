@@ -44,7 +44,6 @@ import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRuntimeConfig
-import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
@@ -78,6 +77,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val paymentPlatforms: TrUAPIPaymentPlatforms,
     private val scannerBridge: TrUAPIProductScans,
     private val installations: CurrentInstallationProvider,
+    private val installationStatusProvider: CoreInstallationStatusProvider,
     private val extensionVersions: TrUAPIExtensionVersions,
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
@@ -135,6 +135,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     }
 
     private fun wire(runtime: TrUAPIHostRuntime) {
+        forwardInstallationStatus(runtime)
         // Before any product execution opens, so a product never sees the
         // window where the host lists no contacts or answers payments or funding unsupported.
         runtime.setContacts(contactsBridge)
@@ -167,8 +168,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
-            // The app does not report its installation status to the core yet. Any other status would block purse calls.
-            installationStatus = InstallationStatus.Active,
+            installationStatus = installationStatusProvider.awaitCurrent(),
             deviceEncryptionKey = deviceEncryptionKey,
             materialsEnabled = materialsSwitch.isOn(),
         )
@@ -177,6 +177,12 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private fun hostVersion(): String {
         val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
         return "${packageInfo.versionName.orEmpty()} (${packageInfo.longVersionCode})"
+    }
+
+    private fun forwardInstallationStatus(runtime: TrUAPIHostRuntime) {
+        scope.launch {
+            installationStatusProvider.observe().collect(runtime::notifyInstallationStatusChanged)
+        }
     }
 
     // Keeps the contacts bridge's snapshot current, so the picker and the

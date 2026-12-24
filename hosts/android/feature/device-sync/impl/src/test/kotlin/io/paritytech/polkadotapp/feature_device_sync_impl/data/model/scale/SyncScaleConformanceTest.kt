@@ -71,6 +71,52 @@ class SyncScaleConformanceTest {
     }
 
     @Test
+    fun `nftPurses encodes to the frozen vector`() {
+        val purse = NftPurseScale(
+            id = 3u,
+            name = "Tickets",
+            ownerTag = byteArrayOf(0x01, 0x02),
+            highestIndices = listOf(NftHighestItemIndexScale(installationId = ByteArray(32) { 0x22 }, index = 7u)),
+        )
+        val withoutItems = NftPurseScale(id = UInt.MAX_VALUE, name = "Main", ownerTag = byteArrayOf(), highestIndices = emptyList())
+        val entity: SyncEntityScale = SyncEntityScale.NftPurses(purses = listOf(purse, withoutItems))
+
+        val expected = "0d" + "08" +
+            "03000000" + "1c5469636b657473" + "080102" + "04" + "22".repeat(32) + "07000000" +
+            "ffffffff" + "104d61696e" + "00" + "00"
+
+        assertEquals(expected, BinaryScale.encodeToByteArray(entity).toHexString())
+    }
+
+    @Test
+    fun `nftHandoffs encodes to the frozen vector`() {
+        val entity: SyncEntityScale = SyncEntityScale.NftHandoffs(
+            handoffs = listOf(handoff(revision = NftRevisionScale(instance = 5uL, stateNonce = 6uL)), handoff(revision = null)),
+        )
+
+        val handoffHex = "03000000" + "22".repeat(32) + "07000000" + "04aa"
+        val expected = "0e" + "08" + handoffHex + "01" + "0500000000000000" + "0600000000000000" + handoffHex + "00"
+
+        assertEquals(expected, BinaryScale.encodeToByteArray(entity).toHexString())
+    }
+
+    @Test
+    fun `nftCheques encodes to the frozen vector`() {
+        val cheque = NftChequeScale(
+            creator = "a.dot",
+            purseId = 3u,
+            createdAt = 1_700_000_000_000uL,
+            destination = byteArrayOf(0x01),
+            cheque = byteArrayOf(0x02, 0x03),
+        )
+        val entity: SyncEntityScale = SyncEntityScale.NftCheques(cheques = listOf(cheque))
+
+        val expected = "0f" + "04" + "14612e646f74" + "03000000" + "0068e5cf8b010000" + "0401" + "080203"
+
+        assertEquals(expected, BinaryScale.encodeToByteArray(entity).toHexString())
+    }
+
+    @Test
     fun `file header with its hash encodes to the frozen vector`() {
         val message: SyncFileMessageScale = SyncFileMessageScale.Header(
             FileHeaderScale(requestId = 7u, fileIndex = 2u, totalSize = 1_048_576uL, fileHash = ByteArray(32) { 0xab.toByte() }),
@@ -80,6 +126,14 @@ class SyncScaleConformanceTest {
 
         assertEquals(expected, BinaryScale.encodeToByteArray(message).toHexString())
     }
+
+    private fun handoff(revision: NftRevisionScale?) = NftHandoffScale(
+        purseId = 3u,
+        installationId = ByteArray(32) { 0x22 },
+        itemIndex = 7u,
+        handoffTag = byteArrayOf(0xaa.toByte()),
+        revision = revision,
+    )
 
     private fun statusUpdate(messageId: String, status: CoinageMessageStatusScale) = CoinageMessageStatusUpdateScale(
         chatId = ChatIdScale.Contact(accountId),

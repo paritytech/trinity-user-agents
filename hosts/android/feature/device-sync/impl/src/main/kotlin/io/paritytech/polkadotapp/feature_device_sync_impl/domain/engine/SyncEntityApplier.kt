@@ -9,9 +9,11 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateS
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.RemoveContactUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.SyncedMessagePlacement
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageStateSyncUseCase
+import io.paritytech.polkadotapp.feature_products_api.domain.deviceTransfer.CoreDeviceTransferUseCase
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import timber.log.Timber
+import uniffi.truapi.CoreDeviceTransferBatch
 import javax.inject.Inject
 
 /**
@@ -24,6 +26,7 @@ class SyncEntityApplier @Inject constructor(
     private val applyRemoteChatMessageUseCase: ApplyRemoteChatMessageUseCase,
     private val applySyncedChatStateUseCase: ApplySyncedChatStateUseCase,
     private val coinageStateSyncUseCase: CoinageStateSyncUseCase,
+    private val coreDeviceTransferUseCase: CoreDeviceTransferUseCase,
 ) {
     suspend fun apply(update: SyncUpdate, messagePlacement: SyncedMessagePlacement): List<SettledPayment> {
         val waitingPayments = mutableListOf<SettledPayment>()
@@ -93,6 +96,15 @@ class SyncEntityApplier @Inject constructor(
         }
         is SyncEntity.ContactDevicesChanged -> applyWithoutWaitingPayments { applySyncedChatStateUseCase.applyContactDevices(entity.changes) }
         is SyncEntity.ChatsSeenStateUpdated -> applyWithoutWaitingPayments { applySyncedChatStateUseCase.applySeenStates(entity.states) }
+        is SyncEntity.Nft -> applyNftSkippingFailure(entity)
+    }
+
+    // The core finds the NFTs themselves again, so a failure here must not stop the chats and coins.
+    private suspend fun applyNftSkippingFailure(entity: SyncEntity.Nft): Result<List<SettledPayment>> {
+        coreDeviceTransferUseCase.apply(CoreDeviceTransferBatch.Nft(entity.toCoreBatch()))
+            .onFailure { Timber.w(it, "SyncEntityApplier: the core did not store ${entity::class.simpleName}, skipping") }
+
+        return Result.success(emptyList())
     }
 
     private suspend fun applyChatsRemoved(entity: SyncEntity.ChatsRemoved, removedAt: Long) {

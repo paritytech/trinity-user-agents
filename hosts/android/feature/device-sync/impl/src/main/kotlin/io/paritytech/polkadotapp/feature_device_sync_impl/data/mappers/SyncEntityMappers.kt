@@ -75,6 +75,9 @@ fun SyncEntity.toScale(): SyncEntityScale = when (this) {
     is SyncEntity.CoinsHandedOff -> SyncEntityScale.CoinsHandedOff(coins.map { it.toScale() })
     is SyncEntity.CoinageMessagesStatusUpdated -> SyncEntityScale.CoinageMessagesStatusUpdated(payments.map { it.toScale() })
     is SyncEntity.ChatsSeenStateUpdated -> SyncEntityScale.ChatsSeenStateUpdated(states.map { it.toScale() })
+    is SyncEntity.NftPurses -> SyncEntityScale.NftPurses(purses.map { it.toScale() })
+    is SyncEntity.NftHandoffs -> SyncEntityScale.NftHandoffs(handoffs.map { it.toScale() })
+    is SyncEntity.NftCheques -> SyncEntityScale.NftCheques(cheques.map { it.toScale() })
 }
 
 private fun SyncUpdate.toScale(): SyncUpdateScale {
@@ -101,6 +104,9 @@ private fun SyncEntityScale.toDomain(): SyncEntity = when (this) {
 
     is SyncEntityScale.ContactDevicesChanged -> SyncEntity.ContactDevicesChanged(changes.mapNotNull { it.toDomainOrNull() })
     is SyncEntityScale.ChatsSeenStateUpdated -> SyncEntity.ChatsSeenStateUpdated(states.map { it.toDomain() })
+    is SyncEntityScale.NftPurses -> SyncEntity.NftPurses(purses.map { it.toDomain() })
+    is SyncEntityScale.NftHandoffs -> SyncEntity.NftHandoffs(handoffs.map { it.toDomain() })
+    is SyncEntityScale.NftCheques -> SyncEntity.NftCheques(cheques.mapNotNull { it.toDomainOrNull() })
     is SyncEntityScale.CoinsHandedOff -> SyncEntity.CoinsHandedOff(coins.mapNotNull { it.toDomainOrNull() })
     is SyncEntityScale.CoinageMessagesStatusUpdated -> SyncEntity.CoinageMessagesStatusUpdated(updates.mapNotNull { it.toDomainOrNull() })
 }

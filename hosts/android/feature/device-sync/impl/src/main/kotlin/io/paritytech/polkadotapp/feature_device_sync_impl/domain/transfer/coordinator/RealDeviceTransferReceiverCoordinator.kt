@@ -24,6 +24,7 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protoc
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protocol.toFailure
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.raceFirst
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.session.DeviceTransferRole
+import io.paritytech.polkadotapp.feature_products_api.domain.deviceTransfer.CoreDeviceTransferUseCase
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.DataTransport
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.DataTransportState
 import kotlinx.coroutines.CancellationException
@@ -56,6 +57,7 @@ class RealDeviceTransferReceiverCoordinator @Inject constructor(
     private val protocolFactory: DeviceTransferProtocolFactory,
     private val finalizer: DeviceTransferFinalizer,
     private val processedRequestStorage: DeviceTransferProcessedRequestStorage,
+    private val coreDeviceTransferUseCase: CoreDeviceTransferUseCase,
     dispatchers: CoroutineDispatchers,
 ) : DeviceTransferReceiverCoordinator, CoroutineScope {
     private companion object {
@@ -109,8 +111,9 @@ class RealDeviceTransferReceiverCoordinator @Inject constructor(
         runJob?.join()
         requestId?.let { processedRequestStorage.markProcessed(it) }
 
-        return withTimeoutOrNull(ACTIVATION_TIMEOUT) { activeInstallationManager.activateThisInstallation() }
-            ?: Result.failure(TimeoutException("This phone was not made active within $ACTIVATION_TIMEOUT"))
+        return withTimeoutOrNull(ACTIVATION_TIMEOUT) {
+            coreDeviceTransferUseCase.ensureCoreStarted().flatMap { activeInstallationManager.activateThisInstallation() }
+        } ?: Result.failure(TimeoutException("This phone was not made active within $ACTIVATION_TIMEOUT"))
     }
 
     private suspend fun receive(): DeviceTransferState {

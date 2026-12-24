@@ -6,6 +6,9 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemot
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase.SettledPayment
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatStateForSync
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoin
+import uniffi.truapi.TransferredCheque
+import uniffi.truapi.TransferredHandoff
+import uniffi.truapi.TransferredPurse
 import kotlin.time.Instant
 
 typealias SyncUpdateId = UInt
@@ -36,6 +39,15 @@ sealed interface SyncEntity {
     class CoinageMessagesStatusUpdated(val payments: List<SettledPayment>) : SyncEntity
 
     class ChatsSeenStateUpdated(val states: List<ChatStateForSync.SeenState>) : SyncEntity
+
+    /** NFT data of the core. Only a device transfer carries it. */
+    sealed interface Nft : SyncEntity
+
+    class NftPurses(val purses: List<TransferredPurse>) : Nft
+
+    class NftHandoffs(val handoffs: List<TransferredHandoff>) : Nft
+
+    class NftCheques(val cheques: List<TransferredCheque>) : Nft
 }
 
 class SyncedDevice(
@@ -71,5 +83,8 @@ fun List<SyncEntity>.itemCount(): Int = sumOf { entity ->
         is SyncEntity.CoinsHandedOff -> entity.coins.size
         is SyncEntity.CoinageMessagesStatusUpdated -> entity.payments.size
         is SyncEntity.ChatsSeenStateUpdated -> entity.states.size
+        is SyncEntity.NftPurses -> entity.purses.size
+        is SyncEntity.NftHandoffs -> entity.handoffs.size
+        is SyncEntity.NftCheques -> entity.cheques.size
     }
 }
