@@ -86,10 +86,9 @@ fn a_token_or_a_prefix_outside_the_limits_is_refused() {
 }
 
 /// Reads `services`, whose chains are those of [`fixtures::nightly`], from
-/// nodes that run their runtimes. Only Asset Hub's node holds pUSD, and it
-/// gives PAS as its spec's token. The People node gives `people` as its spec's
-/// properties, or an error without any, and `people_genesis` as its genesis
-/// hash.
+/// scripted nodes. Only Asset Hub's node holds pUSD, and it names PAS as its
+/// token. The People node gives `people` as its spec's properties, or an error
+/// for `None`, and `people_genesis` as its genesis hash.
 fn read(
 	services: &StackServices,
 	people: Option<Value>,
@@ -131,11 +130,10 @@ fn read(
 	block_on(read).map_err(|error| error.to_string())
 }
 
-/// What the refresh job writes is what a build parses. A new install pays in
-/// the asset as the file describes it, so the file names it as the stack does,
-/// with what the chain that issues it says of it. A chain whose spec names no
-/// token is written without one, since such a chain can still be shown with
-/// the prefix its runtime declares.
+/// What the refresh job writes is what a build parses. The file names the
+/// payment asset as the stack does, since a new install pays in it as the file
+/// describes it. A chain whose spec names no token is still written, for its
+/// address prefix.
 #[test]
 fn a_written_file_holds_what_the_chains_say() {
 	let services = fixtures::nightly("0xkey:first");
