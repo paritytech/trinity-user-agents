@@ -3,7 +3,7 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPreset, PrivacyThresholds,
+		CoinSecret, PrivacyPreset, PrivacyThresholds,
 		testing::{INSTALLATION, started_store},
 	},
 	installation::load_or_create_installation_id,
@@ -365,14 +365,22 @@ fn operation_ids_count_up() {
 	assert_eq!(second[..8], 1u64.to_le_bytes());
 }
 
+/// A product can repeat a top-up whose first claim failed. The cleanup after
+/// the failed claim must leave the key that the second claim signs with.
 #[test]
-fn peer_secrets_are_kept_until_forgotten() {
+fn the_end_of_a_claim_deletes_only_its_own_key() {
 	let db = ledger();
-	let secret = super::super::CoinSecret::from([5; 64]);
-	block_on(db.write(move |tx| keep_secrets(tx, &[([1; 32], secret)]))).unwrap();
-	assert_eq!(block_on(db.read(|conn| super::secret(conn, &[1; 32]))).unwrap(), Some(super::super::CoinSecret::from([5; 64])));
-	block_on(db.write(|tx| forget_secrets(tx, &[[1; 32]]))).unwrap();
-	assert_eq!(block_on(db.read(|conn| super::secret(conn, &[1; 32]))).unwrap(), None);
+	let coin = [1; 32];
+	let claim = |id| OpKey { scope: b"product".to_vec(), id: [id; 32] };
+	let key = || CoinSecret::from([5; 64]);
+	let keep = |id| db.write(move |tx| keep_secrets(tx, &claim(id), &[(coin, key())]));
+	let stored = |id| block_on(db.read(move |conn| secret(conn, &claim(id), &coin))).unwrap();
+	block_on(keep(1)).unwrap();
+	assert_eq!(stored(2), None, "the second claim has no key yet");
+	block_on(keep(2)).unwrap();
+	block_on(db.write(move |tx| forget_secrets(tx, &[(claim(1), coin)]))).unwrap();
+	assert_eq!(stored(1), None);
+	assert_eq!(stored(2), Some(key()));
 }
 
 /// The allowance follows the unload fee, so a failed read must keep the last

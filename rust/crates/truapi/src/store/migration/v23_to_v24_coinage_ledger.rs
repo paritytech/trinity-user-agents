@@ -45,8 +45,10 @@ pub fn create_coinage_ledger() -> M<'static> {
 			claimed_at INTEGER
 		) STRICT;
 		CREATE TABLE coinage_peer_secret (
-			account BLOB PRIMARY KEY,
-			secret BLOB NOT NULL
+			account BLOB NOT NULL,
+			operation BLOB NOT NULL,
+			secret BLOB NOT NULL,
+			PRIMARY KEY (account, operation)
 		) STRICT;
 		CREATE TABLE coinage_installation (
 			id BLOB PRIMARY KEY,

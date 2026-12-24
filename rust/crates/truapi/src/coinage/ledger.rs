@@ -8,6 +8,7 @@
 mod disclosure_marks;
 mod first_start;
 mod observations;
+mod peer_secrets;
 mod queries;
 mod stored_policy;
 
@@ -20,6 +21,7 @@ pub use observations::{
 	CoinOnChain, CoinRead, EntryOnChain, EntryRead, Facts, FirstSeen, Observation, Observed, Read,
 	Subject, TokenId, observe,
 };
+pub use peer_secrets::{forget_secrets, keep_secrets, secret};
 pub use stored_policy::set_policy;
 
 use std::collections::{BTreeMap, HashMap};
@@ -495,46 +497,6 @@ pub fn adopt(
 		if insert_if_unknown(tx, record)? {
 			record_first_read(tx, record.asset, read, block, now, page_size)?;
 		}
-	}
-	Ok(())
-}
-
-/// Stores the secrets of the peer coins an import claims, by account.
-pub fn keep_secrets(tx: &Transaction<'_>, secrets: &[([u8; 32], super::CoinSecret)]) -> Result<(), DbError> {
-	for (account, secret) in secrets {
-		tx.execute(
-			"INSERT OR REPLACE INTO coinage_peer_secret (account, secret) VALUES (:account, :secret)",
-			named_params! { ":account": account.as_slice(), ":secret": secret.as_bytes().as_slice() },
-		)?;
-	}
-	Ok(())
-}
-
-/// The stored secret of a peer coin's account.
-pub fn secret(conn: &Connection, account: &[u8; 32]) -> Result<Option<super::CoinSecret>, DbError> {
-	let bytes: Option<Vec<u8>> = conn
-		.query_row(
-			"SELECT secret FROM coinage_peer_secret WHERE account = :account",
-			named_params! { ":account": account.as_slice() },
-			|row| row.get(0),
-		)
-		.optional()?;
-	bytes
-		.map(|bytes| {
-			<[u8; 64]>::try_from(bytes.as_slice())
-				.map(super::CoinSecret::from)
-				.map_err(|_| DbError::Sqlite(conversion_error(0, "a coin secret is 64 bytes")))
-		})
-		.transpose()
-}
-
-/// Deletes the secrets of peer coins whose claims are final.
-pub fn forget_secrets(tx: &Transaction<'_>, accounts: &[[u8; 32]]) -> Result<(), DbError> {
-	for account in accounts {
-		tx.execute(
-			"DELETE FROM coinage_peer_secret WHERE account = :account",
-			named_params! { ":account": account.as_slice() },
-		)?;
 	}
 	Ok(())
 }
