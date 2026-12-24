@@ -10,6 +10,8 @@
 //! cross-host persistence status quo:
 //! <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L58-L98>
 
+use async_lock::OnceCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 use futures::{
 	channel::mpsc,
 	stream::{self, BoxStream, StreamExt},
@@ -21,6 +23,8 @@ use truapi::{
 	v01::HostAccountConnectionStatusSubscribeItem,
 	versioned::account::HostAccountConnectionStatusSubscribeItem as VersionedItem,
 };
+
+use crate::platform::ProductStorageScope;
 
 /// Session info for a pairing host's active signing-host session. The 32-byte
 /// sr25519 public key plus optional usernames are sourced from the signing host
@@ -43,16 +47,30 @@ pub struct SessionInfo {
 	pub identity_chat_private_key: Option<[u8; 32]>,
 	/// X25519 public key of the wallet device that answered pairing. Distinct
 	/// from [`SsoSessionInfo::peer_enc_pubkey`], which keys the SSO channels.
-	pub device_enc_public_key: Option<[u8; 32]>,
+	pub peer_device_enc_public_key: Option<[u8; 32]>,
 	/// Short username (e.g. `alice`).
 	pub lite_username: Option<String>,
 	/// Fully qualified username (e.g. `Alice Smith`).
 	pub full_username: Option<String>,
 }
 
+impl SessionInfo {
+	/// The scope a product's storage calls reach while this session is
+	/// signed in.
+	pub fn storage_scope(&self) -> ProductStorageScope {
+		ProductStorageScope::Account(self.public_key)
+	}
+}
+
 impl crate::session_usernames::SessionUsernames for SessionInfo {
 	fn has_username(&self) -> bool {
 		non_empty_username(&self.full_username) || non_empty_username(&self.lite_username)
+	}
+
+	fn is_same_session(&self, other: &Self) -> bool {
+		let without_usernames =
+			|session: &Self| Self { lite_username: None, full_username: None, ..session.clone() };
+		without_usernames(self) == without_usernames(other)
 	}
 }
 
@@ -114,7 +132,7 @@ pub struct ExternalPairedSession {
 	pub identity_chat_private_key: Option<[u8; 32]>,
 	/// X25519 public key of the wallet device that answered pairing, when the
 	/// external runtime captured it during its own handshake.
-	pub device_enc_public_key: Option<[u8; 32]>,
+	pub peer_device_enc_public_key: Option<[u8; 32]>,
 }
 
 /// Encode an already-paired external host session as the canonical opaque
@@ -129,7 +147,7 @@ pub fn encode_external_paired_session(info: ExternalPairedSession) -> Vec<u8> {
 		root_entropy_source: Some(info.root_entropy_source),
 		identity_account_id: Some(info.identity_account_id),
 		identity_chat_private_key: info.identity_chat_private_key,
-		device_enc_public_key: info.device_enc_public_key,
+		peer_device_enc_public_key: info.peer_device_enc_public_key,
 		lite_username: None,
 		full_username: None,
 	})
@@ -182,7 +200,7 @@ impl From<EightFieldSessionLayout> for SessionInfo {
 			root_entropy_source: blob.root_entropy_source,
 			identity_account_id: blob.identity_account_id,
 			identity_chat_private_key: blob.identity_chat_private_key,
-			device_enc_public_key: blob.device_enc_public_key,
+			peer_device_enc_public_key: blob.device_enc_public_key,
 			lite_username: blob.lite_username,
 			full_username: blob.full_username,
 		}
@@ -200,7 +218,7 @@ impl From<SixFieldSessionLayout> for SessionInfo {
 			// recompute either value, so chat and device-addressed features are
 			// unavailable for the session until it pairs again.
 			identity_chat_private_key: None,
-			device_enc_public_key: None,
+			peer_device_enc_public_key: None,
 			lite_username: blob.lite_username,
 			full_username: blob.full_username,
 		}
@@ -267,9 +285,10 @@ pub fn decode_persisted_session(blob: &[u8]) -> Result<SessionInfo, String> {
 
 /// Holds the currently-active session and broadcasts connection-status
 /// transitions to subscribers. Cheap to clone via `Arc`.
-#[derive(Default)]
 pub struct SessionState {
 	inner: Mutex<Inner>,
+	restored: OnceCell<()>,
+	signed_out_confirmed: AtomicBool,
 }
 
 #[derive(Default)]
@@ -279,9 +298,56 @@ struct Inner {
 }
 
 impl SessionState {
-	/// Construct a fresh session holder, starting in the `Disconnected` state.
+	/// Construct a fresh session holder, starting in the `Disconnected` state,
+	/// for a host that hands the core its session rather than having the core
+	/// restore one.
 	pub fn new() -> Arc<Self> {
-		Arc::new(Self::default())
+		Arc::new(Self {
+			inner: Mutex::default(),
+			restored: OnceCell::from(()),
+			signed_out_confirmed: AtomicBool::new(false),
+		})
+	}
+
+	/// Construct a session holder whose session the core restores from the
+	/// host's store at boot. [`Self::restored`] waits until
+	/// [`Self::mark_restored`].
+	pub fn new_awaiting_restore() -> Arc<Self> {
+		Arc::new(Self {
+			inner: Mutex::default(),
+			restored: OnceCell::new(),
+			signed_out_confirmed: AtomicBool::new(false),
+		})
+	}
+
+	/// Record that the core has tried to read the session the host keeps.
+	///
+	/// Until then, nobody signed in may only mean it has not read it yet.
+	pub async fn mark_restored(&self) {
+		self.restored.get_or_init(|| async {}).await;
+	}
+
+	/// Resolves once the core has tried to read the session the host keeps.
+	pub async fn restored(&self) {
+		self.restored.wait().await;
+	}
+
+	/// Record that the host's store holds no session the core can restore.
+	///
+	/// The core found none there, or cleared one it could not decode or that
+	/// had expired, so being signed out means nobody is signed in rather than
+	/// that the session could not be read.
+	pub fn confirm_signed_out(&self) {
+		self.signed_out_confirmed.store(true, Ordering::Relaxed);
+	}
+
+	/// Whether the core has found, since it started, that the host's store
+	/// holds no session it can restore.
+	///
+	/// Never on a host that hands the core its session, which may start
+	/// signed out only because it failed to hand one over.
+	pub fn signed_out_confirmed(&self) -> bool {
+		self.signed_out_confirmed.load(Ordering::Relaxed)
 	}
 
 	/// Replace the active session with `info`. Emits a `Connected` event to
@@ -339,6 +405,7 @@ impl SessionState {
 			Some(_) => HostAccountConnectionStatusSubscribeItem::Connected,
 			None => HostAccountConnectionStatusSubscribeItem::Disconnected,
 		};
+		inner.subscribers.retain(|subscriber| !subscriber.is_closed());
 		inner.subscribers.push(tx);
 		let initial_item = VersionedItem::V1(initial);
 		Box::pin(stream::once(async move { initial_item }).chain(rx))

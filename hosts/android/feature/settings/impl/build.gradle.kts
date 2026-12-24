@@ -21,16 +21,14 @@ dependencies {
     implementation(project(":feature:chats:api"))
     implementation(project(":feature:backup:api"))
     implementation(project(":feature:coinage:api"))
-    implementation(project(":feature:prices:api"))
     implementation(project(":feature:sso:api"))
     implementation(project(":feature:tokens:api"))
 
-    implementation(project(":tools:auth:api"))
-    implementation(project(":tools:backup:api"))
     implementation(project(":tools:biometrics:api"))
 
     implementation(libs.hilt.lifecycle.viewmodel.compose)
     implementation(libs.androidx.fragment.ktx)
 
     testImplementation(project(":test-shared"))
+    testImplementation(libs.mockk)
 }

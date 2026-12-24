@@ -9,15 +9,14 @@ use crate::{
 	platform::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
-		ProductOperations, ProductStorage, ProviderError, ThemeHost, UserConfirmation,
-		UserConfirmationReview,
+		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
+		ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest, StackFetcher,
+		StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 };
 use futures::{
 	FutureExt,
 	channel::mpsc,
-	future,
 	stream::{self, BoxStream, StreamExt},
 };
 use parity_scale_codec::Encode;
@@ -25,11 +24,11 @@ use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
 use crate::{
-	DevicePairingObserver, PairedSsoPeer, Spawner,
+	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
-	host_logic::worker::WorkerTransition,
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	reported_value::ReportedValue,
 	time::{RealTimer, Timer, retry},
 };
 
@@ -37,7 +36,7 @@ use super::{
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
-		NativeScannerCallbacks, NativeTopUpCallbacks,
+		NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 	},
 	engine_follow::{BalanceFollower, StatusFollower},
 	errors::HostRejection,
@@ -54,15 +53,6 @@ pub struct ContactsCallbackPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for ContactsCallbackPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, v01::GenericError> {
-		self.contacts
-			.contacts(lookup.clone())
-			.map_err(|error| v01::GenericError { reason: error.to_string() })
-	}
-
 	async fn pick_contact(
 		&self,
 		product: &ProductContext,
@@ -70,6 +60,15 @@ impl crate::platform::ContactsPlatform for ContactsCallbackPlatform {
 		self.contacts
 			.pick_contact(product.product_id.clone())
 			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
+	async fn contact_usernames(
+		&self,
+		product: &ProductContext,
+	) -> Result<crate::platform::HostContactUsernames, v01::GenericError> {
+		self.contacts
+			.contact_usernames(product.product_id.clone())
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
 }
@@ -95,6 +94,29 @@ impl crate::platform::ScannerPlatform for ScannerCallbackPlatform {
 	}
 }
 
+/// [`StackHost`] served by host-provided
+/// [`NativeStackCallbacks`].
+pub struct StackCallbackHost {
+	/// Host HTTP client and stack status observer.
+	pub stack: Arc<dyn NativeStackCallbacks>,
+}
+
+#[async_trait::async_trait]
+impl StackFetcher for StackCallbackHost {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, v01::GenericError> {
+		Ok(self.stack.fetch_stack_descriptor(request).await?)
+	}
+}
+
+impl StackHost for StackCallbackHost {
+	fn stack_changed(&self, status: StackStatus) {
+		self.stack.stack_changed(status);
+	}
+}
+
 /// Every [`crate::platform::Platform`] trait served by one execution's
 /// [`HostCallbacks`].
 pub struct CallbackPlatform {
@@ -106,13 +128,12 @@ pub struct CallbackPlatform {
 	/// and the screen share one namespace, so they subscribe and publish on
 	/// the runtime-wide bus instead of this execution's own.
 	pub storage_events: Arc<NativeEventBus>,
+	/// Whether this phone is the active installation, shared by the whole
+	/// runtime.
+	pub installation_status: Arc<ReportedValue<InstallationStatus>>,
 }
 
-impl crate::host_logic::worker::WorkerController for CallbackPlatform {
-	fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.callbacks.request_worker_transition(product_id.clone(), transition);
-	}
-
+impl WorkerCrashObserver for CallbackPlatform {
 	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
 		self.callbacks.worker_crashing(product_id.clone(), crashes);
 	}
@@ -150,10 +171,18 @@ impl EncryptedStorage for CallbackPlatform {
 }
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for CallbackPlatform {
+impl InstallationProvider for CallbackPlatform {
 	async fn current_installation(&self) -> Result<InstallationId, v01::GenericError> {
 		let id = self.callbacks.current_installation().await?;
 		InstallationId::try_from(id)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		self.installation_status.current()
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		self.installation_status.subscribe()
 	}
 }
 
@@ -170,15 +199,15 @@ impl Navigation for CallbackPlatform {
 impl Notifications for CallbackPlatform {
 	async fn push_notification(
 		&self,
-		notification: v01::HostPushNotificationRequest,
-	) -> Result<v01::HostPushNotificationResponse, v01::GenericError> {
+		notification: latest::HostPushNotificationRequest,
+	) -> Result<latest::HostPushNotificationResponse, latest::GenericError> {
 		self.callbacks.on_core_log(
 			markers::NATIVE_PUSH_NOTIFICATION.target.to_string(),
 			notification.text.clone(),
 		);
 
 		let id = self.callbacks.push_notification(notification).await?;
-		Ok(v01::HostPushNotificationResponse { id })
+		Ok(latest::HostPushNotificationResponse { id })
 	}
 
 	async fn cancel_notification(&self, id: u32) -> Result<(), v01::GenericError> {
@@ -208,19 +237,31 @@ impl crate::platform::PermissionStatusHost for CallbackPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ExpandedCardHost for CallbackPlatform {
-	async fn set_expanded_card_face_shown(
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<crate::platform::ExpandedCardFaceOutcome, v01::GenericError> {
+		covered: bool,
+	) -> Result<crate::platform::ExpandedCardCoverOutcome, v01::GenericError> {
 		self.callbacks.on_core_log(
-			markers::NATIVE_SET_EXPANDED_CARD_FACE_SHOWN.target.to_string(),
-			format!("{shown}"),
+			markers::NATIVE_SET_EXPANDED_CARD_COVERED.target.to_string(),
+			format!("{covered}"),
 		);
 
 		self.callbacks
-			.set_expanded_card_face_shown(shown)
+			.set_expanded_card_covered(covered)
 			.await
 			.map_err(v01::GenericError::from)
+	}
+
+	async fn turn_expanded_card(
+		&self,
+		side: latest::PocketCardSide,
+	) -> Result<crate::platform::ExpandedCardTurnOutcome, v01::GenericError> {
+		self.callbacks.on_core_log(
+			markers::NATIVE_TURN_EXPANDED_CARD.target.to_string(),
+			format!("{side:?}"),
+		);
+
+		self.callbacks.turn_expanded_card(side).await.map_err(v01::GenericError::from)
 	}
 }
 
@@ -313,6 +354,20 @@ impl ProductStorage for CallbackPlatform {
 		Ok(())
 	}
 
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		self.callbacks.local_storage_keys(prefix).await
+	}
+
+	async fn clear_product(
+		&self,
+		product_id: ProductId,
+	) -> Result<(), v01::HostLocalStorageReadError> {
+		let owned = ProductStorageKey::owner_prefix(&product_id);
+		self.callbacks.clear_product_storage(product_id).await?;
+		self.storage_events.notify_storage_cleared_under(&owned);
+		Ok(())
+	}
+
 	fn subscribe_storage(
 		&self,
 		key: String,
@@ -330,32 +385,6 @@ impl ProductStorage for CallbackPlatform {
 				.map_err(|error| v01::GenericError { reason: error.to_string() })
 		};
 		stream::once(current).chain(rx).boxed()
-	}
-}
-
-#[async_trait::async_trait]
-impl ProductOperations for CallbackPlatform {
-	async fn begin_operation(
-		&self,
-		product: &ProductContext,
-		label: String,
-	) -> Result<v01::HostWorkerBeginOperationResponse, v01::HostWorkerOperationError> {
-		self.callbacks
-			.begin_operation(product.product_id.clone(), label)
-			.await
-			.map(|id| v01::HostWorkerBeginOperationResponse { id })
-			.map_err(|error| v01::HostWorkerOperationError::Unknown { reason: error.to_string() })
-	}
-
-	async fn end_operation(
-		&self,
-		product: &ProductContext,
-		id: u32,
-	) -> Result<(), v01::HostWorkerOperationError> {
-		self.callbacks
-			.end_operation(product.product_id.clone(), id)
-			.await
-			.map_err(|error| v01::HostWorkerOperationError::Unknown { reason: error.to_string() })
 	}
 }
 
@@ -406,6 +435,9 @@ impl JsonRpcConnection for NativeJsonRpcConnection {
 		if let Err(err) = self.callbacks.chain_send(self.id, request) {
 			self.callbacks
 				.on_core_log(markers::NATIVE_CHAIN_SEND_FAILED.target.to_string(), err.to_string());
+			// The request is lost, so end the response stream and let the
+			// client fail what it is still waiting on.
+			self.close();
 		}
 	}
 
@@ -582,7 +614,7 @@ impl PreimageHost for CallbackPlatform {
 				.then(move |key| lookup_until_found(callbacks.clone(), key))
 				.map(|found| found.map(Some).map_err(v01::GenericError::from));
 			let current = current.map_err(v01::GenericError::from);
-			stream::once(future::ready(current)).chain(stream::select(rx.map(Ok), found))
+			stream::once(core::future::ready(current)).chain(stream::select(rx.map(Ok), found))
 		}
 		.flatten_stream()
 		.boxed()
@@ -641,21 +673,24 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 	async fn create_chat_room(
 		&self,
 		_product: &ProductContext,
-		request: v01::HostChatCreateRoomRequest,
-	) -> Result<v01::HostChatCreateRoomResponse, v01::HostChatCreateRoomError> {
-		let status: v01::ChatRoomRegistrationStatus = self
-			.chat
-			.create_room(request.room_id, request.name, request.icon)
-			.await
-			.map_err(|error| v01::HostChatCreateRoomError::Unknown { reason: error.to_string() })?;
+		room_id: String,
+		request: truapi::latest::HostChatCreateRoomRequest,
+	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
+	{
+		use crate::runtime::worker_manager::WorkerChatRooms;
 
-		if status == v01::ChatRoomRegistrationStatus::New &&
+		let status: truapi::latest::ChatRoomRegistrationStatus = self
+			.chat
+			.create_room(room_id, request.name, request.icon, request.config)
+			.await?;
+
+		if status == truapi::latest::ChatRoomRegistrationStatus::New &&
 			let Ok(rooms) = self.chat.list_rooms().await
 		{
-			self.events.notify_chat_rooms_changed(rooms);
+			self.events.notify_rooms_changed(rooms);
 		}
 
-		Ok(v01::HostChatCreateRoomResponse { status })
+		Ok(status)
 	}
 
 	async fn register_chat_bot(
@@ -718,6 +753,68 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		.map(Ok)
 		.boxed()
 	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
+		self.chat.room(room_id).await.map_err(truapi::latest::GenericError::from)
+	}
+
+	async fn set_chat_room_metadata(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatSetRoomMetadataRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		self.chat
+			.set_room_metadata(request.room_id, request.metadata)
+			.await
+			.map_err(truapi::latest::GenericError::from)
+	}
+
+	async fn set_chat_room_preview(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatSetRoomPreviewRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		self.chat
+			.set_room_preview(request.room_id, request.preview)
+			.await
+			.map_err(truapi::latest::GenericError::from)
+	}
+
+	async fn delete_chat_room(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatDeleteRoomRequest,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		use crate::runtime::worker_manager::WorkerChatRooms;
+
+		let outcome = self
+			.chat
+			.delete_room(request.room_id)
+			.await
+			.map_err(truapi::latest::GenericError::from)?;
+		if outcome == crate::platform::ChatRoomChangeOutcome::Applied &&
+			let Ok(rooms) = self.chat.list_rooms().await
+		{
+			self.events.notify_rooms_changed(rooms);
+		}
+		Ok(outcome)
+	}
+
+	async fn update_chat_feed(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostChatUpdateFeedRequest,
+		persist: bool,
+	) -> Result<crate::platform::ChatFeedOutcome, truapi::latest::GenericError> {
+		self.chat
+			.update_feed(request.room_id, request.update, persist)
+			.await
+			.map_err(truapi::latest::GenericError::from)
+	}
 }
 
 /// [`crate::platform::GamePlatform`] served by host-provided
@@ -733,7 +830,7 @@ impl crate::platform::GamePlatform for GameCallbackPlatform {
 		&self,
 		_product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), v01::GenericError> {
+	) -> Result<latest::HostRemindNextGameResponse, v01::GenericError> {
 		self.game.schedule_reminder(starts_at).await.map_err(v01::GenericError::from)
 	}
 

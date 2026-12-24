@@ -28,7 +28,10 @@ impl ImportedSecretStore {
 	}
 
 	/// Stores the secret of each of `keys` under that key.
-	pub async fn store_secrets(&self, keys: &[ImportedItemKey]) -> Result<(), GenericError> {
+	pub async fn store_secrets<'a>(
+		&self,
+		keys: impl IntoIterator<Item = &'a ImportedItemKey>,
+	) -> Result<(), GenericError> {
 		for imported in keys {
 			let storage_key = imported_secret_storage_key(&imported.key());
 			self.encrypted

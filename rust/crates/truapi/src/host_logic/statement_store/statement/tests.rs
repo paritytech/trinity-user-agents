@@ -105,7 +105,7 @@ fn unsigned_statement_signing_payload_rejects_transaction_preimage() {
 
 	let err = validate_unsigned_statement_signing_payload(&tx_preimage).unwrap_err();
 
-	assert!(matches!(err, StatementSigningPayloadError::InvalidScale(_)));
+	std::assert_matches!(err, StatementSigningPayloadError::InvalidScale(_));
 	assert!(err.to_string().contains("invalid statement signing payload"));
 }
 
@@ -117,10 +117,10 @@ fn unsigned_statement_signing_payload_rejects_proof_field() {
 	})])
 	.unwrap();
 
-	assert!(matches!(
+	std::assert_matches!(
 		validate_unsigned_statement_signing_payload(&payload).unwrap_err(),
 		StatementSigningPayloadError::ContainsProof
-	));
+	);
 }
 
 #[test]
@@ -131,10 +131,10 @@ fn unsigned_statement_signing_payload_rejects_non_contiguous_topics() {
 	])
 	.unwrap();
 
-	assert!(matches!(
+	std::assert_matches!(
 		validate_unsigned_statement_signing_payload(&payload).unwrap_err(),
 		StatementSigningPayloadError::NonContiguousTopics
-	));
+	);
 }
 
 #[test]
@@ -192,8 +192,8 @@ fn verified_statement_data_rejects_tampered_signature() {
 	let err =
 		decode_verified_statement_data(&fields.encode(), Some(session.ss_public_key)).unwrap_err();
 
-	assert!(
-		matches!(err, StatementStoreParseError::InvalidStatementProof(reason) if reason.contains("signature verification failed"))
+	std::assert_matches!(
+		err, StatementStoreParseError::InvalidStatementProof(reason) if reason.contains("signature verification failed")
 	);
 }
 

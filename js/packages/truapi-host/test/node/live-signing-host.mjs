@@ -98,6 +98,9 @@ const productStorage = {
   },
   async write() {},
   async clear() {},
+  async keys() {
+    return [];
+  },
   subscribeStorage() {
     return {
       [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),
@@ -176,13 +179,13 @@ test(
       {
         hostConfig: {
           host: { name: "truapi-host node live test", platform: "Cli" },
-          stack: bundledStack("paseo-next-v2"),
+          stack: bundledStack("nightly"),
           pairing: { deeplinkScheme: "polkadotapp" },
         },
       },
     );
     try {
-      const productId = "truapi-host-node-live.dot";
+      const productId = "truapi-host-node-live.paseo";
       const client = createClient(
         createTransport(await runtime.createProvider({ productId }), {
           requestTimeoutMs: 300_000,

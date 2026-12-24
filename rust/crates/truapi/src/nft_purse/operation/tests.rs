@@ -3,7 +3,7 @@ use subxt::utils::H256;
 
 use super::*;
 use crate::{
-	nft::{HeldItem, NftLedger, PurseTag, test_ledger},
+	nft::{NftLedger, PurseTag, test_ledger, unmoved_holding},
 	store::{Db, open_temporary_core_db},
 };
 
@@ -33,7 +33,15 @@ fn finalized(byte: u8) -> TransferProgress {
 }
 
 fn failed(byte: u8) -> TransferProgress {
-	transfer_at(byte, TransferState::Failed)
+	failed_for(byte, TransferFailure::Other)
+}
+
+fn failed_for(byte: u8, failure: TransferFailure) -> TransferProgress {
+	transfer_at(byte, TransferState::Failed(failure))
+}
+
+fn failed_item(byte: u8, reason: NftPurseFailureReason) -> NftPurseFailedItem {
+	NftPurseFailedItem { key: NftPurseItemKey([byte; 32]), reason }
 }
 
 fn cleared(byte: u8, finalized: bool) -> NftPurseClearedItem {
@@ -68,6 +76,27 @@ fn every_transfer_finalized_clears_the_operation() {
 	assert_eq!(leaf_items, vec![1, 2]);
 }
 
+/// Each failed item carries its own reason. A product reads it to tell an
+/// item the other side took from one that never arrived.
+#[test]
+fn each_failed_item_carries_why_its_transfer_failed() {
+	let status = fold_status(&[
+		failed_for(1, TransferFailure::MovedByOtherParty),
+		failed_for(2, TransferFailure::TimedOut),
+		failed_for(3, TransferFailure::Unfunded),
+		failed_for(4, TransferFailure::MovesExhausted),
+	]);
+
+	let NftPurseStatus::Incomplete { failed, .. } = status else { panic!("{status:?}") };
+	let expected = vec![
+		failed_item(1, NftPurseFailureReason::MovedByOtherParty),
+		failed_item(2, NftPurseFailureReason::TimedOut),
+		failed_item(3, NftPurseFailureReason::Unfunded),
+		failed_item(4, NftPurseFailureReason::MovesExhausted),
+	];
+	assert_eq!(failed, expected);
+}
+
 #[test]
 fn settled_transfers_with_a_failure_are_incomplete_and_name_the_failed_items() {
 	let status = fold_status(&[finalized(1), failed(2)]);
@@ -76,13 +105,13 @@ fn settled_transfers_with_a_failure_are_incomplete_and_name_the_failed_items() {
 		panic!("{status:?}")
 	};
 	assert_eq!(items, vec![cleared(1, true)]);
-	assert_eq!(failed, vec![NftPurseItemKey([2; 32])]);
+	assert_eq!(failed, vec![failed_item(2, NftPurseFailureReason::Other)]);
 	assert_eq!(reference.leaves, vec![(NftPurseItemKey([1; 32]), [201; 32])]);
 }
 
 #[test]
 fn a_failure_beside_a_transfer_still_landing_is_not_terminal() {
-	assert!(matches!(fold_status(&[landed(1), failed(2)]), NftPurseStatus::Clearing { .. }));
+	std::assert_matches!(fold_status(&[landed(1), failed(2)]), NftPurseStatus::Clearing { .. });
 }
 
 /// Verifiers recompute the root with `binary-merkle-tree`, so it must match
@@ -124,7 +153,7 @@ fn the_status_stream_ends_with_its_terminal_status() {
 	let futures::future::Either::Left((statuses, _)) = observed else {
 		panic!("the stream did not end after its terminal status")
 	};
-	assert!(matches!(statuses[..], [Ok(Some(NftPurseStatus::Cleared { .. }))]), "{statuses:?}");
+	std::assert_matches!(statuses[..], [Ok(Some(NftPurseStatus::Cleared { .. }))], "{statuses:?}");
 }
 
 const TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
@@ -134,9 +163,9 @@ fn held_item_in_new_purses(ledger: &NftLedger) -> ItemKey {
 	for name in ["from", "to"] {
 		block_on(ledger.create_purse(name.to_owned(), PurseTag::default())).unwrap();
 	}
-	let one = core::num::NonZeroU32::new(1).unwrap();
+	let one = core::num::NonZeroU32::MIN;
 	let key = block_on(ledger.allocate_items(PurseId(0), one)).unwrap()[0];
-	let held = HeldItem { collection: 1, item: 1, instance: 7 };
+	let held = unmoved_holding(7);
 	block_on(ledger.record_holdings(vec![(key, Some(held))])).unwrap();
 	key
 }

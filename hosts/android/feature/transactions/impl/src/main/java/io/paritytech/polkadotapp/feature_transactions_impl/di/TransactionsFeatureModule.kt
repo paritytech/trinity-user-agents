@@ -12,12 +12,10 @@ import io.paritytech.polkadotapp.feature_transactions.api.data.SignerProvider
 import io.paritytech.polkadotapp.feature_transactions.api.data.TransactionExtensionVersions
 import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.DefaultTransactionExtensionProvider
 import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.TxPayloadExtensionsResolver
-import io.paritytech.polkadotapp.feature_transactions.api.data.origins.FreeTransactionOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.origins.LitePeopleOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.origins.SignedOrigins
-import io.paritytech.polkadotapp.feature_transactions.api.data.origins.TestnetTransactionOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.retry.ResubmitWhenValidFactory
-import io.paritytech.polkadotapp.feature_transactions.api.data.tracked.TrackedExtrinsicService
+import io.paritytech.polkadotapp.feature_transactions.api.data.validation.ExtrinsicValidator
 import io.paritytech.polkadotapp.feature_transactions.api.di.ExtrinsicSerializer
 import io.paritytech.polkadotapp.feature_transactions_impl.data.DefaultExtrinsicVersionProvider
 import io.paritytech.polkadotapp.feature_transactions_impl.data.ExtrinsicBuilderFactory
@@ -26,14 +24,10 @@ import io.paritytech.polkadotapp.feature_transactions_impl.data.RealExtrinsicBui
 import io.paritytech.polkadotapp.feature_transactions_impl.data.RealExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions_impl.data.extensions.RealTxPayloadExtensionsResolver
 import io.paritytech.polkadotapp.feature_transactions_impl.data.extrinsicSerializer.ExtrinsicSerializers
-import io.paritytech.polkadotapp.feature_transactions_impl.data.origins.RealFreeTransactionOrigins
 import io.paritytech.polkadotapp.feature_transactions_impl.data.origins.RealLitePeopleOrigins
 import io.paritytech.polkadotapp.feature_transactions_impl.data.origins.RealSignedOrigins
-import io.paritytech.polkadotapp.feature_transactions_impl.data.origins.RealTestnetTransactionOrigins
 import io.paritytech.polkadotapp.feature_transactions_impl.data.retry.RealResubmitWhenValidFactory
 import io.paritytech.polkadotapp.feature_transactions_impl.data.signer.RealSignerProvider
-import io.paritytech.polkadotapp.feature_transactions_impl.data.tracked.RealTrackedExtrinsicService
-import io.paritytech.polkadotapp.feature_transactions_impl.data.validation.ExtrinsicValidator
 import io.paritytech.polkadotapp.feature_transactions_impl.data.validation.RealExtrinsicValidator
 import javax.inject.Singleton
 
@@ -53,10 +47,6 @@ internal interface TransactionsFeatureApiModule {
     fun bindResubmitWhenValidFactory(impl: RealResubmitWhenValidFactory): ResubmitWhenValidFactory
 
     @Binds
-    @Singleton
-    fun bindTrackedExtrinsicService(impl: RealTrackedExtrinsicService): TrackedExtrinsicService
-
-    @Binds
     fun bindSignerProvider(impl: RealSignerProvider): SignerProvider
 
     @Binds
@@ -70,14 +60,7 @@ internal interface TransactionsFeatureApiModule {
 
     @Binds
     @Singleton
-    fun bindFreeTxOrigins(impl: RealFreeTransactionOrigins): FreeTransactionOrigins
-
-    @Binds
-    @Singleton
     fun bindSignedOrigins(impl: RealSignedOrigins): SignedOrigins
-
-    @Binds
-    fun bindTestnetOrigins(impl: RealTestnetTransactionOrigins): TestnetTransactionOrigins
 
     @Binds
     @Singleton

@@ -1,17 +1,14 @@
 import Foundation
 import Individuality
 import KeyDerivation
+import TrUAPIHost
 
-/// Built-in account wallets. TLD-dependent accounts (`main`/`depositWallet`)
-/// derive from a product domain suffixed with the DotNs TLD and must be resolved through
-/// `WalletManagerRepositoryProtocol`; the TLD-independent accounts use fixed pallet-context paths.
+/// Built-in account wallets. Stack-dependent accounts (`main`) derive under the stack's
+/// personhood id and must be resolved through `WalletManagerRepositoryProtocol`; the
+/// stack-independent accounts use fixed pallet-context paths.
 enum SelectedWallet {
-    static func main(for tld: String) throws -> DynamicDerivedWallet {
-        try DynamicDerivedWallet(derivationPath: WalletDerivationPath.main(for: tld))
-    }
-
-    static func depositWallet(for tld: String) throws -> DynamicDerivedWallet {
-        try DynamicDerivedWallet(derivationPath: WalletDerivationPath.deposit(for: tld))
+    static func main(in stack: Stack) -> DynamicDerivedWallet {
+        DynamicDerivedWallet(derivationPath: WalletDerivationPath.main(in: stack))
     }
 
     static func resourcesAlias() -> DynamicDerivedWallet {

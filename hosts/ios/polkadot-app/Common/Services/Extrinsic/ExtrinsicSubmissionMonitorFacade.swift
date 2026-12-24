@@ -2,7 +2,6 @@ import Foundation
 import ExtrinsicService
 import SubstrateSdk
 import SubstrateStorageQuery
-import AssetExchange
 import Operation_iOS
 import ChainRegistry
 
@@ -39,7 +38,7 @@ final class ExtrinsicSubmissionMonitorFacade {
             extrinsicServiceFactory: ExtrinsicServiceFactory(
                 chainRegistry: chainRegistry,
                 substrateStorageFacade: substrateStorageFacade,
-                customFeeEstimator: ExtrinsicCustomFeeEstimatorFactory(providers: []),
+                customFeeEstimator: NoCustomFeeEstimatorFactory(),
                 transactionExtensionFactory: CompoundTxExtensionFactory(),
                 extrinsicVersion: extrinsicVersion,
                 operationQueue: operationQueue,

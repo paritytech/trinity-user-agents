@@ -8,19 +8,23 @@
 //! different controllers when the stack and the chain disagree.
 
 use anyhow::{Context, Result};
+use parity_scale_codec::Decode;
 use serde_json::Value;
 use subxt_rpcs::client::{RpcClient, rpc_params};
 use truapi::{
 	chain::{EvmContractCaller, EvmContractError},
 	host_logic::dotns_gateway::{
-		ClaimBlocker, DotnsError, DotnsIdentity, DotnsTransport, account_alias_key, claim_blocker,
-		classify_labels, label_available, lite_label_owner_key, resolve_labels, timestamp_now_key,
+		ClaimBlocker, DotnsError, DotnsIdentity, DotnsTransport, account_alias_key,
+		account_names_key, claim_blocker, classify_labels, label_available, lite_label_owner_key,
+		resolve_labels, timestamp_now_key,
 	},
 };
 
 use crate::{chain::CliChainProvider, network::Stack};
 
-/// One Asset Hub RPC connection for a batch of dotNS reads.
+/// One Asset Hub RPC connection for a batch of dotNS reads. Clones share the
+/// connection.
+#[derive(Clone)]
 pub struct AssetHubReader {
 	rpc: RpcClient,
 	/// The stack's `DotnsPopController`.
@@ -66,16 +70,31 @@ impl AssetHubReader {
 		account_id_value("DotnsGateway.LiteLabelOwner", value)
 	}
 
+	/// Names the gateway recorded for `account`, per `DotnsGateway.AccountNames`.
+	///
+	/// RPC failures and a value that does not decode as [`AccountNameRecord`] are
+	/// errors.
+	pub async fn account_names(&self, account: &[u8; 32]) -> Result<Option<AccountNameRecord>> {
+		self.raw_storage(&account_names_key(account))
+			.await?
+			.map(|bytes| {
+				AccountNameRecord::decode(&mut bytes.as_slice())
+					.context("decode DotnsGateway.AccountNames value")
+			})
+			.transpose()
+	}
+
 	/// Usernames of `account` as recorded by the dotNS contracts, or `None`
 	/// when none of its labels is a username.
 	pub async fn dotns_identity(&mut self, account: &[u8; 32]) -> Result<Option<DotnsIdentity>> {
 		let controller = self.pop_controller;
 		let labels = resolve_labels(self, &controller, account).await?;
-		Ok(classify_labels(self, &controller, labels).await?)
+		Ok(classify_labels(self, &controller, account, labels).await?)
 	}
 
-	/// Whether the registrar would still mint `label` under the network TLD.
-	/// `false` once the name is registered, whichever flow minted it.
+	/// Whether the gateway could still issue `label` under the network TLD.
+	/// `false` once the name is registered, whichever flow minted it, and from
+	/// dotNS 2.0.1 while a live governance grant holds it.
 	pub async fn label_available(&mut self, label: &str) -> Result<bool> {
 		let controller = self.pop_controller;
 		Ok(label_available(self, &controller, label).await?)
@@ -115,6 +134,28 @@ impl AssetHubReader {
 			})
 			.transpose()
 	}
+}
+
+/// `DotnsGateway.AccountNames` value: the account's lite and full names.
+///
+/// Mirrors the pallet's `AccountNameRecord`, whose `NameEntry` holds a
+/// `BoundedVec<u8, 32>` label and an optional 65-byte `ChatKey`. A runtime that
+/// changes that layout makes [`AssetHubReader::account_names`] fail to decode.
+#[derive(Decode)]
+pub struct AccountNameRecord {
+	/// Dotted lite username, when the gateway recorded one.
+	pub lite: Option<NameEntry>,
+	/// Full-person username, when the gateway recorded one.
+	pub full: Option<NameEntry>,
+}
+
+/// One gateway name and the chat key published with it.
+#[derive(Decode)]
+pub struct NameEntry {
+	/// The name's bare label bytes.
+	pub label: Vec<u8>,
+	/// 65-byte ECDH chat key, when one was published.
+	pub chat: Option<[u8; 65]>,
 }
 
 /// Decodes an optional 32-byte account id storage value. A value of another

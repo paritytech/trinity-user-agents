@@ -294,10 +294,11 @@ final class ChatMessageFeedOrderTests {
         try await save(after)
 
         let expandedMessages = [1, 2].map { index in
-            Chat.RemoteMessage(
-                messageId: "expanded-\(index)",
-                timestamp: now + UInt64(index) * 1_000,
-                versioned: .v1(.init(content: .text("expanded \(index)")))
+            makeMessage(
+                id: "expanded-\(index)",
+                origin: .contact(alice.accountId),
+                status: .incoming(.new),
+                timestamp: now + UInt64(index) * 1_000
             )
         }
 

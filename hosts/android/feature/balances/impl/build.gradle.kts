@@ -15,8 +15,5 @@ dependencies {
 
     implementation(libs.nova.substrate.sdk)
 
-    implementation(project(":database"))
-    implementation(project(":feature:account:api"))
-
     testImplementation(project(":test-shared"))
 }

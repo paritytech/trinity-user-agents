@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.design.components.avatar
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,12 +26,14 @@ fun NovaContactItem(
     type: NovaContactItemType,
     avatarModel: AvatarUiModel,
     onClick: () -> Unit,
+    subtitle: String? = null,
+    enabled: Boolean = true,
     endContent: @Composable (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(
                 vertical = PolkadotTheme.spacings.extraMedium,
                 horizontal = PolkadotTheme.spacings.mediumIncreased
@@ -49,14 +52,25 @@ fun NovaContactItem(
 
         HorizontalSpacer { mediumIncreased }
 
-        NovaText(
-            modifier = Modifier.weight(1f),
-            text = title,
-            style = PolkadotTheme.typography.body.large,
-            color = PolkadotTheme.colors.fg.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            NovaText(
+                text = title,
+                style = PolkadotTheme.typography.body.large,
+                color = PolkadotTheme.colors.fg.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (subtitle != null) {
+                NovaText(
+                    text = subtitle,
+                    style = PolkadotTheme.typography.body.medium,
+                    color = PolkadotTheme.colors.fg.tertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
         if (endContent != null) {
             HorizontalSpacer { extraMedium }

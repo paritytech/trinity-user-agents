@@ -19,7 +19,6 @@ import io.paritytech.polkadotapp.feature_account_api.domain.derivation.RingVrfDe
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.RingVrfEntropyDeriver
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
 import io.paritytech.polkadotapp.feature_account_api.domain.usecase.AccountDerivationUseCase
-import io.paritytech.polkadotapp.feature_account_api.domain.usecase.CreateNewAccountUseCase
 import io.paritytech.polkadotapp.feature_account_api.domain.usecase.SharedSecretDerivationUseCase
 import io.paritytech.polkadotapp.feature_account_api.presentation.address.converter.ParseAddressConverterFactory
 import io.paritytech.polkadotapp.feature_account_api.presentation.address.mixin.AddressInputMixin
@@ -33,7 +32,6 @@ import io.paritytech.polkadotapp.feature_account_impl.data.updaters.RealCandidat
 import io.paritytech.polkadotapp.feature_account_impl.data.updaters.RealWalletAccountUpdateScope
 import io.paritytech.polkadotapp.feature_account_impl.domain.derivation.RealRingVrfEntropyDeriver
 import io.paritytech.polkadotapp.feature_account_impl.domain.usecase.RealAccountDerivationUseCase
-import io.paritytech.polkadotapp.feature_account_impl.domain.usecase.RealCreateNewAccountUseCase
 import io.paritytech.polkadotapp.feature_account_impl.domain.usecase.RealSharedSecretDerivationUseCase
 import io.paritytech.polkadotapp.feature_account_impl.presentation.address.converter.RealParseAddressConverterFactory
 import io.paritytech.polkadotapp.feature_account_impl.presentation.address.mixin.AddressInputMixinFactory
@@ -84,9 +82,6 @@ interface AccountFeatureApiModule {
 
     @Binds
     fun bindAccountDerivationUseCase(impl: RealAccountDerivationUseCase): AccountDerivationUseCase
-
-    @Binds
-    fun bindCreateNewAccountUseCase(impl: RealCreateNewAccountUseCase): CreateNewAccountUseCase
 
     @Multibinds
     fun accountDerivationProviders(): Map<MetaAccount.Purpose, AccountDerivationProvider>

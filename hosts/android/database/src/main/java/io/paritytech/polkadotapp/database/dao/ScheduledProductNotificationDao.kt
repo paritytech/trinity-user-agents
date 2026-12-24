@@ -25,7 +25,7 @@ interface ScheduledProductNotificationDao {
     suspend fun exists(productId: ProductId, notificationId: Int): Boolean
 
     @Query("DELETE FROM scheduled_product_notifications WHERE productId = :productId AND notificationId = :notificationId")
-    suspend fun delete(productId: ProductId, notificationId: Int)
+    suspend fun delete(productId: ProductId, notificationId: Int): Int
 
     @Query("DELETE FROM scheduled_product_notifications WHERE productId = :productId")
     suspend fun deleteAllByProduct(productId: ProductId)

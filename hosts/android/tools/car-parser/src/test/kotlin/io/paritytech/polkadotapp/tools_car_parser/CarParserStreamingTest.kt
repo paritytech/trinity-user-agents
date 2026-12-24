@@ -2,7 +2,7 @@ package io.paritytech.polkadotapp.tools_car_parser
 
 import com.google.protobuf.ByteString
 import io.ipfs.multihash.Multihash
-import io.paritytech.polkadotapp.common.utils.padEnd
+import io.paritytech.polkadotapp.common.utils.blake2b256
 import io.paritytech.polkadotapp.tools_car_parser.proto.MerkleDagProto.PBLink
 import io.paritytech.polkadotapp.tools_car_parser.proto.MerkleDagProto.PBNode
 import io.paritytech.polkadotapp.tools_car_parser.proto.UnixFsProto
@@ -12,7 +12,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Verifies the streaming [CarParser.unpack] reconstructs byte-for-byte the same files as the
@@ -21,103 +23,98 @@ import java.io.File
 class CarParserStreamingTest {
     @Test
     fun `unpack matches parse for single file archive`() {
-        val fileCid = createFakeCid("file")
-        val rootCid = createFakeCid("root")
+        val file = dagPbBlock(buildFileNode("Hello CAR!".toByteArray()))
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("index.html" to file.cid)))
 
-        assertParity(
-            buildCar(
-                rootCid = rootCid,
-                blocks = listOf(
-                    rootCid to buildDirectoryNode(links = listOf("index.html" to fileCid)),
-                    fileCid to buildFileNode("Hello CAR!".toByteArray())
-                )
-            )
-        )
+        assertParity(buildCar(root, file))
     }
 
     @Test
     fun `unpack matches parse for multi-file archive`() {
-        val htmlCid = createFakeCid("html")
-        val jsCid = createFakeCid("js")
-        val rootCid = createFakeCid("root")
+        val html = dagPbBlock(buildFileNode("<html>hi</html>".toByteArray()))
+        val js = dagPbBlock(buildFileNode("alert(1)".toByteArray()))
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("index.html" to html.cid, "app.js" to js.cid)))
 
-        assertParity(
-            buildCar(
-                rootCid = rootCid,
-                blocks = listOf(
-                    rootCid to buildDirectoryNode(links = listOf("index.html" to htmlCid, "app.js" to jsCid)),
-                    htmlCid to buildFileNode("<html>hi</html>".toByteArray()),
-                    jsCid to buildFileNode("alert(1)".toByteArray())
-                )
-            )
-        )
+        assertParity(buildCar(root, html, js))
     }
 
     @Test
     fun `unpack matches parse for nested directory archive`() {
-        val cssCid = createFakeCid("css")
-        val stylesCid = createFakeCid("styles")
-        val rootCid = createFakeCid("root")
+        val css = dagPbBlock(buildFileNode("body{}".toByteArray()))
+        val styles = dagPbBlock(buildDirectoryNode(links = listOf("main.css" to css.cid)))
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("styles" to styles.cid)))
 
-        assertParity(
-            buildCar(
-                rootCid = rootCid,
-                blocks = listOf(
-                    rootCid to buildDirectoryNode(links = listOf("styles" to stylesCid)),
-                    stylesCid to buildDirectoryNode(links = listOf("main.css" to cssCid)),
-                    cssCid to buildFileNode("body{}".toByteArray())
-                )
-            )
-        )
+        assertParity(buildCar(root, styles, css))
     }
 
     @Test
     fun `unpack matches parse for raw codec leaf file`() {
-        val content = "raw file content".toByteArray()
-        val rawFileCid = createRawCid("raw-file")
-        val rootCid = createFakeCid("root")
+        val rawFile = rawBlock("raw file content".toByteArray())
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("data.bin" to rawFile.cid)))
 
-        assertParity(
-            buildCar(
-                rootCid = rootCid,
-                blocks = listOf(
-                    rootCid to buildDirectoryNode(links = listOf("data.bin" to rawFileCid)),
-                    rawFileCid to content
-                )
-            )
-        )
+        assertParity(buildCar(root, rawFile))
     }
 
     @Test
     fun `unpack matches parse for chunked file with raw codec chunks`() {
-        val chunk1 = "chunk-one-data".toByteArray()
-        val chunk2 = "chunk-two-data".toByteArray()
-
-        val rootCid = createFakeCid("root")
-        val fileCid = createFakeCid("chunked-file")
-        val chunk1Cid = createRawCid("chunk1")
-        val chunk2Cid = createRawCid("chunk2")
-
-        assertParity(
-            buildCar(
-                rootCid = rootCid,
-                blocks = listOf(
-                    rootCid to buildDirectoryNode(links = listOf("large.bin" to fileCid)),
-                    fileCid to buildChunkedFileNode(
-                        links = listOf(chunk1Cid, chunk2Cid),
-                        blockSizes = listOf(chunk1.size.toLong(), chunk2.size.toLong())
-                    ),
-                    chunk1Cid to chunk1,
-                    chunk2Cid to chunk2
-                )
+        val chunk1 = rawBlock("chunk-one-data".toByteArray())
+        val chunk2 = rawBlock("chunk-two-data".toByteArray())
+        val file = dagPbBlock(
+            buildChunkedFileNode(
+                links = listOf(chunk1.cid, chunk2.cid),
+                blockSizes = listOf(chunk1.data.size.toLong(), chunk2.data.size.toLong())
             )
         )
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("large.bin" to file.cid)))
+
+        assertParity(buildCar(root, file, chunk1, chunk2))
+    }
+
+    // Bulletin addresses what it stores by blake2b-256, so a product built from Bulletin chunks must still unpack.
+    @Test
+    fun `unpack accepts blocks addressed by blake2b-256`() {
+        val content = "stored on bulletin".toByteArray()
+        val rawFile = rawBlock(content, Multihash.Type.blake2b_256)
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("data.bin" to rawFile.cid)), Multihash.Type.blake2b_256)
+
+        assertArrayEquals(content, unpackToMap(buildCar(root, rawFile))["/data.bin"])
+    }
+
+    // A gateway that hands over a file block with other bytes than its CID names, empty ones included,
+    // must not get them saved and served as the product: the app has no other way to tell.
+    @Test
+    fun `unpack rejects a block whose bytes do not hash to its CID`() {
+        val rawFile = rawBlock("the real page".toByteArray())
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("index.html" to rawFile.cid)))
+        val emptied = Block(rawFile.cid, ByteArray(0))
+
+        assertThrows(IllegalArgumentException::class.java) { unpackToMap(buildCar(root, emptied)) }
+    }
+
+    // A download cut inside the last block must not unpack that file short.
+    @Test
+    fun `unpack rejects a block cut off by the end of the archive`() {
+        val rawFile = rawBlock(ByteArray(1_000) { it.toByte() })
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("data.bin" to rawFile.cid)))
+        val carBytes = buildCar(root, rawFile)
+
+        assertThrows(EOFException::class.java) { unpackToMap(carBytes.copyOfRange(0, carBytes.size - 10)) }
+    }
+
+    // Content we cannot check is content we cannot trust.
+    @Test
+    fun `unpack rejects a block addressed by a hash it cannot check`() {
+        val data = "sha1 addressed".toByteArray()
+        val sha1Block = Block(Cid.buildCidV1(Cid.Codec.Raw, Multihash.Type.sha1, MessageDigest.getInstance("SHA-1").digest(data)), data)
+        val root = dagPbBlock(buildDirectoryNode(links = listOf("data.bin" to sha1Block.cid)))
+
+        assertThrows(IllegalArgumentException::class.java) { unpackToMap(buildCar(root, sha1Block)) }
     }
 
     @Test
     fun `unpack throws for truncated data`() {
-        val rootCid = createFakeCid("root")
-        val carBytes = buildCar(rootCid = rootCid, blocks = listOf(rootCid to buildDirectoryNode(links = emptyList())))
+        val root = dagPbBlock(buildDirectoryNode(links = emptyList()))
+        val carBytes = buildCar(root)
         val truncated = carBytes.copyOfRange(0, carBytes.size / 2)
 
         assertThrows(Throwable::class.java) { unpackToMap(truncated) }
@@ -152,14 +149,16 @@ class CarParserStreamingTest {
 
     // -- CAR binary construction helpers --
 
-    private fun buildCar(rootCid: Cid, blocks: List<Pair<Cid, BlockData>>): ByteArray {
-        val headerCbor = buildCborHeader(rootCid)
+    private class Block(val cid: Cid, val data: BlockData)
+
+    private fun buildCar(root: Block, vararg rest: Block): ByteArray {
+        val headerCbor = buildCborHeader(root.cid)
 
         val out = ByteArrayOutputStream()
         val varint = VarintOutputStream(out)
         varint.writeVarintPrefixed(headerCbor)
-        for ((cid, data) in blocks) {
-            varint.writeVarintPrefixed(cid.toBytes() + data)
+        for (block in listOf(root) + rest) {
+            varint.writeVarintPrefixed(block.cid.toBytes() + block.data)
         }
         return out.toByteArray()
     }
@@ -260,11 +259,15 @@ class CarParserStreamingTest {
         return builder.build().toByteArray()
     }
 
-    private fun createFakeCid(key: String): Cid {
-        return Cid.buildCidV1(Cid.Codec.DagProtobuf, Multihash.Type.sha2_256, key.encodeToByteArray().padEnd(32))
-    }
+    private fun dagPbBlock(data: BlockData, hashType: Multihash.Type = Multihash.Type.sha2_256) =
+        Block(Cid.buildCidV1(Cid.Codec.DagProtobuf, hashType, digest(hashType, data)), data)
 
-    private fun createRawCid(key: String): Cid {
-        return Cid.buildCidV1(Cid.Codec.Raw, Multihash.Type.sha2_256, key.encodeToByteArray().padEnd(32))
+    private fun rawBlock(data: BlockData, hashType: Multihash.Type = Multihash.Type.sha2_256) =
+        Block(Cid.buildCidV1(Cid.Codec.Raw, hashType, digest(hashType, data)), data)
+
+    private fun digest(hashType: Multihash.Type, data: ByteArray): ByteArray = when (hashType) {
+        Multihash.Type.sha2_256 -> MessageDigest.getInstance("SHA-256").digest(data)
+        Multihash.Type.blake2b_256 -> data.blake2b256()
+        else -> error("No test digest for $hashType")
     }
 }

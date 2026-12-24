@@ -2,6 +2,7 @@ import UIKit
 import UIKit_iOS
 import PolkadotUI
 import DesignSystem
+import FoundationExt
 
 final class LeaveChatViewLayout: BottomSheetBaseLayout {
     private let titleView: TopBottomLabelView = .create { view in
@@ -67,8 +68,30 @@ final class LeaveChatViewLayout: BottomSheetBaseLayout {
 
     func bind(username: String) {
         titleLabel.text = String(localized: .leaveChatTitle)
-        descriptionLabel.text = String(localized: .leaveChatMessage(username: username))
+        descriptionLabel.attributedText = makeDescription(username: username)
         deleteButton.setTitle(String(localized: .leaveChatDelete))
         cancelButton.setTitle(String(localized: .Common.cancel))
+    }
+}
+
+private extension LeaveChatViewLayout {
+    func makeDescription(username: String) -> NSAttributedString {
+        let defaultAttributes = LabelStyle.body16Regular().attributes(
+            for: .center,
+            lineBreakMode: .byWordWrapping,
+            textColor: .fgSecondary
+        )
+        let highlightingAttributes = LabelStyle.title16SemiBold().attributes(
+            for: .center,
+            lineBreakMode: .byWordWrapping,
+            textColor: .fgSecondary
+        )
+
+        return NSAttributedString.highlightedItems(
+            [username],
+            formattingClosure: { items in String(localized: .leaveChatMessage(username: items[0])) },
+            highlightingAttributes: highlightingAttributes,
+            defaultAttributes: defaultAttributes
+        )
     }
 }

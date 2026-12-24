@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.chains.network.binding
 
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.serializers.BigIntegerSerializable
-import io.paritytech.polkadotapp.common.utils.isZero
 import kotlinx.serialization.Serializable
 import java.math.BigInteger
 
@@ -50,10 +49,6 @@ class AccountInfo(
             )
         )
     }
-}
-
-fun AccountInfo.canDecrementProvider(): Boolean {
-    return providers > BigInteger.ONE || consumers.isZero()
 }
 
 fun AccountInfo?.orEmpty() = this ?: AccountInfo.empty()

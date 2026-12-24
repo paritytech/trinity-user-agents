@@ -1,0 +1,11 @@
+# Closes the progress banner the app shows over the top of the screen while it reserves chain
+# resources, which stays after its steps finish and takes taps meant for the rows under it.
+appId: ${APP_ID}
+---
+- runFlow:
+    when:
+      visible:
+        id: xmark
+    commands:
+      - tapOn:
+          id: xmark

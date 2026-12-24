@@ -17,16 +17,41 @@ struct CoinageBackupRecoveryServiceTests {
     private let service: CoinageBackupRecoveryService
 
     init() {
-        service = CoinageBackupRecoveryService(
-            currentInstallationStore: StubCurrentInstallationStore(current: .test),
-            installationRepository: installations,
-            configProvider: StubDataStoreConfig(),
-            dataStoreRepository: dataStore,
+        service = Self.makeService(
+            installations: installations,
+            dataStore: dataStore,
             scanner: scanner,
             assetStore: assetStore,
-            discoveryRetryDelay: .milliseconds(1),
-            logger: nil
+            discoveryRetryDelay: .milliseconds(1)
         )
+    }
+
+    @Test("stop cancels the launch pass without a verdict; the next start runs it again")
+    func stopThenStartRunsAgain() async throws {
+        // A long retry delay parks the pass at a cancellation point until stop() arrives.
+        let service = Self.makeService(
+            installations: installations,
+            dataStore: dataStore,
+            scanner: scanner,
+            assetStore: assetStore,
+            discoveryRetryDelay: .seconds(60)
+        )
+        dataStore.listed([Self.previous])
+        dataStore.failingTransiently(times: 1)
+
+        await service.start()
+        await service.stop()
+
+        #expect(scanner.scannedInstallations.isEmpty)
+        for try await progress in service.subscribeProgress() {
+            #expect(progress == .unknown)
+            break
+        }
+
+        await service.start()
+        await service.awaitLaunchPass()
+
+        #expect(scanner.scannedInstallations == [Self.previous])
     }
 
     @Test("start runs the launch pass once and ignores later calls")
@@ -90,6 +115,23 @@ struct CoinageBackupRecoveryServiceTests {
         #expect(installations.previous(Self.previous)?.coinScanNextIndex == expectedNext)
     }
 
+    @Test("a run of foreign coins does not end the scan, and own coins after it are recovered")
+    func foreignRunKeepsScanning() async throws {
+        dataStore.listed([Self.previous])
+        // Batches 0 to 4 hold only foreign coins: more batches than the gap allows.
+        scanner.foreignCoinsOnChain = Set((0 ..< 5).map {
+            CoinageKeyIndex(installation: Self.previous, item: $0 * Self.batchSize)
+        })
+        let ownItem = 5 * Self.batchSize + 1
+        scanner.coinsOnChain = [CoinageKeyIndex(installation: Self.previous, item: ownItem)]
+
+        await service.runLaunchPass()
+
+        #expect(assetStore.savedCoins.map(\.derivationIndex.item) == [ownItem])
+        let expectedNext = (5 + 1 + Self.emptyBatches) * Self.batchSize
+        #expect(installations.previous(Self.previous)?.coinScanNextIndex == expectedNext)
+    }
+
     @Test("a scanned installation is not scanned again on the next launch")
     func scannedOnce() async throws {
         dataStore.listed([Self.previous])
@@ -99,6 +141,21 @@ struct CoinageBackupRecoveryServiceTests {
         await service.runLaunchPass()
 
         #expect(scanner.scannedInstallations.isEmpty)
+    }
+
+    @Test("a reset installation is scanned again from index 0 and finds what the first scan missed")
+    func resetInstallationIsRescanned() async throws {
+        dataStore.listed([Self.previous])
+        await service.runLaunchPass()
+        scanner.clearScanned()
+        scanner.coinsOnChain = [CoinageKeyIndex(installation: Self.previous, item: 6)]
+
+        try await installations.resetScans()
+        await service.runLaunchPass()
+
+        #expect(scanner.scannedInstallations == [Self.previous])
+        #expect(assetStore.savedCoins.map(\.derivationIndex) == [CoinageKeyIndex(installation: Self.previous, item: 6)])
+        #expect(installations.previous(Self.previous)?.awaitsUserConfirmation == true)
     }
 
     @Test("an installation registered after the last launch is scanned on this one")
@@ -287,19 +344,47 @@ private extension CoinageBackupRecoveryServiceTests {
 
 // MARK: - Fakes
 
+private extension CoinageBackupRecoveryServiceTests {
+    static func makeService(
+        installations: InMemoryInstallations,
+        dataStore: StubDataStoreRepository,
+        scanner: StubScanner,
+        assetStore: RecordingAssetStore,
+        discoveryRetryDelay: Duration
+    ) -> CoinageBackupRecoveryService {
+        CoinageBackupRecoveryService(
+            currentInstallationStore: StubCurrentInstallationStore(current: .test),
+            installationRepository: installations,
+            configProvider: StubDataStoreConfig(),
+            dataStoreRepository: dataStore,
+            scanner: scanner,
+            assetStore: assetStore,
+            discoveryRetryDelay: discoveryRetryDelay,
+            logger: nil
+        )
+    }
+}
+
 private final class StubScanner: InstallationAssetScanning, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock<(
         coins: Set<CoinageKeyIndex>,
+        foreignCoins: Set<CoinageKeyIndex>,
         vouchers: Set<CoinageKeyIndex>,
         failing: Bool,
         scanned: [CoinageInstallationId]
     )>(
-        initialState: ([], [], false, [])
+        initialState: ([], [], [], false, [])
     )
 
     var coinsOnChain: Set<CoinageKeyIndex> {
         get { state.withLock { $0.coins } }
         set { state.withLock { $0.coins = newValue } }
+    }
+
+    /// Keys holding a coin of another Coinage instance: in use, never recovered.
+    var foreignCoinsOnChain: Set<CoinageKeyIndex> {
+        get { state.withLock { $0.foreignCoins } }
+        set { state.withLock { $0.foreignCoins = newValue } }
     }
 
     var vouchersOnChain: Set<CoinageKeyIndex> {
@@ -328,16 +413,16 @@ private final class StubScanner: InstallationAssetScanning, @unchecked Sendable 
         installation: CoinageInstallationId,
         startIndex: DerivationIndex,
         count: DerivationIndex
-    ) async throws -> [Coin] {
-        let (coins, failing) = state.withLock { state -> (Set<CoinageKeyIndex>, Bool) in
+    ) async throws -> CoinScanBatch {
+        let (onChain, foreign, failing) = state.withLock { state in
             state.scanned.append(installation)
-            return (state.coins, state.failing)
+            return (state.coins, state.foreignCoins, state.failing)
         }
         if failing { throw InstallationStubError.nodeWentAway }
 
-        return (startIndex ..< startIndex + count)
-            .map { CoinageKeyIndex(installation: installation, item: $0) }
-            .filter { coins.contains($0) }
+        let keys = (startIndex ..< startIndex + count).map { CoinageKeyIndex(installation: installation, item: $0) }
+        let coins = keys
+            .filter { onChain.contains($0) }
             .map { key in
                 Coin(
                     exponent: 1,
@@ -347,6 +432,8 @@ private final class StubScanner: InstallationAssetScanning, @unchecked Sendable 
                     publicKey: Data([UInt8(truncatingIfNeeded: key.item)])
                 )
             }
+        let foreignCount = keys.filter { foreign.contains($0) }.count
+        return CoinScanBatch(coins: coins, usedCount: coins.count + foreignCount)
     }
 
     func scanVouchers(

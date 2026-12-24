@@ -72,7 +72,11 @@ private extension AcceptOutgoingRequestDeviceTests {
             requestId,
             remoteIncoming: nil,
             acceptorDevice: nil,
-            peerAcceptance: ChatRequest.PeerAcceptance(device: acceptorDevice, message: acceptance)
+            peerAcceptance: ChatRequest.PeerAcceptance(
+                device: acceptorDevice,
+                changedAt: acceptance.timestamp,
+                message: acceptance
+            )
         )
     }
 
@@ -136,7 +140,7 @@ private extension AcceptOutgoingRequestDeviceTests {
             let request = CDChatRequest(context: context)
             request.identifier = requestId
             request.contactId = peer.toHex()
-            request.status = Chat.RequestStatus.outgoing.rawValue
+            request.status = Chat.RequestStatus.outgoing(.pending).rawValue
             request.message = message
             request.contact = contact
         }

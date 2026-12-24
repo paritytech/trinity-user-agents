@@ -8,5 +8,6 @@ internal fun ChatMessagePlacement.toLocal(): ChatMessageDao.Placement {
         ChatMessagePlacement.Latest -> ChatMessageDao.Placement.Latest
         ChatMessagePlacement.ByTimestamp -> ChatMessageDao.Placement.ByTimestamp
         is ChatMessagePlacement.SameAs -> ChatMessageDao.Placement.SameAs(messageId)
+        is ChatMessagePlacement.AtSortOrder -> ChatMessageDao.Placement.AtSortOrder(sortOrder)
     }
 }

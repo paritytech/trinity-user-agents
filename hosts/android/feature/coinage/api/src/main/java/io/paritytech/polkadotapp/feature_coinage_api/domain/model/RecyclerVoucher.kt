@@ -29,6 +29,7 @@ data class RecyclerVoucher(
     sealed interface Location {
         data object Unknown : Location
         data object Onboarding : Location
+        data object Unloaded : Location
         data class InRecycler(
             val recyclerIndex: RecyclerIndex,
             /**
@@ -41,6 +42,8 @@ data class RecyclerVoucher(
              * Null until confirmed. Saved across restarts and reset on restore.
              */
             val enteredAt: Instant?,
+            /** Null until read for this ring. */
+            val recyclerUnloaded: Int?,
         ) : Location
     }
 }

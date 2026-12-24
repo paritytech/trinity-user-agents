@@ -1,0 +1,52 @@
+// language: metal3.1
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using metal::uint;
+
+struct _shaderlab_vertex_uniforms {
+    float _shaderlab_target_flip;
+};
+struct VertexOutput {
+    metal::float2 uv;
+    metal::float4 gl_Position;
+};
+
+void main_(
+    thread metal::float2& position_1,
+    thread metal::float2& uv,
+    constant _shaderlab_vertex_uniforms& global,
+    thread metal::float4& gl_Position
+) {
+    metal::float2 _e4 = position_1;
+    metal::float2 _e11 = position_1;
+    uv = metal::float2((_e4.x * 0.5) + 0.5, 0.5 - (_e11.y * 0.5));
+    metal::float2 _e18 = position_1;
+    metal::float2 _e20 = position_1;
+    float _e22 = global._shaderlab_target_flip;
+    gl_Position = metal::float4(_e18.x, _e20.y * _e22, 0.0, 1.0);
+    return;
+}
+
+struct material_vertexInput {
+    metal::float2 position [[attribute(0)]];
+};
+struct material_vertexOutput {
+    metal::float2 uv [[user(loc0), center_perspective]];
+    metal::float4 gl_Position [[position]];
+};
+vertex material_vertexOutput material_vertex(
+  material_vertexInput varyings [[stage_in]]
+, constant _shaderlab_vertex_uniforms& global [[buffer(1)]]
+) {
+    metal::float2 position_1 = {};
+    metal::float2 uv = {};
+    metal::float4 gl_Position = {};
+    const auto position = varyings.position;
+    position_1 = position;
+    main_(position_1, uv, global, gl_Position);
+    metal::float2 _e9 = uv;
+    metal::float4 _e11 = gl_Position;
+    const auto _tmp = VertexOutput {_e9, _e11};
+    return material_vertexOutput { _tmp.uv, _tmp.gl_Position };
+}

@@ -89,7 +89,7 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 fn registry_key(entropy: &[u8]) -> RegistryKey {
-	RegistryKey::of(&datastore_key(entropy).unwrap().0).unwrap()
+	RegistryKey::of(&datastore_key(entropy).unwrap().0)
 }
 
 /// The shipped wallets' vectors (iOS `InstallationRecordCipherTests`,
@@ -98,7 +98,7 @@ fn registry_key(entropy: &[u8]) -> RegistryKey {
 #[test]
 fn a_record_seals_and_opens_as_the_shipped_wallets_do() {
 	let secret: [u8; 64] = core::array::from_fn(|byte| byte as u8);
-	let key = RegistryKey::from_ed25519_secret(&secret);
+	let key = RegistryKey::of(&CoinSecret(secret));
 	assert_eq!(key.0.to_vec(), bytes("fc7bd73006ab990f9649eebec3aab66023af1f064d33a694d4d7a4f3bef86748"));
 	let installation = InstallationId([0x5a; 32]);
 	let record = bytes(
@@ -112,20 +112,20 @@ fn a_record_seals_and_opens_as_the_shipped_wallets_do() {
 	assert_eq!(key.open(&record[..59]), None);
 }
 
-/// The key of the `bottom drive obey` phrase, as polkadot-js, Android and
-/// iOS compute it.
+/// The secret and the key of the `bottom drive obey` phrase, as both apps pin
+/// them in `DataStoreKeyParityTest`. With another key a reinstall would open
+/// no record and find no earlier installation.
 #[test]
 fn a_seeds_registry_key_matches_the_shipped_wallets() {
 	let (datastore, account) = datastore_key(&entropy()).unwrap();
 	assert_eq!(account.to_vec(), bytes("82fde43d07766255566803c486f9427cfb7026328a3d87cddd34b362acbdb54d"));
-	let expanded = schnorrkel::SecretKey::from_bytes(&datastore.0).unwrap().to_ed25519_bytes();
 	let expected_secret = concat!(
-		"f88810d0da504a86f719c0c85cac296eb9d5d0e3e51d54b53cf15d96f6084849",
+		"1f11025a1b4ac9f03e0318998b35c52db71a7abcbc83aa9627becbd21e012909",
 		"2dddcd798787957c4b5d3b960b4b78d0c925adeb662079c192c01ba13c4f9abe",
 	);
-	assert_eq!(expanded.to_vec(), bytes(expected_secret));
-	let key = RegistryKey::of(&datastore).unwrap();
-	assert_eq!(key.0.to_vec(), bytes("a217d0089ea2bc908772a8df8ab8f4aeb122eb1f41bbd26b6aff9c9386143f2a"));
+	assert_eq!(datastore.0.to_vec(), bytes(expected_secret));
+	let key = RegistryKey::of(&datastore);
+	assert_eq!(key.0.to_vec(), bytes("f7453a63782c0b1469c928ed8579a3c0dc32c9a9cc3449fe4ce85ed79b2777b6"));
 }
 
 #[test]

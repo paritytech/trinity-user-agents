@@ -12,7 +12,12 @@ use crate::{
 	wire, wire_trait,
 };
 
-/// Local key/value storage scoped to the calling product.
+/// Local key/value storage scoped to the calling product and to the account
+/// signed in.
+///
+/// Each account keeps its own values, and so does the signed-out state. A
+/// sign-in, a sign-out or a switch to another account changes which values
+/// these calls reach.
 #[wire_trait(id = 7)]
 #[async_trait::async_trait]
 pub trait LocalStorage: Send + Sync {
@@ -64,8 +69,9 @@ pub trait LocalStorage: Send + Sync {
 	/// Subscribe to changes of one key in the product's own storage namespace.
 	///
 	/// Emits the current value immediately, then one item per later write or
-	/// clear of the key by any of the product's runtimes. A write that leaves
-	/// the stored bytes unchanged emits nothing.
+	/// clear of the key by any of the product's runtimes, and the value of
+	/// the new state after a sign-in, a sign-out or a switch to another
+	/// account. A change that leaves the value unchanged emits nothing.
 	///
 	/// ```ts
 	/// import { firstValueFrom, from } from "rxjs";

@@ -21,6 +21,7 @@ final class TransferAmountPresenter {
     let availableBalanceViewModelFactory: BalanceViewModelFactoryProtocol
     let amountInputStrategy: AmountInputStrategyProtocol
     let paymentAssetViewModelFactory: PaymentAssetViewModelMaking
+    let confirmationGateRule: ConfirmationGateRuleProtocol
 
     private var inputAmount: AmountInputResult?
 
@@ -45,7 +46,8 @@ final class TransferAmountPresenter {
         amountInputStrategy: AmountInputStrategyProtocol,
         dataValidationFactory: TransferDataValidatorFactoryProtocol,
         config: TransferAmountConfig = .default,
-        paymentAssetViewModelFactory: PaymentAssetViewModelMaking = PaymentAssetViewModelFactory()
+        paymentAssetViewModelFactory: PaymentAssetViewModelMaking = PaymentAssetViewModelFactory(),
+        confirmationGateRule: ConfirmationGateRuleProtocol
     ) {
         self.interactor = interactor
         self.wireframe = wireframe
@@ -56,6 +58,7 @@ final class TransferAmountPresenter {
         self.dataValidationFactory = dataValidationFactory
         self.config = config
         self.paymentAssetViewModelFactory = paymentAssetViewModelFactory
+        self.confirmationGateRule = confirmationGateRule
     }
 }
 
@@ -275,7 +278,7 @@ private extension TransferAmountPresenter {
                 if validation.requiresPrivacyConfirmation {
                     presentPrivacyConfirmation(validation: validation)
                 } else {
-                    doSubmit(validation: validation)
+                    authorizeAndSubmit(validation: validation)
                 }
             } catch {
                 view?.didStopSubmission()
@@ -291,12 +294,27 @@ private extension TransferAmountPresenter {
             from: view,
             amount: amountText,
             onSendAnyway: { [weak self] in
-                self?.doSubmit(validation: validation)
+                self?.authorizeAndSubmit(validation: validation)
             },
             onCancel: { [weak self] in
                 self?.view?.didStopSubmission()
             }
         )
+    }
+
+    func authorizeAndSubmit(validation: TransferPreviewValidation) {
+        guard requiresAuthentication(for: validation) else {
+            doSubmit(validation: validation)
+            return
+        }
+
+        wireframe.authorize(animated: true, retriable: false) { [weak self] isAuthorized in
+            guard isAuthorized else {
+                self?.view?.didStopSubmission()
+                return
+            }
+            self?.doSubmit(validation: validation)
+        }
     }
 
     func doSubmit(validation: TransferPreviewValidation) {
@@ -371,6 +389,13 @@ private extension TransferAmountPresenter {
     func formattedAmount(_ amount: BigUInt) -> String {
         balanceViewModelFactory.amountFromValue(amount)
             .value(for: .current)
+    }
+
+    func requiresAuthentication(for validation: TransferPreviewValidation) -> Bool {
+        confirmationGateRule.requiresAuthentication(
+            amount: validation.fullAmount,
+            total: spendableBreakdown?.total
+        )
     }
 
     func applyConfig() {

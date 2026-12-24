@@ -1,4 +1,5 @@
 import Foundation
+import os
 import TrUAPIHost
 import ChainRegistry
 import SubstrateSdk
@@ -19,26 +20,24 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     private let chainRegistry: ChainRegistryProtocol
     private let chainConnections: TrUAPIChainConnecting
     private let confirmationPresenter: TrUAPIConfirmationPresenting
-    private let workerManager: (any TrUAPIWorkerManaging)?
     private let backedUpInstallation: TrUAPIBackedUpInstallation
     private let encryptedStorage: TrUAPIEncryptedStorage
-    private let logger: LoggerProtocol
+    private let logger: CoreEventLoggerProtocol
     private weak var runtime: TrUAPIHostRuntime?
+    private let crashNotice = OSAllocatedUnfairLock<(@Sendable (ProductId) -> Void)?>(initialState: nil)
 
     init(
         chainRegistry: ChainRegistryProtocol,
         coreStorage: TrUAPILocalStoring,
         chainConnections: TrUAPIChainConnecting,
         confirmationPresenter: TrUAPIConfirmationPresenting,
-        workerManager: (any TrUAPIWorkerManaging)? = nil,
         backedUpInstallation: TrUAPIBackedUpInstallation,
         encryptedStorage: TrUAPIEncryptedStorage,
-        logger: LoggerProtocol
+        logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
         self.chainConnections = chainConnections
         self.confirmationPresenter = confirmationPresenter
-        self.workerManager = workerManager
         self.backedUpInstallation = backedUpInstallation
         self.encryptedStorage = encryptedStorage
         self.logger = logger
@@ -57,11 +56,19 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         logger.logCoreLine(marker: marker, detail: detail)
     }
 
-    /// Demand is runtime-wide, so it arrives here rather than on a product's
-    /// own bridge, and can arrive re-entrantly from inside `acquireWorker`,
-    /// the manager hands the transition off rather than acting on it here.
-    func requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-        workerManager?.demandChanged(productId: productId, transition: transition)
+    func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
+        logger.logCoreEvent(marker: marker, attributes: attributes)
+    }
+
+    /// Where a worker that keeps crashing is reported to the user. Set once
+    /// the overlay that shows it exists.
+    func onWorkerCrashing(_ notice: @escaping @Sendable (ProductId) -> Void) {
+        crashNotice.withLock { $0 = notice }
+    }
+
+    func workerCrashing(productId: ProductId, crashes: UInt32) {
+        logger.error("[truapi] \(productId)'s worker crashed \(crashes) times in a row")
+        crashNotice.withLock { $0 }?(productId)
     }
 
     func navigateTo(url: String) async throws {
@@ -95,12 +102,11 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        // TODO: pass the real SSO host identity once it is available at host level.
-        await confirmationPresenter.confirm(review: review, from: "host")
+        await confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: "host")
+        await confirmationPresenter.confirmPermission(review: review)
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
@@ -145,10 +151,6 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
 
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         try TrUAPIExtensionVersions.make(chainRegistry: chainRegistry)
-    }
-
-    func authStateChanged(state: AuthState) {
-        logger.info("[truapi.auth] \(state.logMarker)")
     }
 }
 

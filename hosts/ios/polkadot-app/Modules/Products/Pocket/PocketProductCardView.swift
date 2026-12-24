@@ -24,6 +24,8 @@ struct PocketProductCardView: View {
     /// where its images are, and nothing about the card says so.
     let resolveImage: WidgetImageResolver?
     var onAction: WidgetActionHandler?
+    /// Draws the face's Materials nodes. Without one they draw Plain.
+    var materialsDrawer: WidgetMaterialsDrawer?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -34,8 +36,13 @@ struct PocketProductCardView: View {
                 // The face is authored against the whole card, so it is handed
                 // the full frame: its own modifiers decide where things sit,
                 // and a centring container here would override them.
-                CustomMessageWidgetView(node: face, onAction: onAction, resolveImage: resolveImage)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                CustomMessageWidgetView(
+                    node: face,
+                    onAction: onAction,
+                    resolveImage: resolveImage,
+                    materialsDrawer: materialsDrawer
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 // A card whose product has not drawn yet keeps its place rather
                 // than collapsing the layout around it, and says it is still

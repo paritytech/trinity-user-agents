@@ -23,8 +23,7 @@ func makeChatBridgeDependencies(
         chainConnections: TrUAPIV2SpecConnectionPool(
             chainRegistry: MockChainRegistry(),
             applicationHandler: MockApplicationHandler(),
-            dateProvider: MockDateProvider(),
-            logger: Logger.shared
+            dateProvider: MockDateProvider()
         ),
         productStorage: TrUAPILocalStorage.createProductLocalStorage(
             productId: productId,
@@ -48,9 +47,4 @@ private struct InertHostProvider: ProductHostProviding {
     func host(label _: String) -> ProductHost? { nil }
     func page(url _: URL) -> ProductPage? { nil }
     func page(navigationDestination _: String) -> ProductPage? { nil }
-    func resolveHost(label _: String) async throws -> ProductHost? { nil }
-    func resolveHost(rawString _: String) async throws -> ProductHost? { nil }
-    func resolvePage(destination: String) async throws -> ProductPage {
-        throw ProductPageResolutionError.destinationNotOnNetwork(destination: destination, tld: "")
-    }
 }

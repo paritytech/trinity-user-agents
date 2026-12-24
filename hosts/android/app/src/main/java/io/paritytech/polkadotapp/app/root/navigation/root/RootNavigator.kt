@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.app.root.presentation.debug.reportIssue.ISSUE_SCREENSHOT_PATH
 import io.paritytech.polkadotapp.app.root.presentation.root.RootRouter
 import io.paritytech.polkadotapp.common.utils.toPayloadBundle
+import io.paritytech.polkadotapp.feature_device_sync_api.presentation.DeviceTransferRequestPayload
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPayload
 import javax.inject.Inject
 
@@ -16,6 +17,12 @@ class RootNavigator @Inject constructor(
     override fun openMain() {
         if (isCurrentDestination(R.id.mainFragment)) return
         performNavigation(R.id.action_global_to_main_graph)
+    }
+
+    override fun openDeviceTransferReceiver() = performNavigation(R.id.action_global_to_deviceTransferReceiverFragment)
+
+    override fun openDeviceTransferRequest(payload: DeviceTransferRequestPayload) {
+        performNavigation(R.id.action_global_to_deviceTransferRequestBottomSheet, args = payload.toPayloadBundle())
     }
 
     override fun openActiveProduct() = performNavigation(R.id.action_global_to_spaBrowserFragment)
@@ -34,6 +41,8 @@ class RootNavigator @Inject constructor(
     )
 
     override fun openProductBotsManagement() = performNavigation(R.id.action_global_to_product_bots_management)
+
+    override fun openFeatureFlags() = performNavigation(R.id.action_global_to_feature_flags)
 
     override fun openPocketFacePreview() = performNavigation(R.id.action_global_to_pocket_face_preview)
 

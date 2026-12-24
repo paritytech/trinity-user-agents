@@ -27,7 +27,4 @@ interface PgasFeatureApiModule {
 
     @Binds
     fun bindPgasChainAssetProvider(impl: RealPgasChainAssetProvider): PgasChainAssetProvider
-
-    @Binds
-    fun bindPgasClaimSpec(impl: RealPgasRepository): io.paritytech.polkadotapp.feature_pgas_api.domain.PgasClaimSpec
 }
