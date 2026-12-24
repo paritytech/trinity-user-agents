@@ -226,7 +226,8 @@ An app update does not touch an imported stack's link or stored copy, but it can
 - If the new config no longer sets `imports`, a start fails with `ImportsNotAccepted` and the host runs the bundled
   stack. The imported stack's storage stays until the host deletes it.
 - If the new config names the stack the person imported, its link runs the bundled stack, on the bundled stack's
-  storage.
+  storage. The storage the stack had as an import stays, and `storage_name` no longer gives its name. A native host that
+  wants to delete it has to have kept that name.
 - If the new config reserves a value the stored copy names, the stack can no longer start or be imported, and the host
   runs the bundled stack.
 - If a native app now needs a service the stored copy lacks, `launch_services` fails. The host imports the stack again

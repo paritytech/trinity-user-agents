@@ -378,11 +378,12 @@ undo.
 The core prompts for nothing along the way, so asking the user is the host's
 too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that
 prompt: the host name, version, icon and platform the peer put in its QR,
-trimmed and stripped of the control characters and bidirectional overrides that
-would otherwise rewrite the prompt's own text around them, capped at 512
-characters, and `nil` where nothing renderable was sent. Safe to render is not
-verified: nothing signs that metadata, so a prompt built from it says what the
-peer calls itself, never who it is.
+trimmed, capped at 512 characters, and `nil` where nothing visible was sent. The
+core strips control characters, bidirectional overrides, line and paragraph
+separators, zero width spaces and tag characters, which could rewrite the
+prompt's own text or make two different names look the same. Safe to render is
+not verified: nothing signs that metadata, so a prompt built from it says what
+the peer calls itself, never who it is.
 
 The handle `notifyPairingAllowanceAllocation` returns holds the responder
 statement secret its notice was signed with, and nothing consumes it, so drop

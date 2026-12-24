@@ -45,10 +45,11 @@ core storage, which answers asynchronously.
   seconds. A link to the build's own stack runs the bundled stack. A link to any other stack is refused unless the
   config sets `imports`.
 
-Before an imported stack's first run, the host calls `importStack(callbacks, stack)`. `callbacks` are the ones a runtime
-takes, and `stack` has `imported` set. The core fetches the descriptor through `fetchStackDescriptor`, checks it, saves
-it in core storage and resolves to `{ kind: "imported", prompt }`. `importStack` comes from
-`@parity/truapi-host/wasm/web`, because the `/web` entry does not expose it yet.
+Before an imported stack's first run, the host calls `importStack(callbacks, stack)` of `@parity/truapi-host/wasm/web`,
+once it has initialised that module. `callbacks` are the raw ones a runtime of that module takes, and `stack` has
+`imported` set. The core fetches the descriptor through `fetchStackDescriptor`, checks it, saves it in core storage and
+resolves to `{ kind: "imported", prompt }`. A host on the `/web` or `/node` entry cannot import a stack yet, because
+neither exposes `importStack` or makes the raw callbacks it takes.
 
 The host shows the person what `prompt` holds and asks them to confirm:
 

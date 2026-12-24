@@ -13,8 +13,8 @@ fails, the `StackImportError` says why. Once the person confirms, the host start
 
 On native, `importStack` is a method on `BundledStack`. It takes a database directory for that stack, which
 `BundledStack.storageName()` names, and a `NativeStackFetcher` that downloads the descriptor. `Stack.openBundled` needs
-the same directory to open an imported stack. On the web, `importStack` comes from `@parity/truapi-host/wasm/web`,
-because the `/web` entry does not expose it yet.
+the same directory to open an imported stack. On the web, `importStack` is in `@parity/truapi-host/wasm/web`, and the
+`/web` entry cannot import a stack yet.
 
 The details another device sends when pairing, such as its name, now also lose zero-width spaces, line and paragraph
 separators and tag characters before a host shows them. A detail with nothing visible left is dropped.
