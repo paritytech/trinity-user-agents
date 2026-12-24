@@ -45,29 +45,36 @@ core storage, which answers asynchronously.
   seconds. A link to the build's own stack runs the bundled stack. A link to any other stack is refused unless the
   config sets `imports`.
 
-Before an imported stack's first run, the host calls `importStack(callbacks, stack)` of `@parity/truapi-host/wasm/web`,
-once it has initialised that module. `callbacks` are the raw ones a runtime of that module takes, and `stack` has
-`imported` set. The core fetches the descriptor through `fetchStackDescriptor`, checks it, saves it in core storage and
-resolves to `{ kind: "imported", prompt }`. A host on the `/web` or `/node` entry cannot import a stack yet, because
-neither exposes `importStack` or makes the raw callbacks it takes.
+Before an imported stack's first run, the host imports it:
 
-The host shows the person what `prompt` holds and asks them to confirm:
+1. A host that ships several stacks first checks whether the link names one of them, by comparing
+   `stackId(decodeLink(link))` of `@parity/trinity-stack`. If it does, the host opens that stack without an import.
+   `importStack` cannot check this, because it knows only the build config it is given.
+2. The host initialises `@parity/truapi-host/wasm/web` and calls its `importStack(callbacks, stack)`, with the link in
+   `stack.imported`. `callbacks` are the raw ones a runtime of that module takes, and they use the imported stack's own
+   storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in core storage.
+3. `{ kind: "bundled" }` means there is no link, or it names the build's own stack. Nothing was saved. The host drops
+   the link and runs the bundled stack on that stack's usual storage. On any other storage the person would look signed
+   out.
+4. `{ kind: "imported", prompt }` means the stack is saved. The host shows `prompt` and asks the person to confirm.
+5. If they confirm, the host creates the runtime with the same `stack`. It also remembers the answer, because importing
+   the stack again gives the same prompt. If they decline, the host deletes the stack's storage, unless they confirmed
+   the stack before. In that case the storage holds what they did on it.
 
-- `name`: the stack's name from the descriptor, made safe to show.
-- `unsigned`: true when the link carries no key.
-- `localUnencrypted`: true when the link or a URL the descriptor names is reached without TLS.
-- `sharesBundledTld`: true when the stack has the bundled stack's TLD, so it sees the same accounts.
+A host on the `/web` or `/node` entry cannot import a stack yet, because neither exposes `importStack` or makes the raw
+callbacks it takes.
 
-A link to the build's own stack, or no link, resolves to `{ kind: "bundled" }` and stores nothing. The host then drops
-the link and runs the bundled stack on that stack's own storage. Storage picked by the link would be empty, and the
-person would look signed out.
+`prompt` holds:
 
-`importStack` knows only the build config it is given. A host that ships several stacks first compares the link with the
-others, by `stackId(decodeLink(link))` of `@parity/trinity-stack`, and opens a stack it ships without an import.
-`sharesBundledTld` says nothing about those other stacks either.
+- `name`: the stack's name from the descriptor, without characters that could change how the prompt reads. It can be
+  empty.
+- `unsigned`: true when the link carries no key, so whoever serves the descriptor decides what it says.
+- `localUnencrypted`: true when the link or a URL in the descriptor does not use TLS, so someone on the same network can
+  change what it serves.
+- `sharesBundledTld`: true when the stack has the same TLD as the bundled stack. Accounts derive from the seed and the
+  TLD, so both stacks then see the same accounts. It does not cover other stacks the host ships.
 
-A refused import stores no record. `importStack` rejects with a `StackImportError`, an `Error` whose message starts
-`importStack:` and whose `kind` says why:
+A refused import saves nothing. `importStack` rejects with a `StackImportError`, an `Error` whose `kind` says why:
 
 - `invalid`: the core refuses the build config, the bundled copy, the `stack` value or the callbacks.
 - `invalidLink`: `imported` is not a stack link.
@@ -78,12 +85,10 @@ A refused import stores no record. `importStack` rejects with a `StackImportErro
 - `expired`: the descriptor is past its `expiresAt`, and the core got no renewed one. Trying again later may work.
 - `notStored`: the descriptor was fetched but could not be saved. After a first import, a later start may find no copy
   to open. If the new copy was meant to renew one from an earlier import, the older copy still opens.
-- `storageUnavailable`: core storage could not be read, so it may already hold a copy of the stack.
+- `storageUnavailable`: core storage could not be read. The core fetched nothing, because the storage may already hold
+  a copy of the stack.
 
-Importing a stack again resolves to the same prompt, so the host has to remember which stacks the person confirmed. When
-they decline a stack they never confirmed, the host deletes its storage. A stack they confirmed before keeps its
-storage, which holds what they did on it. [RUNTIME.md](../../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the
-rest of the import rules.
+[RUNTIME.md](../../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the rest of the import rules.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
 It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
