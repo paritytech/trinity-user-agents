@@ -21,4 +21,4 @@ that answer a pairing link fail with `PairingError`.
 `truapi-host signing-host` run from a local descriptor file needs `--stack <link>` to pair with a host that names its
 stack. The CLI draws pairing and `stack link` QR codes with less error correction and stops sending its platform
 version, so a signed stack's pairing code fits an 80x40 terminal and an iPhone shows only `(cli)` under the CLI's name.
-For an unsigned stack with a long URL it shows the link.
+An unsigned stack with a long URL gets only the link there.

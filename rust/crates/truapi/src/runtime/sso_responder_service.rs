@@ -23,7 +23,7 @@ use std::{
 	time::Instant,
 };
 
-use core::{future::Future, ops::ControlFlow, time::Duration};
+use core::{fmt::Display, future::Future, ops::ControlFlow, time::Duration};
 
 use futures::{
 	FutureExt, Stream, StreamExt,
@@ -167,14 +167,17 @@ pub enum PairingError {
 	},
 	/// The peer was answered, and the call failed after that.
 	///
-	/// The peer is paired with the wallet that answered. The host stores it,
-	/// leaves its renewal target tracked, and owes it no
-	/// [`crate::HostRuntime::notify_pairing_failed`].
+	/// The peer is paired with the wallet that answered. The host leaves its
+	/// renewal target tracked and owes it no
+	/// [`crate::HostRuntime::notify_pairing_failed`]. It stores the peer for
+	/// that wallet, and calls [`crate::HostRuntime::resume_pairing`] only while
+	/// that wallet is active.
 	///
-	/// This happens when the wallet session ends or is replaced while the
-	/// answer is being sent. The [`DevicePairingObserver`] is then not told of
-	/// the peer. [`crate::HostRuntime::respond_to_pairing`] also fails this way
-	/// when serving the session fails.
+	/// This happens when the wallet session ends, or a wallet is activated,
+	/// while the answer is being sent. Activating the same wallet again counts
+	/// too. The [`DevicePairingObserver`] is then not told of the peer.
+	/// [`crate::HostRuntime::respond_to_pairing`] also fails this way when
+	/// serving the session fails.
 	#[error("the pairing host was answered, but the call then failed: {reason}")]
 	FailedAfterAnswer {
 		/// Human-readable failure reason.
@@ -205,10 +208,9 @@ impl From<GenericError> for PairingError {
 	}
 }
 
-impl From<String> for PairingError {
-	fn from(reason: String) -> Self {
-		Self::Rejected { reason }
-	}
+/// A failure without a confirmed answer to the peer.
+fn rejected(error: impl Display) -> PairingError {
+	PairingError::Rejected { reason: error.to_string() }
 }
 
 /// Why [`crate::HostRuntime::resume_pairing`] stopped serving.
@@ -472,14 +474,17 @@ impl SsoResponderService {
 		deeplink: &str,
 	) -> Result<EstablishedPairing, PairingError> {
 		let peer = self.proposed_peer(deeplink)?;
-		let wallet_session = self.wallet_session()?;
-		let device_enc_secret = X25519PrivateKey::from(self.wallet.encryption_secret().await?);
+		let wallet_session = self.wallet_session().map_err(rejected)?;
+		let device_enc_secret =
+			X25519PrivateKey::from(self.wallet.encryption_secret().await.map_err(rejected)?);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
 		let (session, statement) = self
 			.wallet
 			.pairing_answer(&wallet_session, peer, device_enc_pub_key)
-			.map_err(|error| error.to_string())?;
-		submit_handshake_answer(&self.services, &statement, "sso-responder handshake").await?;
+			.map_err(rejected)?;
+		submit_handshake_answer(&self.services, &statement, "sso-responder handshake")
+			.await
+			.map_err(rejected)?;
 		self.wallet
 			.require_current_session(&wallet_session)
 			.map_err(|error| PairingError::FailedAfterAnswer { reason: error.to_string() })?;
@@ -547,15 +552,13 @@ impl SsoResponderService {
 		deeplink: &str,
 	) -> Result<AnnouncedPairing, PairingError> {
 		let peer = self.proposed_peer(deeplink)?;
-		let wallet_session = self.wallet_session()?;
-		let transport = self
-			.wallet
-			.sso_session(&wallet_session, peer)
-			.map_err(|error| error.to_string())?;
+		let wallet_session = self.wallet_session().map_err(rejected)?;
+		let transport = self.wallet.sso_session(&wallet_session, peer).map_err(rejected)?;
 		let pending = v2::EncryptedResponse::Pending(v2::Status::AllowanceAllocation);
-		let statement = prepare_handshake_answer(&transport, peer, &pending)?;
+		let statement = prepare_handshake_answer(&transport, peer, &pending).map_err(rejected)?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder allowance allocation")
-			.await?;
+			.await
+			.map_err(rejected)?;
 		debug!("told pairing host that allowance allocation started");
 		Ok(AnnouncedPairing { transport, peer })
 	}

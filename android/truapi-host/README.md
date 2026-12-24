@@ -249,10 +249,12 @@ If a step fails, this is what to undo:
 | --- | --- | --- |
 | `UndecodableDeeplink` | No | Nothing |
 | `StackRefused` | No | Untrack the peer's account if it was tracked |
-| `FailedAfterAnswer` | Yes, and answered | Nothing. The peer is paired with the wallet that answered, so store it and keep its account tracked. `devicePaired` does not report it |
+| `FailedAfterAnswer` | Yes, it has the answer | Nothing, but see below |
 | `Rejected`, or an allocation | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
 
 Keep the account tracked if the device was already paired.
+
+After `FailedAfterAnswer`, the peer is paired with the wallet that answered, and another wallet may be active by now. Store the peer for the wallet that answered, and call `resumePairing` only while that wallet is active. `devicePaired` does not report such a device, so announce it yourself.
 
 When the `refusal` of a `StackRefused` is `PairingStackRefusal.OtherStack`, show its `name` and `link`. They belong to this host's stack, and the user has to open the link on the pairing host. [Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) says which handshakes are refused, and when opening the link does not help.
 

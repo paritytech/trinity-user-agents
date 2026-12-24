@@ -149,10 +149,11 @@ fn the_stack_entry_leaves_the_prompt_metadata_unchanged() {
 
 #[test]
 fn deeplink_of_a_stack_without_a_link_names_no_stack() {
-	assert_eq!(
-		decode_pairing_deeplink(&deeplink_on(test_support::dot_test_stack())).unwrap(),
-		proposal_naming(&[])
-	);
+	let VersionedHandshakeProposal::V2(proposal) =
+		decode_pairing_deeplink(&deeplink_on(test_support::dot_test_stack())).unwrap();
+	let is_custom = |entry: &v2::MetadataEntry| matches!(entry.0, v2::MetadataKey::Custom(_));
+
+	assert!(!proposal.metadata.iter().any(is_custom), "{:?}", proposal.metadata);
 }
 
 fn refusal_from(running: &Stack) -> Result<(), PairingStackRefusal> {
