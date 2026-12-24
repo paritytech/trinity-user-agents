@@ -37,6 +37,9 @@ abstract class StorageDao {
         chainId: String,
     )
 
+    @Query("DELETE FROM storage WHERE chainId IN (:chainIds)")
+    abstract suspend fun removeChains(chainIds: List<String>)
+
     @Query(
         """
         DELETE FROM storage WHERE chainId = :chainId

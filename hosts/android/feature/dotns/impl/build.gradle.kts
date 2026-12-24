@@ -16,7 +16,7 @@ dependencies {
     implementation(project(":chains"))
     implementation(project(":tools:car-parser"))
     implementation(project(":tools:ipfs:api"))
-    implementation(project(":tools:remoteconfig:api"))
+    implementation(project(":bindings:truapi-host"))
     implementation(project(":feature:revive:api"))
 
     implementation(libs.squareup.okhttp3.core)

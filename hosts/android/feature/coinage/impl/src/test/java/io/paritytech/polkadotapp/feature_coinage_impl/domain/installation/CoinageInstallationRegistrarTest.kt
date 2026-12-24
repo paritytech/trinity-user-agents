@@ -32,7 +32,6 @@ import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,7 +43,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -59,10 +57,10 @@ class CoinageInstallationRegistrarTest {
     private var failNextAttempts = 0
     private var attemptGate: CompletableDeferred<Unit>? = null
     private val onboarded = MutableStateFlow(true)
+    private val activeState = MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
 
     private val config = mockk<AccountDataStoreConfigProvider> {
         coEvery { contractAddress() } returns Result.success(CONTRACT)
-        coEvery { lastKnownContractAddress() } returns Result.failure(IllegalStateException("remote config never activated"))
     }
 
     // An accepted attempt shows up as a fresh PENDING row in its target's group; a gate holds it before it commits.
@@ -209,22 +207,44 @@ class CoinageInstallationRegistrarTest {
         assertEquals(CoinageAccountBackupStatus.Registering, status())
     }
 
+    // The launch reads its contract once, so a launch without one cannot gain one: asking again only wakes the device.
     @Test
-    fun `a contract address not yet available is waited for`() = registrarTest {
-        coEvery { config.contractAddress() } returns Result.failure(IllegalStateException("remote config not synced"))
+    fun `a launch without a contract registers nothing and does not ask again`() = registrarTest {
+        var reads = 0
+        coEvery { config.contractAddress() } answers {
+            reads++
+            Result.failure(IllegalStateException("the stack names no AccountDataStore contract"))
+        }
+
+        start()
+        advanceTimeBy(MAX_BACKOFF_MS)
+
+        assertEquals(listOf(0, 1), listOf(attempts.size, reads))
+    }
+
+    // Only the active installation registers. One that becomes active later in the launch registers against the
+    // contract the launch read, without asking for it again.
+    @Test
+    fun `an installation that becomes active registers against the contract read at launch`() = registrarTest {
+        activeState.value = ActiveInstallationState.NOT_THIS_INSTALLATION
+        var reads = 0
+        coEvery { config.contractAddress() } answers {
+            reads++
+            Result.success(CONTRACT)
+        }
 
         start()
         assertEquals(0, attempts.size)
 
-        coEvery { config.contractAddress() } returns Result.success(CONTRACT)
-        advanceTimeBy(INITIAL_BACKOFF_MS + 1)
+        activeState.value = ActiveInstallationState.THIS_INSTALLATION
+        runCurrent()
 
-        assertEquals(listOf(TARGET), attempts)
+        assertEquals(listOf(listOf(TARGET), 1), listOf(attempts, reads))
     }
 
     @Test
-    fun `a contract address that never arrives reads as delayed`() = registrarTest {
-        coEvery { config.contractAddress() } returns Result.failure(IllegalStateException("remote config not synced"))
+    fun `a launch without a contract reads as delayed`() = registrarTest {
+        coEvery { config.contractAddress() } returns Result.failure(IllegalStateException("the stack names no AccountDataStore contract"))
 
         start()
         advanceTimeBy(EXPECTED_REGISTRATION_MS + 1)
@@ -264,10 +284,8 @@ class CoinageInstallationRegistrarTest {
     }
 
     @Test
-    fun `a finalized registration reads completed before onboarding and sync when its contract is last known`() = registrarTest {
+    fun `a finalized registration reads completed before onboarding`() = registrarTest {
         onboarded.value = false
-        coEvery { config.contractAddress() } coAnswers { awaitCancellation() }
-        withLastKnownContract()
         engine.set(listOf(state(1, FINALIZED_SUCCESS)))
 
         start()
@@ -277,8 +295,9 @@ class CoinageInstallationRegistrarTest {
     }
 
     @Test
-    fun `the status starts at registering when no contract is known yet`() = registrarTest {
+    fun `the status starts at registering when the launch has no contract`() = registrarTest {
         onboarded.value = false
+        coEvery { config.contractAddress() } returns Result.failure(IllegalStateException("the stack names no AccountDataStore contract"))
         engine.set(listOf(state(1, FINALIZED_SUCCESS)))
 
         start()
@@ -288,9 +307,8 @@ class CoinageInstallationRegistrarTest {
     }
 
     @Test
-    fun `the status starts at registering when the last known contract was never finalized`() = registrarTest {
+    fun `the status starts at registering when the contract's registration was never finalized`() = registrarTest {
         onboarded.value = false
-        withLastKnownContract()
         engine.set(listOf(state(1, FAILURE)))
 
         start()
@@ -301,7 +319,6 @@ class CoinageInstallationRegistrarTest {
     @Test
     fun `the status starts at registering when the earlier registration cannot be read`() = registrarTest {
         onboarded.value = false
-        withLastKnownContract()
         engine.set(listOf(state(1, FINALIZED_SUCCESS)))
         engine.failGroupReads = true
 
@@ -311,21 +328,7 @@ class CoinageInstallationRegistrarTest {
     }
 
     @Test
-    fun `the status goes back to registering and registers when the synced contract differs from the last known one`() = registrarTest {
-        withLastKnownContract()
-        engine.set(listOf(state(1, FINALIZED_SUCCESS)))
-        coEvery { config.contractAddress() } returns Result.success(OTHER_CONTRACT)
-        val statuses = collectStatuses()
-
-        start()
-
-        assertEquals(listOf(CoinageAccountBackupStatus.Completed, CoinageAccountBackupStatus.Registering), statuses)
-        assertEquals(listOf(InstallationRegistrationTarget(OTHER_CONTRACT, TEST_INSTALLATION)), attempts)
-    }
-
-    @Test
-    fun `recovery still starts when the last known registration is final`() = registrarTest {
-        withLastKnownContract()
+    fun `recovery still starts when the registration is final`() = registrarTest {
         engine.set(listOf(state(1, FINALIZED_SUCCESS)))
 
         start()
@@ -333,10 +336,6 @@ class CoinageInstallationRegistrarTest {
         assertEquals(1, engine.recoveryStarts)
         assertEquals(0, attempts.size)
         assertEquals(CoinageAccountBackupStatus.Completed, status())
-    }
-
-    private fun withLastKnownContract() {
-        coEvery { config.lastKnownContractAddress() } returns Result.success(CONTRACT)
     }
 
     private fun registrarTest(body: suspend RegistrarScope.() -> Unit) = runTest {
@@ -349,7 +348,7 @@ class CoinageInstallationRegistrarTest {
             chainConnectionRefCounter = mockk<ChainConnectionRefCounter>(relaxed = true),
             knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in"),
             activeInstallationStateProvider = mockk<ActiveInstallationStateProvider> {
-                every { observeState() } returns MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
+                every { observeState() } returns activeState
             },
             dispatchers = testDispatchers(),
         )
@@ -376,12 +375,6 @@ class CoinageInstallationRegistrarTest {
         suspend fun status() = registrar.subscribeStatus().first()
 
         fun CoroutineScope.launchCollecting() = registrar.subscribeStatus().launchIn(this)
-
-        fun collectStatuses(): List<CoinageAccountBackupStatus> {
-            val statuses = mutableListOf<CoinageAccountBackupStatus>()
-            registrar.subscribeStatus().onEach { statuses += it }.launchIn(backgroundScope)
-            return statuses
-        }
     }
 
     private fun state(id: Long, status: DurableTxStatus) = DurableTxState(DurableTxId(id), status)

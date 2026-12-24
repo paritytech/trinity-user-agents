@@ -196,19 +196,20 @@ Firebase services the app uses, so you can enable them in that project:
 
 `tools/remoteconfig/impl` ships an **empty** defaults file, so every value below has to
 exist in your Firebase project's Remote Config; an unset key reads back as an empty
-string. The chain list is the first thing the app loads after start-up, and it fails
-without it. JSON values are stored as Remote Config strings.
+string. The app waits for the first fetch before it loads its chains, and does not load them
+while the chain list is empty; `[]` is a list without entries. JSON values are stored as Remote Config strings.
+
+The app's own services and contracts are not in Remote Config: the identity backend (DUB),
+the TURN issuer, the IPFS gateway, the dotNS content resolver and registry, the Coinage
+instance and the AccountDataStore contract come from the Trinity stack the core runs (§6).
 
 | Key | Type | Needed for | Read by | Description |
 |-----|------|------------|---------|-------------|
-| `chains` | JSON array | app start-up (`release`) | `chains` — `RemoteConfigChainFetcher` | Chain set for `release` builds (`PRODUCTION` environment). |
-| `chains_v2` | JSON array | app start-up (`debug`, `nightly`, `safetynet`) | `chains` — `RemoteConfigChainFetcher` | Chain set for the testnet environments. Same schema as `chains`. |
-| `dot_ns_config` | JSON object | dApps, usernames, funding | `feature/dotns`, `feature/dotns-gateway` | `{ "resolverContractAddress", "registryContractAddress", "popControllerAddress", "popResolverAddress" }` — hex contract addresses of the DotNS deployment. `registryContractAddress` may be omitted; then only legacy name resolution works. |
-| `identity_backend_url` | string (URL) | username registration, Proof-of-Unique-Device | `app` — `RemoteConfigIdentityBackendUrlProvider` | Base URL of your deployment of [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). Every identity-backend request is rewritten to this host at runtime. |
+| `chains` | JSON array | app start-up (`release`) | `chains` — `RemoteConfigChainFetcher` | How the stack's chains look in `release` builds (`PRODUCTION` environment): name, address prefix, assets and explorers, by `chainId`. The stack (§6) decides which chains the app has and how it reaches them. |
+| `chains_v2` | JSON array | app start-up (`debug`, `nightly`, `safetynet`) | `chains` — `RemoteConfigChainFetcher` | The same for the testnet environments. Same schema as `chains`. |
+| `dot_ns_config` | JSON object | username registration | `feature/dotns-gateway` | `{ "popControllerAddress", "popResolverAddress" }`, the hex addresses of the DotNS deployment's PoP controller and resolver contracts, which tell whether a username is free or reserved. |
 | `transaction_extension_versions` | JSON object | signing on People Chain / Asset Hub | `feature/transactions` | Map `chainId → transaction extension version` (number). A chain missing from the map uses version `0`. |
 | `funding_config` | JSON object | funding overlay providers | `feature/products` — `RemoteConfigFundingProvidersConfig` | `{ "providers": ["ramp.dot", "other.dot"] }` — dotNS names of the funding providers the overlay offers; the host lists only these, and the core resolves each one's manifest and Worker from dotNS. Missing or empty means no published provider. A name that is not a valid product id is skipped. Other fields in the object (`onrampUrl`, `offrampUrl`) are not read by Android. |
-| `coinage_instance_id` | string (unsigned integer) | Coinage | `feature/coinage` | Instance id of the Coinage deployment. |
-| `account_data_store_config` | JSON object | Coinage | `feature/coinage` | `{ "contractAddress": "0x…" }` — the account data store contract. |
 | `coinage_privacy_config` | JSON object | Coinage voucher readiness (optional) | `feature/coinage` — `RemoteConfigCoinagePrivacyConfigProvider` | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable. `ringFillPercent` (0–100) releases it once the ring reaches `ceil(capacity × ringFillPercent / 100)` members; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so under the Balanced defaults 8 members wait 10 min and 16 wait 5 min, while a 400-member ring under the Max defaults waits about 24 s. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts, and it closes again whenever that count cannot be re-read. Every field is optional: a missing or out-of-range field takes its own default, while a value that cannot be parsed (`7.5`, `"abc"`) drops the whole key to the defaults. A published value is activated by the first sync that succeeds after start, so it normally takes effect at the next start; until then the last activated value applies, or the bundled defaults on a new install. Minimum privacy is not configurable. |
 | `payment_asset_config` | JSON object | payment asset branding (optional) | `feature/tokens` — `RealPaymentAssetBrandProvider` | `{ "symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg" }` — the payment asset's symbol and logos: a square mark for amounts and chat payments, a wide mark-plus-wordmark for the balance card, as absolute `http(s)` URLs (SVG or PNG). Every field is optional; anything missing or failing to load falls back to `CURRENCY_SYMBOL` and the built-in mark. The last activated value applies at start-up and the object is re-read right after the first sync; logos load on display through the app image loader and are cached by URL, so publish a changed logo under a new URL. |
 | `collectibles_enabled` | boolean | collectibles (optional) | `feature/wallet` | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
@@ -226,6 +227,31 @@ A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 `chains/src/main/java/io/paritytech/polkadotapp/chains/multiNetwork/chain/remote/model/ChainRemote.kt`
 (`chainId`, `genesisHash`, `name`, `addressPrefix`, `nodes[{url,name}]`, `assets[]`,
 `explorers[]`, `options[]`, `types`, `parentId`, `additional`); the nested models sit next to it.
+
+The app lists the chains of the Trinity stack the core runs (§6) and no others, and takes each
+one's genesis hash, nodes, parent and, on Bulletin, HOP nodes from the stack. An entry says how
+the chain under its `chainId` looks, and the app ignores its `genesisHash`, `nodes`, `parentId`
+and `externalApi`. A stack chain without an entry, or with one the app cannot read, is named after
+its role and gets the native token `DOT` with address prefix 0 in `release` builds, or `PAS` with prefix 42 in the others.
+Give a chain an entry when it needs another prefix or more assets.
+
+The symbol and precision of a chain's native token, asset `0`, come from the chain once the core has
+read them, whether the chain has an entry or not. Until then the entry's values or the defaults apply.
+An entry that lists assets but no asset `0` gets no native token.
+
+The ids come from `chainIds` in the stack's build config: `preview-relay`, `preview-ah`,
+`preview-people` and `preview-bulletin` for previewnet (debug), the same with `nightly-` for
+paseo-next-v2 (nightly, safetynet), and with `release-` for Polkadot (release). A chain whose
+role `chainIds` does not list gets its stack's id and its role joined by `/`: the key in hex for
+a signed stack, such as `0x1fbc…0ed3/People` for pcf-devnet, or the URL for an unsigned one.
+
+The People entry's asset `1` (`65` for previewnet) is the stack's payment asset. Once the core has
+read the asset from that chain, the entry takes its symbol and precision from the chain, `type`
+`statemine`, the `Assets` pallet and the asset's location. It keeps its name and price id, and an
+entry without the asset gets it. Until the core's first read, or once the chain no longer holds the
+asset, the entry stays as the list has it. The core reads the asset once its runtime starts, which
+the app builds on first use, such as opening a product, and the app syncs the chains again when
+what it read changes, so the asset takes effect in that launch.
 
 ### 4.2 Passkey domain (`gp`)
 
@@ -452,6 +478,13 @@ so a release build fails until it is given one, as the release commands below do
 has to name the stack on the network its `TESTNET_ENVIRONMENT` runs. Before a release build, run
 `truapi-host stack verify --config stacks/release.build.json` in the core checkout, as the iOS TestFlight
 Release pipeline does. It fails, for instance, on a copy that expired after the last refresh.
+
+The app reads its services and contracts (§4.1) once per launch from the copy of the stack the
+core starts from: the one the build ships, or a newer one the core stored, with what a stored copy
+lacks taken from the shipped one. A newer copy that changes them takes effect at the next launch.
+When neither copy names the identity backend with its TURN issuer, the IPFS gateway, the dotNS
+content resolver or the Coinage instance, the launch stops on the splash screen. The dotNS
+registry and the AccountDataStore contract are optional.
 
 ### 6.1 `gp` edition (Google Play)
 
