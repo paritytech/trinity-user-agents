@@ -128,6 +128,9 @@ active phone can use NFT purses. Pass the status the app last saved, or `.unknow
 Create the runtime before the app makes this phone the active one. A runtime that starts as `.inactive` saves the need for that
 scan before its constructor returns.
 
+An app with its own types called `InstallationStatus` or `ActiveInstallation` names the core's as `TrUAPIInstallationStatus`
+and `TrUAPIActiveInstallation`.
+
 In a device transfer, the old phone first reports `.handingOver`. It then calls `exportDeviceTransferData(key:)` once for each
 kind of core data. The new phone passes what it receives to `applyDeviceTransferData(batch:)` before it becomes the active one.
 The app may split a batch into several messages. Each purse must arrive before or together with its cheques. Applying a

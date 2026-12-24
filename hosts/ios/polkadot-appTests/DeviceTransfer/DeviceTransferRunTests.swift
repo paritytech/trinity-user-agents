@@ -25,6 +25,8 @@ final class DeviceTransferRunTests {
     private let claimsDropped = RecordingIssueDiagnostic()
     private let senderKeyManager = InMemoryDeviceEncryptionKeyManager()
     private let receiverKeyManager = InMemoryDeviceEncryptionKeyManager()
+    private let senderCore = RecordingTransferCore(exported: .success(NftTransferSample.batch))
+    private let receiverCore = RecordingTransferCore()
     private let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("DeviceTransferRunTests-\(UUID().uuidString)", isDirectory: true)
     private lazy var senderDownloads = AttachmentStore(baseDirectory: directory.appendingPathComponent("sender"))
@@ -88,6 +90,13 @@ final class DeviceTransferRunTests {
         #expect(receiverMessages.contains { $0.messageId == later.messageId })
         let claimState = try await receiver.transfer(claimed.messageId)?.state
         #expect(claimState == .incoming(IncomingTransferState(status: .failed)))
+    }
+
+    @Test("The new phone's core stores the purses, handoffs and cheques the old one exported, purses first")
+    func nftDataReachesNewCore() async throws {
+        try await runTransfer()
+
+        #expect(receiverCore.appliedBatches == NftTransferSample.receivedBatches)
     }
 
     @Test("Attachments the new phone lacks are pulled from the old one, with progress in bytes")
@@ -450,6 +459,7 @@ private extension DeviceTransferRunTests {
             flow: flow,
             sequencer: DeviceTransferSenderSequencer(
                 collector: collector,
+                nftCollector: DeviceTransferNftCollector(core: senderCore, logger: MockLogger()),
                 dateProvider: senderDate,
                 messagePageSize: pageSize,
                 logger: MockLogger()
@@ -493,6 +503,7 @@ private extension DeviceTransferRunTests {
                 logger: MockLogger()
             ),
             coinageStateApplier: coinageStateApplier,
+            nftApplier: DeviceTransferNftApplier(core: receiverCore, logger: MockLogger()),
             flow: flow,
             contactsStorageService: ContactsLocalStorageService(storageFacade: facade, logger: MockLogger()),
             notificationsCleaner: StubPushNotificationsCleaner(),

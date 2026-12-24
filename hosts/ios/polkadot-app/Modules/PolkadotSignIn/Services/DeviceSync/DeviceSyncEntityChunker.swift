@@ -97,6 +97,12 @@ private extension DeviceSyncEntityChunker {
             return try splitArray(items).map { .contactDevicesChanged($0) }
         case let .chatsSeenStateUpdated(items):
             return try splitArray(items).map { .chatsSeenStateUpdated($0) }
+        case let .nftPurses(items):
+            return try splitArray(items).map { .nftPurses($0) }
+        case let .nftHandoffs(items):
+            return try splitArray(items).map { .nftHandoffs($0) }
+        case let .nftCheques(items):
+            return try splitArray(items).map { .nftCheques($0) }
         }
     }
 

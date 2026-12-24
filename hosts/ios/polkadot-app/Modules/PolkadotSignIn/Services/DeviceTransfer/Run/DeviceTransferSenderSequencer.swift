@@ -13,7 +13,8 @@ protocol DeviceTransferSenderSequencing {
 }
 
 /// Rounds repeat from the previous round's end until one carries nothing. Within a round chat state comes first,
-/// so chats exist before their messages, and seen marks and coinage state last, so they find their messages.
+/// so chats exist before their messages, and seen marks and coinage state last, so they find their messages. NFT
+/// data doesn't change during a transfer, so each connection sends it once, at the end of the first round.
 final class DeviceTransferSenderSequencer {
     static let defaultMessagePageSize = 200
 
@@ -39,22 +40,26 @@ final class DeviceTransferSenderSequencer {
     }
 
     private let collector: DeviceTransferChangesCollecting
+    private let nftCollector: DeviceTransferNftCollector
     private let dateProvider: any DateProviding
     private let messagePageSize: Int
     private let logger: LoggerProtocol
 
     private var phase = Phase.finished
+    private var unsentNftEntities: [Chat.DeviceSyncEntity] = []
     private var round = Round(cutoff: nil, stateSince: nil, modifiedUpTo: nil, end: 0)
     private var itemCount = 0
     private var lastPageStamp: UInt64 = 0
 
     init(
         collector: DeviceTransferChangesCollecting,
+        nftCollector: DeviceTransferNftCollector,
         dateProvider: any DateProviding,
         messagePageSize: Int = DeviceTransferSenderSequencer.defaultMessagePageSize,
         logger: LoggerProtocol
     ) {
         self.collector = collector
+        self.nftCollector = nftCollector
         self.dateProvider = dateProvider
         self.messagePageSize = messagePageSize
         self.logger = logger
@@ -101,7 +106,7 @@ private extension DeviceTransferSenderSequencer {
             return try await messagesStep(after: cursor)
         case .trailingState:
             phase = .closing
-            return try await entitiesStep(collector.collectTrailingStateEntities(since: round.stateSince))
+            return try await trailingStateStep()
         case .closing:
             logger.debug("Device transfer round up to \(round.end) carried \(itemCount) item(s)")
             phase = itemCount > 0 ? .nextRound : .finished
@@ -117,10 +122,12 @@ private extension DeviceTransferSenderSequencer {
         itemCount = 0
         lastPageStamp = 0
         phase = .chatState
+        unsentNftEntities = await nftCollector.collectEntities()
 
         let total = try await collector.countChatStateItems(since: nil)
             + collector.countMessages(since: round.cutoff, modifiedUpTo: round.modifiedUpTo)
             + collector.countTrailingStateItems(since: nil)
+            + unsentNftEntities.reduce(0) { $0 + $1.itemCount }
 
         return .started(totalChanges: UInt32(clamping: total))
     }
@@ -142,6 +149,13 @@ private extension DeviceTransferSenderSequencer {
         lastPageStamp = max(round.timePoint, page.lastModifiedAt ?? 0)
         itemCount += page.messages.count
         return .entities([.messages(page.messages)], timePoint: lastPageStamp)
+    }
+
+    func trailingStateStep() async throws -> DeviceTransferSenderStep? {
+        let trailingState = try await collector.collectTrailingStateEntities(since: round.stateSince)
+        let step = entitiesStep(trailingState + unsentNftEntities)
+        unsentNftEntities = []
+        return step
     }
 
     func entitiesStep(_ entities: [Chat.DeviceSyncEntity]) -> DeviceTransferSenderStep? {

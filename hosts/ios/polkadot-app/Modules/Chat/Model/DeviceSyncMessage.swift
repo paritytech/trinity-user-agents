@@ -18,6 +18,10 @@ extension Chat {
         case coinageMessagesStatusUpdated([DeviceSyncCoinageMessageStatusUpdate])
         case contactDevicesChanged([DeviceSyncContactDeviceChange])
         case chatsSeenStateUpdated([DeviceSyncChatSeenState])
+        // NFT data of the core. Only a device transfer carries it.
+        case nftPurses([DeviceSyncNftPurse])
+        case nftHandoffs([DeviceSyncNftHandoff])
+        case nftCheques([DeviceSyncNftCheque])
 
         var logLabel: String {
             switch self {
@@ -34,6 +38,9 @@ extension Chat {
             case .coinageMessagesStatusUpdated: "coinageMessagesStatusUpdated"
             case .contactDevicesChanged: "contactDevicesChanged"
             case .chatsSeenStateUpdated: "chatsSeenStateUpdated"
+            case .nftPurses: "nftPurses"
+            case .nftHandoffs: "nftHandoffs"
+            case .nftCheques: "nftCheques"
             }
         }
     }
@@ -93,6 +100,12 @@ extension Chat.DeviceSyncEntity: ScaleCodable {
             self = try .contactDevicesChanged([Chat.DeviceSyncContactDeviceChange](scaleDecoder: scaleDecoder))
         case 12:
             self = try .chatsSeenStateUpdated([Chat.DeviceSyncChatSeenState](scaleDecoder: scaleDecoder))
+        case 13:
+            self = try .nftPurses([Chat.DeviceSyncNftPurse](scaleDecoder: scaleDecoder))
+        case 14:
+            self = try .nftHandoffs([Chat.DeviceSyncNftHandoff](scaleDecoder: scaleDecoder))
+        case 15:
+            self = try .nftCheques([Chat.DeviceSyncNftCheque](scaleDecoder: scaleDecoder))
         default:
             throw ScaleCodingError.unexpectedDecodedValue
         }
@@ -140,6 +153,15 @@ extension Chat.DeviceSyncEntity: ScaleCodable {
         case let .chatsSeenStateUpdated(states):
             try UInt8(12).encode(scaleEncoder: scaleEncoder)
             try states.encode(scaleEncoder: scaleEncoder)
+        case let .nftPurses(purses):
+            try UInt8(13).encode(scaleEncoder: scaleEncoder)
+            try purses.encode(scaleEncoder: scaleEncoder)
+        case let .nftHandoffs(handoffs):
+            try UInt8(14).encode(scaleEncoder: scaleEncoder)
+            try handoffs.encode(scaleEncoder: scaleEncoder)
+        case let .nftCheques(cheques):
+            try UInt8(15).encode(scaleEncoder: scaleEncoder)
+            try cheques.encode(scaleEncoder: scaleEncoder)
         }
     }
 }

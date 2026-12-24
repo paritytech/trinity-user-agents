@@ -30,7 +30,7 @@ extension DeviceTransferRequestPresenter: DeviceTransferRequestPresenterProtocol
 
     func transfer() {
         guard !isAnswered else { return }
-        interactor.countPendingActivity()
+        interactor.checkPendingActivity()
     }
 
     func decline() {
@@ -56,9 +56,9 @@ extension DeviceTransferRequestPresenter: DeviceTransferRequestInteractorOutputP
         }
     }
 
-    func didReceive(pendingActivity: PendingCoinageActivity) {
+    func didReceive(hasPendingActivity: Bool) {
         guard !isAnswered else { return }
-        guard !pendingActivity.isEmpty else {
+        guard hasPendingActivity else {
             confirmTransfer()
             return
         }

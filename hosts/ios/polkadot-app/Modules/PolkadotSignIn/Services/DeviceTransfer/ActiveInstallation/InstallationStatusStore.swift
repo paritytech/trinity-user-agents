@@ -50,7 +50,7 @@ extension InstallationStatusStore: InstallationStatusStoring {
     }
 }
 
-private extension SavedInstallationStatus {
+extension SavedInstallationStatus {
     /// `unknown` only means the store wasn't read yet, so it never replaces what was saved.
     init?(_ status: InstallationStatus) {
         switch status {

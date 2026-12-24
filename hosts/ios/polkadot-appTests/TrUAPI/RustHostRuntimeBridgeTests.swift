@@ -30,6 +30,7 @@ private func makeHostBridge(
         confirmationPresenter: confirmationPresenter,
         backedUpInstallation: TrUAPIBackedUpInstallation(),
         encryptedStorage: TrUAPIEncryptedStorage(keychain: InMemoryKeychain()),
+        onDurableWorkPending: {},
         logger: Logger.shared
     )
 }
@@ -168,10 +169,24 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
+            installationStatusStore: FixedInstallationStatusStore(status: .active),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
             logger: Logger.shared
         )
+    }
+
+    /// Purse calls on an active phone would otherwise wait until the network answers.
+    @Test func anOfflineLaunchOfAnActivePhoneStartsActive() throws {
+        let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
+            session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
+            databaseDirectory: makeDatabaseDirectory(),
+            savedStatus: .active,
+            materialsEnabled: true,
+            launchServices: nil
+        )
+
+        #expect(config.installationStatus == .active)
     }
 
     /// The core reads the build config and verifies the bundled descriptor
@@ -181,6 +196,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
             databaseDirectory: makeDatabaseDirectory(),
+            savedStatus: .active,
             materialsEnabled: true,
             launchServices: nil
         )

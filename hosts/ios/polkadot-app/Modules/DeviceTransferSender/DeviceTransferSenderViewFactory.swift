@@ -7,9 +7,11 @@ enum DeviceTransferSenderViewFactory {
         observer: RootStateObserving
     ) -> DeviceTransferSenderViewProtocol {
         let issueDiagnostics = DeviceTransferIssueDiagnostics.makeDefault()
+        let statusStore = InstallationStatusStore(logger: Logger.shared)
         let interactor = DeviceTransferSenderInteractor(
+            coreFactory: DeviceTransferCoreFactory(statusStore: statusStore, logger: Logger.shared),
             servicesFactory: DeviceTransferServicesFactory(
-                statusStore: InstallationStatusStore(logger: Logger.shared),
+                statusStore: statusStore,
                 logger: Logger.shared,
                 issueDiagnostics: issueDiagnostics
             ),

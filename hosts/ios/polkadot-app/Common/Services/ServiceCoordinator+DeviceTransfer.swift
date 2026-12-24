@@ -1,10 +1,30 @@
 import Foundation
 import KeyDerivation
+import TrUAPIHost
 
 extension ServiceCoordinator {
     static func createActiveInstallationService(logger: LoggerProtocol) -> ActiveInstallationServicing {
         ActiveInstallationServiceFactory(statusStore: InstallationStatusStore(logger: logger), logger: logger)
             .makeService()
+    }
+
+    static func createCoreInstallationStatusForwarder(
+        installationObserver: CurrentInstallationObserving,
+        runtimeProvider: TrUAPIHostRuntimeProviding,
+        logger: LoggerProtocol
+    ) -> CoreInstallationStatusForwarder {
+        CoreInstallationStatusForwarder(
+            installationObserver: installationObserver,
+            reportToCore: { status in
+                do {
+                    try runtimeProvider.sharedRuntime().notifyInstallationStatusChanged(status: status)
+                } catch {
+                    // A runtime built later starts with the saved status.
+                    logger.error("The core doesn't know the installation status: \(error)")
+                }
+            },
+            logger: logger
+        )
     }
 
     /// Follows transfer requests only while this phone is active, which the installation service decides.

@@ -14,7 +14,7 @@ struct DeviceTransferReceiverServices {
 }
 
 protocol DeviceTransferReceiverServicesMaking {
-    func makeReceiverServices() throws -> DeviceTransferReceiverServices
+    func makeReceiverServices(core: DeviceTransferCore) throws -> DeviceTransferReceiverServices
 }
 
 /// What the old phone's transfer screens drive; built per use and released with them.
@@ -25,7 +25,8 @@ struct DeviceTransferSenderServices {
 }
 
 protocol DeviceTransferSenderServicesMaking {
-    func makeSenderServices() throws -> DeviceTransferSenderServices
+    /// Without a core the transfer carries no NFT data.
+    func makeSenderServices(core: DeviceTransferCore?) throws -> DeviceTransferSenderServices
 }
 
 /// Builds the transfer services the same way device sync builds its own, without a `ServiceCoordinator`:
@@ -37,7 +38,7 @@ struct DeviceTransferServicesFactory {
 }
 
 extension DeviceTransferServicesFactory: DeviceTransferReceiverServicesMaking {
-    func makeReceiverServices() throws -> DeviceTransferReceiverServices {
+    func makeReceiverServices(core: DeviceTransferCore) throws -> DeviceTransferReceiverServices {
         let installationFactory = ActiveInstallationServiceFactory(
             statusStore: statusStore,
             logger: logger,
@@ -48,7 +49,8 @@ extension DeviceTransferServicesFactory: DeviceTransferReceiverServicesMaking {
         let ownSignKeyId = try Chat.Contact.Own.main().signKeyId
         let runFactory = try makeRunFactory(
             connection: installationConfiguration.connection,
-            ownSignKeyId: ownSignKeyId
+            ownSignKeyId: ownSignKeyId,
+            core: core
         )
 
         let coordinator = DeviceTransferReceiverCoordinator(
@@ -85,7 +87,7 @@ extension DeviceTransferServicesFactory: DeviceTransferReceiverServicesMaking {
 }
 
 extension DeviceTransferServicesFactory: DeviceTransferSenderServicesMaking {
-    func makeSenderServices() throws -> DeviceTransferSenderServices {
+    func makeSenderServices(core: DeviceTransferCore?) throws -> DeviceTransferSenderServices {
         let installationFactory = ActiveInstallationServiceFactory(
             statusStore: statusStore,
             logger: logger,
@@ -95,7 +97,11 @@ extension DeviceTransferServicesFactory: DeviceTransferSenderServicesMaking {
         let ownSignKeyId = try Chat.Contact.Own.main().signKeyId
 
         let coordinator = try DeviceTransferSenderCoordinator(
-            runFactory: makeRunFactory(connection: installationConfiguration.connection, ownSignKeyId: ownSignKeyId),
+            runFactory: makeRunFactory(
+                connection: installationConfiguration.connection,
+                ownSignKeyId: ownSignKeyId,
+                core: core
+            ),
             processedStore: DeviceTransferProcessedCoreDataStore(storageFacade: UserDataStorageFacade.shared),
             dateProvider: NowDateProvider(),
             logger: logger
@@ -118,12 +124,16 @@ private extension DeviceTransferServicesFactory {
         DeviceTransferKeyScheduleFactory(entropyManager: RootEntropyManager.shared)
     }
 
-    func makeRunFactory(connection: StatementStoreConnecting, ownSignKeyId: String) throws -> DeviceTransferRunMaking {
+    func makeRunFactory(
+        connection: StatementStoreConnecting,
+        ownSignKeyId: String,
+        core: DeviceTransferCore?
+    ) throws -> DeviceTransferRunMaking {
         let turnService = TURNCredentialsService(
             requestFactory: TURNCredentialsRequestFactory(),
             tokenProvider: JWTTokenManager.shared
         )
-        let clientDependencies = try makeClientDependencies(ownSignKeyId: ownSignKeyId)
+        let clientDependencies = try makeClientDependencies(ownSignKeyId: ownSignKeyId, core: core)
 
         return DeviceTransferRunFactory(
             configuration: DeviceTransferRunConfiguration(
@@ -139,7 +149,10 @@ private extension DeviceTransferServicesFactory {
         )
     }
 
-    func makeClientDependencies(ownSignKeyId: String) throws -> DeviceTransferClientDependencies {
+    func makeClientDependencies(
+        ownSignKeyId: String,
+        core: DeviceTransferCore?
+    ) throws -> DeviceTransferClientDependencies {
         guard let uploadsStore = AttachmentStore.uploads(), let downloadsStore = AttachmentStore.dowloads() else {
             throw DeviceTransferServicesError.attachmentStoreUnavailable
         }
@@ -149,6 +162,7 @@ private extension DeviceTransferServicesFactory {
         let remoteContactResolver = RemoteContactOperationFactory()
 
         return DeviceTransferClientDependencies(
+            core: core,
             storageFacade: facade,
             collector: DeviceSyncOutgoingChangesCollector(
                 deviceRepositoryFactory: storage.deviceRepositoryFactory,
