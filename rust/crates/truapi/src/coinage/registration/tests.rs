@@ -115,7 +115,7 @@ fn a_held_coin_cannot_be_marked_for_export() {
 }
 
 #[test]
-fn the_snapshot_indexes_consumers_creators_presenters_and_dependencies() {
+fn the_snapshot_indexes_consumers_creators_and_presenters() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
 	let assets = coins(&db, 4);
@@ -126,7 +126,6 @@ fn the_snapshot_indexes_consumers_creators_presenters_and_dependencies() {
 	let view = block_on(db.read(snapshot)).unwrap();
 	let registrations = view.registrations();
 	let record = registrations.record(next[0]).unwrap();
-	assert_eq!(record.depends_on, mint);
 	assert_eq!(record.operation, op(2));
 	assert_eq!(record.state.status, DurableTxStatus::PendingSubmission);
 	assert_eq!(registrations.creator(&assets[1]).map(|facts| facts.record), Some(mint[0]));

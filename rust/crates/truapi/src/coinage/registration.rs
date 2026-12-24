@@ -1,7 +1,6 @@
 //! C1 · Registration: the rows that tie each of the durability layer's
 //! records to this layer's assets: the inputs its transaction consumes, the
-//! outputs it creates, its operation, the unload tokens it presents, and the
-//! records it depends on.
+//! outputs it creates, its operation, and the unload tokens it presents.
 //!
 //! These rows are the only place an asset's use is recorded. They are written
 //! in the registration callback of the durability layer's registration, so
@@ -81,8 +80,7 @@ pub enum RegisterError {
 ///
 /// Runs in the registration callback, inside the durability layer's
 /// registration transaction, after the records are inserted; `records` pairs
-/// each record with its rows in the order they were planned. The dependency
-/// on the record that mints an input is computed here (invariant 5).
+/// each record with its rows in the order they were planned.
 pub fn register(
 	tx: &Transaction<'_>,
 	domain: &DomainId,
@@ -122,12 +120,6 @@ pub fn register(
 			named_params! { ":record": record.0, ":domain": domain.as_str(), ":operation": operation.encode() },
 		)?;
 		for input in &rows.inputs {
-			if let Some(minter) = creator(tx, input)? {
-				tx.execute(
-					"INSERT OR IGNORE INTO coinage_dependency (record, depends_on) VALUES (:record, :minter)",
-					named_params! { ":record": record.0, ":minter": minter.0 },
-				)?;
-			}
 			tx.execute(
 				"INSERT INTO coinage_input (asset, record) VALUES (:asset, :record)",
 				named_params! { ":asset": input.encode(), ":record": record.0 },
@@ -206,8 +198,8 @@ fn state(conn: &Connection, record: DurableTxId) -> Result<Option<DurableTxState
 	Ok(states.into_iter().find(|state| state.id == record))
 }
 
-/// One of this layer's records: its operation, its rows, the records it
-/// depends on, and the durability layer's state of it.
+/// One of this layer's records: its operation, its rows, and the durability
+/// layer's state of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordFacts {
 	/// The record's identity.
@@ -218,8 +210,6 @@ pub struct RecordFacts {
 	pub operation: OpKey,
 	/// What it consumes, creates and presents.
 	pub rows: Rows,
-	/// The records that mint one of its inputs.
-	pub depends_on: Vec<DurableTxId>,
 	/// The durability layer's state of it.
 	pub state: DurableTxState,
 }
@@ -284,7 +274,6 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 		operations.insert(operation.clone(), key);
 	}
 	let mut rows: HashMap<DurableTxId, Rows> = HashMap::new();
-	let mut depends_on: HashMap<DurableTxId, Vec<DurableTxId>> = HashMap::new();
 	let mut consumers: HashMap<Asset, Vec<DurableTxId>> = HashMap::new();
 	let mut creators = HashMap::new();
 	let mut presenters: HashMap<TokenId, Vec<DurableTxId>> = HashMap::new();
@@ -300,12 +289,6 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 		rows.entry(record).or_default().tokens.push(token);
 		presenters.entry(token).or_default().push(record);
 	}
-	let dependencies = all(conn, "SELECT record, depends_on FROM coinage_dependency", |row| {
-		Ok((DurableTxId(row.get(0)?), DurableTxId(row.get(1)?)))
-	})?;
-	for (record, minter) in dependencies {
-		depends_on.entry(record).or_default().push(minter);
-	}
 	let records = headers
 		.into_iter()
 		.filter_map(|(record, domain, operation)| {
@@ -315,7 +298,6 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 				domain,
 				operation: operations.get(&operation)?.clone(),
 				rows: rows.remove(&record).unwrap_or_default(),
-				depends_on: depends_on.remove(&record).unwrap_or_default(),
 				state,
 			};
 			Some((record, facts))
