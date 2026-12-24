@@ -250,6 +250,7 @@ extension ServiceCoordinator {
             fundingHandler: fundingService,
             coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             remoteConfig: FirebaseFacade.shared,
+            launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackNotices.statuses,
             logger: logger
         )

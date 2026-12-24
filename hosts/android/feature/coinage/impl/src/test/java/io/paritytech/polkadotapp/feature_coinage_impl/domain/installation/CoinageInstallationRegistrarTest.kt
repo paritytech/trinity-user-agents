@@ -347,7 +347,7 @@ class CoinageInstallationRegistrarTest {
             durableTransactionService = engine,
             submitter = submitter,
             chainConnectionRefCounter = mockk<ChainConnectionRefCounter>(relaxed = true),
-            knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in", hydration = null),
+            knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in"),
             activeInstallationStateProvider = mockk<ActiveInstallationStateProvider> {
                 every { observeState() } returns MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
             },

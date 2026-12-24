@@ -40,12 +40,8 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.prepareMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.prepareScheduledMemo
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
-import io.paritytech.polkadotapp.feature_transactions.api.data.origins.FreeTransactionOrigins
-import io.paritytech.polkadotapp.feature_transactions.api.domain.model.Fee
 import io.paritytech.polkadotapp.feature_transfers_api.data.repository.SendRecipientRepository
-import io.paritytech.polkadotapp.feature_transfers_api.data.type.TokenTransfersTypeRegistry
 import io.paritytech.polkadotapp.feature_transfers_api.domain.model.SendRecipient
-import io.paritytech.polkadotapp.feature_transfers_api.domain.model.TransferArguments
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.AvailableToSendAmount
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.SendPlan
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.TransferMethod
@@ -77,8 +73,6 @@ interface SendEnterAmountInteractor {
 
     suspend fun authenticateIfRequired(value: BigDecimal): Result<Unit>
 
-    suspend fun estimateFee(recipient: AccountId, value: BigDecimal): Result<Fee>
-
     /**
      * Reports its progress into [diagnostics]; callers with no UI attached pass
      * [StalenessReportCollector.NoOp].
@@ -95,9 +89,7 @@ interface SendEnterAmountInteractor {
 
 class RealSendEnterAmountInteractor @Inject constructor(
     @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider,
-    private val transfersTypeRegistry: TokenTransfersTypeRegistry,
     private val sendRecipientRepository: SendRecipientRepository,
-    private val freeTransactionOrigins: FreeTransactionOrigins,
     private val chatMessageSender: ChatMessageSender,
     private val peerLeftChatRepository: PeerLeftChatRepository,
     private val prepareCoinageTransferUseCase: PrepareCoinageTransferUseCase,
@@ -142,19 +134,6 @@ class RealSendEnterAmountInteractor @Inject constructor(
                 )
             }
             .filterResultSuccessNotNull()
-    }
-
-    override suspend fun estimateFee(recipient: AccountId, value: BigDecimal): Result<Fee> {
-        val asset = asset()
-
-        return transfersTypeRegistry.typeFor(asset)
-            .calculateFee(
-                TransferArguments(
-                    recipient = recipient,
-                    amount = value.planksFromAmount(asset.precision),
-                    origin = freeTransactionOrigins.freeTxFromWalletOrSigned(asset.chainId)
-                )
-            )
     }
 
     context(diagnostics: StalenessReportCollector)

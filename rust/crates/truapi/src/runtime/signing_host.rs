@@ -26,10 +26,11 @@ use super::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::statement_allowance;
 use crate::{
-	BackgroundTask, chain::WatchedStorage, host_logic::session::SessionState,
-	runtime::auth_state::AuthStateMachine,
+	BackgroundTask,
+	chain::WatchedStorage,
+	host_logic::session::SessionState,
+	runtime::{auth_state::AuthStateMachine, membership::MembershipProver},
 };
-use ring_vrf::{ChainRingResolver, RingResolver};
 
 /// The network suffix the unit tests configure their signing host for. `dot`
 /// keeps the `peopl.dot` handles the RFC examples use meaningful; the
@@ -81,14 +82,14 @@ impl HostRole for SigningHost {
 impl SigningHost {
 	/// Build a locked signing host for the stack `services` runs.
 	pub fn new(services: Arc<RuntimeServices>) -> Arc<Self> {
-		let ring_resolver = ChainRingResolver::new(services.chain.clone());
+		let membership = MembershipProver::over_chain(&services.chain);
 		let chain_storage = Arc::new(services.chain.clone());
-		Self::with_chain_readers(services, ring_resolver, chain_storage)
+		Self::with_chain_readers(services, membership, chain_storage)
 	}
 
 	fn with_chain_readers(
 		services: Arc<RuntimeServices>,
-		ring_resolver: Arc<dyn RingResolver>,
+		membership: MembershipProver,
 		chain_storage: Arc<dyn WatchedStorage>,
 	) -> Arc<Self> {
 		let platform = services.platform.clone();
@@ -97,7 +98,7 @@ impl SigningHost {
 		let wallet = WalletAccountHolder::new(
 			services.clone(),
 			consent.clone(),
-			ring_resolver.clone(),
+			membership.clone(),
 			ring_vrf_registry.clone(),
 		);
 		let accounts = Arc::new(HostAccounts::new(
@@ -109,7 +110,7 @@ impl SigningHost {
 				WalletAccountHolder::GRANT_KEEPING,
 				wallet.session_state(),
 			)),
-			ring_resolver,
+			membership,
 			ring_vrf_registry,
 			consent.clone(),
 			#[cfg(feature = "test-host")]
@@ -140,10 +141,21 @@ impl SigningHost {
 		self.wallet.resource_controls().set_withheld_resources(tags);
 	}
 
+	/// A host over `services` whose ring proofs go through `membership`.
 	#[cfg(test)]
-	fn new_with_ring_resolver(
+	pub fn with_services_and_membership(
+		services: Arc<RuntimeServices>,
+		membership: MembershipProver,
+	) -> Arc<Self> {
+		let chain_storage = Arc::new(services.chain.clone());
+		Self::with_chain_readers(services, membership, chain_storage)
+	}
+
+	/// A host on the test stack whose ring proofs go through `membership`.
+	#[cfg(test)]
+	fn on_test_stack_with_membership(
 		platform: Arc<dyn Platform>,
-		ring_resolver: Arc<dyn RingResolver>,
+		membership: MembershipProver,
 	) -> Arc<Self> {
 		let services = RuntimeServices::new(
 			platform,
@@ -156,8 +168,7 @@ impl SigningHost {
 			crate::test_support::test_stack(TEST_NETWORK_SUFFIX, [0; 32], [0xbb; 32], [0xcc; 32]),
 			crate::Spawner::for_test(),
 		);
-		let chain_storage = Arc::new(services.chain.clone());
-		Self::with_chain_readers(services, ring_resolver, chain_storage)
+		Self::with_services_and_membership(services, membership)
 	}
 
 	/// Incoming SSO for this host's wallet, answered by its runtime.

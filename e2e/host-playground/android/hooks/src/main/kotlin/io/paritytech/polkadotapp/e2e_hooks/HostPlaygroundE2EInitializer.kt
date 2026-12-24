@@ -6,6 +6,7 @@ import android.webkit.WebView
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.AppInitializer
+import io.paritytech.polkadotapp.feature_app_update_api.domain.AppUpdatePromptService
 import io.paritytech.polkadotapp.feature_backup_impl.ManualMnemonicInteractor
 import io.paritytech.polkadotapp.feature_settings_api.data.storage.DockletAutoHideStorage
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.RecoverUsernameUseCase
@@ -23,16 +24,19 @@ private val STEP_TIMEOUT = 2.minutes
 /**
  * Opens WebViews to DevTools and, when the runner left `files/e2e-seed`, restores that account
  * through manual mnemonic recovery and reports the outcome as one logcat line under [TAG].
- * Every launch also keeps the docklet on screen, so UI flows can reach the tabs without racing its idle hide.
+ * Every launch also keeps the docklet on screen, so UI flows can reach the tabs without racing its idle hide,
+ * and switches the update prompt off, which this build's default build number would raise at every launch.
  */
 class HostPlaygroundE2EInitializer @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val manualMnemonicInteractor: ManualMnemonicInteractor,
     private val recoverUsername: RecoverUsernameUseCase,
     private val dockletAutoHide: DockletAutoHideStorage,
+    private val appUpdatePrompt: AppUpdatePromptService,
 ) : AppInitializer {
     context(scope: ComputationalScope)
     override fun initialize(): Result<Unit> = runCatching {
+        appUpdatePrompt.disable()
         WebView.setWebContentsDebuggingEnabled(true)
         dockletAutoHide.setEnabled(false)
 

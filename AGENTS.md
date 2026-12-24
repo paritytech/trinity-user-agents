@@ -20,8 +20,10 @@ rust/crates/
                          (placed chat, pinned Pocket card, Collectibles slot),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles or from one it imports by link, and reads the host build
-                         configs (`*.build.json`) that name a bundled one, its `chain` module
+                         bundles or from one it imports by link, reads the host build
+                         configs (`*.build.json`) that name a bundled one, and gives a native
+                         host's own features the stack's chains under the ids the apps
+                         keep, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,
@@ -41,9 +43,19 @@ rust/crates/
                          and receive cheques over the statement store; recovery reads the
                          seed's installations through `installation_registry` and scans
                          keys with the generic `gap_scan`, which coinage can reuse; its
+                         `installation` module holds the installation's id and whether it is
+                         the user's active one, which NFT recovery and purse calls wait for,
+                         and its `device_transfer` module exports and applies the core data a
+                         host carries to the user's next phone; its
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;
+                         its `membership` module finds the members-pallet ring that holds
+                         a ring-VRF key, in any collection on any chain, and proves through
+                         a `RingVrfSigner` that keeps the secret; its `personhood` module
+                         holds the People and LitePeople collections and the personhood
+                         prover over `membership`, which finds the collections a person
+                         can prove in with one wallet session's keys or fixed keys;
                          its `product_transactions` module keeps the durable transactions
                          products hand over through `Signing`, on Asset Hub and People,
                          signed and retried with a product account's key, or tracked as signed,

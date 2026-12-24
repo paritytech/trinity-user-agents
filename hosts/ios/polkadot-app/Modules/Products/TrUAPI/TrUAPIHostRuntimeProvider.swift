@@ -42,6 +42,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
+    private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
     private let logger: CoreEventLoggerProtocol
 
@@ -67,6 +68,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
+        launchServices: StackServices?,
         stackNotices: StackStatusReceiving,
         logger: CoreEventLoggerProtocol
     ) {
@@ -81,6 +83,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
+        self.launchServices = launchServices
         self.stackNotices = stackNotices
         self.logger = logger
     }
@@ -154,10 +157,13 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let secret = try entropyManager.fetchRootEntropy()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
-            secret: secret,
-            liteUsername: settingsManager.string(for: .username),
+            session: LocalSession(
+                secret: secret,
+                liteUsername: settingsManager.string(for: .username),
+                deviceEncryptionKey: handedOverKey
+            ),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            deviceEncryptionKey: handedOverKey
+            launchServices: launchServices
         )
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
@@ -228,14 +234,19 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 }
 
 extension TrUAPIHostRuntimeProvider {
+    struct LocalSession {
+        let secret: Data
+        let liteUsername: String?
+        let deviceEncryptionKey: Data?
+    }
+
     /// Assemble the immutable host-wide config. Every chain fact the core uses
     /// comes from the stack ``TrUAPIBundledStack`` bundles: the copy this build
     /// ships, or a newer one the core fetched and stored.
     static func makeRuntimeConfig(
-        secret: Data,
-        liteUsername: String?,
+        session: LocalSession,
         databaseDirectory: String,
-        deviceEncryptionKey: Data?
+        launchServices: StackServices?
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
         let version = bundle.appVersion.map { version in
@@ -249,9 +260,12 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
-            localSessionSecret: secret,
-            localSessionLiteUsername: liteUsername,
-            deviceEncryptionKey: deviceEncryptionKey
+            // The app does not report its installation status to the core yet. Any other status would block purse calls.
+            installationStatus: .active,
+            localSessionSecret: session.secret,
+            localSessionLiteUsername: session.liteUsername,
+            deviceEncryptionKey: session.deviceEncryptionKey,
+            launchServices: launchServices
         )
     }
 

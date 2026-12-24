@@ -7,7 +7,6 @@
 -keep class net.jpountz.xxhash.** { *; }
 
 -keep class io.paritytech.polkadotapp.chains.** { *; }
--keep class io.paritytech.polkadotapp.feature_xcm_impl.** { *; }
 -keep class io.paritytech.polkadotapp.feature_statement_store_impl.data.models.response.** { *; }
 
 -keep class io.novasama.substrate_sdk_android.** { *; }

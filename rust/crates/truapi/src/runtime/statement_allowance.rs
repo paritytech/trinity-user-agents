@@ -10,13 +10,10 @@ mod authorizers;
 pub mod collection;
 pub mod extension;
 pub mod extrinsic;
-mod key_hash;
+mod personhood_errors;
 pub mod pgas;
-pub mod proof;
 pub mod renewal;
-pub mod ring;
 pub mod rpc;
-mod signer;
 pub mod slot;
 #[cfg(test)]
 mod test_fixtures;
@@ -31,7 +28,6 @@ mod view;
 mod view_cache;
 
 pub use authorizers::{AsPgasExtension, AsResourcesExtension, ExtrinsicTarget, RingProof};
-pub use signer::{FixedPersonhoodSigner, PersonhoodSigner};
 pub use view::ViewFunctionError;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,12 +47,17 @@ use sp_crypto_hashing::twox_128;
 use thiserror::Error;
 use tracing::{debug, warn};
 
-use collection::PersonhoodCollection;
 use subxt::utils::H256;
 
-use crate::chain::ExtrinsicService;
+use crate::{
+	chain::ExtrinsicService,
+	runtime::{
+		key_hash::blake2_128_concat,
+		membership::{MembershipProofError, RingVrfSignerError},
+		personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver},
+	},
+};
 use extension::{Metadata, MetadataError};
-use ring::RingParams;
 use rpc::RpcClient;
 use slot::{SlotError, SlotSelection};
 
@@ -80,15 +81,16 @@ pub enum StatementAllowanceError {
 	/// Chain RPC returned a value with an unexpected shape.
 	#[error(transparent)]
 	ChainState(#[from] ChainStateError),
-	/// Ring lookup or ring storage decoding failed.
+	/// The person's ring could not be read, or does not hold the key.
 	#[error(transparent)]
-	Ring(#[from] ring::RingError),
+	Membership(MembershipProofError),
 	/// Slot context, alias, or free-slot selection failed.
 	#[error(transparent)]
 	Slot(#[from] slot::SlotError),
-	/// Ring-VRF proof construction failed.
+	/// The signer could not make the ring-VRF proof or alias. An ended
+	/// session is [`Self::Authority`] instead.
 	#[error(transparent)]
-	Proof(#[from] proof::ProofError),
+	Proof(RingVrfSignerError),
 	/// Asset Hub PGAS claim failed.
 	#[error(transparent)]
 	Pgas(#[from] pgas::PgasError),
@@ -424,7 +426,7 @@ struct RegistrationParams<'a> {
 	target: &'a [u8; 32],
 	period: u32,
 	network_suffix: &'a [u8],
-	ring: &'a RingParams,
+	membership: &'a PersonhoodMembership<'a>,
 	reuse_existing: bool,
 	// Reuse the caller's first scan; duplicate submissions still need a fresh scan.
 	preselected: Option<Preselected>,
@@ -454,16 +456,14 @@ pub struct LongTermStorageClaim<'a> {
 	pub metadata: &'a Metadata,
 	/// Where the claim extrinsic is built.
 	pub target_chain: ExtrinsicTarget<'a>,
-	/// Authorizes synchronous personhood operations for the selected wallet.
-	pub signer: &'a dyn PersonhoodSigner,
 	/// People suffix used for the product-scoped alias and proof.
 	pub network_suffix: &'a [u8],
 	/// Account whose Bulletin allowance is authorized.
 	pub target: &'a [u8; 32],
 	/// People long-term-storage period.
 	pub period: u32,
-	/// Ring the membership proof is built against.
-	pub ring: &'a RingParams,
+	/// The membership the claim proves.
+	pub membership: &'a PersonhoodMembership<'a>,
 }
 
 /// Bulletin authorization state for one account.
@@ -517,108 +517,14 @@ impl BulletinAllowanceInfo {
 	}
 }
 
-/// A fixed collection key supplied by standalone CLI operations.
-#[derive(Clone)]
-pub struct CollectionCandidate {
-	/// Collection to look for membership in.
-	pub collection: PersonhoodCollection,
-	/// Ring-VRF entropy for this collection.
-	pub entropy: [u8; 32],
-}
-
-// Pin all reads to one finalized block so the membership snapshot is consistent.
-async fn find_including_ring(
-	rpc: &RpcClient,
-	metadata: &Metadata,
-	collection: PersonhoodCollection,
-	signer: &dyn PersonhoodSigner,
-	lookback: u32,
-) -> Result<Option<RingParams>, StatementAllowanceError> {
-	let member = signer.member(collection)?;
-	let at = rpc.finalized_head().await?;
-	let exponent = ring::read_ring_exponent(rpc, metadata, collection, &at).await?;
-	let current = ring::read_current_ring_index_at(rpc, collection, &at).await?;
-	let oldest = current.saturating_sub(lookback);
-	for ring_index in (oldest..=current).rev() {
-		let members = ring::read_ring_members_at(rpc, collection, ring_index, &at).await?;
-		if members.contains(&member) {
-			return Ok(Some(RingParams {
-				collection,
-				members,
-				exponent,
-				ring_index,
-				block_hash: at,
-			}));
-		}
-	}
-	Ok(None)
-}
-
-/// Locate our including ring in each candidate collection, in the order given.
-///
-/// Membership in the ring is the availability test: a candidate whose member key
-/// no ring includes is dropped, so the result is exactly the set of collections
-/// this device can prove right now. A collection this chain does not run is
-/// skipped rather than raised, because a chain without full personhood is not a
-/// failure for a light-personhood device.
-pub async fn find_including_rings(
-	rpc: &RpcClient,
-	metadata: &Metadata,
-	signer: &dyn PersonhoodSigner,
-	collections: &[PersonhoodCollection],
-	lookback: u32,
-) -> Result<Vec<RingParams>, StatementAllowanceError> {
-	let mut memberships = Vec::new();
-	let mut first_error = None;
-	for &collection in collections {
-		match find_including_ring(rpc, metadata, collection, signer, lookback).await {
-			Ok(Some(ring)) => {
-				// A ring whose exponent has no proof domain cannot be proved
-				// against, so it must not enter the set: selecting it would fail
-				// after the collection was already chosen, with no fallback left.
-				if let Err(err) = proof::domain_for_ring_exponent(ring.exponent) {
-					warn!(%collection, %err, "unusable ring exponent; skipping collection");
-					continue;
-				}
-				memberships.push(ring);
-			},
-			Ok(None) => debug!(%collection, "no ring includes our member key"),
-			// One collection's failure must not take down the others. A device
-			// that can only prove light personhood should still get its
-			// allowance when the full-personhood storage is unreadable.
-			Err(err @ StatementAllowanceError::Authority(_)) => return Err(err),
-			Err(err) => {
-				warn!(%collection, %err, "could not resolve this collection");
-				if first_error.is_none() {
-					first_error = Some(err);
-				}
-			},
-		}
-	}
-	// Every candidate erroring is an outage, not an answer: reporting "not a
-	// member" there would let a caller conclude the person has no personhood.
-	match (memberships.is_empty(), first_error) {
-		(true, Some(err)) => Err(err),
-		_ => Ok(memberships),
-	}
-}
-
 async fn register_statement_account(
 	rpc: &RpcClient,
 	metadata: &Metadata,
 	target_chain: ExtrinsicTarget<'_>,
-	signer: &dyn PersonhoodSigner,
 	params: RegistrationParams<'_>,
 ) -> Result<RegistrationOutcome, StatementAllowanceError> {
-	let collection = params.ring.collection;
-	let revision = ring::read_ring_revision(
-		rpc,
-		metadata,
-		collection,
-		params.ring.ring_index,
-		&params.ring.block_hash,
-	)
-	.await?;
+	let membership = params.membership;
+	let (collection, signer) = (membership.collection(), membership.signer());
 	let mut skipped_duplicate_slots = Vec::new();
 	let mut preselected = params.preselected;
 	// One registration revokes at most one allowance. The duplicate-submit retry
@@ -695,9 +601,8 @@ async fn register_statement_account(
 		};
 
 		let context = slot::derive_slot_context(params.network_suffix, params.period, seq)?;
-		let alias =
-			slot::slot_alias(signer, collection, params.network_suffix, params.period, seq)?;
-		let proof = RingProof { signer, ring: params.ring, context, revision };
+		let alias = slot::slot_alias(signer, params.network_suffix, params.period, seq)?;
+		let proof = RingProof { membership, context };
 		let call = extrinsic::SetStatementStoreAccountCallArgs {
 			period: params.period,
 			seq,
@@ -727,7 +632,7 @@ async fn register_statement_account(
 				return Ok(RegistrationOutcome::Registered {
 					block_hash,
 					seq,
-					ring_index: params.ring.ring_index,
+					ring_index: membership.ring().ring_index,
 					collection,
 				});
 			},
@@ -781,7 +686,7 @@ pub struct CollectionScanParams<'a> {
 pub async fn scan_collections(
 	rpc: &RpcClient,
 	metadata: &Metadata,
-	signer: &dyn PersonhoodSigner,
+	personhood: &PersonhoodProver<'_>,
 	collections: &[PersonhoodCollection],
 	params: CollectionScanParams<'_>,
 ) -> Result<Vec<CollectionScan>, StatementAllowanceError> {
@@ -792,21 +697,9 @@ pub async fn scan_collections(
 		}
 		supported
 	});
+	let params = &params;
 	let selections = futures::future::join_all(supported.map(|collection| async move {
-		let selection = slot::scan_slot_excluding(
-			rpc,
-			metadata,
-			slot::SlotScan {
-				collection,
-				signer,
-				network_suffix: params.network_suffix,
-				period: params.period,
-				target: params.target,
-				excluded: &[],
-				reuse_existing: params.reuse_existing,
-			},
-		)
-		.await;
+		let selection = scan_collection(rpc, metadata, personhood, collection, params).await;
 		(collection, selection)
 	}))
 	.await;
@@ -825,6 +718,28 @@ pub async fn scan_collections(
 		}
 	}
 	Ok(scans)
+}
+
+/// The slot table of `collection` for `params`, read with the person's key
+/// in it.
+async fn scan_collection(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	personhood: &PersonhoodProver<'_>,
+	collection: PersonhoodCollection,
+	params: &CollectionScanParams<'_>,
+) -> Result<SlotSelection, StatementAllowanceError> {
+	let signer = personhood.signer(collection)?;
+	let scan = slot::SlotScan {
+		collection,
+		signer: signer.as_ref(),
+		network_suffix: params.network_suffix,
+		period: params.period,
+		target: params.target,
+		excluded: &[],
+		reuse_existing: params.reuse_existing,
+	};
+	slot::scan_slot_excluding(rpc, metadata, scan).await
 }
 
 /// The slot `target` already holds, according to `scans`.
@@ -882,9 +797,8 @@ pub async fn register_statement_account_pooled(
 	rpc: &RpcClient,
 	metadata: &Metadata,
 	target_chain: ExtrinsicTarget<'_>,
-	signer: &dyn PersonhoodSigner,
 	scans: &[CollectionScan],
-	memberships: &[RingParams],
+	memberships: &[PersonhoodMembership<'_>],
 	params: PooledRegistrationParams<'_>,
 ) -> Result<RegistrationOutcome, StatementAllowanceError> {
 	// Answered across every scanned collection before anything is submitted.
@@ -907,7 +821,7 @@ pub async fn register_statement_account_pooled(
 	let mut budget: u32 = 0;
 	let mut usable = 0;
 	for (index, membership) in memberships.iter().enumerate() {
-		let collection = membership.collection;
+		let collection = membership.collection();
 		let Some(scan) = scans.iter().find(|scan| scan.collection == collection) else {
 			continue;
 		};
@@ -948,7 +862,7 @@ pub async fn register_statement_account_pooled(
 			let chain_now = slot::read_chain_now_seconds(rpc).await?;
 			let mut oldest: Option<(usize, u32, u64)> = None;
 			for (index, occupied) in &full {
-				let protected = protected_in(memberships[*index].collection);
+				let protected = protected_in(memberships[*index].collection());
 				let Some(seq) = slot::replaceable_slot(
 					occupied,
 					params.target,
@@ -979,17 +893,16 @@ pub async fn register_statement_account_pooled(
 	};
 
 	let membership = &memberships[index];
-	let protected = protected_in(membership.collection);
+	let protected = protected_in(membership.collection());
 	register_statement_account(
 		rpc,
 		metadata,
 		target_chain,
-		signer,
 		RegistrationParams {
 			target: params.target,
 			period: params.period,
 			network_suffix: params.network_suffix,
-			ring: membership,
+			membership,
 			reuse_existing: params.reuse_existing,
 			preselected: Some(choice),
 			// A duplicate-submit retry rescans within this collection only. It
@@ -1060,7 +973,7 @@ fn statement_allowance_key(account: &[u8; 32]) -> Vec<u8> {
 }
 
 /// Claim long-term Bulletin storage authorization for `target`, proving
-/// membership in the already-located `ring`, at People-chain `period`.
+/// `membership`, at People-chain `period`.
 pub async fn claim_long_term_storage(
 	params: LongTermStorageClaim<'_>,
 ) -> Result<LongTermStorageOutcome, StatementAllowanceError> {
@@ -1068,22 +981,19 @@ pub async fn claim_long_term_storage(
 		rpc,
 		metadata,
 		target_chain,
-		signer,
 		network_suffix,
 		target,
 		period,
-		ring,
+		membership,
 	} = params;
-	let revision =
-		ring::read_ring_revision(rpc, metadata, ring.collection, ring.ring_index, &ring.block_hash)
-			.await?;
+	let (ring, signer) = (membership.ring(), membership.signer());
+	let revision = ring.revision;
 	let mut skipped_duplicate_counters = Vec::new();
 	loop {
 		let counter = slot::scan_long_term_storage_counter_excluding(
 			rpc,
 			metadata,
 			signer,
-			ring.collection,
 			network_suffix,
 			period,
 			&skipped_duplicate_counters,
@@ -1091,7 +1001,7 @@ pub async fn claim_long_term_storage(
 		.await?;
 
 		let context = slot::derive_long_term_storage_context(network_suffix, period, counter)?;
-		let proof = RingProof { signer, ring, context, revision };
+		let proof = RingProof { membership, context };
 		let call = extrinsic::ClaimLongTermStorageCallArgs { period, counter, account_id: *target };
 		let authorizer = AsResourcesExtension::long_term_storage(proof);
 		let extrinsic = target_chain
@@ -1228,7 +1138,7 @@ fn bulletin_authorization_key(target: &[u8; 32]) -> Vec<u8> {
 	[
 		twox_128(b"TransactionStorage").as_slice(),
 		twox_128(b"Authorizations").as_slice(),
-		&key_hash::blake2_128_concat(&scope),
+		&blake2_128_concat(&scope),
 	]
 	.concat()
 }

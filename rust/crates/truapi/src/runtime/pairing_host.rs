@@ -8,10 +8,10 @@ use std::sync::Arc;
 use super::{
 	HostAccounts, HostRole, HostSession, RemoteAccountHolder,
 	host_grants::{GrantBarrier, HostGrantStore},
+	membership::MembershipProver,
 	product_consent::ProductConsent,
 	ring_vrf_registry::RingVrfRegistryStore,
 	services::RuntimeServices,
-	signing_host::ring_vrf::ChainRingResolver,
 	sso_request_service::{PairedSessionOwner, SsoRequestService},
 };
 use crate::{
@@ -105,7 +105,7 @@ impl PairingHost {
 				services.spawner.clone(),
 			)),
 			grants,
-			ChainRingResolver::new(services.chain.clone()),
+			MembershipProver::over_chain(&services.chain),
 			ring_vrf_registry,
 			consent,
 			#[cfg(feature = "test-host")]

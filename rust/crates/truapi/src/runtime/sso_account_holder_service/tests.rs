@@ -72,11 +72,12 @@ mod honour {
 		host_logic::root_entropy::RootEntropy,
 		platform::{HonourNotice, HonourSheet},
 		runtime::{
-			LocalActivation,
+			LocalActivation, SigningHost,
+			membership::MembersChain,
 			sso_service::Dispatch,
-			tests::{ENTROPY, signing_runtime_on_asset_hub},
+			tests::{ENTROPY, services_on_asset_hub},
 		},
-		test_support::{StubPlatform, UNSERVED_GENESIS, people_chain_with_empty_ring},
+		test_support::{PEOPLE_METADATA, StubPlatform, UNSERVED_GENESIS, people_chain},
 	};
 
 	/// The phone casts a paired host's vote, so the user must see the sheet
@@ -85,11 +86,15 @@ mod honour {
 	#[test]
 	fn paired_product_vote_notice() {
 		let platform = Arc::new(StubPlatform {
-			rpc_method_responses: people_chain_with_empty_ring(),
+			rpc_method_responses: people_chain(PEOPLE_METADATA),
 			..Default::default()
 		});
-		let (services, authority) =
-			signing_runtime_on_asset_hub(platform.clone(), UNSERVED_GENESIS);
+		// No People ring holds the user's key.
+		let services = services_on_asset_hub(platform.clone(), UNSERVED_GENESIS);
+		let authority = SigningHost::with_services_and_membership(
+			services.clone(),
+			MembersChain::empty().prover(),
+		);
 		let (_dir, db) = crate::store::open_temporary_core_db();
 		let engine = crate::durable::engine_on(db, crate::durable::DurableRegistry::new());
 		assert!(services.install_durable_engine(engine));

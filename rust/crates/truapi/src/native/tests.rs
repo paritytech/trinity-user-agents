@@ -1,26 +1,29 @@
 use super::*;
 use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
 	path::Path,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
 
 use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
+	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
+	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
 	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
-	StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
+use trinity_stack::{Descriptor, Pointer};
 use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
+	installation::{InstallationStatus},
+	reported_value::ReportedValue,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
@@ -720,6 +723,11 @@ impl NativeChatCallbacks for EventCallbacks {
 	}
 }
 
+/// The status of a phone that is the user's active installation.
+fn active_installation() -> Arc<ReportedValue<InstallationStatus>> {
+	Arc::new(ReportedValue::new(InstallationStatus::Active))
+}
+
 pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPlatform) {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let events = Arc::new(NativeEventBus::default());
@@ -728,6 +736,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 		core_storage: callbacks.core_storage(),
 		events: events.clone(),
 		storage_events: events.clone(),
+		installation_status: active_installation(),
 	};
 	(callbacks, events, platform)
 }
@@ -796,9 +805,11 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		// Every runtime opens its own database; the directory is left for the
 		// OS to clean so the fixture can stay a plain value.
 		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
+		installation_status: InstallationStatus::Active,
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
+		launch_services: None,
 	}
 }
 
@@ -818,7 +829,11 @@ pub fn native_bundled_stack(
 	reserved_values: serde_json::Value,
 ) -> crate::native::BundledStack {
 	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	let config = crate::test_support::test_build_config(&link, reserved_values);
+	let config = crate::test_support::test_build_config(
+		&link,
+		reserved_values,
+		&crate::stack::AppIds::default(),
+	);
 	crate::native::BundledStack { config, descriptor }
 }
 
@@ -2605,6 +2620,189 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
+/// A host keeps a chain's data under the id it reads by role, before it reads
+/// its launch services, so that id is the one the launch services give the
+/// chain: the build config's for a role the config lists, and one with the
+/// stack's id in it for a role it does not.
+#[test]
+fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
+	let mut descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.invalid/ipfs/"] },
+	]);
+	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
+	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
+	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
+	let stack = BundledStack {
+		config: crate::test_support::test_build_config(
+			&link,
+			serde_json::json!({ "allowed": false }),
+			&app_ids,
+		),
+		descriptor: signed,
+	};
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let launched = stack
+		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
+		.expect("the bundled stack gives launch services")
+		.chains;
+
+	let by_role: Vec<(String, String)> = launched
+		.iter()
+		.map(|chain| {
+			let role: truapi::latest::ChainIdentifier =
+				chain.role.parse().expect("the test stack's roles are chain identifiers");
+			let chain_id = stack.chain_id(role).expect("the build config parses");
+			(chain.role.clone(), chain_id)
+		})
+		.collect();
+	let launched_ids: Vec<(String, String)> =
+		launched.into_iter().map(|chain| (chain.role, chain.chain_id)).collect();
+	assert_eq!(by_role, launched_ids);
+}
+
+/// The app's own features start before its runtime and must use the stack it
+/// will run. After a wipe the runtime starts from the stored copy, so the app
+/// must too, or it would call the old DUB while the core runs the new chains.
+/// Gaps still come from the bundled copy, and a database that does not open
+/// or a host without a database directory gets the bundled services so the
+/// app can start. A second runtime in the same process that starts from a copy
+/// with other services asks for a restart. Every copy keeps the build config's
+/// chain ids, or the app would be told to restart on every launch.
+#[test]
+fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut bundled =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	bundled["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.bundled.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.bundled.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.bundled.invalid/ipfs/"] },
+	]);
+	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
+	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
+	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
+	let config = HostRuntimeConfig {
+		stack: BundledStack {
+			config: crate::test_support::test_build_config(
+				&link,
+				serde_json::json!({ "allowed": false }),
+				&app_ids,
+			),
+			descriptor: signed_bundled,
+		},
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let mut wiped = crate::test_support::published_test_descriptor(
+		2,
+		"second",
+		crate::test_support::TEST_STACK_WIPED_PEOPLE,
+	);
+	wiped["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.wiped.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.wiped.invalid/"] },
+	]);
+	let (told, statuses) = mpsc::channel();
+	let published = PublishedStack {
+		document: crate::test_support::sign_test_descriptor(&wiped).1,
+		statuses: told,
+	};
+	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let launch_services = |directory: Option<&str>| {
+		config
+			.stack
+			.launch_services(directory.map(str::to_owned))
+			.expect("the bundled stack opens")
+	};
+	let before_any_runtime = launch_services(Some(&config.database_directory));
+	let first = build_runtime(config.clone()).expect("host runtime config should be valid");
+	assert!(
+		first.set_stack_callbacks(Arc::new(published)),
+		"a fresh runtime has no stack callbacks yet, so this install is the first"
+	);
+	std::iter::repeat_with(|| {
+		statuses
+			.recv_timeout(std::time::Duration::from_secs(10))
+			.expect("the host is told the stack's status")
+	})
+	.find(|status| status.restart_required)
+	.expect("the fetched copy waits for the next start");
+	drop(first);
+
+	let after_the_fetch = launch_services(Some(&config.database_directory));
+	let without_a_database = launch_services(Some(&not_a_directory.path().to_string_lossy()));
+	let without_a_directory = launch_services(None);
+	let next_runtime_keeping = |launch_services: &StackServices| {
+		let runtime = build_runtime(HostRuntimeConfig {
+			launch_services: Some(launch_services.clone()),
+			..config.clone()
+		})
+		.expect("host runtime config should be valid");
+		let status = runtime.stack_status();
+		(status.generation, status.restart_required)
+	};
+	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
+	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
+
+	let chains_of = |descriptor: &serde_json::Value| {
+		let (link, _) = crate::test_support::sign_test_descriptor(descriptor);
+		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
+		let descriptor: Descriptor =
+			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, app_ids.chains())
+	};
+	let bundled_services = StackServices {
+		chains: chains_of(&bundled),
+		hop_nodes: Vec::new(),
+		dub: "https://dub.bundled.invalid/".to_owned(),
+		turn: "https://turn.bundled.invalid/".to_owned(),
+		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
+		dotns_content_resolver: [0xb2; 20],
+		dotns_registry: None,
+		account_data_store: None,
+		coinage_instance: 3,
+	};
+	assert_eq!(
+		(
+			before_any_runtime,
+			after_the_fetch,
+			without_a_database,
+			without_a_directory,
+			keeping_the_services_from_before,
+			keeping_the_services_read_again,
+		),
+		(
+			bundled_services.clone(),
+			StackServices {
+				chains: chains_of(&wiped),
+				dub: "https://dub.wiped.invalid/".to_owned(),
+				turn: "https://turn.wiped.invalid/".to_owned(),
+				..bundled_services.clone()
+			},
+			bundled_services.clone(),
+			bundled_services,
+			("second".to_owned(), true),
+			("second".to_owned(), false),
+		)
+	);
+}
+
 /// A record the database refuses must not send the host into a restart: the
 /// next runtime would read the old copy and be told to restart again. The
 /// status says why the copy waits instead.
@@ -2690,6 +2888,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
+					&crate::stack::AppIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 			},
@@ -3758,6 +3957,7 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 				callbacks,
 				events: Arc::default(),
 				storage_events: Arc::default(),
+				installation_status: active_installation(),
 			};
 			let review = UserConfirmationReview::IdentityDisclosure(
 				crate::platform::IdentityDisclosureReview {

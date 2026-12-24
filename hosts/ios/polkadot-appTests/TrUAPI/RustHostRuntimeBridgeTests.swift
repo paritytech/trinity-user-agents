@@ -162,6 +162,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
             coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),
+            launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
             logger: Logger.shared
         )
@@ -175,10 +176,9 @@ struct TrUAPIHostRuntimeProviderConfigTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = CoreRemoteConfigStore.open(storage: nil)
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
-            secret: Data(repeating: 7, count: 32),
-            liteUsername: nil,
+            session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
             databaseDirectory: directory.path,
-            deviceEncryptionKey: nil
+            launchServices: nil
         )
 
         func start() throws -> TrUAPIHostRuntime {

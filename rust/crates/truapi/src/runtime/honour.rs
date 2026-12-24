@@ -8,8 +8,6 @@
 
 mod chain;
 mod ledger;
-#[cfg(test)]
-mod live;
 mod plan;
 mod subject;
 
@@ -20,3 +18,6 @@ pub use chain::{
 pub use ledger::{HonourLedger, HonourRecord, RegisterError, with_honour};
 pub use plan::{Reservation, UserPoints};
 pub use subject::subject_id;
+
+#[cfg(test)]
+mod tests;

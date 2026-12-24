@@ -15,8 +15,6 @@ import io.paritytech.polkadotapp.common.presentation.tabbar.BottomNavHeightProvi
 import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.ChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.LocalChatMessageTimeFormatter
-import io.paritytech.polkadotapp.feature_prices_api.presentation.formatter.FiatFormatter
-import io.paritytech.polkadotapp.feature_prices_api.presentation.formatter.LocalFiatFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.LocalTokenAmountFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.TokenAmountFormatter
 import javax.inject.Inject
@@ -35,9 +33,6 @@ class MainFragment : BaseComposeFragment<MainViewModel>() {
     lateinit var tokenAmountFormatter: TokenAmountFormatter
 
     @Inject
-    lateinit var fiatFormatter: FiatFormatter
-
-    @Inject
     lateinit var bottomNavHeightProvider: BottomNavHeightProvider
 
     @Composable
@@ -45,8 +40,7 @@ class MainFragment : BaseComposeFragment<MainViewModel>() {
         CompositionLocalProvider(
             LocalChatMessageTimeFormatter provides chatMessageTimeFormatter,
             LocalTimeFormatter provides timeFormatter,
-            LocalTokenAmountFormatter provides tokenAmountFormatter,
-            LocalFiatFormatter provides fiatFormatter
+            LocalTokenAmountFormatter provides tokenAmountFormatter
         ) {
             val bottomNavHeight by bottomNavHeightProvider.heightDp.collectAsStateWithLifecycle()
             CompositionLocalProvider(

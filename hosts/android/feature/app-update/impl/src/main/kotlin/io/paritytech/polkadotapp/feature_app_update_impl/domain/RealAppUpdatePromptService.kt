@@ -22,6 +22,7 @@ class RealAppUpdatePromptService @Inject constructor(
 
     // Held for the process rather than the screen, so "Later" lasts until the app is next launched.
     private val dismissedLatestBuild = MutableStateFlow<Long?>(null)
+    private val disabled = MutableStateFlow(false)
 
     override fun observe(): Flow<AppUpdatePrompt> = combine(
         remoteConfigService.observeLong(CoreRemoteConfig.APP_UPDATE_MINIMUM_BUILD_ANDROID),
@@ -35,9 +36,13 @@ class RealAppUpdatePromptService @Inject constructor(
             installedBuild < latestBuild && latestBuild != dismissedBuild -> AppUpdatePrompt.Recommended(latestBuild, webLink)
             else -> AppUpdatePrompt.None
         }
-    }
+    }.combine(disabled) { prompt, isDisabled -> if (isDisabled) AppUpdatePrompt.None else prompt }
 
     override fun dismissRecommended(latestBuild: Long) {
         dismissedLatestBuild.value = latestBuild
+    }
+
+    override fun disable() {
+        disabled.value = true
     }
 }

@@ -98,8 +98,8 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 as a `BundledStack` of two byte arrays, each a file the build ships as is:
 
 - `config` is the build config, a `*.build.json` file. It names the stack's
-  link and the build's policy on reserved values, and the core reads both from
-  it. `BuildConfig` in
+  link, the build's policy on reserved values and the ids the app keeps the
+  stack's chains under, and the core reads them from it. `BuildConfig` in
   [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format, and `truapi-host stack verify --config` checks a config against its
   descriptor before a build ships them.
@@ -114,6 +114,27 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:remoteConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
+active phone can use NFT purses. Pass the status the app last saved, or `.unknown` if it saved none. Report each change with
+`notifyInstallationStatusChanged(status:)`:
+
+| Status | When the app reports it | What the core does |
+| --- | --- | --- |
+| `.unknown` | It has not read which phone is active yet. | Product purse calls wait. |
+| `.active` | This phone is the active one. | Runs NFT recovery, then serves purse calls. |
+| `.handingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
+| `.inactive(active:)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
+
+Create the runtime before the app makes this phone the active one. A runtime that starts as `.inactive` saves the need for that
+scan before its constructor returns.
+
+In a device transfer, the old phone first reports `.handingOver`. It then calls `exportDeviceTransferData(key:)` once for each
+kind of core data. The new phone passes what it receives to `applyDeviceTransferData(batch:)` before it becomes the active one.
+The app may split a batch into several messages. Each purse must arrive before or together with its cheques. Applying a
+batch twice changes nothing.
+
+`nftMovesInFlight()` counts the NFT moves that a transfer does not carry. Warn the user about them before it starts.
+
 Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
 descriptor the stack's operator publishes. The runtime fetches the descriptor
 again on the core's schedule and whenever the app returns to the foreground.
@@ -122,6 +143,15 @@ the status changes. A `StackNoticeTracker` made for users or testers turns each
 status into what the app's stack banner shows. Without a bridge, the runtime
 keeps the copy it started from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
+Before building the runtime, read the chains, services and contracts the app's
+own features use, such as the stack's chains, the DUB and the dotNS contracts,
+with `BundledStack.launchServices(databaseDirectory:)`, and pass them to each
+runtime as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
+`staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
+`BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
+[host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
 
 `CoreRemoteConfigStore.open(storage:)` creates an in-memory store before runtime
 startup. Pass the host's `HostCoreStorage` in builds with a debug menu.
@@ -787,7 +817,8 @@ let runtimeConfig = HostRuntimeConfig(
         config: try Data(contentsOf: configURL),
         descriptor: try Data(contentsOf: descriptorURL)
     ),
-    databaseDirectory: coreDatabaseDirectory.path
+    databaseDirectory: coreDatabaseDirectory.path,
+    installationStatus: savedInstallationStatus
 )
 let remoteConfig = CoreRemoteConfigStore.open(storage: nil)
 let runtime = try TrUAPIHostRuntime(

@@ -18,10 +18,7 @@ use crate::{
 	chain::{DecodableAtBlock, HashAndNumber, RawStorageChanges},
 	host_logic::{dotns_gateway::account_names_key, session::SessionInfo},
 	platform::AuthState,
-	runtime::{
-		signing_host::{local_activation::LOOKUP_RETRY_DELAY, ring_vrf::ChainRingResolver},
-		tests::services_on_asset_hub,
-	},
+	runtime::{signing_host::local_activation::LOOKUP_RETRY_DELAY, tests::services_on_asset_hub},
 	session_usernames::SessionUsernames,
 	test_support::{
 		AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
@@ -77,8 +74,8 @@ impl Fixture {
 		let storage = Arc::new(AnnouncingWatchedStorage::new(announcements));
 		let timer = storage.timer.clone();
 		let services = services_on_asset_hub(platform.clone(), [0xcc; 32]);
-		let ring_resolver = ChainRingResolver::new(services.chain.clone());
-		let authority = SigningHost::with_chain_readers(services, ring_resolver, storage);
+		let membership = MembershipProver::over_chain(&services.chain);
+		let authority = SigningHost::with_chain_readers(services, membership, storage);
 		Self { asset_hub, platform, authority, watches, timer }
 	}
 

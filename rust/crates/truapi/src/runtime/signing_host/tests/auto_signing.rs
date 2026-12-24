@@ -187,10 +187,9 @@ fn a_relayed_vrf_signature_cannot_reuse_a_local_auto_signing_grant() {
 /// A signing host on which `myapp.dot` keeps its AutoSigning key, registered in
 /// a ring of that key alone.
 ///
-/// The host's resolver holds the first ring resolution until
-/// `resolution_gate`, when given, is released.
+/// The host reads no ring until `ring_read_gate`, when given, is released.
 fn kept_key_in_its_own_ring(
-	resolution_gate: Option<futures::channel::oneshot::Receiver<()>>,
+	ring_read_gate: Option<futures::channel::oneshot::Receiver<()>>,
 ) -> Arc<SigningHost> {
 	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
 	let entropy = RootEntropy::new(ENTROPY)
@@ -200,21 +199,10 @@ fn kept_key_in_its_own_ring(
 		.expect("verifiable is linked")
 		.member(&entropy)
 		.unwrap();
-	let resolver = Arc::new(StubRingResolver {
-		validation_gate: Default::default(),
-		resolution_gate: Arc::new(std::sync::Mutex::new(resolution_gate)),
-		collection: *b"pop:polkadot.network/people     ",
-		ring: ResolvedRing {
-			selected: MemberCandidate { member },
-			ring_index: 7,
-			ring_revision: 11,
-			domain_size: crate::runtime::vrf::DOMAIN_2E11,
-			members: vec![member],
-		},
-	});
+	let membership = gated_membership(&chain_with_member_ring(member), ring_read_gate);
 	let platform =
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
-	let (services, activation) = signing_runtime_with_ring_resolver(platform, resolver);
+	let (services, activation) = signing_runtime_with_membership(platform, membership);
 	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	grant_auto_signing(&product_runtime(services, activation.clone()));
@@ -274,7 +262,7 @@ fn a_kept_key_proves_with_its_own_alias() {
 		v01::ContextualAlias { context, alias: vrf.alias(&entropy, &context).unwrap().to_vec() };
 	assert_eq!(
 		(proof.contextual_alias, proof.ring_index, proof.ring_revision, proof.proof.is_empty()),
-		(alias, 7, 11, false)
+		(alias, RING_INDEX, RING_REVISION, false)
 	);
 }
 

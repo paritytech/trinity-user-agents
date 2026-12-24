@@ -92,7 +92,7 @@ async fn runtime(network: &Stack, state: &Path) -> Result<HostRuntime<SigningHos
 	);
 	runtime.set_remote_config(crate::cli_remote_config());
 	runtime.set_core_db(db);
-	runtime.start_core_services();
+	runtime.start_core_services().await;
 	Ok(runtime)
 }
 

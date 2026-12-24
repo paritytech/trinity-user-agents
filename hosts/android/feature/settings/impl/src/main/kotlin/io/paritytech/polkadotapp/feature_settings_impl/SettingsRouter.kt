@@ -9,7 +9,6 @@ interface SettingsRouter : ReturnableRouter {
     fun openMnemonic()
     fun openConfirmMnemonic(payload: ConfirmMnemonicPayload)
     fun openDebugMenu()
-    fun openCurrency()
     fun openProductSettings()
     fun openBlockedUsers()
     fun openLinkedDevices()

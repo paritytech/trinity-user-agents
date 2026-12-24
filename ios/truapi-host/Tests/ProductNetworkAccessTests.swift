@@ -284,7 +284,8 @@ private struct NetworkTestProduct {
             let runtime = try TrUAPIHostRuntime(
                 bridge: bridge,
                 runtimeConfig: HostRuntimeConfig(
-                    hostName: "network-tests", stack: previewnetStack(), databaseDirectory: temporaryDatabaseDirectory()
+                    hostName: "network-tests", stack: previewnetStack(),
+                    databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
                 ),
                 remoteConfig: CoreRemoteConfigStore.open(storage: nil),
                 workerEngine: NoWorkers()

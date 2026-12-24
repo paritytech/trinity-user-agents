@@ -33,6 +33,7 @@ import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
@@ -70,6 +71,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             hostName = "Media permission test",
             stack = TrUAPIStack.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
+            installationStatus = InstallationStatus.Active,
         )
         val remoteConfig = CoreRemoteConfigStore.open(storage = null)
         TrUAPIHostRuntime(bridge, config, remoteConfig, NoWorkers).use { runtime ->

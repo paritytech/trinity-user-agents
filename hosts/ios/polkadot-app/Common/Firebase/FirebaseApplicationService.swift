@@ -4,7 +4,6 @@ import FirebaseInstallations
 import FirebaseRemoteConfig
 import Combine
 import ChainRegistry
-import Revive
 import TrUAPIHost
 
 protocol RemoteConfigDelegate: AnyObject {
@@ -115,12 +114,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     func syncedAppConfig() -> RemoteAppConfig {
         RemoteAppConfig(
-            identityBackendUrl: url(for: .identityBackendUrl),
-            ipfsGatewayUrl: url(for: .ipfsGatewayUrl),
-            dotNsResolver: dotNsResolverAddress(),
-            dotNsNameRegistry: dotNsNameRegistryAddress(),
-            coinageInstanceId: coinageInstanceId(),
-            accountDataStoreContract: accountDataStoreContractAddress(),
+            hasChains: !coreRemoteConfig.text(.chainsV2).isEmpty,
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
@@ -232,18 +226,6 @@ private extension FirebaseApplicationService {
         return URL(string: value)
     }
 
-    /// An unusable address stalls registration just like a missing one; only the log tells them apart.
-    func accountDataStoreContractAddress() -> EvmAddress? {
-        let config: AccountDataStoreConfigPayload? = payload(for: .accountDataStoreConfig)
-        guard let hex = config?.contractAddress, !hex.isEmpty else { return nil }
-
-        guard let address = try? EvmAddressFormat.validate(Data(hexString: hex)) else {
-            logger.error("Remote config carries an unusable AccountDataStore contract address: \(hex)")
-            return nil
-        }
-        return address
-    }
-
     func paymentAssetConfig() -> PaymentAssetConfig? {
         let config: PaymentAssetConfig.Payload? = payload(for: .paymentAssetConfig)
         return config.flatMap(PaymentAssetConfig.init(payload:))
@@ -262,24 +244,6 @@ private extension FirebaseApplicationService {
     /// activated on an earlier launch, and again after each activation.
     func forwardRemoteValues() {
         coreRemoteConfig.forwardRemoteValues(remoteConfig.stringValue(forKey:))
-    }
-
-    func dotNsResolverAddress() -> String? {
-        let config: DotNsConfigPayload? = payload(for: .dotNsConfig)
-        return config?.resolverContractAddress
-    }
-
-    func dotNsNameRegistryAddress() -> String? {
-        // Empty counts as absent: payloads published before manifest support carry no name
-        // registry, and an empty address would read as a configured one.
-        let config: DotNsConfigPayload? = payload(for: .dotNsConfig)
-        guard let address = config?.registryContractAddress, !address.isEmpty else { return nil }
-        return address
-    }
-
-    func coinageInstanceId() -> UInt32? {
-        guard let value = nonEmptyString(for: .coinageInstanceId) else { return nil }
-        return UInt32(value)
     }
 }
 

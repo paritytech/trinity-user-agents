@@ -1073,8 +1073,9 @@ script passes it for each stack with a `stacks/light-specs/<name>.json`, which
 the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
-A host build config names the one stack a build runs and the build's policy on
-reserved values, and sits next to that stack's descriptor copy. `stacks/` holds
+A host build config names the one stack a build runs, the build's policy on
+reserved values and the ids the build's apps keep the stack's chains under,
+and sits next to that stack's descriptor copy. `stacks/` holds
 Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
 
 ```json
@@ -1082,13 +1083,15 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
   "$v": 1,
   "name": "paseo-next-v2",
   "link": "polkadotapp://stack?key=0x…&url=…",
-  "reservedValues": { "allowed": false }
+  "reservedValues": { "allowed": false },
+  "chainIds": { "People": "nightly-people" }
 }
 ```
 
 `name` is the copy's file name without `.json`, and `reservedValues` takes the
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
-`extraGenesisHashes` and `extraTlds`. `truapi-host stack verify --config
+`extraGenesisHashes` and `extraTlds`. The optional `chainIds` maps a chain's
+role to the id the build's apps keep that chain under. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.
@@ -1103,10 +1106,11 @@ General (v5) `Resources.set_statement_store_account` extrinsic for each account
 that submits statements — its RFC-0028 `peopl.<tld>` identity account and the
 pairing host's per-pairing device key. The shared native implementation lives in
 `truapi/src/runtime/statement_allowance/` (metadata-driven
-signed-extension encoding, ring fetch, slot scan, ring-VRF proof, extrinsic
-assembly, submit). The signing account must be an attested member of at least
-one personhood collection, and may sit in an old ring, so the signing host scans
-back from the current ring index (slow, one-time per pairing).
+signed-extension encoding, slot scan, extrinsic assembly, submit), and the ring
+lookup and ring-VRF proof live in `truapi/src/runtime/personhood/` over
+`truapi/src/runtime/membership/`. The signing account must be an attested
+member of at least one personhood collection; the signing host finds its ring
+through `Members.Members`.
 
 Each collection is a separate alias space with its own budget, so a signer with
 full personhood has the slots returned by
@@ -1126,12 +1130,12 @@ and `alloc-check --submit` may replace, and then take the globally oldest
 replaceable slot across all collections. Allocation on behalf of a connecting
 product may not: it reports the period as exhausted, because every entry in the
 table is one of this wallet's own products and reclaiming space belongs to the
-renewal pass. `alloc-check` prints both collections' member keys, ring indices and
-slot tables. Auto-managed accounts are stored in each session's `accounts.json`
-under its stack's directory in `<base-path>/v2`, the default session's in
-`<network>/signing-host`; mnemonics are plaintext local test secrets and the
-file is written with `0600` permissions on Unix. `alloc-check` verifies
-membership and can submit a test registration.
+renewal pass. `alloc-check` prints both collections' member keys, the ring that
+holds each key, and the slot tables. Auto-managed accounts are stored in each
+session's `accounts.json` under its stack's directory in `<base-path>/v2`, the
+default session's in `<network>/signing-host`; mnemonics are plaintext local
+test secrets and the file is written with `0600` permissions on Unix.
+`alloc-check` verifies membership and can submit a test registration.
 
 When a managed session has saved pairings, Statement Store exhaustion does not
 mark its signer as exhausted or rotate to another identity. If there is no slot
@@ -1154,7 +1158,7 @@ truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 HOST_CLI_SIGNER_MNEMONIC="spin battle …" truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 
 # Inspect on-chain statement-store allowance for a mnemonic:
-truapi-host alloc-check --mnemonic "spin battle …" --lookback 100
+truapi-host alloc-check --mnemonic "spin battle …"
 ```
 
 Every command takes the global `--network`: `paseo-next-v2` (default), `previewnet`, or

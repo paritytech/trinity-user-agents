@@ -31,8 +31,6 @@ fn every_key_reads_its_fallback_under_its_remote_config_name() {
 		("chains", text("")),
 		("app_sharing_url", text("")),
 		("latest_ios_version", text("")),
-		("cross_chain_transfers", text("")),
-		("xcm_general_config", text("")),
 		("identity_backend_url", text("")),
 		("ipfs_gateway_url", text("")),
 		("coinage_instance_id", text("")),

@@ -27,7 +27,8 @@ public final class MaterialsFace {
     private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
     @ObservationIgnored private var resolution: (any MaterialsResolutionProtocol)?
-    @ObservationIgnored private var shownTree: RendererNode?
+    /// The tree this face follows, or nil while it follows none.
+    @ObservationIgnored public private(set) var shownTree: RendererNode?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []

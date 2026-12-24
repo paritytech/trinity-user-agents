@@ -21,7 +21,12 @@ pub const DOMAIN_2E12: u32 = 1 << 12;
 pub const DOMAIN_2E16: u32 = 1 << 16;
 
 /// Ring-VRF operations, from [`load`].
+#[derive(Clone, Copy)]
 pub struct Vrf(());
+
+/// A member's public ring-VRF key, as a ring lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingVrfPublicKey(pub [u8; 32]);
 
 /// Ring-VRF operations, which native builds link in.
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,12 +70,13 @@ impl Vrf {
 		&self,
 		entropy: &[u8; 32],
 		domain: u32,
-		member: &[u8; 32],
-		members: &[[u8; 32]],
+		member: &RingVrfPublicKey,
+		members: &[RingVrfPublicKey],
 		context: &[u8],
 		message: &[u8],
 	) -> Result<(Vec<u8>, [u8; 32]), RingVrfError> {
-		answer(&module::prove(entropy, domain, member, &members.concat(), context, message))
+		let members = concatenated_keys(members);
+		answer(&module::prove(entropy, domain, &member.0, &members, context, message))
 	}
 
 	/// Like [`Self::prove`], but one proof covers every context of
@@ -80,20 +86,26 @@ impl Vrf {
 		&self,
 		entropy: &[u8; 32],
 		domain: u32,
-		member: &[u8; 32],
-		members: &[[u8; 32]],
+		member: &RingVrfPublicKey,
+		members: &[RingVrfPublicKey],
 		contexts: &[[u8; 32]],
 		message: &[u8],
 	) -> Result<(Vec<u8>, Vec<[u8; 32]>), RingVrfError> {
+		let members = concatenated_keys(members);
 		answer(&module::prove_multi_context(
 			entropy,
 			domain,
-			member,
-			&members.concat(),
+			&member.0,
+			&members,
 			&contexts.concat(),
 			message,
 		))
 	}
+}
+
+/// The keys of a ring, one after another, as `truapi-verifiable` takes them.
+fn concatenated_keys(members: &[RingVrfPublicKey]) -> Vec<u8> {
+	members.iter().flat_map(|key| key.0).collect()
 }
 
 /// A `truapi-verifiable` answer: `Result<T, String>`, SCALE-encoded.

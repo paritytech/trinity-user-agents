@@ -2,6 +2,7 @@
 //! [`WalletAccountHolder::submit_honour`] and
 //! [`WalletAccountHolder::read_honour_status`].
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodProofError};
 use core::time::Duration;
 
 use tracing::warn;
@@ -9,7 +10,7 @@ use truapi::latest::{HonourAction, HonourSubject, HostHonourStatusSubscribeItem}
 
 use super::WalletAccountHolder;
 use crate::{
-	chain::ExtrinsicBuildError,
+	chain::{ExtrinsicBuildError, StorageWatchError},
 	chain_runtime::RuntimeFailureKind,
 	host_internal::sso_messages::{HonourError, HonourOperation},
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
@@ -21,10 +22,8 @@ use crate::{
 			HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, HonourRuntime,
 			RegisterError, UserPoints, point_context, subject_context, subject_id,
 		},
-		statement_allowance::{
-			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
-			find_including_rings, ring, rpc::RpcError,
-		},
+		membership::{MembersReadError, MembershipProofError},
+		statement_allowance::{StatementAllowanceError, rpc::RpcError},
 	},
 };
 
@@ -45,9 +44,41 @@ impl From<StatementAllowanceError> for HonourError {
 			{
 				Self::Unreachable
 			},
+			StatementAllowanceError::Membership(MembershipProofError::Read(error)) => {
+				people_read_failure(error)
+			},
 			StatementAllowanceError::Authority(error) => error.into(),
 			error => Self::HostFailure { reason: error.to_string() },
 		}
+	}
+}
+
+/// What the product learns when the People members pallet could not be
+/// read: that the chain is out of reach, or a reason that names no storage
+/// key, since a key there holds the person's member key.
+fn people_read_failure(error: MembersReadError) -> HonourError {
+	match error {
+		MembersReadError::Chain(StorageWatchError::Chain(failure))
+			if failure.kind() == RuntimeFailureKind::Unavailable =>
+		{
+			HonourError::Unreachable
+		},
+		MembersReadError::PalletMissing { .. } |
+		MembersReadError::RingNotFound { .. } |
+		MembersReadError::IncompleteRing { .. } |
+		MembersReadError::Chain(_) => {
+			HonourError::HostFailure { reason: PEOPLE_MEMBERS_UNREADABLE.to_owned() }
+		},
+	}
+}
+
+/// The reason a product receives when the People members pallet could not be
+/// read while the chain was reachable.
+const PEOPLE_MEMBERS_UNREADABLE: &str = "the People chain's members pallet could not be read";
+
+impl From<PersonhoodProofError> for HonourError {
+	fn from(error: PersonhoodProofError) -> Self {
+		StatementAllowanceError::from(error).into()
 	}
 }
 
@@ -95,8 +126,11 @@ impl WalletAccountHolder {
 		if operation.action == HonourAction::Clear && runtime == HonourRuntime::WithoutClear {
 			return Err(HonourError::Unsupported);
 		}
-		let signer = self.personhood_signer(invocation.session).await?;
-		let alias = |context: [u8; 32]| signer.alias(PersonhoodCollection::People, &context);
+		let personhood = self.personhood_prover(invocation.session).await?;
+		let people_signer = personhood.signer(PersonhoodCollection::People)?;
+		let alias = |context: [u8; 32]| {
+			people_signer.alias(&context).map_err(StatementAllowanceError::from)
+		};
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
 		// A call cancelled while queued behind another one's sheet stops here,
@@ -129,22 +163,10 @@ impl WalletAccountHolder {
 			Err(HonourError::from(reason))
 		};
 
-		let people_only = [PersonhoodCollection::People];
-		let rings =
-			find_including_rings(people.rpc(), &metadata, &signer, &people_only, u32::MAX).await?;
-		let Some(ring) = rings.into_iter().next() else {
+		let memberships = personhood.memberships(&[PersonhoodCollection::People]).await?;
+		let Some(membership) = memberships.first() else {
 			return notify(HonourNotice::NotEligible).await;
 		};
-		// Read at the ring's block before the sheet: a node prunes that block's
-		// state sooner than a user may take to confirm.
-		let revision = ring::read_ring_revision(
-			people.rpc(),
-			&metadata,
-			PersonhoodCollection::People,
-			ring.ring_index,
-			&ring.block_hash,
-		)
-		.await?;
 		let point_aliases = (0..=u8::MAX)
 			.map(|point| alias(point_context(point)))
 			.collect::<Result<Vec<_>, _>>()?;
@@ -186,8 +208,7 @@ impl WalletAccountHolder {
 					(call, vec![point_context(point)])
 				},
 			};
-			let extension =
-				HonourAuthExtension { signer: &signer, ring: &ring, revision, contexts: &contexts };
+			let extension = HonourAuthExtension { membership, contexts: &contexts };
 			let extrinsic = builder
 				.with_extension(extension)
 				.build()
@@ -227,9 +248,11 @@ impl WalletAccountHolder {
 		let (_, subject_id) = self.serve_subject(subject)?;
 		let product = honour_caller(&invocation)?;
 		let ledger = self.honour_ledger()?;
-		let signer = self.personhood_signer(invocation.session).await?;
-		let subject_alias =
-			signer.alias(PersonhoodCollection::People, &subject_context(&subject_id))?;
+		let personhood = self.personhood_prover(invocation.session).await?;
+		let people_signer = personhood.signer(PersonhoodCollection::People)?;
+		let subject_alias = people_signer
+			.alias(&subject_context(&subject_id))
+			.map_err(StatementAllowanceError::from)?;
 		let _registration = self.honour_registrations.lock().await;
 		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
 	}
@@ -237,7 +260,10 @@ impl WalletAccountHolder {
 	/// `subject` with each dotNS name under the id the stack serves it under,
 	/// and its id on chain. Fails with `InvalidSubject` for a subject that
 	/// breaks a rule of [`HonourSubject`].
-	fn serve_subject(&self, subject: HonourSubject) -> Result<(HonourSubject, [u8; 32]), HonourError> {
+	fn serve_subject(
+		&self,
+		subject: HonourSubject,
+	) -> Result<(HonourSubject, [u8; 32]), HonourError> {
 		let subject = self.serve(subject).map_err(|_| HonourError::InvalidSubject)?.into_inner();
 		let subject_id = subject_id(&subject).ok_or(HonourError::InvalidSubject)?;
 		Ok((subject, subject_id))

@@ -175,7 +175,8 @@ private extension TrUAPIWsBridgeTests {
         try HostRuntimeConfig(
             hostName: "truapi-host-tests",
             stack: previewnetStack(),
-            databaseDirectory: temporaryDatabaseDirectory()
+            databaseDirectory: temporaryDatabaseDirectory(),
+            installationStatus: .active
         )
     }
 

@@ -1969,7 +1969,7 @@ fn nft_purses_stay_off_without_an_installation_provider() {
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.nft_purses().is_none());
 }
@@ -1983,7 +1983,7 @@ fn nft_purses_stay_off_without_encrypted_storage() {
 	runtime.set_core_db(crate::store::open_memory_core_db());
 	runtime.set_installation_provider(platform);
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.nft_purses().is_none());
 }
@@ -2000,7 +2000,7 @@ fn nft_purses_are_served_once_core_services_start() {
 		crate::encrypted_storage::MemoryEncryptedStorage::default(),
 	));
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.nft_purses().is_some());
 }
@@ -2017,7 +2017,7 @@ fn dropping_the_runtime_releases_nft_purse_services() {
 	runtime.set_encrypted_storage(Arc::new(
 		crate::encrypted_storage::MemoryEncryptedStorage::default(),
 	));
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	let services = Arc::downgrade(&runtime.services);
 
 	drop(runtime);
@@ -2033,7 +2033,7 @@ fn the_durable_engine_starts_without_an_installation_provider() {
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
 
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(runtime.services.durable_engine().is_some());
 }
@@ -2077,7 +2077,7 @@ fn a_face_resolves_only_while_materials_enabled_is_on() {
 	};
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	let remote_config = Arc::new(CoreRemoteConfigTable::default());
 	assert!(
 		runtime.set_remote_config(remote_config.clone()),
@@ -2133,7 +2133,7 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 
 	let (runtime, _platform) = test_signing_runtime();
 	runtime.set_core_db(crate::store::open_memory_core_db());
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	assert_eq!(
 		keep(&runtime, text),
 		Err(MaterialFailure::Unsupported),
@@ -2173,7 +2173,7 @@ fn a_resolved_body_reports_its_fallbacks_to_the_connection_that_rendered_it() {
 	};
 	let (signing, _platform) = test_signing_runtime();
 	signing.set_core_db(crate::store::open_memory_core_db());
-	signing.start_core_services();
+	futures::executor::block_on(signing.start_core_services());
 	draw_materials(&signing);
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("cards.dot"),
@@ -2224,7 +2224,7 @@ fn a_material_the_database_does_not_save_is_not_reported_kept() {
 	let (runtime, _platform) = test_signing_runtime();
 	let db = crate::store::open_memory_core_db();
 	runtime.set_core_db(db.clone());
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	draw_materials(&runtime);
 	futures::executor::block_on(db.write(|tx| {
 		Ok(tx.execute_batch(
@@ -2247,8 +2247,8 @@ fn core_services_install_the_materials_once() {
 	let (runtime, _platform) = test_signing_runtime();
 	let db = crate::store::open_memory_core_db();
 	runtime.set_core_db(db.clone());
-	runtime.start_core_services();
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
+	futures::executor::block_on(runtime.start_core_services());
 
 	assert!(!runtime.services.install_materials(materials(&runtime.services, db)));
 }

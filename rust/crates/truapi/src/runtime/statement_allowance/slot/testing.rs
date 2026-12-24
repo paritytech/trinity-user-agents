@@ -1,7 +1,8 @@
 //! Scripted chain answers for slot scans.
 
-use crate::runtime::statement_allowance::{
-	CollectionCandidate, FixedPersonhoodSigner, collection::PersonhoodCollection,
+use crate::runtime::{
+	membership::signer_with_entropy,
+	personhood::{CollectionCandidate, PersonhoodCollection},
 };
 
 use super::{slot_alias, statement_store_allowance_key};
@@ -20,15 +21,13 @@ pub fn slot_row(
 	period: u32,
 	entries: &[Option<String>],
 ) -> String {
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let signer = signer_with_entropy(entropy);
 	let changes: Vec<String> = entries
 		.iter()
 		.enumerate()
 		.filter_map(|(seq, entry)| {
 			let alias = slot_alias(
 				&signer,
-				PersonhoodCollection::LitePeople,
 				network_suffix,
 				period,
 				u32::try_from(seq).expect("slot sequence fits in u32"),

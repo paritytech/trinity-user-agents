@@ -16,8 +16,6 @@ Substrate/Polkadot blockchain interaction via `substrate-sdk-ios`. Covers storag
 - **SubstrateSdkExt** — Reusable extensions to substrate-sdk-ios. Hosts generic helpers used by ChainRegistry and other features: `AddressConversion`, `RawDataStorageSubscription`, `StorageSubscriptionContainer`, `StorageSubscriptionProtocols`, `WebSocketSubscribing`, `CallMetadata+TypeCheck`, `CodingFactory+TypeCheck`, `RuntimeMetadata+Internal`. New generic helpers belong here
 - **ChainStore** — Chain metadata caching
 - **AssetsManagement** — Asset registry and management
-- **AssetHubSdk** — Asset Hub integration
-- **HydrationSdk** — Hydration DeFi chain integration
 
 ### App-Level
 - `Common/Substrate/` — Substrate helpers

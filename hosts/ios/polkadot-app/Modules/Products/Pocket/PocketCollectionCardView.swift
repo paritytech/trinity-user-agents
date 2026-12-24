@@ -60,7 +60,11 @@ struct PocketCollectionCardView: View {
                 bundledImage: bundledImage
             )
         }
-        if let tree = card.tree {
+        // The row and the opened card share one face. One that already draws the card keeps its tree, because the
+        // collection's face can be older and a tree without Materials drops the face's renderers.
+        if let shownTree = materialsFace?.shownTree {
+            streamed = shownTree.toWidgetNode()
+        } else if let tree = card.tree {
             materialsFace?.show(tree)
         }
         guard let pocket else { return }

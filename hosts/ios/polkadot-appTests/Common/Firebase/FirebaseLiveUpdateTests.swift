@@ -34,15 +34,15 @@ struct FirebaseLiveUpdateTests {
     @Test("Repairing an invalid configuration makes the app ready for chain sync")
     func repairInvalidConfig() async throws {
         let facade = makeFacade()
-        firebase.values.removeValue(forKey: "coinage_instance_id")
+        firebase.values.removeValue(forKey: "chains_v2")
         facade.fetchRemoteConfigValues()
         await #expect(throws: polkadot_app.RemoteConfigError.invalidConfig) {
             _ = try await facade.asyncWaitRemoteConfig()
         }
         #expect(!facade.hasAppliedConfig)
-        firebase.values["coinage_instance_id"] = "1"
+        firebase.values["chains_v2"] = "[]"
         await firebase.notify()
-        #expect(try await facade.asyncWaitRemoteConfig().coinageInstanceId == 1)
+        #expect(try await facade.asyncWaitRemoteConfig().hasChains)
         #expect(facade.hasAppliedConfig)
     }
 
@@ -154,10 +154,7 @@ struct FirebaseLiveUpdateTests {
 
 private final class TestFirebaseConfig: FirebaseConfigSource {
     var values = [
-        "identity_backend_url": "https://identity.example.org",
-        "ipfs_gateway_url": "https://gateway.example.org",
-        "dot_ns_config": #"{"resolverContractAddress":"0x01"}"#,
-        "coinage_instance_id": "1",
+        "chains_v2": "[]",
         "app_update_minimum_build_ios": "120"
     ]
     private var active: [String: String] = [:]

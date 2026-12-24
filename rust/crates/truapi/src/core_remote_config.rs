@@ -59,10 +59,6 @@ pub enum CoreRemoteConfig {
 	AppSharingUrl,
 	/// The latest version of the iOS app.
 	LatestIosVersion,
-	/// The cross-chain transfer routes of the Android app.
-	CrossChainTransfers,
-	/// The XCM settings of the Android app.
-	XcmGeneralConfig,
 	/// The identity backend the apps call.
 	IdentityBackendUrl,
 	/// The IPFS gateway the apps load content from.
@@ -109,8 +105,6 @@ impl CoreRemoteConfig {
 			Self::Chains |
 			Self::AppSharingUrl |
 			Self::LatestIosVersion |
-			Self::CrossChainTransfers |
-			Self::XcmGeneralConfig |
 			Self::IdentityBackendUrl |
 			Self::IpfsGatewayUrl |
 			Self::CoinageInstanceId |
