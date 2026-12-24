@@ -180,26 +180,18 @@ pub enum StackImport {
 impl BuildConfig {
 	/// Imports the stack at `pointer`, which [`Self::imported_pointer`] gave.
 	///
-	/// `bundled` is the build's bundled descriptor copy. The import depends on
-	/// the copy `records` holds:
+	/// `bundled` is the build's own descriptor copy. If `records` holds a usable
+	/// copy of the imported stack, the import uses it. If there is no copy the
+	/// core can run, or the copy is expired or, on native, lacks a service the
+	/// host's own features need, the import fetches the descriptor through
+	/// `fetcher` and stores it.
 	///
-	/// - A copy that names a reserved value fails the import without a fetch, since the first copy
-	///   pins the stack.
-	/// - With no copy, or one the core cannot run for another reason, it fetches the descriptor
-	///   through `fetcher` and stores it. That copy pins the stack.
-	/// - For a copy that is expired or, on native, lacks a service, it fetches the descriptor
-	///   again, held to that pin, since the publisher may have renewed the stack. If the newer copy
-	///   is also expired or lacks a service, the import fails with that copy's error. If the fetch
-	///   brings no newer copy the core accepts, it fails with the stored copy's error.
-	/// - Any other copy is used as it is.
+	/// The first stored copy pins the stack. If that copy names a reserved
+	/// value, or `records` cannot be read and may hold a pin, the import fails
+	/// without a fetch.
 	///
-	/// The import refuses a stack past its `expiresAt` and holds it to
-	/// [`ReservedValuesPolicy::for_imports`](super::ReservedValuesPolicy::for_imports)
-	/// of the build's policy. A native import also refuses a stack that lacks a
-	/// service the host's own features need, since the app could not launch on
-	/// it. A refused import stores no record. When `records` cannot be read,
-	/// the import fails without a fetch, since it may hold the copy that pinned
-	/// the stack.
+	/// A refused import stores no record. [`StackImportError`] lists the
+	/// reasons, and "Imported stacks" in `RUNTIME.md` has the full rules.
 	pub async fn import(
 		&self,
 		bundled: &[u8],
