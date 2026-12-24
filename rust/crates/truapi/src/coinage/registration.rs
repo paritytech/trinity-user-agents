@@ -1,6 +1,6 @@
 //! C1 · Registration: the rows that tie each of the durability layer's
 //! records to this layer's assets: the inputs its transaction consumes, the
-//! outputs it creates, its operation, and the unload tokens it presents.
+//! outputs it creates, and its operation.
 //!
 //! These rows are the only place an asset's use is recorded. They are written
 //! in the registration callback of the durability layer's registration, so
@@ -12,11 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params, types::Type};
 
-use super::{
-	Asset,
-	ledger::{self, TokenId},
-	operation::OpKey,
-};
+use super::{Asset, ledger, operation::OpKey};
 use crate::{
 	durable::{self, DomainId, DurableTxId, DurableTxState, DurableTxStatus},
 	store::DbError,
@@ -33,15 +29,13 @@ pub fn registry_domain() -> DomainId {
 	DomainId::new("coinage-registry")
 }
 
-/// What one record's transaction consumes, creates and presents.
+/// What one record's transaction consumes and creates.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub struct Rows {
 	/// The assets it consumes.
 	pub inputs: Vec<Asset>,
 	/// The fresh assets it creates; never a peer's coin.
 	pub outputs: Vec<Asset>,
-	/// The unload tokens it presents.
-	pub tokens: Vec<TokenId>,
 }
 
 /// Which inputs with a disclosure mark a registration may take
@@ -63,10 +57,6 @@ pub enum RegisterError {
 	/// (invariant 2).
 	#[display("the asset is already an input of another transaction")]
 	InputTaken(#[error(not(source))] Asset),
-	/// The token is presented by a transaction that has not failed
-	/// (invariant 2).
-	#[display("the unload token is already presented by another transaction")]
-	TokenTaken(#[error(not(source))] TokenId),
 	/// The output is already recorded, or is a peer's coin (invariant 3).
 	#[display("the output is not fresh")]
 	OutputNotFresh(#[error(not(source))] Asset),
@@ -89,7 +79,6 @@ pub fn register(
 	records: &[(DurableTxId, Rows)],
 ) -> Result<Result<(), RegisterError>, DbError> {
 	let mut inputs = HashSet::new();
-	let mut tokens = HashSet::new();
 	let mut outputs = HashSet::new();
 	for (_, rows) in records {
 		for input in &rows.inputs {
@@ -99,11 +88,6 @@ pub fn register(
 			let marked = ledger::mark(tx, input)?.is_some();
 			if marked && admission == Admission::Ordinary {
 				return Ok(Err(RegisterError::Disclosed(*input)));
-			}
-		}
-		for token in &rows.tokens {
-			if !tokens.insert(*token) || presented(tx, token)? {
-				return Ok(Err(RegisterError::TokenTaken(*token)));
 			}
 		}
 		for output in &rows.outputs {
@@ -131,12 +115,6 @@ pub fn register(
 				named_params! { ":asset": output.encode(), ":record": record.0 },
 			)?;
 		}
-		for token in &rows.tokens {
-			tx.execute(
-				"INSERT INTO coinage_token (token, record) VALUES (:token, :record)",
-				named_params! { ":token": token.encode(), ":record": record.0 },
-			)?;
-		}
 	}
 	Ok(Ok(()))
 }
@@ -144,8 +122,7 @@ pub fn register(
 /// Whether `asset` is an input of a transaction that has not failed: the
 /// layer's one form of mutual exclusion (invariant 2).
 pub fn held(conn: &Connection, asset: &Asset) -> Result<bool, DbError> {
-	let records = ids(conn, "SELECT record FROM coinage_input WHERE asset = :key", &asset.encode())?;
-	any_not_failed(conn, &records)
+	any_not_failed(conn, &consumer_records(conn, asset)?)
 }
 
 /// The one record that creates `asset` (invariant 3).
@@ -160,14 +137,13 @@ pub fn creator(conn: &Connection, asset: &Asset) -> Result<Option<DurableTxId>, 
 	Ok(record.map(DurableTxId))
 }
 
-fn presented(conn: &Connection, token: &TokenId) -> Result<bool, DbError> {
-	let records = ids(conn, "SELECT record FROM coinage_token WHERE token = :key", &token.encode())?;
-	any_not_failed(conn, &records)
-}
-
-fn ids(conn: &Connection, sql: &str, key: &[u8]) -> Result<Vec<DurableTxId>, DbError> {
-	let mut statement = conn.prepare_cached(sql)?;
-	let rows = statement.query_map(named_params! { ":key": key }, |row| row.get::<_, i64>(0).map(DurableTxId))?;
+/// Every record that has `asset` as an input.
+fn consumer_records(conn: &Connection, asset: &Asset) -> Result<Vec<DurableTxId>, DbError> {
+	let mut statement =
+		conn.prepare_cached("SELECT record FROM coinage_input WHERE asset = :asset")?;
+	let rows = statement.query_map(named_params! { ":asset": asset.encode() }, |row| {
+		row.get::<_, i64>(0).map(DurableTxId)
+	})?;
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -208,20 +184,19 @@ pub struct RecordFacts {
 	pub domain: DomainId,
 	/// The operation it belongs to.
 	pub operation: OpKey,
-	/// What it consumes, creates and presents.
+	/// What it consumes and creates.
 	pub rows: Rows,
 	/// The durability layer's state of it.
 	pub state: DurableTxState,
 }
 
-/// Every record of this layer, with the indexes B1 and D1 read: who consumes
-/// an asset, who creates it, and who presents a token.
+/// Every record of this layer, with the indexes B1 reads: who consumes an
+/// asset, and who creates it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registrations {
 	records: BTreeMap<DurableTxId, RecordFacts>,
 	consumers: HashMap<Asset, Vec<DurableTxId>>,
 	creators: HashMap<Asset, DurableTxId>,
-	presenters: HashMap<TokenId, Vec<DurableTxId>>,
 }
 
 impl Registrations {
@@ -249,11 +224,6 @@ impl Registrations {
 	pub fn creator(&self, asset: &Asset) -> Option<&RecordFacts> {
 		self.creators.get(asset).and_then(|record| self.records.get(record))
 	}
-
-	/// Every record that presents `token`.
-	pub fn presenters(&self, token: &TokenId) -> impl Iterator<Item = &RecordFacts> {
-		self.presenters.get(token).into_iter().flatten().filter_map(|record| self.records.get(record))
-	}
 }
 
 /// Every record of this layer with its rows and state, read from `conn`.
@@ -276,7 +246,6 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 	let mut rows: HashMap<DurableTxId, Rows> = HashMap::new();
 	let mut consumers: HashMap<Asset, Vec<DurableTxId>> = HashMap::new();
 	let mut creators = HashMap::new();
-	let mut presenters: HashMap<TokenId, Vec<DurableTxId>> = HashMap::new();
 	for (asset, record) in pairs::<Asset>(conn, "SELECT asset, record FROM coinage_input ORDER BY record")? {
 		rows.entry(record).or_default().inputs.push(asset);
 		consumers.entry(asset).or_default().push(record);
@@ -284,10 +253,6 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 	for (asset, record) in pairs::<Asset>(conn, "SELECT asset, record FROM coinage_output ORDER BY record")? {
 		rows.entry(record).or_default().outputs.push(asset);
 		creators.insert(asset, record);
-	}
-	for (token, record) in pairs::<TokenId>(conn, "SELECT token, record FROM coinage_token ORDER BY record")? {
-		rows.entry(record).or_default().tokens.push(token);
-		presenters.entry(token).or_default().push(record);
 	}
 	let records = headers
 		.into_iter()
@@ -303,7 +268,7 @@ pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 			Some((record, facts))
 		})
 		.collect();
-	Ok(Registrations { records, consumers, creators, presenters })
+	Ok(Registrations { records, consumers, creators })
 }
 
 fn pairs<T: Decode>(conn: &Connection, sql: &str) -> Result<Vec<(T, DurableTxId)>, DbError> {

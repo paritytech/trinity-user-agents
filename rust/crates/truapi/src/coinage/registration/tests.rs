@@ -32,7 +32,7 @@ fn op(id: u8) -> OpKey {
 }
 
 fn spend(inputs: &[Asset], outputs: &[Asset]) -> Rows {
-	Rows { inputs: inputs.to_vec(), outputs: outputs.to_vec(), tokens: Vec::new() }
+	Rows { inputs: inputs.to_vec(), outputs: outputs.to_vec() }
 }
 
 #[test]
@@ -81,18 +81,6 @@ fn every_output_is_fresh() {
 }
 
 #[test]
-fn a_token_is_presented_by_at_most_one_transaction_that_has_not_failed() {
-	let db = ledger();
-	let engine = unbuilt_engine(db.clone());
-	let token = TokenId { period: 7, slot: 0 };
-	let rows = || vec![Rows { tokens: vec![token], ..Rows::default() }];
-	let first = register_rows(&engine, &op(1), Admission::Ordinary, rows()).unwrap();
-	assert_eq!(register_rows(&engine, &op(2), Admission::Ordinary, rows()), Err(RegisterError::TokenTaken(token)));
-	set_status(&db, first[0], "FAILURE", Some("EXPIRED"));
-	assert!(register_rows(&engine, &op(2), Admission::Ordinary, rows()).is_ok());
-}
-
-#[test]
 fn a_disclosed_input_is_taken_only_by_an_import_or_a_reclaim() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
@@ -115,14 +103,18 @@ fn a_held_coin_cannot_be_marked_for_export() {
 }
 
 #[test]
-fn the_snapshot_indexes_consumers_creators_and_presenters() {
+fn the_snapshot_indexes_consumers_and_creators() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
 	let assets = coins(&db, 4);
-	let token = TokenId { period: 1, slot: 2 };
 	let mint = register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])]).unwrap();
-	let spend_minted = Rows { inputs: vec![assets[1]], outputs: vec![assets[2]], tokens: vec![token] };
-	let next = register_rows(&engine, &op(2), Admission::Ordinary, vec![spend_minted]).unwrap();
+	let next = register_rows(
+		&engine,
+		&op(2),
+		Admission::Ordinary,
+		vec![spend(&assets[1..2], &assets[2..3])],
+	)
+	.unwrap();
 	let view = block_on(db.read(snapshot)).unwrap();
 	let registrations = view.registrations();
 	let record = registrations.record(next[0]).unwrap();
@@ -131,7 +123,5 @@ fn the_snapshot_indexes_consumers_creators_and_presenters() {
 	assert_eq!(registrations.creator(&assets[1]).map(|facts| facts.record), Some(mint[0]));
 	let consumers: Vec<_> = registrations.consumers(&assets[1]).map(|facts| facts.record).collect();
 	assert_eq!(consumers, next);
-	let presenters: Vec<_> = registrations.presenters(&token).map(|facts| facts.record).collect();
-	assert_eq!(presenters, next);
 	assert_eq!(registrations.of_operation(&op(1)).count(), 1);
 }

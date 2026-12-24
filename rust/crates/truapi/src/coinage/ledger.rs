@@ -16,7 +16,9 @@ use super::{
 	operation::{self, OpKey, OperationRecord},
 	registration::{self, Registrations},
 };
-use crate::{installation::InstallationId, store::DbError};
+use crate::{
+	installation::InstallationId, runtime::personhood::PersonhoodCollection, store::DbError,
+};
 
 /// One holding the layer tracks, named by its derivation indices, never by
 /// its account or member key (C1 invariant 6).
@@ -125,9 +127,12 @@ pub struct BlockRef {
 	pub hash: [u8; 32],
 }
 
-/// One unload-token identity: a slot of a period's allowance (D1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
+/// One unload-token identity: a slot of the allowance that a personhood
+/// collection has in a period (D1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct TokenId {
+	/// The collection whose key signs for the token.
+	pub collection: PersonhoodCollection,
 	/// The period.
 	pub period: u32,
 	/// The slot, that is the counter value, within the period.
