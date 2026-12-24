@@ -7,7 +7,8 @@ protocol LocalStateErasing {
 /// Erases the UserDefaults values that belong to a wallet rather than to the device, so a wallet this
 /// device cannot use (its entropy never left the device it was created on) leaves no identity or
 /// progress behind for the wallet onboarded next, on any stack: every stack's wallet comes from that entropy.
-/// Preferences, notification bookkeeping and the ids that index self-healing Keychain items stay; databases and Keychain are not touched.
+/// Preferences, notification bookkeeping and the ids that index self-healing Keychain items stay; databases and
+/// Keychain are not touched.
 final class LocalStateEraser: LocalStateErasing {
     /// Identity the launch gates and claims read: the username gate would otherwise pass a new wallet
     /// under the old name.

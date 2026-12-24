@@ -185,7 +185,7 @@ struct StackStorageTests {
         }
     }
 
-    @Test("the seed's id is one value under one key, on every stack")
+    @Test("the seed's id stays under the key installed apps have")
     func installationKeyId() throws {
         try withDefaults { defaults in
             InstallationKeyIdStore(userDefaults: defaults).saveInstallationKeyId("seed")
