@@ -7,6 +7,7 @@
     "rust/crates/truapi-verifiable/",
     "rust/crates/uniffi-bindgen-cli/",
     "js/packages/truapi/",
+    "js/quickjs-worker/",
     "js/container/",
     "Cargo.toml",
     "Cargo.lock",
@@ -29,6 +30,7 @@
       ],
       "full": [
         "js/packages/truapi/",
+        "js/quickjs-worker/",
         "js/container/",
         "Makefile",
         "nightly-toolchain",
@@ -58,6 +60,7 @@
         "android/truapi-container.gradle"
       ],
       "full": [
+        "js/quickjs-worker/",
         "stacks/"
       ],
       "ci": [
@@ -70,6 +73,8 @@
   "packages": {
     "swift": [
       "ios/",
+      "js/quickjs-worker/",
+      "scripts/build-quickjs-worker.mjs",
       "Package.swift",
       "js/container/",
       "js/packages/truapi/",
@@ -107,6 +112,8 @@
       "rust/crates/truapi-codegen/",
       "rust/crates/truapi-macros/",
       "rust/crates/uniffi-bindgen-cli/",
+      "js/quickjs-worker/",
+      "scripts/build-quickjs-worker.mjs",
       "scripts/codegen.sh",
       "nightly-toolchain",
       "package.json",

@@ -97,6 +97,20 @@ struct ProductExecutionServices {
         routers: ProductRoutersFacadeProtocol,
         purpose: ExecutionPurpose
     ) throws -> RustRuntimeEnvironment.ExecutionModel {
+        try makeExecution(
+            productId: productId,
+            routers: routers,
+            purpose: purpose,
+            build: RustRuntimeEnvironment.ExecutionModel.init
+        )
+    }
+
+    func makeExecution<Result>(
+        productId: ProductId,
+        routers: ProductRoutersFacadeProtocol,
+        purpose: ExecutionPurpose,
+        build: (TrUAPIProductExecution, TrUAPIChainConnecting, OSPermissionAsking) throws -> Result
+    ) throws -> Result {
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
             applicationHandler: ApplicationHandler(),
@@ -136,11 +150,7 @@ struct ProductExecutionServices {
 
         bridges.host.attach(execution)
 
-        return RustRuntimeEnvironment.ExecutionModel(
-            execution: execution,
-            chainConnections: chainConnections,
-            osPermissionAsker: osPermissionAsker
-        )
+        return try build(execution, chainConnections, osPermissionAsker)
     }
 
     private func makeBridgeDependencies(

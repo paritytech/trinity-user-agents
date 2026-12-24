@@ -176,6 +176,7 @@ class RealResolveProductUseCaseTest {
 
         val worker = useCase().resolve(productId).getOrThrow().executables.worker
 
+        assertEquals(true, worker?.isDevelopment)
         assertEquals(true, worker?.includesPocket)
         assertEquals(PocketCardId("loyalty"), worker?.pocketCards?.single()?.id)
         assertEquals(PocketCardPreview.Url(DEV_FACE), worker?.pocketCards?.single()?.preview)
@@ -206,6 +207,7 @@ class RealResolveProductUseCaseTest {
 
         val worker = useCase().resolve(productId).getOrThrow().executables.worker as ProductExecutable.Worker
 
+        assertEquals(false, worker.isDevelopment)
         assertEquals("https://worker.coinflip.dot/index.js", worker.scriptUrl)
         assertEquals(emptyList<Any>(), worker.pocketCards)
     }

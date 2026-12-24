@@ -23,5 +23,6 @@ sealed interface ProductExecutable {
         val includesChat: Boolean,
         val includesPocket: Boolean,
         val pocketCards: List<PocketCardDefinition>,
+        val isDevelopment: Boolean = false,
     ) : ProductExecutable
 }

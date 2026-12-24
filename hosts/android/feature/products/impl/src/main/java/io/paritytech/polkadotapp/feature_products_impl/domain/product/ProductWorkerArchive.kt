@@ -11,11 +11,14 @@ import javax.inject.Inject
 class ProductWorkerArchive @Inject constructor(
     private val dotNsResolver: DotNsResolver,
 ) {
-    suspend fun file(productId: ProductId, path: String): Result<File> {
+    suspend fun root(productId: ProductId): Result<File> {
         val workerHost = ProductManifest.hostOf(productId, ExecutableKind.WORKER)
             .getOrElse { return Result.failure(it) }
-        return dotNsResolver.resolveToLocalFile(workerHost.value).mapCatching { archive -> archive.fileInside(path) }
+        return dotNsResolver.resolveToLocalFile(workerHost.value)
     }
+
+    suspend fun file(productId: ProductId, path: String): Result<File> =
+        root(productId).mapCatching { archive -> archive.fileInside(path) }
 
     suspend fun prefetch(productId: ProductId): Result<Unit> {
         val workerHost = ProductManifest.hostOf(productId, ExecutableKind.WORKER)

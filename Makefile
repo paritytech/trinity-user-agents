@@ -43,6 +43,7 @@ DOTLI_PREVIEW ?= preview:debug
 GENERATED_RUST := \
 	rust/crates/truapi/src/generated/mod.rs \
 	rust/crates/truapi/src/generated/dispatcher.rs \
+	rust/crates/truapi/src/generated/quickjs_bootstrap.js \
 	rust/crates/truapi/src/generated/wire_table.rs \
 	rust/crates/truapi/src/wasm/generated_bridge.rs
 

@@ -65,10 +65,8 @@ import uniffi.truapi.PermissionDecision as TrUAPIPermissionDecision
 import uniffi.truapi.ThemeVariant as NativeThemeVariant
 
 /**
- * Native platform callbacks ([io.parity.truapi.HostBridge]) for one product
- * WebView, opened as a [TrUAPIProductExecution] on the shared host runtime.
- * Widget and custom-message rendering is intentionally unsupported, SPA
- * products only.
+ * Native platform callbacks ([io.parity.truapi.HostBridge]) for one
+ * [TrUAPIProductExecution] on the shared host runtime.
  *
  * Threading: the core invokes every callback off the UI thread. The
  * prompt-driven ones (navigateTo, devicePermission, remotePermission,
@@ -293,7 +291,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         chains: TrUAPIChains,
         navigationPolicy: NavigationPolicy,
         chat: ChatHostBridge?,
-        onReadyToInject: suspend (bootstrap: String) -> Unit,
+        onReadyToInject: (suspend (bootstrap: String) -> Unit)? = null,
     ): Result<TrUAPIProductExecution> = attach(productId, chains, onReadyToInject) {
         attempt.openExecution(buildBridge(productId, navigationPolicy, null), chat, gameBridge(productId))
     }
@@ -301,7 +299,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private suspend fun attach(
         productId: ProductId,
         chains: TrUAPIChains,
-        onReadyToInject: suspend (String) -> Unit,
+        onReadyToInject: (suspend (String) -> Unit)?,
         open: () -> TrUAPIProductExecution,
     ): Result<TrUAPIProductExecution> {
         execution?.let {
@@ -318,11 +316,13 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
                 onResponse = opened::notifyChainResponse,
                 onClosed = opened::notifyChainClosed,
             )
-            val endpoint = opened.startWsBridge()
             observeAppTheme()
             observeAppLifecycle()
             scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainConnections)
-            onReadyToInject(LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token))
+            if (onReadyToInject != null) {
+                val endpoint = opened.startWsBridge()
+                onReadyToInject(LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token))
+            }
             opened
         }
     }

@@ -33,6 +33,7 @@ on:
       - "ios/**"
       - "js/container/**"
       - "js/packages/truapi/**"
+      - "js/quickjs-worker/**"
       - "nightly-toolchain"
       - "package-lock.json"
       - "package.json"

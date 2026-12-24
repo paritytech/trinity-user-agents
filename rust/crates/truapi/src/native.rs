@@ -72,6 +72,7 @@ pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
+	WorkerEnvironment, WorkerHost, WorkerSource, native_worker_engine,
 };
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;

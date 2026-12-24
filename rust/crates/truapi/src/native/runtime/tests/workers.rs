@@ -1,3 +1,5 @@
+mod quickjs;
+
 use crate::{
 	HostRuntime, NativeMaterialsObserver, NativeSubscription, ProductId, RendererObserver, Spawner,
 	WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver, WorkerState,
