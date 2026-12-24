@@ -31,9 +31,8 @@ enum ChainConnectionTarget: CaseIterable {
         }
     }
 
-    /// The block time the registry keeps for the chain, used until it has the chain, since chains
-    /// sync asynchronously.
-    var fallbackBlockTime: Duration {
+    /// How long the chain takes to make a block. `StackChainsSource` gives the registry the same value.
+    var blockTime: Duration {
         switch self {
         case .chat,
              .assethub:
@@ -41,14 +40,6 @@ enum ChainConnectionTarget: CaseIterable {
         case .bulletin:
             .seconds(6)
         }
-    }
-
-    func blockTime(from chain: ChainModel?) -> Duration {
-        guard let millis = chain?.defaultBlockTimeMillis, millis > 0 else {
-            return fallbackBlockTime
-        }
-
-        return .milliseconds(millis)
     }
 
     var statusIcon: ChainStatusIcon {

@@ -215,7 +215,7 @@ private extension NewMessageHandler {
         )
         .asyncExecute()
 
-        // After an update that changes the chain's id, the chain is saved under it only once the app has run.
+        // Without the asset its decimals are unknown, so the notification must not name an amount.
         guard let asset = chain?.asset(for: mainAsset.assetId) else {
             throw ChainModelFetchError.noAsset(assetId: mainAsset.assetId)
         }

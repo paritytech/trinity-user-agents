@@ -106,7 +106,7 @@ private extension HostChain {
         guard let target = ChainConnectionTarget.allCases.first(where: { $0.chainId == role }) else {
             return nil
         }
-        let milliseconds = UInt64(target.fallbackBlockTime / .milliseconds(1))
+        let milliseconds = UInt64(target.blockTime / .milliseconds(1))
         return .dictionaryValue(["defaultBlockTime": .unsignedIntValue(milliseconds)])
     }
 }
