@@ -108,11 +108,11 @@ impl Invalidation {
 	}
 }
 
-/// The authorizer every connection carries. Answering `Ignore` for a delete
+/// The writer’s change-tracking authorizer. Answering `Ignore` for a delete
 /// still deletes, but row by row: it turns off SQLite's truncate optimisation,
 /// which would otherwise run an unconditional `DELETE FROM t` without calling
 /// `update_hook`.
-pub fn authorize_for_change_tracking(context: AuthContext<'_>) -> Authorization {
+fn authorize_for_change_tracking(context: AuthContext<'_>) -> Authorization {
 	match context.action {
 		AuthAction::Delete { .. } => Authorization::Ignore,
 		_ => Authorization::Allow,
@@ -120,7 +120,10 @@ pub fn authorize_for_change_tracking(context: AuthContext<'_>) -> Authorization 
 }
 
 /// Makes the writer report every committed row change to `invalidation`.
-pub fn track_changes(conn: &Connection, invalidation: Arc<Invalidation>) -> rusqlite::Result<()> {
+pub fn track_changes(
+	conn: &mut Connection,
+	invalidation: Arc<Invalidation>,
+) -> rusqlite::Result<()> {
 	conn.authorizer(Some(authorize_for_change_tracking))?;
 	conn.update_hook(Some(move |_, database: &str, table: &str, _| {
 		if database == "main" {
@@ -131,7 +134,7 @@ pub fn track_changes(conn: &Connection, invalidation: Arc<Invalidation>) -> rusq
 
 /// Lists the schema tables `sql` reads. An observed query that reads none
 /// could never be woken, so it is rejected.
-fn resolve_tables(conn: &Connection, sql: &'static str) -> Result<Arc<[String]>, DbError> {
+fn resolve_tables(conn: &mut Connection, sql: &'static str) -> Result<Arc<[String]>, DbError> {
 	let tables: Arc<[String]> =
 		names_read_by(conn, sql)?.intersection(&schema_tables(conn)?).cloned().collect();
 	if tables.is_empty() {
@@ -143,7 +146,7 @@ fn resolve_tables(conn: &Connection, sql: &'static str) -> Result<Arc<[String]>,
 /// Every name SQLite reports as read while preparing `sql`. That covers the
 /// tables behind a view or a subquery, but also views, CTEs, table-valued
 /// functions and SQLite's own tables.
-fn names_read_by(conn: &Connection, sql: &str) -> Result<BTreeSet<String>, DbError> {
+fn names_read_by(conn: &mut Connection, sql: &str) -> Result<BTreeSet<String>, DbError> {
 	let reads = Arc::new(Mutex::new(BTreeSet::new()));
 	let recorder = reads.clone();
 	conn.authorizer(Some(move |context: AuthContext<'_>| {
@@ -327,7 +330,7 @@ impl Db {
 		if let Some(tables) = self.invalidation.resolved.lock().get(sql) {
 			return Ok(tables.clone());
 		}
-		let tables = self.readers.conn_and_then(move |conn| resolve_tables(conn, sql)).await?;
+		let tables = self.readers.conn_mut_and_then(move |conn| resolve_tables(conn, sql)).await?;
 		self.invalidation.resolved.lock().insert(sql, tables.clone());
 		Ok(tables)
 	}

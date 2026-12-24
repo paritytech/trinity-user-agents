@@ -19,7 +19,7 @@ use rusqlite_migration::Migrations;
 
 pub use migration::core_migrations;
 pub use observe::ObservedStatement;
-use observe::{Invalidation, authorize_for_change_tracking, track_changes};
+use observe::{Invalidation, track_changes};
 
 /// Where a database lives.
 #[derive(Clone)]
@@ -176,8 +176,7 @@ impl Db {
 				readers
 					.conn_for_each(|conn| {
 						conn.busy_timeout(BUSY_TIMEOUT)?;
-						rusqlite::vtab::array::load_module(conn)?;
-						conn.authorizer(Some(authorize_for_change_tracking))
+						rusqlite::vtab::array::load_module(conn)
 					})
 					.await
 					.into_iter()
@@ -188,6 +187,11 @@ impl Db {
 		};
 
 		Ok(Self { writer, readers, invalidation })
+	}
+
+	#[cfg(test)]
+	pub(crate) async fn set_commit_hook(&self, hook: impl FnMut() -> bool + Send + 'static) {
+		self.writer.conn_mut(move |conn| conn.commit_hook(Some(hook))).await.unwrap();
 	}
 
 	/// Runs `f` in one `BEGIN IMMEDIATE` transaction on the writer. Commits

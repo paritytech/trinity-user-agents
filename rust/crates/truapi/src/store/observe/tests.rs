@@ -47,7 +47,8 @@ fn next<T>(stream: &mut BoxStream<'static, Result<T, DbError>>) -> Option<Result
 }
 
 fn tables(db: &Db, sql: &'static str) -> Result<Vec<String>, DbError> {
-	block_on(db.read(move |conn| resolve_tables(conn, sql))).map(|tables| tables.to_vec())
+	block_on(db.readers.conn_mut_and_then(move |conn| resolve_tables(conn, sql)))
+		.map(|tables| tables.to_vec())
 }
 
 /// Whether a write since the last check woke an observer of `sql`. The

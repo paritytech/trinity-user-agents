@@ -208,20 +208,18 @@ async fn canceled_refreshes_finish_acknowledging_without_losing_newer_reads() {
 		let gate = armed.clone();
 		let (entered, started) = futures::channel::oneshot::channel();
 		let (release, blocked) = std::sync::mpsc::channel();
-		db.write(move |tx| {
-			store_record(tx, "bob.02", &ProfileRecord::default(), 200)?;
-			let mut entered = Some(entered);
-			tx.commit_hook(Some(move || {
-				if gate.swap(false, Ordering::SeqCst) {
-					entered.take().unwrap().send(()).unwrap();
-					blocked.recv().unwrap();
-				}
-				false
-			}))?;
-			Ok(())
+		db.write(move |tx| store_record(tx, "bob.02", &ProfileRecord::default(), 200))
+			.await
+			.unwrap();
+		let mut entered = Some(entered);
+		db.set_commit_hook(move || {
+			if gate.swap(false, Ordering::SeqCst) {
+				entered.take().unwrap().send(()).unwrap();
+				blocked.recv().unwrap();
+			}
+			false
 		})
-		.await
-		.unwrap();
+		.await;
 		profiles.stored_record("bob.02").await.unwrap().unwrap();
 		let _timer = tasks.lock().unwrap().pop_front().unwrap();
 		armed.store(true, Ordering::SeqCst);
