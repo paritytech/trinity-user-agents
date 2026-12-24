@@ -129,3 +129,35 @@ private extension FundingEntry {
         return session.providerId == nil ? .selecting(options) : .running
     }
 }
+
+extension FundingEntry {
+    /// A session the core handed over this run.
+    init(held item: FundingBookEntry, summary: FundingSessionSummary?) {
+        self.init(
+            id: item.session.intent,
+            direction: item.session.direction,
+            amount: Balance(units: item.session.amount),
+            session: item.session,
+            progress: item.progress,
+            summary: summary,
+            options: nil,
+            quotes: nil,
+            isQuoting: false
+        )
+    }
+
+    /// An ended session from the core's history.
+    init(past summary: FundingSessionSummary) {
+        self.init(
+            id: summary.intent,
+            direction: summary.direction,
+            amount: Balance(units: summary.amount),
+            session: nil,
+            progress: nil,
+            summary: summary,
+            options: nil,
+            quotes: nil,
+            isQuoting: false
+        )
+    }
+}

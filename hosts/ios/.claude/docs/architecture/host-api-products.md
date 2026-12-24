@@ -77,7 +77,14 @@ Rules:
    (`TrUAPIChatHandler`) are built by `ProductBotFactory.create(resolved:)`, which builds no
    bot while the Pocket's workers are not running. There is no session/handle
    entity: each creation assembles core + bridge + connection pool + ws-bridge via a
-   fresh `RustRuntimeEnvironment`. Nothing rust-related is built at app startup.
+   fresh `RustRuntimeEnvironment`. The core underneath is one per app process: `TrUAPIHostRuntimeProvider`,
+   held by `CoreModule`, builds it off the main thread and keeps it. A Dashboard session attaches its payments,
+   backed-up installation and contacts, and detaches them when its services stop. While nothing is attached,
+   payment and installation calls wait and the contacts list is empty. A payment or top-up status first asked for
+   then fails instead: the core takes a silent follow as funds the engine holds, and would refuse a funding
+   provider's new deposit. Never call the core's
+   `shutdownProductWorkers()`: it is permanent, so no worker could start in the next session. A session gives
+   its workers back by stopping its chat bots and the Pocket.
 2. **The runtime owns setup and teardown.** `SPARuntimeProtocol.start(with engine:)`
    activates the local session and starts the localhost ws-bridge
    (`CoreModel.startSession()` — creation via `makeRustCore` is side-effect free), resolves
@@ -126,8 +133,8 @@ Rules:
    `setPresentationView`, and prompts deliver denial/rejection when no view is attached.
    The SPA runtime factory receives the view (`setPresentationView`) and anchors the
    routers on every `createRuntime` — interactors never see the view; chat runtimes
-   forward `attach(presentationView:)` to their facade; the SSO facade is owned by the
-   TrUAPI runtime provider, and `SSOTruAPICoordinator` binds its view when
+   forward `attach(presentationView:)` to their facade; the SSO facade is owned by
+   `CoreModule`'s runtime provider, and `SSOTruAPICoordinator` binds its view when
    `MainTabBarViewFactory` attaches one through `serviceCoordinator.signInHostCoordinator`
    (prompts arriving before the tab bar exists deny).
 7. **Scripts come from `RustRuntimeScriptsFactory`** (`TrUAPI/`), which loads the TrUAPI

@@ -13,6 +13,9 @@ protocol ChatExtensionStoring: AnyObject {
     func product(for extensionId: ChatExtension.Id) -> Product?
 
     func startObserving()
+
+    /// Disposes every product bot and lists no product again: each dashboard session builds its own store.
+    func stop()
 }
 
 final class ChatExtensionStore: ChatExtensionStoring {
@@ -25,6 +28,7 @@ final class ChatExtensionStore: ChatExtensionStoring {
     private var products: [ChatExtension.Id: Product] = [:]
     private var productBots: [ChatExtension.Id: ProductBot] = [:]
     private var observationTask: Task<Void, Never>?
+    private var isStopped = false
 
     init(
         staticExtensions: [ChatExtending],
@@ -69,16 +73,38 @@ final class ChatExtensionStore: ChatExtensionStoring {
     }
 
     func startObserving() {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard !isStopped else { return }
+
+        observationTask?.cancel()
         observationTask = Task { [weak self, productBotProvider] in
             do {
                 for try await event in productBotProvider.observeBots() {
-                    guard !Task.isCancelled else { return }
+                    // A late bot still goes through, so that it is disposed.
+                    if Task.isCancelled, case .listed = event { return }
                     self?.apply(event)
                 }
             } catch {
                 // Stream completed with error — observation stops
             }
         }
+    }
+
+    func stop() {
+        lock.lock()
+
+        isStopped = true
+        observationTask?.cancel()
+        observationTask = nil
+        products = [:]
+        let stoppedBots = Array(productBots.values)
+        productBots = [:]
+
+        lock.unlock()
+
+        dispose(stoppedBots)
     }
 
     // MARK: - Private
@@ -102,6 +128,11 @@ final class ChatExtensionStore: ChatExtensionStoring {
 
         lock.lock()
 
+        guard !isStopped else {
+            lock.unlock()
+            return
+        }
+
         let removedIds = Set(products.keys).subtracting(incomingProducts.keys)
         let addedIds = Set(incomingProducts.keys).subtracting(products.keys)
         products = incomingProducts
@@ -110,9 +141,7 @@ final class ChatExtensionStore: ChatExtensionStoring {
 
         lock.unlock()
 
-        for bot in removedBots {
-            Task { await bot.dispose() }
-        }
+        dispose(removedBots)
 
         if !addedIds.isEmpty {
             delegate?.didEnableExtensions(addedIds)
@@ -126,7 +155,7 @@ final class ChatExtensionStore: ChatExtensionStoring {
     /// The bot takes its product's rows over, so the product is enabled again and the list
     /// redraws them with the bot's metadata. A product keeps the bot it already has, since
     /// swapping one would drop the worker it drives, and a bot built for a product that left
-    /// the list is dropped.
+    /// the list, or after the store stopped, is disposed.
     private func apply(built bot: ProductBot) {
         lock.lock()
 
@@ -139,10 +168,16 @@ final class ChatExtensionStore: ChatExtensionStoring {
         lock.unlock()
 
         guard takesOver else {
-            Task { await bot.dispose() }
+            dispose([bot])
             return
         }
 
         delegate?.didEnableExtensions([bot.identifier])
+    }
+
+    private func dispose(_ bots: [ProductBot]) {
+        for bot in bots {
+            Task { await bot.dispose() }
+        }
     }
 }

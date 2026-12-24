@@ -26,6 +26,26 @@ Central hub managing the app's long-lived services. Created in MainTabBar module
 - `accountManager` — product account management
 - `allowanceManagerFacade` — transaction allowances
 
+### The Core outlives the coordinator
+
+`ServiceCoordinator` lives for one Dashboard session: from the start of the dashboard's services until they all
+stop. The TrUAPI core lives for the whole app process. `DashboardServices.coreModuleProvider` assembles one
+`CoreModule` on first ask and hands it to every coordinator through `ServiceCoordinatorFactory`. The module holds
+the runtime provider and what must live as long as the core: the worker engine, the per-product worker contexts,
+the router for the core's own prompts, the game reminders and `FundingService`.
+
+- `RootInteractor` starts the core through `CoreStarting` when it decides on the dashboard, and for no other
+  destination: the core is told this phone is active, and would recover NFTs on one that is not.
+- `createDefault` calls `core.attach(paymentsSupport:)`, then `core.start()`, because a background launch never
+  reaches the root and a new wallet has to be signed in. Starting twice is harmless.
+- `stopAll()` calls `core.detach()` before it throttles anything.
+- A factory reset keeps the process, so it calls `coreModuleProvider.signOut()` once the services stopped and before
+  it erases anything. Calls that wait for the next session then fail rather than run on the next wallet. A cancelled
+  device transfer keeps them, so `detach()` must not do this.
+- Anything the core calls back that belongs to one session goes through attach and detach. Never capture a
+  session's service, wallet or store in an object of the module.
+- Ask for the module only after launch readiness. It reads the chains and the bundled stack's services.
+
 ## Module Assembly (Wireframe)
 
 Each VIPER module is assembled in its Wireframe:
@@ -82,7 +102,7 @@ Services are set up on app launch via ServiceCoordinator, throttled when backgro
 
 1. `AppDelegate.didFinishLaunching` — issue monitoring, background tasks, push registration, analytics
 2. `SceneDelegate.scene(_:willConnectTo:)` — RootWindow, ThemeManager, TypographyManager, RootPresenter
-3. `RootInteractor.setup()` — determines app state (onboarding, restore, dashboard, broken, jailbroken)
+3. `RootInteractor.setup()` — determines app state (onboarding, restore, dashboard, broken, jailbroken) and starts the core for the dashboard
 4. `MainTabBar` — initializes ServiceCoordinator, starts service subscriptions
 
 ### Build Configuration Guards

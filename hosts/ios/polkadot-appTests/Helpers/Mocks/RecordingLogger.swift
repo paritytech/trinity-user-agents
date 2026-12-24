@@ -1,5 +1,8 @@
 import Foundation
+import IssueMonitoring
 import SDKLogger
+import StructuredConcurrency
+import StructuredConcurrencyTestSupport
 @testable import polkadot_app
 
 /// Records each line with its level, because the level decides whether a line leaves the device.
@@ -36,6 +39,7 @@ final class RecordingLogger: SDKLoggerProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [Line] = []
     private var recordedAtFlushes: [[Line]] = []
+    private let lineStream = AsyncStream<Line>.makeStream()
 
     var lines: [Line] {
         lock.withLock { recorded }
@@ -43,6 +47,16 @@ final class RecordingLogger: SDKLoggerProtocol, @unchecked Sendable {
 
     var linesAtEachFlush: [[Line]] {
         lock.withLock { recordedAtFlushes }
+    }
+
+    /// Returns once a line containing `fragment` is logged, including one logged before the first call.
+    /// A line passed over by an earlier call is not seen again.
+    func waitForLine(containing fragment: String) async throws {
+        try await withTimeout(.hangGuard) { [stream = lineStream.stream] in
+            for await line in stream where line.message.contains(fragment) {
+                return
+            }
+        }
     }
 
     func verbose(message: () -> String, file _: String, function _: String, line _: Int) {
@@ -66,7 +80,20 @@ final class RecordingLogger: SDKLoggerProtocol, @unchecked Sendable {
     }
 
     private func record(_ level: Level, _ message: String) {
-        lock.withLock { recorded.append(Line(level: level, message: message)) }
+        let line = Line(level: level, message: message)
+        lock.withLock { recorded.append(line) }
+        lineStream.continuation.yield(line)
+    }
+}
+
+extension RecordingLogger: CoreEventLoggerProtocol {
+    func log(level: HostLogLevel?, message: String, context _: CoreEventContext) {
+        switch level {
+        case .error: record(.error, message)
+        case .warning: record(.warning, message)
+        case .info: record(.info, message)
+        case nil: record(.debug, message)
+        }
     }
 }
 

@@ -5,9 +5,33 @@ import Coinage
 import Products
 import SubstrateSdk
 
-/// The payment steps the core's ``RustPaymentsBridge`` runs. It speaks the engines' own types;
+/// The payment steps the core's ``RustPaymentsBridge`` runs. They speak the engines' own types;
 /// the bridge maps their errors and statuses to its wire.
-struct ProductPayments {
+protocol ProductPaymentServing {
+    func balanceStream() async throws -> AnyAsyncSequence<CoinageBalance>
+    func canSpend(_ amount: Balance) async throws -> Bool
+    func awaitUserConsent(productId: ProductId, amount: Balance, destination: AccountId) async throws -> Bool
+    func initiatePayment(
+        productId: ProductId,
+        id: PaymentRequestId,
+        amount: Balance,
+        destination: AccountId
+    ) async throws
+    func paymentStatuses(productId: ProductId, id: PaymentRequestId) -> AnyAsyncSequence<ExternalPaymentStatus>
+    func acceptTopUp(
+        productId: ProductId,
+        id: PaymentTopUpId,
+        amount: Balance,
+        source: PaymentTopUpSource
+    ) async throws
+    func topUpStatuses(
+        productId: ProductId,
+        id: PaymentTopUpId
+    ) async throws -> AnyAsyncSequence<IncomingPaymentStatus>
+}
+
+/// Runs the payment steps on one Dashboard session's Coinage.
+struct ProductPayments: ProductPaymentServing {
     let support: PaymentsSupport
     let approvalRequester: PaymentApprovalRequesting
     let privacyConfirmer: PaymentPrivacyConfirming

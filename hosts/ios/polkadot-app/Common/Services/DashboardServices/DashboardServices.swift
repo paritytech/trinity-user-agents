@@ -10,6 +10,15 @@ extension DashboardServicesManager: DashboardServicesResetting {}
 enum DashboardServices {
     static let flowStateProvider: SPAFlowStateProviding = SPAFlowStateProvider()
 
+    @MainActor static let coreModuleProvider = CoreModuleProvider(
+        flowStateProvider: flowStateProvider,
+        stackStatuses: stackNotices.statuses,
+        logger: Logger.shared
+    )
+
+    /// Lives as long as the core, which reports each status to it once.
+    @MainActor private static let stackNotices = StackNoticeModuleFactory.createModule()
+
     @MainActor static let manager = DashboardServicesManager<ServiceCoordinator>(
         background: DashboardServicesBackground(
             bootstrapper: BackgroundTaskBootstrapper.makeDefault(),
@@ -17,7 +26,8 @@ enum DashboardServices {
         ),
         coordinatorFactory: ServiceCoordinatorFactory(
             flowStateProvider: flowStateProvider,
-            stackNotices: StackNoticeModuleFactory.createModule()
+            stackNotices: stackNotices.presenter,
+            coreModuleProvider: coreModuleProvider
         ),
         connectionRetention: ChainRegistryConnectionRetention(),
         activity: ApplicationActivity(),
@@ -27,12 +37,15 @@ enum DashboardServices {
 
 struct ServiceCoordinatorFactory: DashboardServicesCoordinatorMaking {
     let flowStateProvider: SPAFlowStateProviding
-    /// Outlives each coordinator, as the core's tracker asks, so a runtime built again does not bring back a notice
-    /// the user closed.
-    let stackNotices: StackNoticeModule
+    let stackNotices: StackNoticePresenter
+    let coreModuleProvider: CoreModuleProviding
 
     @MainActor
     func makeCoordinator() -> ServiceCoordinator? {
-        ServiceCoordinator.createDefault(spaFlowState: flowStateProvider.flowState(), stackNotices: stackNotices)
+        ServiceCoordinator.createDefault(
+            spaFlowState: flowStateProvider.flowState(),
+            stackNotices: stackNotices,
+            core: coreModuleProvider.coreModule()
+        )
     }
 }

@@ -43,6 +43,14 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Answer from the store again until the next snapshot arrives.
+    func awaitSnapshot() {
+        lock.withLock {
+            accounts = nil
+            usernames = nil
+        }
+    }
+
     /// Draws the picker over whatever is on screen and waits for the user.
     ///
     /// The names are read by the picker and never leave the host: what goes
@@ -123,7 +131,6 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
 /// Hands every snapshot of the host's contact store to `onSnapshot`.
 final class ContactsSnapshotObserver {
     private let queue = DispatchQueue(label: "io.parity.truapi.contacts-snapshot")
-    private let onSnapshot: ([Chat.Contact]) -> Void
     private var subscription: AnyObject?
 
     init(
@@ -131,13 +138,10 @@ final class ContactsSnapshotObserver {
         logger: LoggerProtocol,
         onSnapshot: @escaping ([Chat.Contact]) -> Void = { _ in }
     ) {
-        self.onSnapshot = onSnapshot
         subscription = dataProviderFactory.subscribeContactsSnapshot(
             for: NSPredicate.isContact(),
             deliverOn: queue,
-            update: { [weak self] contacts in
-                self?.onSnapshot(contacts)
-            },
+            update: onSnapshot,
             failure: { error in
                 logger.error("contacts snapshot subscription failed: \(error)")
             }
