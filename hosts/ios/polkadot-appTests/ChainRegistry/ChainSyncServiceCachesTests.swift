@@ -4,15 +4,14 @@ import Operation_iOS
 import StructuredConcurrency
 import Testing
 import ChainRegistry
-import SubstrateStorageSubscription
 import TrUAPIHost
 
 @testable import polkadot_app
 
 @Suite(.timeLimit(.minutes(1)))
 struct ChainSyncServiceCachesTests {
-    /// The app may hold metadata and storage under a stack chain's id from before it read chains from the stack, and
-    /// they may belong to a different chain than the stack's. With no key to compare, the app drops them once.
+    /// The app may hold metadata under a stack chain's id from before it read chains from the stack, and it may belong
+    /// to a different chain than the stack's. With no key to compare, the app drops it once.
     @Test
     func aChainWithNoKeyYetLosesWhatTheAppCachedUnderItsId() async throws {
         let caches = Fixture()
@@ -20,26 +19,25 @@ struct ChainSyncServiceCachesTests {
 
         await caches.sync([Self.people(cacheKey: "a")])
 
-        #expect(try await caches.cached() == Cached(metadataFor: ["hydration"], storageItems: 0))
+        #expect(try await caches.cachedMetadata() == ["hydration"])
     }
 
     /// A chain whose key stays keeps its metadata, so a relaunch does not refetch it. A chain whose key moved, from a
-    /// restart, a new generation or another stack, loses its metadata and the storage cache, which the app cannot
-    /// select per chain.
+    /// restart, a new generation or another stack, loses its metadata.
     @Test
-    func onlyAMovedKeyDropsTheCaches() async throws {
+    func onlyAMovedKeyDropsTheMetadata() async throws {
         let caches = Fixture()
         let assetHub = Self.chain(role: "AssetHub", chainId: "release-ah", cacheKey: "a")
         await caches.sync([Self.people(cacheKey: "a"), assetHub])
         try await caches.seed(metadataFor: ["release-people", "release-ah"])
 
         await caches.sync([Self.people(cacheKey: "a"), assetHub])
-        let afterRelaunch = try await caches.cached()
+        let afterRelaunch = try await caches.cachedMetadata()
         await caches.sync([Self.people(cacheKey: "b"), assetHub])
-        let afterMove = try await caches.cached()
+        let afterMove = try await caches.cachedMetadata()
 
-        #expect(afterRelaunch == Cached(metadataFor: ["release-ah", "release-people"], storageItems: 1))
-        #expect(afterMove == Cached(metadataFor: ["release-ah"], storageItems: 0))
+        #expect(afterRelaunch == ["release-ah", "release-people"])
+        #expect(afterMove == ["release-ah"])
     }
 
     /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
@@ -47,18 +45,17 @@ struct ChainSyncServiceCachesTests {
     @Test
     func aFailedDeleteKeepsTheChainsAndStoresNoKey() async throws {
         let caches = Fixture()
-        caches.storage.failsDeleteAll = true
         try await caches.seed(metadataFor: ["release-people"])
+        caches.runtimeMetadata.failsSaves = true
 
         await caches.sync([Self.people(cacheKey: "a")])
         let savedAfterFailure = try await caches.savedChainIds()
-        caches.storage.failsDeleteAll = false
-        try await caches.seed(metadataFor: ["release-people"])
+        caches.runtimeMetadata.failsSaves = false
         await caches.sync([Self.people(cacheKey: "a")])
 
         #expect(savedAfterFailure == [])
         #expect(try await caches.savedChainIds() == ["release-people"])
-        #expect(try await caches.cached() == Cached(metadataFor: [], storageItems: 0))
+        #expect(try await caches.cachedMetadata() == [])
     }
 
     /// If the chains cannot be saved, the old ones stay in the database and can fill the caches again. So no key is
@@ -74,7 +71,7 @@ struct ChainSyncServiceCachesTests {
 
         await caches.sync([Self.people(cacheKey: "b")])
 
-        #expect(try await caches.cached() == Cached(metadataFor: [], storageItems: 0))
+        #expect(try await caches.cachedMetadata() == [])
     }
 
     /// When the chains cannot be read the sync keeps the ones it has, which still match their caches.
@@ -86,18 +83,12 @@ struct ChainSyncServiceCachesTests {
 
         await caches.sync([Self.people(cacheKey: "a")])
 
-        #expect(try await caches.cached() == Cached(metadataFor: ["release-people"], storageItems: 1))
+        #expect(try await caches.cachedMetadata() == ["release-people"])
     }
 }
 
-private struct Cached: Equatable {
-    let metadataFor: Set<String>
-    let storageItems: Int
-}
-
 private struct Fixture {
-    let runtimeMetadata = InMemoryDataProviderRepository<RuntimeMetadataItem>()
-    let storage = FailingRepository<ChainStorageItem>()
+    let runtimeMetadata = FailingRepository<RuntimeMetadataItem>()
     let source = MockStackChainsSource()
     let chains = FailingRepository<ChainModel>()
     private let settings = InMemorySettingsManager()
@@ -116,8 +107,7 @@ private struct Fixture {
             chainsSource: source,
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chains),
-            runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadata),
-            storageRepository: AnyDataProviderRepository(storage),
+            runtimeSyncService: .storing(in: runtimeMetadata),
             settings: settings,
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
@@ -144,22 +134,18 @@ private struct Fixture {
             )
         }
         try await runtimeMetadata.saveOperation({ items }, { [] }).asyncExecute()
-        let storageItem = ChainStorageItem(identifier: "0x01", data: Data([1]))
-        try await storage.saveOperation({ [storageItem] }, { [] }).asyncExecute()
     }
 
-    func cached() async throws -> Cached {
-        let metadata = try await runtimeMetadata.fetchAllOperation(with: .init()).asyncExecute()
-        let storageItems = try await storage.fetchAllOperation(with: .init()).asyncExecute()
-        return Cached(metadataFor: Set(metadata.map(\.chain)), storageItems: storageItems.count)
+    /// The ids of the chains with stored metadata.
+    func cachedMetadata() async throws -> Set<String> {
+        try await Set(runtimeMetadata.fetchAllOperation(with: .init()).asyncExecute().map(\.chain))
     }
 }
 
-/// Items held in memory whose saves or delete-all fail while the flag is set.
+/// Items held in memory whose saves fail while the flag is set.
 private final class FailingRepository<Model: Operation_iOS.Identifiable>: DataProviderRepositoryProtocol,
     @unchecked Sendable {
     var failsSaves = false
-    var failsDeleteAll = false
     private let items = InMemoryDataProviderRepository<Model>()
 
     func fetchOperation(
@@ -198,7 +184,7 @@ private final class FailingRepository<Model: Operation_iOS.Identifiable>: DataPr
     }
 
     func deleteAllOperation() -> BaseOperation<Void> {
-        failsDeleteAll ? .createWithError(BaseOperationError.unexpectedDependentResult) : items.deleteAllOperation()
+        items.deleteAllOperation()
     }
 }
 
