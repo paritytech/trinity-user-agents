@@ -5,7 +5,6 @@ import Testing
 import ChainRegistry
 import EventCenter
 import Keystore_iOS
-import SubstrateStorageSubscription
 import TrUAPIHost
 
 @testable import polkadot_app
@@ -64,8 +63,7 @@ struct ChainSyncServiceTests {
             chainsSource: source,
             chainConverter: ChainModelConverter(),
             repository: repository,
-            runtimeMetadataRepository: AnyDataProviderRepository(InMemoryDataProviderRepository<RuntimeMetadataItem>()),
-            storageRepository: AnyDataProviderRepository(InMemoryDataProviderRepository<ChainStorageItem>()),
+            runtimeSyncService: .storing(in: InMemoryDataProviderRepository<RuntimeMetadataItem>()),
             settings: InMemorySettingsManager(),
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
