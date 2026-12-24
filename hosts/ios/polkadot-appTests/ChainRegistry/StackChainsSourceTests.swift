@@ -27,7 +27,7 @@ struct StackChainsSourceTests {
             addressPrefix: people.addressPrefix,
             options: ["testnet"]
         )
-        #expect(chains == [StackChain(hostChain: Self.stackPeople, model: model, hasLooks: true)])
+        #expect(chains == [StackChain(hostChain: Self.stackPeople, model: model, hasEntry: true)])
     }
 
     /// A product can reach any chain of the stack through the app, so one that Remote Config says nothing of is
@@ -41,7 +41,7 @@ struct StackChainsSourceTests {
         let chains = try source.chains()
 
         let model = Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)
-        #expect(chains == [StackChain(hostChain: storage, model: model, hasLooks: false)])
+        #expect(chains == [StackChain(hostChain: storage, model: model, hasEntry: false)])
     }
 
     /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's

@@ -11,8 +11,9 @@ protocol StackChainsSourceProtocol: AnyObject {
 struct StackChain: Equatable {
     let hostChain: HostChain
     let model: RemoteChainModel
-    /// Whether the name, assets and other looks in `model` come from Remote Config. If not, they are placeholders.
-    let hasLooks: Bool
+    /// Whether Remote Config has an entry for the chain. If not, what an entry gives, such as the name and assets, is a
+    /// placeholder in `model`.
+    let hasEntry: Bool
 }
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
@@ -44,14 +45,16 @@ final class StackChainsSource: StackChainsSourceProtocol {
             return StackChain(
                 hostChain: chain,
                 model: services.remoteChain(chain, lookingLike: entry),
-                hasLooks: entry != nil
+                hasEntry: entry != nil
             )
         }
     }
+}
 
+private extension StackChainsSource {
     /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, so only its own
-    /// chain has no looks from it.
-    private func readableEntries() throws -> [RemoteChainModel] {
+    /// chain goes without.
+    func readableEntries() throws -> [RemoteChainModel] {
         let entries = try JSONDecoder().decode([ChainEntry].self, from: remoteConfig.syncedChainConfig())
         return entries.compactMap { entry in
             switch entry.chain {
@@ -65,7 +68,7 @@ final class StackChainsSource: StackChainsSourceProtocol {
     }
 
     /// Only a warning, because after a testnet wipe the entry still has the old genesis hash and its looks are right.
-    private func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
+    func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
         let stackGenesis = chain.genesisHash.toHex()
         guard let entryGenesis = entry?.genesisHash, entryGenesis != stackGenesis else {
             return

@@ -78,7 +78,7 @@ struct ChainSyncServiceTests {
         )
     }
 
-    private static func stackChain(_ model: RemoteChainModel, hasLooks: Bool = true) -> StackChain {
+    private static func stackChain(_ model: RemoteChainModel, hasEntry: Bool = true) -> StackChain {
         let hostChain = HostChain(
             role: model.name,
             chainId: model.chainId,
@@ -86,7 +86,7 @@ struct ChainSyncServiceTests {
             rpc: [],
             cacheKey: "a"
         )
-        return StackChain(hostChain: hostChain, model: model, hasLooks: hasLooks)
+        return StackChain(hostChain: hostChain, model: model, hasEntry: hasEntry)
     }
 
     // MARK: - Create (New Chains)
@@ -341,15 +341,15 @@ struct ChainSyncServiceTests {
         #expect(stored.count == 2)
     }
 
-    // MARK: - Chains Without Looks
+    // MARK: - Chains Without An Entry
 
     /// Coinage and the chats need the People chain's main asset. A Remote Config entry that is missing or cannot be
     /// read must not take it from an installed app, which still follows the stack to the chain's new nodes.
-    @Test("Keeps a chain's looks and takes its nodes from the stack when it has no entry")
-    func keepsLooksWithoutAnEntry() async throws {
+    @Test("Keeps an installed chain's name and assets and takes its nodes from the stack when it has no entry")
+    func keepsEntryFieldsWithoutAnEntry() async throws {
         let chainId = ChainMock.randomChainId()
         let installed = ChainMock.makeRemoteChain(id: chainId, name: "Polkadot People", options: ["testnet"])
-        let withoutLooks = RemoteChainModel(
+        let withoutEntry = RemoteChainModel(
             chainId: chainId,
             parentId: "relay",
             name: "People",
@@ -366,7 +366,7 @@ struct ChainSyncServiceTests {
             additional: nil
         )
         let sut = try await makeSUT(localChains: [ChainMock.makeChainModel(from: installed, order: 0)])
-        sut.source.chainsToReturn = [Self.stackChain(withoutLooks, hasLooks: false)]
+        sut.source.chainsToReturn = [Self.stackChain(withoutEntry, hasEntry: false)]
 
         sut.service.syncUpChains()
         _ = try await sut.awaitSyncComplete()
@@ -376,7 +376,7 @@ struct ChainSyncServiceTests {
             parentId: "relay",
             name: "Polkadot People",
             assets: installed.assets,
-            nodes: withoutLooks.nodes,
+            nodes: withoutEntry.nodes,
             nodeSelectionStrategy: "uniform",
             addressPrefix: installed.addressPrefix,
             genesisHash: "ab",
@@ -388,6 +388,21 @@ struct ChainSyncServiceTests {
             additional: nil
         )
         #expect(try await sut.fetchAll() == [ChainMock.makeChainModel(from: expected, order: 0)])
+    }
+
+    /// Launch passes once the main asset's chain is saved. Saved without the asset, it would open an app with no chats
+    /// and no wallet instead of the setup error.
+    @Test("A new install does not save the main asset's chain until it has an entry")
+    func newInstallWaitsForTheMainAsset() async throws {
+        let people = ChainMock.makeRemoteChain(id: AppConfig.Assets.mainAsset.chainId, name: "People")
+        let other = ChainMock.makeRemoteChain(name: "Web3Storage")
+        let sut = try await makeSUT()
+        sut.source.chainsToReturn = [people, other].map { Self.stackChain($0, hasEntry: false) }
+
+        sut.service.syncUpChains()
+        _ = try await sut.awaitSyncComplete()
+
+        #expect(try await sut.fetchAll().map(\.name) == ["Web3Storage"])
     }
 
     // MARK: - Stopping

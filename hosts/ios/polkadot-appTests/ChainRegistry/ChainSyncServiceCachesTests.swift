@@ -92,7 +92,7 @@ private struct Fixture {
             StackChain(
                 hostChain: chain,
                 model: ChainMock.makeRemoteChain(id: chain.chainId, name: chain.role),
-                hasLooks: true
+                hasEntry: true
             )
         }
         let eventCenter = MockEventCenter()

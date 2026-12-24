@@ -113,7 +113,7 @@ For reactive subscriptions, prefer `CallbackBatchStorageSubscription.asyncStream
 
 ## Chain Configuration
 
-- `AppConfig/AppConfig+Chains.swift` has the ids of the chat, People, Bulletin and Asset Hub chains, read from the `chainIds` of the build config the app bundles
+- `AppConfig/AppConfig+Chains.swift` has the ids of the relay, chat, People, Bulletin and Asset Hub chains, read from the `chainIds` of the build config the app bundles
 - `AppConfig/AppConfig.swift` has the main, PGAS and DIM assets. `UNSTABLE` builds use a different main asset and DIM asset
 
 ## Anti-Patterns from Reviews

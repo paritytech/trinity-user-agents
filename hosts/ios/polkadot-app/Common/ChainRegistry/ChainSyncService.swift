@@ -119,7 +119,7 @@ final class ChainSyncService: BaseSyncService {
         }
     }
 
-    /// The model to save for `chain`, or `nil` when `localModel` is up to date.
+    /// The model to save for `chain`, or `nil` when there is nothing to save.
     private func updatedModel(of chain: StackChain, localModel: ChainModel?, order: Int64) -> ChainModel? {
         let updated = chainConverter.update(
             localModel: localModel,
@@ -127,10 +127,15 @@ final class ChainSyncService: BaseSyncService {
             additionalAssets: [],
             order: order
         )
-        guard !chain.hasLooks, let localModel, let updated else {
+        guard !chain.hasEntry, let updated else {
             return updated
         }
-        let model = updated.keepingLooks(of: localModel)
+        guard let localModel else {
+            // The launch waits for this chain, and the wallet, the chats and Coinage need its asset. Without the asset
+            // the launch has to stop at the setup error, where the user can retry.
+            return updated.chainId == AppConfig.Assets.mainAsset.chainId ? nil : updated
+        }
+        let model = updated.keepingEntryFields(of: localModel)
         return model != localModel ? model : nil
     }
 
@@ -199,8 +204,8 @@ extension ChainSyncService: ChainSyncServiceProtocol {
 }
 
 private extension ChainModel {
-    /// This chain with everything the stack does not give it, such as its name and assets, taken from `chain`.
-    func keepingLooks(of chain: ChainModel) -> ChainModel {
+    /// This chain with everything a Remote Config entry gives, such as the name and assets, taken from `chain`.
+    func keepingEntryFields(of chain: ChainModel) -> ChainModel {
         ChainModel(
             chainId: chainId,
             parentId: parentId,

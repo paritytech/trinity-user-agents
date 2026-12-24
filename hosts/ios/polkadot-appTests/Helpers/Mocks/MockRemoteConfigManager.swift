@@ -1,5 +1,4 @@
 import Foundation
-import Operation_iOS
 import ChainRegistry
 
 @testable import polkadot_app
