@@ -262,7 +262,7 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 	let (admin, mut failures) = subscribe(&owner);
 	let context = latest::RenderContext::PocketCard { card_id: "stamps".into() };
 	let node = |layers| latest::RendererNode::Materials {
-		props: latest::MaterialsProps { layers },
+		props: latest::MaterialsProps { layers, bleed: parity_scale_codec::Compact(0) },
 		children: Vec::new(),
 	};
 	let shader = b"// @material 1\nvec4 material(vec2 uv) { return texture(r_input, uv); }\n";

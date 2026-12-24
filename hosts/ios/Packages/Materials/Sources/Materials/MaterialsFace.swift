@@ -1,7 +1,10 @@
+import CoreGraphics
 import Foundation
 import GPURendering
 import IssueMonitoring
+import Metal
 import Observation
+import QuartzCore
 import SDKLogger
 import TrUAPIHost
 
@@ -22,7 +25,7 @@ public final class MaterialsFace {
 
     private let context: RenderContext
     private let resolver: MaterialsResolving
-    private let imageLoader: MaterialImageLoaderProtocol
+    private let textureLoader: MaterialTextureLoader
     private let noiseCache: MaterialNoiseCache
     private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
@@ -32,25 +35,37 @@ public final class MaterialsFace {
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
+    @ObservationIgnored private var numbering = MaterialsNumbering()
+    private var touchAreas: [Int: MaterialsTouchArea] = [:]
+    private let takesTouch: Bool
+    @ObservationIgnored private var pixelHolds = 0
+    private let makeNativeTouchArea: @MainActor (TouchProps, CGSize) -> any NativeTouchAreaProtocol
 
     public init(
         context: RenderContext,
         resolver: MaterialsResolving,
         gpuContext: GPUContextProtocol,
         imageLoader: MaterialImageLoaderProtocol,
+        textureCache: MaterialTextureCache,
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
         recorder: any HostEventRecording = NoopHostEventRecorder(),
-        baseScheduler: MaterialsBaseScheduler
+        baseScheduler: MaterialsBaseScheduler,
+        takesTouch: Bool = true,
+        makeNativeTouchArea: @escaping @MainActor (TouchProps, CGSize) -> any NativeTouchAreaProtocol = { props, size in
+            NativeTouchArea(props: props, width: size.width, height: size.height, atSeconds: CACurrentMediaTime())
+        }
     ) {
         self.context = context
         self.resolver = resolver
         self.gpuContext = gpuContext
-        self.imageLoader = imageLoader
+        textureLoader = MaterialTextureLoader(imageLoader: imageLoader, cache: textureCache, context: gpuContext)
         self.noiseCache = noiseCache
         self.logger = logger
         self.recorder = recorder
         self.baseScheduler = baseScheduler
+        self.takesTouch = takesTouch
+        self.makeNativeTouchArea = makeNativeTouchArea
     }
 
     isolated deinit {
@@ -62,6 +77,7 @@ public final class MaterialsFace {
     /// Follows `tree` in place of the tree followed so far. A repeat of the tree it follows changes nothing.
     public func show(_ tree: RendererNode) {
         guard tree != shownTree || resolution == nil else { return }
+        followTouch(of: tree)
         let replaced = resolution
         do {
             let resolution = try resolver.resolveMaterials(
@@ -80,6 +96,24 @@ public final class MaterialsFace {
         treeRevision += 1
     }
 
+    /// Keeps the face's renderers, with their images, noise and Bases, until every returned hold is released. A face
+    /// nobody holds has none, and compiles its shaders ahead. Each node holds its face while on screen.
+    public func holdPixels() -> MaterialsPixelHold {
+        pixelHolds += 1
+        prepared.keys.forEach(startPreparing)
+        return MaterialsPixelHold(face: self)
+    }
+
+    fileprivate var keptTextures: [MTLTexture] {
+        prepared.values.compactMap(\.renderer).flatMap(\.keptTextures)
+    }
+
+    fileprivate func releasePixelHold() {
+        pixelHolds -= 1
+        guard pixelHolds == 0 else { return }
+        prepared.keys.forEach(releasePixels)
+    }
+
     func model(at index: Int, childrenSettled: Bool) -> MaterialsNodeModel {
         let nodes = materials?.nodes ?? []
         return MaterialsNodeModel(
@@ -94,6 +128,30 @@ public final class MaterialsFace {
     public func renderer(at index: Int, childrenSettled: Bool) -> MaterialStackRenderer? {
         guard case .layers = model(at: index, childrenSettled: childrenSettled).draw else { return nil }
         return prepared[index]?.renderer
+    }
+
+    /// The state of `Touch` node `index` at `size` in points, once `makeTouchArea(at:size:)` made it. Reads only, so a
+    /// view body may ask.
+    public func touchArea(at index: Int, size: CGSize) -> MaterialsTouchArea? {
+        guard let nodeProps = touchProps(at: index, size: size),
+              let kept = touchAreas[index], kept.props == nodeProps, kept.size == size
+        else { return nil }
+        return kept
+    }
+
+    /// Makes the state of `Touch` node `index` at `size` in points. The same node with the same props at the same size
+    /// gets the same area back, across trees, so its trail and fired triggers stay. Nil for a node that takes no touch.
+    public func makeTouchArea(at index: Int, size: CGSize) -> MaterialsTouchArea? {
+        if let kept = touchArea(at: index, size: size) { return kept }
+        guard let nodeProps = touchProps(at: index, size: size) else { return nil }
+        let area = MaterialsTouchArea(native: makeNativeTouchArea(nodeProps, size), props: nodeProps, size: size)
+        touchAreas[index] = area
+        return area
+    }
+
+    /// The touch area Materials node `index` reads, once the `Touch` node around it has been laid out.
+    func touchArea(forNode index: Int) -> MaterialsTouchArea? {
+        numbering.enclosingTouch[index].flatMap { touchAreas[$0] }
     }
 
     func record(_ stats: GPUFrameStats, at index: Int) {
@@ -113,16 +171,57 @@ public final class MaterialsFace {
     }
 }
 
+/// A claim on a face's pixels. Releasing it, or letting it go, frees them once no other hold remains.
+@MainActor
+public final class MaterialsPixelHold {
+    let faceID: ObjectIdentifier
+    private weak var face: MaterialsFace?
+
+    /// What the hold keeps in memory. A face that is still loading has none yet.
+    var textures: [MTLTexture] { face?.keptTextures ?? [] }
+
+    fileprivate init(face: MaterialsFace) {
+        faceID = ObjectIdentifier(face)
+        self.face = face
+    }
+
+    isolated deinit {
+        face?.releasePixelHold()
+    }
+}
+
 /// One node's layers and how far compiling them got.
 private struct PreparedNode {
     let layers: [ReadyLayer]
     let noiseSeed: UInt32
+    /// The tree whose drawing last started `Elapsed`.
+    var treeRevision: Int
     var compile: MaterialsCompileState = .notStarted
     var renderer: MaterialStackRenderer?
     var task: Task<Void, Never>?
+    /// What the next renderer takes over from the one released while nobody held the pixels.
+    var released: MaterialStackRenderer.Continuation?
 }
 
 private extension MaterialsFace {
+    func touchProps(at index: Int, size: CGSize) -> TouchProps? {
+        let props = numbering.touchProps
+        guard props.indices.contains(index), size.width > 0, size.height > 0 else { return nil }
+        return props[index]
+    }
+
+    /// Keeps the touch area of each `Touch` node whose props stay, and drops the rest. A face that takes no touch lets
+    /// every `Touch` node draw its children alone.
+    func followTouch(of tree: RendererNode) {
+        numbering = takesTouch ? MaterialsNumbering(tree: tree) : MaterialsNumbering(tree: tree, takesTouch: [])
+        let props = numbering.touchProps
+        let kept = touchAreas.filter { index, area in
+            props.indices.contains(index) && props[index] == area.props
+        }
+        guard kept.count != touchAreas.count else { return }
+        touchAreas = kept
+    }
+
     func follow(_ resolution: any MaterialsResolutionProtocol) {
         resolutionTask?.cancel()
         self.resolution = resolution
@@ -154,27 +253,53 @@ private extension MaterialsFace {
         reportFailures()
     }
 
-    /// Compiles a ready node's layers once. The same layers again keep their renderer.
+    /// Compiles a ready node's layers once. The same layers again keep their renderer, whose `Elapsed` starts again
+    /// for each new tree.
     func prepareIfNeeded(_ node: NodeMaterials, at index: Int, noiseSeed: UInt32) {
         guard case let .ready(layers) = node, !layers.isEmpty else {
             drop(at: index)
             return
         }
-        if let current = prepared[index], current.layers == layers, current.noiseSeed == noiseSeed { return }
+        if let current = prepared[index], current.layers == layers, current.noiseSeed == noiseSeed {
+            guard current.treeRevision != treeRevision else { return }
+            current.renderer?.restartElapsed()
+            prepared[index]?.released?.elapsedOrigin = nil
+            prepared[index]?.treeRevision = treeRevision
+            return
+        }
 
         drop(at: index)
-        var preparing = PreparedNode(layers: layers, noiseSeed: noiseSeed)
-        preparing.task = Task { [weak self] in
-            await self?.prepare(layers: layers, noiseSeed: noiseSeed, at: index)
+        prepared[index] = PreparedNode(layers: layers, noiseSeed: noiseSeed, treeRevision: treeRevision)
+        if pixelHolds > 0 {
+            startPreparing(at: index)
+        } else {
+            Task { [gpuContext] in await MaterialStackRenderer.compileAhead(layers, context: gpuContext) }
         }
-        prepared[index] = preparing
+    }
+
+    func startPreparing(at index: Int) {
+        guard let node = prepared[index], node.compile == .notStarted, node.task == nil else { return }
+        prepared[index]?.task = Task { [weak self] in
+            await self?.prepare(layers: node.layers, noiseSeed: node.noiseSeed, at: index)
+        }
+    }
+
+    /// A node that failed or went over budget holds no pixels and stays as it is.
+    func releasePixels(at index: Int) {
+        guard var node = prepared[index], node.compile == .ready || node.compile == .notStarted else { return }
+        node.task?.cancel()
+        node.task = nil
+        node.compile = .notStarted
+        node.released = node.renderer?.continuation ?? node.released
+        node.renderer = nil
+        prepared[index] = node
     }
 
     func prepare(layers: [ReadyLayer], noiseSeed: UInt32, at index: Int) async {
         let compile: MaterialsCompileState
         var renderer: MaterialStackRenderer?
         do {
-            let images = try await layers.materialImages(loader: imageLoader)
+            let images = try await textureLoader.images(for: layers)
             let stack = MaterialStackRenderer(
                 layers: layers,
                 noiseSeed: noiseSeed,
@@ -187,11 +312,16 @@ private extension MaterialsFace {
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled else { return }
             appendLog("node \(index) compile: \(error)")
             compile = MaterialsCompileState(failure: error)
         }
         guard !Task.isCancelled else { return }
         guard prepared[index]?.layers == layers, prepared[index]?.noiseSeed == noiseSeed else { return }
+        if let released = prepared[index]?.released {
+            renderer?.resume(released)
+        }
+        prepared[index]?.released = nil
         prepared[index]?.compile = compile
         prepared[index]?.renderer = renderer
         prepared[index]?.task = nil

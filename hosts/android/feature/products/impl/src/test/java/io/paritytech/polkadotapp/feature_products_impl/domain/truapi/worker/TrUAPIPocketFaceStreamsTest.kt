@@ -206,7 +206,7 @@ class TrUAPIPocketFaceStreamsTest {
         verify(exactly = 0) { runtime.workerExecutionState(key.productId) }
     }
 
-    private val tree = RendererNode.Materials(MaterialsProps(emptyList()), emptyList())
+    private val tree = RendererNode.Materials(MaterialsProps(emptyList(), 0uL), emptyList())
 
     private val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
     private val context = RenderContext.PocketCard(key.cardId.value)

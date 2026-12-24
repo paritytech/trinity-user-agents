@@ -93,7 +93,7 @@ A pop that no finger drives runs the reverse. The pull-down close is one such po
 `PocketPullDown` gives a `PocketFlightScreen` a pull to close. The screen installs it on its view and passes its own close. Examples are the Opened card and Purse.
 
 - The pan starts only on the card, when the vertical velocity is larger than the horizontal one. It does not start during a transition. A screen can turn it off with `isEnabled`. The Opened card does so while the page covers the card (`setFaceCovered`).
-- At begin, it snapshots the card and the body, and blurs a copy of the body. The overlay goes over the screen. The body is a snapshot because a Pocket card's body is a web view that cannot follow the finger.
+- At begin, it snapshots the card and the body, and blurs a copy of the body. The card's snapshot takes in the screen above and beside the card, so a Materials bleed moves with it. The overlay goes over the screen. The body is a snapshot because a Pocket card's body is a web view that cannot follow the finger.
 - While the finger moves, the overlay's card and body move down by the travel. The body fades to `1 - progress`. The blurred copy rises to `progress`, up to 12 pt of blur. `PocketClosePull` computes the progress against `DSCardCollapse.distance(in:)`.
 - A release past the collapse distance (`PocketClosePull.closes`) runs `closeCard`. It moves the real card to the overlay card's spot with `moveItem(by:)`, sets the page alpha to the body's alpha, removes the overlay, and calls `close()`. The pop is then a timed pop, which measures from that spot.
 - A release short of the distance, or a cancelled pan, runs `springBack`. It returns the overlay to rest over 0.45 s and removes it.

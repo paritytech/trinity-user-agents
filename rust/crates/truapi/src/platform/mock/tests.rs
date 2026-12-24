@@ -265,6 +265,22 @@ fn feature_supported_reflects_config() {
 	assert!(!response.supported);
 }
 
+/// Native tests stand in for a host that draws `Touch` nodes, so the mock
+/// takes touch whenever it supports features at all, and the core decides the
+/// rest.
+#[test]
+fn the_mock_takes_touch_whenever_it_supports_features() {
+	let takes_touch = |feature_supported: bool| {
+		let platform =
+			MockPlatform::with_config(MockConfig { feature_supported, ..Default::default() });
+		block_on(platform.feature_supported(latest::HostFeatureSupportedRequest::RendererTouch))
+			.unwrap()
+			.supported
+	};
+
+	assert_eq!([takes_touch(true), takes_touch(false)], [true, false]);
+}
+
 #[test]
 fn feature_supported_reports_unserved_chains_unless_told_otherwise() {
 	let supported = |p: &MockPlatform, genesis_hash: Vec<u8>| {

@@ -133,39 +133,19 @@ struct RendererNodeMappingTests {
         #expect(props.color.rgba != Color(.fgPrimary).rgba)
     }
 
-    @Test func textNodeDrawsTheBodyStylesAndTheDefaultInTheInHouseStyles() {
-        let expected: [(TrUAPIHostTypographyStyle?, PolkadotUI.LabelStyle)] = [
-            (.bodyLargeRegular, .body16Regular()),
-            (.bodyMediumRegular, .body14Regular()),
-            (.bodySmallRegular, .caption12Regular()),
-            (nil, .body16Regular())
-        ]
-
-        for (style, labelStyle) in expected {
-            let node = RendererNode.text(
-                modifiers: [],
-                props: TextProps(style: style, color: nil),
-                children: [.string(text: "Fine print")]
-            )
-
-            guard case let .text(props) = node.toWidgetNode()?.content else {
-                Issue.record("expected a text node for \(String(describing: style))")
-                continue
-            }
-            #expect(props.labelStyle.font == labelStyle.font)
-            #expect(props.labelStyle.tracking == labelStyle.tracking)
-            #expect(props.labelStyle.lineHeight == labelStyle.lineHeight)
-        }
-    }
-
-    @Test func textNodeDrawsTheHeadlineAndTitleStylesFromTheDesignSystem() {
-        let expected: [(TrUAPIHostTypographyStyle, DesignSystem.TypographyStyle)] = [
+    @Test func textNodeDrawsEveryStyleAndTheDefaultFromTheDesignSystem() {
+        let expected: [(TrUAPIHostTypographyStyle?, DesignSystem.TypographyStyle)] = [
             (.headlineLarge, .headlineLarge),
             (.headlineMedium, .headlineMedium),
             (.headlineSmall, .headlineSmall),
             (.titleExtraLarge, .titleExtraLarge),
             (.titleLarge, .titleLarge),
-            (.titleMediumRegular, .titleMedium)
+            (.titleMediumRegular, .titleMedium),
+            (.bodyLargeRegular, .bodyLarge),
+            (.bodyMediumRegular, .bodyMedium),
+            (.bodySmallRegular, .bodySmall),
+            (.bodyMediumMedium, .bodyMediumEmphasized),
+            (nil, .bodyLarge)
         ]
 
         for (style, token) in expected {
@@ -176,7 +156,7 @@ struct RendererNodeMappingTests {
             )
 
             guard case let .text(props) = node.toWidgetNode()?.content else {
-                Issue.record("expected a text node for \(style)")
+                Issue.record("expected a text node for \(String(describing: style))")
                 continue
             }
             #expect(props.labelStyle.font == UIFont.app(token))
@@ -386,13 +366,13 @@ struct RendererNodeMappingTests {
 
     @Test func materialsKeepTheirChildrenForTheHostToDraw() throws {
         let materials = RendererNode.materials(
-            props: MaterialsProps(layers: []),
+            props: MaterialsProps(layers: [], bleed: 0),
             children: [
                 .text(modifiers: [], props: TextProps(style: nil, color: nil), children: [.string(text: "kept")])
             ]
         )
 
-        guard case let .materials(index, children) = try #require(materials.toWidgetNode()).content,
+        guard case let .materials(index, _, children) = try #require(materials.toWidgetNode()).content,
               case let .text(textProps) = children.first?.content
         else {
             Issue.record("a materials node should map to its own case around its children")
@@ -426,18 +406,168 @@ struct RendererNodeMappingTests {
 
         #expect(materialsIndices(in: widget) == [0, 1, 5])
     }
+
+    /// The layers draw this far past the node, so a bleed lost on the way draws them inside its bounds.
+    @Test func aMaterialsNodeCarriesItsBleed() throws {
+        // Given
+        let tree = RendererNode.materials(props: MaterialsProps(layers: [], bleed: 12), children: [])
+
+        // When
+        let node = try #require(tree.toWidgetNode())
+
+        // Then
+        guard case let .materials(_, bleed, _) = node.content else {
+            Issue.record("a materials node should map to its own case")
+            return
+        }
+        #expect(bleed == 12)
+    }
+
+    /// The core keeps one state per `Touch` node, depth first, so a node drawn under another index would scratch
+    /// another node's trail. A node past a limit draws its children like a box.
+    @Test func touchNodesAreNumberedDepthFirstAndCarryTheCoreVerdict() throws {
+        // Given
+        func touch(_ drag: DragAxis, _ children: [RendererNode]) -> RendererNode {
+            let tap = TouchTrigger(when: .tap(Region(x: 0, y: 0, width: 1_000, height: 1_000)), action: "flip")
+            return .touch(props: TouchProps(drag: drag, trail: nil, triggers: [tap], replay: nil), children: children)
+        }
+        let tree = RendererNode.box(
+            modifiers: [],
+            props: BoxProps(contentAlignment: nil),
+            children: [touch(.any, [materials([])]), touch(.horizontal, [touch(.any, [])])]
+        )
+
+        // When
+        let node = try #require(tree.toWidgetNode())
+
+        // Then
+        guard case let .box(_, children) = node.content,
+              case let .touch(first, firstChildren) = children.first?.content,
+              case let .touch(second, secondChildren) = children.last?.content,
+              case let .touch(nested, _) = secondChildren.first?.content,
+              case let .materials(materialsIndex, _, _) = firstChildren.first?.content
+        else {
+            Issue.record("each touch node should keep its children")
+            return
+        }
+        #expect(first == WidgetTouchNode(index: 0, drag: .any, takesTouch: true))
+        #expect(second == WidgetTouchNode(index: 1, drag: .horizontal, takesTouch: true))
+        #expect(nested == WidgetTouchNode(index: 2, drag: .any, takesTouch: false))
+        #expect(materialsIndex == 0)
+    }
+
+    /// The face reads each node's state by these indices, so a widget node numbered otherwise than the face draws
+    /// another node's layers or another node's finger.
+    @Test(arguments: MappingNumberingCase.all)
+    func eachWidgetNodeCarriesTheIndicesTheFaceUses(_ numberingCase: MappingNumberingCase) throws {
+        // When
+        let node = try #require(numberingCase.tree.toWidgetNode())
+
+        // Then
+        #expect(numberedNodes(in: node) == numberingCase.expected)
+    }
+}
+
+extension RendererNodeMappingTests {
+    enum NumberedNode: Equatable, Sendable {
+        case materials(index: Int)
+        case touch(index: UInt32, takesTouch: Bool)
+    }
+
+    struct MappingNumberingCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let tree: RendererNode
+        let expected: [NumberedNode]
+
+        static let all = [
+            MappingNumberingCase(
+                testDescription: "nested Touch nodes",
+                tree: touch([materials([]), touch([materials([])])]),
+                expected: [
+                    .touch(index: 0, takesTouch: true),
+                    .materials(index: 0),
+                    .touch(index: 1, takesTouch: false),
+                    .materials(index: 1)
+                ]
+            ),
+            MappingNumberingCase(
+                testDescription: "a Touch node over the limit",
+                tree: box([touch([materials([])]), touch([]), touch([]), touch([]), touch([materials([])])]),
+                expected: [
+                    .touch(index: 0, takesTouch: true),
+                    .materials(index: 0),
+                    .touch(index: 1, takesTouch: true),
+                    .touch(index: 2, takesTouch: true),
+                    .touch(index: 3, takesTouch: true),
+                    .touch(index: 4, takesTouch: false),
+                    .materials(index: 1)
+                ]
+            ),
+            MappingNumberingCase(
+                testDescription: "Materials nodes inside Text and Button children",
+                tree: box([text([materials([])]), button([materials([])]), touch([materials([])])]),
+                expected: [.touch(index: 0, takesTouch: true), .materials(index: 2)]
+            ),
+            MappingNumberingCase(
+                testDescription: "no Touch node",
+                tree: box([materials([]), materials([])]),
+                expected: [.materials(index: 0), .materials(index: 1)]
+            )
+        ]
+    }
+}
+
+private func touch(_ children: [RendererNode]) -> RendererNode {
+    .touch(props: TouchProps(drag: .any, trail: nil, triggers: [], replay: nil), children: children)
+}
+
+private func box(_ children: [RendererNode]) -> RendererNode {
+    .box(modifiers: [], props: BoxProps(contentAlignment: nil), children: children)
+}
+
+private func text(_ children: [RendererNode]) -> RendererNode {
+    .text(modifiers: [], props: TextProps(style: nil, color: nil), children: children)
+}
+
+private func button(_ children: [RendererNode]) -> RendererNode {
+    .button(
+        modifiers: [],
+        props: ButtonProps(text: "Stamp", variant: nil, enabled: nil, loading: nil, clickAction: nil),
+        children: children
+    )
+}
+
+/// The Materials and Touch nodes a widget tree draws, depth first.
+private func numberedNodes(in node: CustomMessageWidgetNode) -> [RendererNodeMappingTests.NumberedNode] {
+    switch node.content {
+    case let .materials(index, _, children):
+        [.materials(index: index)] + children.flatMap(numberedNodes(in:))
+    case let .touch(touchNode, children):
+        [.touch(index: touchNode.index, takesTouch: touchNode.takesTouch)] + children.flatMap(numberedNodes(in:))
+    case let .box(_, children),
+         let .column(_, children),
+         let .row(_, children):
+        children.flatMap(numberedNodes(in:))
+    case .spacer,
+         .text,
+         .button,
+         .textField,
+         .image:
+        []
+    }
 }
 
 private func materials(_ children: [RendererNode]) -> RendererNode {
-    .materials(props: MaterialsProps(layers: []), children: children)
+    .materials(props: MaterialsProps(layers: [], bleed: 0), children: children)
 }
 
 /// The Materials indices a widget tree draws, depth first.
 private func materialsIndices(in node: CustomMessageWidgetNode) -> [Int] {
     switch node.content {
-    case let .materials(index, children):
+    case let .materials(index, _, children):
         [index] + children.flatMap(materialsIndices(in:))
-    case let .box(_, children),
+    case let .touch(_, children),
+         let .box(_, children),
          let .column(_, children),
          let .row(_, children):
         children.flatMap(materialsIndices(in:))

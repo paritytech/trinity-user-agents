@@ -120,6 +120,8 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
             return chainRegistry.getConnection(for: chain.chainId) != nil
         case .materials:
             return false
+        case .rendererTouch:
+            return MaterialsFaceFactory.canDrawFaces
         }
     }
 

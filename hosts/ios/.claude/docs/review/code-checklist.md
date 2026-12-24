@@ -88,6 +88,7 @@ File-by-file code review. For each rule violated, note severity (blocking/major/
 - [ ] Existing protocol abstractions used (not direct framework types)
 - [ ] Features disabled at factory level (not early returns inside feature)
 - [ ] No unnecessary provider/wrapper/factory indirections
+- [ ] A value the core reads once at launch is read by the app from `TrUAPIHostRuntimeProvider`, not again from Remote Config
 
 **Ref:** code/di-and-services.md
 

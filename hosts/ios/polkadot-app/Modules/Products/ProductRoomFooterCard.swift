@@ -13,6 +13,8 @@ struct ProductRoomFooterCardConfiguration: @preconcurrency ChatInputViewConfigur
     let nodeProvider: any WidgetNodeProviding
     let onAction: WidgetActionHandler
     let resolveImage: WidgetImageResolver
+    let materialsDrawer: WidgetMaterialsDrawer?
+    let touchAreas: WidgetTouchAreas?
 
     var activateOnAppear: Bool {
         false
@@ -29,7 +31,9 @@ struct ProductRoomFooterCardConfiguration: @preconcurrency ChatInputViewConfigur
                 messageId: roomId,
                 nodeProvider: nodeProvider,
                 onAction: onAction,
-                resolveImage: resolveImage
+                resolveImage: resolveImage,
+                materialsDrawer: materialsDrawer,
+                touchAreas: touchAreas
             )
             .padding(.horizontal, 16)
             .padding(.top, DSSpacings.extraMedium)

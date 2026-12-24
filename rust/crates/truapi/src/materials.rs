@@ -28,11 +28,15 @@ use futures::{
 };
 use parking_lot::Mutex;
 use rusqlite::{OptionalExtension, Transaction};
-use truapi::latest::{MaterialFailure, MaterialsProps, RendererNode};
+use truapi::latest::{MaterialFailure, RendererNode};
 
-use self::format::read_material;
+use self::{
+	format::read_material,
+	placed_materials::{PlacedMaterials, materials_nodes},
+};
 pub use self::{
 	noise::noise_image,
+	placed_materials::touch_nodes,
 	resolve::{
 		FallbackReporter, MaterialsResolution, NodeFallback, NodeMaterials, ReadyLayer,
 		ResolveSettings, ResolvedMaterials, check_material_image,
@@ -41,6 +45,7 @@ pub use self::{
 		MaterialShader, ShaderLanguage, Stage, Texture, TextureRole, Uniform, UniformKind,
 		UniformRole,
 	},
+	touch::{TouchArea, TouchInputs, TouchPhase, TrailImage},
 };
 use crate::{
 	host_internal::bulletin::preimage_key,
@@ -344,43 +349,8 @@ fn evict(tx: &Transaction<'_>) -> Result<(), DbError> {
 }
 
 fn collect_material_ids(node: &RendererNode, ids: &mut HashSet<[u8; 32]>) {
-	let layers = materials_nodes(node).into_iter().flat_map(|(props, _)| &props.layers);
+	let layers = materials_nodes(node).into_iter().flat_map(|node| &node.props.layers);
 	ids.extend(layers.map(|layer| layer.material));
-}
-
-/// Every `Materials` node in `tree`, depth first, each with whether another
-/// `Materials` node encloses it.
-fn materials_nodes(tree: &RendererNode) -> Vec<(&MaterialsProps, bool)> {
-	let mut nodes = Vec::new();
-	visit_materials(tree, false, &mut nodes);
-	nodes
-}
-
-fn visit_materials<'tree>(
-	node: &'tree RendererNode,
-	nested: bool,
-	nodes: &mut Vec<(&'tree MaterialsProps, bool)>,
-) {
-	let children = match node {
-		RendererNode::Materials { props, children } => {
-			nodes.push((props, nested));
-			children
-		},
-		RendererNode::Box { children, .. } |
-		RendererNode::Column { children, .. } |
-		RendererNode::Row { children, .. } |
-		RendererNode::Text { children, .. } |
-		RendererNode::Button { children, .. } => children,
-		RendererNode::Nil |
-		RendererNode::String { .. } |
-		RendererNode::Spacer { .. } |
-		RendererNode::TextField { .. } |
-		RendererNode::Image { .. } => return,
-	};
-	let nested = nested || matches!(node, RendererNode::Materials { .. });
-	for child in children {
-		visit_materials(child, nested, nodes);
-	}
 }
 
 const KEPT: &str = "SELECT text FROM material WHERE id = ?1";
@@ -398,8 +368,10 @@ mod glsl;
 mod limits;
 mod metal;
 mod noise;
+mod placed_materials;
 mod resolve;
 mod shader;
+mod touch;
 
 #[cfg(test)]
 mod testing;

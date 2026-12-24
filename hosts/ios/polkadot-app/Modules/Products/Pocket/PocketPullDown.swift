@@ -134,15 +134,19 @@ private extension PocketPullDown {
             width: screenView.bounds.width,
             height: screenView.bounds.maxY - cardFrame.maxY
         )
+        // Takes in the screen above and beside the card, where the card's Materials may bleed.
+        let bleedingCardFrame = cardFrame.union(
+            CGRect(x: 0, y: 0, width: screenView.bounds.width, height: cardFrame.maxY)
+        )
         guard
             let bodyImage = screenView.snapshot(of: bodyFrame),
-            let cardImage = screenView.snapshot(of: cardFrame),
+            let cardImage = screenView.snapshot(of: bleedingCardFrame),
             let blurredImage = bodyImage.blurred(radius: PocketClosePull.maxBlur)
         else { return nil }
 
         let view = UIView(frame: screenView.bounds)
         view.backgroundColor = .bgSurfaceMain
-        let card = imageView(cardImage, frame: cardFrame)
+        let card = imageView(cardImage, frame: bleedingCardFrame)
         let body = UIView(frame: bodyFrame)
         let sharpBody = imageView(bodyImage, frame: body.bounds)
         let blurredBody = imageView(blurredImage, frame: body.bounds)

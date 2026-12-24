@@ -6,6 +6,8 @@ public struct GPUFrame {
     public let time: TimeInterval
     /// The newest motion reading, or nil before the first one arrives.
     public let motion: MotionReading?
+    /// Reduce Motion is on: time reads 0 and motion is nil.
+    public let timeFrozen: Bool
 }
 
 /// Something a `GPUSurface` draws.

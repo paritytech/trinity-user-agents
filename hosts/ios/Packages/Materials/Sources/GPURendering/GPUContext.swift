@@ -84,6 +84,25 @@ public struct GPUPipelineDescription: Hashable, Sendable {
     }
 }
 
+/// A compiled pipeline and which textures its fragment function reads. Pipeline states are immutable.
+public struct GPUPipeline: @unchecked Sendable {
+    public let state: MTLRenderPipelineState
+    /// Nil when Metal reported no bindings.
+    private let fragmentTextures: Set<Int>?
+
+    init(state: MTLRenderPipelineState, reflection: MTLRenderPipelineReflection?) {
+        self.state = state
+        fragmentTextures = reflection.map { reflection in
+            Set(reflection.fragmentBindings.filter { $0.type == .texture && $0.isUsed }.map(\.index))
+        }
+    }
+
+    /// False only when the compiled fragment function never reads the texture at `index`.
+    public func readsFragmentTexture(at index: Int) -> Bool {
+        fragmentTextures?.contains(index) ?? true
+    }
+}
+
 public enum GPUContextError: Error, Equatable {
     case noDevice
     case resourceUnavailable(String)
@@ -111,7 +130,7 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
     func defaultLibrary(bundle: Bundle) throws -> MTLLibrary
 
     /// Compiles off the main thread, once per description for the session.
-    func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState
+    func pipeline(_ description: GPUPipelineDescription) async throws -> GPUPipeline
 
     /// Compiles the Base colour conversion, so the first Base does not compile it on the caller's thread.
     func prepareBaseConversion() async throws
@@ -145,7 +164,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
 
     private let materialsQueue: MTLCommandQueue
     private let coinageQueue: MTLCommandQueue
-    private let pipelines = OSAllocatedUnfairLock(initialState: [GPUPipelineDescription: Task<Pipeline, Error>]())
+    private let pipelines = OSAllocatedUnfairLock(initialState: [GPUPipelineDescription: Task<GPUPipeline, Error>]())
     private let sourceLibraries = OSAllocatedUnfairLock(initialState: [String: Task<CompiledLibrary, Error>]())
     private let libraries = OSAllocatedUnfairLock(uncheckedState: [Bundle: MTLLibrary]())
     private let scratch = OSAllocatedUnfairLock(uncheckedState: [ScratchKey: [WeakBox<MTLTexture>]]())
@@ -182,14 +201,14 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
         }
     }
 
-    public func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState {
+    public func pipeline(_ description: GPUPipelineDescription) async throws -> GPUPipeline {
         let compile = pipelines.withLock { pipelines in
             if let existing = pipelines[description] { return existing }
             let task = Task.detached { try await self.compile(description) }
             pipelines[description] = task
             return task
         }
-        return try await compile.value.state
+        return try await compile.value
     }
 
     public func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
@@ -259,11 +278,6 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
             return Array(textures.prefix(count))
         }
     }
-}
-
-/// Carries a compiled pipeline out of the task that built it. Pipeline states are immutable.
-private struct Pipeline: @unchecked Sendable {
-    let state: MTLRenderPipelineState
 }
 
 /// Carries a compiled library out of the task that built it. Libraries are immutable.
@@ -359,7 +373,7 @@ private extension GPUContext {
         #endif
     }
 
-    func compile(_ description: GPUPipelineDescription) async throws -> Pipeline {
+    func compile(_ description: GPUPipelineDescription) async throws -> GPUPipeline {
         let pipeline = MTLRenderPipelineDescriptor()
         pipeline.vertexFunction = try await function(description.vertexFunction, source: description.vertexSource)
         pipeline.fragmentFunction = try await function(
@@ -370,7 +384,11 @@ private extension GPUContext {
         pipeline.colorAttachments[0].pixelFormat = description.pixelFormat
         description.blending.configure(pipeline.colorAttachments[0])
         do {
-            return try await Pipeline(state: device.makeRenderPipelineState(descriptor: pipeline))
+            let (state, reflection) = try await device.makeRenderPipelineState(
+                descriptor: pipeline,
+                options: .bindingInfo
+            )
+            return GPUPipeline(state: state, reflection: reflection)
         } catch {
             throw GPUContextError.pipelineFailed(reason: "\(error)")
         }

@@ -49,6 +49,48 @@ struct MaterialBindingTests {
         ])
     }
 
+    /// The host fills the touch arguments each frame from the enclosing Touch node, at the offsets the core gives, so
+    /// a word in the wrong place draws the finger somewhere else.
+    @Test func touchArgumentsLandAtTheirOffsets() {
+        // Given
+        var inputs = Self.inputs
+        inputs.touch = SIMD4(0.1, 0.2, 0.3, 0.4)
+        inputs.touchState = SIMD2(1, 0.75)
+        inputs.elapsed = 9
+        inputs.replay = 4
+        let binding = MaterialBinding(
+            layer: layer(
+                uniforms: [
+                    uniform(.argument(0), kind: .vec4, stage: .fragment, offset: 0),
+                    uniform(.argument(1), kind: .vec2, stage: .fragment, offset: 16),
+                    uniform(.argument(2), kind: .float, stage: .fragment, offset: 24),
+                    uniform(.argument(3), kind: .float, stage: .fragment, offset: 28)
+                ],
+                fragmentBlockSize: 32,
+                args: [.touch, .touchState, .elapsed, .replay]
+            )
+        )
+
+        // When
+        let block = binding.uniformWords(stage: .fragment, inputs: inputs)
+
+        // Then
+        #expect(block == floats([0.1, 0.2, 0.3, 0.4, 1, 0.75, 9, 4]))
+    }
+
+    /// The trail is the host's own texture, never an image to load or a float texture to filter in the shader.
+    @Test func aTrailArgumentTakesTheTrailSlot() {
+        // Given
+        let trailLayer = layer(textures: [.argument(0)], args: [.samplerFloat(.trail)])
+
+        // When
+        let binding = MaterialBinding(layer: trailLayer, inputIsFloat: false, floatFilterable: false)
+
+        // Then
+        #expect(binding.slots == [.trail])
+        #expect(binding.shaderFiltered == [false])
+    }
+
     @Test func rotationPadsEachColumnToFourWords() {
         let binding = MaterialBinding(
             layer: layer(

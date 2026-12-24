@@ -42,9 +42,15 @@ public enum MaterialsChildrenState: Equatable, Sendable {
 /// a snapshot of that view. A new snapshot is taken whenever the children's pictures change, which `childrenState`
 /// carries as the revision of `settled`. Layers wait until every image among the children has loaded once, while
 /// `loading`, so the snapshot shows every image. While an image among the children is `reloading`, the layers keep the
-/// last Base and the snapshot waits.
+/// last Base and the snapshot waits. The layers draw `bleed` points past the node on every side, over a Base that holds
+/// the children with that margin clear around them. `liftSurface` places the surface of a node that bleeds somewhere no
+/// view around the node clips, given the node and the surface.
 public struct MaterialsNodeView: View {
+    public typealias LiftSurface = @MainActor (_ node: AnyView, _ surface: AnyView) -> AnyView
+
     let index: Int
+    let bleed: CGFloat
+    let liftSurface: LiftSurface?
     let children: AnyView
     let childrenState: MaterialsChildrenState
     let face: MaterialsFace
@@ -52,23 +58,28 @@ public struct MaterialsNodeView: View {
     @State private var size: CGSize = .zero
     @State private var liveHost = LiveHost()
     @State private var windowGeneration = 0
+    @State private var isInHiddenCell = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
     public init(
         index: Int,
+        bleed: CGFloat = 0,
+        liftSurface: LiftSurface? = nil,
         children: AnyView,
         childrenState: MaterialsChildrenState,
         face: MaterialsFace
     ) {
         self.index = index
+        self.bleed = bleed
+        self.liftSurface = liftSurface
         self.children = children
         self.childrenState = childrenState
         self.face = face
     }
 
     public var body: some View {
-        LiveChildren(
+        placingSurface(over: LiveChildren(
             children: children,
             isCovered: areLayersCoveringChildren,
             host: liveHost,
@@ -80,15 +91,52 @@ public struct MaterialsNodeView: View {
                 }
             }
         )
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-        .overlay { surface }
-        .onChange(of: currentBaseKey, initial: true) { updateBaseRequest() }
-        .onChange(of: windowGeneration) { updateBaseRequest() }
-        .onChange(of: isVisible) { _, isNowVisible in
-            face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
-        }
-        .onDisappear { face.baseScheduler.cancel(node: liveHost) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 })
+            .onChange(of: currentBaseKey, initial: true) { updateBaseRequest() }
+            .onChange(of: touchBinding, initial: true) { bindTouch() }
+            .onChange(of: touchArea?.revision) { renderer?.markTouchChanged() }
+            .onChange(of: windowGeneration) { updateBaseRequest() }
+            .onChange(of: isVisible) { _, isNowVisible in
+                face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
+            }
+            .onAppear {
+                isInHiddenCell = false
+                liveHost.show(face)
+                // Leaving the screen cancelled a waiting request, and a kept renderer brings no new key to ask again.
+                updateBaseRequest()
+            }
+            .onChange(of: ObjectIdentifier(face)) {
+                // A reused chat cell keeps this view and gives it another message's face.
+                guard liveHost.isShowing else { return }
+                liveHost.show(face)
+            }
+            .onDisappear {
+                face.baseScheduler.cancel(node: liveHost)
+                isInHiddenCell = liveHost.view?.window != nil
+                liveHost.hide()
+            }
     }
+}
+
+/// Where a node's surface draws: over the node, over the node grown by its bleed, or wherever the lift puts it.
+enum MaterialsSurfacePlacement: Equatable {
+    case overNode
+    case grown(by: CGFloat)
+    case lifted
+
+    init(bleed: CGFloat, canLift: Bool) {
+        if bleed <= 0 {
+            self = .overNode
+        } else {
+            self = canLift ? .lifted : .grown(by: bleed)
+        }
+    }
+}
+
+/// The renderer and the touch area it reads. Either changing binds them again.
+private struct TouchBinding: Equatable {
+    let renderer: ObjectIdentifier?
+    let touchArea: ObjectIdentifier?
 }
 
 /// What a Base was snapshotted for. A new tree, new children pictures, size or renderer takes a new one.
@@ -99,9 +147,26 @@ struct BaseKey: Equatable {
     let renderer: ObjectIdentifier?
 }
 
-/// Holds the hosted children's view, so the snapshot can draw it.
+/// Holds the hosted children's view, so the snapshot can draw it, and the face's pixels while the node is on screen.
+@MainActor
 private final class LiveHost {
     weak var view: UIView?
+    private var pixelHold: MaterialsPixelHold?
+
+    var isShowing: Bool { pixelHold != nil }
+
+    func show(_ face: MaterialsFace) {
+        hide()
+        let hold = face.holdPixels()
+        MaterialsRecentPixels.shared.forget(hold)
+        pixelHold = hold
+    }
+
+    func hide() {
+        guard let pixelHold else { return }
+        MaterialsRecentPixels.shared.keep(pixelHold)
+        self.pixelHold = nil
+    }
 }
 
 /// Reports when it joins or leaves a window.
@@ -178,9 +243,35 @@ private extension MaterialsNodeView {
         )
     }
 
-    /// Stays mounted once a Base exists, because the surface is what notices the window coming back.
+    @ViewBuilder
+    func placingSurface(over node: some View) -> some View {
+        switch MaterialsSurfacePlacement(bleed: bleed, canLift: liftSurface != nil) {
+        case .overNode:
+            node.overlay { surface }
+        case let .grown(margin):
+            node.overlay { surface.padding(-margin) }
+        case .lifted:
+            liftSurface?(AnyView(node), AnyView(surface))
+        }
+    }
+
+    var touchArea: MaterialsTouchArea? {
+        face.touchArea(forNode: index)
+    }
+
+    var touchBinding: TouchBinding {
+        TouchBinding(renderer: renderer.map(ObjectIdentifier.init), touchArea: touchArea.map(ObjectIdentifier.init))
+    }
+
+    func bindTouch() {
+        renderer?.touch = touchArea?.native
+        renderer?.markTouchChanged()
+    }
+
+    /// Stays mounted once a Base exists, because the surface is what notices the window coming back. A list keeps the
+    /// cells it scrolled away in the window, so a node in one drops its surface, or it would go on drawing.
     var isSurfaceMounted: Bool {
-        (renderer?.baseRevision ?? 0) > 0
+        !isInHiddenCell && (renderer?.baseRevision ?? 0) > 0
     }
 
     var areLayersCoveringChildren: Bool {
@@ -195,7 +286,7 @@ private extension MaterialsNodeView {
                 context: face.gpuContext,
                 systemState: .shared,
                 isVisible: isVisible,
-                contentRevision: renderer.baseRevision,
+                contentRevision: renderer.drawRevision,
                 onStats: { [index, face] stats in face.record(stats, at: index) },
                 onPlain: { [index, face] in face.fallBackOverBudget(at: index) }
             )
@@ -225,7 +316,7 @@ private extension MaterialsNodeView {
         guard renderer.baseRevision == 0 || renderer.isInWindow else { return }
         do {
             guard let view = liveHost.view else { throw MaterialStackRendererError.snapshotUnavailable }
-            try renderer.setBase(snapshotOf: view, size: size, scale: displayScale)
+            try renderer.setBase(snapshotOf: view, size: size, bleed: bleed, scale: displayScale)
             renderer.baseKey = currentBaseKey
         } catch {
             face.baseFailed(at: index, error: error)

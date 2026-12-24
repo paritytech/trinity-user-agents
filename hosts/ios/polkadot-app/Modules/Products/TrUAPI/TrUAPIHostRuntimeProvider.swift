@@ -1,5 +1,6 @@
 import AsyncExtensions
 import Foundation
+import os
 import UIKit
 import UIKitExt
 import TrUAPIHost
@@ -16,6 +17,10 @@ protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading
     /// Return the shared runtime, building and activating its local session on
     /// first use. Subsequent calls return the cached instance.
     func sharedRuntime() throws -> TrUAPIHostRuntime
+
+    /// The `materials_enabled` remote switch as the runtime holds it. The first
+    /// read fixes it for the launch, so the core and the app never disagree.
+    var materialsEnabled: Bool { get }
 
     /// Anchor the host's core confirmations (signing, permission prompts) to
     /// the given view. Until it is attached, host-level prompts deny.
@@ -44,6 +49,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
     private let logger: CoreEventLoggerProtocol
+    private let launchMaterialsEnabled = OSAllocatedUnfairLock<Bool?>(initialState: nil)
 
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
@@ -143,6 +149,15 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         try await Task.detached { [self] in try sharedRuntime() }.value
     }
 
+    var materialsEnabled: Bool {
+        launchMaterialsEnabled.withLock { latched in
+            if let latched { return latched }
+            let enabled = appliedConfig()?.materialsEnabled ?? false
+            latched = enabled
+            return enabled
+        }
+    }
+
     func sharedRuntime() throws -> TrUAPIHostRuntime {
         lock.lock()
         defer { lock.unlock() }
@@ -160,7 +175,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
                 deviceEncryptionKey: handedOverKey
             ),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
+            materialsEnabled: materialsEnabled,
             launchServices: launchServices
         )
 
@@ -256,7 +271,8 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
-            // The app does not report its installation status to the core yet. Any other status would block purse calls.
+            // The app does not report its installation status to the core yet. Any other status would block purse
+            // calls.
             installationStatus: .active,
             materialsEnabled: materialsEnabled,
             localSessionSecret: session.secret,

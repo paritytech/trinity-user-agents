@@ -36,6 +36,7 @@ mod runtime;
 mod sso;
 mod subscribers;
 mod subscription;
+mod touch;
 mod ws_bridge;
 
 pub use crate::{
@@ -75,6 +76,7 @@ pub use runtime::{
 };
 pub use sso::SsoRequestOutcome;
 pub use subscription::NativeSubscription;
+pub use touch::NativeTouchArea;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
 use std::sync::Arc;

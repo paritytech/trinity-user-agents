@@ -1,4 +1,5 @@
 import Foundation
+import Materials
 import SubstrateSdk
 import Keystore_iOS
 import Operation_iOS
@@ -155,7 +156,8 @@ enum ChatViewFactory {
             engine: chatEngine,
             reclaimCoinsService: flowState.coinageService.reclaimCoinsService,
             foregroundVisibilityReporter: flowState.foregroundVisibilityReporter,
-            notificationsCleaner: flowState.notificationsCleaner
+            notificationsCleaner: flowState.notificationsCleaner,
+            recentPixels: MaterialsRecentPixels.shared.openSession()
         )
     }
 }

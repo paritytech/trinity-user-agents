@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ChainRegistry
+import KeyDerivation
 import Keystore_iOS
 import SubstrateSdk
 import TrUAPIHost
@@ -187,4 +188,41 @@ struct TrUAPIHostRuntimeProviderConfigTests {
 
         _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: NoWorkerEngine())
     }
+
+    /// The core reads `materials_enabled` once per launch, so a Remote Config refresh must not turn Touch nodes on or
+    /// off in the app while the core still answers from the value it started with.
+    @Test func theMaterialsSwitchHoldsForTheLaunch() {
+        // Given
+        var appliedMaterialsEnabled = true
+        let provider = TrUAPIHostRuntimeProvider(
+            chainRegistry: MockChainRegistry(),
+            entropyManager: RootEntropyManager.shared,
+            settingsManager: SettingsManager.shared,
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+            confirmationRouterFacade: ProductRoutersFacade.sso(),
+            workerEngine: NoWorkerEngine(),
+            fundingHandler: FundingService(logger: Logger.shared),
+            appliedConfig: { remoteConfig(materialsEnabled: appliedMaterialsEnabled) },
+            launchServices: nil,
+            stackNotices: makeStackNoticeInteractor(),
+            logger: Logger.shared
+        )
+        let first = provider.materialsEnabled
+
+        // When
+        appliedMaterialsEnabled = false
+
+        // Then
+        #expect([first, provider.materialsEnabled] == [true, true])
+    }
+}
+
+private func remoteConfig(materialsEnabled: Bool) -> RemoteAppConfig {
+    RemoteAppConfig(
+        hasChains: true,
+        paymentAsset: nil,
+        appSharingUrl: nil,
+        coinagePrivacyConfig: nil,
+        materialsEnabled: materialsEnabled
+    )
 }

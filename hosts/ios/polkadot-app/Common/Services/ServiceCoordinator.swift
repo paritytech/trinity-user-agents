@@ -332,7 +332,8 @@ extension ServiceCoordinator {
             spaFlowState: spaFlowState,
             productFileProvider: productFileProvider,
             runtimeProvider: workerRuntimeProvider,
-            contexts: contexts
+            contexts: contexts,
+            materialsFaceFactory: MaterialsFaceFactory.make(runtimeProvider: truapiRuntimeProvider)
         )
         registerProductUpdates(
             contentLoader: spaFlowState.contentLoader,

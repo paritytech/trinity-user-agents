@@ -10,9 +10,15 @@ import TrUAPIHost
 struct MaterialsFaceFactory {
     let runtimeProvider: any TrUAPIHostRuntimeProviding
     let gpuContext: GPUContextProtocol
+    let textureCache: MaterialTextureCache
     let noiseCache: MaterialNoiseCache
     let logger: SDKLoggerProtocol
     let recorder: any HostEventRecording
+
+    /// False where the device has no GPU context, so no face is made and `Touch` nodes never take the finger.
+    static var canDrawFaces: Bool {
+        GPUContext.shared != nil
+    }
 
     /// Nil where the device cannot draw Materials, which leaves every Materials node Plain.
     static func make(runtimeProvider: any TrUAPIHostRuntimeProviding) -> MaterialsFaceFactory? {
@@ -22,12 +28,14 @@ struct MaterialsFaceFactory {
         return MaterialsFaceFactory(
             runtimeProvider: runtimeProvider,
             gpuContext: gpuContext,
+            textureCache: .shared,
             noiseCache: noiseCache,
             logger: Logger.shared,
             recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
     }
 
+    /// With `materials_enabled` off, `Touch` nodes take no finger.
     @MainActor
     func face(
         context: RenderContext,
@@ -43,10 +51,12 @@ struct MaterialsFaceFactory {
                 images: images,
                 bundledImage: bundledImage
             ),
+            textureCache: textureCache,
             noiseCache: noiseCache,
             logger: logger,
             recorder: recorder,
-            baseScheduler: .shared
+            baseScheduler: .shared,
+            takesTouch: runtimeProvider.materialsEnabled
         )
     }
 }
@@ -54,11 +64,15 @@ struct MaterialsFaceFactory {
 extension MaterialsFace {
     /// Draws this face's Materials nodes for the widget view.
     var drawer: WidgetMaterialsDrawer {
-        WidgetMaterialsDrawer { [weak self] index, children, childrenState in
+        WidgetMaterialsDrawer { [weak self] index, bleed, children, childrenState in
             guard let self else { return children }
             return AnyView(
                 MaterialsNodeView(
                     index: index,
+                    bleed: bleed,
+                    liftSurface: { node, surface in
+                        AnyView(node.widgetLiftedSurface(index: index, bleed: bleed, surface: surface))
+                    },
                     children: children,
                     childrenState: MaterialsChildrenState(
                         revision: childrenState.revision,
@@ -68,6 +82,32 @@ extension MaterialsFace {
                     face: self
                 )
             )
+        }
+    }
+}
+
+/// A Touch node's state as the widget view's gesture overlay drives it.
+extension MaterialsTouchArea: @retroactive WidgetTouchTracking {
+    public var accessibilityActions: [WidgetTouchAction] {
+        offeredTriggers.map { WidgetTouchAction(id: $0.trigger, name: $0.action) }
+    }
+
+    public func touch(_ phase: WidgetTouchPhase, at point: CGPoint, time: TimeInterval) -> [String] {
+        sample(phase.corePhase, at: point, time: time)
+    }
+
+    public func activate(_ action: WidgetTouchAction, time: TimeInterval) -> [String] {
+        activate(trigger: action.id, time: time)
+    }
+}
+
+private extension WidgetTouchPhase {
+    var corePhase: TouchPhase {
+        switch self {
+        case .down: .down
+        case .move: .move
+        case .up: .up
+        case .cancel: .cancel
         }
     }
 }

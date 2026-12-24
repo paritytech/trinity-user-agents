@@ -60,6 +60,7 @@ struct PocketProductCardView: View {
         .frame(maxWidth: .infinity)
         .frame(height: PocketCardSize.height)
         .clipShape(RoundedRectangle(cornerRadius: PocketCardSize.cornerRadius))
+        .widgetLiftedSurfacesOverlay()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
         // The Pocket RFC promises products Berlin Night whatever theme the

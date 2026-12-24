@@ -25,11 +25,11 @@ extension Stack {
     }
 }
 
-extension ProductPage {
+public extension ProductPage {
     /// The page's URL on the product `url` belongs to: its origin plus the page route, or the
     /// product root when there is no route. The root serves the entry file, so a page without a
     /// route always lands on the product's start no matter where `url` currently points.
-    public func applied(to url: URL) -> URL {
+    func applied(to url: URL) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return url
         }
