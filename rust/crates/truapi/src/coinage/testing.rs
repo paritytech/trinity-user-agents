@@ -7,7 +7,8 @@ use parity_scale_codec::Decode;
 use subxt::{Metadata, utils::H256};
 
 use super::{
-	ChainConfig, ChainParams,
+	ChainConfig, ChainParams, PrivacyPolicy,
+	ledger::record_first_start,
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{Admission, RegisterError, Rows, coinage_domain, register, registry_domain},
@@ -18,7 +19,8 @@ use crate::{
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
 		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
-	store::Db,
+	installation::{InstallationId, load_or_create_installation_id},
+	store::{Db, open_memory_core_db},
 };
 
 /// Metadata of the Paseo Next People chain, which runs the coinage pallet.
@@ -59,6 +61,23 @@ pub fn chain_params() -> ChainParams {
 		chain_config(),
 	)
 	.expect("the People fixture serves the layer")
+}
+
+/// The installation that [`started_store`] allocates under.
+pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
+
+/// A store that names [`INSTALLATION`] and on which the layer has started with
+/// `policy`, at time 0.
+pub fn started_store(policy: PrivacyPolicy) -> Db {
+	let db = open_memory_core_db();
+	let started = db.write(move |tx| {
+		load_or_create_installation_id(tx, INSTALLATION)?;
+		record_first_start(tx, &policy, None, 0)
+	});
+	block_on(started)
+		.expect("the store is writable")
+		.expect("there is no backup to decode");
+	db
 }
 
 /// A durability engine over `db` that serves both coinage domains and never

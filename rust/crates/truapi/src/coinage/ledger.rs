@@ -6,19 +6,22 @@
 //! transaction, so it commits with whatever else the caller writes.
 
 mod disclosure_marks;
+mod first_start;
 mod observations;
 mod queries;
+mod stored_policy;
 
 pub use disclosure_marks::{
 	Mark, commit_disclosed, mark, mark_disclosed, record_final_claims, release_disclosed,
 	uncommitted,
 };
+pub use first_start::{has_started, record_first_start};
 pub use observations::{
 	CoinOnChain, CoinRead, EntryOnChain, EntryRead, Facts, FirstSeen, Observation, Observed, Read,
 	Subject, TokenId, observe,
 };
+pub use stored_policy::set_policy;
 
-use core::time::Duration;
 use std::collections::{BTreeMap, HashMap};
 
 use parity_scale_codec::{Decode, Encode};
@@ -26,15 +29,20 @@ use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
 use self::{
 	disclosure_marks::{Disclosure, all_disclosures},
+	first_start::started_at,
 	observations::{all_observations, record_first_read},
 	queries::{conversion_error, decode, read_setting, rows, write_setting},
+	stored_policy::read_policy,
 };
 use super::{
-	Exponent, HeldBackSpend, PrivacyPolicy, PurseId, ReadyRule, RecycleAge,
+	Exponent, PrivacyPolicy, PurseId,
 	operation::{self, OpKey, OperationRecord},
 	registration::{self, Registrations},
 };
-use crate::{installation::InstallationId, store::DbError};
+use crate::{
+	installation::{InstallationId, stored_installation_id},
+	store::DbError,
+};
 
 /// One holding the layer tracks, named by its derivation indices, never by
 /// its account or member key (C1 invariant 6).
@@ -133,6 +141,19 @@ pub struct PurseRecord {
 	pub state: PurseState,
 }
 
+impl PurseRecord {
+	/// The main purse of a wallet that was created at `now`.
+	fn main(now: u64) -> Self {
+		Self {
+			id: PurseId::MAIN,
+			name: String::new(),
+			created: now,
+			tag: Vec::new(),
+			state: PurseState::Open,
+		}
+	}
+}
+
 /// A block: its number and hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 #[derive(uniffi::Record)]
@@ -153,7 +174,7 @@ pub struct ScanProgress {
 	pub resume: Vec<u8>,
 }
 
-/// Why a purse deletion or an installation's start was refused.
+/// Why a purse deletion or the layer's first start was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 pub enum LedgerError {
 	/// The main purse cannot be deleted.
@@ -171,9 +192,7 @@ pub enum LedgerError {
 	UndecodableStore,
 }
 
-const POLICY: &str = "policy";
 const OWN_OPERATIONS: &str = "own_operations";
-const MINTED_AT: &str = "minted_at";
 
 /// One committed state of the ledger, read in one read transaction. Every
 /// read here comes from that state, so no two reads fall on both sides of a
@@ -187,7 +206,7 @@ pub struct Snapshot {
 	policy: PrivacyPolicy,
 	installations: Vec<(InstallationId, ScanProgress)>,
 	current_installation: Option<InstallationId>,
-	minted_at: Option<u64>,
+	started_at: Option<u64>,
 	operations: BTreeMap<OpKey, OperationRecord>,
 	registrations: Registrations,
 }
@@ -273,9 +292,9 @@ impl Snapshot {
 		self.current_installation
 	}
 
-	/// When the current installation was minted, in Unix seconds.
-	pub fn minted_at(&self) -> Option<u64> {
-		self.minted_at
+	/// When the layer first started on this store, in Unix seconds.
+	pub fn started_at(&self) -> Option<u64> {
+		self.started_at
 	}
 
 	/// Whether the current installation's registration has finally
@@ -294,8 +313,9 @@ impl Snapshot {
 		})
 	}
 
-	/// Every installation known, in the order learned, with its scan
-	/// progress.
+	/// Every installation a reconstruction learned, in that order, with its
+	/// scan progress. The current one is among them only once a
+	/// reconstruction has learned it too.
 	pub fn installations(&self) -> &[(InstallationId, ScanProgress)] {
 		&self.installations
 	}
@@ -336,13 +356,10 @@ fn load(read: &Connection) -> Result<Snapshot, DbError> {
 		.into_iter()
 		.map(|record| (record.asset, record))
 		.collect();
-	let installations = rows(
-		read,
-		"SELECT id, progress, current FROM coinage_installation ORDER BY learned",
-		|row| Ok((decode::<InstallationId>(row, 0)?, decode::<ScanProgress>(row, 1)?, row.get::<_, bool>(2)?)),
-	)?;
-	let current_installation = installations.iter().find(|(_, _, current)| *current).map(|(id, _, _)| *id);
-	let policy = read_policy(read)?;
+	let installations =
+		rows(read, "SELECT id, progress FROM coinage_installation ORDER BY learned", |row| {
+			Ok((decode(row, 0)?, decode(row, 1)?))
+		})?;
 	let operations = operation::all(read)?.into_iter().map(|record| (record.key.clone(), record)).collect();
 	let registrations = registration::load(read)?;
 	Ok(Snapshot {
@@ -350,10 +367,10 @@ fn load(read: &Connection) -> Result<Snapshot, DbError> {
 		assets,
 		observations: all_observations(read)?,
 		disclosures: all_disclosures(read)?,
-		policy,
-		installations: installations.into_iter().map(|(id, progress, _)| (id, progress)).collect(),
-		current_installation,
-		minted_at: read_setting(read, MINTED_AT)?,
+		policy: read_policy(read)?,
+		installations,
+		current_installation: stored_installation_id(read)?,
+		started_at: started_at(read)?,
 		operations,
 		registrations,
 	})
@@ -428,7 +445,7 @@ pub fn allocate(
 	kind: AssetKind,
 	outputs: &[Exponent],
 ) -> Result<Vec<Asset>, DbError> {
-	let installation = current_installation(tx)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+	let installation = stored_installation_id(tx)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
 	let kind_code = kind as i64;
 	let next: i64 = tx
 		.query_row(
@@ -522,53 +539,13 @@ pub fn forget_secrets(tx: &Transaction<'_>, accounts: &[[u8; 32]]) -> Result<(),
 	Ok(())
 }
 
-/// The installation the layer allocates into.
-pub fn current_installation(conn: &Connection) -> Result<Option<InstallationId>, DbError> {
-	let id = conn
-		.query_row("SELECT id FROM coinage_installation WHERE current = 1", [], |row| decode(row, 0))
-		.optional()?;
-	Ok(id)
-}
-
-/// Records a fresh installation as current, minted at `now`, stores the
-/// initial policy, restores the purse backup if one is given, and records the
-/// main purse, which exists as soon as the seed does (G3 invariants 2 and 3).
-pub fn mint_installation(
-	tx: &Transaction<'_>,
-	id: InstallationId,
-	policy: &PrivacyPolicy,
-	backup: Option<&[u8]>,
-	now: u64,
-) -> Result<Result<(), LedgerError>, DbError> {
-	let purses = match backup.map(|mut bytes| Vec::<PurseRecord>::decode(&mut bytes)) {
-		Some(Err(_)) => return Ok(Err(LedgerError::UndecodableStore)),
-		Some(Ok(purses)) => purses,
-		None => Vec::new(),
-	};
-	tx.execute("UPDATE coinage_installation SET current = 0", [])?;
-	tx.execute(
-		"INSERT INTO coinage_installation (id, learned, current, progress)
-		 VALUES (:id, (SELECT COALESCE(MAX(learned), 0) + 1 FROM coinage_installation), 1, :progress)",
-		named_params! { ":id": id.encode(), ":progress": ScanProgress::default().encode() },
-	)?;
-	set_policy(tx, policy)?;
-	write_setting(tx, MINTED_AT, &now)?;
-	let main = PurseRecord { id: PurseId::MAIN, name: String::new(), created: now, tag: Vec::new(), state: PurseState::Open };
-	for purse in purses.into_iter().chain([main]) {
-		if read_purse(tx, purse.id)?.is_none() {
-			write_purse(tx, &purse)?;
-		}
-	}
-	Ok(Ok(()))
-}
-
 /// Records earlier installations a reconstruction learned. A known
 /// installation is never removed (invariant 4).
 pub fn add_installations(tx: &Transaction<'_>, ids: &[InstallationId]) -> Result<(), DbError> {
 	for id in ids {
 		tx.execute(
-			"INSERT OR IGNORE INTO coinage_installation (id, learned, current, progress)
-			 VALUES (:id, (SELECT COALESCE(MAX(learned), 0) + 1 FROM coinage_installation), 0, :progress)",
+			"INSERT OR IGNORE INTO coinage_installation (id, learned, progress)
+			 VALUES (:id, (SELECT COALESCE(MAX(learned), 0) + 1 FROM coinage_installation), :progress)",
 			named_params! { ":id": id.encode(), ":progress": ScanProgress::default().encode() },
 		)?;
 	}
@@ -582,12 +559,6 @@ pub fn record_scan(tx: &Transaction<'_>, installation: InstallationId, progress:
 		named_params! { ":id": installation.encode(), ":progress": progress.encode() },
 	)?;
 	Ok(())
-}
-
-/// Replaces the stored policy. Nothing else stored changes with it
-/// (invariant 1).
-pub fn set_policy(tx: &Transaction<'_>, policy: &PrivacyPolicy) -> Result<(), DbError> {
-	write_setting(tx, POLICY, &StoredPolicy::from(policy))
 }
 
 /// The next id for one of the layer's own operations (F2 invariant 3).
@@ -604,99 +575,6 @@ pub fn next_operation_id(tx: &Transaction<'_>) -> Result<[u8; 32], DbError> {
 pub fn purse_backup(conn: &Connection) -> Result<Vec<u8>, DbError> {
 	let purses = rows(conn, "SELECT record FROM coinage_purse ORDER BY id", |row| decode::<PurseRecord>(row, 0))?;
 	Ok(purses.encode())
-}
-
-/// The policy as stored: durations in seconds.
-#[derive(Encode, Decode)]
-struct StoredPolicy {
-	ready_when: Vec<StoredReadyRule>,
-	recycle_at: StoredRecycleAge,
-	max_unavailable_share: u8,
-	held_back_for_user: u8,
-	held_back_for_products: u8,
-	move_through_recycler: bool,
-}
-
-#[derive(Encode, Decode)]
-enum StoredReadyRule {
-	RingFill(u8),
-	SharedTime { seconds: u64, members: u32 },
-}
-
-#[derive(Encode, Decode)]
-enum StoredRecycleAge {
-	Age(u32),
-	CutoffDividedBy(u32),
-}
-
-impl From<&ReadyRule> for StoredReadyRule {
-	fn from(rule: &ReadyRule) -> Self {
-		match *rule {
-			ReadyRule::RingFill(percent) => Self::RingFill(percent),
-			ReadyRule::SharedTime { time, members } => {
-				Self::SharedTime { seconds: time.as_secs(), members }
-			},
-		}
-	}
-}
-
-impl From<StoredReadyRule> for ReadyRule {
-	fn from(stored: StoredReadyRule) -> Self {
-		match stored {
-			StoredReadyRule::RingFill(percent) => Self::RingFill(percent),
-			StoredReadyRule::SharedTime { seconds, members } => {
-				Self::SharedTime { time: Duration::from_secs(seconds), members }
-			},
-		}
-	}
-}
-
-impl From<&PrivacyPolicy> for StoredPolicy {
-	fn from(policy: &PrivacyPolicy) -> Self {
-		let held_back = |setting: HeldBackSpend| match setting {
-			HeldBackSpend::Never => 0,
-			HeldBackSpend::AfterConfirmation => 1,
-			HeldBackSpend::Always => 2,
-		};
-		Self {
-			ready_when: policy.ready_when.iter().map(StoredReadyRule::from).collect(),
-			recycle_at: match policy.recycle_at {
-				RecycleAge::Age(age) => StoredRecycleAge::Age(age),
-				RecycleAge::CutoffDividedBy(divisor) => StoredRecycleAge::CutoffDividedBy(divisor),
-			},
-			max_unavailable_share: policy.max_unavailable_share,
-			held_back_for_user: held_back(policy.held_back_for_user),
-			held_back_for_products: held_back(policy.held_back_for_products),
-			move_through_recycler: policy.move_through_recycler,
-		}
-	}
-}
-
-impl From<StoredPolicy> for PrivacyPolicy {
-	fn from(stored: StoredPolicy) -> Self {
-		let held_back = |code: u8| match code {
-			0 => HeldBackSpend::Never,
-			1 => HeldBackSpend::AfterConfirmation,
-			_ => HeldBackSpend::Always,
-		};
-		Self {
-			ready_when: stored.ready_when.into_iter().map(ReadyRule::from).collect(),
-			recycle_at: match stored.recycle_at {
-				StoredRecycleAge::Age(age) => RecycleAge::Age(age),
-				StoredRecycleAge::CutoffDividedBy(divisor) => RecycleAge::CutoffDividedBy(divisor),
-			},
-			max_unavailable_share: stored.max_unavailable_share,
-			held_back_for_user: held_back(stored.held_back_for_user),
-			held_back_for_products: held_back(stored.held_back_for_products),
-			move_through_recycler: stored.move_through_recycler,
-		}
-	}
-}
-
-/// The stored policy; the *Fastest* preset until an installation stores one.
-fn read_policy(conn: &Connection) -> Result<PrivacyPolicy, DbError> {
-	let stored: Option<StoredPolicy> = read_setting(conn, POLICY)?;
-	Ok(stored.map_or_else(PrivacyPolicy::fastest, PrivacyPolicy::from))
 }
 
 fn read_purse(conn: &Connection, id: PurseId) -> Result<Option<PurseRecord>, DbError> {

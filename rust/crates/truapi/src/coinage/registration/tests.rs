@@ -5,21 +5,14 @@ use super::*;
 use crate::{
 	coinage::{
 		Exponent, PrivacyPolicy, PurseId,
-		ledger::{AssetKind, allocate, mark_disclosed, mint_installation, snapshot},
-		testing::{register_rows, set_status, unbuilt_engine},
+		ledger::{AssetKind, allocate, mark_disclosed, snapshot},
+		testing::{register_rows, set_status, started_store, unbuilt_engine},
 	},
-	installation::InstallationId,
-	store::{Db, open_memory_core_db},
+	store::Db,
 };
 
 fn ledger() -> Db {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, InstallationId([9; 32]), &PrivacyPolicy::fastest(), None, 0)?.unwrap();
-		Ok(())
-	}))
-	.unwrap();
-	db
+	started_store(PrivacyPolicy::fastest())
 }
 
 fn coins(db: &Db, count: usize) -> Vec<Asset> {

@@ -2,11 +2,14 @@ use futures::executor::block_on;
 
 use super::*;
 use crate::{
-	coinage::{PrivacyPreset, PrivacyThresholds},
+	coinage::{
+		PrivacyPreset, PrivacyThresholds,
+		testing::{INSTALLATION, started_store},
+	},
+	installation::load_or_create_installation_id,
 	store::{Db, open_memory_core_db},
 };
 
-const INSTALLATION: InstallationId = InstallationId([9; 32]);
 const PAGE_SIZE: u32 = 255;
 
 fn exponent(raw: u8) -> Exponent {
@@ -34,19 +37,22 @@ fn most_private() -> PrivacyPolicy {
 	PrivacyPreset::MostPrivate.policy(&PrivacyThresholds::default())
 }
 
-/// A database with a minted installation and the balanced policy.
+/// A store the layer has started on with the balanced policy.
 fn ledger() -> Db {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, INSTALLATION, &balanced(), None, 0)?.unwrap();
-		Ok(())
-	}))
-	.unwrap();
-	db
+	started_store(balanced())
 }
 
 fn view(db: &Db) -> Snapshot {
 	block_on(db.read(snapshot)).unwrap()
+}
+
+/// When [`first_start`] runs, in Unix seconds.
+const FIRST_START: u64 = 50;
+
+/// Starts the layer on `db`, with the purse backup `backup` if there is one.
+fn first_start(db: &Db, policy: PrivacyPolicy, backup: Option<Vec<u8>>) -> Result<(), LedgerError> {
+	let start = db.write(move |tx| record_first_start(tx, &policy, backup.as_deref(), FIRST_START));
+	block_on(start).unwrap()
 }
 
 /// A fresh coin of denomination `raw` in the main purse.
@@ -306,7 +312,7 @@ fn earlier_installations_count_toward_the_main_purse() {
 	assert_eq!(assets(PurseId::MAIN), [found.asset]);
 	assert_eq!(assets(PurseId(3)), [current]);
 	let known: Vec<_> = snapshot.installations().iter().map(|(id, _)| *id).collect();
-	assert_eq!(known, [INSTALLATION, earlier]);
+	assert_eq!(known, [earlier]);
 	assert_eq!(snapshot.current_installation(), Some(INSTALLATION));
 }
 
@@ -319,20 +325,35 @@ fn the_policy_and_the_purse_backup_round_trip() {
 	block_on(db.write(|tx| create_purse(tx, "tickets".into(), b"product".to_vec(), 7).map(|_| ()))).unwrap();
 	let backup = block_on(db.read(purse_backup)).unwrap();
 	let restored = open_memory_core_db();
-	block_on(restored.write(move |tx| {
-		mint_installation(tx, InstallationId([2; 32]), &PrivacyPolicy::fastest(), Some(&backup), 0)?.unwrap();
-		Ok(())
-	}))
-	.unwrap();
+	first_start(&restored, PrivacyPolicy::fastest(), Some(backup)).unwrap();
 	let purse = view(&restored).purse(PurseId(0)).cloned().unwrap();
-	assert_eq!((purse.name.as_str(), purse.tag.as_slice()), ("tickets", b"product".as_slice()));
+	assert_eq!(purse.name, "tickets");
+	assert_eq!(purse.tag, b"product");
 	let next = block_on(restored.write(|tx| create_purse(tx, "next".into(), Vec::new(), 8))).unwrap();
 	assert_eq!(next, PurseId(1), "allocation continues past every restored identifier");
-	let refused = block_on(open_memory_core_db().write(|tx| {
-		mint_installation(tx, InstallationId([3; 32]), &PrivacyPolicy::fastest(), Some(&[0xff][..]), 0)
-	}))
-	.unwrap();
+	let refused = first_start(&open_memory_core_db(), PrivacyPolicy::fastest(), Some(vec![0xff]));
 	assert_eq!(refused, Err(LedgerError::UndecodableStore));
+}
+
+/// The core stores the installation id before coinage starts. If the id
+/// decided whether the first start still has to run, nothing would ever
+/// restore the purse backup.
+#[test]
+fn the_first_start_stores_policy_and_backup_when_the_id_exists() {
+	let db = open_memory_core_db();
+	block_on(db.write(|tx| load_or_create_installation_id(tx, INSTALLATION))).unwrap();
+	let tickets = PurseRecord { id: PurseId(3), name: "tickets".into(), ..PurseRecord::main(7) };
+	assert!(!block_on(db.read(has_started)).unwrap());
+
+	first_start(&db, most_private(), Some(vec![tickets.clone()].encode())).unwrap();
+	let started = view(&db);
+	assert_eq!(started.policy(), &most_private());
+	assert_eq!(started.purse(PurseId(3)), Some(&tickets));
+	assert_eq!(started.purse(PurseId::MAIN), Some(&PurseRecord::main(FIRST_START)));
+	assert!(block_on(db.read(has_started)).unwrap());
+
+	first_start(&db, balanced(), None).unwrap();
+	assert_eq!(view(&db).policy(), &most_private(), "a later start keeps the stored policy");
 }
 
 #[test]
