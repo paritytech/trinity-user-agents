@@ -73,15 +73,14 @@ use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
 	AnnouncedPairing, DebugSink, HostRuntime, PairedSsoPeer, PairingError, PairingHost,
-	PairingHostConfig, PairingProposal, ResponderExit, ResumePairingError, SigningHost,
-	SigningHostConfig, Spawner, StatementRenewalTarget, WsDebugSink,
+	PairingHostConfig, PairingProposal, PairingStackRefusal, ResponderExit, ResumePairingError,
+	SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
 			MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN, is_lite_label, is_registrable_full_label,
 		},
 		root_entropy::RootEntropy,
-		sso::pairing::PairingStackRefusal,
 	},
 	latest::GenericError,
 	platform::{

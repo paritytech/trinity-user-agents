@@ -527,9 +527,12 @@ cfg_select! {
 			bulletin::{BitswapError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
-		pub use host_logic::session::{
-			ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
-			encode_external_paired_session,
+		pub use host_logic::{
+			session::{
+				ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
+				encode_external_paired_session,
+			},
+			sso::pairing::PairingStackRefusal,
 		};
 		pub use host_rpc_client::HostRpcClient;
 		pub use image_loader::{ImageError, LoadedImage, check_image};

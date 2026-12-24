@@ -175,14 +175,15 @@ pub const STACK_METADATA_KEY: &str = "stack";
 
 /// Why a signing host refuses a handshake over the stack it names.
 #[must_use]
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Debug, PartialEq, Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum PairingStackRefusal {
 	/// The pairing host names another stack, or this host's by another link.
 	///
 	/// A signed stack's id is its key in a link that carries the key, and its
-	/// URL in one that does not. Either way the person opens `link` on the
-	/// pairing host and scans its new code.
+	/// URL in one that does not. The person opens `link` on the pairing host
+	/// and scans its new code. "Inter-host SSO" in `RUNTIME.md` says when that
+	/// does not help.
 	#[error(
 		"the pairing host names another stack, or this host's by another link; open {link} on it \
 		 and scan its new code"

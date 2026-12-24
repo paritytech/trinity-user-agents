@@ -751,8 +751,15 @@ whose own stack has no pointer refuses any handshake that names a stack. See
 
 The phone decides which stack paired hosts run, so the pairing host is the one
 that switches. When the ids differ, the refusal gives the name and link of the
-signing host's stack. Opening that link on the pairing host fixes the mismatch,
-as long as the pairing host's build ships that stack or accepts imports.
+signing host's stack. Opening that link on the pairing host fixes the mismatch
+when the pairing host's build ships that stack or accepts imports.
+
+A signed stack's link without its key is the exception. The signing host then
+names the stack by its URL, and a build that ships the stack names it by its
+key, so the link helps only on a build that accepts imports. It does not help on
+a CLI pairing host when the stack is one of the CLI's built-in networks, because
+the CLI reads their links with the key. In both cases the signing host has to
+open the stack by its link with the key.
 
 A native host gets `PairingError::StackRefused` with the `PairingStackRefusal`.
 `Stack::check_pairing_deeplink` runs the same check before the host prompts.
