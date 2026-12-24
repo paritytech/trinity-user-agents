@@ -360,30 +360,40 @@ own task, and `disconnectPairedHost(peer:)` ends it. Only
 pairing. The host persists the peer between answering and serving, which is why
 those are separate calls.
 
-Two steps around them are the host's. `establishPairing` signs its answer with
-this host's own SSO statement identity, so `.walletSso` has to be allocated
-before it runs, and the peer's device statement account has to be tracked
-alongside it for the peer to author into the session:
-`parsePairingDeeplink(deeplink:)` reads that account out of the deeplink before
-any notice goes out, and a pairing that then fails untracks it again unless the
-device was already paired. `disconnectPairedHost` submits the notice and nothing more, so ending
-a pairing also means cancelling that peer's `resumePairing` task and untracking
-its renewal account; dropping the stored pairing alone leaves both running.
+The host does the rest of the work around these calls. To pair a device:
 
-Which undo a failure owes is the thrown case, not the message: `.Rejected`
-means the peer may already have been reached and its target tracked, while
-`.UndecodableDeeplink` is refused before either happens and leaves nothing to
-undo. `.StackRefused` also comes before anything reaches the peer, but a target
-already tracked for it is still tracked. Call `checkPairingDeeplink(deeplink:)`
-before prompting or tracking, and a refused pairing leaves nothing to undo. It
-is a method of `Stack`, which `Stack.openBundled(stack:databaseDirectory:)`
-opens from the runtime's own `BundledStack`. An imported stack needs its
-database directory there. When the error's `refusal` is
-`.otherStack(name:link:)`, the person has to open its `link` on the pairing
-host. That is the link of this host's stack, and `name` is the stack's display
-name.
+1. Open the runtime's own `BundledStack` with
+   `Stack.openBundled(stack:databaseDirectory:)` and call
+   `checkPairingDeeplink(deeplink:)` on the result. An imported stack needs its
+   database directory here. If the check fails, there is nothing to undo.
+2. Read the peer with `parsePairingDeeplink(deeplink:)` and ask the user.
+3. Allocate `.walletSso`, the identity this host signs its answer with, and
+   track the peer's device statement account, so the peer can write to the
+   session.
+   [Statement-store allowance renewal](#statement-store-allowance-renewal) shows
+   how to track both.
+4. Call `establishPairing(deeplink:)`.
+
+If pairing fails, the error's case says what to undo:
+
+| Error | Was the peer reached? | What to undo |
+| --- | --- | --- |
+| `.UndecodableDeeplink` | No | Nothing |
+| `.StackRefused` | No | Untrack the peer's account if it was tracked |
+| `.Rejected` | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
+
+Keep the account tracked if the device was already paired.
+
+When the `refusal` of a `.StackRefused` is `.otherStack(name:link:)`, show its
+`name` and `link`. They belong to this host's stack, and the user has to open
+the link on the pairing host.
 [Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) says which
-handshakes are refused.
+handshakes are refused, and when opening the link does not help.
+
+To end a pairing, call `disconnectPairedHost(peer:)`, which only sends the
+notice. Then cancel that peer's `resumePairing` task, untrack its account and
+drop the stored pairing. Dropping the stored pairing alone leaves the task and
+the account's renewal running.
 
 The core prompts for nothing along the way, so asking the user is the host's
 too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that
