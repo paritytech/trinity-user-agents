@@ -38,7 +38,7 @@ Layer 2 is constructed with the running layer 1 (layer 1, G1 `Layer`), the inter
 
 Layer 2's records are in layer 1's store so that they cannot be lost while layer 1's records survive. If that happened, layer 1 would hold committed exports that nothing would ever reclaim.
 
-**One entry point drives both layers.** `run_due(now)` first runs the work of layer 2 that is due, then the work of layer 1 that is due (layer 1, G1 `run_due`). Layer 2's work is done by three flows, each through its own `run_due(now)`: K5 reclaims cheques whose claim deadline has passed and collects refunds; K2 starts the automatic refund of each failed deposit, once (K2 invariant 5); K3 posts refund cheques that were recorded but not yet posted, until their claim deadlines. `run_due` returns layer 1's report of what it could not tell, and the earliest of the next due times that the three flows and layer 1 report. While the layers are running, the core follows the People chain's finalized heads, and each new head counts as a call: layer 1 observes it (layer 1, F1, which also announces it as `Event::NewBlock`), and the core then calls `run_due` (layer 1, F2 invariant 2). No host callback is involved, and the core subscribes again when the node's subscription ends. The host's own periodic call covers the time when the layers are not running.
+**One entry point drives both layers.** `run_due(now)` first runs the work of layer 2 that is due, then the work of layer 1 that is due (layer 1, G1 `run_due`). Layer 2's work is done by three flows, each through its own `run_due(now)`: K5 reclaims cheques whose claim deadline has passed and collects refunds; K2 starts the automatic refund of each failed deposit, once (K2 invariant 5); K3 posts refund cheques that were recorded but not yet posted, until their claim deadlines. `run_due` returns layer 1's report of what it could not tell, and the earliest of the next due times that the three flows and layer 1 report. While the layers are running, the core follows the People chain's best heads, and each new head counts as a call: layer 1 observes it (layer 1, F1, which also announces it as `Event::NewBlock`), and the core then calls `run_due` (layer 1, F2 invariant 2). No host callback is involved, and the core subscribes again when the node's subscription ends. The host's own periodic call covers the time when the layers are not running.
 
 ## 2. Dependency order
 
@@ -468,7 +468,7 @@ fn cheque_status(cheque: ChequeHash)
 `pay` runs these steps:
 
 1. The caller has authorized the spend: N1 through J1 (N1 invariant 1).
-2. `export` from the source purse (layer 1), with the caller's initiator and confirmation, with transactions rebuilt until the claim deadline that the cheque will carry (`Retry::Until`, H3 invariant 6). The export runs under a random key (section 1). The coin secrets come back at once. The coins are minted afterwards, and the inputs of that minting may still be arriving.
+2. `export` from the source purse (layer 1), with the caller's initiator and confirmation, with transactions rebuilt until the claim deadline that the cheque will carry (`Retry::Until`, H3 invariant 6). The export runs under a random key (section 1). The coin secrets come back at once. The coins are minted afterwards.
 3. Draw a fresh return receivable in the source purse (H1 `new_receivable`, with a draw from section 1's randomness), recorded in J2 as a return receivable.
 4. Seal the cheque (H3 `seal`, with a fresh ephemeral key and nonce from section 1's randomness).
 5. In one store transaction, record the outgoing cheque (J2 `record_outgoing`, with the sealed cheque) and call `commit_export` (layer 1, G1 invariant 3).
@@ -478,7 +478,7 @@ fn cheque_status(cheque: ChequeHash)
 1. **The record and the commit happen together, and both happen before the hand-over, without exception.** The record and the commit are one store transaction. So K5 knows every committed cheque, and no record names an export that was never committed. Both happen before the cheque exists anywhere outside layer 2. So no cheque is handed over while its coins can still be spent by this user agent.
 2. A refund lands in the purse the payment came from, because the return receivable is bound to the source purse.
 3. The cheque is ready as soon as step 5 commits. K1 waits for no chain transaction, because the payee's claim waits for the coins instead (K2 invariant 3).
-4. **A payment is never refused because it has to wait** for value that will become usable without anyone acting (layer 1, B3). Inputs that are still settling delay the coins, not the cheque.
+4. **A payment can be refused while the purse's own value is still settling.** Layer 1 spends only what a best block shows (layer 1, B3 invariant 4), so the change of a payment made a second before does not count yet, and `create_cheque` answers `BalanceLow`. Both shipped wallets do the same.
 5. A call to pay takes no identifier. So a retry after a crash makes a new cheque. A cheque left behind by the crash was never handed over, and K5 reclaims it after its claim deadline. If sealing or recording fails without a crash, K1 releases the export (layer 1, `release_export`).
 
 ---

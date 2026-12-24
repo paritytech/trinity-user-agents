@@ -53,9 +53,9 @@ A recovered purse keeps its identifier and its value. When the backup names the 
 
 **RFC-17:** returns `Result<CoinPaymentCheque, CoinPaymentError>` directly.
 
-**This design:** layer 1 hands out a payment's coin secrets as soon as the payment is reserved, and mints the coins afterwards, possibly after waiting for value that is still settling. So the cheque exists at once, as in Polkadot Mobile, but at that moment the payer does not know how much of it the payee can claim. RFC-17 gives the paying product no way to learn this later, or to learn whether the cheque was claimed.
+**This design:** layer 1 hands out a payment's coin secrets as soon as the payment is reserved, and mints the coins afterwards. So the cheque exists at once, as in Polkadot Mobile, but at that moment the payer does not know how much of it the payee can claim. RFC-17 gives the paying product no way to learn this later, or to learn whether the cheque was claimed.
 
-A payment is never refused because its value is still settling, and no completion time is predicted. Whatever the payee cannot claim by the claim deadline (gap 5), the payer's user agent reclaims.
+A payment is refused with `BalanceLow` when the purse's own value is still being minted, as in Polkadot Mobile, because the payer spends only coins that a block shows. No completion time is predicted. Whatever the payee cannot claim by the claim deadline (gap 5), the payer's user agent reclaims.
 
 **Amend:** keep `create_cheque` as shipped, returning the cheque at once, and add a call for its progress:
 
