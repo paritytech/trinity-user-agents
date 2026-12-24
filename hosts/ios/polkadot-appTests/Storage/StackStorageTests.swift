@@ -22,6 +22,21 @@ struct StackStorageTests {
         product = try ProductId("product.dot")
     }
 
+    // MARK: The core's name
+
+    /// The app has to recognise every stack's keys, for instance to erase a lost wallet's username on all of them.
+    @Test("the app takes the core's name of an imported stack off a key, and the bundled stack has no name")
+    func coreStorageName() throws {
+        var stack = try TrUAPIBundledStack.load()
+        #expect(try stack.storageName() == nil)
+
+        stack.imported = "polkadotapp://stack?url=https%3A%2F%2Fstack.example%2Ftrinity-stack.json"
+        let imported = try StackStorage(name: #require(try stack.storageName()))
+
+        #expect(imported.key("username.v3") != "username.v3")
+        #expect(StackStorage.unscoped(imported.key("username.v3")) == "username.v3")
+    }
+
     // MARK: Files
 
     @Test("the bundled stack's files stay where installed apps have them")
@@ -77,7 +92,7 @@ struct StackStorageTests {
     func userDatabases() async throws {
         let stacks = [Self.imported, Self.other]
         let facades = stacks.map(UserDataStorageFacade.init(stack:))
-        defer { stacks.forEach(removeCoreData) }
+        defer { stacks.compactMap(\.name).forEach(removeAppGroupFiles) }
 
         try await facades[0].databaseService.performWrite { context in
             let installation = CDCurrentInstallation(context: context)
@@ -252,12 +267,12 @@ struct StackStorageTests {
 
     // MARK: Products' web storage and reminders
 
+    /// WebKit finds an imported stack's web storage by this id, so another id for the same stack loses it.
     @Test("the bundled stack's products use the default web store, and each other stack has a fixed one")
     func webStorage() {
         #expect(Self.bundled.websiteDataStoreId == nil)
-        #expect(Self.imported.websiteDataStoreId != nil)
-        #expect(Self.imported.websiteDataStoreId != Self.other.websiteDataStoreId)
-        #expect(Self.imported.websiteDataStoreId == StackStorage(name: Self.imported.name).websiteDataStoreId)
+        #expect(Self.imported.websiteDataStoreId?.uuidString == "1D6AFDE7-14BD-A8BB-83E2-C77B43F9D021")
+        #expect(Self.other.websiteDataStoreId != Self.imported.websiteDataStoreId)
     }
 
     @Test("a game reminder of one stack does not cancel another's")
@@ -280,8 +295,11 @@ private extension StackStorageTests {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
-    func removeCoreData(_ stack: StackStorage) {
-        try? FileManager.default.removeItem(at: stack.directory(in: SharedContainerGroup.containerURL))
+    /// Spells the path out, because the app's own data is beside it: a broken `StackStorage` must not choose it.
+    func removeAppGroupFiles(of name: String) {
+        try? FileManager.default.removeItem(
+            at: SharedContainerGroup.containerURL.appendingPathComponent("Stacks/\(name)")
+        )
     }
 
     func installations(in facade: UserDataStorageFacade) async throws -> Int {

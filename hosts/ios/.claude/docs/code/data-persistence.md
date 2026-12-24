@@ -150,7 +150,7 @@ attributes need a `defaultValueString`. If lightweight isn't possible, add an
 
 What an iOS device backup carries, and what the app does about it:
 
-- **Backed up**: standard UserDefaults, the App Group suite, the `io.products.dotns.cache` suite,
+- **Backed up**: standard UserDefaults, the App Group suite, each stack's `io.products.dotns.cache` suite,
   Documents and Application Support files (except the chat attachments directory).
 - **Not backed up**: each stack's CoreData directory. Operation-iOS `CoreDataService` creates it with
   `isExcludedFromBackup` (`CoreDataPersistentSettings.excludeFromiCloudBackup` defaults to `true`; both

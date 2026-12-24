@@ -26,7 +26,7 @@ struct StackStorage: Hashable {
 
     /// `key` without the name ``key(_:)`` put before it.
     static func unscoped(_ key: String) -> String {
-        String(key.trimmingPrefix(/stack-[0-9a-f]{32}\./))
+        String(key.trimmingPrefix(#/stack-[0-9a-f]{32}\./#))
     }
 
     static func stacksDirectory(in container: URL) -> URL {

@@ -99,7 +99,12 @@
         func eraseAllUserDefaults() {
             SettingsManager.shared.removeAll()
 
-            let stacks = StackDataEraser.named() + [StackStorage(name: nil), StackStorage.current]
+            var stacks: Set = [StackStorage(name: nil), StackStorage.current]
+            do {
+                try stacks.formUnion(StackDataEraser.named())
+            } catch {
+                logger.error("Failed to list the stacks to reset: \(error)")
+            }
             for suiteName in [SharedContainerGroup.name] + stacks.map({ $0.key(ContentHashCache.suiteName) }) {
                 let defaults = UserDefaults(suiteName: suiteName)
                 defaults?.removePersistentDomain(forName: suiteName)

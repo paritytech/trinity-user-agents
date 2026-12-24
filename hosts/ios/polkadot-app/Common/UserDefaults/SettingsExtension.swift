@@ -39,7 +39,8 @@ enum SettingsKey: String {
 
 extension SettingsKey {
     /// Whether every stack uses the same value: the seed and what belongs to the app or the device. Anything about a
-    /// wallet's data on a network, or about products, is kept for each stack.
+    /// wallet's data on a network, or about products, is kept for each stack. ``StackSettingsManager`` reads it. The
+    /// stores in the app group choose their own key.
     var isSharedByStacks: Bool {
         switch self {
         case .installationKeyId,

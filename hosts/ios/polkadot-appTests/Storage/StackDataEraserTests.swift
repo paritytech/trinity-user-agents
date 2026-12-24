@@ -33,7 +33,7 @@
 
                 let left = (files + [logs]).map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
                 #expect(left == [running.directory(in: container).appendingPathComponent("open").path, logs.path])
-                #expect(StackDataEraser.named(in: container) == [running].filter { $0.name != nil })
+                #expect(try StackDataEraser.named(in: container) == [running].filter { $0.name != nil })
             }
         }
 

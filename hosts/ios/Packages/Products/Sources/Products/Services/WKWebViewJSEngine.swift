@@ -31,7 +31,7 @@ public final class WKWebViewJSEngine: NSObject, @unchecked Sendable {
         scriptHandlers: [JSEngineScriptHandling],
         hostWindowProvider: @escaping WebViewHostWindowProvider,
         urlSchemeHandlers: [String: any WKURLSchemeHandler] = [:],
-        settings: WKWebViewJSEngineSettings = WKWebViewJSEngineSettings(),
+        settings: WKWebViewJSEngineSettings,
         logger: SDKLoggerProtocol
     ) {
         self.engineBaseUrl = engineBaseUrl

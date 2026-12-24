@@ -13,7 +13,7 @@ public final class ContentHashCache: ContentHashCacheProtocol, @unchecked Sendab
     private let suiteName: String
     private let defaults: UserDefaults
 
-    public init(suiteName: String = ContentHashCache.suiteName) {
+    public init(suiteName: String) {
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             fatalError("Can't create user defaults. Check suite name")
         }

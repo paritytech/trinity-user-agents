@@ -36,36 +36,47 @@
             self.running = running
         }
 
-        /// Every stack but the bundled one that has files in Application Support.
-        static func named(in container: URL = .applicationSupportDirectory) -> [StackStorage] {
-            let stacks = try? FileManager.default.contentsOfDirectory(
-                at: StackStorage.stacksDirectory(in: container),
-                includingPropertiesForKeys: nil
-            )
-
-            // There is no directory until a second stack has run.
-            return (stacks ?? []).map { StackStorage(name: $0.lastPathComponent) }
+        /// Every stack but the bundled one that has files in `container`.
+        static func named(in container: URL = .applicationSupportDirectory) throws -> [StackStorage] {
+            do {
+                return try FileManager.default
+                    .contentsOfDirectory(
+                        at: StackStorage.stacksDirectory(in: container),
+                        includingPropertiesForKeys: nil
+                    )
+                    .map { StackStorage(name: $0.lastPathComponent) }
+            } catch CocoaError.fileReadNoSuchFile {
+                // There is no directory until a second stack has run.
+                return []
+            }
         }
 
         /// Goes on past a failure and returns what it could not delete.
         func eraseFiles() -> [Error] {
             containers.flatMap { container in
-                let named = Self.named(in: container.url).filter { $0 != running }
-                let others = named.map { $0.directory(in: container.url) }
+                var errors: [Error] = []
+                var others: [URL] = []
+                do {
+                    others = try Self.named(in: container.url)
+                        .filter { $0 != running }
+                        .map { $0.directory(in: container.url) }
+                } catch {
+                    errors.append(error)
+                }
                 let known = Set([StackStorage(name: nil), running]).flatMap { stack in
                     container.directories
                         .filter { stack != running || !container.openDirectories.contains($0) }
                         .map { stack.directory(in: container.url).appendingPathComponent($0) }
                 }
 
-                return (others + known).compactMap(Self.remove)
+                return errors + (others + known).compactMap(Self.remove)
             }
         }
 
         /// Goes on past a failure and returns what it could not delete.
         @MainActor
         func eraseWebsiteData() async -> [Error] {
-            for store in [WKWebsiteDataStore.default(), running.websiteDataStore] {
+            for store in Set([WKWebsiteDataStore.default(), running.websiteDataStore]) {
                 await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
             }
 

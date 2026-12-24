@@ -8,7 +8,7 @@ public struct WKWebViewJSEngineSettings {
 
     public init(
         usesPersistentLocalStorage: Bool = true,
-        websiteDataStoreId: UUID? = nil,
+        websiteDataStoreId: UUID?,
         applicationNameForUserAgent: String? = nil
     ) {
         self.usesPersistentLocalStorage = usesPersistentLocalStorage

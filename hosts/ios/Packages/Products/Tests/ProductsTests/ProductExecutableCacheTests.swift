@@ -19,7 +19,7 @@ final class ProductExecutableCacheTests {
     private let contracts = StubDotNsContractApi()
     private let fetcher = StubCarFetcher()
     private let storage = InMemoryDotNsContentStorage()
-    private let contentHashCache = ContentHashCache()
+    private let contentHashCache = ContentHashCache(suiteName: ContentHashCache.suiteName)
 
     deinit {
         try? FileManager.default.removeItem(at: manifestsDirectory)
