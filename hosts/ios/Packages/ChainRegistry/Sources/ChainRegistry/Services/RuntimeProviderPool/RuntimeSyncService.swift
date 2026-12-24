@@ -10,6 +10,9 @@ public protocol RuntimeSyncServiceProtocol {
     func unregisterIfExists(chainId: ChainModel.Id)
     func apply(version: RuntimeVersion, for chainId: ChainModel.Id)
 
+    /// Deletes the stored metadata of `chainIds`. A sync that is already running can still store its result.
+    func removeMetadata(for chainIds: [ChainModel.Id]) async throws
+
     func hasChain(with chainId: ChainModel.Id) -> Bool
     func isChainSyncing(_ chainId: ChainModel.Id) -> Bool
 }
