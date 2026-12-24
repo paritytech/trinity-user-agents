@@ -8,8 +8,8 @@
 	<array>
 		<string>applinks:$(BRAND_SHARE_ROOT)?mode=developer</string>
 		<string>applinks:*.$(BRAND_SHARE_ROOT)?mode=developer</string>
-		<string>applinks:$(BRAND_SHARE_ROOT_TEST)?mode=developer</string>
-		<string>applinks:*.$(BRAND_SHARE_ROOT_TEST)?mode=developer</string>
+		<string>applinks:$(TRINITY_STACK_TLD).li?mode=developer</string>
+		<string>applinks:*.$(TRINITY_STACK_TLD).li?mode=developer</string>
 	</array>
 	<key>com.apple.developer.devicecheck.appattest-environment</key>
 	<string>production</string>

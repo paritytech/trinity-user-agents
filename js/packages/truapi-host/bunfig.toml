@@ -1,0 +1,3 @@
+# Tests exercise the production branch of the debugger gate, whatever the runner sets for the dev flag.
+[define]
+"import.meta.env.DEV" = "false"

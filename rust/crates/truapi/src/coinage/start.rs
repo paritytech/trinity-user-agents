@@ -23,7 +23,9 @@ use super::{
 	tokens::{resolve, supply},
 };
 use crate::{
-	durable::{DurableRequest, DurableTxEngine, DurableTxId, PolicyParams, RegistrationError},
+	durable::{
+		DeferredSubmission, DurableRequest, DurableTxEngine, DurableTxId, PolicyParams, RegistrationError,
+	},
 	store::DbError,
 };
 
@@ -209,7 +211,10 @@ async fn launch(
 			}
 		}
 		let ready = prepare(tx, &plan_request, now, &plan_params)?;
-		let records = ready.plan.transactions.iter().map(|planned| RecordParams { call: planned.call, retry }.to_params()).collect();
+		let submission = |planned: &Planned| {
+			DeferredSubmission::independent(RecordParams { call: planned.call, retry }.to_params())
+		};
+		let records = ready.plan.transactions.iter().map(submission).collect();
 		*planned_into.lock().expect("the plan cell is not poisoned") = Some(ready);
 		Ok(records)
 	});
@@ -232,7 +237,12 @@ async fn launch(
 		Err(RegistrationError::Hook(Refusal::Existing)) => Ok(Launched::Existing),
 		Err(RegistrationError::Hook(refusal)) => Err(refusal.into()),
 		Err(RegistrationError::Db(error)) => Err(StartError::Db(error)),
-		Err(RegistrationError::UnknownDomain(_)) => Err(StartError::NotServed),
+		Err(
+			RegistrationError::UnknownDomain(_) |
+			RegistrationError::UnknownDependency(_) |
+			RegistrationError::DependencyOnOtherChain { .. } |
+			RegistrationError::DependencyInUnservedDomain { .. },
+		) => Err(StartError::NotServed),
 	}
 }
 

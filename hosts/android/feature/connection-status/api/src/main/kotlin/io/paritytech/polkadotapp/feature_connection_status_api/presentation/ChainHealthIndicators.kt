@@ -188,7 +188,10 @@ internal fun RowIndicator(
                 ChainHealthIndicator.Outage -> NotProducingRing(item, indicatorSize)
                 is ChainHealthIndicator.Production -> ProductionArc(item, indicator, indicatorSize)
                 ChainHealthIndicator.Connecting -> ConnectingRing(item, indicatorSize)
-                ChainHealthIndicator.Disconnected, ChainHealthIndicator.Offline -> DottedRing(item, indicatorSize)
+                ChainHealthIndicator.Disconnected,
+                ChainHealthIndicator.Offline,
+                ChainHealthIndicator.Unavailable,
+                -> DottedRing(item, indicatorSize)
             }
         }
     }

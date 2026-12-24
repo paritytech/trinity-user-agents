@@ -90,20 +90,20 @@ fn non_allowance_error_name() -> String {
 
 #[test]
 fn dispatch_errors_classify_allowance_rejections() {
-	assert!(matches!(
+	std::assert_matches!(
 		classify_dispatch_error(module_error("AuthorizationNotFound")),
 		BulletinSubmitError::AllowanceRejected { phase: AllowanceRejectionPhase::Dispatch }
-	));
+	);
 
 	let other = non_allowance_error_name();
 	let error = classify_dispatch_error(module_error(&other));
 	let BulletinSubmitError::Subxt(error) = error else {
 		panic!("non-allowance dispatch error must remain a Subxt error");
 	};
-	assert!(matches!(
+	std::assert_matches!(
 		error.as_ref(),
 		subxt::Error::TransactionEventsError(TransactionEventsError::ExtrinsicFailed(_))
-	));
+	);
 }
 
 #[test]
@@ -962,10 +962,10 @@ mod orchestration {
 		let BulletinSubmitError::Subxt(error) = error else {
 			panic!("found-but-failed dispatch must surface the dispatch error, got {error}");
 		};
-		assert!(matches!(
+		std::assert_matches!(
 			error.as_ref(),
 			subxt::Error::TransactionEventsError(TransactionEventsError::ExtrinsicFailed(_))
-		));
+		);
 		// The transaction is on chain; a failed dispatch must never
 		// trigger a re-broadcast.
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 1);
@@ -1029,7 +1029,7 @@ mod orchestration {
 		))
 		.unwrap_err();
 
-		assert!(matches!(error, BulletinSubmitError::RebroadcastRejected { .. }));
+		std::assert_matches!(error, BulletinSubmitError::RebroadcastRejected { .. });
 		assert!(error.to_string().starts_with("inclusion unverified"));
 		// A bounced re-broadcast must never trigger a rebuilt signing:
 		// the first broadcast may be on chain out of the re-check's
@@ -1054,11 +1054,11 @@ mod orchestration {
 		let BulletinSubmitError::Subxt(error) = error else {
 			panic!("invalid authoring status must remain a Subxt error");
 		};
-		assert!(matches!(
+		std::assert_matches!(
 			error.as_ref(),
 			subxt::Error::TransactionStatusError(TransactionStatusError::Invalid(message))
 				if message == "scripted invalid"
-		));
+		);
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 2);
 		assert_eq!(provider.runtime_call_count("TaggedTransactionQueue_validate_transaction"), 2);
 	}
@@ -1079,10 +1079,10 @@ mod orchestration {
 		))
 		.unwrap_err();
 
-		assert!(matches!(
+		std::assert_matches!(
 			error,
 			BulletinSubmitError::AllowanceRejected { phase: AllowanceRejectionPhase::DryRun }
-		));
+		);
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 1);
 		assert_eq!(provider.runtime_call_count("TaggedTransactionQueue_validate_transaction"), 2);
 	}
@@ -1098,7 +1098,7 @@ mod orchestration {
 		))
 		.unwrap_err();
 
-		assert!(matches!(&error, BulletinSubmitError::Timeout { phase: SubmissionPhase::Connect }));
+		std::assert_matches!(&error, BulletinSubmitError::Timeout { phase: SubmissionPhase::Connect });
 		assert_eq!(error.to_string(), "timeout: connect");
 	}
 
@@ -1138,10 +1138,10 @@ mod orchestration {
 		))
 		.unwrap_err();
 
-		assert!(matches!(
+		std::assert_matches!(
 			error,
 			BulletinSubmitError::AllowanceRejected { phase: AllowanceRejectionPhase::DryRun }
-		));
+		);
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 0);
 	}
 
@@ -1200,10 +1200,10 @@ mod orchestration {
 		)
 		.unwrap_err();
 
-		assert!(matches!(
+		std::assert_matches!(
 			error,
 			BulletinSubmitError::AllowanceRejected { phase: AllowanceRejectionPhase::DryRun }
-		));
+		);
 		assert_eq!(provider.runtime_call_count("TaggedTransactionQueue_validate_transaction"), 1);
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 0);
 	}

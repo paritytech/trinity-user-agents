@@ -34,11 +34,11 @@ final class BulletinSlotAllocatorTests: XCTestCase {
         )
 
         let liteVrfManager = try BandersnatchKeyManager.litePerson(
-            for: "dot",
+            in: XCTUnwrap(TrUAPIBundledStack.opened),
             entropyManager: setupResult.entropyManager
         )
         let fullVrfManager = try BandersnatchKeyManager.fullPerson(
-            for: "dot",
+            in: XCTUnwrap(TrUAPIBundledStack.opened),
             entropyManager: setupResult.entropyManager
         )
 
@@ -55,7 +55,8 @@ final class BulletinSlotAllocatorTests: XCTestCase {
                 chainId: AppConfig.Chains.peopleChain,
                 chainRegistry: chainRegistry,
                 storageRequestFactory: storageRequestFactory
-            )
+            ),
+            signerResolver: DerivationPathSignerResolver(entropyManager: setupResult.entropyManager)
         )
 
         let facade = ExtrinsicSubmissionMonitorFacade(

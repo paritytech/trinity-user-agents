@@ -8,4 +8,6 @@ protocol RootStateObserving: AnyObject {
     func didClaimUsername()
     func didDecideClaim()
     func didSelectTheme()
+    func didSettleInstallationStatus()
+    func didConfirmDeviceTransfer(_ request: DeviceTransferRequest)
 }

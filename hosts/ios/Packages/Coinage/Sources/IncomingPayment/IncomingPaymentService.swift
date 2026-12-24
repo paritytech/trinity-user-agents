@@ -99,8 +99,7 @@ public extension IncomingPaymentService {
     }
 }
 
-extension IncomingPaymentService {
-    /// Cancels the setup subscription and every in-flight claim task.
+public extension IncomingPaymentService {
     func throttle() {
         Task { [paymentContext] in
             await paymentContext.throttleIfNeeded()

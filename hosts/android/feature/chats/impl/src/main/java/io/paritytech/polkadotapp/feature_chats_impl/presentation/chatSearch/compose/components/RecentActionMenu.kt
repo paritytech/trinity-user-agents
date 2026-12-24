@@ -6,7 +6,7 @@ import io.paritytech.polkadotapp.design.components.dropdown.NovaDropdownMenu
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Trash
 import io.paritytech.polkadotapp.design.components.menu.NovaMenuOption
-import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.design.components.menu.NovaMenuOptionStyle
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
@@ -22,7 +22,7 @@ internal fun RecentActionMenu(
         NovaMenuOption(
             text = stringResource(RCommon.string.chat_search_recent_menu_remove),
             icon = NovaIcons.Trash,
-            color = PolkadotTheme.colors.fg.error,
+            style = NovaMenuOptionStyle.Destructive,
             onClick = onRemoveClick,
         )
     }

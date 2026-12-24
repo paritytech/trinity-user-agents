@@ -1,13 +1,19 @@
-use std::path::PathBuf;
+use std::{
+	path::{Path, PathBuf},
+	sync::Arc,
+};
 
 use crate::{
+	installation::InstallationStatus,
 	platform::{
-		ExecutableKind, HostInfo, PlatformInfo, ProductContext, ProductId,
-		RuntimeConfigValidationError, SigningHostConfig, Stack,
+		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
+		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
+		StackServices,
 	},
-	pocket_cards::PinnedPocketCard,
+	store::{Db, DbError, core_db_config},
+	time::{RealTimer, SystemClock},
 };
-use truapi::latest::HostPlatform;
+use truapi::{Bytes32, latest::HostPlatform};
 
 /// Process-owned native host configuration shared by every product execution.
 #[derive(Clone, uniffi::Record)]
@@ -33,32 +39,115 @@ pub struct HostRuntimeConfig {
 	/// Existing, writable directory for core-owned databases, kept out of
 	/// device backups. The runtime opens its database there at startup.
 	pub database_directory: String,
-	/// Cards the host pins in the Pocket: listed first, removable by nobody.
-	/// A card pinned on an earlier start and missing here stays only if the
-	/// user added it.
+	/// Whether this phone is the user's active installation. Pass the status
+	/// the host last saved, or `Unknown` if it saved none. Report later changes
+	/// with
+	/// [`NativeTrUApiHostRuntime::notify_installation_status_changed`](super::NativeTrUApiHostRuntime::notify_installation_status_changed).
+	pub installation_status: InstallationStatus,
+	/// Whether the host draws materials. Off by default, which draws every
+	/// `Materials` node plain and answers no to products that ask.
 	#[uniffi(default)]
-	pub pinned_pocket_cards: Vec<PinnedPocketCard>,
+	pub materials_enabled: bool,
 	/// Optional local signing-host secret material (raw BIP-39 entropy).
 	#[uniffi(default)]
 	pub local_session_secret: Option<Vec<u8>>,
 	/// Optional lite username attached to the local signing-host session.
 	#[uniffi(default)]
 	pub local_session_lite_username: Option<String>,
+	/// X25519 secret this host announced as its device key before the core
+	/// kept one. The core adopts it before activating the local session, so
+	/// contacts already addressing it stay reachable; `None` keeps the key the
+	/// core holds, or generates one.
+	#[uniffi(default)]
+	pub device_encryption_key: Option<Bytes32>,
+	/// The services the host's own features run with, from
+	/// [`BundledStack::launch_services`]. If the copy the runtime starts from
+	/// gives others, the first status sets
+	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required).
+	/// `None` for a host that reads none.
+	#[uniffi(default)]
+	pub launch_services: Option<StackServices>,
 }
 
-/// The stack a host build ships: its pointer, its signed descriptor, and
-/// whether the build lets it use Polkadot's reserved values.
+/// The stack a host build ships: the bytes of its build config and of the
+/// descriptor copy the config names, as the build ships them. The core reads
+/// the stack's link and the build's policy on reserved values from the config,
+/// as [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
-	/// The stack's link, `polkadotapp://stack?key=0x…&url=…`. It must carry a
-	/// key.
-	pub pointer: String,
-	/// The bundled descriptor's bytes, as served: a signed envelope that
-	/// verifies under the pointer's key.
+	/// The build config's bytes, a `*.build.json` file.
+	pub config: Vec<u8>,
+	/// The bundled descriptor's bytes, as served. When the config's link
+	/// carries a key, they are a signed envelope that verifies under it.
 	pub descriptor: Vec<u8>,
-	/// Whether this build may run a stack that uses Polkadot's genesis hashes
-	/// or the `dot` TLD. Only a Polkadot or Polkadot-fork build sets it.
-	pub allows_reserved_values: bool,
+}
+
+#[uniffi::export]
+impl BundledStack {
+	/// The [`StackServices`] the host's own features use for this launch.
+	///
+	/// They come from the copy a runtime on `database_directory` would start
+	/// from, or from the bundled copy when the database does not open or the
+	/// host has no `database_directory`. A host reads them once and passes
+	/// them to each runtime as [`HostRuntimeConfig::launch_services`].
+	///
+	/// Blocks while it opens the database. Fails with `Invalid` when the config
+	/// or the bundled copy is refused, or when neither copy names a service the
+	/// host needs.
+	pub fn launch_services(
+		&self,
+		database_directory: Option<String>,
+	) -> Result<StackServices, NativeRuntimeConfigError> {
+		use crate::platform::StackRecords;
+
+		let core_db = database_directory.and_then(|directory| {
+			open_core_db(Path::new(&directory))
+				.inspect_err(|error| {
+					tracing::warn!("taking the host's services from the bundled stack: {error}");
+				})
+				.ok()
+		});
+		let config = BuildConfig::parse(&self.config)?;
+		let services = futures::executor::block_on(StackRefresh::launch_services_on(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
+			&RealTimer,
+			&SystemClock,
+		))?;
+		Ok(services)
+	}
+}
+
+impl BundledStack {
+	/// Starts this stack from the newer copy in `core_db`, or else from the
+	/// bundled one.
+	///
+	/// Blocks while it reads `core_db`. Fails with `Invalid` when the build
+	/// config or the bundled copy is refused.
+	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let stack_refresh = futures::executor::block_on(StackRefresh::load(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			Box::new(core_db),
+			Arc::new(RealTimer),
+			Box::new(SystemClock),
+		))?;
+		Ok(stack_refresh)
+	}
+}
+
+/// Opens the core database in `directory`, creating it and running pending
+/// migrations.
+///
+/// Blocks the calling thread. Fails with `DatabaseUnavailable`, naming the
+/// directory.
+pub fn open_core_db(directory: &Path) -> Result<Db, NativeRuntimeConfigError> {
+	futures::executor::block_on(Db::open(core_db_config(directory)))
+		.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
 }
 
 /// Trusted identity attached by a native host to one executable connection.
@@ -71,18 +160,26 @@ pub struct ProductExecutionConfig {
 }
 
 /// [`HostRuntimeConfig`] once validated, in the shape the runtime is built from.
-#[derive(Debug)]
 pub struct NativeResolvedHostRuntimeConfig {
-	/// Configuration the signing-host runtime runs with.
-	pub signing: SigningHostConfig,
+	/// The host the wallet and products see.
+	pub host: HostIdentity,
+	/// The stack the host build ships. The runtime resolves it when it is
+	/// built, and refreshes it while it runs.
+	pub stack: BundledStack,
+	/// Whether the host draws materials.
+	pub materials_enabled: bool,
 	/// Entropy to activate a local signing session with at construction.
 	pub local_session_secret: Option<Vec<u8>>,
 	/// Lite username attached to that local session.
 	pub local_session_lite_username: Option<String>,
+	/// Device encryption secret to adopt before that session activates.
+	pub device_encryption_key: Option<Bytes32>,
+	/// The services the host's own features run with.
+	pub launch_services: Option<StackServices>,
 	/// Directory the core database lives in.
 	pub database_directory: PathBuf,
-	/// Cards the host pins in the Pocket.
-	pub pinned_pocket_cards: Vec<PinnedPocketCard>,
+	/// The installation status the runtime starts from.
+	pub installation_status: InstallationStatus,
 }
 
 /// Why a native runtime or product configuration was refused.
@@ -112,10 +209,35 @@ pub enum NativeRuntimeConfigError {
 		/// Activation failure reason.
 		reason: String,
 	},
+	/// The device encryption key the host handed over could not be stored.
+	#[error("failed to adopt the device encryption key: {reason}")]
+	DeviceEncryptionKeyAdoption {
+		/// Why storing the key failed.
+		reason: String,
+	},
+}
+
+impl NativeRuntimeConfigError {
+	/// The core database in `directory` failed to open with `error`.
+	pub fn database_unavailable(directory: &Path, error: DbError) -> Self {
+		Self::DatabaseUnavailable { reason: format!("{}: {error}", directory.display()) }
+	}
 }
 
 impl From<RuntimeConfigValidationError> for NativeRuntimeConfigError {
 	fn from(err: RuntimeConfigValidationError) -> Self {
+		Self::Invalid { reason: err.to_string() }
+	}
+}
+
+impl From<StackError> for NativeRuntimeConfigError {
+	fn from(err: StackError) -> Self {
+		Self::Invalid { reason: err.to_string() }
+	}
+}
+
+impl From<BuildConfigError> for NativeRuntimeConfigError {
+	fn from(err: BuildConfigError) -> Self {
 		Self::Invalid { reason: err.to_string() }
 	}
 }
@@ -136,10 +258,7 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 	type Error = NativeRuntimeConfigError;
 
 	fn try_from(config: HostRuntimeConfig) -> Result<Self, Self::Error> {
-		let BundledStack { pointer, descriptor, allows_reserved_values } = config.stack;
-		let stack = Stack::bundled(&pointer, &descriptor, allows_reserved_values)
-			.map_err(|error| NativeRuntimeConfigError::Invalid { reason: error.to_string() })?;
-		let signing = SigningHostConfig::new(
+		let host = HostIdentity::new(
 			HostInfo {
 				name: config.host_name,
 				icon: config.host_icon,
@@ -147,19 +266,17 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 				platform: native_host_platform(),
 			},
 			PlatformInfo { kind: config.platform_type, version: config.platform_version },
-			stack,
 		)?;
 		Ok(Self {
-			signing,
+			host,
+			stack: config.stack,
+			materials_enabled: config.materials_enabled,
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
+			device_encryption_key: config.device_encryption_key,
+			launch_services: config.launch_services,
 			database_directory: PathBuf::from(config.database_directory),
-			pinned_pocket_cards: config
-				.pinned_pocket_cards
-				.into_iter()
-				.map(PinnedPocketCard::screened)
-				.collect::<Result<_, _>>()
-				.map_err(|error| NativeRuntimeConfigError::Invalid { reason: error.to_string() })?,
+			installation_status: config.installation_status,
 		})
 	}
 }
@@ -167,11 +284,5 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 impl From<&ProductContext> for ProductExecutionConfig {
 	fn from(product: &ProductContext) -> Self {
 		Self { product_id: product.product_id.clone(), execution_kind: product.execution_kind }
-	}
-}
-
-impl From<ProductExecutionConfig> for ProductContext {
-	fn from(config: ProductExecutionConfig) -> Self {
-		ProductContext::new_with_execution(config.product_id, config.execution_kind)
 	}
 }

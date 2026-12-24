@@ -162,10 +162,12 @@ fn nothing_is_built_before_running_opens() {
 		group: None,
 		plan: SubmissionPlan { params },
 		attempts: 0,
+		dependencies: Vec::new(),
 	};
-	assert!(block_on(policy.prepare(core::slice::from_ref(&waiting))).unwrap().is_empty());
+	let left_waiting = ask_again(core::slice::from_ref(&waiting));
+	assert_eq!(block_on(policy.prepare(core::slice::from_ref(&waiting))).unwrap(), left_waiting);
 	running.open(RunningState { params: chain_params(), check_failed: true, funding: HashMap::new() });
-	assert!(block_on(policy.prepare(&[waiting])).unwrap().is_empty(), "nor while the runtime check fails");
+	assert_eq!(block_on(policy.prepare(&[waiting])).unwrap(), left_waiting, "nor while the runtime check fails");
 }
 
 /// Until the installation is in the registry, value placed under it could
@@ -179,11 +181,12 @@ fn nothing_is_built_before_the_installation_is_registered() {
 	let policy = CoinagePolicy(Arc::new(deps(&wallet, Arc::new(FakeChain::default()), running)));
 	let params = RecordParams { call: Call::Transfer, retry: Retry::ExpiryOnly }.to_params();
 	let waiting =
-		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0 };
-	let answered = || block_on(policy.prepare(core::slice::from_ref(&waiting))).unwrap().contains_key(&record);
-	assert!(!answered());
+		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0, dependencies: Vec::new() };
+	let batch = [waiting];
+	let answers = || block_on(policy.prepare(&batch)).unwrap();
+	assert_eq!(answers(), ask_again(&batch));
 	wallet.register_installation();
-	assert!(answered(), "once the registration landed, the record is decided");
+	assert_ne!(answers(), ask_again(&batch), "once the registration landed, the record is decided");
 }
 
 /// A host that runs no registry has nothing to wait for, so its wallet is
@@ -197,8 +200,9 @@ fn without_a_registry_nothing_waits_for_a_registration() {
 	let policy = CoinagePolicy(Arc::new(CoinageDeps { registry: None, ..deps(&wallet, Arc::new(FakeChain::default()), running) }));
 	let params = RecordParams { call: Call::Transfer, retry: Retry::ExpiryOnly }.to_params();
 	let waiting =
-		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0 };
-	assert!(block_on(policy.prepare(&[waiting])).unwrap().contains_key(&record));
+		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0, dependencies: Vec::new() };
+	let batch = [waiting];
+	assert_ne!(block_on(policy.prepare(&batch)).unwrap(), ask_again(&batch));
 }
 
 /// Captures what the registry policy asks the writer to append.
@@ -232,17 +236,18 @@ fn the_registration_appends_the_installation_sealed_for_the_registry() {
 		group: None,
 		plan: SubmissionPlan { params },
 		attempts: 0,
+		dependencies: Vec::new(),
 	};
 	let append = RecordParams { call: Call::AppendRegistryRecord(installation), retry: Retry::ExpiryOnly }.to_params();
 	let batch = [waiting(1, append), waiting(2, PolicyParams(vec![0xff]))];
-	assert!(block_on(policy.prepare(&batch)).unwrap().is_empty(), "nothing before the start sequence");
+	assert_eq!(block_on(policy.prepare(&batch)).unwrap(), ask_again(&batch), "nothing before the start sequence");
 
 	running.open(RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() });
 	let answers = block_on(policy.prepare(&batch)).unwrap();
 	assert!(matches!(answers.get(&DurableTxId(1)), Some(Preparation::Ready { params: None, .. })));
-	assert!(matches!(answers.get(&DurableTxId(2)), Some(Preparation::GiveUp)));
+	assert!(matches!(answers.get(&DurableTxId(2)), Some(Preparation::GiveUp(_))));
 	let (datastore, _) = datastore_key(&ENTROPY).unwrap();
-	let sealed = RegistryKey::of(&datastore).unwrap().seal(installation).to_vec();
+	let sealed = RegistryKey::of(&datastore).seal(installation).to_vec();
 	assert_eq!(*writer.0.lock(), vec![(datastore, sealed)]);
 }
 

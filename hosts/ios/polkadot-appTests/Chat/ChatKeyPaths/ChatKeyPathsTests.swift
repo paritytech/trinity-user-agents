@@ -8,13 +8,13 @@ struct ChatKeyPathsTests {
 
     @Test func statementAccountLivesUnderChatProduct() throws {
         #expect(
-            try ChatKeyPaths.statement(tld: "dot", peerAccountId: peerAccountId) ==
+            try ChatKeyPaths.statement(stack: TestStacks.polkadot(), peerAccountId: peerAccountId) ==
                 "//product//chat.dot//peer-statement//" + peerHex
         )
     }
 
     @Test func hopAccountIsSharedUnderChatProduct() throws {
-        #expect(try ChatKeyPaths.hop(tld: "dot") == "//product//chat.dot//hop")
+        #expect(try ChatKeyPaths.hop(stack: TestStacks.polkadot()) == "//product//chat.dot//hop")
     }
 
     @Test func requestAccountIsOneShotPerPeriod() throws {
@@ -39,11 +39,11 @@ struct ChatKeyPathsTests {
         let otherPeer = Data(repeating: 0xCD, count: 32)
 
         let paths = try [
-            WalletDerivationPath.main(for: "dot"),
-            ChatKeyPaths.statement(tld: "dot", peerAccountId: peerAccountId),
-            ChatKeyPaths.hop(tld: "dot"),
-            ChatKeyPaths.statement(tld: "dot", peerAccountId: otherPeer),
-            ChatKeyPaths.statement(tld: "paseo", peerAccountId: peerAccountId),
+            WalletDerivationPath.main(in: TestStacks.paseoNextV2()),
+            ChatKeyPaths.statement(stack: TestStacks.polkadot(), peerAccountId: peerAccountId),
+            ChatKeyPaths.hop(stack: TestStacks.polkadot()),
+            ChatKeyPaths.statement(stack: TestStacks.polkadot(), peerAccountId: otherPeer),
+            ChatKeyPaths.statement(stack: TestStacks.paseoNextV2(), peerAccountId: peerAccountId),
             ChatKeyPaths.request(requestId: "request-1", period: 1),
             ChatKeyPaths.accept(requestId: "request-1", period: 1),
             ChatKeyPaths.accept(requestId: "request-1", period: 2)
@@ -55,7 +55,7 @@ struct ChatKeyPathsTests {
     }
 
     @Test func restoreFromSameMnemonicReproducesAccounts() throws {
-        let path = try ChatKeyPaths.statement(tld: "dot", peerAccountId: peerAccountId)
+        let path = try ChatKeyPaths.statement(stack: TestStacks.polkadot(), peerAccountId: peerAccountId)
 
         let original = try ChatSignerManager(entropyManager: FixedRootEntropyManager()).makeSigner(for: path)
         let restored = try ChatSignerManager(entropyManager: FixedRootEntropyManager()).makeSigner(for: path)

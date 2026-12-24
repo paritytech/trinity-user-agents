@@ -55,11 +55,13 @@ fn a_policy_that_cannot_answer_is_asked_again_later() {
 	harness.wait_for(id, DurableTxStatus::Pending);
 }
 
-/// The policy has nothing to say yet, for example because the funds it
-/// spends have not arrived. Waiting is not failing.
+/// The policy breaks its contract and leaves a transaction out of its
+/// answer. The engine cannot tell why, so the transaction waits as if the
+/// policy had said so, rather than failing.
 #[test]
-fn a_transaction_the_policy_never_answers_keeps_waiting() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+fn a_transaction_its_policy_leaves_out_keeps_waiting() {
+	let answering_nothing = ScriptedPolicy::answering_with(|_| Ok(HashMap::new()));
+	let harness = DeferredTxHarness::with_policy(answering_nothing);
 	let id = harness.defer_one();
 
 	for round in 1..=3 {
@@ -118,7 +120,7 @@ fn a_cooling_transaction_does_not_delay_a_new_one() {
 /// with a transaction registered meanwhile.
 #[test]
 fn a_change_in_the_domain_asks_again_at_once() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let first = harness.defer_one();
 	wait_until(|| harness.policy().batches().len() == 1, "the policy is asked");
 
@@ -128,16 +130,17 @@ fn a_change_in_the_domain_asks_again_at_once() {
 	wait_until(asked_together, "both are asked about without waiting");
 }
 
-/// The policy builds the first row of a batch and has nothing to say about
-/// the second yet. Building the first is a change in the domain, so the
-/// second is asked about again at once.
+/// The policy builds the first row of a batch and waits on the second.
+/// Building the first is a change in the domain, so the second is asked
+/// about again at once.
 #[test]
-fn a_row_left_unanswered_is_asked_again_when_another_is_built() {
+fn a_waiting_row_is_asked_again_when_another_is_built() {
 	let builds_first_row_only = ScriptedPolicy::answering_with(|ids| {
-		let first_row = ids.iter().filter(|id| **id == DurableTxId(1));
-		Ok(first_row
-			.map(|id| (*id, Preparation::Ready { extrinsic: extrinsic_for_index(0), params: None }))
-			.collect())
+		let answer = |id: &DurableTxId| match id.0 {
+			1 => Preparation::Ready { extrinsic: extrinsic_for_index(0), params: None },
+			_ => Preparation::Wait(WaitCondition::AskAgain),
+		};
+		Ok(ids.iter().map(|id| (*id, answer(id))).collect())
 	});
 	let harness = DeferredTxHarness::with_policy(builds_first_row_only);
 
@@ -145,5 +148,47 @@ fn a_row_left_unanswered_is_asked_again_when_another_is_built() {
 
 	assert_eq!(ids, vec![DurableTxId(1), DurableTxId(2)]);
 	let asked_again = || harness.policy().batches().contains(&vec![ids[1]]);
-	wait_until(asked_again, "the undecided row is asked again at once");
+	wait_until(asked_again, "the waiting row is asked again at once");
+}
+
+/// A watch still owned a waiting transaction when its round came, so the
+/// worker held it back. A later round woken by another transaction's due
+/// time, not by a change in the domain, must keep holding it: the release
+/// changes nothing in the ledger, and is the only thing that tells the
+/// worker to build it before it asks again, much later.
+#[test]
+fn a_held_transaction_is_built_once_released_after_a_round_it_was_not_due_in() {
+	let cooling_asked = AtomicBool::new(false);
+	let policy = ScriptedPolicy::answering_with(move |ids| {
+		let answers = ids.iter().map(|id| match id.0 {
+			1 if cooling_asked.swap(true, Ordering::SeqCst) => {
+				(*id, Preparation::Wait(WaitCondition::AskAgain))
+			},
+			1 => (*id, Preparation::Ready { extrinsic: extrinsic_for_index(0), params: None }),
+			_ => (*id, Preparation::Ready { extrinsic: extrinsic_for_index(1), params: None }),
+		});
+		Ok(answers.collect())
+	});
+	let harness = DeferredTxHarness::with_policy(policy);
+	let cooling = harness.defer_one();
+	assert_eq!(cooling, DurableTxId(1));
+	hand_back_first_attempt(&harness, cooling);
+	wait_until(
+		|| harness.timer().remaining().contains(&REBUILD_COOLDOWN),
+		"the rebuild cools down",
+	);
+	// Owned before it is written, so no worker ever sees it unowned.
+	harness.engine().ownership.acquire(DurableTxId(2));
+	let held = harness.leave_waiting_from_previous_process();
+	assert_eq!(held, DurableTxId(2));
+	harness.settle();
+
+	harness.timer().advance(REBUILD_COOLDOWN);
+	wait_until(|| harness.policy().batches().len() == 2, "the cooled-down rebuild is asked");
+	harness.settle();
+	harness.engine().ownership.release(held);
+
+	harness.wait_for(held, DurableTxStatus::Pending);
+	let batches = harness.policy().batches();
+	assert_eq!(batches[..3], [vec![cooling], vec![cooling], vec![held]]);
 }

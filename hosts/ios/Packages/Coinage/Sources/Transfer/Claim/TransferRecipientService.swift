@@ -7,19 +7,9 @@ import SubstrateSdk
 import SubstrateSdkExt
 import SubstrateOperation
 
-/// Detects coins for raw secret keys and recovers locally-spent coins. The chat claim path now lives
-/// in ``ClaimCoinsService`` (durability-driven); this service delegates to it for the actual
-/// claim and keeps the on-chain detection and spent-coin recovery that have no other home.
+/// Recovers locally-spent coins. The chat claim path lives in ``ClaimCoinsService``
+/// (durability-driven); this service keeps the spent-coin recovery that has no other home.
 public protocol TransferClaimServicing: Actor {
-    /// Detects on-chain coins for the given sr25519 secret keys; when
-    /// `transferCoins` is true, also claims them into the user's coin set.
-    /// Returns the total detected value in planks (0 if none found).
-    func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool,
-        context: DenominationBreakdownContext
-    ) async throws -> BigUInt
-
     /// Recovers locally-spent coins that may still be on-chain:
     /// - Coins whose on-chain age has reached `coinMaxAge` are flipped back to
     ///   `.available` locally — the chain would reject a transfer for them, so we
@@ -69,7 +59,7 @@ public extension TransferSendVerifying {
     }
 }
 
-/// Combined protocol for services that handle both claiming and send verification.
+/// Combined protocol for services that recover spent coins and verify sends.
 public typealias OngoingTransferServicing = TransferClaimServicing & TransferSendVerifying
 
 public enum TransferRecipientError: Error {
@@ -86,7 +76,6 @@ actor TransferRecipientService {
     private let coinOnChainQuery: any CoinOnChainQuerying
     private let transferSubmitter: any CoinTransferSubmitting
     private let snKeyFactory: any SNKeyFactoryProtocol
-    private let claimCoinsService: any ClaimCoinsServicing
     private let blockNumberProvider: any BlockInfoProviding
     private let logger: SDKLoggerProtocol?
 
@@ -102,7 +91,6 @@ actor TransferRecipientService {
         coinOnChainQuery: any CoinOnChainQuerying,
         transferSubmitter: any CoinTransferSubmitting,
         snKeyFactory: any SNKeyFactoryProtocol,
-        claimCoinsService: any ClaimCoinsServicing,
         blockNumberProvider: any BlockInfoProviding,
         logger: SDKLoggerProtocol?
     ) {
@@ -112,7 +100,6 @@ actor TransferRecipientService {
         self.coinOnChainQuery = coinOnChainQuery
         self.transferSubmitter = transferSubmitter
         self.snKeyFactory = snKeyFactory
-        self.claimCoinsService = claimCoinsService
         self.blockNumberProvider = blockNumberProvider
         self.logger = logger
     }
@@ -142,41 +129,6 @@ private extension AsyncSequence where Element: Sendable, AsyncIterator: Sendable
 // MARK: - TransferClaimServicing
 
 extension TransferRecipientService: OngoingTransferServicing {
-    func transferCoinsFromSecretKeys(
-        secretKeys: [Data],
-        transferCoins: Bool,
-        context: DenominationBreakdownContext
-    ) async throws -> BigUInt {
-        guard !secretKeys.isEmpty else { return 0 }
-
-        let publicKeys: [PublicKey] = try secretKeys.map {
-            try snKeyFactory.createPublicKey(fromSecret: $0).rawData()
-        }
-        let onChainCoins = try await coinOnChainQuery.fetchCoins(for: publicKeys)
-
-        var total: BigUInt = 0
-        for coin in onChainCoins {
-            guard let coin else { continue }
-            total += context.valueInPlanks(for: Int16(coin.value))
-        }
-
-        guard transferCoins, total > 0 else { return total }
-
-        // Content-addressed group so a retry after process death rejoins the claims already
-        // registered rather than submitting a second set.
-        let groupId = try "w3s-coins-\(TransferMemo(entries: secretKeys, totalValue: total).identifier().toHex())"
-        let retryUntil = Date().addingTimeInterval(CoinageConstants.secretKeyClaimTimeout)
-
-        for try await _ in claimCoinsService.claim(
-            coinKeys: secretKeys,
-            groupId: groupId,
-            retryUntil: retryUntil,
-            context: context
-        ) {}
-
-        return total
-    }
-
     func recoverSpentCoins(
         spentCoins: [Coin],
         context: DenominationBreakdownContext

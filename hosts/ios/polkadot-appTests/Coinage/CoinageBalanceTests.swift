@@ -69,6 +69,33 @@ struct CoinageBalanceTests {
         )
     }
 
+    @Test("A coin the chain showed, whose mint is final and that is now absent, counts nowhere")
+    func vanishedCoinNowhere() {
+        expect(
+            coins: [tracked(coin(exponent: 1, index: 0, age: 0, onChain: false), state: minter(.finalizedSuccess))],
+            verdicts: [:],
+            availablePrivate: 0, gaining: 0, pending: 0
+        )
+    }
+
+    @Test("A coin the chain showed that a fork may still re-include is pending")
+    func forkedOutCoinPending() {
+        expect(
+            coins: [tracked(coin(exponent: 1, index: 0, age: 0, onChain: false), state: minter(.pendingSuccess))],
+            verdicts: [:],
+            availablePrivate: 0, gaining: 0, pending: planks(1)
+        )
+    }
+
+    @Test("A coin never seen whose mint is final is pending until presence catches up")
+    func finalizedUnseenCoinPending() {
+        expect(
+            coins: [tracked(coin(exponent: 1, index: 0, age: nil, onChain: false), state: minter(.finalizedSuccess))],
+            verdicts: [:],
+            availablePrivate: 0, gaining: 0, pending: planks(1)
+        )
+    }
+
     @Test("A coin whose mint provably failed counts nowhere")
     func failedMintNowhere() {
         expect(
@@ -138,17 +165,26 @@ struct CoinageBalanceTests {
 
     @Test(arguments: [RecyclingStrategyType.balanced, .maxPrivacy])
     func maturityMovesVoucherBalanceToAvailable(_ type: RecyclingStrategyType) {
-        let minimumMembers: UInt32 = 32
+        let thresholds = type == .balanced
+            ? CoinagePrivacyConfig.bundled.balanced
+            : CoinagePrivacyConfig.bundled.maxPrivacy
+        let unloadedCount: UInt32 = 2
+        let membersCount = thresholds.anonymityMembers + unloadedCount
         let tenMinutes: TimeInterval = 10 * 60
         let ringCapacity = 767
         let exponent: Int16 = 1
         let enteredAt = Date(timeIntervalSince1970: 1_000)
         let trackedVoucher = tracked(voucher(
             exponent: exponent,
-            state: .inRecycler(.init(index: 1, membersCount: minimumMembers, enteredAt: enteredAt))
+            state: .inRecycler(.init(
+                index: 1,
+                membersCount: membersCount,
+                enteredAt: enteredAt,
+                unloadedCount: unloadedCount
+            ))
         ))
         let strategy = ParametricRecyclingStrategy(
-            params: type.params(forcedRecyclingAge: CoinageConstants.recycleAtAge)
+            params: type.params(forcedRecyclingAge: CoinageConstants.recycleAtAge, privacyConfig: .bundled)
         )
         let preClassificator = CoinageAssetPreClassificator()
         let balances = [tenMinutes - 1, tenMinutes].map { elapsed in
@@ -261,7 +297,7 @@ private extension CoinageBalanceTests {
         sourceLocation: SourceLocation = #_sourceLocation
     ) {
         let voucherStrategy = ParametricRecyclingStrategy(
-            params: strategy.params(forcedRecyclingAge: CoinageConstants.recycleAtAge)
+            params: strategy.params(forcedRecyclingAge: CoinageConstants.recycleAtAge, privacyConfig: .bundled)
         )
         let usability = VoucherUsabilityContext(ringCapacities: capacities, now: Date())
         let preClassificator = CoinageAssetPreClassificator()

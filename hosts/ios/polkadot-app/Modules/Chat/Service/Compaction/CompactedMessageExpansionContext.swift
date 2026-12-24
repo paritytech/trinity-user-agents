@@ -1,10 +1,6 @@
 import Foundation
-import Operation_iOS
-import StructuredConcurrency
 
 actor CompactedMessageExpansionContext {
-    typealias ExpansionModel = CompactedExpansionMessageMapper.Model
-
     struct Pending {
         let messageId: String
         let onConfirm: @Sendable () -> Task<Void, Never>
@@ -12,22 +8,14 @@ actor CompactedMessageExpansionContext {
 
     private var tasks: [String: Task<Void, Never>] = [:]
     private var pendingTasks: [Pending] = []
-    private let expansionRepository: AnyDataProviderRepository<ExpansionModel>
     private let logger: LoggerProtocol
 
     let maxConcurrentExpansions: Int
 
     init(
-        storageFacade: StorageFacadeProtocol,
         maxConcurrentExpansions: Int = 100,
         logger: LoggerProtocol
     ) {
-        expansionRepository = AnyDataProviderRepository(
-            storageFacade.createRepository(
-                mapper: AnyCoreDataMapper(CompactedExpansionMessageMapper())
-            )
-        )
-
         self.maxConcurrentExpansions = maxConcurrentExpansions
         self.logger = logger
     }
@@ -53,12 +41,7 @@ actor CompactedMessageExpansionContext {
         }
     }
 
-    func handleCompleted(
-        messageId: Chat.MessageId,
-        result: ExpansionModel
-    ) async throws {
-        try await expansionRepository.saveOperation({ [result] }, { [] }).asyncExecute()
-
+    func handleCompleted(messageId: Chat.MessageId) {
         tasks[messageId] = nil
 
         startNextPendingIfNeeded()

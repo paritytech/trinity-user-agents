@@ -8,6 +8,7 @@ use super::*;
 use crate::{
 	chain::{DispatchOutcome, MortalExtrinsic, WatchEvent},
 	durable::{
+		GiveUpReason,
 		engine::{DurableRequest, DurableSubmission},
 		testing::{PrepareScript, block_hash},
 	},
@@ -70,7 +71,9 @@ fn fail_on_chain(
 #[test]
 fn a_build_for_a_row_that_changed_meanwhile_starts_no_attempt() {
 	let ready_now = Preparation::Ready { extrinsic: extrinsic_for_index(0), params: None };
-	let harness = racing_harness(ready_now, dao::abandon_submission);
+	let given_up_elsewhere: RaceWrite =
+		|tx, id| dao::abandon_submission(tx, id, &GiveUpReason::default());
+	let harness = racing_harness(ready_now, given_up_elsewhere);
 
 	let id = harness.defer_one();
 
@@ -86,7 +89,7 @@ fn a_build_for_a_row_that_changed_meanwhile_starts_no_attempt() {
 fn giving_up_on_a_row_that_changed_meanwhile_fails_nothing() {
 	let started_elsewhere: RaceWrite =
 		|tx, id| dao::start_attempt(tx, id, &extrinsic(100, 100, 64), None);
-	let harness = racing_harness(Preparation::GiveUp, started_elsewhere);
+	let harness = racing_harness(Preparation::GiveUp(GiveUpReason::default()), started_elsewhere);
 
 	let id = harness.defer_one();
 

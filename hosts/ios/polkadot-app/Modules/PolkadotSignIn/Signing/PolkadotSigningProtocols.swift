@@ -13,24 +13,7 @@ protocol PolkadotSigningPresenterProtocol: AnyObject {
     func viewDetails()
 }
 
-protocol PolkadotSigningInteractorInputProtocol: AnyObject {
-    func setup()
-    func signParsedResult(_ parsedResult: PolkadotParsedSigningRequestResult)
-}
-
-@MainActor
-protocol PolkadotSigningInteractorOutputProtocol: AnyObject {
-    func didStartParsingRequest()
-    func didFinishParsingRequest(with result: PolkadotParsedSigningRequestResult)
-    func didFailToParseRequest(with error: Error)
-
-    func didStartSigning()
-    func didFinishSigning(with result: PolkadotHostSigningResult)
-    func didFailToSign(with error: Error)
-}
-
-/// Shared presentation for both the interactive signing flow and the rust-core
-/// confirm-only flow: view-details navigation plus alert/error surfaces.
+/// View-details navigation plus alert/error surfaces for the signing review.
 @MainActor
 protocol PolkadotSigningDetailsPresentable: AlertPresentable, ErrorPresentable {
     func showViewDetails(
@@ -55,9 +38,4 @@ extension PolkadotSigningDetailsPresentable {
         let nav = AppNavigationController(rootViewController: detailsView.controller)
         view?.controller.present(nav, animated: true)
     }
-}
-
-@MainActor
-protocol PolkadotSigningWireframeProtocol: PolkadotSigningDetailsPresentable {
-    func hide(view: PolkadotSigningViewProtocol?, decision: PolkadotSigningDecision)
 }

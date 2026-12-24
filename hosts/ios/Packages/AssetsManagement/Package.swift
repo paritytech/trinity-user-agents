@@ -17,7 +17,6 @@ let package = Package(
             from: "5.7.0"
         ),
         .package(path: "../ChainStore"),
-        .package(path: "../HydrationSdk"),
         .package(path: "../StructuredConcurrency"),
         .package(path: "../SubstrateSdkExt")
     ],
@@ -28,7 +27,6 @@ let package = Package(
                 .product(name: "SubstrateSdk", package: "substrate-sdk-ios"),
                 .product(name: "SubstrateStorageQuery", package: "substrate-sdk-ios"),
                 .product(name: "ChainStore", package: "ChainStore"),
-                .product(name: "HydrationSdk", package: "HydrationSdk"),
                 "StructuredConcurrency",
                 "SubstrateSdkExt"
             ]

@@ -33,7 +33,8 @@ use crate::{
 	host_internal::extrinsic::Sr25519Signer,
 	runtime::{
 		Vrf,
-		statement_allowance::{PersonhoodSigner, collection::PersonhoodCollection, ring::RingParams},
+		membership::{RingExponent, RingVrfPublicKey},
+		personhood::{PersonhoodCollection, PersonhoodMembership},
 	},
 };
 
@@ -76,16 +77,6 @@ pub struct Context {
 	pub nonce: Option<u32>,
 }
 
-/// A person's ring, for an unload's free token.
-pub struct Personhood<'a> {
-	/// Holds the person's keys.
-	pub signer: &'a dyn PersonhoodSigner,
-	/// The person's ring.
-	pub ring: &'a RingParams,
-	/// The ring root revision the proof is built against.
-	pub revision: u32,
-}
-
 /// Signs a top-up for its funding account. The account's secrets never
 /// enter the layer (G1 invariant 6).
 pub trait Funding: Send + Sync {
@@ -119,8 +110,9 @@ pub struct Keys<'a> {
 	pub imported: Option<&'a CoinSecret>,
 	/// The funding account of a top-up.
 	pub funding: Option<std::sync::Arc<dyn Funding>>,
-	/// The person whose free token an unload presents.
-	pub person: Option<Personhood<'a>>,
+	/// The person whose free token an unload presents, in the ring that
+	/// holds them.
+	pub person: Option<&'a PersonhoodMembership<'a>>,
 }
 
 /// Why a transaction could not be built.
@@ -185,7 +177,7 @@ pub async fn assemble(
 					builder.with_call_args("Coinage", "load_recycler_with_coin", args)
 				},
 			};
-			let built = builder.with_extension(AsCoinageExtension::Coin).with_signer(&signer).with_nonce(0).build().await?;
+			let built = builder.with_extension(AsCoinageExtension::Coin).with_origin(&signer).with_nonce(0).build().await?;
 			Ok(Some(built))
 		},
 		Call::Load(from) => {
@@ -211,7 +203,7 @@ pub async fn assemble(
 					items,
 				})
 				.with_extension(AsCoinageExtension::Unpaid { nonce })
-				.with_signer(&signer)
+				.with_origin(&signer)
 				.with_nonce(u64::from(nonce))
 				.build()
 				.await?;
@@ -219,7 +211,7 @@ pub async fn assemble(
 		},
 		Call::UnloadToCoins | Call::UnloadToExternal(_) => {
 			let ring = context.ring.as_ref().ok_or(AssemblyError::Missing("the entries' ring"))?;
-			let person = keys.person.as_ref().ok_or(AssemblyError::Missing("the person's ring"))?;
+			let person = keys.person.ok_or(AssemblyError::Missing("the person's ring"))?;
 			let token = tx.token.ok_or(AssemblyError::Missing("an unload token"))?;
 			let (_, value) = tx.inputs.first().ok_or(AssemblyError::Missing("an input entry"))?;
 			let seeds = tx.inputs.iter().map(|(entry, _)| entry_seed_of(entry, keys)).collect::<Result<Vec<_>, _>>()?;
@@ -230,8 +222,7 @@ pub async fn assemble(
 			let unload = UnloadProofs {
 				vrf: keys.vrf,
 				ring,
-				domain: crate::runtime::statement_allowance::proof::domain_for_ring_exponent(params.ring_exponent())
-					.map_err(|error| AssemblyError::Key(error.to_string()))?,
+				domain: ring_domain_size(params.ring_exponent())?,
 				seeds,
 				person,
 				token,
@@ -339,6 +330,16 @@ fn signature(bytes: Vec<u8>) -> Result<[u8; 64], AssemblyError> {
 	<[u8; 64]>::try_from(bytes.as_slice()).map_err(|_| AssemblyError::Key("a Bandersnatch signature is 64 bytes".into()))
 }
 
+/// The proof domain size of a recycler ring of size class `exponent`, which
+/// must be one that ring-VRF proofs can be made in.
+fn ring_domain_size(exponent: u8) -> Result<u32, AssemblyError> {
+	[RingExponent::R2e9, RingExponent::R2e10, RingExponent::R2e14]
+		.into_iter()
+		.find(|supported| supported.power() == u32::from(exponent))
+		.map(RingExponent::domain_size)
+		.ok_or_else(|| AssemblyError::Key(format!("ring exponent {exponent} is unsupported, expected 9, 10 or 14")))
+}
+
 fn key_error(error: impl core::fmt::Debug) -> AssemblyError {
 	AssemblyError::Key(format!("{error:?}"))
 }
@@ -360,7 +361,7 @@ struct UnloadProofs<'a> {
 	ring: &'a Ring,
 	domain: u32,
 	seeds: Vec<[u8; 32]>,
-	person: &'a Personhood<'a>,
+	person: &'a PersonhoodMembership<'a>,
 	token: TokenId,
 }
 
@@ -412,14 +413,15 @@ impl TransactionExtension for AsCoinageExtension<'_> {
 impl UnloadProofs<'_> {
 	fn origin(&self, implication: &InheritedImplication) -> Result<AsCoinageInfo, ExtensionError> {
 		let proven = implication.hash();
+		let members: Vec<_> = self.ring.members.iter().copied().map(RingVrfPublicKey).collect();
 		let alias_proofs = self
 			.seeds
 			.iter()
 			.map(|seed| {
-				let member = self.vrf.member(seed).map_err(|error| ExtensionError::new(key_error(error)))?;
+				let member = self.vrf.member(seed).map(RingVrfPublicKey).map_err(|error| ExtensionError::new(key_error(error)))?;
 				let (proof, _) = self
 					.vrf
-					.prove(seed, self.domain, &member, &self.ring.members, &UNLOADING_RECYCLER_CONTEXT, &proven)
+					.prove(seed, self.domain, &member, &members, &UNLOADING_RECYCLER_CONTEXT, &proven)
 					.map_err(|error| ExtensionError::new(key_error(error)))?;
 				Ok(proof)
 			})
@@ -428,12 +430,13 @@ impl UnloadProofs<'_> {
 		message.extend_from_slice(implication.encoded());
 		let context = free_token_context(self.token);
 		let token_proof =
-			self.person.signer.prove(self.person.ring, &context, &blake2_256(&message)).map_err(|error| ExtensionError::new(key_error(error)))?;
-		let proof = MembershipProof { proof: token_proof, ring: self.person.ring.ring_index, revision: self.person.revision };
+			self.person.create_proof(&context, &blake2_256(&message)).map_err(|error| ExtensionError::new(key_error(error)))?;
+		let ring = self.person.ring();
+		let proof = MembershipProof { proof: token_proof, ring: ring.ring_index, revision: ring.revision };
 		let (period, counter) = (self.token.period, self.token.slot);
-		Ok(match self.person.ring.collection {
+		Ok(match self.person.collection() {
 			PersonhoodCollection::LitePeople => AsCoinageInfo::AsUnloadTokenLitePeople { proof, period, counter, alias_proofs },
-			_ => AsCoinageInfo::AsUnloadTokenPeople { proof, period, counter, alias_proofs },
+			PersonhoodCollection::People => AsCoinageInfo::AsUnloadTokenPeople { proof, period, counter, alias_proofs },
 		})
 	}
 }

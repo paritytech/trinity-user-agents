@@ -214,8 +214,8 @@ schemes.
   ignored members included. Readers MUST refuse one that is not. Two parsers that resolve a duplicate differently would
   read one signed descriptor two ways.
 - Each chain `role`, each service `kind` and each `Asset.role` MUST appear at most once. A descriptor MUST have exactly
-  one `Relay` chain, and `paraId` values MUST be unique. `Asset.chain` and `coinage.chain` MUST name a role present in
-  `chains`, and a descriptor with `dotns` MUST have an `AssetHub` chain. Chain roles are those of
+  one `Relay` chain, and `paraId` and `genesisHash` values MUST be unique. `Asset.chain` and `coinage.chain` MUST name
+  a role present in `chains`, and a descriptor with `dotns` MUST have an `AssetHub` chain. Chain roles are those of
   [RFC 0026](0026-supported-chains.md), plus others such as `Web3Storage`.
 - Every number MUST be an integer written without a fraction or exponent (`42`, never `42.0` or `4.2e1`), from 0 to
   2^32 - 1: `sequence`, ids, block numbers and times. That range holds a publish time in seconds until 2106 and is exact
@@ -425,8 +425,10 @@ format rules.
 A pointer travels as a link, which is also what a QR code carries:
 
 ```
-polkadotapp://stack?key=0x3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29&url=https%3A%2F%2Fpreviewnet.substrate.dev%2F.well-known%2Ftrinity-stack.json
+polkadotapp://stack?key=0x1111111111111111111111111111111111111111111111111111111111111111&url=https%3A%2F%2Fstack.example.com%2F.well-known%2Ftrinity-stack.json
 ```
+
+The links of the known stacks are in the trinity-stack crate's `known-stacks.json`.
 
 - The query has a `url` parameter, percent-encoded, and a `key` parameter when the descriptor is signed. Readers MUST
   ignore other parameters.
@@ -498,7 +500,9 @@ A reader runs from a copy it holds, and fetching only refreshes that copy:
 
 - A reader MAY start from a copy made at build time and verified against its pointer, and MUST treat it as a stored
   copy, so no fetch lowers a signed stack's `sequence`. A reader that has both a build copy and a stored one starts from
-  the one with the higher `sequence`. A reader with no copy fetches before first use.
+  the one with the higher `sequence`. An unsigned stack's server may lower `sequence`, so a reader also starts from its
+  stored copy when the server served that copy after a reader on the same store had the same build copy or one with a
+  higher `sequence`. A reader with no copy fetches before first use.
 - A reader whose fetch fails, or returns a descriptor it refuses, MUST keep using the copy it holds. Being unable to
   fetch is never a reason to stop.
 - A reader SHOULD NOT fetch a descriptor per request. It fetches when its user asks, or on a schedule of its own, at
@@ -553,7 +557,9 @@ Designs that were considered and not chosen, each with the reason:
 - **Firebase Remote Config for every stack.** The mobile and desktop apps already read it. Its permissions cover a whole
   project, so an operator who can publish a stack can also edit production configuration, and tools and CI would need
   Google credentials to read it. Firebase can still serve a signed descriptor, because readers check the signature, not
-  where the bytes came from.
+  where the bytes came from. It can also carry a stack's URL, so hosting moves without a release, but never its key: a
+  key from Firebase makes Firebase the trust anchor again. It serves the signed document whole, because values copied
+  out of it are unsigned and drift.
 - **Extending `/api/network`.** It describes how to run a stack, lists nodes rather than roles, and exists only for the
   stacks PPN runs.
 - **One unsigned file per network in git, next to the chain specs.** It works for long-lived networks and is kept as an

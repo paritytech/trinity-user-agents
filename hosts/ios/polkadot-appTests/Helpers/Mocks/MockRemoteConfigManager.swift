@@ -12,16 +12,10 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     var hangs = false
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
-        identityBackendUrl: URL(string: "https://polkadot-app-stg.parity.io/"),
-        ipfsGatewayUrl: nil,
-        dotNsResolver: nil,
-        dotNsNameRegistry: nil,
-        coinageInstanceId: nil,
-        fundingUrl: nil,
-        offrampUrl: nil,
-        accountDataStoreContract: nil,
+        hasChains: true,
         paymentAsset: nil,
-        appSharingUrl: nil
+        appSharingUrl: nil,
+        coinagePrivacyConfig: nil
     )
 
     func fetchRemoteConfigValues() {
@@ -51,17 +45,5 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
             return CompoundOperationWrapper.createWithError(error)
         }
         return CompoundOperationWrapper.createWithResult(chainsToReturn)
-    }
-
-    func asyncWaitXcmTransfers<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
-    }
-
-    func asyncWaitXcmGeneralConfig<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
-    }
-
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
     }
 }

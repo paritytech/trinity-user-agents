@@ -2,9 +2,10 @@ import Foundation
 import KeyDerivation
 import Individuality
 import Products
+import TrUAPIHost
 
-/// Resolves personhood ring-VRF key managers against the cached DotNs TLD. Throws if the TLD is
-/// missing (can't happen after onboarding, where the TLD is resolved and cached).
+/// Resolves personhood ring-VRF key managers under the stack's personhood id. Throws without a
+/// stack.
 protocol BandersnatchManagerRepositoryProtocol {
     func fullPerson() throws -> BandersnatchKeyManager
     func litePerson() throws -> BandersnatchKeyManager
@@ -20,34 +21,28 @@ extension BandersnatchManagerRepositoryProtocol {
 }
 
 struct BandersnatchManagerRepository: BandersnatchManagerRepositoryProtocol {
-    private let tldProvider: DotNsTldProviding
+    private let stack: Stack?
     private let entropyManager: RootEntropyManaging
 
     init(
-        tldProvider: DotNsTldProviding,
+        stack: Stack?,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared
     ) {
-        self.tldProvider = tldProvider
+        self.stack = stack
         self.entropyManager = entropyManager
     }
 
     func fullPerson() throws -> BandersnatchKeyManager {
-        try BandersnatchKeyManager.fullPerson(
-            for: tldProvider.currentTldOrError(),
-            entropyManager: entropyManager
-        )
+        try BandersnatchKeyManager.fullPerson(in: stack.orNotOpened(), entropyManager: entropyManager)
     }
 
     func litePerson() throws -> BandersnatchKeyManager {
-        try BandersnatchKeyManager.litePerson(
-            for: tldProvider.currentTldOrError(),
-            entropyManager: entropyManager
-        )
+        try BandersnatchKeyManager.litePerson(in: stack.orNotOpened(), entropyManager: entropyManager)
     }
 }
 
 extension BandersnatchManagerRepositoryProtocol where Self == BandersnatchManagerRepository {
     static var shared: BandersnatchManagerRepositoryProtocol {
-        BandersnatchManagerRepository(tldProvider: DotNsTldProviderFacade.shared)
+        BandersnatchManagerRepository(stack: TrUAPIBundledStack.opened)
     }
 }

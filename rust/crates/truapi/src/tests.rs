@@ -25,7 +25,7 @@ fn mapping_domain_errors_preserves_framework_outcomes() {
 
 #[test]
 fn call_context_timeout_can_be_set_and_replaced() {
-	let default = Duration::from_secs(180);
+	let default = Duration::from_mins(3);
 	let explicit = Duration::from_millis(25);
 
 	let mut cx = CallContext::with_request_id("request-1".to_string());

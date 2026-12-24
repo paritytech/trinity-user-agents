@@ -34,6 +34,16 @@ struct SubscriptionKeyTests {
         #expect(SubscriptionKey(mappingKey: mapping) == key)
     }
 
+    @Test("Test alias key mapping")
+    func aliasKeyMapping() {
+        let index = CoinageKeyIndex(installation: .test, item: 42)
+        let key = SubscriptionKey.alias(index: index)
+        let mapping = key.mappingKey
+
+        #expect(mapping == "a:\(CoinageInstallationId.test.hex)/42")
+        #expect(SubscriptionKey(mappingKey: mapping) == key)
+    }
+
     /// Two vouchers in one ring must produce one key, or the pipeline would ask the node for the
     /// same storage entry twice.
     @Test("Ring keys collapse for vouchers sharing a recycler")
@@ -55,5 +65,8 @@ struct SubscriptionKeyTests {
         #expect(SubscriptionKey(mappingKey: "rs:7") == nil)
         #expect(SubscriptionKey(mappingKey: "rs:0:abc") == nil)
         #expect(SubscriptionKey(mappingKey: "uc:0") == nil)
+        #expect(SubscriptionKey(mappingKey: "a") == nil)
+        #expect(SubscriptionKey(mappingKey: "a:zz/1") == nil)
+        #expect(SubscriptionKey(mappingKey: "a:\(CoinageInstallationId.test.hex)") == nil)
     }
 }

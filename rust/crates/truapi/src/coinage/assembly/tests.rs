@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use parity_scale_codec::DecodeAll;
 use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
 
 use super::*;
@@ -12,7 +13,11 @@ use crate::{
 		testing::{PEOPLE_METADATA_BYTES, chain_params, people_metadata},
 	},
 	installation::InstallationId,
-	runtime::load_vrf,
+	runtime::{
+		load_vrf,
+		membership::{RingSnapshot, RingVrfSigner, signer_with_entropy},
+		personhood::membership_with_signer,
+	},
 };
 
 const GENESIS: H256 = H256([0xab; 32]);
@@ -34,9 +39,19 @@ fn exponent(raw: u8) -> Exponent {
 /// Builds `tx` over a scripted node serving the People fixture, which carries
 /// `AsCoinage` in pipeline 0.
 fn built(tx: &Transaction, context: &Context, funding: Option<Arc<dyn Funding>>) -> Result<Option<MortalExtrinsic>, AssemblyError> {
+	built_for(tx, context, funding, None)
+}
+
+/// Builds `tx` like [`built`], with the free token of `person`.
+fn built_for(
+	tx: &Transaction,
+	context: &Context,
+	funding: Option<Arc<dyn Funding>>,
+	person: Option<&PersonhoodMembership<'_>>,
+) -> Result<Option<MortalExtrinsic>, AssemblyError> {
 	let service = extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0);
 	let vrf = block_on(load_vrf()).unwrap();
-	let keys = Keys { entropy: &ENTROPY, vrf: &vrf, imported: None, funding, person: None };
+	let keys = Keys { entropy: &ENTROPY, vrf: &vrf, imported: None, funding, person };
 	let build = Build { service: &service, genesis: GENESIS, birth: HashAndNumber { hash: H256([4; 32]), number: 4 }, period: 64 };
 	block_on(assemble(&build, tx, context, &keys, &chain_params()))
 }
@@ -123,6 +138,68 @@ fn an_unload_without_its_ring_or_person_is_not_built() {
 		token: Some(TokenId { period: 1, slot: 0 }),
 	};
 	assert!(matches!(built(&tx, &Context::default(), None), Err(AssemblyError::Missing(_))));
+}
+
+/// The membership in `collection` of a person who is alone in ring 3 at
+/// revision 4.
+fn person_in(collection: PersonhoodCollection) -> PersonhoodMembership<'static> {
+	let signer = signer_with_entropy([6; 32]);
+	let ring = RingSnapshot {
+		collection: collection.ring_collection(),
+		ring_index: 3,
+		revision: 4,
+		exponent: RingExponent::R2e9,
+		members: vec![signer.member_key().unwrap()],
+		at: H256::zero(),
+	};
+	membership_with_signer(collection, ring, Box::new(signer))
+}
+
+/// What an unload's origin names besides its proofs, whose bytes are random.
+#[derive(Debug, PartialEq, Eq)]
+struct UnloadOrigin {
+	/// The variant of `AsCoinageInfo`.
+	variant: u8,
+	person_ring: u32,
+	person_ring_revision: u32,
+	token: TokenId,
+	entry_proofs: usize,
+}
+
+fn unload_origin(collection: PersonhoodCollection) -> UnloadOrigin {
+	let tx = Transaction {
+		call: Call::UnloadToCoins,
+		inputs: vec![(entry(0), exponent(4))],
+		outputs: vec![(coin(0), exponent(4))],
+		token: Some(TokenId { period: 9, slot: 2 }),
+	};
+	let vrf = block_on(load_vrf()).unwrap();
+	let (_, member) = entry_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0, &vrf).unwrap();
+	let context = Context { ring: Some(Ring { index: 5, revision: 6, members: vec![member] }), nonce: None };
+	let extrinsic = built_for(&tx, &context, None, Some(&person_in(collection))).unwrap().unwrap();
+	let (_, _, _, origin) = decoded(&extrinsic);
+	type Encoded = (u8, u8, (Vec<u8>, u32, u32), u32, u32, Vec<Vec<u8>>);
+	let (_some, variant, (_proof, person_ring, person_ring_revision), period, slot, entry_proofs) =
+		Encoded::decode_all(&mut origin.as_slice()).unwrap();
+	let token = TokenId { period, slot };
+	UnloadOrigin { variant, person_ring, person_ring_revision, token, entry_proofs: entry_proofs.len() }
+}
+
+/// The runtime checks the token's proof against the ring and revision the
+/// origin names, in the collection its variant names, so all three must be
+/// those of the person's own ring, never those of the entries' ring.
+#[test]
+fn an_unload_names_the_persons_ring_and_collection() {
+	let as_people = UnloadOrigin {
+		variant: 1,
+		person_ring: 3,
+		person_ring_revision: 4,
+		token: TokenId { period: 9, slot: 2 },
+		entry_proofs: 1,
+	};
+	let as_lite_people = UnloadOrigin { variant: 2, ..as_people };
+	assert_eq!(unload_origin(PersonhoodCollection::People), as_people);
+	assert_eq!(unload_origin(PersonhoodCollection::LitePeople), as_lite_people);
 }
 
 #[test]
