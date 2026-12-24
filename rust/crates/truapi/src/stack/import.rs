@@ -21,8 +21,8 @@ use crate::time::{RealTimer, SystemClock, Timer};
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackImportPrompt {
 	/// The descriptor's `name`, without control characters, line breaks,
-	/// bidirectional overrides or zero width spaces and cut to 128 characters.
-	/// Empty when nothing remains.
+	/// bidirectional overrides, zero width spaces or tag characters, and cut to
+	/// 128 characters. Empty when nothing visible remains.
 	pub name: String,
 	/// Whether the link carries no key, so whoever serves the descriptor
 	/// decides what it says.

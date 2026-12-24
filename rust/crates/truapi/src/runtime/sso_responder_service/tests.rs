@@ -392,11 +392,15 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 	let deeplink = crate::test_support::proposal_deeplink(
 		paired_peer(),
 		vec![
-			// A right-to-left override and a newline, either of which
-			// rewrites what the surrounding prompt text reads as.
-			v2::MetadataEntry(v2::MetadataKey::HostName, "  Wallet\u{202e}trebo\n  ".to_string()),
+			// A right-to-left override and line breaks rewrite what the
+			// surrounding prompt text reads as. A zero width space and a tag
+			// character make this name look like another host's.
+			v2::MetadataEntry(
+				v2::MetadataKey::HostName,
+				"  Wal\u{200b}let\u{202e}tr\u{2028}ebo\u{e0041}\n  ".to_string(),
+			),
 			v2::MetadataEntry(v2::MetadataKey::HostVersion, long.clone()),
-			v2::MetadataEntry(v2::MetadataKey::HostIcon, "\u{2066}\t ".to_string()),
+			v2::MetadataEntry(v2::MetadataKey::HostIcon, "\u{2066}\t \u{2060}".to_string()),
 			v2::MetadataEntry(v2::MetadataKey::Custom("seat".to_string()), "3".to_string()),
 		],
 	);
@@ -408,7 +412,7 @@ fn proposal_metadata_is_sanitized_before_a_host_prompts_with_it() {
 		PairingProposalMetadata {
 			host_name: Some("Wallettrebo".to_string()),
 			host_version: Some("n".repeat(MAX_PAIRING_METADATA_CHARS)),
-			// Nothing renderable survived, so the host has no name to show
+			// Nothing visible survived, so the host has no icon to show
 			// rather than an empty one.
 			host_icon: None,
 			// Neither key was sent, and a key outside the well-known set

@@ -33,48 +33,61 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
-`ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
+`ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host runs:
 
 - `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
   on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
   describes the format.
 - `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
   core checks the copy against it.
-- `imported`: optional, the link of a stack the person imported. The runtime starts from the copy `importStack` stored
-  in core storage, and `create` rejects when there is none or when it cannot be read within a few seconds. A link to the
-  build's own stack runs the bundled stack. Another stack's link is refused unless the config sets `imports`.
+- `imported`: optional, the link of a stack the person imported. The runtime starts from the copy `importStack` saved in
+  core storage. `create` rejects when there is no copy the core can run, or when storage cannot be read within a few
+  seconds. A link to the build's own stack runs the bundled stack. A link to any other stack is refused unless the
+  config sets `imports`.
 
-The host calls `importStack(callbacks, stack)` before an imported stack's first run, with the callbacks a runtime takes
-and a `stack` that has `imported` set. The call fetches the descriptor through `fetchStackDescriptor`, saves it in core
-storage and resolves to `{ kind: "imported", prompt }`. It comes from `@parity/truapi-host/wasm/web`, because the `/web`
-entry does not expose it yet. The host shows the person what `prompt` holds before they confirm:
+A host imports a stack before its first run:
 
-- `name`: the descriptor's name, made safe to show.
-- `unsigned`: the link carries no key.
-- `localUnencrypted`: the link or a URL the descriptor names is reached without TLS.
-- `sharesBundledTld`: the stack is on the bundled stack's TLD, so it sees the same accounts.
+1. If the host ships several stacks, check first whether the link names one of them, by comparing
+   `stackId(decodeLink(link))` of `@parity/trinity-stack`. Open a stack the host ships without importing it.
+   `importStack` knows only the build config it is given, so it cannot check this.
+2. Initialise `@parity/truapi-host/wasm/web` and call its `importStack(callbacks, stack)`, with the link in
+   `stack.imported`. `callbacks` are the raw ones a runtime of that module takes, and they read and write the imported
+   stack's own storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in core
+   storage.
+3. On `{ kind: "bundled" }`, there is no link or it names the build's own stack, and nothing was saved. Drop the link
+   and run the bundled stack on its usual storage. On any other storage the person would look signed out.
+4. On `{ kind: "imported", prompt }`, the stack is saved. Show `prompt` and ask the person to confirm.
+5. If they confirm, create the runtime with the same `stack`. Remember that they did, because importing the stack again
+   gives the same prompt. If they decline, delete the stack's storage. Keep it if they had confirmed the stack before,
+   because it holds what they did there.
 
-A link to the build's own stack, or no link, resolves to `{ kind: "bundled" }` and stores nothing. The host then drops
-the link and runs the bundled stack with the bundled stack's own storage. If it picked storage by the link, that storage
-would be empty and the person would look signed out.
+A host on the `/web` or `/node` entry cannot import a stack yet, because neither exposes `importStack` or the raw
+callbacks it takes.
 
-A refused import stores no record and rejects with a `StackImportError`, an `Error` whose message starts `importStack:`
-and whose `kind` says why:
+`prompt` holds:
 
-- `invalid`: the build config, the bundled copy, the `stack` value or the callbacks are refused.
+- `name`: the stack's name from the descriptor, without characters that could change how the prompt reads. It can be
+  empty.
+- `unsigned`: true when the link carries no key, so whoever serves the descriptor decides what it says.
+- `localUnencrypted`: true when the link or a URL in the descriptor does not use TLS, so someone on the same network can
+  change what it serves.
+- `sharesBundledTld`: true when the stack has the bundled stack's TLD. Accounts derive from the seed and the TLD, so the
+  person then has the same accounts on both. Other stacks the host ships are not compared.
+
+A refused import saves nothing. `importStack` rejects with a `StackImportError`, an `Error` whose `kind` says why:
+
+- `invalid`: the core refuses the build config, the bundled copy, the `stack` value or the callbacks.
 - `invalidLink`: `imported` is not a stack link.
-- `importsNotAccepted`: the link names another stack and the config does not set `imports`.
+- `importsNotAccepted`: the link names another stack, and the config does not set `imports`.
 - `unreachable`: the descriptor could not be fetched. Trying again later may work.
-- `refused`: the core cannot run the stack, for example because its descriptor does not verify under the link's key or
-  names a reserved value.
+- `refused`: the core cannot run the stack. For example, its descriptor does not verify under the link's key or names a
+  reserved value.
 - `expired`: the descriptor is past its `expiresAt`, and the core got no renewed one. Trying again later may work.
-- `notStored`: the fetched copy could not be stored. If this was the stack's first import, a later start may find no
-  copy to open. If it was meant to renew a copy from an earlier import, the older copy still opens.
-- `storageUnavailable`: core storage could not be read, so it may already hold a copy of the stack.
+- `notStored`: the descriptor was fetched but could not be saved. After a first import, a later start may find no copy
+  to open. If the new copy was meant to renew one from an earlier import, the older copy still opens.
+- `storageUnavailable`: core storage could not be read. The core fetched nothing, because the storage may already hold
+  a copy of the stack.
 
-Importing a stack again resolves to the same prompt, so the host has to remember which stacks the person confirmed. If
-they decline a stack they never confirmed, the host deletes its storage. If they had confirmed it before, the host keeps
-the storage, which holds what they did on that stack.
 [RUNTIME.md](../../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the rest of the import rules.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
@@ -111,13 +124,14 @@ as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the sto
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
   of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native
   host's own features take at launch, such as the DUB or `accountDataStore`, and applies once the runtime is built
-  again. The core refuses a copy whose TLD differs from the bundled descriptor's or, for an imported stack, from its
-  first copy's. It also refuses one that changes a pinned field on a stack allowed reserved values. `lastRefresh`
-  reports either. `generation` changes when the stack restarts its chains: key cached chain data by it. `mismatches`
-  lists each chain whose last connection reached one with a different genesis hash from the descriptor's. On a signing
-  host it also lists People's `NetworkSuffix` once the runtime's allowance work has read one that is not the
-  descriptor's `tld`. The suffix is kept in memory only, so a runtime built again lists none until it reads the suffix
-  itself.
+  again. The core refuses a copy whose TLD is not the bundled descriptor's or, for an imported stack, its first copy's.
+  If the build config allows the bundled stack reserved values, the core also refuses a copy of it that changes another
+  pinned field, such as a chain's genesis hash. In both cases `lastRefresh` says `refused` and why. `generation` should
+  change when the stack restarts its chains, but an operator can leave it as it was, so store cached chain data under
+  both `generation` and the chain's genesis hash. `mismatches` lists each chain whose last connection gave a different
+  genesis hash from the descriptor's. On a signing host it also lists People's `NetworkSuffix` when that is not the
+  descriptor's `tld`. The runtime reads the suffix during its allowance work and keeps it in memory only, so a runtime
+  built again does not list it until it has read it again.
 
 After a stack's chains restart from genesis, the same endpoints serve new chains with new genesis hashes. To catch that,
 the core asks every chain connection for its genesis hash before anything else uses it. If the hash is not the
@@ -146,7 +160,8 @@ on them sees a refused chain only as failing calls.
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
 one stack, bundled or imported, gives each one its own `coreStorage` and `productStorage`, so a session, a permission or
 a product's data stored on one stack is not read on another. It can prefix the keys with `stackId(decodeLink(link))` of
-`@parity/trinity-stack`, where `link` is the one in a bundled stack's config or the imported stack's.
+`@parity/trinity-stack` and a space, where `link` is the one in a bundled stack's config or the imported stack's. The
+space keeps the prefixes apart: an unsigned stack's id is a URL, and one URL can start with another.
 `productStorage.keys` then lists only the keys under that stack's prefix and returns them without it. The stack whose
 data the host already keeps without a prefix can stay that way, and every other stack needs one.
 

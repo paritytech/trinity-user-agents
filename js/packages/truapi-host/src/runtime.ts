@@ -114,8 +114,9 @@ export interface BundledStack {
 export interface StackImportPrompt {
   /**
    * The descriptor's `name`, whatever the stack calls itself. Control
-   * characters, bidirectional overrides and zero width spaces are removed, and
-   * it is cut to 128 characters. Empty when nothing remains.
+   * characters, line breaks, bidirectional overrides, zero width spaces and tag
+   * characters are removed, and it is cut to 128 characters. Empty when nothing
+   * visible remains.
    */
   name: string;
   /** The link carries no key, so whoever serves the descriptor decides it. */
@@ -372,7 +373,7 @@ export interface ProductRuntimeConfig {
     version?: string;
   };
   /**
-   * The stack the host build runs. Every chain the core uses, the network
+   * The stack the host runs. Every chain the core uses, the network
    * `getChainInfo` reports and the TLD a signing host derives its identities
    * under come from it.
    */

@@ -1,7 +1,7 @@
 //! Text from outside the device, made safe to show a person.
 
 /// `value` made safe to show a person, cut to `max_chars` characters, or `None`
-/// when only spaces or nothing remains.
+/// when nothing visible remains.
 ///
 /// The characters [`is_display_unsafe`] names drop out, since they could
 /// reorder the rest of a prompt that shows this value. The cap keeps a long
@@ -13,7 +13,38 @@ pub fn sanitize_for_display(value: &str, max_chars: usize) -> Option<String> {
 		.filter(|character| !is_display_unsafe(*character))
 		.take(max_chars)
 		.collect();
-	(!value.trim().is_empty()).then_some(value)
+	value.chars().any(is_visible).then_some(value)
+}
+
+/// Whether `character` shows anything by itself.
+///
+/// False for whitespace, the blank Braille pattern and the characters Unicode
+/// calls default ignorable, such as joiners, variation selectors and Hangul
+/// fillers. They stay in a value that shows something, since emoji and Persian
+/// text need some of them.
+fn is_visible(character: char) -> bool {
+	!character.is_whitespace() &&
+		!matches!(
+			character,
+			'\u{00ad}'
+				| '\u{034f}'
+				| '\u{061c}'
+				| '\u{115f}' | '\u{1160}'
+				| '\u{17b4}' | '\u{17b5}'
+				| '\u{180b}'..='\u{180f}'
+				| '\u{200b}'..='\u{200f}'
+				| '\u{202a}'..='\u{202e}'
+				| '\u{2060}'..='\u{206f}'
+				| '\u{2800}'               // the blank Braille pattern
+				| '\u{3164}'
+				| '\u{fe00}'..='\u{fe0f}'
+				| '\u{feff}'
+				| '\u{ffa0}'
+				| '\u{fff0}'..='\u{fff8}'
+				| '\u{1bca0}'..='\u{1bca3}'
+				| '\u{1d173}'..='\u{1d17a}'
+				| '\u{e0000}'..='\u{e0fff}'
+		)
 }
 
 /// Whether `character` must stay out of text a person reads.

@@ -174,19 +174,10 @@ impl BundledStack {
 
 	/// The name a host keeps this stack's data under, `None` when bundled.
 	///
-	/// The host keeps an imported stack's core storage, product storage,
-	/// encrypted store and core database apart under it, for instance in a
-	/// directory of that name.
-	/// [`stack_storage_name`](crate::platform::stack_storage_name) makes it
-	/// from the stack id. The bundled stack's data stays where the host has
-	/// always kept it.
-	///
-	/// A host reads the name before [`Self::import_stack`], to create the
-	/// database directory it passes there, and again to delete the storage of a
-	/// stack the person declined and never confirmed, as [`StackImport`]
-	/// describes.
-	/// The name depends on the link alone, so a build that no longer accepts
-	/// imports still gives it.
+	/// An imported stack's core storage, product storage, encrypted store and
+	/// core database all go under it, for instance in a directory of that name.
+	/// A build that no longer accepts imports still gives it, so the host can
+	/// find that data.
 	///
 	/// Fails with `Invalid` when the build config is refused or the imported
 	/// link is not a stack link.
@@ -200,18 +191,13 @@ impl BundledStack {
 	///
 	/// The core fetches the descriptor through `fetcher`, checks it, stores it
 	/// in the core database in `database_directory` and returns what the host
-	/// shows the person. When that database already holds a copy, it fetches
+	/// shows the person. If an earlier import stored a copy there, it fetches
 	/// only if it would refuse that copy, as [`BuildConfig::import`] describes.
-	/// Later starts take the same `BundledStack` and open the stored copy. A
-	/// link to the build's own stack, or no link, returns
+	/// A link to the build's own stack, or no link, returns
 	/// [`StackImport::Bundled`] and touches nothing.
 	///
 	/// The host creates `database_directory` first, under the name
-	/// [`Self::storage_name`] gives. Without it the import fails with
-	/// `StorageUnavailable`. A refused import stores no record, but the database
-	/// it opened stays in the directory. The host deletes the directory when the
-	/// person declines a stack they never confirmed, as [`StackImport`]
-	/// describes.
+	/// [`Self::storage_name`] gives. A failed import can leave a database there.
 	///
 	/// Fails with the [`StackImportError`] that says why.
 	pub async fn import_stack(

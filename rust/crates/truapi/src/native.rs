@@ -102,8 +102,8 @@ impl Stack {
 	/// The bundled stack opens from the bundled copy alone, and
 	/// `database_directory` is ignored. An imported stack opens from the copy
 	/// [`BundledStack::import_stack`] stored in the core database in
-	/// `database_directory`, the stack's own. Blocks while it reads that
-	/// database.
+	/// `database_directory`, the stack's own. Blocks while it opens that
+	/// database, which it creates there when it is missing.
 	///
 	/// Fails with `Invalid` when the build config is refused. The bundled stack
 	/// also fails with `Invalid` when its copy is refused, or when the config
