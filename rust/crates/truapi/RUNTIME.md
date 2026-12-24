@@ -787,9 +787,8 @@ account has to be tracked alongside it for the peer to author into the session:
 `parse_pairing_deeplink` reads that account out of the deeplink, and a pairing
 that then fails untracks it again unless the device was already paired. The
 core prompts for nothing on the way, so that prompt is the host's, and the same
-call carries the `PairingProposalMetadata` it names the peer by, trimmed and
-stripped of the control characters and bidirectional overrides that would
-otherwise rewrite the prompt's own text around it. Nothing signs that metadata,
+call carries the `PairingProposalMetadata` it names the peer by, without the
+characters that could change how the prompt reads. Nothing signs that metadata,
 so it says what the peer calls itself and not who it is. In process the same
 decoder is `PairingProposal::from_deeplink`. And
 `disconnect_paired_host` submits the notice and nothing more, so ending a
