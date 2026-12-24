@@ -1,5 +1,5 @@
 //! In-memory mock [`Platform`](crate::platform::Platform) for tests and host
-//! simulators (enable the `mock` feature).
+//! simulators, behind the `mock` feature.
 //!
 //! `MockPlatform` implements every capability trait with deterministic,
 //! configurable behavior and no OS, device, or network dependency: storage is
@@ -9,17 +9,16 @@
 //! `truapi`, a `MockPlatform` wired into the core yields a faithful host
 //! whose only mocked surface is the OS-primitive seam.
 //!
-//! Behavior is a [`MockConfig`] read on every call:
-//! per-capability permission policy, feature support, theme, confirmation answer,
-//! [`ChainBehavior`], and [`MockFaults`] error injection. Recordings (`navigations`,
+//! Behavior is a [`MockConfig`] read on every call: per-capability permission
+//! policy, feature support, theme, confirmation answer, [`ChainBehavior`], and
+//! [`MockFaults`] error injection. Recordings (`navigations`,
 //! `pushed_notifications`, `confirmations`, `auth_states`, `sent_rpc`, …) are
 //! the test oracles.
 //!
 //! Signing and login require a paired wallet answering over the statement-store
-//! channel. With [`ChainBehavior::Silent`] the chain
-//! connection records outbound requests and never answers, so those flows park; use
-//! [`ChainBehavior::Scripted`] to feed canned
-//! response frames.
+//! channel. With [`ChainBehavior::Silent`] the chain connection records outbound
+//! requests and never answers, so those flows park; use
+//! [`ChainBehavior::Scripted`] to feed canned response frames.
 //!
 //! Preimage submission is core-owned on current core (the core builds, signs,
 //! and submits the Bulletin `TransactionStorage.store` transaction itself), so
