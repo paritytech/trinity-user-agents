@@ -165,11 +165,16 @@ pub enum PairingError {
 		#[from]
 		refusal: PairingStackRefusal,
 	},
-	/// The core refused a call it had already decoded the peer for.
+	/// The call failed for another reason.
 	///
-	/// The peer may already have been reached. One that was announced is still
-	/// waiting on a [`crate::HostRuntime::notify_pairing_failed`], and a
-	/// renewal target tracked for it is still tracked.
+	/// The peer may already have been reached, or even answered. One that was
+	/// announced but not answered is still waiting on a
+	/// [`crate::HostRuntime::notify_pairing_failed`], and a renewal target
+	/// tracked for it is still tracked.
+	///
+	/// [`crate::HostRuntime::respond_to_pairing`] also fails this way when
+	/// serving the session fails after the answer. The peer is then paired, so
+	/// the host keeps its renewal target.
 	#[error("{reason}")]
 	Rejected {
 		/// Human-readable rejection reason.

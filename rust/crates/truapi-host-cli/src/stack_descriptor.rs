@@ -144,8 +144,13 @@ pub fn light_client_chains(descriptor: &Descriptor) -> impl Iterator<Item = &Cha
 	descriptor.relay().into_iter().chain(roles)
 }
 
-/// Whether `stack` and `other` agree in every field the CLI or the core reads,
-/// apart from `name`, the light specs and what only [`bundles_same`] compares.
+/// Whether `stack` and `other` have the same `id`, `tld`, `generation`,
+/// `contracts`, `dotns.popController`, chain roles, genesis hashes and `rpc`
+/// lists, and the same `dub`, `turn`, `ipfs-gateway` and `hop` services.
+///
+/// `sequence`, `network` and a chain's `paraId` do not count, although the core
+/// reads them. [`bundles_same`] also compares the light specs and the fields the
+/// core pins, and `stack bundle` also compares `expiresAt` and `validUntil`.
 ///
 /// Each chain's full `rpc` list counts, because the Polkadot fork check
 /// contacts every node the reference lists. The light specs do not, because a

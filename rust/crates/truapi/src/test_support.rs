@@ -801,8 +801,8 @@ pub fn test_stack_pointer_at(url: &str, secret: Option<&[u8; 32]>) -> trinity_st
 	trinity_stack::Pointer::new(url, key.as_deref()).expect("test pointer is valid")
 }
 
-/// A `paseo` stack read through `pointer`, from a copy signed with the key
-/// [`test_stack_pointer`] names, which a keyless pointer reads as unsigned.
+/// A `paseo` stack read through `pointer`, from a copy signed with
+/// [`TEST_STACK_SECRET`], which a keyless pointer reads as unsigned.
 pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platform::Stack {
 	let descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	test_stack_reading(&descriptor, pointer)
