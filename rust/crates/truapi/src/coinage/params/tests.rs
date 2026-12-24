@@ -1,6 +1,7 @@
 use core::time::Duration;
 
 use parity_scale_codec::Decode;
+use trinity_stack::Document;
 
 use super::*;
 use crate::{
@@ -104,15 +105,51 @@ fn a_pipeline_without_the_coinage_extension_fails_validation() {
 	assert!(validate_with(Some(1)).is_ok(), "pipeline 1 carries the coinage origins");
 }
 
+/// The People genesis of a stack the repository bundles.
+fn bundled_people_genesis(stack: &[u8]) -> H256 {
+	let document = Document::parse(stack).expect("the bundled stack parses");
+	H256(
+		document
+			.descriptor()
+			.chain("People")
+			.expect("the stack has a People chain")
+			.genesis(),
+	)
+}
+
+/// The runtime does not publish the lifetime. With the shorter one a wallet on
+/// Polkadot would give up entries that still have 275 days, and with the longer
+/// one a test network's entries would never be rescued.
+#[test]
+fn each_network_has_its_own_ring_lifetime() {
+	let polkadot = bundled_people_genesis(include_bytes!("../../../../../../stacks/polkadot.json"));
+	let paseo =
+		bundled_people_genesis(include_bytes!("../../../../../../stacks/paseo-next-v2.json"));
+	let imported_by_link = H256([7; 32]);
+	let lifetime_in_days =
+		|genesis| ChainConfig::shipped(0, genesis).ring_lifetime.as_secs() / SECONDS_PER_DAY;
+
+	assert_eq!(lifetime_in_days(polkadot), 365);
+	assert_eq!(lifetime_in_days(paseo), 90);
+	assert_eq!(lifetime_in_days(imported_by_link), 90);
+}
+
 #[test]
 fn the_longest_window_must_be_an_era_period_within_the_claim_window() {
 	let metadata = people_metadata();
 	let record = instance_record();
-	for window in [0, 3, 63, 131_072] {
+	for window in [0, 2, 63, 8_192] {
 		let config = ChainConfig { longest_window: window, ..chain_config() };
-		let check = refusal(validate(&metadata, Some(&record), Some(16), PEOPLE_EXTENSION_VERSION, config));
-		assert_eq!(check, "the longest validity window is not a power of two from 4 to 65536");
+		let check =
+			refusal(validate(&metadata, Some(&record), Some(16), PEOPLE_EXTENSION_VERSION, config));
+		let expected = format!(
+			"the longest validity window is {window} blocks, not a power of two from 4 to 4096"
+		);
+		assert_eq!(check, expected);
 	}
+	let longest = ChainConfig { longest_window: 4_096, max_claim_window: 4_096, ..chain_config() };
+	let accepted = validate(&metadata, Some(&record), Some(16), PEOPLE_EXTENSION_VERSION, longest);
+	assert!(accepted.is_ok(), "an era encodes 4,096 blocks exactly: {accepted:?}");
 	let config = ChainConfig { longest_window: 512, max_claim_window: 256, ..chain_config() };
 	let check =
 		refusal(validate(&metadata, Some(&record), Some(16), PEOPLE_EXTENSION_VERSION, config));
@@ -123,7 +160,7 @@ fn the_longest_window_must_be_an_era_period_within_the_claim_window() {
 fn the_rescue_margin_must_exceed_the_longest_wait() {
 	let metadata = people_metadata();
 	let token_period = Duration::from_secs(86_400);
-	let window = Duration::from_secs(6 * 64);
+	let window = Duration::from_secs(2 * 64);
 	let exactly = token_period + window + MAX_REBUILD_COOLDOWN;
 	let config = ChainConfig { rescue_margin: exactly, ..chain_config() };
 	let check = refusal(validate(

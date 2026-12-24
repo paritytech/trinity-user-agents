@@ -1,7 +1,7 @@
 //! Fixtures shared by the coinage layer's tests.
 
 use parity_scale_codec::Decode;
-use subxt::Metadata;
+use subxt::{Metadata, utils::H256};
 
 use super::{
 	ChainConfig, ChainParams,
@@ -22,7 +22,8 @@ pub fn people_metadata() -> Metadata {
 
 /// The shipped configuration of a test network, such as Paseo Next.
 pub fn chain_config() -> ChainConfig {
-	ChainConfig::shipped(0)
+	let test_network = H256::zero();
+	ChainConfig::shipped(0, test_network)
 }
 
 /// The record of the instance [`chain_config`] names.
