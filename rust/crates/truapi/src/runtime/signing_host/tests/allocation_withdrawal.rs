@@ -47,9 +47,6 @@ const LIVE_LITE_COLLECTION: &str = "0x000001043e000900";
 /// Slots each collection has per period, as the scripted budget views answer.
 const SLOTS_PER_PERIOD: u32 = 10;
 
-/// The block every submitted extrinsic lands in.
-const INCLUSION_BLOCK: &str = "0xb10c";
-
 /// Long enough for the ring proof, which is the slow step before a submit.
 const SUBMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -102,6 +99,14 @@ fn bulletin_authorization_prefix() -> &'static str {
 	let prefix =
 		[twox_128(b"TransactionStorage").as_slice(), twox_128(b"Authorizations").as_slice()]
 			.concat();
+	Box::leak(hex::encode(prefix).into_boxed_str())
+}
+
+/// The hex prefix of every `Resources.StatementStoreAllowances` key: what a
+/// slot table scan, and nothing else, carries.
+fn slot_table_prefix() -> &'static str {
+	let prefix =
+		[twox_128(b"Resources").as_slice(), twox_128(b"StatementStoreAllowances").as_slice()].concat();
 	Box::leak(hex::encode(prefix).into_boxed_str())
 }
 
@@ -158,7 +163,8 @@ fn slot_entries(target: [u8; 32]) -> Vec<(String, Value)> {
 
 /// A People chain where wallet [`ENTROPY`] is a lite person in ring 0, every
 /// slot of the current period starts free, and each submitted registration
-/// takes the next slot for the product's allowance account. Its Bulletin
+/// takes the next slot for the product's allowance account, in the node's
+/// best block. Its Bulletin
 /// side authorizes the product's Bulletin account once a long-term storage
 /// claim has landed.
 ///
@@ -207,52 +213,36 @@ impl PeopleChain {
 		let response =
 			|result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
 		match parsed["method"].as_str().expect("request names a method") {
-			"state_getRuntimeVersion" => {
-				vec![response(json!({"specVersion": 1_000_000, "transactionVersion": 1}))]
-			},
 			// The configured People genesis, which the node's own chain does
 			// not start from.
-			"chain_getBlockHash" if params[0] == json!(0) => {
-				vec![response(hex_value(vec![0; 32]))]
-			},
-			"state_call" if params[0] == "RuntimeViewFunction_execute_view_function" => {
-				let call =
-					hex::decode(params[1].as_str().expect("a call").trim_start_matches("0x"))
-						.expect("a hex call");
+			"chainSpec_v1_genesisHash" => vec![response(hex_value(vec![0; 32]))],
+			"chainHead_v1_call" if params[2] == "RuntimeViewFunction_execute_view_function" => {
+				let call = hex::decode(params[3].as_str().expect("a call").trim_start_matches("0x"))
+					.expect("a hex call");
 				let output = if call.starts_with(&self.long_term_storage_claims_view) {
 					u8::try_from(SLOTS_PER_PERIOD).expect("a small budget").encode()
 				} else {
 					SLOTS_PER_PERIOD.encode()
 				};
-				vec![response(hex_value(Ok::<Vec<u8>, ()>(output).encode()))]
+				let output = hex_value(Ok::<Vec<u8>, ()>(output).encode());
+				let done = json!({"event": "operationCallDone", "output": output});
+				self.node.operation(&response, params, vec![done])
 			},
-			"state_getStorage" => {
-				let key = params[0].as_str().expect("a storage key");
+			"chainHead_v1_storage" if params[2][0]["type"] == "value" => {
+				let keys = params[2].as_array().expect("keys").iter();
+				let keys: Vec<&str> =
+					keys.map(|item| item["key"].as_str().expect("a storage key")).collect();
+				let authorization = bulletin_authorization_prefix();
 				if self.bulletin_unreadable &&
-					key.trim_start_matches("0x").starts_with(bulletin_authorization_prefix())
+					keys.iter().any(|key| key.trim_start_matches("0x").starts_with(authorization))
 				{
 					return vec![
 						json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "node is syncing"}})
 							.to_string(),
 					];
 				}
-				vec![response(self.storage(key))]
-			},
-			"state_queryStorageAt" => {
-				let changes: Vec<Value> = params[0]
-					.as_array()
-					.expect("keys")
-					.iter()
-					.map(|key| json!([key, self.storage(key.as_str().expect("a storage key"))]))
-					.collect();
-				vec![response(json!([{"block": INCLUSION_BLOCK, "changes": changes}]))]
-			},
-			"chainHead_v1_storage" if params[2][0]["type"] == "value" => {
-				let items: Vec<Value> = params[2]
-					.as_array()
-					.expect("keys")
-					.iter()
-					.map(|item| item["key"].as_str().expect("a storage key"))
+				let items: Vec<Value> = keys
+					.into_iter()
 					.map(|key| json!({"key": key, "value": self.storage(key)}))
 					.filter(|item| !item["value"].is_null())
 					.collect();
@@ -274,7 +264,7 @@ impl PeopleChain {
 					json!({
 						"jsonrpc": "2.0",
 						"method": "author_extrinsicUpdate",
-						"params": {"subscription": subscription, "result": {"inBlock": INCLUSION_BLOCK}}
+						"params": {"subscription": subscription, "result": {"inBlock": self.node.block(6).hash}}
 					})
 					.to_string(),
 				]
@@ -428,11 +418,6 @@ async fn once_submitted(chain: &Arc<Mutex<PeopleChain>>, count: usize, then: imp
 	then();
 }
 
-/// Wait until the host has sent a `method` request, then run `then`.
-async fn once_requested(platform: &StubPlatform, method: &str, then: impl FnOnce()) {
-	once_sent(platform, &format!("\"method\":\"{method}\""), then).await;
-}
-
 /// Wait until the host has sent a request frame containing `fragment`, then
 /// run `then`.
 async fn once_sent(platform: &StubPlatform, fragment: &str, then: impl FnOnce()) {
@@ -464,7 +449,10 @@ fn scans(platform: &StubPlatform) -> usize {
 		.lock()
 		.expect("rpc list mutex poisoned")
 		.iter()
-		.filter(|request| request.contains("\"method\":\"state_queryStorageAt\""))
+		.filter(|request| {
+			let request: Value = serde_json::from_str(request).expect("request is JSON");
+			request["params"][2].as_array().is_some_and(|keys| keys.len() > 1)
+		})
 		.count()
 }
 
@@ -765,7 +753,7 @@ fn withdrawn_before_submit(
 				assert!(matches!(outcome, AccountGrantOutcome::Allocated(_)), "not allocated");
 			})
 		};
-		let withdraw = once_requested(&platform, gated, || {
+		let withdraw = once_sent(&platform, gated, || {
 			cancel.cancel();
 			release.send(()).expect("the chain is answering");
 		});
@@ -780,7 +768,7 @@ fn withdrawn_before_submit(
 fn a_withdrawal_before_the_registration_submits_spends_nothing() {
 	let (chain, signing_host, outcome) = withdrawn_before_submit(
 		v01::AllocatableResource::StatementStoreAllowance,
-		"state_queryStorageAt",
+		slot_table_prefix(),
 	);
 
 	assert!(matches!(outcome, Err(AuthorityError::Cancelled(_))), "{outcome:?}");
@@ -801,8 +789,10 @@ fn a_withdrawal_before_the_registration_submits_spends_nothing() {
 /// long-term storage claim is submitted, and nothing is owed.
 #[test]
 fn a_withdrawal_before_the_bulletin_claim_submits_spends_nothing() {
-	let (chain, signing_host, outcome) =
-		withdrawn_before_submit(v01::AllocatableResource::BulletinAllowance, "state_getStorage");
+	let (chain, signing_host, outcome) = withdrawn_before_submit(
+		v01::AllocatableResource::BulletinAllowance,
+		bulletin_authorization_prefix(),
+	);
 
 	assert!(matches!(outcome, Err(AuthorityError::Cancelled(_))), "{outcome:?}");
 	assert_eq!(

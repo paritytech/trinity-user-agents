@@ -76,7 +76,7 @@ pub struct Node {
 	/// Whether a `chainHead_v1_stopOperation` goes unanswered.
 	unanswered_stops: bool,
 	/// How many blocks before the finalized one `initialized` also names.
-	replayed_finalized: u64,
+	pub replayed_finalized: u64,
 	next_operation: usize,
 	/// The `RuntimeMetadataPrefixed` bytes the node serves, the bulletin
 	/// fixture unless a test sets another.
@@ -131,7 +131,8 @@ impl Node {
 		self.block(number).hash
 	}
 
-	fn block(&self, number: u64) -> HashAndNumber {
+	/// The hash and number of block `number`.
+	pub fn block(&self, number: u64) -> HashAndNumber {
 		HashAndNumber {
 			hash: header_hash(
 				&self.headers[usize::try_from(number).expect("block number fits in usize")],

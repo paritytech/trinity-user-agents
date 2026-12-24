@@ -34,14 +34,14 @@ use crate::{
 	},
 	test_support::{
 		PEOPLE_METADATA, PEOPLE_METADATA_WITH_CLEAR, PEOPLE_METADATA_WITHOUT_HONOUR, people_chain,
-		recorded_rpc_method_count, wait_until,
+		wait_until,
 	},
 };
 
 /// The People chain's `Timestamp.Now`, in milliseconds.
 const CHAIN_NOW_MILLIS: u64 = 1_780_000_000_000;
 
-/// A `state_queryStorageAt` result in which no point of the user is used.
+/// A change set in which no point of the user is used.
 const NO_POINTS: &str = r#"[{"block":"0x01","changes":[]}]"#;
 
 fn chess() -> v01::HonourSubject {
@@ -99,7 +99,7 @@ fn user_member_key() -> [u8; 32] {
 	user_signer().member_key().expect("the member key failed to derive").0
 }
 
-/// A `state_queryStorageAt` result in which the user's point 0 contains an Up
+/// A change set in which the user's point 0 contains an Up
 /// vote on `chess.dot`, cast a day before [`CHAIN_NOW_MILLIS`], as `runtime`
 /// stores it.
 fn up_vote_on_chess(runtime: HonourRuntime) -> String {
@@ -123,11 +123,11 @@ fn up_vote_on_chess(runtime: HonourRuntime) -> String {
 
 /// The People chain's answers to the reads of a vote up to its sheet, after
 /// the ring the user's key is in: the user's points are `points`, a
-/// `state_queryStorageAt` result, and the chain's time.
+/// change set, and the chain's time.
 fn reads_until_sheet(points: &str) -> Vec<(&'static str, String)> {
 	vec![
-		("state_queryStorageAt", points.to_string()),
-		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
+		("chainHead_v1_storage[]", points.to_string()),
+		("chainHead_v1_storage", hex_value(CHAIN_NOW_MILLIS.encode())),
 	]
 }
 
@@ -153,7 +153,7 @@ fn reads_until_registration(metadata: &'static [u8]) -> Vec<(&'static str, Strin
 	let birth_header = [&[0u8; 32][..], &[4], &[0; 65]].concat();
 	vec![
 		// The time the call is valid from.
-		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
+		("chainHead_v1_storage", hex_value(CHAIN_NOW_MILLIS.encode())),
 		// The extrinsic's birth block and its runtime.
 		("chainHead_v1_follow", hex_value([1; 32])),
 		("chainHead_v1_header", hex_value(birth_header)),
@@ -681,10 +681,24 @@ fn queued_vote_cancel_before_points_read() {
 		(
 			first_result.map(drop),
 			honour_sheets(&platform).len(),
-			recorded_rpc_method_count(&platform.sent_rpc, "state_queryStorageAt"),
+			points_reads(&platform),
 		),
 		(vote_failure(v01::HostHonourVoteError::Declined), 1, 1),
 	);
+}
+
+/// How many times `platform` was asked for the user's points: the reads of
+/// several storage keys, which the hub splits, that start with the first key.
+fn points_reads(platform: &StubPlatform) -> usize {
+	let sent = platform.sent_rpc.lock().unwrap();
+	let requests = sent.iter().filter_map(|request| serde_json::from_str(request).ok());
+	let batches: Vec<serde_json::Value> = requests
+		.filter(|request: &serde_json::Value| {
+			request["method"] == "chainHead_v1_storage" &&
+				request["params"][2].as_array().is_some_and(|keys| keys.len() > 1)
+		})
+		.collect();
+	batches.iter().filter(|batch| batch["params"][2][0] == batches[0]["params"][2][0]).count()
 }
 
 /// A status read during a confirmed vote's registration reports that vote,

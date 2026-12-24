@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use futures::{FutureExt, pin_mut};
 use serde_json::{Value, json};
+use subxt::utils::H256;
 #[cfg(not(target_arch = "wasm32"))]
 use subxt_rpcs::client::RpcClient as NativeRpcClient;
 use subxt_rpcs::{
@@ -15,6 +16,9 @@ use subxt_rpcs::{
 use thiserror::Error;
 
 use super::StatementAllowanceError;
+use crate::chain_runtime::{
+	At, ChainRuntime, FollowHub, HubError, Lease, RunError, RuntimeFailure,
+};
 
 /// Timeout for an allowance registration extrinsic to reach a block.
 const SUBMIT_TIMEOUT: Duration = Duration::from_mins(2);
@@ -40,12 +44,18 @@ pub enum RpcError {
 		#[source]
 		source: subxt_rpcs::Error,
 	},
+	/// A read through the chain's follow hub failed.
+	#[error("follow hub read: {0}")]
+	Hub(HubError),
 	/// RPC params were not supplied as a JSON array.
 	#[error("RPC params must be a JSON array")]
 	ParamsNotArray,
 	/// Encoding one JSON-RPC param failed.
 	#[error("RPC param encode failed: {0}")]
 	ParamEncode(#[source] subxt_rpcs::Error),
+	/// `state_call` did not return a hex string.
+	#[error("state_call returned non-string")]
+	RuntimeCallNotString,
 	/// `state_getStorage` returned invalid hex.
 	#[error("decode hex storage value: {0}")]
 	StorageHex(#[source] hex::FromHexError),
@@ -70,9 +80,13 @@ pub enum RpcError {
 }
 
 /// Thin adapter matching the allowance allocator's minimal RPC surface.
+///
+/// A client the core builds with [`Self::on_chain`] reads through the chain's
+/// follow hub. Any other sends each read to its node as a legacy request.
 #[derive(Clone)]
 pub struct RpcClient {
 	inner: HostRpcClient,
+	chain: Option<(ChainRuntime, H256)>,
 }
 
 impl RpcClient {
@@ -85,12 +99,75 @@ impl RpcClient {
 		let inner = NativeRpcClient::from_insecure_url(url)
 			.await
 			.map_err(|err| RpcError::Connect { url: url.to_string(), source: err })?;
-		Ok(Self { inner })
+		Ok(Self { inner, chain: None })
 	}
 
 	/// Wrap a platform-backed Subxt RPC client.
 	pub fn new(inner: HostRpcClient) -> Self {
-		Self { inner }
+		Self { inner, chain: None }
+	}
+
+	/// A client of the chain with `genesis` on `runtime`, which reads through
+	/// the chain's follow hub and submits over the core connection.
+	pub async fn on_chain(
+		runtime: &ChainRuntime,
+		label: &'static str,
+		genesis: [u8; 32],
+	) -> Result<Self, RuntimeFailure> {
+		let inner = HostRpcClient::new(runtime.rpc_client(label, &genesis).await?);
+		Ok(Self { inner, chain: Some((runtime.clone(), H256(genesis))) })
+	}
+
+	/// Whether reads go through the chain's follow hub.
+	pub(super) fn reads_on_hub(&self) -> bool {
+		self.chain.is_some()
+	}
+
+	/// The chain's follow hub, for a client that reads through it.
+	async fn hub(&self) -> Result<Option<FollowHub>, StatementAllowanceError> {
+		let Some((runtime, genesis)) = &self.chain else { return Ok(None) };
+		let hub = runtime.follow_hub(*genesis).await;
+		Ok(Some(hub.map_err(|failure| RpcError::Hub(HubError::Failed(failure.to_string())))?))
+	}
+
+	/// What `op` reads on a lease of `at`. `None` for a client that does not
+	/// read through the hub, and for a block the hub no longer pins.
+	async fn leased<T, F, Fut>(&self, at: At, op: F) -> Result<Option<T>, StatementAllowanceError>
+	where
+		F: FnMut(Lease) -> Fut + Send,
+		Fut: Future<Output = Result<T, HubError>> + Send,
+	{
+		let Some(hub) = self.hub().await? else { return Ok(None) };
+		match hub.run(at, op).await {
+			Ok(read) => Ok(Some(read)),
+			Err(RunError::Hub(HubError::UnknownBlock)) => Ok(None),
+			Err(RunError::Hub(error) | RunError::Op(error)) => Err(RpcError::Hub(error).into()),
+		}
+	}
+
+	/// The number of the best block the follow hub reports, for a client that
+	/// reads through it.
+	pub(super) async fn hub_best_number(&self) -> Result<Option<u64>, StatementAllowanceError> {
+		let Some(hub) = self.hub().await? else { return Ok(None) };
+		Ok(Some(hub.current().await.map_err(RpcError::Hub)?.best.number))
+	}
+
+	/// The SCALE encoded result of the runtime API `function` at the current
+	/// best block.
+	pub async fn runtime_call(
+		&self,
+		function: &str,
+		args: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		let on_lease = |lease: Lease| async move { lease.call(function, args).await };
+		if let Some(output) = self.leased(At::Best, on_lease).await? {
+			return Ok(output);
+		}
+		let args = format!("0x{}", hex::encode(args));
+		match self.call("state_call", json!([function, args])).await? {
+			Value::String(output) => decode_hex(&output),
+			_ => Err(RpcError::RuntimeCallNotString.into()),
+		}
 	}
 
 	/// Call `method` with JSON-array `params`, returning the result value.
@@ -105,8 +182,7 @@ impl RpcClient {
 			.map_err(|err| RpcError::Request { method: method.to_string(), source: err }.into())
 	}
 
-	/// `state_getStorage(key)` at the current best block -> raw value bytes,
-	/// or `None` if absent.
+	/// The raw value of `key` at the current best block, or `None` if absent.
 	pub async fn get_storage(
 		&self,
 		key: &[u8],
@@ -114,8 +190,7 @@ impl RpcClient {
 		self.get_storage_maybe_at(key, None).await
 	}
 
-	/// `state_getStorage(key, at)` pinned to block `at` -> raw value bytes,
-	/// or `None` if absent.
+	/// The raw value of `key` at block `at`, or `None` if absent.
 	pub async fn get_storage_at(
 		&self,
 		key: &[u8],
@@ -129,6 +204,16 @@ impl RpcClient {
 		key: &[u8],
 		at: Option<&str>,
 	) -> Result<Option<Vec<u8>>, StatementAllowanceError> {
+		let block = match at {
+			Some(at) => at.parse().ok().map(At::Hash),
+			None => Some(At::Best),
+		};
+		if let Some(block) = block {
+			let on_lease = |lease: Lease| async move { lease.storage(vec![key.to_vec()]).await };
+			if let Some(values) = self.leased(block, on_lease).await? {
+				return Ok(values.into_iter().next().flatten());
+			}
+		}
 		let key_hex = format!("0x{}", hex::encode(key));
 		let params = match at {
 			Some(at) => rpc_params![key_hex, at],
@@ -142,10 +227,10 @@ impl RpcClient {
 		}
 	}
 
-	/// `state_queryStorageAt(keys)` at the current best block -> each key's raw
-	/// value in the order asked, `None` where the key is absent.
+	/// Each key's raw value at the current best block, in the order asked,
+	/// `None` where the key is absent.
 	///
-	/// One round trip for the whole set. Scanning a slot table key by key costs a
+	/// One read for the whole set. Scanning a slot table key by key costs a
 	/// round trip per slot, which dominates everything else the scan does.
 	pub async fn get_storage_many(
 		&self,
@@ -153,6 +238,10 @@ impl RpcClient {
 	) -> Result<Vec<Option<Vec<u8>>>, StatementAllowanceError> {
 		if keys.is_empty() {
 			return Ok(Vec::new());
+		}
+		let on_lease = |lease: Lease| async move { lease.storage(keys.to_vec()).await };
+		if let Some(values) = self.leased(At::Best, on_lease).await? {
+			return Ok(values);
 		}
 		let hex_keys: Vec<String> =
 			keys.iter().map(|key| format!("0x{}", hex::encode(key))).collect();
@@ -189,8 +278,11 @@ impl RpcClient {
 			.collect()
 	}
 
-	/// `chain_getFinalizedHead` -> hash of the latest finalized block.
+	/// Hash of the latest finalized block.
 	pub async fn finalized_head(&self) -> Result<String, StatementAllowanceError> {
+		if let Some(hub) = self.hub().await? {
+			return Ok(format!("{:?}", hub.finalized().await.map_err(RpcError::Hub)?.hash));
+		}
 		let value = self.call("chain_getFinalizedHead", json!([])).await?;
 		value
 			.as_str()
@@ -198,8 +290,11 @@ impl RpcClient {
 			.ok_or_else(|| RpcError::FinalizedHeadNotString.into())
 	}
 
-	/// `chain_getBlockHash` without a height -> hash of the node's best block.
+	/// Hash of the node's best block.
 	pub async fn best_head(&self) -> Result<String, StatementAllowanceError> {
+		if let Some(hub) = self.hub().await? {
+			return Ok(format!("{:?}", hub.current().await.map_err(RpcError::Hub)?.best.hash));
+		}
 		let value = self.call("chain_getBlockHash", json!([])).await?;
 		value
 			.as_str()

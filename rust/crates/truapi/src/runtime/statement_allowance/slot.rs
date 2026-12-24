@@ -475,8 +475,8 @@ pub struct SlotScan<'a> {
 	pub reuse_existing: bool,
 }
 
-/// Scan slots `0..max` for the scan's period in one round trip, returning the
-/// first non-excluded free seq (or detecting that the target already holds one).
+/// Scan slots `0..max` for the scan's period, returning the first non-excluded
+/// free seq (or detecting that the target already holds one).
 pub async fn scan_slot_excluding(
 	rpc: &RpcClient,
 	metadata: &Metadata,

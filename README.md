@@ -314,7 +314,8 @@ subscriptions, which is all a light client allows: the Subxt client's, which
 submits transactions, and the follow hub's
 ([shared chain follow RFC](docs/rfcs/shared-chain-follow.md)). Heads, transaction
 validation, storage watches, the runtime and metadata a built extrinsic signs,
-dotNS lookups, the installation registry, the EVM dry run, and reads of blocks
+dotNS lookups, the installation registry, the EVM dry run, the allowance,
+personhood ring, Honour and Bulletin authorization reads, and reads of blocks
 the hub pins go through the hub. The runtime code hash that
 keys the shared metadata download is a storage operation on the follow that
 asks for the metadata. While a durable transaction is live on a chain, the

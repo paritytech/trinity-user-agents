@@ -36,9 +36,9 @@ impl From<StatementAllowanceError> for HonourError {
 	fn from(error: StatementAllowanceError) -> Self {
 		warn!(%error, "Honour request failed before its submission");
 		match error {
-			StatementAllowanceError::Rpc(RpcError::Connect { .. } | RpcError::Request { .. }) => {
-				Self::Unreachable
-			},
+			StatementAllowanceError::Rpc(
+				RpcError::Connect { .. } | RpcError::Request { .. } | RpcError::Hub(_),
+			) => Self::Unreachable,
 			StatementAllowanceError::Extrinsic(ExtrinsicBuildError::Chain(failure))
 				if failure.kind() == RuntimeFailureKind::Unavailable =>
 			{

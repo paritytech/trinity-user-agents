@@ -21,7 +21,7 @@ use crate::{
 		},
 		extrinsic::Sr25519Signer,
 	},
-	runtime::BulletinAllowanceKey,
+	runtime::{BulletinAllowanceKey, statement_allowance::rpc::RpcClient},
 };
 use futures::{FutureExt, pin_mut};
 use subxt::{
@@ -278,6 +278,15 @@ impl BulletinRpc {
 			allowance_propagation_window: ALLOWANCE_DRY_RUN_PROPAGATION_WINDOW,
 			allowance_block_wait_timeout: ALLOWANCE_DRY_RUN_BLOCK_WAIT_TIMEOUT,
 		}
+	}
+
+	/// A client of the configured Bulletin chain for reading its allowance
+	/// state, which reads through the chain's follow hub.
+	pub async fn allowance_client(
+		&self,
+		label: &'static str,
+	) -> Result<RpcClient, RuntimeFailure> {
+		RpcClient::on_chain(&self.chain, label, self.genesis_hash).await
 	}
 
 	/// Open a raw RPC client over the configured Bulletin chain.

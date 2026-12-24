@@ -445,14 +445,13 @@ impl WalletAccountHolder {
 			Ok(keys.bulletin_allowance_key(product_id)?.public.to_bytes())
 		})?;
 
-		let bulletin_rpc = statement_allowance::rpc::RpcClient::new(
-			self.services.bulletin.client("bulletin allowance").await.map_err(|source| {
-				AllowanceAllocationError::ChainRpcClient {
+		let bulletin_rpc =
+			self.services.bulletin.allowance_client("bulletin allowance").await.map_err(
+				|source| AllowanceAllocationError::ChainRpcClient {
 					context: "bulletin allowance client",
 					source,
-				}
-			})?,
-		);
+				},
+			)?;
 		let current_allowance = fetch_bulletin_allowance(&bulletin_rpc, &target).await?;
 		if matches!(policy, OnExistingAllowancePolicy::Ignore) &&
 			current_allowance.is_some_and(|allowance| allowance.available())
@@ -580,16 +579,16 @@ impl WalletAccountHolder {
 
 		let asset_hub_genesis = self.services.asset_hub_chain_genesis_hash();
 		let asset_hub_client = ChainClient::new(
-			statement_allowance::rpc::RpcClient::new(subxt_rpcs::RpcClient::new(
-				self.services
-					.chain
-					.rpc_client("PGAS allowance", &asset_hub_genesis)
-					.await
-					.map_err(|source| AllowanceAllocationError::ChainRpcClient {
-						context: "Asset Hub PGAS client",
-						source,
-					})?,
-			)),
+			statement_allowance::rpc::RpcClient::on_chain(
+				&self.services.chain,
+				"PGAS allowance",
+				asset_hub_genesis,
+			)
+			.await
+			.map_err(|source| AllowanceAllocationError::ChainRpcClient {
+				context: "Asset Hub PGAS client",
+				source,
+			})?,
 			asset_hub_genesis,
 		);
 		let asset_hub = self.services.chain_context.get(&asset_hub_client).await?;
