@@ -86,9 +86,9 @@ extension MainTabBarPresenter: MainTabBarInteractorOutputProtocol {
 
     /// Another phone took over, for example by activating without a transfer; the root routes away once.
     func didReceiveInstallationStatus(_ status: InstallationStatus) {
-        #if E2E_TEST
-            // UI automation shares one test account across runs, so another installation is always the active one.
-        #else
+        // UI automation builds stay put: they share one test account across runs, so an earlier run's record names
+        // another installation.
+        #if !E2E_TEST
             switch status {
             case .inactive,
                  .unreadable:

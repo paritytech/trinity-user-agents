@@ -12,7 +12,7 @@ extension RootGate {
         func evaluate() -> RootDestination? {
             #if E2E_TEST
                 // UI automation restores one shared test account on a fresh simulator every run, so an earlier
-                // run's record always names another installation and this gate would block every flow.
+                // run's record names another installation and this gate would block every flow.
                 return nil
             #else
                 return destination
