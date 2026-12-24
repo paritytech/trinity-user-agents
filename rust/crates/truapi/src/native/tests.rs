@@ -5501,12 +5501,10 @@ fn import_served(
 }
 
 /// A link a person scans decides what the host runs. A link to the build's own
-/// stack opens it in any build, with no prompt and nothing stored. Any other
-/// stack runs only in a build that accepts imports, and only once the person
-/// confirmed what the prompt says, so the core gives the prompt's facts. A
-/// stack the app could not launch on, or one past its `expiresAt`, is refused
-/// before it is offered, and leaves no record a later start could open. A
-/// signed stack imports under its own key.
+/// stack needs no prompt and stores nothing. Any other stack, signed or not,
+/// needs a build that accepts imports and a person who confirms the prompt. A
+/// stack that expired or that the app could not launch on is refused before the
+/// prompt, and leaves no record a later start could open.
 #[test]
 fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	use crate::platform::StackImportPrompt;

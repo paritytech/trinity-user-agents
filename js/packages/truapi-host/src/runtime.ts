@@ -120,10 +120,10 @@ export interface StackImportPrompt {
   /** The link carries no key, so whoever serves the descriptor decides it. */
   unsigned: boolean;
   /**
-   * The link or a URL the descriptor names is `http` or `ws`, so it is reached
-   * without TLS. Someone on the same network can then change what it serves,
-   * which for an unsigned stack includes the descriptor itself. A fork's source
-   * URL does not count, since it is another stack's descriptor.
+   * The link or a URL the descriptor names is `http` or `ws`, so someone on the
+   * same network can read and change what it serves. For an unsigned stack
+   * behind an `http` link, that is the descriptor itself. A fork's source URL
+   * does not count, since it is another stack's descriptor.
    */
   localUnencrypted: boolean;
   /** The stack is on the bundled stack's TLD, so it sees the same accounts. */
@@ -131,12 +131,13 @@ export interface StackImportPrompt {
 }
 
 /**
- * What `importStack` resolves to. `bundled` means the link names the build's
- * own stack or there is no link, and the host runs that stack with no prompt.
- * `imported` means the stack is stored, and the host runs it once the person
- * confirms `prompt`. Importing a stack again gives the same answer, so a host
- * deletes a declined stack's storage only when the person never confirmed it
- * before.
+ * What `importStack` resolves to.
+ *
+ * - `bundled`: there is no link, or it names the build's own stack. The host
+ *   runs that stack with no prompt.
+ * - `imported`: the stack is stored. The host runs it once the person confirms
+ *   `prompt`. If they decline, the host deletes the stack's storage, unless
+ *   they had confirmed that stack before.
  */
 export type StackImport =
   | { kind: "bundled" }

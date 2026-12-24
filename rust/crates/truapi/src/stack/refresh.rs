@@ -232,7 +232,7 @@ impl StackRefresh {
 		Ok(Self::running(source, records, timer, clock))
 	}
 
-	/// Opens a stack its build ships no copy of from the copy in `records`.
+	/// Opens an imported stack from the copy in `records`.
 	///
 	/// An import stored that copy, and nothing is fetched before the stack
 	/// starts. On native the refresh refuses a newer copy that lacks a service
@@ -354,8 +354,9 @@ impl StackRefresh {
 		Stack { checks: Some(StackChecks { shared: self.shared.clone() }), ..stack }
 	}
 
-	/// The stack the core runs, without the checks of its chains, so it
-	/// holds nothing of this refresh once the refresh drops.
+	/// The stack the core runs, without the checks of its chains.
+	///
+	/// Holding it keeps nothing of this refresh alive.
 	pub fn stack_alone(&self) -> Stack {
 		self.shared.source().stack().clone()
 	}
@@ -615,11 +616,10 @@ pub async fn read_record(
 	}
 }
 
-/// Fetches the descriptor of `pointer`'s stack, which its build ships no copy
-/// of, for the first time. Returns the stack running that copy and the record
-/// to store.
+/// Fetches the first copy of the stack at `pointer`.
 ///
-/// Fails as [`StackSource::first_fetched`] does.
+/// Returns the stack running that copy and the record to store. Fails as
+/// [`StackSource::first_fetched`] does.
 pub async fn fetch_first_copy(
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
@@ -639,14 +639,14 @@ pub async fn fetch_first_copy(
 	)
 }
 
-/// Fetches the copy the publisher of `source`'s stack serves now, held to
-/// `source`'s rules. Returns the record to store and the check for storing it,
-/// or `None` when the fetch leaves the stored record as it is.
+/// Fetches the copy `source`'s publisher serves now, held to `source`'s rules.
 ///
-/// Leaves the stored copy's `ETag` out of the request. A browser fails a
-/// request with `If-None-Match` when the server's CORS does not allow that
-/// header, and an import that then fails stores nothing, so every retry would
-/// fail the same way.
+/// Returns the record to store and the check for storing it, or `None` when the
+/// fetch leaves the stored record as it is.
+///
+/// Sends no `ETag`. A browser fails a request with `If-None-Match` when the
+/// server's CORS does not allow that header, and then every retry of the import
+/// would fail the same way.
 #[must_use = "the record is the copy the next start reads"]
 pub async fn fetch_newer_copy(
 	source: &mut StackSource,

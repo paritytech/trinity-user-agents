@@ -256,11 +256,11 @@ impl BuildConfig {
 		&self.reserved_values
 	}
 
-	/// The pointer of the stack `link` imports, `None` for the build's own.
+	/// The pointer of the stack `link` imports.
 	///
-	/// It is also `None` when there is no `link`. A link names the build's own
-	/// stack by its key or, for an unsigned stack, by its URL, and opens it in
-	/// every build, whether or not that build accepts imports.
+	/// `None` when there is no `link` or it names the build's own stack, by its
+	/// key or, for an unsigned stack, by its URL. Every build runs its own stack,
+	/// even one that does not accept imports.
 	///
 	/// Fails with [`StackError::Pointer`] when `link` is not a stack link, and
 	/// with [`StackError::ImportsNotAccepted`] when it names another stack and

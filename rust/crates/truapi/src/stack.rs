@@ -151,33 +151,25 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// A host build's policy on reserved values for its stack.
 ///
 /// The core reserves Polkadot's genesis hashes and the `dot` TLD, and a build
-/// can reserve more. A stack that names a reserved value starts only with
-/// `allowed`. With it, the stack is pinned to its first copy, the bundled one
-/// or for an imported stack the first one the core held: a newer copy that
-/// changes its chain roles, genesis hashes, `assets`, `contracts`, `dotns` or
-/// `coinage` is refused. Any other stack would no longer follow a wipe, so a
-/// build sets `allowed` only on a stack that names a reserved value. The core
-/// also keeps each chain's `lightSpec` from the bundled copy, or from the
-/// copy an imported stack started from, because a light spec decides which
-/// chain a light client follows. Every stack also keeps its TLD, and nothing
-/// else is pinned. A newer copy can still change the RPC endpoints,
-/// `services` and `paraId`, so only reads through a light client are
-/// protected, and a host restarts for a service in [`StackServices`]. It can
-/// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
-/// `network` or `generation` makes the host restart, and a copy past
-/// `expiresAt` marks the stack expired. It can change `name` too, which the
-/// core only shows.
+/// can reserve more. A stack may name a reserved value only with `allowed`.
 ///
-/// The core refuses a policy that would reserve less than it says: `allowed`
-/// together with extra values, which the allowed stack may name anyway, and
-/// an extra TLD that no stack can have: one that is not a DNS label, or a
-/// TLD whose names already mean something else. It refuses the policy before
-/// it reads the stack.
+/// A stack's first copy, bundled or fetched, pins its TLD: the core refuses a
+/// newer copy that changes it. With `allowed` the first copy also pins the
+/// chain roles, genesis hashes, `assets`, `contracts`, `dotns` and `coinage`.
+/// Such a stack cannot follow a wipe, so a build sets `allowed` only on a stack
+/// that names a reserved value.
 ///
-/// The pins hold for a stack the core resolves with [`StackRefresh::load`],
-/// [`StackRefresh::import`] or [`StackRefresh::open_imported`]. A host that
-/// builds its stack with [`Stack::new`] and fetches newer copies itself has to
-/// refuse a copy that changes a pinned field itself.
+/// With `allowed` the core also ignores the light specs of newer copies, since
+/// a light spec decides which chain a light client follows. It keeps those of
+/// the bundled copy or, without one, of the copy it started from. A newer copy
+/// can still change every other field, the RPC endpoints included, so only
+/// reads through a light client are protected.
+///
+/// The core refuses a policy that sets `allowed` together with extra values, or
+/// reserves a TLD no stack can have.
+///
+/// A host that builds its stack with [`Stack::new`] and fetches newer copies
+/// itself has to check the pins itself.
 #[derive(Clone, Default)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it

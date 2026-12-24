@@ -463,11 +463,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   });
 
   it("imports a stack only once and only where the build accepts it", async () => {
-    // A runtime that fetched a stack on first use would run it before the
-    // person confirmed it, so importing is a separate step. It stores the
-    // first copy and gives the prompt's facts, and a runtime on that link only
-    // opens what was stored. A link to the build's own stack is no import, and
-    // a build that does not accept imports refuses the rest.
+    // The person has to confirm a stack before it runs, so importing it is a
+    // separate step. It stores the first copy and returns the prompt, and a
+    // runtime on that link only opens what was stored. A link to the build's
+    // own stack is no import, and a build without imports refuses any other.
     const { initSync, WasmPairingHostRuntime, importStack } = await import(
       glueUrl.href
     );
