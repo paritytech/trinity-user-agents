@@ -173,8 +173,8 @@ Pass the directory the runtime keeps its database in, and as `bundled` the file
 `truapi-host stack chain-facts` wrote for the build config the app ships. That
 file gives each chain's address prefix and fills in what the core has not read
 yet, or everything when its database does not open. An imported stack takes
-nothing from it, because the import saved the same facts. When the facts change, the
-bridge's `chainFactsChanged()` asks the app to take them again.
+nothing from it, because the import saved the same facts. When the facts change,
+the bridge's `chainFactsChanged()` asks the app to take them again.
 `staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
 `BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
