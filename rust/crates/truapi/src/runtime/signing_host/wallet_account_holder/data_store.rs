@@ -53,7 +53,7 @@ impl WalletKeys {
 
 	/// The key the seed's installation records are encrypted under.
 	pub fn installation_record_encryption_key(&self) -> Result<AeadKey, ProductAccountError> {
-		let secret = Zeroizing::new(self.data_store_account()?.secret.to_ed25519_bytes());
+		let secret = Zeroizing::new(self.data_store_account()?.secret.to_bytes());
 		Ok(record_encryption_key_from_secret(&secret))
 	}
 
@@ -63,8 +63,9 @@ impl WalletKeys {
 	}
 }
 
-/// BLAKE2b-256 of the context, keyed with the 64-byte secret in schnorrkel's
-/// ed25519 form, the form polkadot-js and the Android SDK hold.
+/// BLAKE2b-256 of the context, keyed with the 64-byte secret as the apps hold
+/// it: the canonical scalar, then the nonce. The ed25519 form, whose scalar is
+/// multiplied by 8, gives another key.
 fn record_encryption_key_from_secret(secret: &[u8; 64]) -> AeadKey {
 	let key = keyed_hash::blake2b_256_keyed(RECORD_KEY_CONTEXT, secret);
 	AeadKey::from_bytes(Zeroizing::new(key))

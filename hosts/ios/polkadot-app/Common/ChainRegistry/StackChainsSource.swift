@@ -4,7 +4,16 @@ import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    func chains() async throws -> [RemoteChainModel]
+    func chains() throws -> [StackChain]
+}
+
+/// A chain of the stack, as the core gives it and as the registry takes it.
+struct StackChain: Equatable {
+    let hostChain: HostChain
+    let model: RemoteChainModel
+    /// Whether Remote Config has an entry for the chain. If not, what an entry gives, such as the name and assets, is a
+    /// placeholder in `model`.
+    let hasEntry: Bool
 }
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
@@ -13,41 +22,39 @@ final class StackChainsSource: StackChainsSourceProtocol {
     // The facade holds the chain registry that holds this source.
     private unowned let remoteConfig: RemoteConfigManaging
     private let launchServices: () -> StackServices?
-    private let chainCaches: StackChainCachesProtocol
     private let logger: LoggerProtocol
 
     init(
         remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
-        chainCaches: StackChainCachesProtocol,
         logger: LoggerProtocol
     ) {
         self.remoteConfig = remoteConfig
         self.launchServices = launchServices
-        self.chainCaches = chainCaches
         self.logger = logger
     }
 
-    func chains() async throws -> [RemoteChainModel] {
+    func chains() throws -> [StackChain] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
         let entries = try readableEntries()
-        let chains = services.chains.map { chain in
+        return services.chains.map { chain in
             let entry = entries.first { $0.chainId == chain.chainId }
             warnIfEntryIsOfAnotherChain(entry, than: chain)
-            return services.remoteChain(chain, lookingLike: entry)
+            return StackChain(
+                hostChain: chain,
+                model: services.remoteChain(chain, lookingLike: entry),
+                hasEntry: entry != nil
+            )
         }
-
-        // The sync keeps the chains it has when this read fails, so drop the caches only once the chains are read, and
-        // fail the read when the drop fails.
-        try await chainCaches.dropCaches(ofChainsIn: services.chains)
-        return chains
     }
+}
 
-    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, which leaves only its
-    /// own chain without looks.
-    private func readableEntries() throws -> [RemoteChainModel] {
+private extension StackChainsSource {
+    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, so only its own
+    /// chain goes without.
+    func readableEntries() throws -> [RemoteChainModel] {
         let entries = try JSONDecoder().decode([ChainEntry].self, from: remoteConfig.syncedChainConfig())
         return entries.compactMap { entry in
             switch entry.chain {
@@ -61,7 +68,7 @@ final class StackChainsSource: StackChainsSourceProtocol {
     }
 
     /// Only a warning, because after a testnet wipe the entry still has the old genesis hash and its looks are right.
-    private func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
+    func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
         let stackGenesis = chain.genesisHash.toHex()
         guard let entryGenesis = entry?.genesisHash, entryGenesis != stackGenesis else {
             return

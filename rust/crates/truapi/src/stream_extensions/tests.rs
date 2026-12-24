@@ -1,4 +1,4 @@
-use futures::executor::block_on;
+use futures::{FutureExt, executor::block_on};
 
 use super::*;
 
@@ -59,4 +59,26 @@ fn a_stream_of_no_streams_ends() {
 	let items: Vec<u8> = block_on(streams.switch_latest().collect());
 
 	assert_eq!(items, Vec::<u8>::new());
+}
+
+/// A caller that needs two values at once must not act before it knows both,
+/// and then needs the latest of each.
+#[test]
+fn a_change_of_either_stream_yields_the_latest_pair() {
+	let (left_items, left) = futures::channel::mpsc::unbounded::<u8>();
+	let (right_items, right) = futures::channel::mpsc::unbounded::<&str>();
+	let mut pairs = left.combine_latest(right);
+
+	left_items.unbounded_send(1).expect("receiver alive");
+	assert_eq!(pairs.next().now_or_never(), None, "the other stream yielded nothing yet");
+	right_items.unbounded_send("a").expect("receiver alive");
+	assert_eq!(block_on(pairs.next()), Some((1, "a")));
+	left_items.unbounded_send(2).expect("receiver alive");
+	assert_eq!(block_on(pairs.next()), Some((2, "a")));
+
+	drop(left_items);
+	right_items.unbounded_send("b").expect("receiver alive");
+	assert_eq!(block_on(pairs.next()), Some((2, "b")), "an ended stream keeps its last item");
+	drop(right_items);
+	assert_eq!(block_on(pairs.next()), None);
 }

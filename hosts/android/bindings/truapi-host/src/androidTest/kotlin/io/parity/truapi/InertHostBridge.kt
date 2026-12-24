@@ -6,6 +6,7 @@ import uniffi.truapi.BundledStack
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
@@ -44,6 +45,7 @@ fun instrumentedRuntimeConfig(databaseDirectory: String) = HostRuntimeConfig(
     hostName = "Instrumented test host",
     stack = bundledStack(),
     databaseDirectory = databaseDirectory,
+    installationStatus = InstallationStatus.Active,
 )
 
 /**

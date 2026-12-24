@@ -32,6 +32,7 @@ import org.junit.runner.RunWith
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
@@ -69,6 +70,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             hostName = "Media permission test",
             stack = TrUAPIStack.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
+            installationStatus = InstallationStatus.Active,
         )
         TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->

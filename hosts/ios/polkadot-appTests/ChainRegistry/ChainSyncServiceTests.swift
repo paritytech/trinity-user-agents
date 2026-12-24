@@ -4,6 +4,10 @@ import StructuredConcurrency
 import Testing
 import ChainRegistry
 import EventCenter
+import SubstrateSdk
+import Keystore_iOS
+import SubstrateStorageSubscription
+import TrUAPIHost
 
 @testable import polkadot_app
 
@@ -13,6 +17,7 @@ struct ChainSyncServiceTests {
 
     struct SUTModel {
         let service: ChainSyncService
+        let source: MockStackChainsSource
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
 
@@ -44,9 +49,8 @@ struct ChainSyncServiceTests {
             storageFacade.createRepository(mapper: AnyCoreDataMapper(mapper))
         let repository = AnyDataProviderRepository(chainRepository)
 
-        let remoteConfig = MockRemoteConfigManager()
-        remoteConfig.chainsToReturn = remoteChains ?? []
-        remoteConfig.errorToThrow = remoteError
+        let source = MockStackChainsSource(chains: (remoteChains ?? []).map { Self.stackChain($0) })
+        source.errorToThrow = remoteError
 
         let eventCenter = MockEventCenter()
 
@@ -56,9 +60,12 @@ struct ChainSyncServiceTests {
         }
 
         let service = ChainSyncService(
-            chainsSource: remoteConfig,
+            chainsSource: source,
             chainConverter: ChainModelConverter(),
             repository: repository,
+            runtimeMetadataRepository: AnyDataProviderRepository(InMemoryDataProviderRepository<RuntimeMetadataItem>()),
+            storageRepository: AnyDataProviderRepository(InMemoryDataProviderRepository<ChainStorageItem>()),
+            settings: InMemorySettingsManager(),
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
             logger: MockLogger()
@@ -66,9 +73,21 @@ struct ChainSyncServiceTests {
 
         return SUTModel(
             service: service,
+            source: source,
             repository: repository,
             eventCenter: eventCenter
         )
+    }
+
+    private static func stackChain(_ model: RemoteChainModel, hasEntry: Bool = true) -> StackChain {
+        let hostChain = HostChain(
+            role: model.name,
+            chainId: model.chainId,
+            genesisHash: Data(count: 32),
+            rpc: [],
+            cacheKey: "a"
+        )
+        return StackChain(hostChain: hostChain, model: model, hasEntry: hasEntry)
     }
 
     // MARK: - Create (New Chains)
@@ -321,5 +340,103 @@ struct ChainSyncServiceTests {
 
         let stored = try await sut.fetchAll()
         #expect(stored.count == 2)
+    }
+
+    // MARK: - Chains Without An Entry
+
+    /// Coinage and the chats need the People chain's main asset. A Remote Config entry that is missing or cannot be
+    /// read must not take it from an installed app, which still follows the stack to the chain's new nodes.
+    @Test("Keeps an installed chain's name and assets and takes its nodes from the stack when it has no entry")
+    func keepsEntryFieldsWithoutAnEntry() async throws {
+        let chainId = ChainMock.randomChainId()
+        let icon = try #require(URL(string: "https://example.com/people.png"))
+        let types = ChainModel.TypesSettings(url: nil, overridesCommon: true)
+        let explorers = [ChainModel.Explorer(name: "Explorer", account: nil, extrinsic: nil, event: nil)]
+        let additional = JSON.dictionaryValue(["defaultBlockTime": .unsignedIntValue(6000)])
+        func entry(parentId: String?, nodes: [RemoteChainNodeModel], strategy: String?, genesis: String?)
+            -> RemoteChainModel {
+            RemoteChainModel(
+                chainId: chainId,
+                parentId: parentId,
+                name: "Polkadot People",
+                assets: [ChainMock.makeRemoteAsset()],
+                nodes: nodes,
+                nodeSelectionStrategy: strategy,
+                addressPrefix: 7,
+                genesisHash: genesis,
+                types: types,
+                icon: icon,
+                options: ["testnet"],
+                externalApi: nil,
+                explorers: explorers,
+                additional: additional
+            )
+        }
+        let installed = entry(parentId: nil, nodes: [], strategy: nil, genesis: nil)
+        let withoutEntry = RemoteChainModel(
+            chainId: chainId,
+            parentId: "relay",
+            name: "People",
+            assets: [],
+            nodes: [RemoteChainNodeModel(url: "wss://new.example", name: "new", features: nil)],
+            nodeSelectionStrategy: "uniform",
+            addressPrefix: 0,
+            genesisHash: "ab",
+            types: nil,
+            icon: nil,
+            options: nil,
+            externalApi: nil,
+            explorers: nil,
+            additional: nil
+        )
+        let sut = try await makeSUT(localChains: [ChainMock.makeChainModel(from: installed, order: 0)])
+        sut.source.chainsToReturn = [Self.stackChain(withoutEntry, hasEntry: false)]
+
+        sut.service.syncUpChains()
+        _ = try await sut.awaitSyncComplete()
+
+        let expected = entry(parentId: "relay", nodes: withoutEntry.nodes, strategy: "uniform", genesis: "ab")
+        #expect(try await sut.fetchAll() == [ChainMock.makeChainModel(from: expected, order: 0)])
+    }
+
+    /// Launch passes once the chains of the main and PGAS assets are saved. Saved without the assets, they would open
+    /// an app with no chats, no wallet and no Coinage registration instead of the setup error.
+    @Test("A new install does not save the chains of the assets it needs until they have an entry")
+    func newInstallWaitsForTheAssetsItNeeds() async throws {
+        let people = ChainMock.makeRemoteChain(id: AppConfig.Assets.mainAsset.chainId, name: "People")
+        let assetHub = ChainMock.makeRemoteChain(id: AppConfig.Assets.pgasAsset.chainId, name: "AssetHub")
+        let other = ChainMock.makeRemoteChain(name: "Web3Storage")
+        let sut = try await makeSUT()
+        sut.source.chainsToReturn = [people, assetHub, other].map { Self.stackChain($0, hasEntry: false) }
+
+        sut.service.syncUpChains()
+        _ = try await sut.awaitSyncComplete()
+
+        #expect(try await sut.fetchAll().map(\.name) == ["Web3Storage"])
+    }
+
+    // MARK: - Stopping
+
+    /// A stopped sync must neither save nor report, or it would end the sync that replaced it.
+    @Test("A sync stopped midway saves nothing, and the next one completes")
+    func stoppedSyncSavesNothing() async throws {
+        let stopped = ChainMock.makeRemoteChain(name: "Stopped")
+        let next = ChainMock.makeRemoteChain(name: "Next")
+        let sut = try await makeSUT(remoteChains: [stopped])
+        await withCheckedContinuation { continuation in
+            sut.source.onRead = { [service = sut.service] in
+                service.throttle()
+                continuation.resume()
+            }
+            sut.service.syncUpChains()
+        }
+        sut.source.onRead = {}
+        sut.source.chainsToReturn = [Self.stackChain(next)]
+
+        sut.service.syncUpChains()
+        let result = try await sut.awaitSyncComplete()
+
+        #expect(result.newOrUpdatedChains.map(\.name) == ["Next"])
+        #expect(try await sut.fetchAll().map(\.name) == ["Next"])
     }
 }

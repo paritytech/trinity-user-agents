@@ -283,7 +283,7 @@ private struct NetworkTestProduct {
         do {
             let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: HostRuntimeConfig(
                 hostName: "network-tests", stack: previewnetStack(),
-                databaseDirectory: temporaryDatabaseDirectory()
+                databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
             ), workerEngine: NoWorkers())
             let execution = try runtime.openAppExecution(
                 bridge: bridge,

@@ -23,9 +23,9 @@ use crate::{
 		},
 		x25519_seal::{SealError, SealedBox, X25519PrivateKey},
 	},
+	nft::LedgerReadError,
 	platform::ProductId,
 	runtime::AuthorityError,
-	store::DbError,
 	stream_extensions::StreamExtensions as _,
 };
 
@@ -65,9 +65,9 @@ pub enum PaymentListenError {
 	/// The statement watch ended while the listen was still waiting.
 	#[error("the statement subscription ended")]
 	WatchEnded,
-	/// The database failed.
+	/// The receive key could not be read.
 	#[error(transparent)]
-	Db(#[from] DbError),
+	Read(#[from] LedgerReadError),
 }
 
 /// The plaintext of an envelope.

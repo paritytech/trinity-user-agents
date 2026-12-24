@@ -22,10 +22,10 @@ Configuration comes from four places:
 - **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
 - **The Trinity stack** the build ships (§4), or a newer copy of it the core
-  has fetched: the identity backend and its TURN issuer, the IPFS gateway, the
+  has fetched: the chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS gateway, the
   DotNS contracts, the `AccountDataStore` contract and the Coinage instance.
 - **Runtime configuration**, fetched at launch from Firebase Remote Config (§3):
-  the chain set and the other settings listed there. Nothing in this group is
+  the chains' names and assets and the other settings listed there. Nothing in this group is
   bundled with the app: without a Firebase project serving these keys the app
   stays on its startup screen.
 
@@ -152,12 +152,12 @@ with an inert Firebase configuration until you drop in real plists.
 ### Remote Config parameters
 
 At launch the app fetches Remote Config (`FirebaseApplicationService`) and waits
-for the chains below to come up before showing any UI. If the fetch fails or the
-chain set is missing, it stays on the startup screen with a "Configuring
+for the chains below to come up before showing any UI. If the fetch fails or
+`chains_v2` is missing, it stays on the startup screen with a "Configuring
 application…" notice.
 
-The identity backend and its TURN issuer, the IPFS gateway, the DotNS contracts,
-the `AccountDataStore` contract and the Coinage instance come from the Trinity
+The chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS
+gateway, the DotNS contracts, the `AccountDataStore` contract and the Coinage instance come from the Trinity
 stack the build ships (§4), or from a newer copy the core fetched and stored on an
 earlier run. The app reads them once per launch, from whichever copy the core
 starts from. When a newer copy changes one of them, the change takes effect at
@@ -177,7 +177,7 @@ Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id. A stack chain with no entry, or with one the app cannot read, has its role as its name, no assets and address prefix 42. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id. For a stack chain with no entry, or with one the app cannot read, the app keeps what an earlier entry gave. If there was none, the chain has its role as its name, no assets and address prefix 42. People and Asset Hub are the exceptions: the app does not list them until it has read an entry, so a new install stops at the setup error. |
 
 Optional — an absent key disables or degrades the feature it drives:
 

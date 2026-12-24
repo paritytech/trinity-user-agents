@@ -1,5 +1,4 @@
 import Foundation
-import Operation_iOS
 import Testing
 import ChainRegistry
 import SubstrateSdk
@@ -13,59 +12,57 @@ struct StackChainsSourceTests {
     /// chains. The app's entry only says how the chain looks. A chain the stack does not have is not listed, whatever
     /// Remote Config holds.
     @Test
-    func theListIsTheStacksChainsWithTheLooksOfTheirEntries() async throws {
+    func theListIsTheStacksChainsWithTheLooksOfTheirEntries() throws {
         let people = ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "People", options: ["testnet"])
         let hydration = ChainMock.makeRemoteChain(id: "hydration", name: "Hydration")
         let remoteConfig = Self.remoteConfig(listing: [people, hydration])
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
-        #expect(chains == [
-            Self.remoteChain(
-                Self.stackPeople,
-                name: "People",
-                assets: people.assets,
-                addressPrefix: people.addressPrefix,
-                options: ["testnet"]
-            )
-        ])
-        #expect(chainCaches.droppedFor == [[Self.stackPeople]])
+        let model = Self.remoteChain(
+            Self.stackPeople,
+            name: "People",
+            assets: people.assets,
+            addressPrefix: people.addressPrefix,
+            options: ["testnet"]
+        )
+        #expect(chains == [StackChain(hostChain: Self.stackPeople, model: model, hasEntry: true)])
     }
 
     /// A product can reach any chain of the stack through the app, so one that Remote Config says nothing of is
     /// listed too.
     @Test
-    func aStackChainWithoutAnEntryIsListed() async throws {
+    func aStackChainWithoutAnEntryIsListed() throws {
         let storage = Self.chain(role: "Web3Storage", chainId: "previewnet/Web3Storage")
         let remoteConfig = Self.remoteConfig(listing: [])
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [storage])
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
-        #expect(chains == [Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)])
+        let model = Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)
+        #expect(chains == [StackChain(hostChain: storage, model: model, hasEntry: false)])
     }
 
     /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's
     /// chains from it. A fresh install would have none and stop at launch.
     @Test
-    func anEntryThatCannotBeReadIsSkipped() async throws {
+    func anEntryThatCannotBeReadIsSkipped() throws {
         let people = ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "Polkadot People")
         let remoteConfig = MockRemoteConfigManager()
         remoteConfig.chainConfigToReturn = try Data(#"[{"chainId":"hydration"},"#.utf8)
             + JSONEncoder().encode(people) + Data("]".utf8)
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
-        #expect(chains.map(\.name) == ["Polkadot People"])
+        #expect(chains.map(\.model.name) == ["Polkadot People"])
     }
 
     /// An entry of another network gives the chain that network's assets and address prefix, which only the log shows.
     /// The chain is still listed, since a testnet wipe changes the genesis hash too.
     @Test
-    func anEntryWithAnotherGenesisHashIsLoggedAndStillUsed() async throws {
+    func anEntryWithAnotherGenesisHashIsLoggedAndStillUsed() throws {
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let otherGenesis = String(repeating: "cd", count: 32)
         let remoteConfig = Self.remoteConfig(listing: [
@@ -75,9 +72,9 @@ struct StackChainsSourceTests {
         let logger = RecordingLogger()
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople, bulletin], logger: logger)
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
-        #expect(chains.map(\.name) == ["Other People", "Bulletin"])
+        #expect(chains.map(\.model.name) == ["Other People", "Bulletin"])
         #expect(logger.lines == [
             .warning(
                 "[ChainSync] Remote Config's \(Self.stackPeople.chainId) has genesis \(otherGenesis), "
@@ -88,7 +85,7 @@ struct StackChainsSourceTests {
 
     /// The app looks for the HOP nodes on the Bulletin chain, and takes a chain without a parent for a relay chain.
     @Test
-    func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() async throws {
+    func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() throws {
         let relay = Self.chain(role: "Relay", chainId: AppConfig.Chains.relayChain)
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let remoteConfig = Self.remoteConfig(listing: [])
@@ -98,56 +95,36 @@ struct StackChainsSourceTests {
             hopNodes: ["wss://hop.stack.example"]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
         let hop = try RemoteChainExternalApiSet(
             transactionHistory: nil,
             hop: [#require(URL(string: "wss://hop.stack.example"))]
         )
-        #expect(chains.map(\.parentId) == [nil, relay.chainId, relay.chainId])
-        #expect(chains.map(\.externalApi) == [nil, nil, hop])
+        #expect(chains.map(\.model.parentId) == [nil, relay.chainId, relay.chainId])
+        #expect(chains.map(\.model.externalApi) == [nil, nil, hop])
     }
 
-    /// An app that cannot read its stack does not know its chains. The read fails before any cache is dropped, so the
-    /// sync keeps the chains it has.
+    /// An app that cannot read its stack does not know its chains. The read fails, so the sync keeps the chains it has.
     @Test
-    func withoutStackServicesTheReadFails() async throws {
+    func withoutStackServicesTheReadFails() throws {
         let remoteConfig = Self.remoteConfig(listing: [ChainMock.makeRemoteChain(name: "People")])
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: nil, chainCaches: chainCaches)
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: nil)
 
-        await #expect(throws: StackChainsSourceError.noStackServices) {
-            try await source.chains()
+        #expect(throws: StackChainsSourceError.noStackServices) {
+            try source.chains()
         }
-        #expect(chainCaches.droppedFor == [])
     }
 
-    /// When the read fails the sync keeps the chains it has, which still match their caches, so nothing is dropped.
-    /// Remote Config gives empty bytes for a key it does not hold.
+    /// Remote Config gives empty bytes for a key it does not hold. The read fails, so the sync keeps the chains it has.
     @Test
-    func aListThatCannotBeReadDropsNoCache() async throws {
+    func aListThatCannotBeReadFailsTheRead() throws {
         let remoteConfig = Self.remoteConfig(listing: [])
         remoteConfig.chainConfigToReturn = Data()
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
 
-        await #expect(throws: DecodingError.self) {
-            try await source.chains()
-        }
-        #expect(chainCaches.droppedFor == [])
-    }
-
-    /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
-    /// id. A failed drop fails the read instead, so the sync keeps the chains it has and the next sync drops again.
-    @Test
-    func aFailedCacheDropFailsTheRead() async throws {
-        let remoteConfig = Self.remoteConfig(listing: [])
-        let chainCaches = RecordingChainCaches()
-        chainCaches.failure = BaseOperationError.unexpectedDependentResult
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
-
-        await #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try await source.chains()
+        #expect(throws: DecodingError.self) {
+            try source.chains()
         }
     }
 }
@@ -202,7 +179,6 @@ private extension StackChainsSourceTests {
         remoteConfig: MockRemoteConfigManager,
         stackChains: [HostChain]?,
         hopNodes: [String] = [],
-        chainCaches: RecordingChainCaches = RecordingChainCaches(),
         logger: LoggerProtocol = StubLogger()
     ) -> StackChainsSource {
         let services = stackChains.map { chains in
@@ -214,20 +190,7 @@ private extension StackChainsSourceTests {
         return StackChainsSource(
             remoteConfig: remoteConfig,
             launchServices: { services },
-            chainCaches: chainCaches,
             logger: logger
         )
-    }
-}
-
-private final class RecordingChainCaches: StackChainCachesProtocol {
-    private(set) var droppedFor: [[HostChain]] = []
-    var failure: Error?
-
-    func dropCaches(ofChainsIn chains: [HostChain]) async throws {
-        droppedFor.append(chains)
-        if let failure {
-            throw failure
-        }
     }
 }

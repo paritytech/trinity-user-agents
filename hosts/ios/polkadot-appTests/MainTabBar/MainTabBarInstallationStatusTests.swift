@@ -14,7 +14,7 @@ struct MainTabBarInstallationStatusTests {
             chipViewModelFactory: SPATabChipViewModelFactory(flowStateProvider: SPAFlowStateProvider()),
             fundingActivity: FundingActivityCenter(service: FundingService(logger: MockLogger()), logger: MockLogger())
         )
-        let newPhone = ActiveInstallation(
+        let newPhone = polkadot_app.ActiveInstallation(
             installationId: Data(repeating: 0x02, count: 32),
             deviceModel: "iPhone 17 Pro",
             operatingSystem: "iOS 26.1",

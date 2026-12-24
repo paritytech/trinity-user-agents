@@ -254,8 +254,10 @@ extension TrUAPIHostRuntimeProvider {
             hostVersion: version,
             platformType: "ios",
             platformVersion: UIDevice.current.systemVersion,
-            stack: TrUAPIBundledStack.load(),
+            stack: TrUAPIBundledStack.loaded.get(),
             databaseDirectory: databaseDirectory,
+            // The app does not report its installation status to the core yet. Any other status would block purse calls.
+            installationStatus: .active,
             materialsEnabled: materialsEnabled,
             localSessionSecret: session.secret,
             localSessionLiteUsername: session.liteUsername,

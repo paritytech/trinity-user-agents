@@ -1,5 +1,4 @@
 import Foundation
-import Operation_iOS
 import ChainRegistry
 
 @testable import polkadot_app
@@ -44,14 +43,5 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
 
     func syncedChainConfig() -> Data {
         chainConfigToReturn ?? (try? JSONEncoder().encode(chainsToReturn)) ?? Data()
-    }
-}
-
-extension MockRemoteConfigManager: StackChainsSourceProtocol {
-    func chains() async throws -> [RemoteChainModel] {
-        if let error = errorToThrow {
-            throw error
-        }
-        return chainsToReturn
     }
 }
