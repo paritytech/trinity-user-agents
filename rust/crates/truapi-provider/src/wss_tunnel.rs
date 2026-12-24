@@ -220,9 +220,9 @@ fn ensure_tunnel(host: &str, port: u16) -> Option<u16> {
 	Some(local)
 }
 
-/// All bootnodes share one IO driver and a bounded DNS pool. Neither the
-/// caller's executor nor the number of hosts in the spec determines how many
-/// threads survive for the lifetime of this process. Called under `TUNNELS`.
+/// All bootnodes share one persistent IO driver. Let concurrent DNS lookups
+/// proceed independently: two slow names must not stall the entire stack.
+/// Retire idle resolver threads promptly after startup. Called under `TUNNELS`.
 fn tunnel_executor() -> std::io::Result<&'static tokio::runtime::Handle> {
 	static HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 	if let Some(handle) = HANDLE.get() {
@@ -230,7 +230,7 @@ fn tunnel_executor() -> std::io::Result<&'static tokio::runtime::Handle> {
 	}
 	let runtime = tokio::runtime::Builder::new_current_thread()
 		.enable_all()
-		.max_blocking_threads(2)
+		.thread_keep_alive(Duration::from_secs(1))
 		.build()?;
 	let handle = runtime.handle().clone();
 	std::thread::Builder::new()
