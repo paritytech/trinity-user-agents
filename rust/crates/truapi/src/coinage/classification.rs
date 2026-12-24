@@ -7,18 +7,23 @@
 //! effective policy (A4). Selectability is recomputed at every read, because
 //! four of an entry's conditions change with the clock alone (invariant 3).
 
+mod coins;
 mod entries;
+mod recycling;
+mod usage;
 
-use self::entries::{EntryState, entry_state};
-use super::{
-	Asset, ChainParams, PurseId, RecycleAge, Snapshot,
-	ledger::{Observation, Observed, Subject},
-	operation::{OpKey, OpKind},
-	policy::effective,
-	registration::RecordFacts,
-	tokens,
+pub use recycling::recycle_due;
+
+use self::{
+	coins::{coin_class, coin_selectability, export_status},
+	entries::{EntryState, entry_state},
 };
-use crate::durable::DurableTxStatus;
+use super::{
+	Asset, ChainParams, Snapshot,
+	ledger::{Observation, Observed, Subject},
+	operation::OpKey,
+	policy::effective,
+};
 
 /// A coin's class: the first line that applies.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,240 +181,30 @@ pub struct AssetState {
 /// One asset's state at `now`. `classify` is never asked about a peer's
 /// coin, and answers `Never` for one.
 pub fn classify(asset: &Asset, view: &Snapshot, now: u64, params: &ChainParams) -> AssetState {
-	let policy = effective(view.policy(), params);
 	let observation = view.observation(&Subject::Asset(*asset));
 	let observed = observation.map_or(Observed::Never, |observation| observation.observed);
-	let state = |class, selectability, export| AssetState { class, observed, selectability, export };
-	match asset {
-		Asset::PeerCoin(_) => state(Class::Coin(CoinClass::Available), Selectability::Never, None),
-		Asset::Coin { purse, .. } => {
+	let (class, selectability) = match asset {
+		Asset::PeerCoin(_) => (Class::Coin(CoinClass::Available), Selectability::Never),
+		Asset::Coin { .. } => {
 			let class = coin_class(asset, view);
-			let export = (class == CoinClass::Exported).then(|| export_status(asset, view, observation));
-			let selectability = coin_selectability(asset, &class, view, now, params, || {
-				recycle_due(view, *purse, now, params).contains(asset)
-			});
-			state(Class::Coin(class), selectability, export)
+			let selectability = coin_selectability(asset, &class, view, now, params);
+			(Class::Coin(class), selectability)
 		},
 		Asset::Entry { .. } => {
+			let policy = effective(view.policy(), params);
 			let EntryState { ring, local, selectability } =
 				entry_state(asset, view, &policy, now, params);
-			state(Class::Entry { ring, local }, selectability, None)
+			(Class::Entry { ring, local }, selectability)
 		},
-	}
-}
-
-/// The coins of `purse` the recycling sweep takes now, in the order it takes
-/// them: none while the token supply runs low; otherwise the available coins
-/// old enough to recycle, oldest first, admitted while the purse's
-/// unavailable value is below the policy's share of its total.
-pub fn recycle_due(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Vec<Asset> {
-	if tokens::running_low(&tokens::supply(now, view, params)) {
-		return Vec::new();
-	}
-	let policy = effective(view.policy(), params);
-	let RecycleAge::Age(recycle_at) = policy.recycle_at else { return Vec::new() };
-	let mut total = 0u128;
-	let mut unavailable = 0u128;
-	let mut candidates = Vec::new();
-	for record in view.assets(purse) {
-		let value = u128::from(record.exponent.value());
-		match record.asset {
-			Asset::Coin { .. } => match coin_class(&record.asset, view) {
-				CoinClass::Exported
-				| CoinClass::Void
-				| CoinClass::Spent
-				| CoinClass::InUse(_)
-				| CoinClass::Gone => {},
-				CoinClass::Minting => {
-					total += value;
-					unavailable += value;
-				},
-				CoinClass::Available => {
-					total += value;
-					if let Some(coin) = view.coin_on_chain(&record.asset) &&
-						coin.age >= recycle_at
-					{
-						candidates.push((coin.age, record));
-					}
-				},
-			},
-			Asset::Entry { .. } => {
-				let EntryState { selectability, .. } =
-					entry_state(&record.asset, view, &policy, now, params);
-				if selectability != Selectability::Never {
-					total += value;
-				}
-				if !matches!(selectability, Selectability::Never | Selectability::Now) {
-					unavailable += value;
-				}
-			},
-			Asset::PeerCoin(_) => {},
-		}
-	}
-	candidates.sort_by(|(age, record), (other_age, other)| {
-		other_age.cmp(age).then_with(|| record.asset.cmp(&other.asset))
-	});
-	let cap = total * u128::from(policy.max_unavailable_share);
-	let mut due = Vec::new();
-	for (_, record) in candidates {
-		if unavailable * 100 >= cap {
-			break;
-		}
-		unavailable += u128::from(record.exponent.value());
-		due.push(record.asset);
-	}
-	due
-}
-
-/// A coin's class, the first line that applies.
-fn coin_class(coin: &Asset, view: &Snapshot) -> CoinClass {
-	if view.mark(coin).is_some() {
-		return CoinClass::Exported;
-	}
-	match usage(coin, view) {
-		Usage::Void => CoinClass::Void,
-		Usage::Consumed => CoinClass::Spent,
-		Usage::InUse(operation) => CoinClass::InUse(operation),
-		Usage::Unused => match presence(coin, view) {
-			Presence::OnChain => CoinClass::Available,
-			Presence::Expected => CoinClass::Minting,
-			Presence::Gone => CoinClass::Gone,
-		},
-	}
-}
-
-/// What this layer's transactions did with an asset.
-enum Usage {
-	/// The transaction that creates it failed.
-	Void,
-	/// A transaction that consumes it succeeded finally.
-	Consumed,
-	/// It is an input of a transaction, of this operation, that has not failed.
-	InUse(OpKey),
-	/// None of the above.
-	Unused,
-}
-
-/// The usage of `asset`, from the record that creates it and the records that
-/// consume it.
-fn usage(asset: &Asset, view: &Snapshot) -> Usage {
-	let registrations = view.registrations();
-	if registrations.creator(asset).is_some_and(failed) {
-		return Usage::Void;
-	}
-	let consumers: Vec<&RecordFacts> =
-		registrations.consumers(asset).filter(|facts| !failed(facts)).collect();
-	if consumers.iter().any(|facts| finally_succeeded(facts)) {
-		return Usage::Consumed;
-	}
-	consumers.first().map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
-}
-
-/// Whether the chain holds an asset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Presence {
-	/// The best block shows it.
-	OnChain,
-	/// The best block does not show it, or was not read yet, and it can still
-	/// arrive.
-	Expected,
-	/// The best block does not show it, and it can no longer arrive.
-	Gone,
-}
-
-/// The presence of `asset`.
-///
-/// An absent asset can still arrive while its creating transaction is not
-/// final. After that, a block that does not show it yet may only be too old,
-/// so it counts as gone only once some block has shown it. Without a creating
-/// transaction nothing can bring it.
-fn presence(asset: &Asset, view: &Snapshot) -> Presence {
-	let observation = view.observation(&Subject::Asset(*asset));
-	let Some(observation) = observation.filter(|observation| observation.value.is_some()) else {
-		return Presence::Expected;
 	};
-	if observation.shows_asset() {
-		return Presence::OnChain;
-	}
-	match view.registrations().creator(asset) {
-		None => Presence::Gone,
-		Some(facts) if finally_succeeded(facts) && observation.first_seen.is_some() => {
-			Presence::Gone
-		},
-		Some(_) => Presence::Expected,
-	}
-}
-
-fn finally_succeeded(facts: &RecordFacts) -> bool {
-	matches!(facts.state.status, DurableTxStatus::FinalizedSuccess { .. })
-}
-
-fn failed(facts: &RecordFacts) -> bool {
-	matches!(facts.state.status, DurableTxStatus::Failure(_))
+	let is_exported = class == Class::Coin(CoinClass::Exported);
+	let export = is_exported.then(|| export_status(asset, view));
+	AssetState { class, observed, selectability, export }
 }
 
 /// Whether no block has reported on a subject yet.
 fn is_never_observed(observation: Option<&Observation>) -> bool {
 	observation.is_none_or(|observation| observation.observed == Observed::Never)
-}
-
-/// A coin's selectability: the first condition that fails, the arriving ones
-/// before the held-back one.
-fn coin_selectability(
-	coin: &Asset,
-	class: &CoinClass,
-	view: &Snapshot,
-	now: u64,
-	params: &ChainParams,
-	recycle_due: impl FnOnce() -> bool,
-) -> Selectability {
-	if !matches!(class, CoinClass::Minting | CoinClass::Available) {
-		return Selectability::Never;
-	}
-	if is_never_observed(view.observation(&Subject::Asset(*coin))) {
-		return Selectability::Arriving(Arriving::NeverObserved);
-	}
-	let Some(coin) = view.coin_on_chain(coin) else {
-		return Selectability::Arriving(Arriving::Minting);
-	};
-	if coin.locked_until.is_some_and(|until| until > now) {
-		return Selectability::Arriving(Arriving::Locked);
-	}
-	if coin.age >= u32::from(params.age_cutoff()) {
-		return Selectability::Arriving(Arriving::AgeCutoff);
-	}
-	if recycle_due() {
-		return Selectability::HeldBack(HeldBack::RecycleDue);
-	}
-	Selectability::Now
-}
-
-/// What became of an exported coin: the first status that applies.
-fn export_status(asset: &Asset, view: &Snapshot, observation: Option<&Observation>) -> ExportStatus {
-	let registrations = view.registrations();
-	let creator = registrations.creator(asset);
-	if creator.is_some_and(failed) {
-		return ExportStatus::NeverMinted;
-	}
-	if creator.is_some_and(|facts| !finally_succeeded(facts)) {
-		return ExportStatus::NotYetMinted;
-	}
-	for consumer in registrations.consumers(asset) {
-		let stable = match consumer.state.status {
-			DurableTxStatus::FinalizedSuccess { .. } => true,
-			DurableTxStatus::PendingSuccess { .. } => false,
-			_ => continue,
-		};
-		match view.operation(&consumer.operation).map(|operation| operation.kind) {
-			Some(OpKind::Reclaim) => return ExportStatus::Reclaimed { stable },
-			_ => return ExportStatus::Claimed { stable },
-		}
-	}
-	let was_seen = observation.is_some_and(|observation| observation.first_seen.is_some());
-	if was_seen && view.coin_on_chain(asset).is_none() {
-		return ExportStatus::Claimed { stable: view.claimed_at(asset).is_some() };
-	}
-	ExportStatus::AwaitingPayee
 }
 
 #[cfg(test)]
