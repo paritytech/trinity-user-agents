@@ -39,6 +39,17 @@ fn only_records_encrypted_under_the_seed_decrypt_and_each_installation_comes_bac
 	assert_eq!(decrypt_installation_records(&key, &records), HashSet::from([PINNED_INSTALLATION]));
 }
 
+/// The core writes the same bytes as the apps for one installation, so a
+/// repeated registration adds no second, different record for it.
+#[test]
+fn an_installation_encrypts_to_the_record_the_apps_write() {
+	let key = record_encryption_key_from_secret(&pinned_secret());
+
+	let record = key.encrypt_deterministic(&PINNED_INSTALLATION.0).unwrap();
+
+	assert_eq!(record, bytes(PINNED_RECORD));
+}
+
 /// The seed's `//datastore` account and the key its records are encrypted
 /// under, as `DataStoreKeyParityTest` pins them in both apps. With another
 /// account or key, recovery would find no earlier installation and miss its

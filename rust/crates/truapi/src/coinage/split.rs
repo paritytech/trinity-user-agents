@@ -28,25 +28,48 @@ pub struct Split {
 /// listed in ascending order of the exponent they consume, and none consumes
 /// another's output, so they can all be submitted at once.
 pub fn plan_splits(amount: u64, counts: &[(Exponent, u32)], params: &ChainParams) -> Option<Vec<Split>> {
-	let largest = params.largest_exponent().get();
-	let mut held = vec![0u128; usize::from(largest) + 1];
-	for (exponent, count) in counts {
-		let slot = held.get_mut(usize::from(exponent.get()))?;
-		*slot += u128::from(*count);
-	}
-	let total: u128 = held.iter().enumerate().map(|(exponent, count)| count << exponent).sum();
-	if u128::from(amount) > total {
+	let held = count_by_exponent(counts, params.largest_exponent())?;
+	if u128::from(amount) > coins_value(&held) {
 		return None;
 	}
-
-	let mut below = 0u128;
-	let forced: Vec<u8> = (1..=largest)
-		.filter(|&j| {
-			below += held[usize::from(j) - 1] << (j - 1);
-			u128::from(amount % (1u64 << j)) > below
-		})
-		.collect();
+	let forced = forced_exponents(amount, &held);
 	Some(runs(&forced).map(|(lowest, highest)| run_split(lowest, highest)).collect())
+}
+
+/// How many coins `counts` holds of each exponent, by exponent from 0 to
+/// `largest`, or none when it counts a coin above `largest`.
+fn count_by_exponent(counts: &[(Exponent, u32)], largest: Exponent) -> Option<Vec<u128>> {
+	let mut held = vec![0u128; usize::from(largest.get()) + 1];
+	for (exponent, count) in counts {
+		*held.get_mut(usize::from(exponent.get()))? += u128::from(*count);
+	}
+	Some(held)
+}
+
+/// What the coins of `held` are worth, in cents: a coin of exponent `e` is
+/// worth `2^e`.
+fn coins_value(held: &[u128]) -> u128 {
+	held.iter().zip(0u32..).map(|(count, exponent)| count << exponent).sum()
+}
+
+/// The forced exponents of contract 5, ascending. An exponent is forced when
+/// the coins below it are worth less than the part of `amount` that only they
+/// can pay, so a coin of it or above has to be split.
+fn forced_exponents(amount: u64, held: &[u128]) -> Vec<u8> {
+	let exponents_above_zero = (1u8..).take(held.len() - 1);
+	exponents_above_zero
+		.filter(|&exponent| {
+			let coins_below = &held[..usize::from(exponent)];
+			u128::from(remainder_for_smaller_coins(amount, exponent)) > coins_value(coins_below)
+		})
+		.collect()
+}
+
+/// The part of `amount` that coins of `exponent` and above cannot pay, because
+/// each of them is worth a multiple of `2^exponent` cents.
+fn remainder_for_smaller_coins(amount: u64, exponent: u8) -> u64 {
+	let coin_value = 1u64 << exponent;
+	amount % coin_value
 }
 
 /// The maximal runs of consecutive exponents in `forced`, which is ascending,

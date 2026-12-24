@@ -1,8 +1,9 @@
 //! Encryption to an X25519 public key, shared by SSO pairing and NFT cheques.
 //!
 //! A key agreement gives a shared secret, HKDF-SHA256 (no salt, no info) turns
-//! it into a ChaCha20-Poly1305 key, and every ciphertext carries its random
-//! 12-byte nonce in front: `nonce ‖ ciphertext ‖ tag`.
+//! it into a ChaCha20-Poly1305 key, and every ciphertext carries its 12-byte
+//! nonce in front: `nonce ‖ ciphertext ‖ tag`. The nonce is random, except in
+//! [`AeadKey::encrypt_deterministic`].
 
 use chacha20poly1305::{
 	ChaCha20Poly1305,
@@ -15,9 +16,17 @@ use truapi::latest::X25519PublicKey;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
+use super::keyed_hash::blake2b_256_keyed;
+
 /// Byte length of the ChaCha20-Poly1305 nonce prepended to encrypted payloads.
 pub const AEAD_NONCE_LEN: usize = 12;
 const AEAD_TAG_LEN: usize = 16;
+
+/// The message hashed under the encryption key to get the key that derives nonces.
+const NONCE_KEY_CONTEXT: &[u8] = b"nonce-key";
+
+/// The prefix put before the plaintext when a nonce is derived from it.
+const NONCE_CONTEXT: &[u8] = b"nonce";
 
 /// Why encrypting to, or decrypting from, an X25519 key failed.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -147,6 +156,22 @@ impl AeadKey {
 			.encrypt((&nonce).into(), plaintext)
 			.map_err(|_| SealError::Encrypt)?;
 		Ok([nonce.as_slice(), &ciphertext].concat())
+	}
+
+	/// Encrypts `plaintext` with a nonce derived from the key and `plaintext`,
+	/// so equal input gives equal bytes, into `nonce ‖ ciphertext ‖ tag`.
+	///
+	/// Two results show whether their plaintexts are equal, and nothing more.
+	pub fn encrypt_deterministic(&self, plaintext: &[u8]) -> Result<Vec<u8>, SealError> {
+		self.encrypt_with_nonce(plaintext, self.derive_nonce(plaintext))
+	}
+
+	/// The nonce [`Self::encrypt_deterministic`] encrypts `plaintext` with.
+	fn derive_nonce(&self, plaintext: &[u8]) -> [u8; AEAD_NONCE_LEN] {
+		let nonce_key = Zeroizing::new(blake2b_256_keyed(NONCE_KEY_CONTEXT, self.0.as_slice()));
+		let message = Zeroizing::new([NONCE_CONTEXT, plaintext].concat());
+		let hash = blake2b_256_keyed(&message, nonce_key.as_slice());
+		*hash.first_chunk().expect("a 32-byte hash holds a 12-byte nonce")
 	}
 
 	/// Decrypts `nonce ‖ ciphertext ‖ tag`.
