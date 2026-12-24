@@ -20,10 +20,10 @@ final class MainTabBarViewController: UIViewController {
         updateWidgetLayout(for: chromeContext(for: container.selectedController))
     }
 
-    let chainStatusHost = ChainStatusRingsHostingController()
+    let statusButton = TopBarStatusButton()
 
     let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
-    lazy var topBarBacking = TopBarBackingView(pageStyledView: chainStatusHost.view)
+    let topBarBacking = TopBarBackingView()
     /// Whether the Top bar is on screen and is not fading in or out.
     var isTopBarShown = false {
         didSet {
@@ -89,7 +89,7 @@ final class MainTabBarViewController: UIViewController {
             guard let self, isTopBarShown else {
                 return nil
             }
-            return chainStatusHost.view
+            return statusButton
         }
         chromeController.makeCenterContent = { [weak self] in self?.makeScanPanel() }
         chromeController.contentHeightForCenterPanel = { [weak self] panelWidth in
@@ -366,7 +366,7 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
     }
 
     func showChainStatus(_ models: [ChainConnectionStatusViewModel]) {
-        chainStatusHost.show(models)
+        statusButton.bind(NetworksSummary(rows: models))
         #if !FEATURE_PRODUCTS
             chromeController.setChainStatus(models)
         #endif
@@ -381,6 +381,10 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         chromeController.setSettingsAttention(isVisible)
     }
 }
+
+// MARK: - StatusButtonOwning
+
+extension MainTabBarViewController: StatusButtonOwning {}
 
 // MARK: - Scan panel
 

@@ -73,9 +73,7 @@ extension MainTabBarViewController {
             closeSPA(tabId: tab.id)
             return
         }
-        (controller as? TopBarItemProviding)?.onTopBarItemChanged = { [weak self] in
-            self?.refreshTopBar()
-        }
+        observeTopBarItem(of: controller)
         controller.additionalSafeAreaInsets.top = TopBarView.safeAreaHeight
         container.mountSPA(controller, for: tab.id)
         applyChrome(.spa(controller))

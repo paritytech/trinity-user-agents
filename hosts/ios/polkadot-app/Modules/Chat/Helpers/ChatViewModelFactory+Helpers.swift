@@ -14,13 +14,10 @@ extension ChatMetadata {
             return .colored(text: prefix, colorSeed: chatId.colorSeed)
         }()
 
-        let info: String? = nil
-
         return ChatHeaderConfiguration(
             avatarViewModel: avatarViewModel,
             icon: icon,
-            username: peerMetadata.name,
-            additionalInfo: info
+            username: peerMetadata.name
         )
     }
 }

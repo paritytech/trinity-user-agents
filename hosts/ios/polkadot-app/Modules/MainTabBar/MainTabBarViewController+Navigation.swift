@@ -269,6 +269,7 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
         willShow viewController: UIViewController,
         animated: Bool
     ) {
+        observeTopBarItem(of: viewController)
         track(of: navigationController, showing: viewController, animated: animated)
         guard navigationController === container.selectedController, !viewController.showsSystemNavigationBar else {
             return

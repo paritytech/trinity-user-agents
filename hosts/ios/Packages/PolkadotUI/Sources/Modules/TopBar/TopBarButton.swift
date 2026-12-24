@@ -3,7 +3,7 @@ import UIKit
 internal import SnapKit
 
 /// A control of the Top bar on a glass capsule, which is a circle when the control is as wide as it is tall.
-class TopBarButton: UIButton {
+public class TopBarButton: UIButton {
     static let height: CGFloat = 40
 
     /// False for a control that does nothing on a tap, so a touch gives no feedback.
@@ -15,11 +15,11 @@ class TopBarButton: UIButton {
 
     private let touchFeedback = UIImpactFeedbackGenerator(style: .light)
 
-    override var isHighlighted: Bool {
+    override public var isHighlighted: Bool {
         didSet { updatePressedState() }
     }
 
-    override init(frame: CGRect) {
+    override public init(frame: CGRect) {
         super.init(frame: frame)
         setupGlass()
         showsLargeContentViewer = true
@@ -28,11 +28,11 @@ class TopBarButton: UIButton {
     }
 
     @available(*, unavailable)
-    required init?(coder _: NSCoder) {
+    public required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func point(inside point: CGPoint, with _: UIEvent?) -> Bool {
+    override public func point(inside point: CGPoint, with _: UIEvent?) -> Bool {
         let horizontalReach = max(0, Self.minimumTouchLength - bounds.width) / 2
         let verticalReach = max(0, Self.minimumTouchLength - bounds.height) / 2
         return bounds.insetBy(dx: -horizontalReach, dy: -verticalReach).contains(point)

@@ -14,6 +14,7 @@ final class TopBarNamePill: TopBarButton {
     }()
 
     private let logoView = UIView()
+    private let avatarView = DSAvatarView(size: .s32)
     private let contentStackView = UIStackView()
 
     /// The menu opens from this view. Opened from the pill itself, it would cover the pill and lift a copy of it.
@@ -25,6 +26,7 @@ final class TopBarNamePill: TopBarButton {
 
     private var contentLeading: Constraint?
     private var outgoingContentView: UIView?
+    private var shownImage: TopBarItem.Image?
 
     init(logo: UIImage) {
         super.init(frame: .zero)
@@ -38,6 +40,8 @@ final class TopBarNamePill: TopBarButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Shows `item`. A new title fades over `fadeDuration`, and the image fades with it when it changes too. The layout
+    /// is left to the caller.
     func bind(_ item: TopBarItem, fadeDuration: TimeInterval) {
         menu = item.menu
         showsMenuAsPrimaryAction = item.menu != nil
@@ -47,14 +51,12 @@ final class TopBarNamePill: TopBarButton {
         accessibilityTraits = isActionable ? .button : .staticText
         largeContentTitle = item.title
 
-        guard nameLabel.text != item.title || logoView.isHidden == item.showsLogo else {
-            return
-        }
-        guard window != nil, !isHidden, fadeDuration > 0 else {
+        // Under the same title a loaded avatar takes its place on its own, so the pill does not flash.
+        guard fadeDuration > 0, nameLabel.text != item.title else {
             showContent(of: item)
             return
         }
-        fadeContent(to: item, duration: fadeDuration)
+        fade(shownImage == item.image ? nameLabel : contentStackView, to: item, duration: fadeDuration)
     }
 
     override func contextMenuInteraction(
@@ -95,20 +97,15 @@ final class TopBarNamePill: TopBarButton {
 private extension TopBarNamePill {
     enum Constants {
         static let horizontalPadding = DSSpacings.mediumIncreased
-        static let logoLeadingInset = DSSpacings.tiny
-        static let logoCircleSize: CGFloat = 32
+        static let imageLeadingInset = DSSpacings.tiny
+        static let imageSpacing = DSSpacings.small
         static let logoGlyphSize: CGFloat = 22
-        static let logoSpacing = DSSpacings.small
         static let logoCircleOpacity: CGFloat = 0.1
     }
 
     func setupLogo(_ logo: UIImage) {
-        logoView.isHidden = true
         logoView.backgroundColor = .fgPrimary.withAlphaComponent(Constants.logoCircleOpacity)
-        logoView.layer.cornerRadius = Constants.logoCircleSize / 2
-        logoView.snp.makeConstraints { make in
-            make.size.equalTo(Constants.logoCircleSize)
-        }
+        logoView.layer.cornerRadius = avatarView.proposedDimension / 2
 
         let glyphView = UIImageView(image: logo.withRenderingMode(.alwaysTemplate))
         glyphView.tintColor = .fgPrimary
@@ -121,10 +118,16 @@ private extension TopBarNamePill {
     }
 
     func setupContent() {
-        contentStackView.addArrangedSubview(logoView)
-        contentStackView.addArrangedSubview(nameLabel)
+        [logoView, avatarView, nameLabel].forEach(contentStackView.addArrangedSubview)
+        [logoView, avatarView].forEach { imageView in
+            imageView.isHidden = true
+            imageView.snp.makeConstraints { make in
+                // Not required, because the stack view squeezes a hidden view to no width.
+                make.size.equalTo(avatarView.proposedDimension).priority(999)
+            }
+        }
         contentStackView.alignment = .center
-        contentStackView.spacing = Constants.logoSpacing
+        contentStackView.spacing = Constants.imageSpacing
         contentStackView.isUserInteractionEnabled = false
 
         addSubview(contentStackView)
@@ -152,30 +155,40 @@ private extension TopBarNamePill {
 
     func showContent(of item: TopBarItem) {
         nameLabel.text = item.title
-        logoView.isHidden = !item.showsLogo
-        contentLeading?.update(offset: item.showsLogo ? Constants.logoLeadingInset : Constants.horizontalPadding)
+
+        guard shownImage != item.image else {
+            return
+        }
+        shownImage = item.image
+        contentLeading?.update(offset: item.image == nil ? Constants.horizontalPadding : Constants.imageLeadingInset)
+
+        logoView.isHidden = item.image != .logo
+        guard case let .avatar(placeholder, icon) = item.image else {
+            avatarView.isHidden = true
+            return
+        }
+        avatarView.isHidden = false
+        avatarView.viewModel = placeholder
+        avatarView.icon = icon
     }
 
     /// The new content takes its final place at once and fades in over a picture of the old one, so the text never
     /// stretches while the glass follows its width.
-    func fadeContent(to item: TopBarItem, duration: TimeInterval) {
+    func fade(_ changingView: UIView, to item: TopBarItem, duration: TimeInterval) {
         outgoingContentView?.removeFromSuperview()
-        let outgoing = contentStackView.snapshotView(afterScreenUpdates: false)
+        let outgoing = changingView.snapshotView(afterScreenUpdates: false)
         outgoingContentView = outgoing
         if let outgoing {
-            outgoing.frame = contentStackView.frame
+            outgoing.frame = changingView.convert(changingView.bounds, to: self)
             outgoing.isUserInteractionEnabled = false
             addSubview(outgoing)
         }
 
         showContent(of: item)
-        glassView.animateResize(over: duration) {
-            superview?.layoutIfNeeded()
-        }
 
-        contentStackView.alpha = 0
+        changingView.alpha = 0
         UIView.animate(withDuration: duration, delay: 0, options: .allowUserInteraction) {
-            self.contentStackView.alpha = 1
+            changingView.alpha = 1
             outgoing?.alpha = 0
         } completion: { _ in
             outgoing?.removeFromSuperview()

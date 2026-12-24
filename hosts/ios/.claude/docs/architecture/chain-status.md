@@ -2,7 +2,7 @@
 
 ## Overview
 
-The app monitors connection state and block production across three chains (Individuality, Bulletin, Asset Hub), computing liveness as the fraction of block slots in a trailing window that produced a block. This feeds into a pure indication function that renders one of three states — normal, dead, or outage — as a ring in the Top bar. The signal propagates from network status through debounce, anchor fetch, sample windows, indication derivation, dwell, and emission with no flicker.
+The app monitors connection state and block production across three chains (Individuality, Bulletin, Asset Hub), computing liveness as the fraction of block slots in a trailing window that produced a block. This feeds into a pure indication function that renders one of three states — normal, dead, or outage — as a ring in the Connection Status Panel and, through the Networks summary, as the Status button in the Top bar. The signal propagates from network status through debounce, anchor fetch, sample windows, indication derivation, dwell, and emission with no flicker.
 
 ## Pipeline
 
@@ -132,6 +132,23 @@ The status ring is drawn in three ways:
 | degraded | < 0.5 | amber (warning) |
 | fair | < 0.75 | green (success) |
 | nearNormal | ≥ 0.75 | `.fgPrimary` (monochrome) |
+
+## Networks Summary
+
+`NetworksSummary` turns the rows into what the Status button and its popover show. Both draw only from it. It is a pure value in `Packages/PolkadotUI/Sources/Modules/MainTabBar/NetworksSummary.swift`.
+
+| Condition | Rule |
+|------|-------|
+| slow | `outage` with liveness below 0.5, never for the statement store |
+| connecting | `dead` while the socket retries |
+| offline | `dead` once the socket stops retrying |
+| fine | everything else |
+
+It follows the indication, so the dead dwell also holds back a sign on the button.
+
+- **Dots:** always in the order People, Hub, Bulletin, Store.
+- **Sign:** the worst condition, in the order offline, slow, connecting. One network shows its icon. Two or more show a shared sign. All fine shows nothing.
+- **Popover rows:** the worst condition first, in the fixed order within a condition. A slow or offline network has a line that says what the user can expect.
 
 ## Connection Status Panel
 

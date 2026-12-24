@@ -20,7 +20,6 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
 
     private var titleObservation: NSKeyValueObservation?
     private var didSetupWebViewLayout = false
-    private lazy var chainStatusHost = ChainStatusRingsHostingController()
     private var loadFailure: ErrorContent?
     private var loadingStartedAt: Date?
     private var pendingFailureTask: Task<Void, Never>?
@@ -204,8 +203,10 @@ private extension SPASimplifiedViewController {
 
     func setupFullScreenLayout() {
         additionalSafeAreaInsets.top = TopBarView.safeAreaHeight
-        rootView.setupFullScreenLayout(chainStatusView: chainStatusHost.view)
-        chainStatusHost.install(in: rootView.topBar, of: self)
+        rootView.setupFullScreenLayout()
+        statusButton.addAction(UIAction { [weak self] _ in
+            self?.presenter.didTapStatusButton()
+        }, for: .touchUpInside)
 
         refreshTopBar()
     }
@@ -250,7 +251,7 @@ extension SPASimplifiedViewController: SPAViewProtocol {
     }
 
     func showChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
-        chainStatusHost.show(rows)
+        statusButton.bind(NetworksSummary(rows: rows))
     }
 
     func reload() {
@@ -293,6 +294,12 @@ extension SPASimplifiedViewController: SPAViewProtocol {
     func updateLoadPhase(_ phase: ProductLoadPhase) {
         loadIndicator.update(phase)
     }
+}
+
+// MARK: - StatusButtonOwning
+
+extension SPASimplifiedViewController: StatusButtonOwning {
+    var statusButton: TopBarStatusButton { rootView.statusButton }
 }
 
 // MARK: - RootScreen

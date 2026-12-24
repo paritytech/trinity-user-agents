@@ -22,7 +22,7 @@ enum TabBarTips {
     @Parameter(.transient)
     static var isAutoHideLanded: Bool = false
 
-    /// The tip chain: the scan action first, then the Top bar's chain rings, then the Docklet tips. Single source of
+    /// The tip chain: the scan action first, then the Status button, then the Docklet tips. Single source of
     /// truth: the chrome builds its sequence from this, and Debug Settings resets eligibility across it.
     @MainActor
     static let steps: [TabBarTipStep] = [

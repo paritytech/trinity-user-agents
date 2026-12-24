@@ -4,6 +4,7 @@ import Combine
 import SwiftUI
 import Foundation_iOS
 import FoundationExt
+import ExternalAccessibility
 
 class ChatViewController: UIViewController, ViewHolder {
     typealias RootViewType = ChatViewLayout
@@ -16,11 +17,11 @@ class ChatViewController: UIViewController, ViewHolder {
 
     var keyboardHandler: KeyboardHandler?
 
-    lazy var navigationBarController: ChatNavigationBarControlling = ChatNavigationBarControllerFactory.make(
-        navigationItem: navigationItem,
-        titleView: rootView.centerItem,
-        onStartCall: { [weak presenter] in presenter?.startCall($0) }
-    )
+    var onTopBarItemChanged: (() -> Void)?
+
+    private var header: ChatHeaderConfiguration?
+    private var callActions: [ChatCallType] = []
+    private var contactMenu: UIMenu?
 
     private var shouldAutoscrollOnKeyboardChange: Bool = true
 
@@ -83,7 +84,7 @@ class ChatViewController: UIViewController, ViewHolder {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        navigationBarController.configure()
+        setContentScrollView(rootView.collectionView, for: .top)
         presenter.setup()
         addHandlers()
     }
@@ -109,9 +110,13 @@ class ChatViewController: UIViewController, ViewHolder {
 extension ChatViewController: ChatViewProtocol {
     func didReceive(viewModel: ChatViewLayout.ViewModel) {
         rootView.bind(viewModel: viewModel)
-        navigationBarController.update(headerConfiguration: rootView.contactHeaderConfiguration)
-
         resolveInputAutoFocus()
+
+        guard header != viewModel.headerConfiguration else {
+            return
+        }
+        header = viewModel.headerConfiguration
+        onTopBarItemChanged?()
     }
 
     func showReply(messageId: String, username: String, text: String) {
@@ -144,11 +149,16 @@ extension ChatViewController: ChatViewProtocol {
     }
 
     func didReceive(callActions: [ChatCallType]) {
-        navigationBarController.apply(callActions: callActions)
+        guard self.callActions != callActions else {
+            return
+        }
+        self.callActions = callActions
+        onTopBarItemChanged?()
     }
 
     func didReceive(contactMenu: UIMenu?) {
-        navigationBarController.apply(contactMenu: contactMenu)
+        self.contactMenu = contactMenu
+        onTopBarItemChanged?()
     }
 }
 
@@ -261,3 +271,38 @@ private extension ChatViewController {
 }
 
 extension ChatViewController: TabBarChromeHidesWhenAlwaysShown {}
+
+// MARK: - NavigationBarHiding
+
+extension ChatViewController: NavigationBarHiding {
+    var hidesNavigationBar: Bool { true }
+}
+
+// MARK: - TopBarItemProviding
+
+extension ChatViewController: TopBarItemProviding {
+    var topBarItem: TopBarItem {
+        TopBarItem(
+            title: header?.username ?? "",
+            image: header.map { .avatar(placeholder: $0.avatarViewModel, icon: $0.icon) },
+            menu: contactMenu,
+            back: TopBarItem.Back(accessibilityLabel: String(localized: .Common.back)) { [weak presenter] in
+                presenter?.goBack()
+            },
+            buttons: [ChatCallType.video, .audio].filter(callActions.contains).map(makeCallButton)
+        )
+    }
+}
+
+private extension ChatViewController {
+    func makeCallButton(for callType: ChatCallType) -> TopBarItem.Button {
+        let isVideo = callType == .video
+        return TopBarItem.Button(
+            image: UIImage(resource: isVideo ? .icon28Video : .icon28PhoneCall),
+            accessibilityLabel: String(localized: isVideo ? .videoCall : .audioCall),
+            accessibilityId: isVideo ? nil : AccessibilityID.Chat.voiceCallButton
+        ) { [weak presenter] in
+            presenter?.startCall(callType)
+        }
+    }
+}

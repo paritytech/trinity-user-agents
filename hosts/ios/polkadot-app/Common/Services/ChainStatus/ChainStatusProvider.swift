@@ -94,7 +94,7 @@ extension ChainStatusProvider: ChainStatusProviding {
 
         isObserving = true
 
-        // Sampling runs for the app's lifetime because the rings in the Top bar are permanent.
+        // Sampling runs for the app's lifetime because the Status button in the Top bar is permanent.
         // A host closing its subscription does not pause sampling.
         let activationTask = Task { [blockProvider] in
             await blockProvider.setActive(true)

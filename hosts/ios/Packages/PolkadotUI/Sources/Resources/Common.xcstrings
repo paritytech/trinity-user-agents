@@ -199,6 +199,17 @@
         }
       }
     },
+    "networksTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Networks"
+          }
+        }
+      }
+    },
     "networkStoreOfflineNote": {
       "extractionState": "manual",
       "localizations": {

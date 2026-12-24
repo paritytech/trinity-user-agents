@@ -38,6 +38,7 @@ protocol SPAPresenterProtocol: AnyObject {
     func hasChatEntry() -> Bool
     func didTapOpenChat()
     func didTapShare()
+    func didTapStatusButton()
 }
 
 @MainActor
@@ -62,7 +63,7 @@ protocol SPAInteractorOutputProtocol: AnyObject {
 }
 
 @MainActor
-protocol SPAWireframeProtocol: AlertPresentable, ErrorPresentable {
+protocol SPAWireframeProtocol: AlertPresentable, ErrorPresentable, NetworksPopoverPresentable {
     func showProductSPA(from view: ControllerBackedProtocol?, productHost: ProductHost)
     func openDeeplink(_ url: URL)
     func showMoreActions(

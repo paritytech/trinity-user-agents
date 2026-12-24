@@ -68,6 +68,8 @@ class AppNavigationController: UINavigationController {
         }
     }
 
+    private var contentBackSwipeDelegate: UIGestureRecognizerDelegate?
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
@@ -212,6 +214,15 @@ private extension AppNavigationController {
         viewController.additionalSafeAreaInsets.top = topBarSafeAreaHeight
     }
 
+    func updateContentBackSwipe() {
+        guard #available(iOS 26, *), topBarSafeAreaHeight > 0 else { return }
+
+        let swipeDelegate = contentBackSwipeDelegate as? HiddenBarBackSwipeDelegate
+            ?? HiddenBarBackSwipeDelegate(navigationController: self)
+        contentBackSwipeDelegate = swipeDelegate
+        swipeDelegate.followNavigationBar()
+    }
+
     func setupBackButtonItem(for viewController: UIViewController) {
         let mode = UINavigationItem.BackButtonDisplayMode.minimal
 
@@ -271,6 +282,7 @@ extension AppNavigationController: UINavigationControllerDelegate {
         didShow viewController: UIViewController,
         animated: Bool
     ) {
+        updateContentBackSwipe()
         transitionObserver?.appNavigationController(
             self,
             didShow: viewController,

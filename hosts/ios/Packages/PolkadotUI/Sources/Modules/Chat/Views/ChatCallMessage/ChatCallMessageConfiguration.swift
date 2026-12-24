@@ -305,7 +305,10 @@ private extension ChatCallMessageView {
 
         let layout = ChatViewLayout()
         let viewModel = ChatViewLayout.ViewModel(
-            headerConfiguration: .empty(),
+            headerConfiguration: .init(
+                avatarViewModel: .colored(text: "A", colorSeed: "preview"),
+                username: "Alice"
+            ),
             chatInputConfiguration: nil,
             scrollDownConfiguration: .init(available: false, unreadCount: 0),
             sections: [.init(identifier: "Section 1", dateText: "Today", messages: msgs)],

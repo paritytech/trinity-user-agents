@@ -5,12 +5,6 @@ import DesignSystem
 internal import SnapKit
 
 public final class ChatViewLayout: DiffableCollectionViewProviderView<String, String> {
-    public let centerItem = ChatHeaderView(configuration: .empty())
-
-    public var contactHeaderConfiguration: ChatHeaderConfiguration {
-        centerItem.appliedConfiguration
-    }
-
     private let chatInputHostView = ChatInputHostView()
     private let scrollDownButton = ScrollToBottomButton()
     let scrollToReactionButton = ScrollToReactionButton()
@@ -209,8 +203,6 @@ public extension ChatViewLayout {
         updateContentInsets(bottomInset: currentKeyboardHeight)
 
         scrollDownButton.unreadCount = viewModel.scrollDownConfiguration.unreadCount
-
-        centerItem.configuration = viewModel.headerConfiguration
 
         updateView(
             sections: viewModel.sections,

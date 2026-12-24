@@ -7,10 +7,7 @@ import DesignSystem
 struct ChainStatusRingView: View, Hashable {
     let viewModel: ChainConnectionStatusViewModel
 
-    var palette: ChainStatusRingPalette = .themed
-
-    /// Stroke and dot scale with this, so the two hosts stay visually the same mark at
-    /// different sizes — the Top bar's rings are 20 pt, the panel is not.
+    /// The stroke and the icon scale with this.
     var diameter: CGFloat = 20
 
     var body: some View {
@@ -93,11 +90,11 @@ private extension ChainStatusRingView {
         }
     }
 
-    var arcColor: Color { ChainStatusRingStyle.arcColor(for: indication, palette: palette) }
+    var arcColor: Color { ChainStatusRingStyle.arcColor(for: indication) }
 
-    var trackColor: Color { ChainStatusRingStyle.trackColor(for: indication, palette: palette) }
+    var trackColor: Color { ChainStatusRingStyle.trackColor(for: indication) }
 
-    var iconColor: Color { ChainStatusRingStyle.iconColor(for: indication, palette: palette) }
+    var iconColor: Color { ChainStatusRingStyle.iconColor(for: indication) }
 
     var indicationAnimation: Animation { .easeOut(duration: 0.3) }
 
@@ -223,7 +220,7 @@ private struct ChainStatusTrackView: View {
     }
 }
 
-private extension ChainStatusIcon {
+extension ChainStatusIcon {
     var imageResource: ImageResource {
         switch self {
         case .people:

@@ -7,7 +7,7 @@ extension SPAPresenterProtocol {
         let menuElements = UIDeferredMenuElement.uncached { [weak self] completion in
             completion(self?.makeMenuElements() ?? [])
         }
-        return TopBarItem(title: title, showsLogo: true, menu: UIMenu(children: [menuElements]))
+        return TopBarItem(title: title, image: .logo, menu: UIMenu(children: [menuElements]))
     }
 
     func makeMenuElements() -> [UIMenuElement] {

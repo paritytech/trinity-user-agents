@@ -2,7 +2,7 @@ import Foundation
 
 public extension ChatViewLayout {
     struct ViewModel {
-        let headerConfiguration: ChatHeaderConfiguration
+        public let headerConfiguration: ChatHeaderConfiguration
         let chatInputConfiguration: (any ChatInputViewConfigurationProtocol)?
         let initiallyVisibleMessageIdentifier: ItemIdentifierType?
         let firstUnreadMessageIdentifier: ItemIdentifierType?

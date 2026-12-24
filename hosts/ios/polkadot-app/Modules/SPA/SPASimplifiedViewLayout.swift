@@ -13,6 +13,7 @@ final class SPASimplifiedViewLayout: UIView {
 
     /// On screen in the full-screen layout only.
     let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
+    let statusButton = TopBarStatusButton()
 
     let loadProgressView: UIProgressView = {
         let progressView = UIProgressView(progressViewStyle: .bar)
@@ -95,20 +96,21 @@ final class SPASimplifiedViewLayout: UIView {
 
     /// The Top bar floats over the top of the edge-to-edge web view. The controller adds the bar to the safe area,
     /// which the page reads as `env(safe-area-inset-top)`.
-    func setupFullScreenLayout(chainStatusView: UIView) {
+    func setupFullScreenLayout() {
         addSubview(webView)
         webView.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
         webView.scrollView.contentInsetAdjustmentBehavior = .never
 
-        let topBarBacking = TopBarBackingView(pageStyledView: chainStatusView)
+        let topBarBacking = TopBarBackingView()
         addSubview(topBarBacking)
         topBarBacking.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()
             make.bottom.equalTo(safeAreaLayoutGuide.snp.top)
         }
 
+        topBar.accessoryView = statusButton
         topBarBacking.addSubview(topBar)
         topBar.snp.makeConstraints { make in
             make.leading.trailing.equalTo(safeAreaLayoutGuide)

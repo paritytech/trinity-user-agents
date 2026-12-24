@@ -27,7 +27,7 @@
 | pallet-revive, EVM addresses, contract calls, ABI | architecture/revive.md                                  |
 | Durable transactions, recovery pass, completion oracle | architecture/durable-transactions.md                 |
 | Statement store, off-chain messaging           | architecture/statement-store-communication.md              |
-| Chain status rings, liveness, connection strip | architecture/chain-status.md                                |
+| Chain status rings, Status button, liveness    | architecture/chain-status.md                                |
 | Key derivation, product accounts, ring-VRF/ECDH keys | `Packages/KeyDerivation/` + architecture/sso.md (selector & wire pins) |
 | WebRTC, P2P transport, data channels           | architecture/data-transport.md                             |
 | Cross-cutting design questions                 | architecture/maintainability.md                            |

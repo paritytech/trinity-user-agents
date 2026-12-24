@@ -17,7 +17,8 @@ The bottom tab bar is SwiftUI inside a thin UIKit shell. SwiftUI draws the bar r
 MainTabBarViewController            container, Top bar, widget and inset layout, SPAHosting
 ├── TabBarContainer                 mounts one tab or one SPA
 ├── TopBarBackingView               scroll edge effect behind the Top bar
-│   └── TopBarView                  name pill, chain rings as the trailing accessory
+│   └── TopBarView                  Status button as the trailing accessory
+│       └── TopBarContentView       Back, name pill and buttons of one item
 └── TabBarBottomChromeController    bar, panels, fold, outside tap, bar items
     ├── dimHost                     UIHostingController<TabBarDimView>, full-screen scrim below the surface
     ├── TabBarFoldController        visibility state, auto-hide, hide progress via DockletMotion,
@@ -82,10 +83,11 @@ MainTabBarViewController            container, Top bar, widget and inset layout,
 | Bar item and chip models | `polkadot-app/Modules/MainTabBar/Chrome/TabBarBarItem.swift` (`TabBarBarItem`), `TabBarShelfChip.swift` (`TabBarShelfChip`) |
 | Bar icons | `Packages/PolkadotUI/Sources/Components/DSTabBarShell/DSTabBarConnectionGlyph.swift`, `DSTabBarTabsGlyphView.swift` |
 | Top bar in the container: content, visibility | `polkadot-app/Modules/MainTabBar/MainTabBarViewController+TopBar.swift` |
-| Top bar: view, item, Back button, name pill, control, glass | `Packages/PolkadotUI/Sources/Modules/TopBar/` |
-| Top bar rings | `Packages/PolkadotUI/Sources/Modules/MainTabBar/ChainStatusRingsView.swift` |
+| Top bar: view, item, content, name pill, round button, control, glass | `Packages/PolkadotUI/Sources/Modules/TopBar/` |
+| Status button and its indicator | `TopBarStatusButton.swift`, `NetworksIndicatorView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
 | Top bar scroll edge effect and page colour | `polkadot-app/Modules/MainTabBar/TopBarBackingView.swift`, `TopBarPageSampler.swift`, `TopBarThemeWashView.swift` |
-| Top bar rings host, shared with the Presented product | `polkadot-app/Modules/MainTabBar/ChainStatusRingsHostingController.swift` |
+| Networks popover, shared with the Presented product | `NetworksPopoverPresentable.swift`, `NetworksPopoverViewFactory.swift` in `polkadot-app/Modules/MainTabBar/`, `NetworksPopoverView.swift` in `Packages/PolkadotUI/Sources/Modules/TopBar/` |
+| Top bar content of an open chat | `topBarItem` in `polkadot-app/Modules/Chat/ChatViewController.swift` |
 | Top bar content of a product | `polkadot-app/Modules/MainTabBar/TopBarItemProviding.swift`, `makeTopBarItem(title:)` in `polkadot-app/Modules/SPA/SPAMenuElements.swift` |
 | Top bar of a full-screen Presented product | `polkadot-app/Modules/SPA/SPASimplifiedViewLayout.swift` |
 | SPA tab store and controller pool | `polkadot-app/Modules/Browser/SPABrowserCoordinator.swift`, `polkadot-app/Modules/Browser/Pool/SPAControllerPool.swift` |
@@ -308,7 +310,7 @@ The shared code keeps the release rules, the settles, the haptics, Auto-hide, th
 
 ## Tips
 
-Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, and it shows one popover at a time. The R1 tips point at the center button and the chain rings in the Top bar. The Docklet tips point at the Edge glow. R1 tips need the Docklet shown and laid out, with no tab-root check. The chain status tip also needs the Top bar shown. Docklet tips need the bar tucked. So the two groups are never eligible together.
+Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, and it shows one popover at a time. The R1 tips point at the center button and the Status button in the Top bar. The Docklet tips point at the Edge glow. R1 tips need the Docklet shown and laid out, with no tab-root check. The chain status tip also needs the Top bar shown. Docklet tips need the bar tucked. So the two groups are never eligible together.
 
 `TabBarTips.steps` lists the steps in order. `TabBarTipOrderedSequence` shows the first step whose tip should display.
 
@@ -387,9 +389,9 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 
 ## Top Bar
 
-`TopBarView` sits right under the system status bar on every Tab, Mounted product and Pocket item. It is one view owned by the container, so it stays still while the screens under it change. It does not fold. A screen that shows the system navigation bar has no Top bar, so the two never show together.
+`TopBarView` sits right under the system status bar on every Tab, Mounted product, Pocket item and open chat. It is one view owned by the container, so it stays still while the screens under it change. It does not fold. A screen that shows the system navigation bar has no Top bar, so the two never show together.
 
-**Layout.** The bar is 44 pt tall, with 40 pt controls and 10 pt side margins. The name pill is at the leading end, 8 pt after the Back button when there is one. The chain rings are at the trailing end, as the bar's `accessoryView`. A long name ends in an ellipsis at least 8 pt before the rings, which keep their width.
+**Layout.** The bar is 44 pt tall, with 40 pt controls and 10 pt side margins. The name pill is at the leading end, 8 pt after the Back button when there is one. The Status button is at the trailing end, as the bar's `accessoryView`, and the item's buttons sit before it, 8 pt apart. A long name ends in an ellipsis at least 8 pt before the first of them. The buttons keep their width.
 
 **Which screens have it.** `UIViewController.showsSystemNavigationBar` (`AppNavigationController.swift`) decides. It is false for a screen whose `NavigationBarHiding.hidesNavigationBar` is true, and such a screen has the Top bar. The navigation controller reads the same property to show or hide its own bar. A Mounted product always has the Top bar.
 
@@ -399,27 +401,34 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 - `mountSPA(for:)` puts it on a product. The product reads it through `env(safe-area-inset-top)`.
 - `chromeController` always has it, so an open panel ends below the Top bar. On a screen without the Top bar the panel ends below the system navigation bar, which is about as tall, so the panel's room never changes during a transition.
 
-**Showing and hiding.** `fadeTopBar(in:showing:alongside:)` fades `TopBarBackingView`, the bar with its background, when the next screen differs. It follows the finger during a back swipe. The end of the transition settles the bar for the screen that stays, so a cancelled swipe hides it again. `applyTopBar(for:)` settles it at once for a Tab switch or an unanimated change. A hidden bar takes no touches, VoiceOver skips it, and the chain status tip waits (`TabBarTips.isTopBarShown`).
+**Showing and hiding.** `fadeTopBar(in:showing:alongside:)` fades `TopBarBackingView`, the bar with its background, when only one of the two screens has the bar. It follows the finger during a back swipe. The bar keeps its content while it fades out. The end of the transition settles the bar for the screen that stays, so a cancelled swipe hides it again. `applyTopBar(for:)` settles it at once for a Tab switch or an unanimated change. A hidden bar takes no touches, VoiceOver skips it, and the chain status tip waits (`TabBarTips.isTopBarShown`).
 
-**Content.** `makeTopBarItem(showing:)` describes the bar with a `TopBarItem`: a title, and optionally the logo, a menu and Back.
+**Content.** `makeTopBarItem(showing:)` describes the bar with a `TopBarItem`: a title, and optionally an image (the logo or an avatar), a menu, Back and buttons. A screen above the root of its stack supplies its own item through `TopBarItemProviding`, and calls `onTopBarItemChanged` when the item changes while it is open.
 
 - A Tab shows its name. A tap on it does nothing, and VoiceOver reads it as text.
 - A Mounted product shows the logo and its name. A tap opens its menu, and the pill stays lit while the menu is open.
-- A Pocket item shows Back and its title. Back pops the item with its own close animation, and does nothing while a transition runs. The title is text, as on a Tab. A deeper screen over the item keeps this content under the hidden bar, so the bar returns with it.
+- A Pocket item shows Back and its title. Back pops the item with its own close animation, and does nothing while a transition runs. The title is text, as on a Tab.
+- An open chat shows Back, the avatar and name, then Video and Call when the chat supports them. `ChatViewController` builds the item from the view models its presenter gives it. A tap on the name opens the contact menu. A chat without a menu shows plain text. Until the chat's data loads, only Back shows.
 
-**Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. While the bar is hidden or fades as a whole, the title changes at once. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. With Reduce Motion they fade in place.
+**Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. While the bar is hidden or fades as a whole, the title changes at once. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. With Reduce Motion they fade in place. Buttons fade in place. An avatar that loads under the same name replaces its letter without a fade of the pill.
+
+**Back swipe between two screens with the bar.** The content crossfades under the finger, and the Status button stays still. `beginCrossfade(to:)` lays a second `TopBarContentView` over the current one, `showCrossfadeTarget()` swaps their opacity alongside the transition, and `endCrossfade(isCancelled:)` drops one of them. The outgoing content is never changed, so a cancelled swipe shows it as it was. While a crossfade runs, `bind` does nothing, and the end of the transition binds the screen that stays. A Pocket item is the exception: its title stays until the finger lets go.
+
+The left-edge swipe works on these screens although the system navigation bar is hidden, because `AppNavigationController` clears the delegate of `interactivePopGestureRecognizer`. UIKit's delegate refuses the swipe while the bar is hidden. It still refuses the iOS 26 swipe that starts anywhere on the content (`interactiveContentPopGestureRecognizer`).
 
 **Glass.** Every control is a `TopBarButton` on `TopBarGlassView`, which draws the Docklet's glass in a capsule. A press swells the glass by 3 pt and brightens it. With Reduce Motion it only brightens. The size animates in SwiftUI, because a hosted view draws at a new UIKit size at once.
 
 **Touches.** Only a control takes a touch. Every other touch reaches the content under the bar.
 
-**Rings.** `ChainStatusRingsView` shows one ring per connection row. Each ring's accessibility label is the chain title and its state. The rings have no tap handling. The chain status tip points at them.
+**Status button.** `TopBarStatusButton` draws a `NetworksSummary`, which [Chain Status](chain-status.md#networks-summary) describes. VoiceOver reads "Networks" and any network in trouble. The chain status tip points at the button.
 
-**Background.** `TopBarBackingView` holds the bar and draws the scroll edge effect behind it, or a wash in the host theme before iOS 26. Over a product page on iOS 26 and later it samples the page's colour. The web view takes that colour as its background. Only the rings take the page's light or dark style (`pageStyledView`), because the glass has a fill in the host theme.
+**Networks popover.** A tap on the Status button goes through the presenter to the wireframe, which gets `showNetworks(_:from:)` from `NetworksPopoverPresentable`. The container and the Presented product both use it, and each gives its own button as `StatusButtonOwning`. It is a system popover on iPhone too, with the size of its content, and it scrolls when the content does not fit. The presenter writes each update into a `ConnectionStatusSheetViewModel`, so an open popover stays current. The button stays lit while the popover is on screen.
+
+**Background.** `TopBarBackingView` holds the bar and draws the scroll edge effect behind it, or a wash in the host theme before iOS 26. Over a product page on iOS 26 and later it samples the page's colour. The web view takes that colour as its background. The controls do not follow the page, because their glass has a fill in the host theme.
 
 **Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
 
-**Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView` in its own `TopBarBackingView`. It shows the same logo, name, menu and rings as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
+**Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView` in its own `TopBarBackingView`. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
 
 ## Mounting and Re-tap
 
