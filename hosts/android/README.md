@@ -110,10 +110,10 @@ Then provide the three files/services the build and the app depend on:
    ```
 2. **`app/google-services.json`** from your own Firebase project. Its client list must
    include `APPLICATION_ID` and the `.debug` / `.nightly` / `.safetynet` suffixed ids.
-3. **Firebase Remote Config values.** The app ships no bundled defaults: its chain list,
-   DotNS contract addresses, and backend endpoints all come from Remote Config, so a
-   fresh Firebase project produces an app that cannot connect to anything. The keys and
-   their shapes are listed in [docs/DEPLOYMENT.md §4.1](./docs/DEPLOYMENT.md#41-remote-config-keys).
+3. **Firebase Remote Config values.** The app waits for them on every start. The
+   chains, the backend endpoints and most contract addresses come from the Trinity stack
+   the build ships instead. The keys and their shapes are listed in
+   [docs/DEPLOYMENT.md §4.1](./docs/DEPLOYMENT.md#41-remote-config-keys).
 
 The full variable reference, including the optional overrides, is in
 [docs/DEPLOYMENT.md §5](./docs/DEPLOYMENT.md#5-environment-variables--secrets-reference).
@@ -121,8 +121,8 @@ The full variable reference, including the optional overrides, is in
 Open the project in Android Studio, select the **gp** flavor with a debug build type and an Android 10+ device or emulator, then build and run.
 
 The app talks to Polkadot system chains (People Chain, Asset Hub, Bulletin Chain). Which chains
-and RPC nodes it uses is not hard-coded: the `chains` / `chains_v2` Remote Config keys of your
-Firebase project define the set, so a fork can point the same build at Polkadot, at the
+it lists is not hard-coded: they are the chains of the Trinity stack the build runs. The `chains` /
+`chains_v2` Remote Config keys of your Firebase project say how they look. A fork can point the same build at Polkadot, at the
 [Paseo](https://github.com/paseo-network) testnet, or at its own network.
 
 ### Build and test from the command line
@@ -170,7 +170,7 @@ Polkadot Android is a self-custodial superapp: your keys are created on your pho
 
 ### Centralised dependencies
 
-- **Runtime configuration (Firebase Remote Config).** The chain list and RPC nodes, the identity-backend URL, DotNS and other contract addresses, the IPFS gateway and the on/off-ramp URLs are fetched from Firebase Remote Config. This repository ships no defaults, and the app waits for a successful fetch on every start, so the owner of the Firebase project can change these values without an app update, and the app cannot start without Firebase. Forks point the same build at their own project ([docs/DEPLOYMENT.md §4.1](./docs/DEPLOYMENT.md#41-remote-config-keys)). This is a known trade-off, tracked in [#306](https://github.com/paritytech/polkadot-android-community/issues/306).
+- **Runtime configuration (Firebase Remote Config).** The names, address prefixes and assets of the chains, the dotNS PoP controller and resolver contracts and the funding providers the app offers are fetched from Firebase Remote Config. This repository ships no defaults, and the app waits for a successful fetch on every start, so the owner of the Firebase project can change these values without an app update, and the app cannot start without Firebase. The chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS gateway, the dotNS content resolver and registry, the Coinage instance and the AccountDataStore contract come from the Trinity stack the build ships, which the core keeps current from the stack's published descriptor; the app picks up a newer copy's values at its next launch. Forks point the same build at their own project ([docs/DEPLOYMENT.md §4.1](./docs/DEPLOYMENT.md#41-remote-config-keys)). This is a known trade-off, tracked in [#306](https://github.com/paritytech/polkadot-android-community/issues/306).
 
 ### Under the hood
 

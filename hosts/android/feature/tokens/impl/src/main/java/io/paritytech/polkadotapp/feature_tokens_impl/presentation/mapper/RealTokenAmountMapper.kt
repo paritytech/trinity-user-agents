@@ -10,7 +10,7 @@ import javax.inject.Inject
 
 class RealTokenAmountMapper @Inject constructor() : TokenAmountMapper {
     companion object {
-        private val DIGITAL_DOLLAR_TICKERS = listOf("pUSD", "HOLLAR", "dUSD")
+        private val DIGITAL_DOLLAR_TICKERS = listOf("pUSD", "HOLLAR", "dUSD", "dotUSD")
     }
 
     override fun mapFrom(source: ChainAssetWithAmount): TokenAmountModel {

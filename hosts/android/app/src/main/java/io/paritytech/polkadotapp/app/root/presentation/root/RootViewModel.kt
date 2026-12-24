@@ -40,6 +40,7 @@ import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallati
 import io.paritytech.polkadotapp.feature_device_sync_api.domain.transfer.DeviceTransferRequestListener
 import io.paritytech.polkadotapp.feature_device_sync_api.presentation.DeviceTransferRequestPayload
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.ExploreProductsService
+import io.paritytech.polkadotapp.feature_products_impl.presentation.stackNotice.StackNotices
 import io.paritytech.polkadotapp.feature_products_impl.presentation.workerCrash.WorkerCrashNotifier
 import io.paritytech.polkadotapp.feature_splash_api.presentation.SplashPassedObserver
 import io.paritytech.polkadotapp.feature_sso_impl.domain.SsoService
@@ -59,6 +60,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import timber.log.Timber
+import uniffi.truapi.StackNotice
 import javax.inject.Inject
 
 @HiltViewModel
@@ -80,6 +82,7 @@ class RootViewModel @Inject constructor(
     private val chatBotStateController: ChatBotStateController,
     private val mediaShareHandler: MediaShareHandler,
     private val workerCrashNotifier: WorkerCrashNotifier,
+    private val stackNotices: StackNotices,
     private val appUpdatePromptService: AppUpdatePromptService,
     navigationHolder: NavigationHolder,
     appThemeSelector: AppThemeSelector,
@@ -119,6 +122,8 @@ class RootViewModel @Inject constructor(
     ) { pending, onboarded, dismissed ->
         pending && onboarded && !dismissed
     }.stateInBackground(initialValue = false)
+
+    override val stackNotice = stackNotices.shown
 
     override val appUpdatePrompt = appUpdatePromptService.observe()
         .stateInBackground(initialValue = AppUpdatePrompt.None)
@@ -222,6 +227,10 @@ class RootViewModel @Inject constructor(
 
     override fun dismissPaymentsSetupNotice() {
         paymentsSetupNoticeDismissed.value = true
+    }
+
+    override fun closeStackNotice(notice: StackNotice) {
+        stackNotices.close(notice)
     }
 
     override fun onAppUpdateLaterClick() {

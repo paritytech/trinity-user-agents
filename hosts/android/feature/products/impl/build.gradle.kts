@@ -51,6 +51,7 @@ dependencies {
     testImplementation(project(":test-shared"))
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockk)
+    testImplementation(libs.squareup.okhttp3.mockwebserver)
 
 
     androidTestImplementation(libs.junit)
