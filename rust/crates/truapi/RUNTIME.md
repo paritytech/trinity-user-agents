@@ -756,10 +756,11 @@ whose own stack has no pointer refuses any handshake that names a stack. See
 The phone decides which stack paired hosts run, so the pairing host is the one
 that switches. When the ids differ, the refusal gives the name and link of the
 signing host's stack. Opening that link on the pairing host fixes the mismatch
-when the pairing host's build ships that stack or can import it. No build
-imports a stack that names a reserved value, such as the `dot` TLD (see
-[Running an imported stack](#running-an-imported-stack)), so the pairing host
-needs a build that ships such a stack.
+when the pairing host's build ships that stack or can import it. App and browser
+builds never import a stack that names a reserved value, such as the `dot` TLD
+(see [Running an imported stack](#running-an-imported-stack)), so they open such
+a stack only if they ship it. A CLI pairing host opens a fork of Polkadot with
+`--allow-reserved-values`.
 
 A signed stack's link without its key helps less. The signing host then names
 the stack by its URL, and a build that ships the stack names it by its key, so
@@ -790,7 +791,8 @@ is called with afterwards.
 Two steps around those calls are the host's. The answer is signed by this
 host's own SSO statement identity, so the `WalletSso` target has to be
 allocated before `establish_pairing` runs, and the peer's device statement
-account has to be tracked alongside it for the peer to author into the session:
+account has to be tracked and allocated too, for the peer to author into the
+session:
 `parse_pairing_deeplink` reads that account out of the deeplink, and a pairing
 that then fails untracks it again unless the device was already paired. The
 core prompts for nothing on the way, so that prompt is the host's, and the same

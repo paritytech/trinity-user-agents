@@ -1642,9 +1642,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * Two renewal targets come first. This host's `WalletSso` target has to be
      * allocated, or the answer never reaches the Statement Store. The peer's
      * device statement account, which `parsePairingDeeplink` reads, has to be
-     * tracked, so the peer can write its own session statements. Before
-     * tracking it, call `Stack.checkPairingDeeplink` to refuse a peer on
-     * another stack. If the pairing fails after that, untrack the account
+     * tracked and allocated, so the peer can write its own session statements.
+     * Before tracking it, call `Stack.checkPairingDeeplink` to refuse a peer
+     * on another stack. If the pairing fails after that, untrack the account
      * unless the device was already paired.
      *
      * A device that pairs here reaches [HostBridge.devicePaired]. Persist that
