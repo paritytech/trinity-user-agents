@@ -690,17 +690,15 @@ impl StackSource {
 			.or_else(|| self.reader.refresh(self.rules.pointer(), now_unix_seconds))
 	}
 
-	/// Takes the answer to a fetch, or why the fetch failed, and returns the
-	/// record to store when it changed. Store it, then call
-	/// [`Self::record_stored`], or [`Self::record_not_stored`] when the store
-	/// failed. Until then [`Self::status`] shows the status from before this
-	/// fetch. The record goes back to [`Self::load`] as `stored`.
+	/// Takes a fetch's answer and returns the record to store, if it changed.
 	///
-	/// A copy the core cannot run, or that changes a pinned field, is refused
-	/// and not stored. So is one that lacks a service the host needs, when the
-	/// source is `Self::requiring_host_services`. After a refused or failed
-	/// fetch the record holds the copy the core already had, without its
-	/// `ETag`.
+	/// Call [`Self::record_stored`] or [`Self::record_not_stored`] once the
+	/// store is done. Until then [`Self::status`] is from before this fetch.
+	///
+	/// Refuses a copy the core cannot run, that changes a pinned field or that
+	/// lacks a service `Self::requiring_host_services` asks for. After a
+	/// refused or failed fetch the record is the copy the core already had,
+	/// without its `ETag`.
 	#[must_use = "the record is the copy the next start reads"]
 	pub fn fetched(
 		&mut self,
