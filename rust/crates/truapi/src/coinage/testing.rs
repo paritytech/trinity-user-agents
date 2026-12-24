@@ -1,6 +1,5 @@
 //! Fixtures shared by the coinage layer's tests.
 
-use core::time::Duration;
 use std::{collections::HashMap, sync::Arc};
 
 use futures::executor::block_on;
@@ -8,8 +7,8 @@ use parity_scale_codec::Decode;
 use subxt::{Metadata, utils::H256};
 
 use super::{
-	ChainConfig, ChainParams,
-	ledger::{self, BlockRef, Facts, Read, Subject},
+	ChainConfig, ChainParams, PrivacyPolicy,
+	ledger::{self, BlockRef, Facts, Read, Subject, UnloadAllowance, record_first_start},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
 	registration::{Admission, RegisterError, Rows, coinage_domain, register, registry_domain},
@@ -20,7 +19,9 @@ use crate::{
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
 		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
-	store::{Db, DbError},
+	installation::{InstallationId, load_or_create_installation_id},
+	runtime::personhood::PersonhoodCollection,
+	store::{Db, DbError, open_memory_core_db},
 };
 
 /// Metadata of the Paseo Next People chain, which runs the coinage pallet.
@@ -35,22 +36,10 @@ pub fn people_metadata() -> Metadata {
 	Metadata::try_from(prefixed).expect("the People fixture is subxt metadata")
 }
 
-/// A configuration with the shipped values for the Paseo Next People chain.
+/// The shipped configuration of a test network, such as Paseo Next.
 pub fn chain_config() -> ChainConfig {
-	ChainConfig {
-		instance: 0,
-		extension_version: 0,
-		ring_lifetime: Duration::from_secs(90 * 24 * 3600),
-		ring_page_size: 255,
-		token_grace: Duration::from_secs(3600),
-		external_minimum_balance: 1,
-		block_time: Duration::from_secs(6),
-		rescue_margin: Duration::from_secs(7 * 24 * 3600),
-		reserve_share: 20,
-		fallback_age_cutoff: 14,
-		longest_window: 64,
-		max_claim_window: 256,
-	}
+	let test_network = H256::zero();
+	ChainConfig::shipped(0, test_network)
 }
 
 /// The record of the instance [`chain_config`] names.
@@ -58,11 +47,38 @@ pub fn instance_record() -> InstanceRecord {
 	InstanceRecord { asset_unit: 10_000 }
 }
 
+/// The extension pipeline of the People fixture that carries the coinage
+/// origins, as a host maps it.
+pub const PEOPLE_EXTENSION_VERSION: Option<u8> = Some(0);
+
 /// Parameters validated from the People fixture with [`chain_config`] and a
 /// maximum coin age of 16.
 pub fn chain_params() -> ChainParams {
-	validate(&people_metadata(), Some(&instance_record()), Some(16), chain_config())
-		.expect("the People fixture serves the layer")
+	validate(
+		&people_metadata(),
+		Some(&instance_record()),
+		Some(16),
+		PEOPLE_EXTENSION_VERSION,
+		chain_config(),
+	)
+	.expect("the People fixture serves the layer")
+}
+
+/// The installation that [`started_store`] allocates under.
+pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
+
+/// A store that names [`INSTALLATION`] and on which the layer has started with
+/// `policy`, at time 0.
+pub fn started_store(policy: PrivacyPolicy) -> Db {
+	let db = open_memory_core_db();
+	let started = db.write(move |tx| {
+		load_or_create_installation_id(tx, INSTALLATION)?;
+		record_first_start(tx, &policy, None, 0)
+	});
+	block_on(started)
+		.expect("the store is writable")
+		.expect("there is no backup to decode");
+	db
 }
 
 /// A durability engine over `db` that serves both coinage domains and never
@@ -89,19 +105,29 @@ impl SubmissionPolicy for NeverBuilds {
 	}
 }
 
-/// Registers one record per entry of `rows` under `operation`, writing C1's
-/// rows in the registration callback, and returns their identities.
+/// Registers one record per entry of `rows` under `operation`, with empty policy
+/// parameters, and returns their identities.
 pub fn register_rows(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
 	admission: Admission,
 	rows: Vec<Rows>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
-	let count = rows.len();
+	let records = rows.into_iter().map(|rows| (rows, PolicyParams(Vec::new()))).collect();
+	register_records(engine, operation, admission, records)
+}
+
+/// Registers one record per entry of `records` under `operation`, writing C1's
+/// rows in the registration callback, and returns their identities.
+pub fn register_records(
+	engine: &Arc<DurableTxEngine>,
+	operation: &OpKey,
+	admission: Admission,
+	records: Vec<(Rows, PolicyParams)>,
+) -> Result<Vec<DurableTxId>, RegisterError> {
+	let (rows, params): (Vec<Rows>, Vec<PolicyParams>) = records.into_iter().unzip();
 	let request = DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
-		Ok(core::iter::repeat_with(|| DeferredSubmission::independent(PolicyParams(Vec::new())))
-			.take(count)
-			.collect())
+		Ok(params.into_iter().map(DeferredSubmission::independent).collect())
 	});
 	let operation = operation.clone();
 	let registered = block_on(engine.execute_with(request, move |tx, ids| {
@@ -137,12 +163,15 @@ pub fn set_status(db: &Db, record: DurableTxId, status: &'static str, failure: O
 	.expect("the status is written");
 }
 
-/// Stores `allowance` as the free unload tokens of one period, read at
-/// block 1, as a wallet whose chain has been observed holds it.
-pub fn observe_allowance(tx: &rusqlite::Transaction<'_>, allowance: u32) -> Result<(), DbError> {
-	let facts = Facts {
-		at: BlockRef { number: 1, hash: [1; 32] },
-		reads: vec![(Subject::UnloadAllowance, Read::UnloadAllowance(allowance))],
-	};
-	ledger::observe(tx, &facts, 0, 255)
+/// Stores `tokens` as the free unload tokens of one period, read at block 1,
+/// as the wallet of a member of People holds it once its chain was observed.
+pub fn observe_allowance(tx: &rusqlite::Transaction<'_>, tokens: u32) -> Result<(), DbError> {
+	let allowance = UnloadAllowance { collection: PersonhoodCollection::People, tokens };
+	let read = (Subject::UnloadAllowance, Read::UnloadAllowance(allowance));
+	ledger::observe(tx, &facts_at_block_one(vec![read]), 0, 255)
+}
+
+/// `reads` as made at the best block 1 while the genesis block is finalized.
+pub fn facts_at_block_one(reads: Vec<(Subject, Read)>) -> Facts {
+	Facts { at: BlockRef { number: 1, hash: [1; 32] }, finalized: 0, reads }
 }

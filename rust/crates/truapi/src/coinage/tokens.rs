@@ -7,7 +7,7 @@
 
 use super::{
 	ChainParams, Snapshot,
-	ledger::{Read, Subject, TokenId},
+	ledger::{Read, Subject, TokenId, UnloadAllowance},
 };
 use crate::durable::{DurableTxFailureKind, DurableTxStatus};
 
@@ -30,7 +30,7 @@ pub struct Supply {
 	pub period: u32,
 	/// The tokens of a period, as F1 last read them for the user's
 	/// collection; none before the first read.
-	pub allowance: Option<u32>,
+	pub allowance: Option<UnloadAllowance>,
 	/// The free tokens below which recycling the policy asks for stops
 	/// (invariant 2).
 	pub reserve: u32,
@@ -43,7 +43,7 @@ pub struct Supply {
 impl Supply {
 	/// The slots that are not applied and not held, lowest first.
 	pub fn free(&self) -> impl Iterator<Item = u32> + '_ {
-		(0..self.allowance.unwrap_or(0)).filter(|slot| {
+		(0..slot_count(self.allowance)).filter(|slot| {
 			let index = *slot as usize;
 			self.states[index] == TokenState::NotApplied && !self.held[index]
 		})
@@ -79,13 +79,27 @@ pub fn token_state(token: TokenId, view: &Snapshot) -> TokenState {
 	if every_failed_unsent { TokenState::NotApplied } else { TokenState::Unknown }
 }
 
+/// How many slots a period has; none before the allowance was read.
+fn slot_count(allowance: Option<UnloadAllowance>) -> u32 {
+	allowance.map_or(0, |allowance| allowance.tokens)
+}
+
+/// Every token identity that `allowance` gives in `period`, by slot.
+fn tokens_of_period(allowance: UnloadAllowance, period: u32) -> impl Iterator<Item = TokenId> {
+	let UnloadAllowance { collection, tokens } = allowance;
+	(0..tokens).map(move |slot| TokenId { collection, period, slot })
+}
+
 /// The supply of the period that contains `now`.
 pub fn supply(now: u64, view: &Snapshot, params: &ChainParams) -> Supply {
 	let period = period_of(now, params);
 	let allowance = view.unload_allowance();
-	let slots = allowance.unwrap_or(0);
+	let slots = slot_count(allowance);
 	let reserve = slots * u32::from(params.config().reserve_share) / 100;
-	let tokens: Vec<TokenId> = (0..slots).map(|slot| TokenId { period, slot }).collect();
+	let tokens: Vec<TokenId> = allowance
+		.iter()
+		.flat_map(|allowance| tokens_of_period(*allowance, period))
+		.collect();
 	let states = tokens.iter().map(|token| token_state(*token, view)).collect();
 	let held = tokens
 		.iter()
@@ -102,8 +116,14 @@ pub fn supply(now: u64, view: &Snapshot, params: &ChainParams) -> Supply {
 /// none when the supply is short: a plan short of even one token is refused
 /// whole (invariant 1).
 pub fn resolve(needed: u32, supply: &Supply) -> Option<Vec<TokenId>> {
-	let tokens: Vec<TokenId> =
-		supply.free().take(needed as usize).map(|slot| TokenId { period: supply.period, slot }).collect();
+	let Some(UnloadAllowance { collection, .. }) = supply.allowance else {
+		return (needed == 0).then(Vec::new);
+	};
+	let tokens: Vec<TokenId> = supply
+		.free()
+		.take(needed as usize)
+		.map(|slot| TokenId { collection, period: supply.period, slot })
+		.collect();
 	(tokens.len() == needed as usize).then_some(tokens)
 }
 

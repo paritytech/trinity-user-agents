@@ -5,45 +5,40 @@ use super::*;
 use crate::{
 	coinage::{
 		PrivacyPolicy,
-		ledger::{AssetKind, BlockRef, CoinOnChain, EntryOnChain, Facts, allocate, create_purse, mint_installation, observe, snapshot},
+		ledger::{AssetKind, CoinOnChain, EntryOnChain, allocate, create_purse, observe, snapshot},
 		operation::OpKey,
 		registration::{Admission, Rows},
-		testing::{chain_params, observe_allowance, register_rows, set_status, unbuilt_engine},
+		testing::{
+			chain_params, facts_at_block_one, observe_allowance, register_rows, set_status,
+			started_store, unbuilt_engine,
+		},
 	},
-	installation::InstallationId,
-	store::{Db, open_memory_core_db},
+	store::Db,
 };
 
 const NOW: u64 = 1_000_000;
 
 fn wallet() -> Db {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, InstallationId([9; 32]), &PrivacyPolicy::fastest(), None, 0)?.unwrap();
-		observe_allowance(tx, 20)?;
-		Ok(())
-	}))
-	.unwrap();
+	let db = started_store(PrivacyPolicy::fastest());
+	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
 	db
 }
 
 fn holding(db: &Db, purse: PurseId, kind: AssetKind, exponent: u8, read: Read) -> Asset {
 	let outputs = [Exponent::new(exponent).unwrap()];
 	let asset = block_on(db.write(move |tx| allocate(tx, purse, kind, &outputs))).unwrap()[0];
-	let facts = Facts { at: BlockRef { number: 1, hash: [1; 32] }, reads: vec![(Subject::Asset(asset), read)] };
+	let facts = facts_at_block_one(vec![(Subject::Asset(asset), read)]);
 	block_on(db.write(move |tx| observe(tx, &facts, NOW - 100, 255))).unwrap();
 	asset
 }
 
 fn coin(exponent: u8, age: u32, locked_until: Option<u64>) -> Read {
-	Read::Coin {
-		now: Some(CoinOnChain { exponent: Exponent::new(exponent).unwrap(), age, locked_until }),
-		emptied_by: None,
-	}
+	let exponent = Exponent::new(exponent).unwrap();
+	Read::Coin(CoinRead::Present(CoinOnChain { exponent, age, locked_until }))
 }
 
 fn entry(ring: u32) -> Read {
-	Read::Entry(Some(EntryOnChain {
+	Read::Entry(EntryRead::Included(EntryOnChain {
 		ring,
 		revision: 1,
 		page: 0,
@@ -113,7 +108,9 @@ fn fungibility_is_the_share_of_a_ring_that_unloads_have_not_spent() {
 
 fn entry_unloaded(ring: u32, unloaded: Option<u32>) -> Read {
 	match entry(ring) {
-		Read::Entry(Some(on_chain)) => Read::Entry(Some(EntryOnChain { unloaded, ..on_chain })),
+		Read::Entry(EntryRead::Included(on_chain)) => {
+			Read::Entry(EntryRead::Included(EntryOnChain { unloaded, ..on_chain }))
+		},
 		other => other,
 	}
 }
@@ -131,7 +128,7 @@ fn holdings_carry_a_row_per_counted_holding_with_what_the_card_draws() {
 	let left = holding(&db, PurseId::MAIN, AssetKind::Entry, 5, entry_unloaded(0, Some(5)));
 	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Coin, 5, coin(5, 1, None));
 	let engine = unbuilt_engine(db.clone());
-	let rows = Rows { inputs: vec![left], outputs: vec![unloaded], tokens: Vec::new() };
+	let rows = Rows { inputs: vec![left], outputs: vec![unloaded] };
 	let unload = register_rows(&engine, &OpKey::own([1; 32]), Admission::Ordinary, vec![rows]).unwrap()[0];
 	set_status(&db, unload, "FINALIZED_SUCCESS", None);
 

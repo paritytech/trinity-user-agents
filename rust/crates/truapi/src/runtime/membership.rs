@@ -5,6 +5,8 @@
 //! commits to a [`RingVrfSigner`]'s key, through [`MembersStorage`], and the
 //! signer proves in the resulting [`RingSnapshot`].
 
+#[cfg(not(target_arch = "wasm32"))]
+mod member_inclusion;
 mod members_entries;
 mod members_storage;
 mod membership_prover;
@@ -20,6 +22,8 @@ pub use testing::{
 };
 
 pub use crate::runtime::vrf::RingVrfPublicKey;
+#[cfg(not(target_arch = "wasm32"))]
+pub use member_inclusion::{MemberInclusion, RingState};
 pub use members_storage::{MembersReadError, MembersStorage};
 pub use membership_prover::{
 	MembershipProofError, MembershipProver, RingSelector, RingVrfMembershipProof,

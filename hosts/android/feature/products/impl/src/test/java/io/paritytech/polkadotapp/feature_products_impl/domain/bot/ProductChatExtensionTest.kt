@@ -22,6 +22,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParamet
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenders
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
@@ -30,7 +31,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWork
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RecordingWorker
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
+import io.paritytech.polkadotapp.test_shared.TestCoroutineDispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -73,8 +76,15 @@ class ProductChatExtensionTest {
             messagingAtClaim = surface.chatSlot.tryUse().getOrThrow()
             worker
         }
-        return ProductBotFactory(mockk<Context>(relaxed = true), workerFactory, chatSurfaces, mockk(), mockk(), footerStorage)
-            .create(product, origin)
+        return ProductBotFactory(
+            mockk<Context>(relaxed = true),
+            workerFactory,
+            chatSurfaces,
+            mockk(),
+            mockk(),
+            footerStorage,
+            ProductMessageRenders(TestCoroutineDispatchers(Dispatchers.Unconfined), emptySet()),
+        ).create(product, origin)
     }
 
     private fun chatExtensionContext(

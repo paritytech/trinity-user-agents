@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	classification::{Selectability, classify},
-	ledger::{EntryOnChain, Read, Subject},
+	ledger::{CoinRead, EntryOnChain, EntryRead, Read, Subject},
 	tokens::supply,
 };
 
@@ -120,12 +120,12 @@ pub fn holdings(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams)
 			}
 			let observed = view.observation(&Subject::Asset(record.asset)).and_then(|observation| observation.value.as_ref());
 			let age = match observed {
-				Some(Read::Coin { now: Some(coin), .. }) => Some(coin.age),
+				Some(Read::Coin(CoinRead::Present(coin))) => Some(coin.age),
 				_ => None,
 			};
 			let source = unloaded_from(view, &record.asset);
 			let ring = match (record.asset, observed) {
-				(Asset::Entry { .. }, Some(Read::Entry(Some(entry)))) => Some(*entry),
+				(Asset::Entry { .. }, Some(Read::Entry(EntryRead::Included(entry)))) => Some(*entry),
 				(Asset::Coin { .. }, _) => source,
 				_ => None,
 			};
@@ -148,7 +148,7 @@ fn unloaded_from(view: &Snapshot, coin: &Asset) -> Option<EntryOnChain> {
 	let creator = view.registrations().creator(coin)?;
 	let entry = creator.rows.inputs.iter().find(|input| matches!(input, Asset::Entry { .. }))?;
 	match view.observation(&Subject::Asset(*entry))?.value.as_ref()? {
-		Read::Entry(Some(entry)) => Some(*entry),
+		Read::Entry(EntryRead::Included(entry)) => Some(*entry),
 		_ => None,
 	}
 }
@@ -169,7 +169,7 @@ fn fungibility(capacity: u32, included: u32, unloaded: u32) -> u8 {
 /// The ring and revision an entry was last observed in.
 fn ring_of(view: &Snapshot, asset: &Asset) -> Option<(u32, u32)> {
 	match view.observation(&Subject::Asset(*asset))?.value.as_ref()? {
-		Read::Entry(Some(entry)) => Some((entry.ring, entry.revision)),
+		Read::Entry(EntryRead::Included(entry)) => Some((entry.ring, entry.revision)),
 		_ => None,
 	}
 }

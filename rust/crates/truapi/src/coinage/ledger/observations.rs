@@ -1,0 +1,334 @@
+//! What the chain last showed for each asset and each unload token, and how a
+//! new read changes it (B2 `observe`).
+
+use std::collections::HashMap;
+
+use parity_scale_codec::{Decode, Encode};
+use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
+
+use super::{
+	Asset, BlockRef,
+	queries::{decode, decode_optional, read_setting, rows, write_setting},
+};
+use crate::{coinage::Exponent, runtime::personhood::PersonhoodCollection, store::DbError};
+
+/// The setting that holds the number of the highest finalized block seen.
+const HIGHEST_FINALIZED: &str = "highest_finalized";
+
+/// One unload-token identity: a slot of the allowance that a personhood
+/// collection has in a period (D1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct TokenId {
+	/// The collection whose key signs for the token.
+	pub collection: PersonhoodCollection,
+	/// The period.
+	pub period: u32,
+	/// The slot, that is the counter value, within the period.
+	pub slot: u32,
+}
+
+/// The free unload tokens that a personhood collection gives its members in
+/// one period (D1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct UnloadAllowance {
+	/// The collection the user is a member of.
+	pub collection: PersonhoodCollection,
+	/// How many tokens a period has.
+	pub tokens: u32,
+}
+
+/// What F1 read, all at one block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+	/// The best block every read was made at.
+	pub at: BlockRef,
+	/// The number of the finalized block at the time of the reads.
+	pub finalized: u32,
+	/// The reads.
+	pub reads: Vec<(Subject, Read)>,
+}
+
+/// What a read is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub enum Subject {
+	/// A coin or an entry.
+	Asset(Asset),
+	/// An unload-token identity.
+	Token(TokenId),
+	/// The free unload tokens the user's collection may spend in one period.
+	UnloadAllowance,
+}
+
+/// The outcome of one read.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Read {
+	/// The read did not return (invariant 6).
+	Failed,
+	/// A coin's account.
+	Coin(CoinRead),
+	/// An entry's key among the recycler's members.
+	Entry(EntryRead),
+	/// Whether the chain records the token as consumed.
+	Token {
+		/// It does.
+		consumed: bool,
+	},
+	/// The free unload tokens of one period.
+	UnloadAllowance(UnloadAllowance),
+}
+
+impl Read {
+	/// Whether the chain shows the asset itself: a coin of this layer's
+	/// instance, or an entry's key wherever it stands.
+	fn shows_asset(&self) -> bool {
+		match self {
+			Self::Coin(coin) => matches!(coin, CoinRead::Present(_)),
+			Self::Entry(entry) => !matches!(entry, EntryRead::Absent),
+			Self::Failed | Self::Token { .. } | Self::UnloadAllowance(_) => false,
+		}
+	}
+
+	/// Whether this is an entry whose key its ring's root includes.
+	fn shows_included_key(&self, page_size: u32) -> bool {
+		matches!(self, Self::Entry(EntryRead::Included(entry)) if entry.key_included(page_size))
+	}
+}
+
+/// What a coin's account holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum CoinRead {
+	/// No coin.
+	Absent,
+	/// The coin.
+	Present(CoinOnChain),
+	/// A coin of another coinage instance, which this layer cannot use.
+	OtherInstance,
+}
+
+/// Where an entry's key stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum EntryRead {
+	/// It is no member.
+	Absent,
+	/// It waits to be put into a ring.
+	Onboarding,
+	/// It is suspended from its ring.
+	Suspended,
+	/// It is in a ring, and the chain marks its alias as unloaded.
+	Unloaded,
+	/// It is in a ring, and its alias is not unloaded.
+	Included(EntryOnChain),
+}
+
+/// A coin as the chain shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct CoinOnChain {
+	/// Its exponent.
+	pub exponent: Exponent,
+	/// Its age.
+	pub age: u32,
+	/// When its lock after a failed dispatch ends, in Unix seconds.
+	pub locked_until: Option<u64>,
+}
+
+/// An entry's place in its ring, as the chain shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct EntryOnChain {
+	/// The ring's index.
+	pub ring: u32,
+	/// The ring's current revision.
+	pub revision: u32,
+	/// The page of the ring the entry's key is on.
+	pub page: u32,
+	/// The key's position within that page.
+	pub position: u32,
+	/// How many members the ring has.
+	pub members: u32,
+	/// How many members the ring's root includes.
+	pub included: u32,
+	/// Whether the ring accepts no more members.
+	pub closed: bool,
+	/// When the ring expires, in Unix seconds, once it is closed.
+	pub expires_at: Option<u64>,
+	/// When the entry's alias lock ends, in Unix seconds.
+	pub locked_until: Option<u64>,
+	/// How many aliases an unload has marked in the ring; none when the
+	/// runtime keeps no such count, or the read failed.
+	pub unloaded: Option<u32>,
+}
+
+impl EntryOnChain {
+	/// Whether the ring's root includes the entry's key: the included count
+	/// passes the key's place in the whole ring, not just in its page
+	/// (B1 invariant 4).
+	pub fn key_included(&self, page_size: u32) -> bool {
+		let place = u64::from(self.page) * u64::from(page_size) + u64::from(self.position);
+		u64::from(self.included) > place
+	}
+}
+
+/// Whether the chain has reported on a subject: B1's third axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Observed {
+	/// It never has.
+	Never,
+	/// It last reported at this block.
+	At(BlockRef),
+	/// Reads have failed since it last reported, at this block.
+	FailedSince(BlockRef),
+}
+
+/// What the ledger stores about a subject's chain state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observation {
+	/// Whether, and when, the chain reported.
+	pub observed: Observed,
+	/// The last value the chain reported; never a failed read.
+	pub value: Option<Read>,
+	/// For an entry, when its key was first seen included in its ring's
+	/// root, in Unix seconds.
+	pub included_at: Option<u64>,
+	/// The best block that first showed the asset; none for a token or the
+	/// allowance.
+	pub first_seen: Option<FirstSeen>,
+}
+
+/// The best block that first showed an asset. A reorganisation can drop that
+/// block later, and the record stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct FirstSeen {
+	/// The block's number.
+	pub block: u32,
+	/// When it was read, in Unix seconds.
+	pub at: u64,
+}
+
+impl Observation {
+	/// The observation of a subject the chain has not reported on.
+	fn unobserved() -> Self {
+		Self { observed: Observed::Never, value: None, included_at: None, first_seen: None }
+	}
+
+	/// This observation after `read` was made at `block`.
+	fn with_read(self, read: &Read, block: BlockRef, now: u64, page_size: u32) -> Self {
+		if *read == Read::Failed {
+			return self.with_failed_read();
+		}
+		Self {
+			observed: Observed::At(block),
+			value: Some(read.clone()),
+			included_at: self.included_at.or(read.shows_included_key(page_size).then_some(now)),
+			first_seen: self
+				.first_seen
+				.or(read.shows_asset().then_some(FirstSeen { block: block.number, at: now })),
+		}
+	}
+
+	/// This observation after a read failed: the stored value stays.
+	fn with_failed_read(self) -> Self {
+		let observed = match self.observed {
+			Observed::Never => Observed::Never,
+			Observed::At(block) | Observed::FailedSince(block) => Observed::FailedSince(block),
+		};
+		Self { observed, ..self }
+	}
+}
+
+/// Stores what F1 read at `facts.at`, a best block.
+///
+/// The last value read replaces the stored one, also when its block is lower,
+/// because a reorganisation can lead to a shorter chain. A read that failed
+/// leaves the stored value and marks the subject *read failed since* its
+/// block. All reads count as failed when their block is below the highest
+/// finalized block seen so far: no reorganisation goes below that one, so the
+/// node that answered is behind (invariant 6).
+pub fn observe(
+	tx: &Transaction<'_>,
+	facts: &Facts,
+	now: u64,
+	page_size: u32,
+) -> Result<(), DbError> {
+	let highest_finalized = read_setting(tx, HIGHEST_FINALIZED)?
+		.map_or(facts.finalized, |stored: u32| stored.max(facts.finalized));
+	write_setting(tx, HIGHEST_FINALIZED, &highest_finalized)?;
+	let is_node_behind = facts.at.number < highest_finalized;
+	for (subject, read) in &facts.reads {
+		let stored = read_observation(tx, subject)?;
+		let observation = if is_node_behind {
+			stored.with_failed_read()
+		} else {
+			stored.with_read(read, facts.at, now, page_size)
+		};
+		write_observation(tx, subject, &observation)?;
+	}
+	Ok(())
+}
+
+/// Stores `read`, made at `block`, as the first observation of `asset`.
+pub fn record_first_read(
+	tx: &Transaction<'_>,
+	asset: Asset,
+	read: &Read,
+	block: BlockRef,
+	now: u64,
+	page_size: u32,
+) -> Result<(), DbError> {
+	let observation = Observation::unobserved().with_read(read, block, now, page_size);
+	write_observation(tx, &Subject::Asset(asset), &observation)
+}
+
+/// Every stored observation.
+pub fn all_observations(conn: &Connection) -> Result<HashMap<Subject, Observation>, DbError> {
+	let stored = rows(
+		conn,
+		"SELECT subject, observed, value, included_at, first_seen FROM coinage_observation",
+		|row| Ok((decode::<Subject>(row, 0)?, observation_columns(row, 1)?)),
+	)?;
+	Ok(stored.into_iter().collect())
+}
+
+fn read_observation(conn: &Connection, subject: &Subject) -> Result<Observation, DbError> {
+	let stored = conn
+		.query_row(
+			"SELECT observed, value, included_at, first_seen
+			 FROM coinage_observation WHERE subject = :subject",
+			named_params! { ":subject": subject.encode() },
+			|row| observation_columns(row, 0),
+		)
+		.optional()?;
+	Ok(stored.unwrap_or_else(Observation::unobserved))
+}
+
+/// Stores `observation` in place of the one stored for `subject`.
+fn write_observation(
+	tx: &Transaction<'_>,
+	subject: &Subject,
+	observation: &Observation,
+) -> Result<(), DbError> {
+	tx.execute(
+		"INSERT INTO coinage_observation (subject, observed, value, included_at, first_seen)
+		 VALUES (:subject, :observed, :value, :included_at, :first_seen)
+		 ON CONFLICT (subject) DO UPDATE SET
+		 observed = excluded.observed, value = excluded.value,
+		 included_at = excluded.included_at, first_seen = excluded.first_seen",
+		named_params! {
+			":subject": subject.encode(),
+			":observed": observation.observed.encode(),
+			":value": observation.value.as_ref().map(Encode::encode),
+			":included_at": observation.included_at.map(|at| at as i64),
+			":first_seen": observation.first_seen.map(|first| first.encode()),
+		},
+	)?;
+	Ok(())
+}
+
+/// The observation in the columns `observed, value, included_at, first_seen`
+/// of `row`, starting at `first`.
+fn observation_columns(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Observation> {
+	Ok(Observation {
+		observed: decode(row, first)?,
+		value: decode_optional(row, first + 1)?,
+		included_at: row.get::<_, Option<i64>>(first + 2)?.map(|at| at as u64),
+		first_seen: decode_optional(row, first + 3)?,
+	})
+}

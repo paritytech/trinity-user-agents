@@ -77,6 +77,8 @@ private extension ReportedIssue {
 
 private extension TrUAPIBundledStackServicesTests {
     static let services = StackServices(
+        chains: [],
+        hopNodes: [],
         dub: "https://dub.example/",
         turn: "https://turn.example/",
         ipfsGateway: "https://ipfs.example/ipfs/",

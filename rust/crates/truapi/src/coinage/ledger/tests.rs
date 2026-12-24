@@ -1,9 +1,17 @@
 use futures::executor::block_on;
 
 use super::*;
-use crate::store::{Db, open_memory_core_db};
+use crate::{
+	coinage::{
+		CoinSecret, PrivacyPreset, PrivacyThresholds,
+		testing::{INSTALLATION, started_store},
+	},
+	installation::load_or_create_installation_id,
+	runtime::personhood::PersonhoodCollection,
+	store::{Db, open_memory_core_db},
+};
 
-const INSTALLATION: InstallationId = InstallationId([9; 32]);
+const PAGE_SIZE: u32 = 255;
 
 fn exponent(raw: u8) -> Exponent {
 	Exponent::new(raw).unwrap()
@@ -13,19 +21,66 @@ fn block(number: u32) -> BlockRef {
 	BlockRef { number, hash: [number as u8; 32] }
 }
 
-/// A database with a minted installation and the balanced policy.
-fn ledger() -> Db {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, INSTALLATION, &PrivacyPolicy::balanced(), None, 0)?.unwrap();
-		Ok(())
+/// A read that shows a coin of denomination `raw`.
+fn coin_read(raw: u8) -> Read {
+	Read::Coin(CoinRead::Present(CoinOnChain {
+		exponent: exponent(raw),
+		age: 1,
+		locked_until: None,
 	}))
-	.unwrap();
-	db
+}
+
+fn balanced() -> PrivacyPolicy {
+	PrivacyPreset::Balanced.policy(&PrivacyThresholds::default())
+}
+
+fn most_private() -> PrivacyPolicy {
+	PrivacyPreset::MostPrivate.policy(&PrivacyThresholds::default())
+}
+
+/// A store the layer has started on with the balanced policy.
+fn ledger() -> Db {
+	started_store(balanced())
 }
 
 fn view(db: &Db) -> Snapshot {
 	block_on(db.read(snapshot)).unwrap()
+}
+
+/// When [`first_start`] runs, in Unix seconds.
+const FIRST_START: u64 = 50;
+
+/// Starts the layer on `db`, with the purse backup `backup` if there is one.
+fn first_start(db: &Db, policy: PrivacyPolicy, backup: Option<Vec<u8>>) -> Result<(), LedgerError> {
+	let start = db.write(move |tx| record_first_start(tx, &policy, backup.as_deref(), FIRST_START));
+	block_on(start).unwrap()
+}
+
+/// A fresh coin of denomination `raw` in the main purse.
+fn allocate_coin(db: &Db, raw: u8) -> Asset {
+	let allocated =
+		db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &[exponent(raw)]));
+	block_on(allocated).unwrap()[0]
+}
+
+/// Stores `read` as made at the best block `at`, `now` seconds into Unix time,
+/// while block 1 is finalized. Returns the observation that is stored then.
+fn report(db: &Db, at: BlockRef, now: u64, subject: Subject, read: Read) -> Observation {
+	report_on_node(db, at, 1, now, subject, read)
+}
+
+/// The same for a node whose finalized block is `finalized`.
+fn report_on_node(
+	db: &Db,
+	at: BlockRef,
+	finalized: u32,
+	now: u64,
+	subject: Subject,
+	read: Read,
+) -> Observation {
+	let facts = Facts { at, finalized, reads: vec![(subject, read)] };
+	block_on(db.write(move |tx| observe(tx, &facts, now, PAGE_SIZE))).unwrap();
+	view(db).observation(&subject).cloned().unwrap()
 }
 
 #[test]
@@ -63,7 +118,8 @@ fn product_purses_count_up_and_skip_identifiers_already_known() {
 		asset: Asset::Coin { purse: PurseId(7), installation: InstallationId([1; 32]), index: 0 },
 		exponent: exponent(0),
 	};
-	block_on(db.write(move |tx| adopt(tx, &[found]))).unwrap();
+	block_on(db.write(move |tx| adopt(tx, block(1), &[(found, coin_read(0))], 0, PAGE_SIZE)))
+		.unwrap();
 	let third = block_on(db.write(|tx| create_purse(tx, "c".into(), Vec::new(), 12))).unwrap();
 	assert_eq!(third, PurseId(8));
 	let record = view(&db).purse(PurseId(1)).cloned().unwrap();
@@ -91,36 +147,92 @@ fn a_purse_state_only_moves_forward_and_resolves_to_an_open_purse() {
 	assert_eq!(snapshot.resolve_purse(PurseId::MAIN), PurseId::MAIN);
 }
 
+/// A found asset counts at once, so the balance does not miss it until the
+/// next block. The scan reads an older block than observation does, so it must
+/// not replace what observation stored for an asset the ledger already holds.
 #[test]
-fn a_failed_or_older_read_never_overwrites_a_stored_value() {
+fn a_found_asset_is_stored_with_the_value_the_scan_read() {
 	let db = ledger();
-	let coin = block_on(db.write(|tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &[exponent(2)])))
-		.unwrap()[0];
-	let present = Read::Coin { now: Some(CoinOnChain { exponent: exponent(2), age: 1, locked_until: None }), emptied_by: None };
-	let empty = Read::Coin { now: None, emptied_by: None };
-	let report = |at: u32, read: Read| {
-		let facts = Facts { at: block(at), reads: vec![(Subject::Asset(coin), read)] };
-		block_on(db.write(move |tx| observe(tx, &facts, 100, 255))).unwrap();
-		view(&db).observation(&Subject::Asset(coin)).cloned().unwrap()
-	};
-	let seen = report(10, present.clone());
-	assert_eq!((seen.observed, seen.value.clone()), (Observed::At(block(10)), Some(present.clone())));
-	let failed = report(11, Read::Failed);
-	assert_eq!((failed.observed, failed.value), (Observed::FailedSince(block(10)), Some(present.clone())));
-	let older = report(9, empty.clone());
-	assert_eq!((older.observed, older.value), (Observed::FailedSince(block(10)), Some(present)));
-	let newer = report(12, empty.clone());
-	assert_eq!((newer.observed, newer.value), (Observed::At(block(12)), Some(empty)));
+	let known = allocate_coin(&db, 2);
+	report(&db, block(20), 100, Subject::Asset(known), coin_read(2));
+	let new = Asset::Coin { purse: PurseId::MAIN, installation: InstallationId([1; 32]), index: 4 };
+	let found = [
+		(AssetRecord { asset: known, exponent: exponent(3) }, coin_read(3)),
+		(AssetRecord { asset: new, exponent: exponent(5) }, coin_read(5)),
+	];
+	block_on(db.write(move |tx| adopt(tx, block(10), &found, 0, PAGE_SIZE))).unwrap();
+	let stored = view(&db);
+	let observed = |asset| stored.observation(&Subject::Asset(asset)).cloned().unwrap();
+	assert_eq!(observed(new).observed, Observed::At(block(10)));
+	assert_eq!(observed(new).value, Some(coin_read(5)));
+	assert_eq!(observed(known).observed, Observed::At(block(20)));
+	assert_eq!(observed(known).value, Some(coin_read(2)));
+	assert_eq!(stored.asset(&known).map(|record| record.exponent), Some(exponent(2)));
+}
+
+#[test]
+fn a_failed_read_never_overwrites_a_stored_value() {
+	let db = ledger();
+	let coin = Subject::Asset(allocate_coin(&db, 2));
+	report(&db, block(10), 100, coin, coin_read(2));
+	let failed = report(&db, block(11), 200, coin, Read::Failed);
+	assert_eq!(failed.observed, Observed::FailedSince(block(10)));
+	assert_eq!(failed.value, Some(coin_read(2)));
+}
+
+/// A reorganisation can lead to a best chain with fewer blocks. A coin that
+/// this chain does not hold must leave the balance at once. But no
+/// reorganisation goes below a finalized block. A best block below it comes
+/// from a node that is still syncing and does not know the newest coins.
+#[test]
+fn only_a_block_below_the_finalized_one_is_ignored() {
+	let db = ledger();
+	let coin = Subject::Asset(allocate_coin(&db, 2));
+	let absent = Read::Coin(CoinRead::Absent);
+	report_on_node(&db, block(10), 7, 100, coin, coin_read(2));
+
+	let shorter_chain = report_on_node(&db, block(8), 7, 200, coin, absent.clone());
+	assert_eq!(shorter_chain.observed, Observed::At(block(8)));
+	assert_eq!(shorter_chain.value, Some(absent.clone()));
+
+	report_on_node(&db, block(12), 9, 300, coin, coin_read(2));
+	let node_behind = report_on_node(&db, block(8), 5, 400, coin, absent.clone());
+	assert_eq!(node_behind.observed, Observed::FailedSince(block(12)));
+	assert_eq!(node_behind.value, Some(coin_read(2)));
+
+	let finalized_block = report_on_node(&db, block(9), 5, 500, coin, absent.clone());
+	assert_eq!(finalized_block.value, Some(absent));
+}
+
+/// Whether an absent coin is gone or has not arrived yet depends on whether a
+/// block has shown it before, so the first sight stays after the coin left.
+#[test]
+fn the_first_block_that_shows_an_asset_is_kept() {
+	let db = ledger();
+	let coin = Subject::Asset(allocate_coin(&db, 2));
+	let foreign = report(&db, block(10), 100, coin, Read::Coin(CoinRead::OtherInstance));
+	assert_eq!(foreign.first_seen, None, "a coin of another instance is not this asset");
+	report(&db, block(11), 200, coin, coin_read(2));
+	report(&db, block(12), 300, coin, coin_read(2));
+	let spent = report(&db, block(13), 400, coin, Read::Coin(CoinRead::Absent));
+	assert_eq!(spent.first_seen, Some(FirstSeen { block: 11, at: 200 }));
+
+	let entry =
+		Subject::Asset(Asset::Entry { purse: PurseId::MAIN, installation: INSTALLATION, index: 0 });
+	let unknown = report(&db, block(14), 500, entry, Read::Entry(EntryRead::Absent));
+	assert_eq!(unknown.first_seen, None);
+	let onboarding = report(&db, block(15), 600, entry, Read::Entry(EntryRead::Onboarding));
+	assert_eq!(onboarding.first_seen, Some(FirstSeen { block: 15, at: 600 }));
 }
 
 #[test]
 fn a_failed_first_read_leaves_an_asset_never_observed() {
 	let db = ledger();
-	let coin = Asset::PeerCoin([4; 32]);
-	let facts = Facts { at: block(5), reads: vec![(Subject::Asset(coin), Read::Failed)] };
-	block_on(db.write(move |tx| observe(tx, &facts, 0, 255))).unwrap();
-	let stored = view(&db).observation(&Subject::Asset(coin)).cloned().unwrap();
-	assert_eq!(stored, Observation { observed: Observed::Never, value: None, included_at: None });
+	let coin = Subject::Asset(Asset::PeerCoin([4; 32]));
+	let stored = report(&db, block(5), 0, coin, Read::Failed);
+	let nothing =
+		Observation { observed: Observed::Never, value: None, included_at: None, first_seen: None };
+	assert_eq!(stored, nothing);
 }
 
 #[test]
@@ -140,14 +252,13 @@ fn an_entry_records_when_its_key_was_first_seen_included() {
 		locked_until: None,
 		unloaded: None,
 	};
-	let report = |at: u32, now: u64, included: u32| {
-		let facts = Facts { at: block(at), reads: vec![(Subject::Asset(entry), Read::Entry(Some(in_ring(included))))] };
-		block_on(db.write(move |tx| observe(tx, &facts, now, 255))).unwrap();
-		view(&db).observation(&Subject::Asset(entry)).and_then(|observation| observation.included_at)
+	let included_at = |at: u32, now: u64, included: u32| {
+		let read = Read::Entry(EntryRead::Included(in_ring(included)));
+		report(&db, block(at), now, Subject::Asset(entry), read).included_at
 	};
-	assert_eq!(report(1, 100, 4), None, "position 3 of page 1 is place 258, not yet included");
-	assert_eq!(report(2, 200, 259), Some(200));
-	assert_eq!(report(3, 300, 300), Some(200), "the first inclusion instant stays");
+	assert_eq!(included_at(1, 100, 4), None, "position 3 of page 1 is place 258, not yet included");
+	assert_eq!(included_at(2, 200, 259), Some(200));
+	assert_eq!(included_at(3, 300, 300), Some(200), "the first inclusion instant stays");
 }
 
 #[test]
@@ -167,6 +278,21 @@ fn a_committed_mark_is_never_released() {
 	assert_eq!((snapshot.mark(&first), snapshot.mark(&second)), (Some(Mark::Committed), None));
 }
 
+/// A payment reads as claimed for good from this moment on, so a repeated
+/// report of the same claim must not move it.
+#[test]
+fn the_time_a_claim_became_final_is_kept() {
+	let db = ledger();
+	let coin = allocate_coin(&db, 2);
+	block_on(db.write(move |tx| mark_disclosed(tx, &[coin]))).unwrap().unwrap();
+	block_on(db.write(move |tx| commit_disclosed(tx, &[coin]))).unwrap();
+	assert_eq!(view(&db).claimed_at(&coin), None);
+	block_on(db.write(move |tx| record_final_claims(tx, &[coin], 100))).unwrap();
+	block_on(db.write(move |tx| record_final_claims(tx, &[coin], 200))).unwrap();
+	assert_eq!(view(&db).claimed_at(&coin), Some(100));
+	assert_eq!(view(&db).mark(&coin), Some(Mark::Committed));
+}
+
 #[test]
 fn earlier_installations_count_toward_the_main_purse() {
 	let db = ledger();
@@ -177,7 +303,7 @@ fn earlier_installations_count_toward_the_main_purse() {
 	};
 	block_on(db.write(move |tx| {
 		add_installations(tx, &[earlier])?;
-		adopt(tx, &[found])
+		adopt(tx, block(1), &[(found, Read::Entry(EntryRead::Onboarding))], 0, PAGE_SIZE)
 	}))
 	.unwrap();
 	let current = block_on(db.write(|tx| allocate(tx, PurseId(3), AssetKind::Coin, &[exponent(0)])))
@@ -187,33 +313,48 @@ fn earlier_installations_count_toward_the_main_purse() {
 	assert_eq!(assets(PurseId::MAIN), [found.asset]);
 	assert_eq!(assets(PurseId(3)), [current]);
 	let known: Vec<_> = snapshot.installations().iter().map(|(id, _)| *id).collect();
-	assert_eq!(known, [INSTALLATION, earlier]);
+	assert_eq!(known, [earlier]);
 	assert_eq!(snapshot.current_installation(), Some(INSTALLATION));
 }
 
 #[test]
 fn the_policy_and_the_purse_backup_round_trip() {
 	let db = ledger();
-	assert_eq!(view(&db).policy(), &PrivacyPolicy::balanced());
-	block_on(db.write(|tx| set_policy(tx, &PrivacyPolicy::most_private()))).unwrap();
-	assert_eq!(view(&db).policy(), &PrivacyPolicy::most_private());
+	assert_eq!(view(&db).policy(), &balanced());
+	block_on(db.write(|tx| set_policy(tx, &most_private()))).unwrap();
+	assert_eq!(view(&db).policy(), &most_private());
 	block_on(db.write(|tx| create_purse(tx, "tickets".into(), b"product".to_vec(), 7).map(|_| ()))).unwrap();
 	let backup = block_on(db.read(purse_backup)).unwrap();
 	let restored = open_memory_core_db();
-	block_on(restored.write(move |tx| {
-		mint_installation(tx, InstallationId([2; 32]), &PrivacyPolicy::fastest(), Some(&backup), 0)?.unwrap();
-		Ok(())
-	}))
-	.unwrap();
+	first_start(&restored, PrivacyPolicy::fastest(), Some(backup)).unwrap();
 	let purse = view(&restored).purse(PurseId(0)).cloned().unwrap();
-	assert_eq!((purse.name.as_str(), purse.tag.as_slice()), ("tickets", b"product".as_slice()));
+	assert_eq!(purse.name, "tickets");
+	assert_eq!(purse.tag, b"product");
 	let next = block_on(restored.write(|tx| create_purse(tx, "next".into(), Vec::new(), 8))).unwrap();
 	assert_eq!(next, PurseId(1), "allocation continues past every restored identifier");
-	let refused = block_on(open_memory_core_db().write(|tx| {
-		mint_installation(tx, InstallationId([3; 32]), &PrivacyPolicy::fastest(), Some(&[0xff][..]), 0)
-	}))
-	.unwrap();
+	let refused = first_start(&open_memory_core_db(), PrivacyPolicy::fastest(), Some(vec![0xff]));
 	assert_eq!(refused, Err(LedgerError::UndecodableStore));
+}
+
+/// The core stores the installation id before coinage starts. If the id
+/// decided whether the first start still has to run, nothing would ever
+/// restore the purse backup.
+#[test]
+fn the_first_start_stores_policy_and_backup_when_the_id_exists() {
+	let db = open_memory_core_db();
+	block_on(db.write(|tx| load_or_create_installation_id(tx, INSTALLATION))).unwrap();
+	let tickets = PurseRecord { id: PurseId(3), name: "tickets".into(), ..PurseRecord::main(7) };
+	assert!(!block_on(db.read(has_started)).unwrap());
+
+	first_start(&db, most_private(), Some(vec![tickets.clone()].encode())).unwrap();
+	let started = view(&db);
+	assert_eq!(started.policy(), &most_private());
+	assert_eq!(started.purse(PurseId(3)), Some(&tickets));
+	assert_eq!(started.purse(PurseId::MAIN), Some(&PurseRecord::main(FIRST_START)));
+	assert!(block_on(db.read(has_started)).unwrap());
+
+	first_start(&db, balanced(), None).unwrap();
+	assert_eq!(view(&db).policy(), &most_private(), "a later start keeps the stored policy");
 }
 
 #[test]
@@ -225,14 +366,26 @@ fn operation_ids_count_up() {
 	assert_eq!(second[..8], 1u64.to_le_bytes());
 }
 
+/// A product can repeat a top-up whose first claim failed. The cleanup after
+/// the failed claim must leave the key that the second claim signs with.
 #[test]
-fn peer_secrets_are_kept_until_forgotten() {
+fn the_end_of_a_claim_deletes_only_its_own_key() {
 	let db = ledger();
-	let secret = super::super::CoinSecret([5; 64]);
-	block_on(db.write(move |tx| keep_secrets(tx, &[([1; 32], secret)]))).unwrap();
-	assert_eq!(block_on(db.read(|conn| super::secret(conn, &[1; 32]))).unwrap(), Some(super::super::CoinSecret([5; 64])));
-	block_on(db.write(|tx| forget_secrets(tx, &[[1; 32]]))).unwrap();
-	assert_eq!(block_on(db.read(|conn| super::secret(conn, &[1; 32]))).unwrap(), None);
+	let coin = [1; 32];
+	let claim = |id| OpKey { scope: b"product".to_vec(), id: [id; 32] };
+	let key = || CoinSecret::from([5; 64]);
+	let keep = |id| db.write(move |tx| keep_secrets(tx, &claim(id), &[(coin, key())]));
+	let stored = |id| block_on(db.read(move |conn| secret(conn, &claim(id), &coin))).unwrap();
+	block_on(keep(1)).unwrap();
+	assert_eq!(stored(2), None, "the second claim has no key yet");
+	block_on(keep(2)).unwrap();
+	block_on(db.write(move |tx| forget_secrets(tx, &[(claim(1), coin)]))).unwrap();
+	assert_eq!(stored(1), None);
+	assert_eq!(stored(2), Some(key()));
+}
+
+fn allowance(tokens: u32) -> UnloadAllowance {
+	UnloadAllowance { collection: PersonhoodCollection::People, tokens }
 }
 
 /// The allowance follows the unload fee, so a failed read must keep the last
@@ -240,15 +393,12 @@ fn peer_secrets_are_kept_until_forgotten() {
 #[test]
 fn the_allowance_is_the_last_value_read() {
 	let db = ledger();
-	let report = |at: u32, read: Read| {
-		let facts = Facts { at: block(at), reads: vec![(Subject::UnloadAllowance, read)] };
-		block_on(db.write(move |tx| observe(tx, &facts, 100, 255))).unwrap();
+	let allowance_after = |at: u32, read: Read| {
+		report(&db, block(at), 100, Subject::UnloadAllowance, read);
 		view(&db).unload_allowance()
 	};
 	assert_eq!(view(&db).unload_allowance(), None, "nothing is known before the first read");
-	assert_eq!([report(10, Read::UnloadAllowance(20)), report(11, Read::Failed), report(12, Read::UnloadAllowance(7))], [
-		Some(20),
-		Some(20),
-		Some(7)
-	]);
+	assert_eq!(allowance_after(10, Read::UnloadAllowance(allowance(20))), Some(allowance(20)));
+	assert_eq!(allowance_after(11, Read::Failed), Some(allowance(20)));
+	assert_eq!(allowance_after(12, Read::UnloadAllowance(allowance(7))), Some(allowance(7)));
 }

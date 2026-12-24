@@ -10,9 +10,11 @@
 
 use super::{
 	Asset, ChainParams, PurseId, RecycleAge, Snapshot,
-	ledger::{CoinOnChain, EntryOnChain, Observation, Observed, Read, Subject},
+	ledger::{
+		CoinOnChain, CoinRead, EntryOnChain, EntryRead, Observation, Observed, Read, Subject,
+	},
 	operation::{OpKey, OpKind},
-	policy::{PrivacyPolicy, effective},
+	policy::{PrivacyPolicy, RingOccupancy, effective},
 	registration::RecordFacts,
 	tokens,
 };
@@ -41,12 +43,12 @@ pub enum CoinClass {
 pub enum RingAxis {
 	/// The key is in no ring yet.
 	Missing,
-	/// The ring has fewer members than any readiness rule needs, or the
-	/// rule's dwell has not passed.
+	/// No readiness rule holds yet.
 	Waiting,
 	/// A readiness rule holds.
 	Ready,
-	/// The ring closed with this many members, below every rule's count.
+	/// The ring closed with this many members, and no rule will hold by time
+	/// alone.
 	Degraded(u32),
 	/// The ring was cleaned up while the entry was unconsumed.
 	Expired,
@@ -85,9 +87,9 @@ pub enum Class {
 /// Why an asset is unavailable on purpose, to gain privacy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldBack {
-	/// Some rule's member count is reached, but no rule's dwell has passed.
+	/// No readiness rule holds yet, and one will once enough time has passed.
 	Dwell,
-	/// No rule's member count is reached.
+	/// No readiness rule holds, and none will by time alone.
 	RingBelowThreshold,
 	/// The recycling sweep takes it.
 	RecycleDue,
@@ -131,12 +133,10 @@ pub enum ExportStatus {
 	NotYetMinted,
 	/// It is on chain, unclaimed.
 	AwaitingPayee,
-	/// The payee moved it, by this transaction.
+	/// The payee moved it.
 	Claimed {
 		/// The move is stable.
 		stable: bool,
-		/// The transaction that moved it.
-		by: [u8; 32],
 	},
 	/// This layer's reclaim moved it back.
 	Reclaimed {
@@ -286,14 +286,14 @@ fn failed(facts: &RecordFacts) -> bool {
 
 fn coin_on_chain(observation: Option<&Observation>) -> Option<CoinOnChain> {
 	match observation?.value.as_ref()? {
-		Read::Coin { now, .. } => *now,
+		Read::Coin(CoinRead::Present(coin)) => Some(*coin),
 		_ => None,
 	}
 }
 
 fn entry_on_chain(observation: Option<&Observation>) -> Option<EntryOnChain> {
 	match observation?.value.as_ref()? {
-		Read::Entry(entry) => *entry,
+		Read::Entry(EntryRead::Included(entry)) => Some(*entry),
 		_ => None,
 	}
 }
@@ -385,9 +385,9 @@ fn entry_state(
 enum Readiness {
 	/// Some rule holds.
 	Ready,
-	/// Some rule's member count is reached, but no rule's dwell has passed.
+	/// No rule holds yet, and one will once enough time has passed.
 	DwellPending,
-	/// No rule's member count is reached.
+	/// No rule holds, and none will by time alone.
 	BelowEveryRule,
 }
 
@@ -398,17 +398,15 @@ fn readiness(
 	now: u64,
 	params: &ChainParams,
 ) -> Readiness {
-	let mut counted = false;
-	for rule in &policy.ready_when {
-		if entry.included < rule.members.members(params.ring_size()) {
-			continue;
-		}
-		counted = true;
-		if included_at.is_some_and(|at| at + rule.dwell.as_secs() <= now) {
-			return Readiness::Ready;
-		}
+	let EntryOnChain { included, unloaded, .. } = *entry;
+	let ring = RingOccupancy { size: params.ring_size(), included, unloaded };
+	let shortest_wait = policy.ready_when.iter().filter_map(|rule| rule.waiting_time(&ring)).min();
+	let Some(wait) = shortest_wait else { return Readiness::BelowEveryRule };
+	if included_at.is_some_and(|at| at.saturating_add(wait.as_secs()) <= now) {
+		Readiness::Ready
+	} else {
+		Readiness::DwellPending
 	}
-	if counted { Readiness::DwellPending } else { Readiness::BelowEveryRule }
 }
 
 /// What became of an exported coin: the first status that applies.
@@ -429,16 +427,14 @@ fn export_status(asset: &Asset, view: &Snapshot, observation: Option<&Observatio
 		};
 		match view.operation(&consumer.operation).map(|operation| operation.kind) {
 			Some(OpKind::Reclaim) => return ExportStatus::Reclaimed { stable },
-			_ => {
-				let by = consumer.state.tx_hash.map_or([0; 32], |hash| hash.0);
-				return ExportStatus::Claimed { stable, by };
-			},
+			_ => return ExportStatus::Claimed { stable },
 		}
 	}
-	match observation.and_then(|observation| observation.value.as_ref()) {
-		Some(Read::Coin { now: None, emptied_by: Some(emptied) }) => ExportStatus::Claimed { stable: emptied.stable, by: emptied.by },
-		_ => ExportStatus::AwaitingPayee,
+	let was_seen = observation.is_some_and(|observation| observation.first_seen.is_some());
+	if was_seen && coin_on_chain(observation).is_none() {
+		return ExportStatus::Claimed { stable: view.claimed_at(asset).is_some() };
 	}
+	ExportStatus::AwaitingPayee
 }
 
 #[cfg(test)]

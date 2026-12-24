@@ -5,30 +5,24 @@ use super::*;
 use crate::{
 	coinage::{
 		PrivacyPolicy,
-		ledger::{AssetKind, BlockRef, CoinOnChain, EntryOnChain, Facts, allocate, mint_installation, observe, snapshot},
-		testing::{chain_params, observe_allowance},
+		ledger::{AssetKind, CoinOnChain, CoinRead, EntryOnChain, allocate, observe, snapshot},
+		testing::{chain_params, facts_at_block_one, observe_allowance, started_store},
 	},
-	installation::InstallationId,
-	store::{Db, open_memory_core_db},
+	store::Db,
 };
 
 const NOW: u64 = 1_000_000;
 
 fn wallet() -> Db {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, InstallationId([9; 32]), &PrivacyPolicy::fastest(), None, 0)?.unwrap();
-		observe_allowance(tx, 20)?;
-		Ok(())
-	}))
-	.unwrap();
+	let db = started_store(PrivacyPolicy::fastest());
+	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
 	db
 }
 
 fn hold(db: &Db, kind: AssetKind, exponent: u8, read: Read) -> Asset {
 	let outputs = [Exponent::new(exponent).unwrap()];
 	let asset = block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, kind, &outputs))).unwrap()[0];
-	let facts = Facts { at: BlockRef { number: 1, hash: [1; 32] }, reads: vec![(Subject::Asset(asset), read)] };
+	let facts = facts_at_block_one(vec![(Subject::Asset(asset), read)]);
 	block_on(db.write(move |tx| observe(tx, &facts, NOW - 100, 255))).unwrap();
 	asset
 }
@@ -38,11 +32,12 @@ fn coin(db: &Db, exponent: u8) -> Asset {
 }
 
 fn coin_read(exponent: u8, locked_until: Option<u64>) -> Read {
-	Read::Coin { now: Some(CoinOnChain { exponent: Exponent::new(exponent).unwrap(), age: 0, locked_until }), emptied_by: None }
+	let exponent = Exponent::new(exponent).unwrap();
+	Read::Coin(CoinRead::Present(CoinOnChain { exponent, age: 0, locked_until }))
 }
 
 fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
-	let read = Read::Entry(Some(EntryOnChain {
+	let read = Read::Entry(EntryRead::Included(EntryOnChain {
 		ring,
 		revision: 1,
 		page: 0,

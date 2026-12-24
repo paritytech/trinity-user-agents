@@ -14,7 +14,7 @@ use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	classification::{Arriving, HeldBack, Selectability, classify},
 	denominations::denominations,
-	ledger::{Mark, Read, Subject},
+	ledger::{EntryRead, Mark, Read, Subject},
 	operation::OpKind,
 	split::plan_splits,
 	tokens::supply,
@@ -65,8 +65,6 @@ pub struct Selection {
 	pub splits: Vec<(Asset, Vec<Exponent>)>,
 	/// The denominations delivered to the destination.
 	pub outputs: Vec<Exponent>,
-	/// The records still minting an input.
-	pub depends_on: Vec<DurableTxId>,
 }
 
 /// Why nothing was selected (invariant 4).
@@ -187,7 +185,7 @@ fn mintable(view: &Snapshot, candidate: &Candidate) -> bool {
 
 fn ring_of(view: &Snapshot, asset: &Asset) -> Option<(u32, u32)> {
 	match view.observation(&Subject::Asset(*asset))?.value.as_ref()? {
-		Read::Entry(Some(entry)) => Some((entry.ring, entry.revision)),
+		Read::Entry(EntryRead::Included(entry)) => Some((entry.ring, entry.revision)),
 		_ => None,
 	}
 }
@@ -207,7 +205,6 @@ fn everything(purse: PurseId, all: &[Candidate], params: &ChainParams) -> Select
 		inputs: all.iter().map(|candidate| candidate.asset).collect(),
 		splits: Vec::new(),
 		outputs,
-		depends_on: dependencies(all),
 	}
 }
 
@@ -263,7 +260,6 @@ fn exact(coins: &[Candidate], amount: u64) -> Option<Selection> {
 		inputs: chosen.iter().map(|coin| coin.asset).collect(),
 		splits: Vec::new(),
 		outputs: chosen.iter().map(|coin| coin.exponent).collect(),
-		depends_on: dependencies(&chosen),
 	})
 }
 
@@ -313,7 +309,6 @@ fn split(coins: &[Candidate], amount: u64, params: &ChainParams) -> Option<Selec
 		inputs: inputs.iter().map(|coin| coin.asset).collect(),
 		splits: splits.into_iter().map(|(coin, produce)| (coin.asset, produce)).collect(),
 		outputs,
-		depends_on: dependencies(&inputs),
 	})
 }
 
@@ -341,7 +336,6 @@ fn unload(entries: &[Candidate], amount: u64, tokens: usize, params: &ChainParam
 		inputs: chosen.iter().map(|entry| entry.asset).collect(),
 		splits: Vec::new(),
 		outputs: denominations(amount, params),
-		depends_on: Vec::new(),
 	})
 }
 
@@ -359,7 +353,6 @@ fn both(coins: &[Candidate], entries: &[Candidate], amount: u64, tokens: usize, 
 		inputs: coins.iter().map(|coin| coin.asset).chain(unloaded.inputs).collect(),
 		splits: Vec::new(),
 		outputs: coins.iter().map(|coin| coin.exponent).chain(unloaded.outputs).collect(),
-		depends_on: dependencies(coins),
 	})
 }
 
@@ -372,13 +365,6 @@ fn unload_transactions(entries: &[Candidate], params: &ChainParams) -> usize {
 		*groups.entry((entry.exponent, entry.ring)).or_default() += 1;
 	}
 	groups.values().map(|count| count.div_ceil(cap)).sum()
-}
-
-fn dependencies(candidates: &[Candidate]) -> Vec<DurableTxId> {
-	let mut records: Vec<DurableTxId> = candidates.iter().filter_map(|candidate| candidate.minted_by).collect();
-	records.sort();
-	records.dedup();
-	records
 }
 
 #[cfg(test)]
