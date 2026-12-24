@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.usecase
 
 import com.google.gson.Gson
+import io.mockk.coEvery
+import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
@@ -10,8 +12,14 @@ import io.paritytech.polkadotapp.feature_products_impl.data.manifest.ManifestPar
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocketCard
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocketCards
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.RealProductScriptResolver
 import io.paritytech.polkadotapp.test_shared.whenever
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -112,6 +120,28 @@ class RealResolveProductUseCaseTest {
 
         assertTrue(useCase.resolve(productId).isFailure)
         assertTrue(useCase.resolve(productId).isSuccess)
+    }
+
+    @Test
+    fun `reloading a worker during a lookup reads the saved script URL`() = runTest {
+        val old = "https://worker.test/old.js"
+        val updated = "https://worker.test/updated.js"
+        val finish = CompletableDeferred<Unit>()
+        val repository = mockk<ProductRepository> {
+            coEvery { getUserWorkerUrl(productId) } returnsMany listOf(old, updated)
+            coEvery { upsertResolvedProduct(any()) } coAnswers { finish.await() }
+        }
+        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(null))
+        val resolver = RealResolveProductUseCase(dotNsResolver, manifestParser, repository, debugPocketCards)
+        val scripts = RealProductScriptResolver(resolver)
+
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { scripts.resolveWorker(productId).getOrThrow() }
+        val invalidation = launch(start = CoroutineStart.UNDISPATCHED) { resolver.invalidate(productId) }
+        finish.complete(Unit)
+        invalidation.join()
+
+        assertEquals(old, pending.await().scriptUrl)
+        assertEquals(updated, scripts.resolveWorker(productId).getOrThrow().scriptUrl)
     }
 
     @Test

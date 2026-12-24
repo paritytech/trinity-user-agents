@@ -54,7 +54,6 @@ fn still_waiting() -> Option<Preparation> {
 	Some(Preparation::Wait(WaitCondition::AskAgain))
 }
 
-
 /// Two claims of this process never take one slot, so neither attempt is
 /// refused for the other.
 #[test]
@@ -86,7 +85,7 @@ fn a_claim_without_personhood_gives_up() {
 	let answer =
 		answer_when_build_fails(waiting_claim(1, destination(7)), || ClaimBuildError::NoPersonhood);
 
-	assert_eq!(answer, Some(Preparation::GiveUp));
+	assert_eq!(answer, Some(Preparation::GiveUp(GiveUpReason::default())));
 }
 
 #[test]
@@ -95,7 +94,7 @@ fn a_claim_with_no_free_slot_gives_up() {
 		ClaimBuildError::NoFreeSlot { day: TEST_DAY, max: 4 }
 	});
 
-	assert_eq!(answer, Some(Preparation::GiveUp));
+	assert_eq!(answer, Some(Preparation::GiveUp(GiveUpReason::default())));
 }
 
 /// A user signing in again within the deadline still gets the claim.
@@ -119,7 +118,7 @@ fn a_claim_past_its_deadline_gives_up_without_building() {
 
 	let answer = prepare_with(&policy, &[deferred(1, 1, past_deadline)]).remove(&DurableTxId(1));
 
-	assert_eq!(answer, Some(Preparation::GiveUp));
+	assert_eq!(answer, Some(Preparation::GiveUp(GiveUpReason::default())));
 	assert_eq!(builder.calls(), Vec::new());
 }
 
@@ -143,7 +142,7 @@ fn a_claim_built_five_times_gives_up_without_building() {
 
 	let answer = prepare_with(&policy, &[deferred(1, 5, params)]).remove(&DurableTxId(1));
 
-	assert_eq!(answer, Some(Preparation::GiveUp));
+	assert_eq!(answer, Some(Preparation::GiveUp(GiveUpReason::default())));
 	assert_eq!(builder.calls(), Vec::new());
 }
 
@@ -201,5 +200,5 @@ fn a_claim_whose_params_do_not_decode_is_given_up() {
 
 	let answer = prepare_with(&policy, &[claim]).remove(&DurableTxId(1));
 
-	assert_eq!(answer, Some(Preparation::GiveUp));
+	assert_eq!(answer, Some(Preparation::GiveUp(GiveUpReason::default())));
 }

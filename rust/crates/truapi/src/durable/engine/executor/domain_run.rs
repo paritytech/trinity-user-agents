@@ -203,7 +203,11 @@ impl DomainRun {
 	) {
 		for row in batch {
 			let Some(preparation) = answers.remove(&row.id) else {
-				warn!(domain = self.domain.as_str(), id = row.id.0, "durable submission left unanswered by its policy, expected an answer for every row");
+				warn!(
+					domain = self.domain.as_str(),
+					id = row.id.0,
+					"durable submission left unanswered by its policy, expected an answer for every row"
+				);
 				continue;
 			};
 			self.apply_preparation(genesis, row.id, preparation).await;
@@ -212,7 +216,12 @@ impl DomainRun {
 
 	/// Starts the attempt a ready row makes, fails a row its policy gave up
 	/// on, or records what a waiting row waits for.
-	async fn apply_preparation(&mut self, genesis: H256, id: DurableTxId, preparation: Preparation) {
+	async fn apply_preparation(
+		&mut self,
+		genesis: H256,
+		id: DurableTxId,
+		preparation: Preparation,
+	) {
 		let Some(engine) = self.engine.upgrade() else {
 			return;
 		};
@@ -220,8 +229,8 @@ impl DomainRun {
 			Preparation::Ready { extrinsic, params } => {
 				start_built_attempt(&engine, id, genesis, extrinsic, params).await;
 			},
-			Preparation::GiveUp => {
-				give_up_submission(&engine, id).await;
+			Preparation::GiveUp(reason) => {
+				give_up_submission(&engine, id, reason).await;
 			},
 			Preparation::Wait(WaitCondition::AskAgain) => {},
 			Preparation::Wait(WaitCondition::Tag(tag)) => self.schedule.wait_for_tag(id, tag),

@@ -87,9 +87,9 @@ struct TrUAPIMediaPermissionSettings: Sendable {
         guard let provider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency() else {
             throw NativeMediaError.Closed
         }
-        return try provider.sharedRuntime().openProductExecution(
+        return try provider.sharedRuntime().openAppExecution(
             bridge: SettingsBridge(productId: productId),
-            configuration: ProductExecutionConfig(productId: productId, executionKind: .app)
+            productId: productId
         )
     }
 

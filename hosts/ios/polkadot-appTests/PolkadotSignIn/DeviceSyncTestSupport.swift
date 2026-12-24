@@ -7,12 +7,12 @@ import MessageExchangeKit
 import Operation_iOS
 import SubstrateSdk
 
-private let ownSignKeyId = try! WalletDerivationPath.main(for: "dot")
+private let ownSignKeyId = try! WalletDerivationPath.main(in: TestStacks.paseoNextV2())
 
 extension DeviceSyncExchangeTests {
     func makeSession(
         peerAccountId: Data,
-        flow: MockDeviceSyncPeerConnectionFlow,
+        flow: MockDevicePeerConnectionFlow,
         failureRecorder: DeviceSyncFailureRecorder? = nil,
         remoteContactResolver: RemoteContactResolving = MockRemoteContactResolver(result: .success(nil)),
         deviceRepositoryFactory: LocalDeviceRepositoryMaking = MockLocalDeviceRepositoryFactory(),
@@ -23,7 +23,8 @@ extension DeviceSyncExchangeTests {
             MockOutgoingUpdateTimeRepositoryFactory(),
         ackTimeout: Duration = .seconds(3_600),
         sleep: @escaping DeviceSyncSleep = liveDeviceSyncSleep,
-        entityChunker: DeviceSyncEntityChunker = .init()
+        entityChunker: DeviceSyncEntityChunker = .init(),
+        fileTransferFactory: (any DeviceSyncFileTransferMaking)? = nil
     ) -> DeviceSyncExchange {
         let storageFacade = UnusedDeviceSyncStorageFacade()
 
@@ -32,6 +33,7 @@ extension DeviceSyncExchangeTests {
             flow: flow,
             dependencies: .init(
                 remoteContactResolver: remoteContactResolver,
+                noContactStrategy: DeviceSyncRetryOnceNoContactStrategy(),
                 deviceRepositoryFactory: deviceRepositoryFactory,
                 contactRepositoryFactory: contactRepositoryFactory,
                 chatRepositoryFactory: MockChatRepositoryFactory(),
@@ -47,7 +49,12 @@ extension DeviceSyncExchangeTests {
                 ),
                 notificationsCleaner: StubPushNotificationsCleaner(),
                 storageFacade: storageFacade,
-                updateIdProvider: MockDeviceSyncUpdateIdProvider()
+                updateIdProvider: MockDeviceSyncUpdateIdProvider(),
+                chatStateCollector: EmptyChatStateCollector(),
+                chatStateApplier: EmptyChatStateApplier(),
+                coinageStateCollector: EmptyCoinageStateCollector(),
+                coinageStateApplier: EmptyCoinageStateApplier(),
+                fileTransferFactory: fileTransferFactory
             ),
             peerLogger: MockLogger(),
             behavior: .init(
@@ -76,4 +83,33 @@ private final class UnusedDeviceSyncStorageFacade: StorageFacadeProtocol {
     ) -> CoreDataRepository<T, U> where T: Identifiable, U: NSManagedObject {
         fatalError("Storage is not used by these device sync tests")
     }
+}
+
+private struct EmptyChatStateCollector: DeviceSyncChatStateCollecting {
+    func collect(after _: Date?) async throws -> [Chat.DeviceSyncEntity] { [] }
+    func count(after _: Date?) async throws -> Int { 0 }
+    func collectSeenStates(after _: Date?) async throws -> [Chat.DeviceSyncEntity] { [] }
+    func countSeenStates(after _: Date?) async throws -> Int { 0 }
+}
+
+private struct EmptyChatStateApplier: DeviceSyncChatStateApplying {
+    func applyBlockStates(_: [Chat.DeviceSyncChatBlockState]) async throws {}
+    func applyIncomingRequests(_: [Chat.DeviceSyncIncomingChatRequest]) async throws {}
+    func applyIncomingStatusUpdates(_: [Chat.DeviceSyncIncomingRequestStatusUpdate]) async throws {}
+    func applyOutgoingRequests(_: [Chat.DeviceSyncOutgoingChatRequest]) async throws {}
+    func applyOutgoingStatusUpdates(_: [Chat.DeviceSyncOutgoingRequestStatusUpdate]) async throws {}
+    func applyContactDeviceChanges(_: [Chat.DeviceSyncContactDeviceChange]) async throws {}
+    func applySeenStates(_: [Chat.DeviceSyncChatSeenState]) async throws {}
+}
+
+private struct EmptyCoinageStateCollector: DeviceSyncCoinageStateCollecting {
+    func collect(after _: Date?) async throws -> [Chat.DeviceSyncEntity] { [] }
+    func count(after _: Date?) async throws -> Int { 0 }
+}
+
+struct EmptyCoinageStateApplier: DeviceSyncCoinageStateApplying {
+    func applyHandedOffCoins(_: [Chat.DeviceSyncHandedOffCoin]) async throws {}
+    func applyTransferStates(
+        _: [Chat.DeviceSyncCoinageMessageStatusUpdate]
+    ) async throws -> [Chat.DeviceSyncCoinageMessageStatusUpdate] { [] }
 }

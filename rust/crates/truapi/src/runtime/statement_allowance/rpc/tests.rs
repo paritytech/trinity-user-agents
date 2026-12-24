@@ -11,6 +11,16 @@ fn status(notification: Value) -> ExtrinsicStatus {
 }
 
 #[test]
+fn malformed_storage_is_not_an_absent_allowance() {
+	for response in ["{}", "[]", "false", "42", r#""0102""#, r#""""#, r#""0xzz""#, r#""0x1""#] {
+		for at in [None, Some("0xat")] {
+			let rpc = RpcClient::new(HostRpcClient::new(ScriptedRpc::new([response])));
+			assert!(futures::executor::block_on(rpc.get_storage_maybe_at(b"key", at)).is_err());
+		}
+	}
+}
+
+#[test]
 fn in_block_status_completes_submission() {
 	assert_eq!(
 		status(json!({"inBlock": "0x1234"})),

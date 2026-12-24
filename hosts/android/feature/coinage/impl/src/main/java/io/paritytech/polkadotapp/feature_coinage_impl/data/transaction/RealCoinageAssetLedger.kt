@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_coinage_impl.data.transaction
 
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
+import io.paritytech.polkadotapp.common.utils.mapToUnit
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.database.dao.CoinageAssetStateProjection
 import io.paritytech.polkadotapp.database.dao.CoinageEntryDao
@@ -11,6 +13,8 @@ import io.paritytech.polkadotapp.database.model.CoinageEntryOutputLocal
 import io.paritytech.polkadotapp.database.model.CoinageHandoffLocal
 import io.paritytech.polkadotapp.database.model.DurableTxLocal
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageKeyIndex
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoin
+import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.CoinageLiveTransactionsCounter
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageAssetState
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageAssetStates
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageInput
@@ -22,16 +26,19 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.Ow
 import io.paritytech.polkadotapp.feature_coinage_impl.data.installation.CoinageInstallationRepository
 import io.paritytech.polkadotapp.feature_coinage_impl.data.installation.queryPerInstallation
 import io.paritytech.polkadotapp.feature_coinage_impl.data.installation.toCoinageKeyIndex
+import io.paritytech.polkadotapp.feature_coinage_impl.data.mappers.toDomain
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.RegistrationScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
+import kotlin.time.Instant
 
 class RealCoinageAssetLedger @Inject constructor(
     private val dao: CoinageEntryDao,
     private val installationRepository: CoinageInstallationRepository,
-) : CoinageAssetLedger {
+    private val databaseWriteLock: DatabaseWriteLock,
+) : CoinageAssetLedger, CoinageLiveTransactionsCounter {
     context(_: RegistrationScope)
     override suspend fun registerAssets(registrations: List<Pair<CoinageTransactionId, AssetRegistration>>) {
         brokenInvariant(registrations.map { it.second })?.let { throw it }
@@ -110,13 +117,28 @@ class RealCoinageAssetLedger @Inject constructor(
                 throw CoinageRegistrationError.HandoffOfHandedOffAsset(it)
             }
 
-            dao.insertHandoffs(assets.mapNotNull { it.toHandoffLocal(committed) })
+            val committedAt = if (committed) System.currentTimeMillis() else null
+            dao.insertHandoffs(assets.mapNotNull { it.toHandoffLocal(committed, committedAt) })
         }
     }
 
-    override suspend fun commitHandoffs(keys: List<AssetPublicKey>): Result<Unit> = runCatching {
-        dao.commitHandoffs(keys.map { it.value })
+    override suspend fun commitHandoffs(keys: List<AssetPublicKey>): Result<Unit> = runCancellableCatching {
+        databaseWriteLock.withWriteLock { dao.commitHandoffs(keys.map { it.value }, committedAt = System.currentTimeMillis()) }
     }
+
+    override suspend fun getCommittedCoinHandoffs(committedAfter: Instant?): List<HandedOffCoin> {
+        return dao.getCommittedCoinHandoffs(committedAfter?.toEpochMilliseconds()).map { it.toDomain() }
+    }
+
+    override suspend fun insertSyncedHandoffs(assets: List<LedgerAsset>) {
+        dao.insertSyncedHandoffs(assets.mapNotNull { it.toHandoffLocal(committed = true, committedAt = null) })
+    }
+
+    override suspend fun countLiveTransactions(): Result<Int> = runCancellableCatching {
+        dao.countLiveTransactions()
+    }
+
+    override fun observeHandoffChanges(): Flow<Unit> = dao.observeLastHandoffCommittedAt().mapToUnit()
 
     override suspend fun releaseUncommittedHandoffs(): Result<Unit> = runCatching {
         dao.deleteUncommittedHandoffs()
@@ -217,7 +239,7 @@ private fun RegistrationOutput.toLocal(entryId: Long, position: Int) = CoinageEn
     onChainKey = publicKey.value,
 )
 
-private fun LedgerAsset.toHandoffLocal(committed: Boolean): CoinageHandoffLocal? {
+private fun LedgerAsset.toHandoffLocal(committed: Boolean, committedAt: Long?): CoinageHandoffLocal? {
     val owned = asset ?: return null
 
     return CoinageHandoffLocal(
@@ -226,6 +248,7 @@ private fun LedgerAsset.toHandoffLocal(committed: Boolean): CoinageHandoffLocal?
         installationId = owned.index().installation.value.value,
         derivationIndex = owned.index().item,
         committed = committed,
+        committedAt = committedAt,
     )
 }
 

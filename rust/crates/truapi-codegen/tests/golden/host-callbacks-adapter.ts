@@ -89,6 +89,7 @@ import {
 const allowedHopEndpointsResultCodec = S.Vector(S.str);
 const identityUsernameCandidatesResultCodec = S.Vector(S.Bytes(32));
 const pickChatFilesResultCodec = S.Vector(NativeChatPickedFile);
+const keysResultCodec = S.Vector(S.str);
 
 /**
  * Byte-oriented callback surface the WASM core invokes. Members of an
@@ -164,7 +165,7 @@ export interface RawCallbacks {
     startsAt: bigint,
   ): Promise<Uint8Array>;
   cancelGameReminder?(product: Uint8Array): Promise<void>;
-  allowedHopEndpoints?(bulletinGenesisHash: Uint8Array): Promise<Uint8Array>;
+  allowedHopEndpoints?(bulletinGenesisHash: Uint8Array): Promise<string[]>;
   hopConnect?: HopConnect;
   identityUsernameCandidates?(
     username: string,
@@ -241,6 +242,7 @@ export interface RawCallbacks {
   read(key: string): Promise<Uint8Array | null | undefined>;
   write(key: string, value: Uint8Array): Promise<void>;
   clear(key: string): Promise<void>;
+  keys(prefix: string): Promise<string[]>;
   clearProduct(productId: ProductId): Promise<void>;
   subscribeStorage(
     key: string,
@@ -592,6 +594,8 @@ export function createWasmRawCallbacks(
     write: async (key, value) =>
       await callbacks.productStorage.write(key, value),
     clear: async (key) => await callbacks.productStorage.clear(key),
+    keys: async (prefix) =>
+      keysResultCodec.enc(await callbacks.productStorage.keys(prefix)),
     clearProduct: async (productId) =>
       await callbacks.productStorage.clearProduct(productId),
     subscribeStorage: (key, sendItem, sendError) =>

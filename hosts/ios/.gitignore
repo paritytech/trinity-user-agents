@@ -89,6 +89,7 @@ xcuserdata
 # Claude
 
 .claude/PLAN.md
+.claude/PLAN.*.md
 .claude/worktrees
 docs/superpowers/
 
@@ -114,3 +115,6 @@ tmp/
 
 # Merge leftovers
 *.orig
+
+## Written by Runscripts/generate_stack_xcconfig.sh before each build
+Configs/stack.generated.xcconfig

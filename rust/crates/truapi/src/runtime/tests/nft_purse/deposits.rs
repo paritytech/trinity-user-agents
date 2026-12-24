@@ -85,7 +85,9 @@ fn first_status_of(
 	let request = HostNftPurseObserveOperationStatusRequest::V1(request);
 	let mut statuses = block_on(host.observe_operation_status(&CallContext::default(), request));
 	let first = block_on(statuses.next()).expect("a status").expect("the operation exists");
-	let HostNftPurseObserveOperationStatusItem::V1(status) = first;
+	let HostNftPurseObserveOperationStatusItem::V1(status) = first else {
+		panic!("a v0.1 product gets a v0.1 status, got {first:?}")
+	};
 	status
 }
 

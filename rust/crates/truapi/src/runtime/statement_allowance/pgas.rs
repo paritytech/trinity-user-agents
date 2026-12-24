@@ -12,6 +12,7 @@
 //! authorized against a revision Asset Hub has already imported, so the flow
 //! waits for it rather than submitting a proof the runtime cannot verify.
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership};
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -24,17 +25,16 @@ use thiserror::Error;
 use web_time::Instant;
 
 use super::{
-	StatementAllowanceError,
-	collection::PersonhoodCollection,
-	duplicate_submit_error,
+	StatementAllowanceError, duplicate_submit_error,
 	extension::{Metadata, MetadataError},
 	extrinsic,
-	key_hash::{blake2_128_concat, twox_64_concat},
-	ring::{self, RingParams},
 	rpc::RpcClient,
 	slot,
 };
-use crate::chain::MortalExtrinsic;
+use crate::{
+	chain::MortalExtrinsic,
+	runtime::key_hash::{blake2_128_concat, twox_64_concat},
+};
 
 /// How long to wait for Asset Hub to import the ring revision a proof is built
 /// against before giving up.
@@ -70,6 +70,9 @@ pub enum PgasError {
 		/// Revision the proof was built against.
 		revision: u32,
 	},
+	/// `MembersSubscriber.RingRoots` did not decode as the runtime declares it.
+	#[error("MembersSubscriber.RingRoots: {0}")]
+	RingRootsDecode(#[source] scale_decode::Error),
 	/// `MembersSubscriber.CurrentGeneration` was not a SCALE-encoded `u32`.
 	#[error("MembersSubscriber.CurrentGeneration: {0}")]
 	GenerationDecode(#[source] parity_scale_codec::Error),
@@ -162,18 +165,12 @@ pub struct PgasClaim<'a> {
 	pub asset_hub_metadata: &'a Metadata,
 	/// Where the claim extrinsic is built on Asset Hub.
 	pub asset_hub_target: super::ExtrinsicTarget<'a>,
-	/// People-chain connection the ring revision is read from.
-	pub people_rpc: &'a RpcClient,
-	/// People-chain metadata.
-	pub people_metadata: &'a Metadata,
-	/// Authorizes personhood operations for the selected collection.
-	pub signer: &'a dyn super::PersonhoodSigner,
 	/// Asset Hub suffix used for the product-scoped alias and proof.
 	pub network_suffix: &'a [u8],
 	/// Account the claim credits.
 	pub target: &'a [u8; 32],
-	/// Ring the membership proof is built against, already located on People.
-	pub ring: &'a RingParams,
+	/// The People membership the claim proves.
+	pub membership: &'a PersonhoodMembership<'a>,
 }
 
 /// `Assets.Account[(asset_id, who)]` storage key on Asset Hub.
@@ -207,12 +204,22 @@ pub async fn holds_a_full_claim(
 	metadata: &Metadata,
 	target: &[u8; 32],
 ) -> Result<bool, StatementAllowanceError> {
-	let asset_id = metadata.constant_u32("Pgas", "PgasAssetId")?;
 	let claim_amount = metadata.constant_u128("Pgas", "PgasClaimAmount")?;
-	let Some(bytes) = rpc.get_storage(&pgas_balance_key(asset_id, target)).await? else {
-		return Ok(false);
-	};
-	Ok(decode_asset_account_balance(&bytes)? >= claim_amount)
+	Ok(balance(rpc, metadata, target).await? >= claim_amount)
+}
+
+/// The target's current PGAS balance on Asset Hub.
+pub async fn balance(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	target: &[u8; 32],
+) -> Result<u128, StatementAllowanceError> {
+	let asset_id = metadata.constant_u32("Pgas", "PgasAssetId")?;
+	let bytes = rpc.get_storage(&pgas_balance_key(asset_id, target)).await?;
+	match bytes {
+		Some(bytes) => Ok(decode_asset_account_balance(&bytes)?),
+		None => Ok(0),
+	}
 }
 
 /// Wait until a just-included claim is visible through the same storage query
@@ -235,8 +242,8 @@ pub async fn await_full_claim(
 	}
 }
 
-/// Claim one PGAS allowance for `target`, proving membership in the
-/// already-located People `ring`.
+/// Claim one PGAS allowance for `target`, proving the People membership the
+/// claim names.
 ///
 /// A duplicate submission retries against a different slot, as the statement-store
 /// and long-term-storage claims do: two hosts racing the same day both scan a free
@@ -244,60 +251,35 @@ pub async fn await_full_claim(
 pub async fn claim_pgas(
 	params: PgasClaim<'_>,
 ) -> Result<PgasClaimOutcome, StatementAllowanceError> {
-	let PgasClaim {
-		asset_hub_rpc,
-		asset_hub_metadata,
-		people_rpc,
-		people_metadata,
-		signer,
-		network_suffix,
-		ring,
-		..
-	} = params;
+	let PgasClaim { asset_hub_rpc, asset_hub_metadata, network_suffix, membership, .. } = params;
+	let (collection, signer, ring) =
+		(membership.collection(), membership.signer(), membership.ring());
 	// The day is Asset Hub's, because its runtime checks the claim against its
 	// own clock. Periods are a UTC day here as they are for statement store.
 	let day = slot::current_period(slot::read_chain_now_seconds(asset_hub_rpc).await?);
-	let revision = ring::read_ring_revision(
-		people_rpc,
-		people_metadata,
-		ring.collection,
-		ring.ring_index,
-		&ring.block_hash,
-	)
-	.await?;
-	await_ring_revision(
-		asset_hub_rpc,
-		asset_hub_metadata,
-		ring.collection,
-		ring.ring_index,
-		revision,
-	)
-	.await?;
+	let revision = ring.revision;
+	await_ring_revision(asset_hub_rpc, asset_hub_metadata, collection, ring.ring_index, revision)
+		.await?;
 
 	let mut skipped_duplicate_slots = Vec::new();
 	loop {
+		params.asset_hub_target.require_submission_authority()?;
 		let slot_index = slot::scan_pgas_slot_excluding(
 			asset_hub_rpc,
 			asset_hub_metadata,
-			ring.collection,
-			ring.key_index,
+			collection,
 			signer,
 			network_suffix,
 			day,
 			&skipped_duplicate_slots,
 		)
 		.await?;
-		let alias = slot::pgas_alias(
-			signer,
-			ring.collection,
-			ring.key_index,
-			network_suffix,
-			day,
-			slot_index,
-		)?;
-		let claim = build_pgas_claim_extrinsic(&params, day, slot_index, revision).await?;
+		params.asset_hub_target.require_submission_authority()?;
+		let alias = slot::pgas_alias(signer, network_suffix, day, slot_index)?;
+		let claim = build_pgas_claim_extrinsic(&params, day, slot_index).await;
 
-		signer.require_submission_authority()?;
+		params.asset_hub_target.require_submission_authority()?;
+		let claim = claim?;
 		match asset_hub_rpc.submit_and_watch(claim.extrinsic.bytes()).await {
 			Ok(block_hash) => {
 				// Inclusion is not success. `Pgas.claim_pgas` can dispatch-error —
@@ -325,17 +307,16 @@ pub async fn claim_pgas(
 /// Builds the `Pgas.claim_pgas` extrinsic of one slot without submitting it.
 ///
 /// The claim spends slot `slot_index` of `day` into `params.target`,
-/// authorized by a membership proof against `revision` of `params.ring`.
-/// Fails when the proof or the extrinsic cannot be built.
+/// authorized by a proof of `params.membership`. Fails when the proof or the
+/// extrinsic cannot be built.
 pub async fn build_pgas_claim_extrinsic(
 	params: &PgasClaim<'_>,
 	day: u32,
 	slot_index: u32,
-	revision: u32,
 ) -> Result<MortalExtrinsic, StatementAllowanceError> {
-	let PgasClaim { asset_hub_target, signer, network_suffix, target, ring, .. } = *params;
+	let PgasClaim { asset_hub_target, network_suffix, target, membership, .. } = *params;
 	let context = slot::derive_pgas_context(network_suffix, day, slot_index)?;
-	let proof = super::RingProof { signer, ring, context, revision };
+	let proof = super::RingProof { membership, context };
 	let call = extrinsic::ClaimPgasCallArgs { slot_index, target: *target };
 	let authorizer = super::AsPgasExtension::new(proof, day);
 	Ok(asset_hub_target
@@ -407,10 +388,7 @@ pub async fn await_ring_revision(
 				value_type,
 				metadata.registry(),
 			)
-			.map_err(|source| ring::RingError::DecodeAsType {
-				context: "subscriber ring roots",
-				source,
-			})?;
+			.map_err(PgasError::RingRootsDecode)?;
 			let held: Vec<u32> = records.iter().map(|record| record.revision).collect();
 			match revision_status(&held, revision) {
 				RevisionStatus::Imported => return Ok(()),

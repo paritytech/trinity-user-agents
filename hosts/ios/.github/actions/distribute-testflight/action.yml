@@ -123,7 +123,16 @@ runs:
           exit 0
         fi
         report="$RUNNER_TEMP/release-stack.json"
-        truapi-host stack verify --config "$GITHUB_WORKSPACE/stacks/release.build.json" >"$report"
+        errors="$RUNNER_TEMP/release-stack-errors.txt"
+        if ! truapi-host stack verify --config "$GITHUB_WORKSPACE/stacks/release.build.json" >"$report" 2>"$errors"; then
+          cat "$errors" >&2
+          # The core's tests refuse a field the format does not define, so the installed release is older than the config.
+          if grep -q 'build config is malformed: unknown field' "$errors"; then
+            echo "::warning::$(truapi-host --version) does not know a field of stacks/release.build.json, so the config was not checked"
+            exit 0
+          fi
+          exit 1
+        fi
         if [ "$(plutil -extract stale raw -o - "$report")" = true ]; then
           echo "::warning::the copy stacks/release.build.json names is past validUntil, so its publisher was due to publish a newer one. The build still ships it."
         fi

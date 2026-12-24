@@ -14,6 +14,7 @@ use crate::{
 	platform::{CoreStorage, CoreStorageKey, ProductId},
 	runtime::{
 		authority::{AccountHolder, AuthorityError, AuthoritySession},
+		personhood::PersonhoodProofError,
 		statement_allowance::StatementAllowanceError,
 		statement_store_rpc::StatementStoreRpcClientError,
 	},
@@ -32,27 +33,31 @@ use crate::runtime::statement_allowance::renewal::ResolvedRenewalTarget;
 use crate::runtime::{
 	allowances::current_unix_secs,
 	statement_allowance::{
-		self, fetch_metadata, find_including_rings,
+		self, fetch_metadata,
 		renewal::{RenewalChainContext, StatementRenewalReport, renew_targets},
 	},
 };
 use truapi::latest::GenericError;
 
 /// Failure reading renewal targets or preparing a statement-store renewal pass.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, derive_more::From)]
 pub enum StatementRenewalError {
 	/// The wallet that began the operation is no longer the active one.
 	#[error(transparent)]
-	Authority(#[from] AuthorityError),
+	#[from(AuthorityError)]
+	Authority(AuthorityError),
 	/// A tracked account could not be derived.
 	#[error(transparent)]
-	ProductAccount(#[from] ProductAccountError),
+	#[from(ProductAccountError)]
+	ProductAccount(ProductAccountError),
 	/// The chain could not be opened for a renewal pass.
 	#[error(transparent)]
-	RpcClient(#[from] StatementStoreRpcClientError),
+	#[from(StatementStoreRpcClientError)]
+	RpcClient(StatementStoreRpcClientError),
 	/// Chain state or allowance preparation failed.
 	#[error(transparent)]
-	Allowance(#[from] StatementAllowanceError),
+	#[from(StatementAllowanceError, PersonhoodProofError)]
+	Allowance(StatementAllowanceError),
 	/// The persisted targets could not be read.
 	#[error("renewal ledger read failed: {0}")]
 	ReadLedger(#[source] GenericError),
@@ -61,7 +66,8 @@ pub enum StatementRenewalError {
 	WriteLedger(#[source] GenericError),
 	/// Persisted targets are not valid SCALE values.
 	#[error("invalid persisted renewal targets: {0}")]
-	DecodeLedger(#[from] parity_scale_codec::Error),
+	#[from(parity_scale_codec::Error)]
+	DecodeLedger(#[source] parity_scale_codec::Error),
 	/// Bytes after a complete target list make the ledger invalid.
 	#[error("invalid persisted renewal targets: trailing bytes")]
 	TrailingLedgerBytes,
@@ -505,7 +511,8 @@ impl WalletAccountHolder {
 			});
 		}
 
-		let signer = self.personhood_signer(&session).await?;
+		let personhood = self.allowance_personhood(&session).await?;
+		let (sources, source_count) = personhood.sources();
 		// The pooled client, so the extrinsic's birth block and its submission
 		// reach the same node.
 		let client = self
@@ -516,19 +523,19 @@ impl WalletAccountHolder {
 		let rpc = client.rpc();
 		let metadata = fetch_metadata(rpc).await?;
 		let network_suffix = self.services.people_network_suffix(&client).await?;
-		// Resolve the member's finalized ring even if it is old.
-		let memberships =
-			find_including_rings(rpc, &metadata, &signer, &PersonhoodCollection::ALL, u32::MAX)
-				.await?;
+		let memberships = personhood.memberships().await?;
 		if memberships.is_empty() {
 			return Err(StatementRenewalError::MissingPersonhoodMembership);
 		}
+		let require_authority = || self.require_current_session(&session).map(drop);
 		let context = RenewalChainContext {
 			rpc,
 			metadata: &metadata,
-			target_chain: client.extrinsic_target(&self.services.extrinsics),
+			target_chain: client
+				.extrinsic_target(&self.services.extrinsics)
+				.with_authority(&require_authority),
 			network_suffix: &network_suffix,
-			signer: &signer,
+			personhood: &sources[..source_count],
 			collections: &PersonhoodCollection::ALL,
 			memberships: &memberships,
 		};

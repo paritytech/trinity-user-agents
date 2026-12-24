@@ -23,6 +23,7 @@ sealed interface SyncFileMessage {
             override val requestId: SyncFileRequestId,
             val fileIndex: Int,
             val totalSize: InformationSize,
+            val fileHash: DataByteArray,
         ) : FilesResponse
 
         class Chunk(

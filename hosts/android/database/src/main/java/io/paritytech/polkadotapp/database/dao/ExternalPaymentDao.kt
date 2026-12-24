@@ -8,6 +8,8 @@ import io.paritytech.polkadotapp.database.model.ExternalPaymentLocal
 import kotlinx.coroutines.flow.Flow
 import java.math.BigInteger
 
+private const val TERMINAL_EXTERNAL_PAYMENT_STAGES = "('COMPLETED', 'PARTIALLY_COMPLETED', 'FAILED')"
+
 @Dao
 interface ExternalPaymentDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -25,11 +27,14 @@ interface ExternalPaymentDao {
     @Query(
         """
         SELECT * FROM external_payments
-        WHERE stage NOT IN ('COMPLETED', 'PARTIALLY_COMPLETED', 'FAILED')
+        WHERE stage NOT IN $TERMINAL_EXTERNAL_PAYMENT_STAGES
         ORDER BY createdAt ASC LIMIT 1
         """
     )
     suspend fun getNextPending(): ExternalPaymentLocal?
+
+    @Query("SELECT COUNT(*) FROM external_payments WHERE stage NOT IN $TERMINAL_EXTERNAL_PAYMENT_STAGES")
+    suspend fun countPending(): Int
 
     @Query(
         """

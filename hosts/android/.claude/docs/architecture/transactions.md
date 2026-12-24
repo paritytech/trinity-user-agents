@@ -77,7 +77,6 @@ Classic signed extrinsics + a growing family of custom origins (People-Lite, AsP
 
 ## Canonical examples
 
-- Classic signed transfer: callers of `SignedTransactionOrigin` in `feature/transfers/impl/`.
 - Custom proof-bearing origin end-to-end: `AsPersonalAliasWithProof` in `feature/people/impl/.../data/signer/origins/extension/`.
 - Multi-extrinsic batch with per-coin keypair: `RealCoinageTransferSubmissionUseCase`.
 - Fee estimation differentiated by origin: `RealExtrinsicService.estimateFee`.

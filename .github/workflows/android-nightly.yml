@@ -511,6 +511,64 @@ jobs:
           done
 
 
+  # Testers can install the build now, so the app's update prompt may point at
+  # it; docs/app-update-prompt.md describes the values. A job of its own with
+  # its own service account, which holds only Remote Config Admin, because the
+  # template it rewrites carries every other setting the apps read. The account
+  # trusts this workflow file on main in a run started by a schedule or by
+  # hand, so the job cannot move to another file without that grant changing.
+  update-prompt:
+    name: Publish the build to the update prompt
+    needs: nightly
+    if: >-
+      needs.nightly.result == 'success'
+      && (github.event_name != 'workflow_dispatch' || inputs.deliver)
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      SERVICE_ACCOUNT: ${{ secrets.APP_UPDATE_SERVICE_ACCOUNT }}
+      REMOTE_CONFIG_PROJECT_ID: ${{ secrets.ANDROID_FIREBASE_PROJECT_ID }}
+      APP_UPDATE_PLATFORM: android
+      APP_UPDATE_CONDITION: ${{ vars.ANDROID_NIGHTLY_UPDATE_CONDITION }}
+      BUILD_NUMBER: ${{ needs.nightly.outputs.build_id }}
+    steps:
+      - name: Check publishing is set up
+        id: setup
+        run: |
+          if [ -n "${WORKLOAD_IDENTITY_PROVIDER}" ] && [ -n "${SERVICE_ACCOUNT}" ] \
+            && [ -n "${REMOTE_CONFIG_PROJECT_ID}" ] && [ -n "${APP_UPDATE_CONDITION}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Update prompt publishing is not set up, see docs/app-update-prompt.md"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.setup.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: steps.setup.outputs.ready == 'true'
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/firebase.remoteconfig
+          create_credentials_file: false
+
+      - name: Publish the nightly as the latest build
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          REMOTE_CONFIG_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: node scripts/publish-app-update-values.mjs
+
   # The commit this nightly built, with its results added to the prerelease. Never fails the night.
   e2e:
     name: host-playground e2e

@@ -8,6 +8,7 @@ struct DeviceSyncExchangePeer {
 
 struct DeviceSyncExchangeDependencies {
     let remoteContactResolver: RemoteContactResolving
+    let noContactStrategy: any DeviceSyncNoContactStrategyProtocol
     let deviceRepositoryFactory: LocalDeviceRepositoryMaking
     let contactRepositoryFactory: ChatContactRepositoryMaking
     let chatRepositoryFactory: ChatRepositoryMaking
@@ -22,19 +23,28 @@ struct DeviceSyncExchangeDependencies {
     let notificationsCleaner: PushNotificationsCleaning
     let storageFacade: StorageFacadeProtocol
     let updateIdProvider: DeviceSyncUpdateIdProviding
+    let chatStateCollector: DeviceSyncChatStateCollecting
+    let chatStateApplier: DeviceSyncChatStateApplying
+    let coinageStateCollector: DeviceSyncCoinageStateCollecting
+    let coinageStateApplier: DeviceSyncCoinageStateApplying
+    /// `nil` keeps the `device-sync-file` use case off for this exchange.
+    var fileTransferFactory: (any DeviceSyncFileTransferMaking)?
 }
 
 extension DeviceSyncExchangeDependencies {
     func makeIncomingUpdateApplier(
-        flow: any DeviceSyncPeerConnectionFlowing,
+        flow: any DevicePeerConnectionFlowing,
         peerLogger: LoggerProtocol
     ) -> DeviceSyncIncomingUpdateApplier {
         DeviceSyncIncomingUpdateApplier(
             remoteContactResolver: remoteContactResolver,
+            noContactStrategy: noContactStrategy,
             contactRepositoryFactory: contactRepositoryFactory,
             chatRepositoryFactory: chatRepositoryFactory,
             messageRepositoryFactory: messageRepositoryFactory,
             removedChatRepositoryFactory: removedChatRepositoryFactory,
+            chatStateApplier: chatStateApplier,
+            coinageStateApplier: coinageStateApplier,
             flow: flow,
             contactsStorageService: contactsStorageService,
             notificationsCleaner: notificationsCleaner,
@@ -49,6 +59,8 @@ extension DeviceSyncExchangeDependencies {
             contactRepositoryFactory: contactRepositoryFactory,
             messageRepositoryFactory: messageRepositoryFactory,
             removedChatRepositoryFactory: removedChatRepositoryFactory,
+            chatStateCollector: chatStateCollector,
+            coinageStateCollector: coinageStateCollector,
             ownSignKeyIds: ownSignKeyIds
         )
     }

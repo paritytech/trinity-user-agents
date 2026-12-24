@@ -9,17 +9,20 @@ struct HostPlacedProductsTests {
     /// or discover step. The list is what the host places; whether it places at all is the setting.
     @Test("Jollity is the host-placed product")
     func jollityIsTheHostPlacedProduct() throws {
-        #expect(try HostPlacedProducts.all(tld: "paseo") == [
+        #expect(try HostPlacedProducts.all(stack: TestStacks.paseoNextV2()) == [
             HostPlacedChat(productId: ProductId("dim2.paseo"), roomId: "jollity", name: "Jollity")
         ])
     }
 
-    /// A reserved identity lives in each network's own namespace, so one entry has to answer for
-    /// whichever chain the build is pointed at. Writing the product id out would silently stop
-    /// placing it on Paseo.
-    @Test("A reserved identity matches across TLDs", arguments: ["dim2.dot", "dim2.paseo", "dim2.testnet"])
-    func reservedIdentityMatchesEveryTld(input: String) throws {
-        #expect(try HostPlacedProducts.contains(productId: ProductId(input)))
+    /// A reserved identity lives in each network's own namespace, and the stack names it under its
+    /// own TLD, so the same label on another network is a different publisher.
+    @Test("A reserved identity matches only under the stack's TLD")
+    func reservedIdentityMatchesOnlyTheStackTld() throws {
+        let stack = try TestStacks.paseoNextV2()
+
+        #expect(try HostPlacedProducts.contains(productId: ProductId("dim2.paseo"), stack: stack))
+        #expect(try !HostPlacedProducts.contains(productId: ProductId("dim2.dot"), stack: stack))
+        #expect(try !HostPlacedProducts.contains(productId: ProductId("dim2.testnet"), stack: stack))
     }
 
     /// An exact match, so a subdomain is a separate product and a separate publisher, and a bare
@@ -27,10 +30,10 @@ struct HostPlacedProductsTests {
     /// in `truapi::platform::has_trusted_remote_permissions`.
     @Test(
         "Only the reserved identity itself is host-placed",
-        arguments: ["app.dim2.dot", "dim2x.dot", "xdim2.dot", "notdim2.paseo", "localhost", "localhost:3000"]
+        arguments: ["app.dim2.paseo", "dim2x.paseo", "xdim2.paseo", "notdim2.paseo", "localhost", "localhost:3000"]
     )
     func neighbouringIdentifiersAreNotHostPlaced(input: String) throws {
-        #expect(try !HostPlacedProducts.contains(productId: ProductId(input)))
+        #expect(try !HostPlacedProducts.contains(productId: ProductId(input), stack: TestStacks.paseoNextV2()))
     }
 }
 
@@ -62,7 +65,7 @@ struct HostPlacedChatPinningTests {
     /// on a fresh install is every chat.
     @Test("A host-placed product's bot is pinned")
     func hostPlacedBotIsPinned() throws {
-        let hostPlaced = try #require(try HostPlacedProducts.all(tld: "paseo").first)
+        let hostPlaced = try #require(HostPlacedProducts.all(stack: TrUAPIBundledStack.opened).first)
         let peer = Chat.Peer.chatExtension(hostPlaced.productId.rawValue, roomId: nil)
 
         #expect(peer.isPinnedToTop)

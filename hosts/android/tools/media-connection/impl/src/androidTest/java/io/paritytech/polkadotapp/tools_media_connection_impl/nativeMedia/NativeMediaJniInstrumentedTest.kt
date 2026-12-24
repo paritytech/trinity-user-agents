@@ -56,9 +56,12 @@ import uniffi.truapi.MediaBackendResponse
 import uniffi.truapi.NativeMediaCallbacks
 import uniffi.truapi.BundledStack
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerAttempt
+import uniffi.truapi.WorkerEngine
+import uniffi.truapi.WorkerLaunch
 
 @RunWith(AndroidJUnit4::class)
 class NativeMediaJniInstrumentedTest {
@@ -133,14 +136,24 @@ class NativeMediaJniInstrumentedTest {
                 hostName = "Offline Media JNI regression",
                 stack = BundledStack(config = stackAsset("stack.build.json"), descriptor = stackAsset("stack.json")),
                 databaseDirectory = createTempDirectory("truapi").toString(),
+                installationStatus = InstallationStatus.Active,
             ),
+            workerEngine = object : WorkerEngine, WorkerLaunch {
+                override fun start(attempt: WorkerAttempt): WorkerLaunch {
+                    forbidden.add("worker startup")
+                    attempt.failed("Offline Media JNI test does not serve workers")
+                    return this
+                }
+
+                override fun stop() = Unit
+            },
         )
         val client = OkHttpClient()
         try {
             withTimeout(45_000) {
                 repeat(2) { index ->
-                    val execution = runtime.openProductExecution(
-                        bridge, ProductExecutionConfig(ProductId.parse(PRODUCT).getOrThrow(), ExecutableKind.APP), media = media,
+                    val execution = runtime.openAppExecution(
+                        bridge, ProductId.parse(PRODUCT).getOrThrow(), media = media,
                     )
                     try {
                         val endpoint = execution.startWsBridge()

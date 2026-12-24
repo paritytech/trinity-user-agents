@@ -18,6 +18,8 @@ protocol CallAudioSessionManaging: AnyObject {
     func selectRoute(_ route: CallAudioRoute) throws
 
     func observeRouteState() -> AnyAsyncSequence<CallAudioRouteState>
+
+    func observeIsSessionActive() -> AnyAsyncSequence<Bool>
 }
 
 final class CallAudioSessionManager {
@@ -26,6 +28,7 @@ final class CallAudioSessionManager {
     private let audioSession: RTCAudioSession
     private let systemAudioSession: AVAudioSession
     private let routeStateSubject: AsyncCurrentValueSubject<CallAudioRouteState>
+    private let isSessionActiveSubject = AsyncCurrentValueSubject<Bool>(false)
     private let recordPermissionProvider: RecordPermissionProviding
     private let pendingSessionLock = NSLock()
 
@@ -323,10 +326,13 @@ extension CallAudioSessionManager: CallAudioSessionManaging {
     }
 
     func setEnabled(_ isEnabled: Bool, for session: AVAudioSession) {
+        isSessionActiveSubject.send(isEnabled)
+
         audioSession.lockForConfiguration()
         defer { audioSession.unlockForConfiguration() }
         isChatActive = isEnabled
         if !isEnabled { isChatConfigured = false }
+
         if isEnabled {
             // Starting WebRTC audio I/O without record permission can crash the app.
             guard recordPermissionProvider.recordPermission == .granted else {
@@ -359,5 +365,9 @@ extension CallAudioSessionManager: CallAudioSessionManaging {
 
     func observeRouteState() -> AnyAsyncSequence<CallAudioRouteState> {
         routeStateSubject.eraseToAnyAsyncSequence()
+    }
+
+    func observeIsSessionActive() -> AnyAsyncSequence<Bool> {
+        isSessionActiveSubject.eraseToAnyAsyncSequence()
     }
 }

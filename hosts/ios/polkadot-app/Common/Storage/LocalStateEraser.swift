@@ -17,7 +17,9 @@ final class LocalStateEraser: LocalStateErasing {
     /// Progress bound to the old wallet that would misreport for a new one.
     static let walletProgressKeys: [SettingsKey] = [
         .backendSessionId,
-        .nextSyncUpdateId
+        .nextSyncUpdateId,
+        .deviceTransferCheckpoint,
+        .deviceTransferCheckpointSender
     ]
 
     private let settingsManager: SettingsManagerProtocol

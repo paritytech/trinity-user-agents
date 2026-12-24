@@ -51,7 +51,8 @@ impl WalletAccountHolder {
 		let validated_products = validate_products(&product_ids)?;
 		let context = self.local_identity_context()?;
 		let session = self.identity_activation_session(activation_id)?;
-		let signer = self.personhood_signer(&session).await.map_err(error)?;
+		let personhood = self.allowance_personhood(&session).await.map_err(error)?;
+		let (sources, source_count) = personhood.sources();
 		let (known_labels, products) = self
 			.with_keys(&session, |keys| {
 				let mut known_labels = AccountLabels::new();
@@ -105,7 +106,7 @@ impl WalletAccountHolder {
 		);
 		guard().map_err(error)?;
 		let memberships = match &people {
-			Ok(chain) => chain.memberships(&signer).await,
+			Ok(chain) => chain.memberships(&self.membership, &sources[..source_count]).await,
 			Err(reason) => Err(reason.clone()),
 		};
 		guard().map_err(error)?;
@@ -114,7 +115,7 @@ impl WalletAccountHolder {
 			async {
 				match (&people, &memberships, &labels) {
 					(Ok(chain), Ok(memberships), Ok(labels)) => {
-						chain.section(chain.statement(&signer, memberships, suffix, labels).await)
+						chain.section(chain.statement(memberships, suffix, labels).await)
 					},
 					(Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
 						AllowanceSection::unavailable(reason)
@@ -123,9 +124,8 @@ impl WalletAccountHolder {
 			},
 			async {
 				match (&asset_hub, &people, &memberships) {
-					(Ok(chain), Ok(people), Ok(memberships)) => chain.section(
-						chain.pgas_claims(&signer, memberships, &people.observation, suffix).await,
-					),
+					(Ok(chain), Ok(people), Ok(memberships)) => chain
+						.section(chain.pgas_claims(memberships, &people.observation, suffix).await),
 					(Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
 						AllowanceSection::unavailable(reason)
 					},
@@ -140,7 +140,7 @@ impl WalletAccountHolder {
 			async {
 				match (&people, &memberships) {
 					(Ok(chain), Ok(memberships)) => {
-						chain.section(chain.bulletin_claims(&signer, memberships, suffix).await)
+						chain.section(chain.bulletin_claims(memberships, suffix).await)
 					},
 					(Err(reason), _) | (_, Err(reason)) => AllowanceSection::unavailable(reason),
 				}

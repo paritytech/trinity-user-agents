@@ -21,4 +21,5 @@ class ChatSeenStateLocal(
     val lastSentSeenMessageId: String?,
     val lastSentSeenOrder: Long,
     val lastSentSeenTimestamp: Long,
+    val updatedAt: Long?,
 )

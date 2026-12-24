@@ -35,18 +35,18 @@ enum ChainStatusRingStyle {
         }
     }
 
-    static func arcColor(for indication: ChainStatusIndication) -> Color {
+    static func arcColor(for indication: ChainStatusIndication, palette: ChainStatusRingPalette) -> Color {
         switch indication {
         case .normal:
-            .fgPrimary
+            palette.primary
         case let .outage(liveness):
-            color(for: arcBand(forLiveness: liveness))
+            color(for: arcBand(forLiveness: liveness), palette: palette)
         case .dead:
-            .fgTertiary
+            palette.tertiary
         }
     }
 
-    private static func color(for band: ArcBand) -> Color {
+    private static func color(for band: ArcBand, palette: ChainStatusRingPalette) -> Color {
         switch band {
         case .critical:
             .bgStatusError
@@ -55,29 +55,44 @@ enum ChainStatusRingStyle {
         case .fair:
             .bgStatusSuccess
         case .nearNormal:
-            .fgPrimary
+            palette.primary
         }
     }
 
-    static func trackColor(for indication: ChainStatusIndication) -> Color {
+    static func trackColor(for indication: ChainStatusIndication, palette: ChainStatusRingPalette) -> Color {
         switch indication {
         case .normal:
-            .fgPrimary.opacity(0.2)
+            palette.primary.opacity(0.2)
         case .outage:
-            .fgPrimary.opacity(0.2)
+            palette.primary.opacity(0.2)
         case .dead:
-            .fgTertiary
+            palette.tertiary
         }
     }
 
-    static func iconColor(for indication: ChainStatusIndication) -> Color {
+    static func iconColor(for indication: ChainStatusIndication, palette: ChainStatusRingPalette) -> Color {
         switch indication {
         case .normal:
-            .bgSurfaceMain
+            palette.surface
         case .outage:
-            .fgTertiary
+            palette.tertiary
         case .dead:
-            .fgTertiary
+            palette.tertiary
         }
     }
+}
+
+/// The neutral colours a ring is drawn in. The status strip draws over any page, so it takes `monochrome`.
+struct ChainStatusRingPalette: Hashable {
+    let primary: Color
+    let tertiary: Color
+    let surface: Color
+
+    static let themed = ChainStatusRingPalette(primary: .fgPrimary, tertiary: .fgTertiary, surface: .bgSurfaceMain)
+
+    static let monochrome = ChainStatusRingPalette(
+        primary: .monochrome(.fgPrimary),
+        tertiary: .monochrome(.fgTertiary),
+        surface: .monochrome(.bgSurfaceMain)
+    )
 }

@@ -20,7 +20,7 @@ use std::{
 	io,
 	net::SocketAddr,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, Weak,
 		atomic::{AtomicUsize, Ordering},
 	},
 };
@@ -125,14 +125,17 @@ pub type BridgeLogger = Arc<dyn Fn(CoreEvent) + Send + Sync>;
 /// connection.
 pub trait WsProductRuntimeFactory: Send + Sync {
 	/// Create a runtime that emits outgoing frames into `sink`.
-	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> ProductRuntime;
+	///
+	/// `None` when what the registration connects to is gone. The bridge then closes the
+	/// connection.
+	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> Option<ProductRuntime>;
 }
 
 impl<F> WsProductRuntimeFactory for F
 where
-	F: Fn(Arc<dyn FrameSink>) -> ProductRuntime + Send + Sync,
+	F: Fn(Arc<dyn FrameSink>) -> Option<ProductRuntime> + Send + Sync,
 {
-	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> ProductRuntime {
+	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> Option<ProductRuntime> {
 		self(sink)
 	}
 }
@@ -148,6 +151,7 @@ struct RegistryEntry {
 #[derive(Default)]
 struct EntryConnections {
 	revoked: bool,
+	runtimes: Vec<Weak<ProductRuntime>>,
 	handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -157,6 +161,22 @@ impl EntryConnections {
 			handle.abort();
 		}
 		std::mem::take(&mut self.handles)
+	}
+}
+
+#[derive(Default)]
+#[must_use]
+struct RevokedConnections {
+	runtimes: Vec<Weak<ProductRuntime>>,
+	tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl RevokedConnections {
+	fn finish(self) {
+		for runtime in self.runtimes.into_iter().filter_map(|weak| weak.upgrade()) {
+			runtime.dispose();
+		}
+		join_aborted_connections(self.tasks);
 	}
 }
 
@@ -184,15 +204,18 @@ impl WsBridgeRegistry {
 		);
 	}
 
-	fn revoke(&self, token: &str) -> Vec<tokio::task::JoinHandle<()>> {
+	fn revoke(&self, token: &str) -> RevokedConnections {
 		let Some(entry) =
 			self.entries.lock().expect("ws bridge registry mutex poisoned").remove(token)
 		else {
-			return Vec::new();
+			return RevokedConnections::default();
 		};
 		let mut state = entry.connections.lock().expect("ws bridge registry entry mutex poisoned");
 		state.revoked = true;
-		state.abort_and_take()
+		RevokedConnections {
+			runtimes: std::mem::take(&mut state.runtimes),
+			tasks: state.abort_and_take(),
+		}
 	}
 
 	// Scan all candidates so an early match cannot reveal token order.
@@ -292,7 +315,7 @@ impl SharedWsBridge {
 				None => return,
 			}
 		};
-		join_aborted_connections(aborted);
+		aborted.finish();
 	}
 
 	/// Rebind the listener on its port, keeping every token and live
@@ -437,10 +460,10 @@ impl WsBridge {
 	}
 
 	// Joining from this executor could block the worker needed for cancellation.
-	fn revoke(&self, token: &str) -> Vec<tokio::task::JoinHandle<()>> {
-		let connections = self.registry.revoke(token);
+	fn revoke(&self, token: &str) -> RevokedConnections {
+		let mut connections = self.registry.revoke(token);
 		if self.on_shared_executor() {
-			return Vec::new();
+			connections.tasks.clear();
 		}
 		connections
 	}
@@ -855,8 +878,24 @@ async fn connection_lifecycle(
 	let (mut sink, mut source) = ws.split();
 	let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE_CAP);
 	let frame_sink = Arc::new(WsFrameSink::new(out_tx));
-	let product_runtime = Arc::new(entry.runtime_factory.product_runtime(frame_sink));
+	let Some(product_runtime) = entry.runtime_factory.product_runtime(frame_sink) else {
+		logger(
+			CoreEvent::new(markers::WS_BRIDGE_CONNECTION_REVOKED_DURING_SETUP)
+				.count("port", u64::from(peer.port())),
+		);
+		return;
+	};
+	let product_runtime = Arc::new(product_runtime);
 	let dispose_guard = DisposeGuard(product_runtime.clone());
+	{
+		let mut connections =
+			entry.connections.lock().expect("ws bridge registry entry mutex poisoned");
+		if connections.revoked {
+			return;
+		}
+		connections.runtimes.retain(|runtime| runtime.strong_count() > 0);
+		connections.runtimes.push(Arc::downgrade(&product_runtime));
+	}
 
 	// Dispatch each inbound frame on its own `Send` task so a slow request
 	// handler cannot stall the read loop and independent frames can run on

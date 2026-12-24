@@ -185,6 +185,10 @@ pub struct SsoRequestService {
 	login_in_flight: Mutex<Option<LoginInFlight>>,
 	selection: Mutex<Selection>,
 	owner: Arc<dyn PairedSessionOwner>,
+	/// Records the wallet of the first session this service installs as the
+	/// owner of unscoped product storage values
+	/// ([`CoreStorageKey::UnscopedProductStorageOwner`]).
+	services: Arc<RuntimeServices>,
 	session_store_activation: futures::lock::Mutex<()>,
 	/// The username lookup of the session last restored from the slot or
 	/// passed in by the host; a login starts none. Replacing it, or dropping
@@ -325,6 +329,7 @@ impl SsoRequestService {
 			login_in_flight: Mutex::new(None),
 			selection: Mutex::new(Selection::default()),
 			owner,
+			services: services.clone(),
 			session_store_activation: futures::lock::Mutex::new(()),
 			username_lookup: Mutex::new(None),
 			rotation: futures::lock::Mutex::new(()),
@@ -452,6 +457,7 @@ impl SsoRequestService {
 			.reconcile_stored_session(true, false)
 			.await
 			.map_err(|error| error.to_string());
+		self.session_state.mark_restored().await;
 		self.auth_state.announce_current();
 		restored
 	}
@@ -481,6 +487,7 @@ impl SsoRequestService {
 			Ok(Some(blob)) => blob,
 			Ok(None) => {
 				self.clear_disconnected_session(false, Some(activation_epoch)).await;
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Missing);
 			},
 			Err(error) => {
@@ -493,6 +500,7 @@ impl SsoRequestService {
 			Ok(session) => session,
 			Err(error) => {
 				self.clear_disconnected_session(true, Some(activation_epoch)).await;
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Invalid(error));
 			},
 		};
@@ -539,6 +547,7 @@ impl SsoRequestService {
 				}
 				self.drain_session_deletions(&barrier).await;
 				CoreEvent::new(markers::SESSION_EXPIRED).emit();
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Expired);
 			},
 			Some((sso, StoredSessionTimes::Replaceable)) => {
@@ -553,6 +562,7 @@ impl SsoRequestService {
 		if !self.install_session_if_current(session.clone(), activation_epoch, false, None) {
 			return Err(StoredSessionActivationError::Changed);
 		}
+		self.record_unscoped_storage_owner(&session).await;
 		self.look_up_usernames_in_background(session, Some(blob));
 		self.drain_session_deletions(&barrier).await;
 		self.discard_committed_pairing_keys().await;
@@ -626,6 +636,7 @@ impl SsoRequestService {
 			let mut ticks = booting.session_store_changes.subscribe();
 			let mut sync = SessionStoreSync::default();
 			sync.reconcile(&booting).await;
+			booting.session_state.mark_restored().await;
 			booting.auth_state.announce_current();
 			drop(booting);
 			let mut check = RealTimer.sleep(rotation::ROTATION_CHECK_INTERVAL);
@@ -892,6 +903,16 @@ impl SsoRequestService {
 			.await;
 	}
 
+	/// Record the wallet of `session`, which this service has just installed,
+	/// as the owner of unscoped product storage values unless one is set.
+	/// Runs once the host has heard the session connect, so a host that keeps
+	/// core storage apart per wallet has selected that wallet's store.
+	async fn record_unscoped_storage_owner(&self, session: &SessionInfo) {
+		if let Err(error) = self.services.unscoped_storage_owner(session.storage_scope()).await {
+			warn!(%error, "recording the owner of unscoped product storage failed");
+		}
+	}
+
 	async fn set_connected_session_if_current(
 		&self,
 		session: SessionInfo,
@@ -903,7 +924,16 @@ impl SsoRequestService {
 			return false;
 		}
 		self.prepare_session_installation(&barrier, &session).await;
-		self.install_session_if_current(session, activation_epoch, external_session, None)
+		let installed = self.install_session_if_current(
+			session.clone(),
+			activation_epoch,
+			external_session,
+			None,
+		);
+		if installed {
+			self.record_unscoped_storage_owner(&session).await;
+		}
+		installed
 	}
 
 	fn install_session_if_current(

@@ -49,6 +49,12 @@ final class DebugSettingsWireframe: DebugSettingsWireframeProtocol {
         view?.controller.navigationController?.pushViewController(hostingController, animated: true)
     }
 
+    func showFeatureFlags(from view: ControllerBackedProtocol?) {
+        let featureFlagsView = DebugFeatureFlagsViewFactory.createView()
+
+        view?.controller.navigationController?.pushViewController(featureFlagsView.controller, animated: true)
+    }
+
     func showTrUAPIPlayground(from view: ControllerBackedProtocol?) {
         #if DEBUG
             guard let playgroundView = TrUAPIPlaygroundViewFactory.createView(
@@ -94,7 +100,7 @@ final class DebugSettingsWireframe: DebugSettingsWireframeProtocol {
 
                 Task { @MainActor in
                     do {
-                        guard let spaView = try await DevServerViewFactory.createView(
+                        guard let spaView = try DevServerViewFactory.createView(
                             address: address,
                             flowStateProvider: self.flowStateProvider
                         ) else {
@@ -141,7 +147,7 @@ final class DebugSettingsWireframe: DebugSettingsWireframeProtocol {
 
             Task {
                 guard
-                    let productHost = try? await flowState.hostProvider.resolveHost(rawString: input),
+                    let productHost = flowState.hostProvider.host(rawString: input),
                     let spaView = SPAViewFactory.createView(
                         page: ProductPage(host: productHost),
                         flowState: flowState

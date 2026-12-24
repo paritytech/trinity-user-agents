@@ -6,9 +6,11 @@
 //! the protocol.
 
 mod account;
+mod nft_purse;
 mod profile;
 mod transaction;
 
 pub use account::*;
+pub use nft_purse::*;
 pub use profile::*;
 pub use transaction::*;

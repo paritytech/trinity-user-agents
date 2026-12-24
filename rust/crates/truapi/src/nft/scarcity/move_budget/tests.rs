@@ -1,5 +1,5 @@
 use super::*;
-use crate::nft::scarcity::testing::asset_hub_metadata;
+use crate::test_support::asset_hub_metadata;
 
 /// The budget comes from the runtime the node runs, so it must decode from
 /// real Asset Hub metadata.

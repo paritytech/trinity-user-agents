@@ -14,10 +14,7 @@ struct ChatAccountFundingTests {
     private let funding = FakeStatementAccountFunding()
     private let dateProvider = MockDateProvider()
     private let peerAccountId = Data(repeating: 0x0A, count: 32)
-    private let signerManager = ChatSignerManager(
-        entropyManager: FixedRootEntropyManager(),
-        tldProvider: StubDotNsTldProvider(tld: "dot")
-    )
+    private let signerManager = ChatSignerManager(entropyManager: FixedRootEntropyManager())
     private let fallback = FakeIdentitySigningFallback(
         signer: StubStatementSigner(accountId: Data(repeating: 0x0C, count: 32))
     )

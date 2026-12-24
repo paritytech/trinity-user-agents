@@ -93,6 +93,21 @@ fn an_unanswered_call_leaves_a_connecting_or_running_catch_up_alone() {
 	);
 }
 
+#[test]
+fn selecting_the_same_socket_preserves_its_funding_handover() {
+	let registry = FundingRegistry::default();
+	let provider = ramp();
+	let link: Arc<dyn FundingProviderLink> = Arc::new(IdleLink);
+	registry.link(&provider, link.clone());
+	let generation = registry.lock_links().by_provider[&provider].generation;
+	registry.lock_links().by_provider.get_mut(&provider).unwrap().catch_up = CatchUp::Running;
+
+	registry.link(&provider, link);
+	registry.caught_up(&provider, generation, true);
+
+	assert_eq!(registry.lock_links().by_provider[&provider].catch_up, CatchUp::Done);
+}
+
 // A worker the host is stopping keeps its link until its connection
 // closes, so a call that failed on it waits for the worker started in
 // its place.

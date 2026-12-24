@@ -1,10 +1,22 @@
-use std::path::PathBuf;
-
-use crate::platform::{
-	BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo, ProductContext,
-	ProductId, RuntimeConfigValidationError, StackError,
+use std::{
+	path::{Path, PathBuf},
+	sync::Arc,
 };
-use truapi::{Bytes32, latest::HostPlatform};
+
+use crate::{
+	installation::InstallationStatus,
+	platform::{
+		BuildConfig, BuildConfigError, ExecutableKind, HostChain, HostIdentity, HostInfo,
+		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
+		StackRefresh, StackServices,
+	},
+	store::{Db, DbError, core_db_config},
+	time::{RealTimer, SystemClock},
+};
+use truapi::{
+	Bytes32,
+	latest::{ChainIdentifier, HostPlatform},
+};
 
 /// Process-owned native host configuration shared by every product execution.
 #[derive(Clone, uniffi::Record)]
@@ -30,6 +42,11 @@ pub struct HostRuntimeConfig {
 	/// Existing, writable directory for core-owned databases, kept out of
 	/// device backups. The runtime opens its database there at startup.
 	pub database_directory: String,
+	/// Whether this phone is the user's active installation. Pass the status
+	/// the host last saved, or `Unknown` if it saved none. Report later changes
+	/// with
+	/// [`NativeTrUApiHostRuntime::notify_installation_status_changed`](super::NativeTrUApiHostRuntime::notify_installation_status_changed).
+	pub installation_status: InstallationStatus,
 	/// Whether the host draws materials. Off by default, which draws every
 	/// `Materials` node plain and answers no to products that ask.
 	#[uniffi(default)]
@@ -50,12 +67,20 @@ pub struct HostRuntimeConfig {
 	/// Required for instance-scoped Coinage runtimes; omit only for legacy use.
 	#[uniffi(default)]
 	pub coinage_instance_id: Option<u32>,
+	/// The chains, services and contracts the host's own features run with,
+	/// from [`BundledStack::launch_services`]. Once the core holds a copy they
+	/// no longer fit,
+	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
+	/// is set. `None` for a host that reads none.
+	#[uniffi(default)]
+	pub launch_services: Option<StackServices>,
 }
 
 /// The stack a host build ships: the bytes of its build config and of the
 /// descriptor copy the config names, as the build ships them. The core reads
-/// the stack's link and the build's policy on reserved values from the config,
-/// as [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
+/// the stack's link, the build's policy on reserved values and the ids its
+/// apps keep the stack's chains under from the config, as
+/// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
 	/// The build config's bytes, a `*.build.json` file.
@@ -63,6 +88,90 @@ pub struct BundledStack {
 	/// The bundled descriptor's bytes, as served. When the config's link
 	/// carries a key, they are a signed envelope that verifies under it.
 	pub descriptor: Vec<u8>,
+}
+
+#[uniffi::export]
+impl BundledStack {
+	/// The [`StackServices`] the host's own features use for this launch,
+	/// their chains included.
+	///
+	/// They come from the copy a runtime on `database_directory` would start
+	/// from, or from the bundled copy when the database does not open or the
+	/// host has no `database_directory`. A host reads them once and passes
+	/// them to each runtime as [`HostRuntimeConfig::launch_services`].
+	///
+	/// Blocks while it opens the database. Fails with `Invalid` when the config
+	/// or the bundled copy is refused, or when neither copy names a service the
+	/// host needs.
+	pub fn launch_services(
+		&self,
+		database_directory: Option<String>,
+	) -> Result<StackServices, NativeRuntimeConfigError> {
+		use crate::platform::StackRecords;
+
+		let core_db = database_directory.and_then(|directory| {
+			open_core_db(Path::new(&directory))
+				.inspect_err(|error| {
+					tracing::warn!("taking the host's services from the bundled stack: {error}");
+				})
+				.ok()
+		});
+		let config = BuildConfig::parse(&self.config)?;
+		let services = futures::executor::block_on(StackRefresh::launch_services_on(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			config.app_ids().clone(),
+			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
+			&RealTimer,
+			&SystemClock,
+		))?;
+		Ok(services)
+	}
+
+	/// The id the build's apps keep the stack's chain in `role` under, such
+	/// as `release-people` for `People`, as [`HostChain::chain_id`] gives it.
+	/// It holds for every copy of the stack, so a host can read it before it
+	/// reads the launch services.
+	///
+	/// Fails with `Invalid` when the config is refused.
+	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let stack_id = config.pointer().stack_id();
+		let role: &str = role.into();
+		Ok(HostChain::chain_id_of(&stack_id, role, config.app_ids().chains()))
+	}
+}
+
+impl BundledStack {
+	/// Starts this stack from the newer copy in `core_db`, or else from the
+	/// bundled one.
+	///
+	/// Blocks while it reads `core_db`. Fails with `Invalid` when the build
+	/// config or the bundled copy is refused.
+	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let stack_refresh = futures::executor::block_on(StackRefresh::load(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			config.app_ids().clone(),
+			Box::new(core_db),
+			Arc::new(RealTimer),
+			Box::new(SystemClock),
+		))?;
+		Ok(stack_refresh)
+	}
+}
+
+/// Opens the core database in `directory`, creating it and running pending
+/// migrations.
+///
+/// Blocks the calling thread. Fails with `DatabaseUnavailable`, naming the
+/// directory.
+pub fn open_core_db(directory: &Path) -> Result<Db, NativeRuntimeConfigError> {
+	futures::executor::block_on(Db::open(core_db_config(directory)))
+		.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
 }
 
 /// Trusted identity attached by a native host to one executable connection.
@@ -91,8 +200,12 @@ pub struct NativeResolvedHostRuntimeConfig {
 	pub device_encryption_key: Option<Bytes32>,
 	/// Trusted Coinage asset instance the signing role serves.
 	pub coinage_instance_id: Option<u32>,
+	/// The services the host's own features run with.
+	pub launch_services: Option<StackServices>,
 	/// Directory the core database lives in.
 	pub database_directory: PathBuf,
+	/// The installation status the runtime starts from.
+	pub installation_status: InstallationStatus,
 }
 
 /// Why a native runtime or product configuration was refused.
@@ -128,6 +241,13 @@ pub enum NativeRuntimeConfigError {
 		/// Why storing the key failed.
 		reason: String,
 	},
+}
+
+impl NativeRuntimeConfigError {
+	/// The core database in `directory` failed to open with `error`.
+	pub fn database_unavailable(directory: &Path, error: DbError) -> Self {
+		Self::DatabaseUnavailable { reason: format!("{}: {error}", directory.display()) }
+	}
 }
 
 impl From<RuntimeConfigValidationError> for NativeRuntimeConfigError {
@@ -181,7 +301,9 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,
 			coinage_instance_id: config.coinage_instance_id,
+			launch_services: config.launch_services,
 			database_directory: PathBuf::from(config.database_directory),
+			installation_status: config.installation_status,
 		})
 	}
 }

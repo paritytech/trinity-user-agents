@@ -11,13 +11,14 @@ import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ProductId
 import uniffi.truapi.nativeDescribeCoreStorageKey
+import uniffi.truapi.productStorageKeyOwner
 
 /**
  * Product-scoped storage for the Rust core, encrypted at rest.
  *
  * Reads go to the product the core named as the key's owner, which is another
- * product on a granted foreign read. Writes and clears stay in [productId]'s
- * namespace.
+ * product on a granted foreign read. Writes, clears and key listings stay in
+ * [productId]'s namespace.
  */
 class EncryptedHostStorage(
     private val preferences: EncryptedPreferences,
@@ -34,6 +35,10 @@ class EncryptedHostStorage(
         runCatching { preferences.removeKey(qualify(key)) }
             .getOrElse { throw storageFailure("failed to clear product storage key: ${it.message}") }
     }
+
+    override suspend fun keys(prefix: String): List<String> =
+        runCatching { preferences.keysStartingWith(qualify(prefix)).map { it.removePrefix(qualify("")) } }
+            .getOrElse { throw storageFailure("failed to list product storage keys: ${it.message}") }
 
     private fun qualify(key: String) = "${productStorageNamespace(productId)}/$key"
 
@@ -56,7 +61,7 @@ class EncryptedHostCoreStorage(
 
     override suspend fun keys(): List<ByteArray> = coreCall {
         val prefix = "$CORE_NAMESPACE/"
-        preferences.fieldsWithPrefix(prefix).map { field ->
+        preferences.keysStartingWith(prefix).map { field ->
             checkNotNull(decodeOrNull(field.removePrefix(prefix))) { "Invalid core storage key" }
         }
     }
@@ -152,21 +157,6 @@ class EncryptedHostValues(
 
 /** Namespace for one product's core-facing local storage. */
 fun productStorageNamespace(productId: ProductId): String = "truapi/product/$productId"
-
-private const val PRODUCT_STORAGE_KEY_PREFIX = "truapi:product-storage:v1:"
-
-/** Mirrors `ProductStorageKey::decode` in truapi: `truapi:product-storage:v1:<byte length>:<product id>:<key>`. */
-internal fun productStorageKeyOwner(key: String): ProductId? {
-    if (!key.startsWith(PRODUCT_STORAGE_KEY_PREFIX)) return null
-    val rest = key.removePrefix(PRODUCT_STORAGE_KEY_PREFIX).encodeToByteArray()
-    val colon = rest.indexOf(':'.code.toByte()).takeIf { it > 0 } ?: return null
-    val length = rest.decodeToString(0, colon).toIntOrNull()?.takeIf { it > 0 } ?: return null
-    val start = colon + 1
-    if (length > rest.size - start - 1 || rest[start + length] != ':'.code.toByte()) return null
-    val productIdValue = runCatching { rest.decodeToString(start, start + length, throwOnInvalidSequence = true) }.getOrNull()
-        ?: return null
-    return ProductId.parse(productIdValue).getOrNull()
-}
 
 /**
  * `EncryptionUtil` reports both a failed encrypt and a failed decrypt by

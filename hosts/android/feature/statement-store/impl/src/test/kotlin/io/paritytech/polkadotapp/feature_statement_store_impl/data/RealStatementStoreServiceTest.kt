@@ -25,7 +25,7 @@ class RealStatementStoreServiceTest {
     private val socketService: SocketService = mock(SocketService::class.java)
     private val service = RealStatementStoreService(
         chainRegistry,
-        KnownChains(people = PEOPLE, assetHub = "hub", bulletIn = "bulletin", hydration = null),
+        KnownChains(people = PEOPLE, assetHub = "hub", bulletIn = "bulletin"),
         Gson(),
     )
 

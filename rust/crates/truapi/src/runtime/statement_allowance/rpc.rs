@@ -158,8 +158,14 @@ impl RpcClient {
 		match self.inner.request::<Value>("state_getStorage", params).await.map_err(|err| {
 			RpcError::Request { method: "state_getStorage".to_string(), source: err }
 		})? {
-			Value::String(hex_value) => Ok(Some(decode_hex(&hex_value)?)),
-			_ => Ok(None),
+			Value::Null => Ok(None),
+			Value::String(hex_value) if hex_value.starts_with("0x") => {
+				Ok(Some(decode_hex(&hex_value)?))
+			},
+			_ => Err(RpcError::InvalidSnapshot(
+				"state_getStorage returned neither hex nor null".to_string(),
+			)
+			.into()),
 		}
 	}
 

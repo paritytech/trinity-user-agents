@@ -2,7 +2,10 @@
 
 use std::{
 	collections::HashSet,
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
 };
 
 use truapi::{
@@ -33,11 +36,16 @@ pub struct ProductConsent {
 	platform: Arc<dyn Platform>,
 	permissions: Arc<PermissionAuthority>,
 	stack: Stack,
+	explicit: AtomicBool,
 	permission_prompt: futures::lock::Mutex<()>,
 	allowed_once: Mutex<HashSet<(String, String)>>,
 }
 
 impl ProductConsent {
+	pub(crate) fn require_explicit(&self) {
+		self.explicit.store(true, Ordering::Release);
+	}
+
 	/// Store decisions through `platform`, the runtime-wide one, and trust only
 	/// the products the runtime's `stack` trusts.
 	pub fn new(
@@ -49,6 +57,7 @@ impl ProductConsent {
 			platform,
 			permissions,
 			stack,
+			explicit: AtomicBool::new(false),
 			permission_prompt: futures::lock::Mutex::new(()),
 			allowed_once: Mutex::default(),
 		}
@@ -94,7 +103,11 @@ impl ProductConsent {
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
 		// A trusted product is granted before any stored decision, as release
 		// 0.30 does: its trust is the product's grant, not the user's toggle.
-		if requester == target || (allow_trusted && self.stack.trusts(requester)) {
+		if requester == target ||
+			(allow_trusted &&
+				!self.explicit.load(Ordering::Acquire) &&
+				self.stack.trusts(requester))
+		{
 			return Ok(PermissionAuthorizationStatus::Authorized);
 		}
 		// Filed per product, the granularity a manifest grant uses, so a refused
@@ -163,7 +176,7 @@ impl ProductConsent {
 		prompt: &dyn Platform,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		if skips_review(&self.stack, caller, &review) {
+		if !self.explicit.load(Ordering::Acquire) && skips_review(&self.stack, caller, &review) {
 			return Ok(());
 		}
 		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review))
@@ -190,7 +203,7 @@ impl ProductConsent {
 		let approvals = &connection.temporary_permissions;
 		let prompt = connection.platform.as_ref();
 		let caller = AccountCaller::Local { product };
-		if *owner == product.product_id {
+		if *owner == product.product_id || self.explicit.load(Ordering::Acquire) {
 			return self.review(cx, caller, prompt, review).await;
 		}
 		let approval = cross_product_signature_key(&product.product_id, owner, kind);

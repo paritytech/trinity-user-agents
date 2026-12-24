@@ -13,7 +13,8 @@ use super::{
     WasmPlatform, absent_optional_callback, call_js_function, decode_bytes, decode_js_item,
     get_function, get_optional_function, invoke_bool, invoke_bytes_return,
     invoke_js_media_subscription, invoke_js_subscription_args, invoke_optional_bytes_return,
-    invoke_optional_string_return, invoke_unit, missing_callback, parse_optional_bytes_item,
+    invoke_optional_string_return, invoke_string_list_return, invoke_unit, missing_callback,
+    parse_optional_bytes_item,
 };
 
 /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -86,6 +87,7 @@ pub struct JsBridge {
     pub read: Function,
     pub write: Function,
     pub clear: Function,
+    pub keys: Function,
     pub clear_product: Function,
     pub subscribe_storage: Function,
     pub present_profile: Function,
@@ -216,6 +218,7 @@ impl JsBridge {
             read: get_function(callbacks, "read")?,
             write: get_function(callbacks, "write")?,
             clear: get_function(callbacks, "clear")?,
+            keys: get_function(callbacks, "keys")?,
             clear_product: get_function(callbacks, "clearProduct")?,
             subscribe_storage: get_function(callbacks, "subscribeStorage")?,
             present_profile: get_optional_function(callbacks, "presentProfile")?
@@ -1250,6 +1253,17 @@ impl crate::platform::ProductStorage for WasmPlatform {
             .await
             .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?;
         Ok(())
+    }
+
+    async fn keys(
+        &self,
+        prefix: String,
+    ) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError> {
+        Ok(
+            invoke_string_list_return(&self.bridge.keys, vec![JsValue::from_str(&prefix)])
+                .await
+                .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?,
+        )
     }
 
     async fn clear_product(

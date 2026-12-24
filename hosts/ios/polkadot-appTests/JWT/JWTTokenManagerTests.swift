@@ -9,22 +9,6 @@ import UniqueDevice
 
 @Suite("JWTTokenManager")
 struct JWTTokenManagerTests {
-    init() {
-        AppConfigProvider.shared.apply(
-            RemoteAppConfig(
-                identityBackendUrl: URL(string: "https://polkadot-app-stg.parity.io/"),
-                ipfsGatewayUrl: nil,
-                dotNsResolver: nil,
-                dotNsNameRegistry: nil,
-                coinageInstanceId: nil,
-                accountDataStoreContract: nil,
-                paymentAsset: nil,
-                appSharingUrl: nil,
-                coinagePrivacyConfig: nil
-            )
-        )
-    }
-
     // MARK: - Cached token
 
     @Test("Returns cached token when available and not expired")

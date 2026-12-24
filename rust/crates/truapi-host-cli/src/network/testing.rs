@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use trinity_stack::{Descriptor, Document};
 use truapi::latest::ChainIdentifier;
 
-use super::{ChainEndpoint, Stack};
+use super::{ChainEndpoint, NetworkSource, Stack, StackArg};
 use crate::chain::{ChainAccess, ChainBackend, StackLightClient};
 
 /// Paseo's light spec, answered from without network access.
@@ -79,6 +79,14 @@ pub fn test_access(chain_backend: ChainBackend) -> ChainAccess {
 			spec_directory: std::env::temp_dir().join("truapi-host-test-light-specs"),
 		},
 	}
+}
+
+/// The source of `--stack value` over `chain_backend`, keeping its state in
+/// `state`.
+pub fn stack_source(value: &str, chain_backend: ChainBackend, state: &Path) -> NetworkSource {
+	let stack = StackArg { value: value.to_string(), source: "--stack" };
+	NetworkSource::new(test_access(chain_backend), None, Some(stack), None, state.to_path_buf())
+		.expect("a stack alone is a source")
 }
 
 impl Stack {

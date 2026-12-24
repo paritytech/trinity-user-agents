@@ -21,23 +21,18 @@ struct DeviceSyncChatAcceptedApplier {
 
     func apply(_ wireMessages: [Chat.DeviceSyncWireMessage]) async throws {
         var processedRequestIds = Set<String>()
-        let sortedMessages = wireMessages.sorted { $0.remote.timestamp < $1.remote.timestamp }
+        let sortedMessages = wireMessages.sortedInSyncOrder()
 
         for wireMessage in sortedMessages {
-            guard let accepted = chatAccepted(from: wireMessage.remote) else {
+            guard let requestId = acceptedRequestId(from: wireMessage.remote) else {
                 continue
             }
 
-            guard processedRequestIds.insert(accepted.requestId).inserted else {
+            guard processedRequestIds.insert(requestId).inserted else {
                 continue
             }
 
-            try await applyAcceptedRequestIfNeeded(
-                accepted.requestId,
-                from: wireMessage.peerId,
-                status: wireMessage.status,
-                peerDevice: accepted.peerDevice
-            )
+            try await applyAcceptedRequestIfNeeded(requestId, from: wireMessage.peerId, status: wireMessage.status)
         }
     }
 }
@@ -46,8 +41,7 @@ private extension DeviceSyncChatAcceptedApplier {
     func applyAcceptedRequestIfNeeded(
         _ requestId: String,
         from contactId: AccountId,
-        status: Chat.DeviceSyncLocalStatus,
-        peerDevice: Chat.PeerDevice?
+        status: Chat.DeviceSyncLocalStatus
     ) async throws {
         let requestRepository = storageFacade.createRepository(
             mapper: AnyCoreDataMapper(ChatRequestMapper())
@@ -57,7 +51,7 @@ private extension DeviceSyncChatAcceptedApplier {
             .fetchOperation(by: { requestId }, options: .init())
             .asyncExecute()
         else {
-            peerLogger.debug("No synced accepted request found with id: \(requestId)")
+            peerLogger.debug("Synced accepted request \(requestId) isn't on this device, skipping")
             return
         }
 
@@ -70,12 +64,7 @@ private extension DeviceSyncChatAcceptedApplier {
         case .outgoing:
             try await applyOwnDeviceAcceptedRequest(request, requestId: requestId)
         case .incoming:
-            try await applyPeerAcceptedRequest(
-                request,
-                requestId: requestId,
-                contactId: contactId,
-                peerDevice: peerDevice
-            )
+            try await applyPeerAcceptedRequest(request, requestId: requestId, contactId: contactId)
         }
     }
 
@@ -95,8 +84,7 @@ private extension DeviceSyncChatAcceptedApplier {
     func applyPeerAcceptedRequest(
         _ request: Chat.Request,
         requestId: String,
-        contactId: AccountId,
-        peerDevice: Chat.PeerDevice?
+        contactId: AccountId
     ) async throws {
         guard request.status == .outgoing(.pending) else {
             peerLogger.debug("Synced incoming accept \(requestId) doesn't match a pending outgoing request, skipping")
@@ -108,27 +96,29 @@ private extension DeviceSyncChatAcceptedApplier {
             return
         }
 
-        try await markLocalOutgoingRequestAccepted(requestId, peerDevice: peerDevice)
+        try await markLocalOutgoingRequestAccepted(requestId)
 
         peerLogger.debug("Accepted outgoing request \(requestId) from sync")
     }
 
     func markLocalIncomingRequestAccepted(_ requestId: String) async throws {
-        let acceptIncoming = ChatRequest.SyncAcceptIncoming(requestId: requestId)
+        let acceptIncoming = ChatRequest.AcceptIncoming.synced(requestId: requestId)
 
         try await storageFacade.createRepository(
-            mapper: AnyCoreDataMapper(SyncAcceptIncomingChatRequestMapper())
+            mapper: AnyCoreDataMapper(AcceptIncomingChatRequestMapper())
         )
         .saveOperation({ [acceptIncoming] }, { [] })
         .asyncExecute()
     }
 
-    func markLocalOutgoingRequestAccepted(_ requestId: String, peerDevice: Chat.PeerDevice?) async throws {
+    /// The peer's device comes from the sibling's `contactDevicesChanged`, not from the acceptance message.
+    func markLocalOutgoingRequestAccepted(_ requestId: String) async throws {
         let acceptOutgoing = ChatRequest.AcceptOutgoing(
             requestId: requestId,
             incomingRequest: nil,
             acceptorDevice: nil,
-            peerAcceptance: peerDevice.map { ChatRequest.PeerAcceptance(device: $0, message: nil) }
+            peerAcceptance: nil,
+            marksModified: false
         )
 
         try await storageFacade.createRepository(
@@ -138,83 +128,18 @@ private extension DeviceSyncChatAcceptedApplier {
         .asyncExecute()
     }
 
-    func chatAccepted(
-        from message: Chat.RemoteMessage
-    ) -> (requestId: String, peerDevice: Chat.PeerDevice?)? {
+    func acceptedRequestId(from message: Chat.RemoteMessage) -> String? {
         guard let content = message.versioned.ensureV1()?.content else {
             return nil
         }
 
         switch content {
         case let .chatAccepted(model):
-            return (model.messageId, nil)
+            return model.messageId
         case let .multiChatAccepted(model):
-            return (model.requestId, model.device)
+            return model.requestId
         default:
             return nil
-        }
-    }
-}
-
-private extension ChatRequest {
-    struct SyncAcceptIncoming {
-        let requestId: String
-    }
-}
-
-extension ChatRequest.SyncAcceptIncoming: Identifiable {
-    var identifier: String {
-        requestId
-    }
-}
-
-private final class SyncAcceptIncomingChatRequestMapper {
-    var entityIdentifierFieldName: String {
-        #keyPath(CoreDataEntity.identifier)
-    }
-
-    typealias DataProviderModel = ChatRequest.SyncAcceptIncoming
-    typealias CoreDataEntity = CDChatRequest
-}
-
-extension SyncAcceptIncomingChatRequestMapper: CoreDataMapperProtocol {
-    enum MappingError: Error {
-        case noExistingRequest
-        case notIncomingRequest
-    }
-
-    func transform(entity _: CoreDataEntity) throws -> DataProviderModel {
-        throw CoreDataMapperError.unsupported
-    }
-
-    func populate(
-        entity: CoreDataEntity,
-        from _: DataProviderModel,
-        using _: NSManagedObjectContext
-    ) throws {
-        guard entity.identifier != nil else {
-            throw MappingError.noExistingRequest
-        }
-
-        guard let status = Chat.RequestStatus(rawValue: entity.status), status.isIncoming else {
-            throw MappingError.notIncomingRequest
-        }
-
-        entity.status = Chat.RequestStatus.incoming(.accepted).rawValue
-        entity.touchParent()
-        entity.contact?.acceptedAt = Date()
-        entity.contact?.pendingDevicesFanOut = true
-        entity.contact = nil
-    }
-}
-
-private extension Chat.RequestStatus {
-    var isIncoming: Bool {
-        switch self {
-        case .incoming:
-            true
-        case .outgoing:
-            false
         }
     }
 }

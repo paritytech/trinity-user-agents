@@ -82,7 +82,7 @@ extension NSPredicate {
         ])
     }
 
-    static func outgoingLocalDeviceCoinageSendMessages() -> NSPredicate {
+    static func outgoingCoinageSendMessages() -> NSPredicate {
         let outgoingNewPredicate = byStatus(Chat.LocalMessage.Status.outgoing(.new))
         let outgoingSentPredicate = byStatus(Chat.LocalMessage.Status.outgoing(.sent))
         let outgoingDeliveredPredicate = byStatus(Chat.LocalMessage.Status.outgoing(.delivered))
@@ -94,13 +94,10 @@ extension NSPredicate {
 
         let chatTypePredicate = messageByChatType(.person)
         let contentTypePredicate = messageByContentType(.coinageSend)
-        let creationSourcePredicate = byCreationSource(.localDevice)
-
         return NSCompoundPredicate(andPredicateWithSubpredicates: [
             statusPredicate,
             chatTypePredicate,
             contentTypePredicate,
-            creationSourcePredicate,
             withoutTerminalTransferState(
                 #keyPath(CDChatMessage.outgoingTransferState),
                 terminal: OutgoingTransferState.Status.terminalRawValues
@@ -323,17 +320,45 @@ extension NSPredicate {
     }
 
     /// Only posted messages can be seen by the peer; new and failed ones never reached them.
-    static func postedOutgoingMessages(in chatId: Chat.Id, timestampAtOrBefore timestamp: Int64) -> NSPredicate {
+    static func postedOutgoingMessages(in chatId: Chat.Id) -> NSPredicate {
         let outgoingStatuses: [Chat.LocalMessage.Status.OutgoingStatus] = [.sent, .delivered]
         let statusPredicate = NSCompoundPredicate(
             orPredicateWithSubpredicates: outgoingStatuses.map { byStatus(.outgoing($0)) }
         )
 
-        return NSCompoundPredicate(andPredicateWithSubpredicates: [
-            localMessages(from: chatId),
-            statusPredicate,
-            NSPredicate(format: "%K <= %lld", #keyPath(CDChatMessage.timestamp), timestamp)
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [localMessages(from: chatId), statusPredicate])
+    }
+
+    static func postedOutgoingMessages(in chatId: Chat.Id, timestampAtOrBefore timestamp: Int64) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            postedOutgoingMessages(in: chatId),
+            timestampAtOrBefore(timestamp)
         ])
+    }
+
+    static func postedOutgoingMessages(in chatId: Chat.Id, orderAtOrBefore order: Int64) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [postedOutgoingMessages(in: chatId), orderAtOrBefore(order)])
+    }
+
+    static func incomingMessages(in chatId: Chat.Id) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            localMessages(from: chatId),
+            NSCompoundPredicate(orPredicateWithSubpredicates: [
+                byStatus(.incoming(.new)),
+                byStatus(.incoming(.seen))
+            ])
+        ])
+    }
+
+    static func incomingMessages(in chatId: Chat.Id, timestampAtOrBefore timestamp: Int64) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            incomingMessages(in: chatId),
+            timestampAtOrBefore(timestamp)
+        ])
+    }
+
+    static func incomingMessages(in chatId: Chat.Id, orderAtOrBefore order: Int64) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [incomingMessages(in: chatId), orderAtOrBefore(order)])
     }
 
     static func reactionRows(in chat: CDChat) -> NSPredicate {
@@ -359,5 +384,13 @@ extension NSPredicate {
             reactionRows(in: chat),
             NSPredicate(format: "%K == nil", #keyPath(CDChatMessage.contentKey))
         ])
+    }
+
+    private static func timestampAtOrBefore(_ timestamp: Int64) -> NSPredicate {
+        NSPredicate(format: "%K <= %lld", #keyPath(CDChatMessage.timestamp), timestamp)
+    }
+
+    private static func orderAtOrBefore(_ order: Int64) -> NSPredicate {
+        NSPredicate(format: "%K <= %lld", #keyPath(CDChatMessage.order), order)
     }
 }

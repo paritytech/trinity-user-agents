@@ -2,10 +2,9 @@ use subxt_rpcs::RpcClient as HostRpcClient;
 
 use super::{
 	super::{rpc::testing::ScriptedRpc, test_fixtures},
-	testing::lite_people,
 	*,
 };
-use crate::runtime::statement_allowance::FixedPersonhoodSigner;
+use crate::runtime::membership::signer_with_entropy;
 
 /// Fixture metadata captured from paseo-next-v2; its
 /// `LiteStmtStoreSlotsPerPeriod` is 10.
@@ -36,8 +35,7 @@ fn scripted_find(slots: &[Option<[u8; 32]>]) -> SlotSelection {
 }
 
 fn scripted_scan(slots: &[Option<[u8; 32]>], reuse_existing: bool) -> SlotSelection {
-	let candidates = lite_people([0x11; 32]);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let signer = signer_with_entropy([0x11; 32]);
 	let metadata = test_fixtures::people();
 	let entries: Vec<String> = slots
 		.iter()
@@ -51,7 +49,6 @@ fn scripted_scan(slots: &[Option<[u8; 32]>], reuse_existing: bool) -> SlotSelect
 		metadata,
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
-			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
@@ -101,8 +98,7 @@ fn an_explicit_increase_chooses_an_additional_slot_instead_of_reusing_quota() {
 /// another, cost seconds per statement proof against a live chain.
 #[test]
 fn the_slot_scan_reads_its_row_in_one_round_trip() {
-	let candidates = lite_people([0x11; 32]);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let signer = signer_with_entropy([0x11; 32]);
 	let mut entries = vec!["null".to_string(); SLOTS];
 	entries[SLOTS - 1] = slot_entry([0x22; 32]);
 	let scripted = ScriptedRpc::new(entries.iter().map(String::as_str));
@@ -113,7 +109,6 @@ fn the_slot_scan_reads_its_row_in_one_round_trip() {
 		test_fixtures::people(),
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
-			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
@@ -153,8 +148,7 @@ fn a_table_filled_by_other_accounts_reports_full_rather_than_erroring() {
 /// carry them through rather than discard them.
 #[test]
 fn the_scan_reports_each_occupied_slots_age() {
-	let candidates = lite_people([0x11; 32]);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let signer = signer_with_entropy([0x11; 32]);
 	let metadata = test_fixtures::people();
 	let entries: Vec<String> =
 		(0..SLOTS).map(|seq| entry_with_since([0x99; 32], 1_000 + seq as u64)).collect();
@@ -166,7 +160,6 @@ fn the_scan_reports_each_occupied_slots_age() {
 		metadata,
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
-			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
@@ -278,8 +271,7 @@ fn slots_already_claimed_in_this_pass_are_protected() {
 /// treats this as full would replace a live slot for nothing.
 #[test]
 fn an_excluded_free_slot_is_not_reported_as_a_full_period() {
-	let candidates = lite_people([0x11; 32]);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let signer = signer_with_entropy([0x11; 32]);
 	let metadata = test_fixtures::people();
 	// Only seq 9 is free, and the caller already excluded it.
 	let mut entries: Vec<String> = (0..SLOTS - 1).map(|_| slot_entry([0x99; 32])).collect();
@@ -292,7 +284,6 @@ fn an_excluded_free_slot_is_not_reported_as_a_full_period() {
 		metadata,
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
-			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
@@ -311,8 +302,7 @@ fn an_excluded_free_slot_is_not_reported_as_a_full_period() {
 /// against a live chain when the early slots were taken.
 #[test]
 fn the_pgas_scan_reads_a_batch_per_round_trip() {
-	let candidates = lite_people([0x11; 32]);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let signer = signer_with_entropy([0x11; 32]);
 	const DAY: u32 = 20678;
 
 	// Slots 0-2 are claimed; 3 is free. The batch of ten is answered key by key.
@@ -321,17 +311,9 @@ fn the_pgas_scan_reads_a_batch_per_round_trip() {
 	let scripted = ScriptedRpc::new(answers);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
 
-	let chosen = futures::executor::block_on(scan_pgas_slot_in(
-		&rpc,
-		&signer,
-		PersonhoodCollection::LitePeople,
-		0,
-		NETWORK_SUFFIX,
-		DAY,
-		40,
-		&[],
-	))
-	.unwrap();
+	let chosen =
+		futures::executor::block_on(scan_pgas_slot_in(&rpc, &signer, NETWORK_SUFFIX, DAY, 40, &[]))
+			.unwrap();
 
 	assert_eq!(chosen, 3, "the first free slot, in order");
 	let calls = scripted.calls();
@@ -344,10 +326,8 @@ fn the_pgas_scan_reads_a_batch_per_round_trip() {
 /// dispatch error is caught.
 #[test]
 fn a_claim_is_only_recorded_when_the_alias_is_spent() {
-	let candidates = lite_people([0x11; 32]);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let alias =
-		pgas_alias(&signer, PersonhoodCollection::LitePeople, 0, NETWORK_SUFFIX, DAY, 0).unwrap();
+	let signer = signer_with_entropy([0x11; 32]);
+	let alias = pgas_alias(&signer, NETWORK_SUFFIX, DAY, 0).unwrap();
 	const DAY: u32 = 20678;
 
 	let spent = ScriptedRpc::new(vec![r#""0x""#]);
@@ -402,7 +382,10 @@ fn statement_slot_context_matches_mobile_clients_and_runtime() {
 	let vector = |hex: &str| -> [u8; 32] { hex::decode(hex).unwrap().try_into().unwrap() };
 
 	assert_eq!(
-		(derive_slot_context(NETWORK_SUFFIX, 100, 3).unwrap(), derive_slot_context(NETWORK_SUFFIX, 0, 0).unwrap(),),
+		(
+			derive_slot_context(NETWORK_SUFFIX, 100, 3).unwrap(),
+			derive_slot_context(NETWORK_SUFFIX, 0, 0).unwrap(),
+		),
 		(
 			vector("b6c21225dcf4c2aeeca32b6db1fc93b6942ca0e8ff5c3cb1b2c5d8f0b4647ee3"),
 			vector("deee1c90cf0d31093d318ac6629b4c4ab08650d4a4164511cc2496205f20f067"),
@@ -414,10 +397,12 @@ fn statement_slot_context_matches_mobile_clients_and_runtime() {
 fn product_contexts_are_scoped_to_the_network() {
 	assert_eq!(
 		[
-			derive_slot_context(b"paseo", 100, 3).unwrap() != derive_slot_context(b"polkadot", 100, 3).unwrap(),
+			derive_slot_context(b"paseo", 100, 3).unwrap() !=
+				derive_slot_context(b"polkadot", 100, 3).unwrap(),
 			derive_long_term_storage_context(b"paseo", 100, 3).unwrap() !=
 				derive_long_term_storage_context(b"polkadot", 100, 3).unwrap(),
-			derive_pgas_context(b"paseo", 100, 3).unwrap() != derive_pgas_context(b"polkadot", 100, 3).unwrap(),
+			derive_pgas_context(b"paseo", 100, 3).unwrap() !=
+				derive_pgas_context(b"polkadot", 100, 3).unwrap(),
 		],
 		[true; 3],
 	);
@@ -500,8 +485,7 @@ fn long_term_storage_context_matches_mobile_clients_and_runtime() {
 
 #[test]
 fn long_term_storage_scan_uses_the_requested_network_suffix() {
-	let candidates = lite_people([0x11; 32]);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let signer = signer_with_entropy([0x11; 32]);
 	const PERIOD: u32 = 7;
 	const SUFFIX: &[u8] = b"previewnet";
 
@@ -513,8 +497,6 @@ fn long_term_storage_scan_uses_the_requested_network_suffix() {
 		&rpc,
 		metadata,
 		&signer,
-		PersonhoodCollection::LitePeople,
-		0,
 		SUFFIX,
 		PERIOD,
 		&[],
@@ -522,15 +504,7 @@ fn long_term_storage_scan_uses_the_requested_network_suffix() {
 	.unwrap();
 	let calls = (0..=1)
 		.map(|counter| {
-			let alias = long_term_storage_alias(
-				&signer,
-				PersonhoodCollection::LitePeople,
-				0,
-				SUFFIX,
-				PERIOD,
-				counter,
-			)
-			.unwrap();
+			let alias = long_term_storage_alias(&signer, SUFFIX, PERIOD, counter).unwrap();
 			(
 				"state_getStorage".to_string(),
 				format!(

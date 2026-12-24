@@ -244,9 +244,15 @@ and is then dropped by the app with only a log line, so check the card appears a
 ### Pinned cards
 
 A pinned card is one the host places in the Pocket itself, backed by a reserved product id and drawn
-from a face bundled in the APK. It hands over to the product as soon as that product publishes a
-worker card with the matching id: the host then boots the worker and streams its face in place of the
-bundled one.
+from a face bundled in the APK. The stack lists the pinned cards in `privilegedProducts()`, which the app
+reads through `PrivilegedProducts.pinnedCards`. It hands over to the product as soon as that product
+publishes a worker card with the matching id: the host then boots the worker and streams its face in
+place of the bundled one.
+
+The app downloads a pinned card's product archives (`app`, `widget` and `worker`) at launch when it
+is in the foreground and on every return to the foreground, so the card opens without waiting for a
+download. Each refresh downloads the latest version, which is used from the next launch; an open
+product keeps its version.
 
 Until that record exists the card keeps the bundled face, and nothing on the device says why — so if
 a pinned card does not pick up your worker, check the card id in the manifest first.

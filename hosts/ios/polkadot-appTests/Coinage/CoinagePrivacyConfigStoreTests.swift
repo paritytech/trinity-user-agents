@@ -26,12 +26,7 @@ struct CoinagePrivacyConfigStoreTests {
         store.start()
         configs.send(
             RemoteAppConfig(
-                identityBackendUrl: nil,
-                ipfsGatewayUrl: nil,
-                dotNsResolver: nil,
-                dotNsNameRegistry: nil,
-                coinageInstanceId: nil,
-                accountDataStoreContract: nil,
+                hasChains: true,
                 paymentAsset: nil,
                 appSharingUrl: nil,
                 coinagePrivacyConfig: fetchedPayload

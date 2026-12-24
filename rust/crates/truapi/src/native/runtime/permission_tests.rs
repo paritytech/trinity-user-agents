@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-	native::tests::{EventCallbacks, native_execution_config, native_host_runtime_config},
+	native::tests::{EventCallbacks, native_host_runtime, native_host_runtime_config, open_app},
 	platform::{CoreStorageKey, PermissionDecision},
 };
 use truapi::latest::{RemotePermission, RemotePermissionRequest};
@@ -22,12 +22,7 @@ fn request() -> PermissionAuthorizationRequest {
 }
 
 fn host(callbacks: &Arc<EventCallbacks>) -> Arc<NativeTrUApiHostRuntime> {
-	NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-		None,
-	)
-	.unwrap()
+	native_host_runtime(callbacks.clone(), native_host_runtime_config())
 }
 
 fn open(
@@ -35,14 +30,7 @@ fn open(
 	callbacks: &Arc<EventCallbacks>,
 	product: &str,
 ) -> Arc<NativeProductExecution> {
-	host.open_product_execution(
-		callbacks.clone(),
-		None,
-		None,
-		None,
-		native_execution_config(product, ExecutableKind::App),
-	)
-	.unwrap()
+	open_app(host, callbacks.clone(), product)
 }
 
 fn entry(status: PermissionAuthorizationStatus) -> PermissionAuthorizationEntry {
@@ -619,15 +607,13 @@ fn native_permission_shared_labels_are_presented_in_the_configured_network() {
 			.encode(),
 			vec![1],
 		);
-		let runtime = NativeTrUApiHostRuntime::with_runtime_config(
+		let runtime = native_host_runtime(
 			callbacks,
 			HostRuntimeConfig {
 				stack: crate::native::tests::native_bundled_paseo_stack(),
 				..native_host_runtime_config()
 			},
-			None,
-		)
-		.unwrap();
+		);
 		assert_eq!(
 			runtime.permission_authorization_products().await.unwrap(),
 			vec!["settings.paseo".to_string()],

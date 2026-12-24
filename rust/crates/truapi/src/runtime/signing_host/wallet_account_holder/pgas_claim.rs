@@ -2,37 +2,35 @@
 //! [`WalletAccountHolder::build_pgas_claim`].
 //!
 //! This code answers in [`AllowanceAllocationError`] because it adapts the
-//! allowance code it reuses, such as `find_including_rings`, whose errors and
+//! allowance code it reuses, such as `PersonhoodProver`, whose errors and
 //! interfaces it keeps as they are. The claim policy reads the
 //! [`ClaimBuildError`] that error converts into.
 
+use crate::runtime::personhood::PersonhoodCollection;
 use std::collections::BTreeSet;
 
-use super::{WalletAccountHolder, allowance::AllowanceAllocationError};
+use super::{
+	WalletAccountHolder,
+	allowance::{AllowanceAllocationError, strongest_membership},
+};
 use crate::{
 	pgas_claims::{BuiltClaim, ClaimBuildError, ClaimSlot, build_claim_in_free_slot},
 	runtime::{
 		authority::{AccountHolder, AuthorityError},
 		statement_allowance::{
-			ChainClient, ChainContext, PersonhoodSigner, StatementAllowanceError,
-			collection::PersonhoodCollection,
-			find_including_rings,
+			ChainClient, ChainContext, StatementAllowanceError,
 			pgas::PgasClaim,
-			ring::RingParams,
 			rpc::RpcClient,
 			slot::{SlotError, read_network_suffix},
 		},
 	},
 };
 
-/// The chains a PGAS claim is built from: Asset Hub, where it is submitted,
-/// and People, where the person's ring is found, with Asset Hub's network
+/// The chain a PGAS claim is submitted on, Asset Hub, with its network
 /// suffix the proof is scoped to.
 struct ClaimChains {
 	asset_hub: ChainClient,
 	asset_hub_context: ChainContext,
-	people: ChainClient,
-	people_context: ChainContext,
 	network_suffix: Vec<u8>,
 }
 
@@ -48,34 +46,29 @@ impl WalletAccountHolder {
 	) -> Result<BuiltClaim, AllowanceAllocationError> {
 		let session = self.current_session().ok_or(AuthorityError::Disconnected)?;
 		let chains = self.pgas_claim_chains().await?;
-		let signer = self.personhood_signer(&session).await?;
-		let ring = chains.strongest_ring(&signer).await?;
+		let personhood = self.personhood_prover(&session).await?;
+		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
+		let membership = strongest_membership(&memberships)?;
 		self.require_current_session(&session)?;
 		let claim = PgasClaim {
 			asset_hub_rpc: chains.asset_hub.rpc(),
 			asset_hub_metadata: &chains.asset_hub_context.metadata,
 			asset_hub_target: chains.asset_hub.extrinsic_target(&self.services.extrinsics),
-			people_rpc: chains.people.rpc(),
-			people_metadata: &chains.people_context.metadata,
-			signer: &signer,
 			network_suffix: &chains.network_suffix,
 			target,
-			ring: &ring,
+			membership,
 		};
 		Ok(build_claim_in_free_slot(&claim, excluded).await?)
 	}
 
-	/// Connects to Asset Hub and People and reads what a claim needs of them.
+	/// Connects to Asset Hub and reads what a claim needs of it.
 	async fn pgas_claim_chains(&self) -> Result<ClaimChains, AllowanceAllocationError> {
-		let chains = self.services.stack().chains();
-		let asset_hub = self.pgas_chain_client("Asset Hub PGAS client", chains.asset_hub).await?;
-		let people = self.pgas_chain_client("People PGAS ring client", chains.people).await?;
+		let genesis = self.services.stack().chains().asset_hub;
+		let asset_hub = self.pgas_chain_client("Asset Hub PGAS client", genesis).await?;
 		Ok(ClaimChains {
 			asset_hub_context: self.services.chain_context.get(&asset_hub).await?,
-			people_context: self.services.chain_context.get(&people).await?,
 			network_suffix: read_network_suffix(asset_hub.rpc()).await?,
 			asset_hub,
-			people,
 		})
 	}
 
@@ -96,40 +89,24 @@ impl WalletAccountHolder {
 	}
 }
 
-impl ClaimChains {
-	/// The strongest People ring `signer` proves the person in.
-	async fn strongest_ring(
-		&self,
-		signer: &dyn PersonhoodSigner,
-	) -> Result<RingParams, AllowanceAllocationError> {
-		let metadata = &self.people_context.metadata;
-		let collections = &PersonhoodCollection::ALL;
-		let rings =
-			find_including_rings(self.people.rpc(), metadata, signer, collections, u32::MAX)
-				.await?;
-		rings
-			.into_iter()
-			.next()
-			.ok_or(AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" })
-	}
-}
-
 /// How a claim's policy treats an error: a lost session waits, a person
 /// without a ring or a day without a free slot gives up, and anything else
 /// is asked about again.
 impl From<AllowanceAllocationError> for ClaimBuildError {
 	fn from(error: AllowanceAllocationError) -> Self {
-		use AllowanceAllocationError::{Authority, MissingPersonhoodMembership, StatementAllowance};
+		use AllowanceAllocationError::{
+			Authority, MissingPersonhoodMembership, StatementAllowance,
+		};
 
 		match error {
 			Authority(AuthorityError::Disconnected) |
-			StatementAllowance(StatementAllowanceError::Authority(AuthorityError::Disconnected)) => {
-				ClaimBuildError::NoSession
-			},
+			StatementAllowance(StatementAllowanceError::Authority(
+				AuthorityError::Disconnected,
+			)) => ClaimBuildError::NoSession,
 			MissingPersonhoodMembership { .. } |
-			StatementAllowance(StatementAllowanceError::Slot(SlotError::NoCollectionMembership)) => {
-				ClaimBuildError::NoPersonhood
-			},
+			StatementAllowance(StatementAllowanceError::Slot(
+				SlotError::NoCollectionMembership,
+			)) => ClaimBuildError::NoPersonhood,
 			StatementAllowance(StatementAllowanceError::Slot(SlotError::NoFreePgasSlot {
 				day,
 				max,

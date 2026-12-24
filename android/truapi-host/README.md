@@ -46,7 +46,8 @@ socket, which requires it even for loopback.
 as a `BundledStack` of two byte arrays, read from the files the build ships:
 
 - `config` is the build config, a `*.build.json` file. The core reads the
-  stack's link and the build's policy on reserved values from it;
+  stack's link, the build's policy on reserved values and the ids the app
+  keeps the stack's chains under from it;
   [`BuildConfig`](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format. Parity's configs are in [`stacks/`](../../stacks).
 - `descriptor` is the descriptor copy the config names, byte for byte as
@@ -59,6 +60,33 @@ chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. A config the core cannot
 read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
 constructor throw `NativeRuntimeConfigException.Invalid`.
+
+Before building the runtime, read the services and contracts the app's own
+features use, such as the DUB and the dotNS contracts, with
+`BundledStack.launchServices(databaseDirectory)`, and pass them to each runtime
+as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
+
+`HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
+active phone can use NFT purses. Pass the status the app last saved, or `Unknown` if it saved none. Report each change with
+`notifyInstallationStatusChanged(status)`:
+
+| Status | When the app reports it | What the core does |
+| --- | --- | --- |
+| `Unknown` | It has not read which phone is active yet. | Product purse calls wait. |
+| `Active` | This phone is the active one. | Runs NFT recovery, then serves purse calls. |
+| `HandingOver` | The user confirmed a transfer to another phone. | Purse calls wait, and the data can be exported. |
+| `Inactive(active)` | Another phone is the active one. | Purse calls wait, and NFT recovery scans every other installation again once this phone is active. |
+
+Create the runtime before the app makes this phone the active one. A runtime that starts as `Inactive` saves the need for that
+scan before its constructor returns.
+
+In a device transfer, the old phone first reports `HandingOver`. It then calls `exportDeviceTransferData(key)` once for each
+kind of core data. The new phone passes what it receives to `applyDeviceTransferData(batch)` before it becomes the active one.
+The app may split a batch into several messages. Each purse must arrive before or together with its cheques. Applying a
+batch twice changes nothing.
+
+`nftMovesInFlight()` counts the NFT moves that a transfer does not carry. Warn the user about them before it starts.
 
 ### Compatibility
 
@@ -83,15 +111,15 @@ uses an app-owned `Parceler<ProductId>` that restores values through `parse`.
 Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrUAPIHost.kt`](src/main/kotlin/io/parity/truapi/TrUAPIHost.kt):
 
 - `HostBridge` - callback bundle the embedding app implements. Splits device permissions, remote permissions, navigation, push, feature support, action and permission confirmations, and both storage backends.
-- `HostStorage` - product-scoped read/write/clear interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
+- `HostStorage` - product-scoped read/write/clear/keys interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
 - `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). Its methods suspend, like `HostStorage`'s.
 - `LocalhostBridgeBootstrap` - supplies the private WebSocket endpoint to the container.
 - `ContainerScriptBundle` - loads the bundled browser container for installation at document start.
-- `TrUAPIHostRuntime` - process-owned runtime whose product executions share one authentication session. Open a connection per executable with `openProductExecution`, which returns a `TrUAPIProductExecution` holding its own token on the runtime's shared WS bridge, permission authorization, theme/preimage/chain notifications, and the Chat controls below.
-- `ChatHostBridge` - native Chat storage and UI, implemented by hosts that serve the Chat modality and passed to `openProductExecution`. Hosts without it pass nothing and Chat calls answer unsupported.
-- Pocket - the core keeps the collection in its database: the cards in the Pocket and the newest face of each. The runtime pins the privileged products' cards on its stack's network (`pinnedPocketCards(networkSuffix)` lists them), and the host follows the collection with `pocketCards()` (pinned first, after every change), and calls `addPocketCard`, `removePocketCard` (returning `PocketCardRemoval.REMOVED`, `ABSENT` or `PRIVILEGED`) and `pocketCardFace` on the runtime. The core keeps the newest face from every Pocket card render. Like Chat, Pocket is reachable only from a Worker execution with an active session, so without `activateLocalSession` every Pocket call answers `Denied`.
-- Materials - with `HostRuntimeConfig.materialsEnabled`, `resolveMaterials(tree, context, floatFilterable)` on the runtime (a saved face or a preview) or on an execution (a body its product rendered, whose failures also reach the product) returns `MaterialsResolution`: the newest materials as a `StateFlow` (`resolved`), with each `Materials` node loading, ready with its GLSL ES shaders, or plain with a reason, and `report(node, material, reason)` for a shader that did not compile or an image argument `checkMaterialImage` refused. `materialNoise(seed)` makes the body's noise image. Start resolving a new tree before closing the old one, so shared materials keep their fetch.
-- `GameHostBridge` - the game-reminder surface of the host, implemented by hosts that can hold reminders and passed as `game` to `openProductExecution`. The host holds one reminder per product: a `scheduleReminder` replaces the reminder the same product already holds. The core asks for no per-product consent. On every schedule the host asks the OS for the permission that delivers the reminder on that device and then for the calendar, adds the game to the calendar whatever the lead time, keeps the reminder across app kill and reboot, and drops it once the game starts. When the OS refuses the calendar or the permission that delivers the reminder, the host drops the reminder the product held and throws. The reasons are `notifications are not allowed`, `alarms are turned off` and `calendar access is turned off`, and `the app is not open to ask for alarms` when the app cannot show the exact alarm prompt. A `scheduleReminder` that throws reaches the product as a host failure carrying its reason, and one that returns gives a `HostRemindNextGameResponse` saying what the OS answered for the alarm, notifications and the calendar. Hosts without the bridge pass nothing and Game calls answer unsupported, as they do for every product but the game product, `dim2`.
+- `TrUAPIHostRuntime` - process-owned runtime whose product executions share one authentication session. Open a connection per executable with `openAppExecution` or `openWidgetExecution`, which return a `TrUAPIProductExecution` holding its own token on the runtime's shared WS bridge, permission authorization and theme/preimage/chain notifications.
+- `ChatHostBridge` - native Chat storage and UI, implemented by hosts that serve the Chat modality and passed to `openAppExecution` or `openWidgetExecution`. Hosts without it pass nothing and Chat calls answer unsupported.
+- Pocket - the core keeps the collection in its database: the cards in the Pocket and the newest face of each. The runtime pins the privileged products' cards on its stack's network (the `Pocket` usages of `Stack.privilegedProducts()` list them), and the host follows the collection with `pocketCards()` (pinned first, after every change), and calls `addPocketCard`, `removePocketCard` (returning `PocketCardRemoval.REMOVED`, `ABSENT` or `PRIVILEGED`) and `pocketCardFace` on the runtime. The core keeps the newest face from every Pocket card render. Like Chat, Pocket is reachable only from a Worker execution with an active session, so without `activateLocalSession` every Pocket call answers `Denied`.
+- Materials - with `HostRuntimeConfig.materialsEnabled`, `resolveMaterials(tree, context, floatFilterable)` on the runtime (a saved face or a preview), or `resolveWorkerMaterials(execution, tree, context, floatFilterable)` for a body its worker rendered (whose failures also reach the worker) returns `MaterialsResolution`: the newest materials as a `StateFlow` (`resolved`), with each `Materials` node loading, ready with its GLSL ES shaders, or plain with a reason, and `report(node, material, reason)` for a shader that did not compile or an image argument `checkMaterialImage` refused. `materialNoise(seed)` makes the body's noise image. Start resolving a new tree before closing the old one, so shared materials keep their fetch.
+- `GameHostBridge` - the game-reminder surface of the host, implemented by hosts that can hold reminders and passed as `game` to `openAppExecution` or `openWidgetExecution`. The host holds one reminder per product: a `scheduleReminder` replaces the reminder the same product already holds. The core asks for no per-product consent. On every schedule the host asks the OS for the permission that delivers the reminder on that device and then for the calendar, adds the game to the calendar whatever the lead time, keeps the reminder across app kill and reboot, and drops it once the game starts. When the OS refuses the calendar or the permission that delivers the reminder, the host drops the reminder the product held and throws. The reasons are `notifications are not allowed`, `alarms are turned off` and `calendar access is turned off`, and `the app is not open to ask for alarms` when the app cannot show the exact alarm prompt. A `scheduleReminder` that throws reaches the product as a host failure carrying its reason, and one that returns gives a `HostRemindNextGameResponse` saying what the OS answered for the alarm, notifications and the calendar. Hosts without the bridge pass nothing and Game calls answer unsupported, as they do for every product but the game product, `dim2`.
 - `FundingHostBridge` - the host's funding overlay, installed once with `TrUAPIHostRuntime.setFunding` before any execution opens. `presentFunding` shows the overlay for a session and answers `STARTED` or `DISMISSED`; the session stays open in the core while it suspends. The overlay reports the user's rail, asset, network and country with `selectFundingOptions`, asks for quotes of an amount with `getFundingQuote`, and hands the session over with `selectFundingProvider`, or `startFundingWhenQuoted` to start on the best quote once every provider answered. A provider asking for a screen arrives as `providerFrameRequested`; the core holds it until the host calls `openProviderFrame`, at once while the user looks at that session or once the user taps a notice, and `fundingFrameWaiting` says whether one still waits after a redraw. `presentProviderFrame` then shows the provider's App route or an external https page, answering `Returned` once it reaches its return URL; `closeProviderFrame` closes it once the provider is done, answering it `Closed`. `detectedCountry` answers the country quotes go by, without asking for a permission. The core tells the host what changed with `fundingChanged(intent, kind)`, and the host reads it back: `fundingSession`, `fundingProgress`, `fundingOptions`, `fundingQuotes`, `fundingEntries`, `fundingSummary`, `fundingHistory`, and `fundingAvailable` for `PROVIDERS`. `cancelFunding` answers what the cancel did: once money has moved it is a request, answered by an offer on the session's `cancel` that the host answers with `confirmFundingCancel`. Call `acknowledgeFundingSession` once the user has been told how a session ended. Without the bridge, Funding calls answer unsupported.
 - `TopUpHostBridge`, `PaymentHostBridge`, `BalanceHostBridge` - the host's top-up, payment and balance engines, installed once on the runtime with `setTopUp`, `setPayments` and `setBalance` before any execution opens. The core checks the session, amounts, source keys and balance access, and hashes the product into every id it passes. It calls `followTopUp`, `followPayment` and `followBalance` for what it follows, and the host pushes what its engine reports through `notifyTopUpStatus`, `notifyPaymentStatus` and `notifyBalance` until the call returns or is cancelled. `requestPayment` answers `InsufficientBalance` whenever the balance is short, and the core turns that into `Rejected` for a product without balance access. A runtime without a bridge answers those calls unsupported.
 
@@ -103,11 +131,19 @@ cannot replace it. The callback is Host-private; outgoing memo material must not
 supplies this contract, not an Android native Coinage service implementation. Regenerate Kotlin and native binaries
 together when updating it.
 
-`HostBridge.currentLocale` includes the system BCP 47 language tag and actual time-zone identifier. Its default `localizeTimestamps` implementation uses `java.time` to format each instant in the requested language and zone, including daylight-saving transitions; grouping keys are Gregorian `YYYY-MM-DD`. The SDK has no application `Context`, so embeddings must observe app-language and `ACTION_TIMEZONE_CHANGED` updates and call `execution.notifyLocaleChanged`, unregistering observers on teardown. The in-repository product host does this for each execution. Custom language selectors must also override `currentLocale`. Direct users of generated callbacks must implement `localizeTimestamps`, either supplying a formatter or throwing `HostRejection.Rejected` when conversion is unavailable.
+`HostBridge.currentLocale` includes the system BCP 47 language tag and actual time-zone identifier. Its default `localizeTimestamps` implementation uses `java.time` to format each instant in the requested language and zone, including daylight-saving transitions; grouping keys are Gregorian `YYYY-MM-DD`. Embeddings can observe app-language and `ACTION_TIMEZONE_CHANGED` updates and call `execution.notifyLocaleChanged`, unregistering observers on teardown. Custom language selectors must also override `currentLocale`. Direct users of generated callbacks must implement `localizeTimestamps`, either supplying a formatter or throwing `HostRejection.Rejected` when conversion is unavailable.
+
+## Shared product workers
+
+Pass a `WorkerEngine` as `workerEngine` when creating the runtime. A host that runs its workers in WebViews implements it with its WebView host. Rust asks the host to start one WebView for the first claim on a product. The engine returns a `WorkerLaunch` while its coroutine opens the execution through the attempt, loads the worker module, and calls `attempt.moduleStarted()`. Rust calls `stop()` on that launch to dispose the WebView. Rust publishes the ready execution to Chat and Pocket.
+
+A consumer calls `claimWorker(productId)` and holds the returned claim for as long as it needs the worker. The call returns `null` for a product outside the host’s stack. `claim.waitForExecution()` returns the ready execution, or `null` if the claim is released or the runtime closes first. Collect `workerExecutionState(productId)` to receive the current state and every subsequent change through shutdown. The running execution exposes Chat and render operations. `publishWorkerRendererAction(productId, action)` delivers a press to the product’s running worker, whichever execution that is. Call `claim.release()` when the consumer leaves. Releasing the same claim twice is safe. Rust requests WebView disposal when the last claim or core-held reference ends.
+
+After `runtime.close()`, collecting `workerExecutionState(productId)` completes without emitting a state. Calls to `claimWorker`, `reloadWorker`, `publishWorkerRendererAction` and `resolveWorkerMaterials` throw `IllegalStateException`.
 
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` and passes it when it opens the product's `ExecutableKind.WORKER` execution. The bridge carries the requests of Chat Extension v2. `registerBot`, `postMessage`, `setRoomFooter` and `listRooms` have no default, and a host implements one of the two `createRoom` methods: the default three-argument `createRoom` refuses the room. The other requests have defaults for a host that does not serve them yet: the four-argument `createRoom` creates the room only with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, through the three-argument one, and refuses any other configuration before it creates anything, `room` finds the room in `listRooms` and pairs a room that the product hosts with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, `setRoomMetadata`, `setRoomPreview` and `deleteRoom` answer `ChatRoomChangeOutcome.UNSUPPORTED`, and `updateFeed` answers `ChatFeedOutcome.Unsupported`, which the product receives as `Unsupported`. A host that serves one of them answers `APPLIED`, or `ChatFeedOutcome.Applied` for `updateFeed`. A room the product declares nothing for is a room the host stores, with the name and icon of `createRoom` and the text input.
+A host serving the Chat modality implements `ChatHostBridge` for the worker opened by its WebView host. The bridge carries the requests of Chat Extension v2. `registerBot`, `postMessage`, `setRoomFooter` and `listRooms` have no default, and a host implements one of the two `createRoom` methods: the default three-argument `createRoom` refuses the room. The other requests have defaults for a host that does not serve them yet: the four-argument `createRoom` creates the room only with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, through the three-argument one, and refuses any other configuration before it creates anything, `room` finds the room in `listRooms` and pairs a room that the product hosts with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, `setRoomMetadata`, `setRoomPreview` and `deleteRoom` answer `ChatRoomChangeOutcome.UNSUPPORTED`, and `updateFeed` answers `ChatFeedOutcome.Unsupported`, which the product receives as `Unsupported`. A host that serves one of them answers `APPLIED`, or `ChatFeedOutcome.Applied` for `updateFeed`. A room the product declares nothing for is a room the host stores, with the name and icon of `createRoom` and the text input.
 
 | Request | What the host does |
 | --- | --- |
@@ -132,13 +168,10 @@ import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.ChatRoomState
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.HostChatUpdateFeedError
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ImageSource
-import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ProductId
 
 // Called from a shared dispatch pool, so the backing store must be
 // thread-safe, and a slow call here stalls other product executions.
@@ -178,24 +211,20 @@ val runtime = TrUAPIHostRuntime(
         hostName = "My Chat Host",
         stack = bundledStack,
         databaseDirectory = context.noBackupFilesDir.resolve("truapi").apply { mkdirs() }.absolutePath,
+        installationStatus = savedInstallationStatus,
     ),
+    workerEngine = workers,
 )
 // Chat needs an active session; without one every Chat call answers `Denied`.
 runtime.activateLocalSession(secret)
 
-val execution = runtime.openProductExecution(
-    bridge = bridge,
-    configuration = ProductExecutionConfig(ProductId.parse("chat.paseo").getOrThrow(), ExecutableKind.WORKER),
-    chat = MyChatBridge(store),
-)
+// In WorkerEngine.start(attempt):
+val execution = attempt.openExecution(bridge, chat = MyChatBridge(store), game = null)
 val endpoint = execution.startWsBridge()
 val bootstrap = LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token)
 ```
 
-Install `bootstrap` and `ContainerScriptBundle` at document start before loading the product, as in the example below.
-
-Chat requires an active session: `openProductExecution` succeeds without one, but every Chat call then answers `Denied`
-until `activateLocalSession` or SSO pairing completes.
+Install `bootstrap` and `ContainerScriptBundle` at document start. Once the WebView has loaded the worker module, call `attempt.moduleStarted()`. If startup fails or the WebView process exits, call `attempt.failed(reason)`. The execution can open without a session, but Chat calls answer `Denied` until `activateLocalSession` or SSO pairing completes.
 
 The core bounds and screens the product-supplied fields it forwards — ids, names, icons, message bodies, URLs, and the
 action and media counts. Ids and names are also normalized; a message body is bounded and screened but passed through
@@ -220,7 +249,9 @@ The `NativeAnnouncedPairing` that `notifyPairingAllowanceAllocation` returns ret
 
 `durableWorkChanged` on the runtime bridge reports whether the core has durable transactions still awaiting a verdict, starting with the state it finds at launch. While it is `true`, enqueue unique background work requiring a network connection that awaits `runDurableRecovery()`, which returns once nothing is live and throws `RecoveryException` when recovery stopped early, so the work is retried. Defaults to a no-op for a host that runs no durable work.
 
-On the execution: `publishChatAction` delivers a user's action back to the product (buffered until it subscribes), `notifyChatRoomsChanged` republishes the room list, `render` returns a `Flow` of `RendererNode` trees for one render context, `publishRendererAction` delivers a renderer action back to the product, and `sessionChatIdentityKey` reads the session's X25519 chat identity key. A feature takes a worker reference with `runtime.claimWorker(productId)` when it needs the product and calls `claim.release()` when that work ends. The runtime bridge receives the resulting `requestWorkerTransition` calls. Opening, replacing or closing a render stream leaves the feature's claim intact. Two rules the core cannot check are the host's to keep: send a render context only for a surface the product's manifest `includes`, and publish a renderer action only from the current tree of an open render stream.
+Once the module has started and the product has completed its handshake, `claim.waitForExecution()` returns the worker's consumer handle. Use it to publish Chat actions, notify the worker when rooms change, collect redraws with `render(request)`, and publish actions from the current tree. Request only surfaces that the product's manifest includes.
+
+The engine can read the session's X25519 Chat identity key through `sessionChatIdentityKey()` on the execution it opened.
 
 ## SSO session handling
 
@@ -319,6 +350,8 @@ Title each prompt with the product `confirmationAskingProduct(review)` returns, 
 The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.Connected`. The core generates the key on first read.
 
 A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
+
+A device that takes over another device's key in a device transfer calls `replaceDeviceEncryptionKey(secret)` while it runs. The core stores the key, `deviceEncryptionKey()` returns it from then on, and an active session's `AuthState.Connected` is announced again with the new public key. The core keeps no copy of the previous secret, and the host app has to unregister hosts paired under the previous key so they pair again. Hosts paired with the device it replaces keep that device's key, which this device now holds.
 
 ## Statement-store allowance renewal
 
@@ -442,7 +475,6 @@ import io.parity.truapi.LocalhostBridgeBootstrap
 import uniffi.truapi.BundledStack
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import io.parity.truapi.TrUAPIHostRuntime
 import kotlinx.coroutines.Dispatchers
@@ -463,6 +495,7 @@ class MyStorage : HostStorage {
     override suspend fun read(key: String) = map[key]
     override suspend fun write(key: String, value: ByteArray) { map[key] = value }
     override suspend fun clear(key: String) { map.remove(key) }
+    override suspend fun keys(prefix: String) = map.keys.filter { it.startsWith(prefix) }
 }
 
 // Core-owned storage: the bytes remain opaque. Back it with real persistence;
@@ -562,19 +595,19 @@ val runtimeConfig = HostRuntimeConfig(
         descriptor = webView.context.assets.open("stack.json").use { it.readBytes() },
     ),
     databaseDirectory = webView.context.noBackupFilesDir.resolve("truapi").apply { mkdirs() }.absolutePath,
+    installationStatus = savedInstallationStatus,
     // Optional: activate a local signing session from host-held BIP-39 entropy
     // (no SSO pairing). Omit for the QR pairing flow.
     localSessionSecret = null,
 )
-val runtime = TrUAPIHostRuntime(bridge, runtimeConfig)
+val runtime = TrUAPIHostRuntime(bridge, runtimeConfig, workerEngine = workers)
 check(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
     "WebView lacks DOCUMENT_START_SCRIPT"
 }
 val container = ContainerScriptBundle.load(webView.context)
-val execution = runtime.openProductExecution(
+val execution = runtime.openAppExecution(
     bridge = bridge,
-    // An id the bundled stack serves: a name under the stack's TLD.
-    configuration = ProductExecutionConfig(ProductId.parse("my-product.paseo").getOrThrow(), ExecutableKind.APP),
+    productId = ProductId.parse("my-product.dot").getOrThrow(),
 )
 val endpoint = execution.startWsBridge()
 
@@ -613,8 +646,7 @@ Media uses prototype wire trait 218 and host-owned direct-first ICE with optiona
 Trusted hosts may learn peer addresses; product APIs never expose addresses, SDP or ICE candidates.
 Missing or failed TURN provisioning yields an empty credential list rather than refusing calls;
 direct calls also work without STUN.
-The existing encrypted core store supplies durable policy writes and cross-execution refreshes;
-the removed `AndroidHostCoreStorage` adapter is not required.
+The Android application uses its existing encrypted core store for durable policy writes and cross-execution refreshes.
 
 The Android `NativeMediaPeerInstrumentedTest` runs without STUN or TURN by default and
 asserts direct candidates while exercising receive-only negotiation and camera renegotiation.

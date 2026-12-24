@@ -22,7 +22,7 @@ import kotlin.time.Duration.Companion.seconds
 
 private val SEND_WINDOW = 1.seconds
 
-private val DISPLAYABLE_CONTENT_TYPES = listOf(
+internal val DISPLAYABLE_CONTENT_TYPES = listOf(
     ChatMessage.Content.Text::class,
     ChatMessage.Content.RichText::class,
     ChatMessage.Content.CoinagePayment::class,

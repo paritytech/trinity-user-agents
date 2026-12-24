@@ -790,6 +790,7 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		(CoreStorageKey::SessionTimes, "SessionTimes", None),
 		(CoreStorageKey::PendingSessionRotation, "PendingSessionRotation", None),
 		(CoreStorageKey::UndeliveredGrants, "UndeliveredGrants", None),
+		(CoreStorageKey::UnscopedProductStorageOwner, "UnscopedProductStorageOwner", None),
 		(
 			CoreStorageKey::AppManifest { product_label: "ramp".to_string() },
 			"AppManifest",
@@ -902,6 +903,7 @@ fn new_sso_storage_slots_cannot_replace_epoca_rows() {
 		(CoreStorageKey::SessionTimes, vec![26]),
 		(CoreStorageKey::PendingSessionRotation, vec![27]),
 		(CoreStorageKey::UndeliveredGrants, vec![28]),
+		(CoreStorageKey::UnscopedProductStorageOwner, vec![29]),
 	] {
 		let mut input = wire.as_slice();
 		assert_eq!(CoreStorageKey::decode(&mut input).unwrap(), key);

@@ -21,6 +21,7 @@ import io.parity.truapi.LightClient
 import io.parity.truapi.LocalhostBridgeBootstrap
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
+import io.parity.truapi.openExecution
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
@@ -52,7 +53,6 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.DevicePermissionStatus
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
@@ -64,6 +64,7 @@ import uniffi.truapi.HostThemeSubscribeItem
 import uniffi.truapi.MarkerClass
 import uniffi.truapi.NftPurseOwner
 import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.Severity
@@ -308,10 +309,36 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         productId: ProductId,
         chains: TrUAPIChains,
         navigationPolicy: NavigationPolicy,
-        kind: ExecutableKind,
         chat: ChatHostBridge? = null,
         card: ExpandedCardCover? = null,
         onReadyToInject: suspend (bootstrap: String) -> Unit,
+    ): Result<TrUAPIProductExecution> = attach(productId, chains, onReadyToInject) { media ->
+        val bridge = buildBridge(productId, navigationPolicy, card)
+        val game = gameBridge(productId)
+        if (card != null) {
+            runtime.openWidgetExecution(bridge, productId, chat, game, media)
+        } else {
+            runtime.openAppExecution(bridge, productId, chat, game, media)
+        }
+    }.onFailure { stop() }
+
+    // Closing here would report a transport failure before the host can report the bootstrap error.
+    suspend fun attachWorker(
+        attempt: WorkerAttempt,
+        productId: ProductId,
+        chains: TrUAPIChains,
+        navigationPolicy: NavigationPolicy,
+        chat: ChatHostBridge?,
+        onReadyToInject: suspend (bootstrap: String) -> Unit,
+    ): Result<TrUAPIProductExecution> = attach(productId, chains, onReadyToInject) { media ->
+        attempt.openExecution(buildBridge(productId, navigationPolicy, null), chat, gameBridge(productId), media)
+    }
+
+    private suspend fun attach(
+        productId: ProductId,
+        chains: TrUAPIChains,
+        onReadyToInject: suspend (String) -> Unit,
+        open: (NativeMediaBackend?) -> TrUAPIProductExecution,
     ): Result<TrUAPIProductExecution> {
         execution?.let {
             Timber.w("truapi.attach: already attached to %s, ignoring", productId.value)
@@ -325,16 +352,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
                 confirmationLauncher.awaitDecision(TrUAPIConfirmation.Calling(productId))
             }
             mediaBackend = media
-            val opened = runtime.openProductExecution(
-                bridge = buildBridge(productId, navigationPolicy, card),
-                configuration = ProductExecutionConfig(productId, kind),
-                chat = chat,
-                game = gameBridge(productId),
-                media = media,
-            )
+            val opened = open(media)
             execution = opened
-            // Anything failing past this point leaves a live execution behind, and
-            // `execution != null` would then block every re-attach; tear it down.
             chainConnections.attach(
                 onResponse = opened::notifyChainResponse,
                 onClosed = opened::notifyChainClosed,
@@ -345,7 +364,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainConnections)
             onReadyToInject(LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token))
             opened
-        }.onFailure { stop() }
+        }
     }
 
     private fun observeAppLifecycle() {
@@ -390,9 +409,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
 
     /** Settings use the same callbacks/storage and process runtime, without a second backend. */
     fun openPermissionExecution(runtime: TrUAPIHostRuntime, productId: ProductId): TrUAPIProductExecution =
-        runtime.openProductExecution(
+        runtime.openAppExecution(
             buildBridge(productId, NavigationPolicy.DeeplinkNavigation { error("Navigation unavailable in permission settings") }, card = null),
-            ProductExecutionConfig(productId, ExecutableKind.APP),
+            productId,
         )
 
     /**
@@ -408,10 +427,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         execution = null
         chainConnections.detach()
         chainConnections.closeAll()
-        opened.stopWsBridge()
-        // Shuts the connection down and releases the native handle. Without it
-        // the execution outlives the product tab even though its bridge and
-        // sockets are gone.
         opened.close()
     }
 }

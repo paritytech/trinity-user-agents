@@ -4,7 +4,7 @@ use crate::{
 	platform::{HostInfo, ProductContext},
 	runtime::{
 		authority::{AccountCaller, AccountInvocation},
-		signing_host::ring_vrf::ChainRingResolver,
+		membership::{MembershipProver, RingVrfSigner, signer_with_entropy},
 	},
 	test_support::{StubPlatform, ring_location_fixture, test_stack},
 };
@@ -36,8 +36,8 @@ pub fn unlocked_wallet(
 		services.permissions.clone(),
 		services.stack().clone(),
 	));
-	let ring_resolver = ChainRingResolver::new(services.chain.clone());
-	let wallet = WalletAccountHolder::new(services, consent, ring_resolver, registry);
+	let membership = MembershipProver::over_chain(&services.chain);
+	let wallet = WalletAccountHolder::new(services, consent, membership, registry);
 	wallet.install(wallet.prepare_activation(RootEntropy::new([entropy; 32]), None).unwrap());
 	wallet
 }
@@ -55,9 +55,10 @@ fn reserved_identities_follow_the_network_and_collection_order() {
 	for suffix in ["dot", "paseo"] {
 		let wallet = wallet(suffix);
 		let session = wallet.current_session().unwrap();
-		let signer = futures::executor::block_on(wallet.personhood_signer(&session)).unwrap();
-		let members = PersonhoodCollection::ALL
-			.map(|collection| (collection, signer.member(collection, 0).unwrap()));
+		let personhood = futures::executor::block_on(wallet.personhood_prover(&session)).unwrap();
+		let member_key = |collection| personhood.signer(collection).unwrap().member_key().unwrap();
+		let members =
+			PersonhoodCollection::ALL.map(|collection| (collection, member_key(collection)));
 		let root_entropy = RootEntropy::new([7; 32]);
 		let expected = [(PersonhoodCollection::People, 0), (PersonhoodCollection::LitePeople, 1)]
 			.map(|(collection, index)| {
@@ -67,7 +68,7 @@ fn reserved_identities_follow_the_network_and_collection_order() {
 						&DerivationIndex::Index(index),
 					)
 					.unwrap();
-				(collection, signer.vrf.member(&entropy).unwrap())
+				(collection, signer_with_entropy(entropy).member_key().unwrap())
 			});
 		assert_eq!(members, expected);
 		let identity = root_entropy.derive_identity_keypair(suffix).unwrap();
@@ -160,29 +161,25 @@ fn migrated_lite_candidates_remain_primary_first_and_session_bound() {
 				.unwrap(),
 		);
 		let session = wallet.current_session().unwrap();
-		let signer = wallet.personhood_signer(&session).await.unwrap();
-		assert_eq!(signer.key_count(PersonhoodCollection::People), 1);
-		assert_eq!(signer.key_count(PersonhoodCollection::LitePeople), 2);
+		use crate::runtime::personhood::PersonhoodKeys;
+		let vrf = vrf::load().await.unwrap();
+		let primary = WalletPersonhoodKeys::new(&wallet, &session, vrf);
+		let migrated = WalletPersonhoodKeys::migrated_lite(&wallet, &session, vrf);
+		assert!(migrated.signer(PersonhoodCollection::People).is_none());
+		let current = primary.signer(PersonhoodCollection::LitePeople).unwrap();
+		let prior = migrated.signer(PersonhoodCollection::LitePeople).unwrap();
+		let root = RootEntropy::new([7; 32]);
 		assert_eq!(
-			signer.member(PersonhoodCollection::LitePeople, 0).unwrap(),
-			signer
-				.vrf
-				.member(&RootEntropy::new([7; 32]).derive_lite_person_ring_vrf_entropy("paseo"))
-				.unwrap()
+			current.member_key().unwrap().0,
+			vrf.member(&root.derive_lite_person_ring_vrf_entropy("paseo")).unwrap()
 		);
 		assert_eq!(
-			signer.member(PersonhoodCollection::LitePeople, 1).unwrap(),
-			signer
-				.vrf
-				.member(&RootEntropy::new([7; 32]).derive_lite_person_ring_vrf_entropy("dot"))
-				.unwrap()
+			prior.member_key().unwrap().0,
+			vrf.member(&root.derive_lite_person_ring_vrf_entropy("dot")).unwrap()
 		);
-		assert_ne!(
-			signer.alias(PersonhoodCollection::LitePeople, 0, b"context").unwrap(),
-			signer.alias(PersonhoodCollection::LitePeople, 1, b"context").unwrap()
-		);
+		assert_ne!(current.alias(&[9; 32]).unwrap(), prior.alias(&[9; 32]).unwrap());
 		wallet.clear();
-		assert!(signer.member(PersonhoodCollection::LitePeople, 1).is_err());
+		assert!(prior.member_key().is_err());
 	});
 }
 
@@ -235,13 +232,6 @@ fn legacy_lite_import_is_reserved_idempotent_and_root_scoped() {
 				.unwrap()
 				.is_none()
 		);
-		assert_eq!(
-			wallet
-				.personhood_signer(&other)
-				.await
-				.unwrap()
-				.key_count(PersonhoodCollection::LitePeople),
-			1
-		);
+		assert!(wallet.allowance_personhood(&other).await.unwrap().legacy.is_none());
 	});
 }

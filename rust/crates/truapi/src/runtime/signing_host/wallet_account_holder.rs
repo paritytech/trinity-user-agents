@@ -14,6 +14,8 @@ mod media;
 mod pairing;
 #[cfg(not(target_arch = "wasm32"))]
 mod pgas_claim;
+mod resource_recovery;
+mod ring_vrf_signer;
 #[cfg(test)]
 mod tests;
 mod undelivered_grants;
@@ -26,11 +28,14 @@ pub use allowance_renewal::StatementRenewalTarget;
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
 pub use undelivered_grants::{UndeliveredGrant, UndeliveredGrantKind};
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodProver};
 use std::sync::{Arc, Mutex, Weak};
+use subxt::utils::H256;
 use truapi::{CallContext, latest::ProductAccountId};
 use zeroize::Zeroizing;
 
-use super::ring_vrf::RingResolver;
+use ring_vrf_signer::WalletPersonhoodKeys;
+
 use crate::{
 	host_internal::{extrinsic::Sr25519Signer, sso_messages::RingVrfError},
 	host_logic::{
@@ -48,14 +53,12 @@ use crate::{
 		},
 		authority_cancellation_error,
 		contacts::ContactHandleKey,
+		membership::{MembershipProver, RingVrfSignerError},
 		product_consent::ProductConsent,
 		ring_vrf_registry::RingVrfRegistryStore,
 		served::{NamesProducts, Served, serve},
-		statement_allowance::{
-			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection, proof,
-			ring::RingParams,
-		},
-		vrf::{self, Vrf},
+		statement_allowance::StatementAllowanceError,
+		vrf,
 	},
 	stack::Stack,
 };
@@ -71,7 +74,7 @@ const SSO_ENCRYPTION_DOMAIN: &[u8] = b"sso";
 pub struct WalletAccountHolder {
 	this: Weak<Self>,
 	services: Arc<RuntimeServices>,
-	ring_resolver: Arc<dyn RingResolver>,
+	membership: MembershipProver,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	renewal: allowance_renewal::RenewalState,
 	undelivered: undelivered_grants::UndeliveredGrantsState,
@@ -161,138 +164,53 @@ impl ProductAllocation<'_> {
 	}
 }
 
-/// Proves personhood with the reserved `peopl.<suffix>` keys of the wallet a
-/// call began under.
-///
-/// Both collections' keys are always offered; which ones the person belongs to
-/// is settled on chain, not by local state, so the two hosts never disagree.
-struct WalletPersonhoodSigner<'a> {
-	wallet: &'a WalletAccountHolder,
-	session: &'a AuthoritySession,
-	vrf: Vrf,
-	allocation: Option<ProductAllocation<'a>>,
+/// The wallet may carry a legacy Lite alias space in addition to its stack keys.
+struct AllowancePersonhood<'a> {
+	primary: PersonhoodProver<'a>,
+	legacy: Option<PersonhoodProver<'a>>,
 }
 
-impl WalletPersonhoodSigner<'_> {
-	fn require_current(&self) -> Result<(), AuthorityError> {
-		match self.allocation {
-			Some(allocation) => allocation.require_current(self.wallet),
-			None => self.wallet.require_current_session(self.session).map(drop),
+impl AllowancePersonhood<'_> {
+	fn sources(&self) -> ([&PersonhoodProver<'_>; 2], usize) {
+		match &self.legacy {
+			Some(legacy) => ([&self.primary, legacy], 2),
+			None => ([&self.primary, &self.primary], 1),
 		}
 	}
 
-	fn entropy(
+	async fn memberships(
 		&self,
-		keys: &WalletKeys,
-		collection: PersonhoodCollection,
-		key_index: usize,
-	) -> Result<Zeroizing<[u8; 32]>, AuthorityError> {
-		if key_index == 0 {
-			return Ok(keys.personhood_entropy(collection));
+	) -> Result<Vec<crate::runtime::personhood::PersonhoodMembership<'_>>, StatementAllowanceError>
+	{
+		let Some(legacy) = &self.legacy else {
+			return Ok(self.primary.memberships(&PersonhoodCollection::ALL).await?);
+		};
+		let mut memberships = Vec::new();
+		let mut first_error = None;
+		for collection in PersonhoodCollection::ALL {
+			for prover in std::iter::once(&self.primary)
+				.chain((collection == PersonhoodCollection::LitePeople).then_some(legacy))
+			{
+				match prover.memberships(&[collection]).await.map_err(StatementAllowanceError::from)
+				{
+					Ok(found) if !found.is_empty() => {
+						memberships.extend(found);
+						break;
+					},
+					Ok(_) => {},
+					Err(error @ StatementAllowanceError::Authority(_)) => return Err(error),
+					Err(error) => {
+						first_error.get_or_insert(error);
+					},
+				}
+			}
 		}
-		if key_index == 1 &&
-			collection == PersonhoodCollection::LitePeople &&
-			self.wallet.network_suffix() != "dot" &&
-			self.session.lite_username.is_some()
+		if memberships.is_empty() &&
+			let Some(error) = first_error
 		{
-			return Ok(Zeroizing::new(keys.entropy.derive_lite_person_ring_vrf_entropy("dot")));
+			return Err(error);
 		}
-		Err(AuthorityError::Unavailable { reason: "personhood key is unavailable".to_string() })
-	}
-}
-
-impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
-	fn require_submission_authority(&self) -> Result<(), StatementAllowanceError> {
-		Ok(self.require_current()?)
-	}
-
-	fn key_count(&self, collection: PersonhoodCollection) -> usize {
-		if collection == PersonhoodCollection::LitePeople &&
-			self.wallet.network_suffix() != "dot" &&
-			self.session.lite_username.is_some()
-		{
-			2
-		} else {
-			1
-		}
-	}
-	fn member(
-		&self,
-		collection: PersonhoodCollection,
-		key_index: usize,
-	) -> Result<[u8; 32], StatementAllowanceError> {
-		self.require_current()?;
-		self.wallet.with_keys(self.session, |keys| {
-			Ok(self
-				.vrf
-				.member(&*self.entropy(keys, collection, key_index)?)
-				.map_err(proof::vrf_error)?)
-		})
-	}
-
-	fn alias(
-		&self,
-		collection: PersonhoodCollection,
-		key_index: usize,
-		context: &[u8],
-	) -> Result<[u8; 32], StatementAllowanceError> {
-		self.require_current()?;
-		self.wallet.with_keys(self.session, |keys| {
-			Ok(self
-				.vrf
-				.alias(&*self.entropy(keys, collection, key_index)?, context)
-				.map_err(proof::vrf_error)?)
-		})
-	}
-
-	fn prove(
-		&self,
-		ring: &RingParams,
-		context: &[u8],
-		message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		self.prove_with_entropy(ring, |domain, entropy| {
-			proof::ring_vrf_proof(&self.vrf, domain, entropy, &ring.members, context, message)
-		})
-	}
-
-	fn prove_multi_context(
-		&self,
-		ring: &RingParams,
-		contexts: &[[u8; 32]],
-		message: &[u8],
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		self.prove_with_entropy(ring, |domain, entropy| {
-			proof::ring_vrf_multi_context_proof(
-				&self.vrf,
-				domain,
-				entropy,
-				&ring.members,
-				contexts,
-				message,
-			)
-		})
-	}
-}
-
-impl WalletPersonhoodSigner<'_> {
-	/// The proof `prove` builds from the personhood entropy of `ring`'s
-	/// collection and the ring's domain. Fails when the session ends during
-	/// the proof.
-	fn prove_with_entropy(
-		&self,
-		ring: &RingParams,
-		prove: impl FnOnce(u32, &[u8; 32]) -> Result<Vec<u8>, StatementAllowanceError>,
-	) -> Result<Vec<u8>, StatementAllowanceError> {
-		self.require_current()?;
-		// The proof takes long enough that holding the wallet lock through it
-		// would stall every signing call, lock and wallet switch.
-		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
-			self.entropy(keys, ring.collection, ring.key_index)
-		})?;
-		let proof = prove(proof::domain_for_ring_exponent(ring.exponent)?, &entropy)?;
-		self.require_current()?;
-		Ok(proof)
+		Ok(memberships)
 	}
 }
 
@@ -308,13 +226,13 @@ impl WalletAccountHolder {
 	pub fn new(
 		services: Arc<RuntimeServices>,
 		consent: Arc<ProductConsent>,
-		ring_resolver: Arc<dyn RingResolver>,
+		membership: MembershipProver,
 		ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	) -> Arc<Self> {
 		Arc::new_cyclic(|this| Self {
 			this: this.clone(),
 			services,
-			ring_resolver,
+			membership,
 			ring_vrf_registry,
 			renewal: allowance_renewal::RenewalState::default(),
 			undelivered: undelivered_grants::UndeliveredGrantsState::default(),
@@ -386,23 +304,54 @@ impl WalletAccountHolder {
 		use_keys(state.keys.as_ref().ok_or(AuthorityError::Disconnected)?)
 	}
 
-	async fn personhood_signer<'a>(
+	/// The personhood prover for the wallet `session` holds, for one call.
+	async fn personhood_prover<'a>(
 		&'a self,
 		session: &'a AuthoritySession,
-	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
-		let vrf = vrf::load().await.map_err(proof::vrf_error)?;
+	) -> Result<PersonhoodProver<'a>, StatementAllowanceError> {
+		let vrf = vrf::load().await.map_err(RingVrfSignerError::Vrf)?;
 		self.require_current_session(session)?;
-		Ok(WalletPersonhoodSigner { wallet: self, session, vrf, allocation: None })
+		let keys = WalletPersonhoodKeys::new(self, session, vrf);
+		let people = H256(self.services.stack().chains().people);
+		Ok(PersonhoodProver::new(self.membership.clone(), people, Box::new(keys)))
 	}
 
-	async fn product_personhood_signer<'a>(
+	/// Ordered allowance sources: the stack key first, then the migrated Lite key
+	/// when this wallet carries a Lite identity from dot.
+	async fn allowance_personhood<'a>(
+		&'a self,
+		session: &'a AuthoritySession,
+	) -> Result<AllowancePersonhood<'a>, StatementAllowanceError> {
+		self.allowance_personhood_for(session, None).await
+	}
+
+	async fn product_allowance_personhood<'a>(
 		&'a self,
 		allocation: ProductAllocation<'a>,
-	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
-		let mut signer = self.personhood_signer(allocation.session).await?;
-		allocation.require_current(self)?;
-		signer.allocation = Some(allocation);
-		Ok(signer)
+	) -> Result<AllowancePersonhood<'a>, StatementAllowanceError> {
+		self.allowance_personhood_for(allocation.session, Some(allocation)).await
+	}
+
+	async fn allowance_personhood_for<'a>(
+		&'a self,
+		session: &'a AuthoritySession,
+		allocation: Option<ProductAllocation<'a>>,
+	) -> Result<AllowancePersonhood<'a>, StatementAllowanceError> {
+		let vrf = vrf::load().await.map_err(RingVrfSignerError::Vrf)?;
+		self.require_current_session(session)?;
+		let people = H256(self.services.stack().chains().people);
+		if let Some(allocation) = allocation {
+			allocation.require_current(self)?;
+		}
+		let primary = WalletPersonhoodKeys::new(self, session, vrf).for_allocation(allocation);
+		let primary = PersonhoodProver::new(self.membership.clone(), people, Box::new(primary));
+		let legacy =
+			(self.network_suffix() != "dot" && session.lite_username.is_some()).then(|| {
+				let keys = WalletPersonhoodKeys::migrated_lite(self, session, vrf)
+					.for_allocation(allocation);
+				PersonhoodProver::new(self.membership.clone(), people, Box::new(keys))
+			});
+		Ok(AllowancePersonhood { primary, legacy })
 	}
 
 	pub(super) fn product_allocation<'a>(
@@ -441,20 +390,6 @@ impl WalletAccountHolder {
 			return Err(AuthorityError::Disconnected);
 		}
 		Ok(())
-	}
-
-	pub(super) fn install_resolved_identity(
-		&self,
-		session: &AuthoritySession,
-		lite_username: Option<String>,
-		full_username: Option<String>,
-	) -> Result<SessionInfo, AuthorityError> {
-		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
-		let mut current = state.require_session(self.session_state.current(), session)?;
-		current.lite_username = lite_username;
-		current.full_username = full_username;
-		self.session_state.set_session(current.clone());
-		Ok(current)
 	}
 
 	/// Shared synthetic controls for the wallet and its native host.

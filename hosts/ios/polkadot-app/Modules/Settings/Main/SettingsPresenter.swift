@@ -18,7 +18,7 @@ final class SettingsPresenter {
     private var selectedPrivacyStrategy: RecyclingStrategyType?
     private var paymentsBackupStatus: CoinageAccountBackupStatus?
     private var isTabBarLabelsEnabled = false
-    private var isTabBarAlwaysShown = false
+    private var isTabBarAlwaysShown = true
     private var isRestoredBalanceWaiting = false
 
     init(

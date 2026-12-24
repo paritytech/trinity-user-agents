@@ -8,10 +8,7 @@ struct ChatAllowanceFilterTests {
     private let establishedPeer = Data(repeating: 0x0A, count: 32)
     private let pendingPeer = Data(repeating: 0x0B, count: 32)
     private let blockedPeer = Data(repeating: 0x0E, count: 32)
-    private let signerManager = ChatSignerManager(
-        entropyManager: FixedRootEntropyManager(),
-        tldProvider: StubDotNsTldProvider(tld: "dot")
-    )
+    private let signerManager = ChatSignerManager(entropyManager: FixedRootEntropyManager())
 
     @Test func releasesChatRecordsWithoutEstablishedChat() async throws {
         let established = try record(for: signerManager.makeSigner(with: establishedPeer).accountId, domain: .chat)

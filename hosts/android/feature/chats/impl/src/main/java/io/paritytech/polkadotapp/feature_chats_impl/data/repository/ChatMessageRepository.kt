@@ -10,6 +10,7 @@ import io.paritytech.polkadotapp.database.dao.ChatMessageReactionDao
 import io.paritytech.polkadotapp.database.model.ChatMessageLocal
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.*
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_impl.data.mappers.toLocal
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessagePlacement
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessageSaveConflictStrategy
@@ -136,6 +137,8 @@ interface ChatMessageRepository {
 
     suspend fun getUnsupportedMessages(chatId: ChatId): List<ChatMessage>
     suspend fun getRichTextMessages(): List<ChatMessage>
+    suspend fun getPayments(): List<ChatMessage>
+    suspend fun getPaymentsProcessedAfter(extensionId: ChatExtensionId, processedAfter: Instant?): List<ChatMessage>
     suspend fun deleteAllChatMessages(chatId: ChatId)
 
     suspend fun hasConversationMessages(chatId: ChatId): Boolean
@@ -427,6 +430,18 @@ class RealChatMessageRepository @Inject constructor(
         val decoder = AlwaysFailCustomContentDecoder()
         return chatMessageDao
             .getRichTextMessages()
+            .map { it.toDomain(decoder) }
+    }
+
+    override suspend fun getPayments(): List<ChatMessage> {
+        val decoder = AlwaysFailCustomContentDecoder()
+        return chatMessageDao.getPayments().map { it.toDomain(decoder) }
+    }
+
+    override suspend fun getPaymentsProcessedAfter(extensionId: ChatExtensionId, processedAfter: Instant?): List<ChatMessage> {
+        val decoder = AlwaysFailCustomContentDecoder()
+        return chatMessageDao
+            .getPaymentsProcessedAfter(extensionId, processedAfter?.toEpochMilliseconds())
             .map { it.toDomain(decoder) }
     }
 

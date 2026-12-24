@@ -20,10 +20,15 @@ jobs:
   build:
     # Only a commit CI validated. workflow_run fires whatever the conclusion
     # was, so the conclusion is checked rather than assumed, and a manual
-    # dispatch is allowed through deliberately.
+    # dispatch is allowed through deliberately. The branch filter also matches
+    # a pull request whose head branch is called main, and that run's commit
+    # and conclusion are the author's, so only a run that a push to this
+    # repository started counts.
     if: >-
       github.event_name == 'workflow_dispatch'
-      || github.event.workflow_run.conclusion == 'success'
+      || (github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read

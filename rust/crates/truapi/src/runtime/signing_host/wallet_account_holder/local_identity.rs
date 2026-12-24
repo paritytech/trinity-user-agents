@@ -20,6 +20,9 @@ pub struct LocalIdentity {
 	/// Lite username confirmed by direct on-chain account lookup.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub lite_username: Option<String>,
+	/// Full username confirmed by the same dotNS lookup.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub full_username: Option<String>,
 }
 
 /// Opaque activation fence used throughout an identity backend handshake.
@@ -214,6 +217,7 @@ impl WalletAccountHolder {
 		let result = LocalIdentity {
 			identity_account_id: format!("0x{}", hex::encode(account)),
 			lite_username: session.lite_username.clone(),
+			full_username: session.full_username.clone(),
 		};
 		self.session_state.set_session(session);
 		drop(state);

@@ -60,4 +60,22 @@ extension NSPredicate {
             attachedRequestPredicate
         ])
     }
+
+    /// Accepted contact chats holding a seen mark; `cutoff` keeps those whose contact changed at or after it.
+    static func chatsWithSeenState(modifiedAtOrAfter cutoff: Date?) -> NSPredicate {
+        let marked = NSPredicate(
+            format: "%K != nil AND %K == nil AND (%K > 0 OR %K > 0)",
+            #keyPath(CDChat.contact),
+            #keyPath(CDChat.contact.chatRequest),
+            #keyPath(CDChat.peerSeenOrder),
+            #keyPath(CDChat.lastSentSeenOrder)
+        )
+
+        guard let cutoff else { return marked }
+
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [
+            marked,
+            NSPredicate(format: "%K >= %@", #keyPath(CDChat.contact.modifiedAt), cutoff as NSDate)
+        ])
+    }
 }

@@ -72,7 +72,7 @@ pub fn people_extrinsics() -> crate::chain::ExtrinsicService {
 
 /// Where allowance tests build their People extrinsics.
 pub fn people_target(extrinsics: &crate::chain::ExtrinsicService) -> super::ExtrinsicTarget<'_> {
-	super::ExtrinsicTarget { extrinsics, genesis: subxt::utils::H256([0xab; 32]) }
+	super::ExtrinsicTarget::new(extrinsics, subxt::utils::H256([0xab; 32]))
 }
 
 #[cfg(test)]

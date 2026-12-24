@@ -5,7 +5,8 @@ use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
 use super::*;
 use crate::{
 	chain::{DEFAULT_MORTALITY_PERIOD, Node, extrinsic_service_over_node},
-	nft::scarcity::testing::{ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE, asset_hub_metadata},
+	nft::scarcity::testing::ASSET_HUB_PIPELINE,
+	test_support::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
 };
 
 const DESTINATION: ItemKey = ItemKey([0x08; 32]);

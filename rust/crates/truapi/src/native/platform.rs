@@ -12,8 +12,8 @@ use crate::{
 		LocaleHost, NativeChatFileExportRequest, NativeChatFilePickRequest, NativeChatFilesHost,
 		NativeChatPickedFile, NativeCoinageRequest, NativeCoinageResponse, Navigation,
 		Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
-		ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse,
-		StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+		ProductStorage, ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest,
+		StackFetcher, StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 };
 use async_trait::async_trait;
@@ -27,11 +27,11 @@ use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
 use crate::{
-	DevicePairingObserver, PairedSsoPeer, Spawner,
+	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
-	host_logic::worker::WorkerTransition,
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	reported_value::ReportedValue,
 	time::{RealTimer, Timer, retry},
 };
 
@@ -241,14 +241,16 @@ pub struct StackCallbackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for StackCallbackHost {
+impl StackFetcher for StackCallbackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, v01::GenericError> {
+	) -> Result<StackFetchAnswer, v01::GenericError> {
 		Ok(self.stack.fetch_stack_descriptor(request).await?)
 	}
+}
 
+impl StackHost for StackCallbackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		self.stack.stack_changed(status);
 	}
@@ -267,13 +269,11 @@ pub struct CallbackPlatform {
 	pub storage_events: Arc<NativeEventBus>,
 	/// Process bridge observing permission writes from every execution.
 	pub permission_callbacks: Arc<dyn HostCallbacks>,
+	/// Whether this phone is the active installation, shared by the whole runtime.
+	pub installation_status: Arc<ReportedValue<InstallationStatus>>,
 }
 
-impl crate::host_logic::worker::WorkerController for CallbackPlatform {
-	fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.callbacks.request_worker_transition(product_id.clone(), transition);
-	}
-
+impl WorkerCrashObserver for CallbackPlatform {
 	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
 		self.callbacks.worker_crashing(product_id.clone(), crashes);
 	}
@@ -311,10 +311,18 @@ impl EncryptedStorage for CallbackPlatform {
 }
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for CallbackPlatform {
+impl InstallationProvider for CallbackPlatform {
 	async fn current_installation(&self) -> Result<InstallationId, v01::GenericError> {
 		let id = self.callbacks.current_installation().await?;
 		InstallationId::try_from(id)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		self.installation_status.current()
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		self.installation_status.subscribe()
 	}
 }
 
@@ -539,6 +547,10 @@ impl ProductStorage for CallbackPlatform {
 		self.callbacks.local_storage_clear(key.clone()).await?;
 		self.storage_events.notify_storage_changed(&key, None);
 		Ok(())
+	}
+
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		self.callbacks.local_storage_keys(prefix).await
 	}
 
 	async fn clear_product(
@@ -954,6 +966,8 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		request: truapi::latest::HostChatCreateRoomRequest,
 	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
 	{
+		use crate::runtime::worker_manager::WorkerChatRooms;
+
 		let status: truapi::latest::ChatRoomRegistrationStatus = self
 			.chat
 			.create_room(room_id, request.name, request.icon, request.config)
@@ -962,7 +976,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		if status == truapi::latest::ChatRoomRegistrationStatus::New &&
 			let Ok(rooms) = self.chat.list_rooms().await
 		{
-			self.events.notify_chat_rooms_changed(rooms);
+			self.events.notify_rooms_changed(rooms);
 		}
 
 		Ok(status)
@@ -982,7 +996,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 			})?;
 
 		// No room-list republish: a bot identity is not a room. A host that
-		// joins the bot to one signals that via `notify_chat_rooms_changed`.
+		// joins the bot to one signals that via the worker's room-list notification.
 		Ok(v01::HostChatRegisterBotResponse { status })
 	}
 
@@ -1064,6 +1078,8 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		_product: &ProductContext,
 		request: truapi::latest::HostChatDeleteRoomRequest,
 	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		use crate::runtime::worker_manager::WorkerChatRooms;
+
 		let outcome = self
 			.chat
 			.delete_room(request.room_id)
@@ -1072,7 +1088,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		if outcome == crate::platform::ChatRoomChangeOutcome::Applied &&
 			let Ok(rooms) = self.chat.list_rooms().await
 		{
-			self.events.notify_chat_rooms_changed(rooms);
+			self.events.notify_rooms_changed(rooms);
 		}
 		Ok(outcome)
 	}

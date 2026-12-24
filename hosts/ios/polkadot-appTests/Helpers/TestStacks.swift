@@ -14,6 +14,14 @@ enum TestStacks {
             descriptor: contents(of: "paseo-next-v2")
         ))
     }
+
+    /// Polkadot, under the release build's config.
+    static func polkadot() throws -> Stack {
+        try Stack.openBundled(stack: BundledStack(
+            config: contents(of: "release.build"),
+            descriptor: contents(of: "polkadot")
+        ))
+    }
 }
 
 private extension TestStacks {

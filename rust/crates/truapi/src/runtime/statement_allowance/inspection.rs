@@ -7,10 +7,12 @@ use scale_decode::DecodeAsType;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sp_crypto_hashing::twox_128;
+use subxt::utils::H256;
 
-use super::{
-	PersonhoodSigner, collection::PersonhoodCollection, extension::Metadata, pgas, proof, ring,
-	rpc::RpcClient, slot, view,
+use super::{extension::Metadata, pgas, rpc::RpcClient, slot, view};
+use crate::runtime::{
+	membership::{MembershipProofError, MembershipProver, RingSelector, RingVrfSigner},
+	personhood::{PersonhoodCollection, PersonhoodProofError, PersonhoodProver},
 };
 
 const STORAGE_BATCH: usize = 32;
@@ -248,9 +250,10 @@ pub(crate) struct ProductAccounts {
 
 /// The allocator's first usable key in one collection; absent membership uses
 /// the primary key for observing assignments without claiming usable capacity.
-pub(crate) struct InspectionMembership {
+pub(crate) struct InspectionMembership<'a> {
 	collection: PersonhoodCollection,
-	key_index: Option<usize>,
+	signer: Box<dyn RingVrfSigner + 'a>,
+	member: bool,
 }
 
 pub(crate) struct ReadOnlyChain<'a> {
@@ -487,137 +490,52 @@ impl<'a> ReadOnlyChain<'a> {
 		Ok(())
 	}
 
-	/// Find historical baked membership for the finalized inspection snapshot.
-	/// The allocation path separately resolves proof authority from the
-	/// finalized member index before issuing an allowance.
-	pub(crate) async fn memberships(
+	/// Locate the allocator's eligible key at the observation's pinned block.
+	pub(crate) async fn memberships<'p>(
 		&self,
-		signer: &dyn PersonhoodSigner,
-	) -> Result<Vec<InspectionMembership>, String> {
-		self.storage_type("Members", "Collections")?;
-		self.storage_type("Members", "CurrentRingIndex")?;
-		self.storage_type("Members", "RingKeysStatus")?;
-		self.storage_type("Members", "RingKeys")?;
-		let mut result = Vec::with_capacity(2);
+		membership: &MembershipProver,
+		personhood: &[&'p PersonhoodProver<'p>],
+	) -> Result<Vec<InspectionMembership<'p>>, String> {
+		self.storage_type("Members", "Members")?;
+		let chain = self.observation.genesis_hash.parse::<H256>().map_err(reason)?;
+		let at = self.observation.block_hash.parse::<H256>().map_err(reason)?;
+		let mut result = Vec::with_capacity(PersonhoodCollection::ALL.len());
 		for collection in PersonhoodCollection::ALL {
-			let values = self
-				.storage_many(&[
-					ring::collections_key(collection),
-					ring::current_ring_index_key(collection),
-				])
-				.await?;
-			let Some(info) = &values[0] else {
-				result.push(InspectionMembership { collection, key_index: None });
-				continue;
-			};
-			let info: ring::CollectionInfo = self.decode_storage("Members", "Collections", info)?;
-			let exponent = info.ring_size.exponent();
-			proof::domain_for_ring_exponent(exponent).map_err(reason)?;
-			let current = values[1]
-				.as_deref()
-				.map(|bytes| self.decode_storage("Members", "CurrentRingIndex", bytes))
-				.transpose()?
-				.unwrap_or(0);
-			let mut key_index = None;
-			for index in 0..signer.key_count(collection) {
+			let selector =
+				RingSelector { chain, collection: collection.ring_collection(), at: Some(at) };
+			let mut inspected = None;
+			for prover in personhood {
+				let signer = match prover.signer(collection) {
+					Ok(signer) => signer,
+					Err(PersonhoodProofError::NoKey { .. }) => continue,
+					Err(error) => return Err(reason(error)),
+				};
 				(self.guard)()?;
-				let member = signer.member(collection, index).map_err(reason)?;
-				if self.has_including_ring(collection, &member, exponent, current).await? {
-					key_index = Some(index);
+				let ring = membership.member_ring(signer.as_ref(), selector).await;
+				(self.guard)()?;
+				let member = match ring {
+					Ok(_) => true,
+					Err(
+						MembershipProofError::NotMember { .. } |
+						MembershipProofError::RootPending { .. },
+					) => false,
+					Err(error) => return Err(reason(error)),
+				};
+				if member || inspected.is_none() {
+					inspected = Some(InspectionMembership { collection, signer, member });
+				}
+				if member {
 					break;
 				}
 			}
-			result.push(InspectionMembership { collection, key_index });
+			result.extend(inspected);
 		}
 		Ok(result)
 	}
 
-	async fn has_including_ring(
-		&self,
-		collection: PersonhoodCollection,
-		member: &[u8; 32],
-		exponent: u8,
-		current: u32,
-	) -> Result<bool, String> {
-		let capacity = 1u32 << exponent;
-		let mut newest = current;
-		loop {
-			// Historical rings usually fit in one page. Reading status and
-			// page zero together avoids two serial round trips per ring.
-			let count = (u64::from(newest) + 1).min((STORAGE_BATCH / 2) as u64) as u32;
-			let keys = (0..count)
-				.flat_map(|offset| {
-					let index = newest - offset;
-					[
-						ring::ring_keys_status_key(collection, index),
-						ring::ring_keys_key(collection, index, 0),
-					]
-				})
-				.collect::<Vec<_>>();
-			let values = self.storage_many(&keys).await?;
-			for (offset, pair) in values.as_chunks::<2>().0.iter().enumerate() {
-				let ring_index = newest - offset as u32;
-				let status = pair[0]
-					.as_deref()
-					.map(|bytes| {
-						self.decode_storage::<RingStatus>("Members", "RingKeysStatus", bytes)
-					})
-					.transpose()?;
-				if status
-					.as_ref()
-					.is_some_and(|status| status.included > status.total || status.total > capacity)
-				{
-					return Err("ring included/total exceeds its domain".to_string());
-				}
-				// The allocator treats a missing status as an entirely baked ring.
-				let total = status.as_ref().map(|status| status.total);
-				let included = status.as_ref().map_or(capacity, |status| status.included);
-				let mut count = 0u32;
-				let mut found = false;
-				for page in 0..=capacity {
-					if total == Some(count) {
-						break;
-					}
-					let next;
-					let value = if page == 0 {
-						pair[1].as_deref()
-					} else {
-						next =
-							self.storage(ring::ring_keys_key(collection, ring_index, page)).await?;
-						next.as_deref()
-					};
-					let Some(bytes) = value else { break };
-					let members: Vec<[u8; 32]> = decode_all(bytes, "Members.RingKeys")?;
-					if members.is_empty() {
-						break;
-					}
-					for key in members {
-						if count >= total.unwrap_or(capacity) {
-							return Err("ring key pages exceed total".to_string());
-						}
-						found |= count < included && &key == member;
-						count += 1;
-					}
-				}
-				if total.is_some_and(|total| count != total) {
-					return Err("ring key pages are incomplete".to_string());
-				}
-				if found {
-					return Ok(true);
-				}
-			}
-			if count > newest {
-				break;
-			}
-			newest -= count;
-		}
-		Ok(false)
-	}
-
 	pub(crate) async fn statement(
 		&self,
-		signer: &dyn PersonhoodSigner,
-		memberships: &[InspectionMembership],
+		memberships: &[InspectionMembership<'_>],
 		suffix: &[u8],
 		labels: &AccountLabels,
 	) -> Result<StatementAllowanceSnapshot, String> {
@@ -631,8 +549,7 @@ impl<'a> ReadOnlyChain<'a> {
 		let mut pools = Vec::with_capacity(memberships.len());
 		for membership in memberships {
 			let collection = membership.collection;
-			let key_index = membership.key_index.unwrap_or(0);
-			let member = membership.key_index.is_some();
+			let member = membership.member;
 			let limit = bounded_limit(self.policy(collection.slots_per_period_view()).await?)?;
 			let mut slots = Vec::new();
 			for start in (0..limit).step_by(STORAGE_BATCH) {
@@ -640,9 +557,8 @@ impl<'a> ReadOnlyChain<'a> {
 				let end = (start + STORAGE_BATCH as u32).min(limit);
 				let mut keys = Vec::with_capacity((end - start) as usize);
 				for index in start..end {
-					let alias =
-						slot::slot_alias(signer, collection, key_index, suffix, period, index)
-							.map_err(reason)?;
+					let alias = slot::slot_alias(membership.signer.as_ref(), suffix, period, index)
+						.map_err(reason)?;
 					keys.push(slot::statement_store_allowance_key(period, &alias));
 				}
 				for (index, bytes) in (start..end).zip(self.storage_many(&keys).await?) {
@@ -676,8 +592,7 @@ impl<'a> ReadOnlyChain<'a> {
 
 	async fn claimed_slots(
 		&self,
-		signer: &dyn PersonhoodSigner,
-		membership: &InspectionMembership,
+		membership: &InspectionMembership<'_>,
 		suffix: &[u8],
 		period: u32,
 		limit: u32,
@@ -699,9 +614,7 @@ impl<'a> ReadOnlyChain<'a> {
 				keys.push(if bulletin {
 					let counter = u8::try_from(index).map_err(reason)?;
 					let alias = slot::long_term_storage_alias(
-						signer,
-						membership.collection,
-						membership.key_index.unwrap_or(0),
+						membership.signer.as_ref(),
 						suffix,
 						period,
 						counter,
@@ -709,15 +622,8 @@ impl<'a> ReadOnlyChain<'a> {
 					.map_err(reason)?;
 					slot::spent_long_term_storage_alias_key(period, &alias)
 				} else {
-					let alias = slot::pgas_alias(
-						signer,
-						membership.collection,
-						membership.key_index.unwrap_or(0),
-						suffix,
-						period,
-						index,
-					)
-					.map_err(reason)?;
+					let alias = slot::pgas_alias(membership.signer.as_ref(), suffix, period, index)
+						.map_err(reason)?;
 					slot::claimed_gas_alias_key(period, &alias)
 				});
 			}
@@ -739,8 +645,7 @@ impl<'a> ReadOnlyChain<'a> {
 
 	pub(crate) async fn pgas_claims(
 		&self,
-		signer: &dyn PersonhoodSigner,
-		memberships: &[InspectionMembership],
+		memberships: &[InspectionMembership<'_>],
 		membership_observation: &AllowanceObservation,
 		suffix: &[u8],
 	) -> Result<PgasClaimsSnapshot, String> {
@@ -749,16 +654,15 @@ impl<'a> ReadOnlyChain<'a> {
 		let claim_amount: u128 = self.constant("Pgas", "PgasClaimAmount")?;
 		let (period, resets_at) =
 			period(self.observation.chain_timestamp, slot::STATEMENT_STORE_PERIOD_SECONDS)?;
-		let selected = memberships.iter().position(|membership| membership.key_index.is_some());
+		let selected = memberships.iter().position(|membership| membership.member);
 		let mut pools = Vec::with_capacity(memberships.len());
 		for (index, membership) in memberships.iter().enumerate() {
 			let limit: u32 =
 				self.constant("Pgas", membership.collection.pgas_claims_per_period_constant())?;
-			let slots =
-				self.claimed_slots(signer, membership, suffix, period, limit, false).await?;
+			let slots = self.claimed_slots(membership, suffix, period, limit, false).await?;
 			pools.push(pool(
 				membership.collection,
-				membership.key_index.is_some(),
+				membership.member,
 				selected == Some(index),
 				limit,
 				slots,
@@ -774,8 +678,7 @@ impl<'a> ReadOnlyChain<'a> {
 
 	pub(crate) async fn bulletin_claims(
 		&self,
-		signer: &dyn PersonhoodSigner,
-		memberships: &[InspectionMembership],
+		memberships: &[InspectionMembership<'_>],
 		suffix: &[u8],
 	) -> Result<AllowanceClaims, String> {
 		self.require_suffix(suffix).await?;
@@ -787,16 +690,15 @@ impl<'a> ReadOnlyChain<'a> {
 		let selected = memberships
 			.iter()
 			.position(|membership| {
-				membership.key_index.is_some() &&
-					membership.collection == PersonhoodCollection::LitePeople
+				membership.member && membership.collection == PersonhoodCollection::LitePeople
 			})
-			.or_else(|| memberships.iter().position(|membership| membership.key_index.is_some()));
+			.or_else(|| memberships.iter().position(|membership| membership.member));
 		let mut pools = Vec::with_capacity(memberships.len());
 		for (index, membership) in memberships.iter().enumerate() {
-			let slots = self.claimed_slots(signer, membership, suffix, period, limit, true).await?;
+			let slots = self.claimed_slots(membership, suffix, period, limit, true).await?;
 			pools.push(pool(
 				membership.collection,
-				membership.key_index.is_some(),
+				membership.member,
 				selected == Some(index),
 				limit,
 				slots,
@@ -815,7 +717,7 @@ impl<'a> ReadOnlyChain<'a> {
 		let key = [
 			twox_128(b"Assets").as_slice(),
 			twox_128(b"Metadata").as_slice(),
-			&super::key_hash::blake2_128_concat(&asset_id.to_le_bytes()),
+			&crate::runtime::key_hash::blake2_128_concat(&asset_id.to_le_bytes()),
 		]
 		.concat();
 		let metadata = self.storage(key).await?;
@@ -907,11 +809,6 @@ impl<'a> ReadOnlyChain<'a> {
 	}
 }
 
-#[derive(DecodeAsType)]
-struct RingStatus {
-	total: u32,
-	included: u32,
-}
 #[derive(DecodeAsType)]
 struct AssetMetadata {
 	decimals: u8,
@@ -1138,182 +1035,48 @@ mod tests {
 		assert_eq!(result.unwrap_err(), "activation changed");
 	}
 
-	fn membership_chain<'a>(
-		scripted: ScriptedRpc,
-		guard: ActivationGuard<'a>,
-	) -> ReadOnlyChain<'a> {
-		ReadOnlyChain {
-			rpc: RpcClient::new(HostRpcClient::new(scripted)),
-			metadata: decode_metadata(include_bytes!(
-				"../../../tests/fixtures/paseo-next-v2-metadata-v16.scale"
-			))
-			.unwrap(),
+	#[cfg(not(target_arch = "wasm32"))]
+	#[test]
+	fn membership_uses_the_migrated_key_at_the_pinned_block() {
+		use crate::runtime::{
+			membership::{
+				BEST_BLOCK, GENESIS, MembersChain, included_member_in_collection,
+				ring_in_collection,
+			},
+			personhood::{CollectionCandidate, fixed_prover},
+		};
+
+		let collection = PersonhoodCollection::LitePeople;
+		let primary = fixed_prover(&[CollectionCandidate { collection, entropy: [7; 32] }]);
+		let legacy = fixed_prover(&[CollectionCandidate { collection, entropy: [8; 32] }]);
+		let candidate = |prover: &PersonhoodProver<'_>| {
+			prover.signer(collection).unwrap().member_key().unwrap()
+		};
+		let source = MembersChain::empty();
+		let pin = 3;
+		let ring_collection = collection.ring_collection();
+		for (block, member) in [(pin, candidate(&legacy)), (BEST_BLOCK, candidate(&primary))] {
+			let mut entries = ring_in_collection(ring_collection, 12, &[member], 1);
+			entries.push(included_member_in_collection(ring_collection, member, 12));
+			source.store(block, entries);
+		}
+		let chain = ReadOnlyChain {
+			rpc: RpcClient::new(HostRpcClient::new(ScriptedRpc::new(std::iter::empty::<&str>()))),
+			metadata: decode_metadata(crate::test_support::PEOPLE_METADATA).unwrap(),
 			observation: AllowanceObservation {
-				genesis_hash: account_hex(&[0; 32]),
-				block_hash: account_hex(&[1; 32]),
-				block_number: 19,
+				genesis_hash: account_hex(&GENESIS.0),
+				block_hash: account_hex(&source.block_hash(pin).0),
+				block_number: pin as u32,
 				spec_version: 1,
 				chain_timestamp: 0,
 			},
-			guard,
-		}
-	}
-
-	#[test]
-	fn membership_can_use_an_older_baked_ring_when_the_current_ring_is_unbaked() {
-		fn active() -> Result<(), String> {
-			Ok(())
-		}
-		let collection = PersonhoodCollection::LitePeople;
-		let candidates = slot::testing::lite_people([7; 32]);
-		let signer =
-			futures::executor::block_on(super::super::FixedPersonhoodSigner::new(&candidates))
-				.unwrap();
-		let member = signer.member(collection, 0).unwrap();
-		let entries = [
-			(ring::ring_keys_status_key(collection, 1), (1u32, 0u32, None::<u64>).encode()),
-			(ring::ring_keys_key(collection, 1, 0), vec![member].encode()),
-			(ring::ring_keys_status_key(collection, 0), (1u32, 1u32, None::<u64>).encode()),
-			(ring::ring_keys_key(collection, 0, 0), vec![member].encode()),
-		];
-		let replies: Vec<String> = entries
-			.iter()
-			.map(|(_, bytes)| json!(format!("0x{}", hex::encode(bytes))).to_string())
-			.collect();
-		let scripted = ScriptedRpc::new(replies.iter().map(String::as_str));
-		let chain = membership_chain(scripted.clone(), &active);
-		assert!(
-			futures::executor::block_on(chain.has_including_ring(collection, &member, 12, 1))
-				.unwrap()
-		);
-		assert_eq!(
-			scripted.calls(),
-			vec![(
-				"state_queryStorageAt".to_string(),
-				json!([
-					entries
-						.iter()
-						.map(|(key, _)| format!("0x{}", hex::encode(key)))
-						.collect::<Vec<_>>(),
-					&chain.observation.block_hash
-				])
-				.to_string(),
-			)],
-		);
-	}
-
-	#[test]
-	fn historical_ring_batches_preserve_membership_and_reported_capacity() {
-		let collection = PersonhoodCollection::LitePeople;
-		let member = [7; 32];
-		for present in [false, true] {
-			let replies = (0..40)
-				.rev()
-				.flat_map(|index| {
-					let key = if present && index == 0 { member } else { [8; 32] };
-					[
-						json!(format!("0x{}", hex::encode((1u32, 1u32, None::<u64>).encode())))
-							.to_string(),
-						json!(format!("0x{}", hex::encode(vec![key].encode()))).to_string(),
-					]
-				})
-				.collect::<Vec<_>>();
-			let scripted = ScriptedRpc::new(replies.iter().map(String::as_str));
-			let chain = membership_chain(scripted.clone(), &|| Ok(()));
-			let membership =
-				futures::executor::block_on(chain.has_including_ring(collection, &member, 12, 39))
-					.unwrap();
-			assert_eq!(membership, present);
-			let section = chain.section(pool(collection, membership, membership, 10, Vec::new()));
-			let value = serde_json::to_value(section).unwrap();
-			assert_eq!(value["status"], "available");
-			assert_eq!(value["value"]["remaining"], if present { 10 } else { 0 });
-			assert_eq!(value["value"]["selected"], present);
-
-			let calls = scripted.calls();
-			assert_eq!(calls.len(), 3, "forty rings must not require eighty round trips");
-			let expected = (0..40)
-				.rev()
-				.flat_map(|index| {
-					[
-						ring::ring_keys_status_key(collection, index),
-						ring::ring_keys_key(collection, index, 0),
-					]
-				})
-				.collect::<Vec<_>>();
-			for ((method, params), keys) in calls.iter().zip(expected.chunks(STORAGE_BATCH)) {
-				assert_eq!(method, "state_queryStorageAt");
-				assert_eq!(
-					serde_json::from_str::<Value>(params).unwrap(),
-					json!([
-						keys.iter()
-							.map(|key| format!("0x{}", hex::encode(key)))
-							.collect::<Vec<_>>(),
-						&chain.observation.block_hash
-					]),
-				);
-			}
-		}
-	}
-
-	#[test]
-	fn ring_batches_still_validate_all_pages_before_reporting_membership() {
-		let collection = PersonhoodCollection::LitePeople;
-		let member = [7; 32];
-		for (total, included, first, second, expected) in [
-			(2, 2, Some(vec![member]), Some(vec![[8; 32]]), Ok(true)),
-			(2, 2, Some(vec![member]), None, Err("ring key pages are incomplete")),
-			(1, 1, Some(vec![member, member]), None, Err("ring key pages exceed total")),
-			(1, 2, Some(vec![member]), None, Err("ring included/total exceeds its domain")),
-			(1, 0, Some(vec![member]), None, Ok(false)),
-			(0, 0, None, None, Ok(false)),
-		] {
-			let encode_page = |page: Option<Vec<[u8; 32]>>| {
-				page.map(|page| json!(format!("0x{}", hex::encode(page.encode()))))
-					.unwrap_or(Value::Null)
-					.to_string()
-			};
-			let replies = [
-				json!(format!(
-					"0x{}",
-					hex::encode((total as u32, included as u32, None::<u64>).encode())
-				))
-				.to_string(),
-				encode_page(first),
-				encode_page(second),
-			];
-			let scripted = ScriptedRpc::new(replies.iter().map(String::as_str));
-			let chain = membership_chain(scripted, &|| Ok(()));
-			let result =
-				futures::executor::block_on(chain.has_including_ring(collection, &member, 12, 0));
-			assert_eq!(result.as_ref().map(|value| *value).map_err(String::as_str), expected);
-		}
-	}
-
-	#[test]
-	fn ring_batch_rejects_stale_activation_before_using_matching_membership() {
-		use std::sync::atomic::{AtomicUsize, Ordering};
-		let checks = AtomicUsize::new(0);
-		let guard = || {
-			if checks.fetch_add(1, Ordering::SeqCst) == 0 {
-				Ok(())
-			} else {
-				Err("activation changed".to_string())
-			}
+			guard: &|| Ok(()),
 		};
-		let replies = [
-			json!(format!("0x{}", hex::encode((1u32, 1u32, None::<u64>).encode()))).to_string(),
-			json!(format!("0x{}", hex::encode(vec![[7u8; 32]].encode()))).to_string(),
-		];
-		let scripted = ScriptedRpc::new(replies.iter().map(String::as_str));
-		let chain = membership_chain(scripted, &guard);
-		let result = futures::executor::block_on(chain.has_including_ring(
-			PersonhoodCollection::LitePeople,
-			&[7; 32],
-			12,
-			0,
-		));
-		assert_eq!(result.unwrap_err(), "activation changed");
+		let memberships =
+			futures::executor::block_on(chain.memberships(&source.prover(), &[&primary, &legacy]))
+				.unwrap();
+		assert!(memberships[0].member);
+		assert_eq!(memberships[0].signer.member_key().unwrap(), candidate(&legacy));
 	}
 
 	#[test]

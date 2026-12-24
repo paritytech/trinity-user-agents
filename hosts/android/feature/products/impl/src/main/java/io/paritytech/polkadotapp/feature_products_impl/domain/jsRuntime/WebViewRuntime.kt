@@ -1,12 +1,17 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime
 
+import android.os.Handler
+import android.os.Looper
 import io.paritytech.polkadotapp.common.utils.evaluateJavascript
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsEngine.webView.WebViewJsBridge
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.WebViewProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import timber.log.Timber
+import java.util.UUID
 
 /**
  * [JsRuntime] implementation backed by a [WebViewProvider].
@@ -66,18 +71,43 @@ class WebViewRuntime(
     override suspend fun loadEntryModule(srcPath: String): Result<Unit> {
         if (!initialized) return Result.failure(IllegalStateException("Runtime not initialized"))
 
-        return runCatching {
-            // The path crosses the dotNS trust boundary, so it is encoded rather than interpolated.
-            val srcLiteral = srcPath.toJsStringLiteral()
-            val injector = """
-                (function() {
-                    var script = document.createElement('script');
-                    script.type = 'module';
-                    script.src = $srcLiteral;
-                    document.head.appendChild(script);
-                })();
-            """.trimIndent()
-            webViewProvider.accessWebView { it.evaluateJavascript(injector) }
+        val loaded = CompletableDeferred<Unit>()
+        val callback = "worker-module-${UUID.randomUUID()}"
+        jsBridge.registerFunction(callback) { error ->
+            if (error.isEmpty()) loaded.complete(Unit) else loaded.completeExceptionally(IllegalStateException(error))
+            ""
+        }
+
+        return try {
+            runCancellableCatching {
+                val injector = """
+                    (function() {
+                        const script = document.createElement('script');
+                        script.type = 'module';
+                        script.src = ${srcPath.toJsStringLiteral()};
+                        const finish = error => {
+                            script.onload = script.onerror = null;
+                            window.removeEventListener("error", failed);
+                            Android.call("$callback", error);
+                        };
+                        const failed = ({ filename, message }) => {
+                            if (filename !== script.src) {
+                                if (!filename || filename === document.URL || !filename.startsWith(location.origin + "/")) return;
+                                if (Array.from(document.scripts).some(other => other.src === filename)) return;
+                            }
+                            finish(message || "Worker module failed");
+                        };
+                        window.addEventListener("error", failed);
+                        script.onerror = () => finish("Could not load worker module");
+                        script.onload = () => finish("");
+                        document.head.appendChild(script);
+                    })();
+                """.trimIndent()
+                webViewProvider.accessWebView { it.evaluateJavascript(injector) }
+                loaded.await()
+            }
+        } finally {
+            jsBridge.unregisterFunction(callback)
         }
     }
 
@@ -87,8 +117,10 @@ class WebViewRuntime(
 
     override fun dispose() {
         if (initialized) {
-            val view = webViewProvider.getWebViewOrNull()
-            view?.post { view.destroy() }
+            webViewProvider.getWebViewOrNull()?.let { view ->
+                val main = Looper.getMainLooper()
+                if (Looper.myLooper() == main) view.destroy() else Handler(main).post { view.destroy() }
+            }
         }
         _state.value = RuntimeState.Error("Disposed")
     }

@@ -16,7 +16,7 @@ final class TabBarAlwaysShownStore: TabBarAlwaysShownProviding {
     init(settingsManager: SettingsManagerProtocol = SettingsManager.shared) {
         self.settingsManager = settingsManager
 
-        let stored = settingsManager.value(for: .tabBarAlwaysShownEnabled)
+        let stored = settingsManager.bool(for: SettingsKey.tabBarAlwaysShownEnabled.rawValue) ?? true
         subject = AsyncCurrentValueSubject<Bool>(stored)
     }
 

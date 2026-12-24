@@ -1,12 +1,12 @@
 //! Platform executor for background tasks.
 
 use core::future::Future;
-#[cfg(test)]
+#[cfg(any(test, not(target_arch = "wasm32")))]
 use std::sync::Arc;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use std::sync::atomic::Ordering;
 
-#[cfg(test)]
+#[cfg(any(test, not(target_arch = "wasm32")))]
 use futures::future::BoxFuture;
 use futures::{
 	FutureExt,
@@ -25,8 +25,8 @@ enum Executor {
 	Tokio(tokio::runtime::Handle),
 	#[cfg(target_arch = "wasm32")]
 	Wasm,
-	#[cfg(test)]
-	Test(Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>),
+	#[cfg(any(test, not(target_arch = "wasm32")))]
+	Custom(Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>),
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -43,6 +43,12 @@ impl Spawner {
 		Self(Executor::Tokio(handle))
 	}
 
+	/// Route tasks through a native host's execution scope and cancellation group.
+	#[cfg(any(test, not(target_arch = "wasm32")))]
+	pub fn with_scheduler(spawn: impl Fn(BoxFuture<'static, ()>) + Send + Sync + 'static) -> Self {
+		Self(Executor::Custom(Arc::new(spawn)))
+	}
+
 	/// Schedule background work on this executor.
 	pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
 		match &self.0 {
@@ -52,8 +58,8 @@ impl Spawner {
 			},
 			#[cfg(target_arch = "wasm32")]
 			Executor::Wasm => wasm_bindgen_futures::spawn_local(task),
-			#[cfg(test)]
-			Executor::Test(spawn) => spawn(Box::pin(task)),
+			#[cfg(any(test, not(target_arch = "wasm32")))]
+			Executor::Custom(spawn) => spawn(Box::pin(task)),
 		}
 	}
 
@@ -84,7 +90,7 @@ impl Spawner {
 	pub fn with_test_scheduler(
 		spawn: impl Fn(BoxFuture<'static, ()>) + Send + Sync + 'static,
 	) -> Self {
-		Self(Executor::Test(Arc::new(spawn)))
+		Self::with_scheduler(spawn)
 	}
 
 	/// Keep blocking fixtures from stalling other tasks on native targets.

@@ -35,6 +35,7 @@ interface JsRuntime {
     /**
      * Load an entry module relative to the runtime's origin (`<script type="module" src>`), so the
      * module and its relative imports are fetched from that origin's served archive.
+     * Return once execution starts. Top-level await may need a call from the host.
      */
     suspend fun loadEntryModule(srcPath: String): Result<Unit>
 

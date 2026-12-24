@@ -20,6 +20,7 @@ let dependencyConfigs: [DependencyConfig] = [
         version: .exact("12.6.0"),
         products: [
             "FirebaseCore",
+            "FirebaseInstallations",
             "FirebaseRemoteConfig"
         ]
     ),

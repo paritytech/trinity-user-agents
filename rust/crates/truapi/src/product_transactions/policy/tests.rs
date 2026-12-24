@@ -96,7 +96,10 @@ fn the_last_retry_is_built() {
 fn a_call_past_its_retries_gives_up() {
 	let policy = policy_in(Session::Wallet(1));
 
-	assert_eq!(answer(&policy, waiting_call(3, params(2, None))), Some(Preparation::GiveUp));
+	assert_eq!(
+		answer(&policy, waiting_call(3, params(2, None))),
+		Some(Preparation::GiveUp(GiveUpReason::default()))
+	);
 }
 
 /// The host builds no attempt after the product's deadline.
@@ -107,7 +110,7 @@ fn a_call_past_its_deadline_gives_up() {
 
 	assert_eq!(
 		answer(&policy, waiting_call(1, params(4, Some(deadline)))),
-		Some(Preparation::GiveUp)
+		Some(Preparation::GiveUp(GiveUpReason::default()))
 	);
 }
 
@@ -126,7 +129,10 @@ fn a_call_without_a_session_waits() {
 fn a_call_after_a_wallet_switch_gives_up() {
 	let policy = policy_in(Session::Wallet(2));
 
-	assert_eq!(answer(&policy, waiting_call(1, params(4, None))), Some(Preparation::GiveUp));
+	assert_eq!(
+		answer(&policy, waiting_call(1, params(4, None))),
+		Some(Preparation::GiveUp(GiveUpReason::default()))
+	);
 }
 
 /// A signing host that is gone can come back with the next process, so the
@@ -145,5 +151,8 @@ fn a_call_that_no_longer_decodes_gives_up() {
 	let policy = policy_in(Session::Wallet(1));
 	let undecodable = ProductCallParams { call_data: vec![0xff, 0x00], ..params(4, None) };
 
-	assert_eq!(answer(&policy, waiting_call(1, undecodable)), Some(Preparation::GiveUp));
+	assert_eq!(
+		answer(&policy, waiting_call(1, undecodable)),
+		Some(Preparation::GiveUp(GiveUpReason::default()))
+	);
 }

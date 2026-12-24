@@ -11,9 +11,17 @@ final class ApplicationActivityStub: ApplicationActivityProviding {
     let changes = StateChangeSignal()
 
     private let gate = TestGate()
+    private var eventContinuations: [ApplicationStateStreamFactory.Event: [AsyncStream<Void>.Continuation]] = [:]
 
     init(isInBackground: Bool = false) {
         self.isInBackground = isInBackground
+    }
+
+    func stream(for event: ApplicationStateStreamFactory.Event) -> AsyncStream<Void> {
+        let (events, continuation) = AsyncStream<Void>.makeStream()
+        eventContinuations[event, default: []].append(continuation)
+
+        return events
     }
 
     func waitUntilInForeground() async {
@@ -35,5 +43,6 @@ final class ApplicationActivityStub: ApplicationActivityProviding {
 
         gate.open()
         gate.release()
+        eventContinuations[.willEnterForeground]?.forEach { $0.yield() }
     }
 }

@@ -52,15 +52,11 @@ struct HostBridgeDefaultsTests {
         let bridge = StubHostBridge()
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: HostRuntimeConfig(
             hostName: "permission-tests", stack: previewnetStack(),
-            databaseDirectory: temporaryDatabaseDirectory()
-        ))
+            databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
+        ), workerEngine: NoWorkers())
         let productId = try ProductId("demo.testnet")
-        let product = try runtime.openProductExecution(
-            bridge: bridge, configuration: .init(productId: productId, executionKind: .app)
-        )
-        let other = try runtime.openProductExecution(
-            bridge: bridge, configuration: .init(productId: try ProductId("other.testnet"), executionKind: .app)
-        )
+        let product = try runtime.openAppExecution(bridge: bridge, productId: productId)
+        let other = try runtime.openAppExecution(bridge: bridge, productId: ProductId("other.testnet"))
         defer {
             product.close()
             other.close()

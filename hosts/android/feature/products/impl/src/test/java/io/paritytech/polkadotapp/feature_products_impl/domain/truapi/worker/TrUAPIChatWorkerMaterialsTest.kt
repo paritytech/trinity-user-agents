@@ -5,13 +5,16 @@ import io.mockk.mockk
 import io.mockk.verify
 import io.mockk.verifyOrder
 import io.parity.truapi.MaterialsResolution
-import io.parity.truapi.TrUAPIProductExecution
+import io.parity.truapi.TrUAPIHostRuntime
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerState
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.FakeChatMessaging
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -26,11 +29,13 @@ import uniffi.truapi.MaterialsProps
 import uniffi.truapi.NodeMaterials
 import uniffi.truapi.ProductId
 import uniffi.truapi.RenderContext
+import uniffi.truapi.RendererObserver
 import uniffi.truapi.RendererNode
 import uniffi.truapi.ResolvedMaterials
 
 // Chat draws Materials nodes plain, and the RFC asks that the product hear they are unsupported:
 // the core reports a chat body's nodes when a resolution of it first answers.
+@OptIn(ExperimentalCoroutinesApi::class)
 class TrUAPIChatWorkerMaterialsTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
     private val roomId = ProductChatIdParameter("room-1")
@@ -43,18 +48,22 @@ class TrUAPIChatWorkerMaterialsTest {
         )
     }
 
-    private fun executionDrawing(tree: RendererNode) = mockk<TrUAPIProductExecution>(relaxed = true) {
-        every { render(any()) } returns flowOf(tree)
-        every { resolveMaterials(any(), any(), any()) } returns resolution
+    private val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+
+    private fun executionDrawing(tree: RendererNode) = mockk<WorkerExecution>(relaxed = true) {
+        every { render(any(), any()) } answers {
+            secondArg<RendererObserver>().apply { onUpdate(tree); onComplete() }
+            mockk(relaxUnitFun = true)
+        }
     }
 
-    private fun TestScope.worker(execution: TrUAPIProductExecution) = TrUAPIChatWorker(
+    private fun TestScope.worker(execution: WorkerExecution) = TrUAPIChatWorker(
         productId = productId,
-        runtime = mockk(relaxed = true),
-        workers = mockk {
-            every { executionState(productId) } returns flowOf(WorkerExecutionState.Running(execution))
-            every { currentExecution(productId) } returns execution
+        runtime = runtime.apply {
+            every { resolveWorkerMaterials(execution, any(), any(), any()) } returns resolution
+            every { workerExecutionState(productId) } returns flowOf(WorkerState.Running(execution))
         },
+        claim = mockk(relaxed = true),
         chatMessaging = FakeChatMessaging(),
         scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
         dispatchers = testDispatchers(),
@@ -69,9 +78,9 @@ class TrUAPIChatWorkerMaterialsTest {
 
         assertEquals(listOf(Result.success(JsWidget.Materials(0, listOf(JsWidget.Spacer())))), drawn)
         verifyOrder {
-            execution.resolveMaterials(withMaterials, messageContext, false)
+            runtime.resolveWorkerMaterials(execution, withMaterials, messageContext, false)
             resolution.close()
         }
-        verify(exactly = 1) { execution.resolveMaterials(any(), any(), any()) }
+        verify(exactly = 1) { runtime.resolveWorkerMaterials(execution, any(), any(), any()) }
     }
 }

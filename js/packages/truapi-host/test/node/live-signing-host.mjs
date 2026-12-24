@@ -98,6 +98,9 @@ const productStorage = {
   },
   async write() {},
   async clear() {},
+  async keys() {
+    return [];
+  },
   subscribeStorage() {
     return {
       [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),

@@ -120,7 +120,6 @@ class JWTTokenStoreTest {
 private class FakeEncryptedPreferences : EncryptedPreferences {
     private val storage = mutableMapOf<String, String>()
     override val storageIdentifier = "test-jwt-${java.util.UUID.randomUUID()}"
-    override fun fieldsWithPrefix(prefix: String) = storage.keys.filter { it.startsWith(prefix) }
     override fun putEncryptedStringCommitted(field: String, value: String) { storage[field] = value }
     override fun removeKeyCommitted(field: String) { storage.remove(field) }
 
@@ -136,6 +135,8 @@ private class FakeEncryptedPreferences : EncryptedPreferences {
     override fun getDecryptedString(field: String): String? = storage[field]
 
     override fun hasKey(field: String): Boolean = storage.containsKey(field)
+
+    override fun keysStartingWith(prefix: String): List<String> = storage.keys.filter { it.startsWith(prefix) }
 
     override fun removeKey(field: String) {
         storage.remove(field)

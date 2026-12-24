@@ -12,7 +12,7 @@
 use std::{
 	collections::HashMap,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, OnceLock, Weak,
 		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::Duration,
@@ -38,19 +38,29 @@ use truapi::{
 };
 
 use crate::{
-	Spawner,
+	Spawner, WorkerExecution,
 	frame::ProtocolMessage,
-	host_logic::{root_entropy::RootEntropy, worker::WorkerLedger},
+	host_logic::root_entropy::RootEntropy,
 	runtime::{
 		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
+		worker_manager::{self, WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
 	truapi_core::TrUApiCore,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+	device_transfer::{
+		CoreDeviceTransferBatch, CoreDeviceTransferEntityKey, DeviceTransferError,
+		TransferrableFeatures, apply_core_data, export_core_data,
+	},
+	installation::InstallationStatus,
+	nft::ReadDeviceTransferError,
 };
 
 /// Outgoing frame sink owned by a host adapter.
@@ -384,32 +394,57 @@ impl<Role> HostRuntime<Role> {
 		self.services.has_trusted_remote_permissions(product_id)
 	}
 
-	/// Reference counts per product worker, shared by every connection of
-	/// this host.
-	pub fn worker_ledger(&self) -> &WorkerLedger {
-		&self.services.worker_ledger
+	/// The worker manager shared by all connections and core operations on this host.
+	pub fn workers(&self) -> &Arc<WorkerManager> {
+		self.services.workers()
 	}
 
 	/// Hold the product's worker until this reference is dropped.
 	///
 	/// The first reference requests startup and the last release requests a stop.
-	/// A product the stack does not serve is logged and gets no hold, since its
-	/// worker can never open.
+	/// A product the stack does not serve, or any product once the workers
+	/// shut down, is logged and gets no hold.
 	pub fn hold_worker(&self, product_id: &ProductId) -> Option<crate::WorkerHold> {
 		crate::WorkerHold::acquire(&self.services, product_id)
-			.inspect_err(|error| tracing::warn!(%error, "worker reference for an unserved product"))
+			.inspect_err(|error| tracing::warn!(%product_id, %error, "no worker to hold"))
 			.ok()
-	}
-
-	/// Report that the product's worker stopped without being asked to:
-	/// it is started again while something holds it, with a growing wait
-	/// when it keeps crashing.
-	pub fn worker_exited(&self, product_id: &ProductId) {
-		self.services.worker_exited(product_id);
 	}
 }
 
+/// Chain-backed resource readiness for trusted host settings, without secret keys.
+#[derive(Clone, Debug)]
+pub struct ProductResourceStatus {
+	/// Public key of the product's Bulletin allowance account.
+	pub bulletin_account: [u8; 32],
+	/// Whether the current Bulletin authorization has usable capacity.
+	pub bulletin_available: bool,
+	/// Public key of the product's index-zero smart-contract account.
+	pub contract_account: [u8; 32],
+	/// Whether that account has any remaining PGAS, including a partly spent claim.
+	pub contract_funded: bool,
+	/// Whether the active local session permits automatic signing for this product.
+	pub auto_signing: bool,
+}
+
 impl<Role: HostRole> HostRuntime<Role> {
+	/// Before serving products, require review even for products trusted by the
+	/// stack. Cross-product signatures never reuse an earlier confirmation.
+	pub fn require_explicit_product_consent(&self) {
+		self.role.accounts().consent().require_explicit();
+	}
+
+	/// Route profile presentation to this execution's trusted window only.
+	pub fn product_runtime_with_profile(
+		&self,
+		product: ProductContext,
+		profile: Arc<dyn ProfilePlatform>,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
+		let mut adapters = ConnectionAdapters::from_services(&self.services);
+		adapters.profile_platform = Some(profile);
+		self.connect_product(product, adapters, sink)
+	}
+
 	/// Keep preimage submissions in the core instead of the Bulletin chain.
 	///
 	/// For test hosts only, with the `test-host` feature enabled.
@@ -440,6 +475,17 @@ impl<Role: HostRole> HostRuntime<Role> {
 	}
 
 	fn connect_product(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
+		let runtime = self.new_product(product, adapters, sink);
+		runtime.activity.link_funding(&self.services);
+		runtime
+	}
+
+	fn new_product(
 		&self,
 		product: ProductContext,
 		adapters: ConnectionAdapters,
@@ -592,6 +638,24 @@ impl<Role: HostRole> HostRuntime<Role> {
 }
 
 impl HostRuntime<PairingHost> {
+	/// Read a paired identity's usernames. Only a confirmed absence permits
+	/// looking up the root account instead; transport failures remain errors.
+	pub async fn lookup_dotns_identity(
+		&self,
+		identity: [u8; 32],
+		root: Option<[u8; 32]>,
+	) -> Result<Option<crate::host_logic::dotns_gateway::DotnsIdentity>, v01::GenericError> {
+		use crate::runtime::identity::{SessionAccounts, lookup_accounts};
+		lookup_accounts(
+			&self.services.dotns_reads,
+			&self.services.chain,
+			self.services.asset_hub_chain_genesis_hash(),
+			SessionAccounts { root: root.unwrap_or(identity), identity: Some(identity) },
+		)
+		.await
+		.map_err(|reason| v01::GenericError { reason })
+	}
+
 	/// Build a long-lived pairing-host runtime around a platform implementation.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.new"))]
 	pub fn new<P>(platform: Arc<P>, config: PairingHostConfig, spawner: Spawner) -> Self
@@ -666,6 +730,15 @@ impl HostRuntime<PairingHost> {
 		logout.map_err(|reason| v01::GenericError { reason })
 	}
 
+	/// Invalidate the previous executable's account authority without removing
+	/// the product's saved values. Stop the old execution before rebinding.
+	pub async fn revoke_product_capabilities(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), v01::GenericError> {
+		self.role.clear_product_state(product_id).await.map_err(Into::into)
+	}
+
 	/// Clear one product's capability state and the values it wrote to
 	/// product storage, while preserving the active session and unrelated
 	/// products.
@@ -679,10 +752,9 @@ impl HostRuntime<PairingHost> {
 		&self,
 		product_id: &ProductId,
 	) -> Result<(), v01::GenericError> {
-		self.role.clear_product_state(product_id).await?;
+		self.revoke_product_capabilities(product_id).await?;
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
@@ -763,6 +835,11 @@ impl HostRuntime<PairingHost> {
 	/// Success means decoding, replacement fencing, and connected-session
 	/// installation have completed. The session's usernames are looked up
 	/// afterwards.
+	///
+	/// A host that holds its session this way activates it before it opens
+	/// product connections. Until then a product's storage calls reach the
+	/// signed-out state's values, and the first product with unscoped values
+	/// gives them to the signed-out state.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -852,6 +929,21 @@ impl HostRuntime<SigningHost> {
 		secret: [u8; 32],
 	) -> Result<(), v01::GenericError> {
 		self.role.adopt_device_encryption_secret(secret).await.map_err(Into::into)
+	}
+
+	/// Make `secret` this device's X25519 encryption secret while a wallet
+	/// session may be active, for a device that takes over the key of the
+	/// device it replaces in a device transfer.
+	///
+	/// An active session's `AuthState::Connected` is announced again with the
+	/// new public key. Fails when the host storage write fails, and the
+	/// previous key then stays in effect.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.replace_device_encryption_key"))]
+	pub async fn replace_device_encryption_key(
+		&self,
+		secret: [u8; 32],
+	) -> Result<(), latest::GenericError> {
+		self.role.replace_device_encryption_secret(secret).await.map_err(Into::into)
 	}
 
 	/// End funding session `intent` with `stage` as though its funds had
@@ -1172,7 +1264,7 @@ impl HostRuntime<SigningHost> {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn set_installation_provider(
 		&self,
-		provider: Arc<dyn crate::installation::InstallationIdProvider>,
+		provider: Arc<dyn crate::installation::InstallationProvider>,
 	) -> bool {
 		self.services.install_installation_provider(provider)
 	}
@@ -1196,9 +1288,13 @@ impl HostRuntime<SigningHost> {
 	/// and [`Self::set_durable_work_observer`]. NFT transfers and purses need
 	/// the encrypted storage. A part whose inputs are missing
 	/// is skipped and logged. A second call does nothing.
+	///
+	/// If this phone is not the active installation, this saves that NFT
+	/// recovery needs a new scan before it returns. Await it before you report
+	/// this phone as active.
 	#[cfg(not(target_arch = "wasm32"))]
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.start_core_services"))]
-	pub fn start_core_services(&self) {
+	pub async fn start_core_services(&self) {
 		let Ok(db) = self.services.core_db() else {
 			tracing::warn!(
 				"no core database set, materials, durable transactions and NFT purses are off"
@@ -1215,7 +1311,7 @@ impl HostRuntime<SigningHost> {
 		let Some(engine) = start_durable_engine(&self.services, db.clone(), signers) else {
 			return;
 		};
-		self.start_nft_purses(db, engine);
+		self.start_nft_purses(db, engine).await;
 	}
 
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait
@@ -1223,12 +1319,12 @@ impl HostRuntime<SigningHost> {
 	/// cheques with, then starts tracking its holdings. Does nothing without
 	/// an installation provider or encrypted storage.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn start_nft_purses(
+	async fn start_nft_purses(
 		&self,
 		db: crate::store::Db,
 		durable: Arc<crate::durable::DurableTxEngine>,
 	) {
-		let recovery = Arc::new(self.nft_recovery(db.clone()));
+		let recovery = Arc::new(self.nft_recovery(db.clone()).await);
 		let Some(ledger) = self.nft_ledger(db, durable, recovery) else {
 			return;
 		};
@@ -1242,7 +1338,7 @@ impl HostRuntime<SigningHost> {
 	/// installation registry and an installation provider is set. Otherwise
 	/// there is nothing to recover and recovery is off.
 	#[cfg(not(target_arch = "wasm32"))]
-	fn nft_recovery(&self, db: crate::store::Db) -> crate::nft::NftRecovery {
+	async fn nft_recovery(&self, db: crate::store::Db) -> crate::nft::NftRecovery {
 		let registry = self.services.stack().account_data_store();
 		let installation = self.services.installation_provider();
 		let (Some(contract), Some(installation)) = (registry, installation) else {
@@ -1258,6 +1354,7 @@ impl HostRuntime<SigningHost> {
 			spawner: self.services.spawner.clone(),
 			scan_config: crate::nft::recovery_scan_config(),
 		})
+		.await
 	}
 
 	/// Recovery's reads on Asset Hub, with the installation registry at
@@ -1308,10 +1405,58 @@ impl HostRuntime<SigningHost> {
 			secrets,
 			imported,
 			recovery,
+			session_state: self.role.session_state(),
 			budget,
 			claims,
 		};
 		Some(crate::nft::NftLedger::new(deps))
+	}
+
+	/// Reads the core data that `key` names, for the phone that replaces this
+	/// one. Fails unless this installation is handing over.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.export_device_transfer_data"))]
+	pub async fn export_device_transfer_data(
+		&self,
+		key: CoreDeviceTransferEntityKey,
+	) -> Result<CoreDeviceTransferBatch, DeviceTransferError> {
+		let (status, features) = self.installation_status_with_transferrable_features()?;
+		export_core_data(status, &features, key).await
+	}
+
+	/// Stores core data that the phone this one replaces sent. Fails while this
+	/// installation is active or handing over. Storing the same batch again
+	/// changes nothing.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.apply_device_transfer_data"))]
+	pub async fn apply_device_transfer_data(
+		&self,
+		batch: CoreDeviceTransferBatch,
+	) -> Result<(), DeviceTransferError> {
+		let (status, features) = self.installation_status_with_transferrable_features()?;
+		apply_core_data(status, &features, batch).await
+	}
+
+	/// How many NFT moves are not final yet, including those not sent yet. A
+	/// device transfer does not carry them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn nft_moves_in_flight(&self) -> Result<u32, DeviceTransferError> {
+		let (_, features) = self.installation_status_with_transferrable_features()?;
+		let count = features.nft_purses.count_moves_in_flight().await;
+		Ok(count.map_err(ReadDeviceTransferError::from)?)
+	}
+
+	/// The status of this installation, and the features whose data a device
+	/// transfer carries.
+	#[cfg(not(target_arch = "wasm32"))]
+	fn installation_status_with_transferrable_features(
+		&self,
+	) -> Result<(InstallationStatus, TransferrableFeatures), DeviceTransferError> {
+		let installation = self.services.installation_provider();
+		let nft_purses = self.services.nft_purses();
+		let (installation, nft_purses) =
+			installation.zip(nft_purses).ok_or(DeviceTransferError::PursesOff)?;
+		Ok((installation.current_status(), TransferrableFeatures { nft_purses }))
 	}
 
 	/// Install the host observer told whether durable transactions are
@@ -1504,6 +1649,18 @@ impl HostRuntime<SigningHost> {
 		self.role.session_state().current().is_some()
 	}
 
+	/// Invalidate the previous executable's account authority without removing
+	/// the product's saved values. Stop the old execution before rebinding.
+	pub async fn revoke_product_capabilities(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), v01::GenericError> {
+		self.role
+			.clear_product_state(product_id)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage, while preserving
 	/// unrelated products.
@@ -1516,13 +1673,9 @@ impl HostRuntime<SigningHost> {
 		&self,
 		product_id: &ProductId,
 	) -> Result<(), v01::GenericError> {
-		self.role
-			.clear_product_state(product_id)
-			.await
-			.map_err(|error| v01::GenericError { reason: error.to_string() })?;
+		self.revoke_product_capabilities(product_id).await?;
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
@@ -1563,6 +1716,36 @@ impl HostRuntime<SigningHost> {
 			.ensure_legacy_lite_person_provider(people_chain_id, owner)
 			.await
 			.map_err(ring_vrf_admin_error)
+	}
+
+	/// Inspect both resource chains without allocating, prompting, or granting.
+	/// Unavailable or malformed chain reads fail closed.
+	pub async fn product_resource_status(
+		&self,
+		product: ProductContext,
+	) -> Result<ProductResourceStatus, v01::GenericError> {
+		self.role
+			.product_resources(&product.product_id, None)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
+	/// Recover Bulletin and index-zero PGAS capacity after host-owned user review.
+	///
+	/// The embedding must persist its pending-allocation marker before calling
+	/// with `allocate_missing = true`. After an uncertain result, pass `false`:
+	/// existing capacity may be recovered, but missing capacity is never claimed
+	/// again. Automatic signing is granted only after both chains confirm capacity.
+	/// This trusted-host operation is not exposed through the product protocol.
+	pub async fn recover_product_resources(
+		&self,
+		product: ProductContext,
+		allocate_missing: bool,
+	) -> Result<ProductResourceStatus, v01::GenericError> {
+		self.role
+			.product_resources(&product.product_id, Some(allocate_missing))
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
 
 	/// Pre-warm the canonical smart-contract allowance for a published product.
@@ -1967,6 +2150,36 @@ impl HostRuntime<SigningHost> {
 	}
 }
 
+/// Action streams shared by every connection of one execution.
+#[derive(Clone)]
+pub struct ConnectionActions {
+	/// Chat actions the host publishes to the product.
+	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
+	/// Renderer actions the host publishes to the product.
+	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
+	/// The `Materials` nodes that fell back in the execution's bodies.
+	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
+}
+
+impl Default for ConnectionActions {
+	fn default() -> Self {
+		Self {
+			chat: Arc::new(ActionChannel::chat()),
+			renderer: Arc::new(ActionChannel::renderer()),
+			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+		}
+	}
+}
+
+impl ConnectionActions {
+	/// Close every channel and discard its buffered items.
+	pub fn close(&self) {
+		self.chat.close();
+		self.renderer.close();
+		self.renderer_failures.close();
+	}
+}
+
 /// Adapters scoped to one product connection: the platform serving its
 /// syscalls, optional capability adapters, and the connection's host-fed
 /// action streams. Unscoped connections use [`Self::from_services`].
@@ -1987,9 +2200,7 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
-	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
-	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
+	pub actions: ConnectionActions,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub media_platform: Option<Arc<dyn MediaPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
@@ -2008,9 +2219,7 @@ impl ConnectionAdapters {
 			profile_platform: services.profile_platform(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
-			chat: Arc::new(ActionChannel::chat()),
-			renderer: Arc::new(ActionChannel::renderer()),
-			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+			actions: ConnectionActions::default(),
 			pocket_platform: services.pocket_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
@@ -2218,20 +2427,57 @@ fn subtree_timeout(timeout_ms: Option<u32>) -> Duration {
 /// connection and handles byte-frame ingress, response/subscription egress, and
 /// in-flight dispatch cancellation on dispose.
 pub struct ProductRuntime {
-	core: TrUApiCore,
+	worker_socket: OnceLock<Arc<WorkerSocket>>,
+	activity: Arc<ConnectionActivity>,
 	admin: HostAdmin,
 	transport: Arc<SinkTransport>,
 	host_subscriptions: Arc<HostInitiatedSubscriptionManager>,
-	/// How the funding registry calls this connection, when it is a worker's,
-	/// with the product it calls.
-	funding_link: Option<(ProductId, Arc<dyn FundingProviderLink>)>,
 	disposed: Arc<AtomicBool>,
-	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 	next_dispatch_id: AtomicU64,
 	/// Whether a frame this connection could not decode has been reported
 	/// already. One report says the product's framing is wrong, which is the
 	/// whole of what a second one would say.
 	reported_undecodable_frame: AtomicBool,
+}
+
+struct ConnectionActivity {
+	core: TrUApiCore,
+	/// How the funding registry calls this connection, when it is a worker's,
+	/// with the product it calls.
+	funding_link: Option<(ProductId, Arc<dyn FundingProviderLink>)>,
+	in_flight: Mutex<HashMap<u64, AbortHandle>>,
+}
+
+/// One product connection of a worker, as its execution calls it.
+pub struct WorkerSocket {
+	control: ProductRuntimeControl,
+	activity: Arc<ConnectionActivity>,
+}
+
+impl WorkerSocket {
+	/// Select this socket for funding calls, returning the connection if the route changed.
+	pub fn select_funding(&self) -> Option<Arc<ProductConnection>> {
+		let connection = &self.control.connection;
+		self.activity.link_funding(connection.services()).then(|| connection.clone())
+	}
+
+	/// Ask the worker to draw a body over this connection and stream its redraws.
+	///
+	/// Fails as [`ProductRuntimeControl::render`] does.
+	pub fn render(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+	) -> Result<
+		truapi::Subscription<latest::RendererNode, truapi::CallError<latest::GenericError>>,
+		ProductRuntimeError,
+	> {
+		self.control.render(request)
+	}
+
+	/// End this connection.
+	pub fn dispose(&self) {
+		self.activity.dispose(&self.control);
+	}
 }
 
 /// Host-facing control handle for pushing native events into one concrete
@@ -2248,14 +2494,88 @@ pub struct ProductRuntimeControl {
 /// only a footer context, which a product docks through a v0.2 call, goes out as V2.
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
+impl ConnectionActions {
+	/// Share the execution's queues, including actions published during startup.
+	pub fn for_worker<Role: HostRole>(
+		host: &HostRuntime<Role>,
+		execution: &WorkerExecution,
+		chat_supported: bool,
+		rooms: Option<Weak<dyn WorkerChatRooms>>,
+	) -> Self {
+		let session = host.role.host_session().session_state();
+		worker_manager::prepare_actions(execution, &session, chat_supported, rooms)
+	}
+}
+
+impl<Role: HostRole> HostRuntime<Role> {
+	/// Bind a transport connection to the execution that opened it.
+	///
+	/// The connection becomes live when the product handshakes.
+	/// A connection opened during retirement shares its execution's revocation flag.
+	pub fn connect_worker(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		let context =
+			ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
+		let product = self.new_product(context, adapters, sink);
+		let revoked = worker_manager::revocation(execution);
+		product.transport.worker_revoked.get_or_init(|| revoked.clone());
+		let socket = product.worker_socket.get_or_init(|| {
+			Arc::new(WorkerSocket {
+				control: product.control(),
+				activity: product.activity.clone(),
+			})
+		});
+		product.admin.product_runtime.connection().bind_worker(
+			execution,
+			socket,
+			product.disposed.clone(),
+		);
+		if revoked.load(Ordering::Acquire) {
+			product.dispose();
+			return Err(WorkerOpenError::Closed);
+		}
+		Ok(product)
+	}
+
+	/// Build a transport connection for a worker on this host, with the host's default adapters.
+	///
+	/// A successful product handshake makes the connection available to callers. Disposing it
+	/// removes only that connection. A different host or a retired execution cannot open one.
+	pub fn worker_product_runtime(
+		&self,
+		execution: &Arc<WorkerExecution>,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		if !execution.issued_by(self.workers()) {
+			return Err(WorkerOpenError::WrongHost);
+		}
+		if !execution.is_current() {
+			return Err(WorkerOpenError::Closed);
+		}
+		let actions = ConnectionActions::for_worker(
+			self,
+			execution,
+			self.services.chat_platform.is_some(),
+			None,
+		);
+		let adapters =
+			ConnectionAdapters { actions, ..ConnectionAdapters::from_services(&self.services) };
+		self.connect_worker(execution, adapters, sink)
+	}
+}
+
 impl ProductRuntimeControl {
 	/// Whether the product connection behind this control has ended.
 	pub fn is_disposed(&self) -> bool {
-		self.disposed.load(Ordering::Acquire)
+		self.transport.is_closed()
 	}
 
 	fn connection(&self) -> Result<&ProductConnection, ProductRuntimeError> {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.is_disposed() {
 			return Err(ProductRuntimeError::Closed);
 		}
 		Ok(&self.connection)
@@ -2333,7 +2653,7 @@ impl ProductRuntimeControl {
 		&self,
 		request: truapi::latest::ProductRendererRenderRequest,
 	) -> Result<
-		truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
+		truapi::Subscription<latest::RendererNode, truapi::CallError<latest::GenericError>>,
 		ProductRuntimeError,
 	> {
 		use core::task::{Poll, ready};
@@ -2585,6 +2905,7 @@ impl ProductRuntime {
 		let admin = HostAdmin { host_session, product_runtime };
 		let disposed = Arc::new(AtomicBool::new(false));
 		let transport = Arc::new(SinkTransport {
+			worker_revoked: OnceLock::new(),
 			sink,
 			disposed: disposed.clone(),
 			has_debug: AtomicBool::new(false),
@@ -2596,17 +2917,19 @@ impl ProductRuntime {
 				transport: transport.clone(),
 				host_subscriptions: host_subscriptions.clone(),
 			});
-			services.funding().link(&product_id, link.clone());
 			(product_id, link)
 		});
 		Self {
-			core,
+			worker_socket: OnceLock::new(),
+			activity: Arc::new(ConnectionActivity {
+				core,
+				funding_link,
+				in_flight: Mutex::default(),
+			}),
 			admin,
 			transport,
 			host_subscriptions,
-			funding_link,
 			disposed,
-			in_flight: Mutex::new(HashMap::new()),
 			next_dispatch_id: AtomicU64::new(0),
 			reported_undecodable_frame: AtomicBool::new(false),
 		}
@@ -2624,7 +2947,7 @@ impl ProductRuntime {
 	/// is aborted and this method still returns `Ok(())`.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.receive_frame"))]
 	pub async fn receive_frame(&self, frame: Vec<u8>) -> Result<(), ProductRuntimeError> {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.transport.is_closed() {
 			return Ok(());
 		}
 
@@ -2653,34 +2976,31 @@ impl ProductRuntime {
 		};
 		let dispatch_id = self.next_dispatch_id.fetch_add(1, Ordering::Relaxed);
 		let (abort_handle, abort_registration) = AbortHandle::new_pair();
-		// Same poison recovery as `self.debug`, and for a concrete reason rather than
-		// symmetry: `dispose` below holds THIS guard across its whole drain loop and
-		// calls `AbortHandle::abort()` inside it, which wakes the task's waker - i.e.
-		// arbitrary out-of-repo executor code, under the lock. One panicking waker
-		// would poison this mutex and every later `receive_frame` would then panic
-		// here, which is exactly the production-host-killing shape the debug tap
-		// above was fixed for.
-		//
 		// Re-check under the disposal lock so a racing dispatch cannot register
 		// after `dispose` has drained the active requests.
 		{
 			let mut in_flight =
-				self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-			if self.disposed.load(Ordering::Acquire) {
+				self.activity.in_flight.lock().expect("in-flight dispatch mutex poisoned");
+			if self.transport.is_closed() {
 				return Ok(());
 			}
 			in_flight.insert(dispatch_id, abort_handle);
 		}
 
 		let transport: Arc<dyn Transport> = self.transport.clone();
-		let _ = Abortable::new(self.core.dispatch(message, transport), abort_registration).await;
+		let _ = Abortable::new(self.activity.core.dispatch(message, transport), abort_registration)
+			.await;
 
-		self.in_flight
+		let finished = self
+			.activity
+			.in_flight
 			.lock()
-			.unwrap_or_else(|poisoned| poisoned.into_inner())
+			.expect("in-flight dispatch mutex poisoned")
 			.remove(&dispatch_id);
-		if self.disposed.load(Ordering::Acquire) {
-			self.core.cancel_subscriptions();
+		// The handle holds the executor's waker, which is dropped outside the lock.
+		drop(finished);
+		if self.transport.is_closed() {
+			self.activity.core.cancel_subscriptions();
 		}
 		Ok(())
 	}
@@ -2775,23 +3095,32 @@ impl ProductRuntime {
 	/// peer connections.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.dispose"))]
 	pub fn dispose(&self) {
-		// Aborting under the lock can wake code that re-enters disposal.
-		if self.disposed.load(Ordering::Acquire) {
-			return;
-		}
-		// Fence Media before aborting in-flight transport work.
-		self.admin.product_runtime.connection().close_media();
-		{
-			let mut in_flight =
-				self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-			if self.disposed.swap(true, Ordering::AcqRel) {
+		self.activity.dispose(&self.control());
+	}
+}
+
+impl ConnectionActivity {
+	fn link_funding(&self, services: &RuntimeServices) -> bool {
+		self.funding_link
+			.as_ref()
+			.is_some_and(|(product_id, link)| services.funding().link(product_id, link.clone()))
+	}
+
+	fn dispose(&self, control: &ProductRuntimeControl) {
+		let pending = {
+			let mut in_flight = self.in_flight.lock().expect("in-flight dispatch mutex poisoned");
+			if control.disposed.swap(true, Ordering::AcqRel) {
 				return;
 			}
-			for (_, handle) in in_flight.drain() {
-				handle.abort();
-			}
+			core::mem::take(&mut *in_flight)
+		};
+		let connection = &control.connection;
+		// Fence media before aborting dispatch, outside the in-flight lock.
+		connection.close_media();
+		for handle in pending.into_values() {
+			handle.abort();
 		}
-		let connection = self.admin.product_runtime.connection();
+		connection.worker_disconnected();
 		connection.detach_chat();
 		connection.detach_renderer();
 		connection.release_contact_avatars();
@@ -2801,12 +3130,21 @@ impl ProductRuntime {
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}
-		self.host_subscriptions.close();
+		control.host_subscriptions.close();
 		self.core.cancel_subscriptions();
 	}
 }
 
+impl Drop for ProductRuntime {
+	fn drop(&mut self) {
+		if self.worker_socket.get().is_some() {
+			self.dispose();
+		}
+	}
+}
+
 struct SinkTransport {
+	worker_revoked: OnceLock<Arc<AtomicBool>>,
 	sink: Arc<dyn FrameSink>,
 	disposed: Arc<AtomicBool>,
 	/// Fast-path flag: `false` (the production default) lets the per-frame
@@ -2817,6 +3155,11 @@ struct SinkTransport {
 }
 
 impl SinkTransport {
+	fn is_closed(&self) -> bool {
+		self.disposed.load(Ordering::Acquire) ||
+			self.worker_revoked.get().is_some_and(|revoked| revoked.load(Ordering::Acquire))
+	}
+
 	/// The installed debug sink and its channel, if any. Lock-free `None` on the
 	/// production path (no sink installed); only locks once one is.
 	fn debug(&self) -> Option<(ChannelId, Arc<dyn DebugSink>)> {
@@ -2867,7 +3210,7 @@ impl SinkTransport {
 
 impl Transport for SinkTransport {
 	fn send(&self, message: ProtocolMessage) {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.is_closed() {
 			return;
 		}
 		let encoded = message.encode();

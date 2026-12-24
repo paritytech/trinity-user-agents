@@ -4,9 +4,12 @@ members = ["rust/crates/*"]
 # Gradle builds these Android JNI crates independently of the core workspace.
 exclude = [
     "hosts/android/bindings/bandersnatch-crypto/rust",
-    "hosts/android/bindings/hydra-dx-math/rust",
     "hosts/android/bindings/sr25519-vrf/rust",
 ]
+
+[patch.crates-io]
+# RUSTSEC-2026-0344: keep the reviewed 0.8 backport for smoldot 4.
+ruzstd = { path = "rust/vendor/ruzstd" }
 
 [workspace.package]
 edition = "2024"

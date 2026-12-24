@@ -3,12 +3,14 @@ use subxt::utils::H256;
 use super::*;
 use crate::{
 	chain::HashAndNumber,
-	durable::{DurableTxId, PolicyParams, SubmissionPlan},
+	durable::{DurableTxId, GiveUpReason, PolicyParams, SubmissionPlan},
 };
 
 fn keyed(status: DurableTxStatus, attempts: u32, plan: Option<SubmissionPlan>) -> KeyedState {
+	let tx_hash = Some(H256([9; 32]));
+	let give_up_reason = GiveUpReason::default();
 	let state =
-		DurableTxState { id: DurableTxId(1), status, tx_hash: Some(H256([9; 32])), attempts, plan };
+		DurableTxState { id: DurableTxId(1), status, tx_hash, attempts, plan, give_up_reason };
 	KeyedState { key: "key".into(), state }
 }
 

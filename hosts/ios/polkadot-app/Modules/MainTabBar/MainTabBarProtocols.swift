@@ -46,6 +46,8 @@ protocol MainTabBarInteractorOutputProtocol: AnyObject {
     func didReceiveTabBarAlwaysShown(_ isOn: Bool)
     func didReceiveProductGamePill(_ pill: ProductGamePill?)
     func didReceivePaymentsSetupWaiting(_ isWaiting: Bool)
+    func didReceiveDeviceTransferRequest(_ request: DeviceTransferRequest)
+    func didReceiveInstallationStatus(_ status: InstallationStatus)
     func didReceive(fundingEvent: FundingEvent)
     func didReceiveRestoredBalanceWaiting(_ isWaiting: Bool)
 }
@@ -58,6 +60,8 @@ protocol MainTabBarWireframeProtocol: AnyObject {
     func openChat(_ model: ChatOpenModel)
     func showConnectionStatus(_ viewModel: ConnectionStatusSheetViewModel, from view: MainTabBarViewProtocol?)
     func showSettings(from view: MainTabBarViewProtocol?)
+    func showDeviceTransferRequest(_ request: DeviceTransferRequest, from view: MainTabBarViewProtocol?)
+    func leaveReplacedInstallation()
 
     func attachFunding(view: MainTabBarViewProtocol?)
     func presentFunding(_ entry: FundingEntry)

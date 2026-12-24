@@ -1,4 +1,5 @@
-//! In-memory mock [`Platform`] for tests and host simulators.
+//! In-memory mock [`Platform`](crate::platform::Platform) for tests and host
+//! simulators, behind the `mock` feature.
 //!
 //! `MockPlatform` implements every capability trait with deterministic,
 //! configurable behavior and no OS, device, or network dependency: storage is
@@ -8,24 +9,21 @@
 //! `truapi`, a `MockPlatform` wired into the core yields a faithful host
 //! whose only mocked surface is the OS-primitive seam.
 //!
-//! Behavior is a [`MockConfig`](crate::platform::mock::MockConfig) read on every call:
-//! per-capability permission policy, feature support, theme, confirmation answer,
-//! [`ChainBehavior`](crate::platform::mock::ChainBehavior), and
-//! [`MockFaults`](crate::platform::mock::MockFaults) error injection. Recordings (`navigations`,
+//! Behavior is a [`MockConfig`] read on every call: per-capability permission
+//! policy, feature support, theme, confirmation answer, [`ChainBehavior`], and
+//! [`MockFaults`] error injection. Recordings (`navigations`,
 //! `pushed_notifications`, `confirmations`, `auth_states`, `sent_rpc`, …) are
 //! the test oracles.
 //!
 //! Signing and login require a paired wallet answering over the statement-store
-//! channel. With [`ChainBehavior::Silent`](crate::platform::mock::ChainBehavior::Silent) the chain
-//! connection records outbound requests and never answers, so those flows park; use
-//! [`ChainBehavior::Scripted`](crate::platform::mock::ChainBehavior::Scripted) to feed canned
-//! response frames.
+//! channel. With [`ChainBehavior::Silent`] the chain connection records outbound
+//! requests and never answers, so those flows park; use
+//! [`ChainBehavior::Scripted`] to feed canned response frames.
 //!
 //! Preimage submission is core-owned on current core (the core builds, signs,
 //! and submits the Bulletin `TransactionStorage.store` transaction itself), so
 //! the mock only implements host-side content retrieval via `lookup_preimage`.
-//! Seed retrievable content with
-//! [`MockPlatform::insert_preimage`](crate::platform::mock::MockPlatform::insert_preimage).
+//! Seed retrievable content with [`MockPlatform::insert_preimage`].
 
 use std::{
 	collections::{BTreeMap, HashMap},
@@ -991,6 +989,9 @@ fn core_key(key: &CoreStorageKey) -> String {
 		CoreStorageKey::SessionTimes => "core:session-times".to_string(),
 		CoreStorageKey::PendingSessionRotation => "core:pending-session-rotation".to_string(),
 		CoreStorageKey::UndeliveredGrants => "core:undelivered-grants".to_string(),
+		CoreStorageKey::UnscopedProductStorageOwner => {
+			"core:unscoped-product-storage-owner".to_string()
+		},
 	}
 }
 
@@ -1039,6 +1040,22 @@ impl ProductStorage for MockPlatform {
 		self.storage.lock().expect("storage poisoned").remove(&product_key(&key));
 		self.publish_storage(&key, None);
 		Ok(())
+	}
+
+	async fn keys(
+		&self,
+		prefix: String,
+	) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError> {
+		if let Some(reason) = &self.config.faults.storage_error {
+			return Err(truapi::v01::HostLocalStorageReadError::Unknown { reason: reason.clone() });
+		}
+		let namespace = product_key("");
+		let storage = self.storage.lock().expect("storage poisoned");
+		let product_keys = storage.keys().filter_map(|key| key.strip_prefix(&namespace));
+		Ok(product_keys
+			.filter(|key| key.starts_with(&prefix))
+			.map(str::to_string)
+			.collect())
 	}
 
 	async fn clear_product(

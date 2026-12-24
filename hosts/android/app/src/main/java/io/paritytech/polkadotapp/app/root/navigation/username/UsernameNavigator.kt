@@ -13,8 +13,8 @@ class UsernameNavigator @Inject constructor(
     navigationHolder: NavigationHolder,
     private val browserNavigator: BrowserNavigator
 ) : BaseNavigator(navigationHolder), UsernamesRouter {
-    override fun openMain() {
-        performNavigation(R.id.action_global_to_main_graph)
+    override fun openInstallationCheck() {
+        performNavigation(R.id.action_global_to_installationCheckFragment)
     }
 
     override fun openCreateWallet() {

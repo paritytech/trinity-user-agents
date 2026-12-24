@@ -18,9 +18,8 @@ use super::{
 };
 use crate::{
 	durable::{
-		DeferredDurableTx, DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation,
-		WaitCondition,
-		SubmissionPolicy, VerdictFailureKind,
+		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
+		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
 	},
 	unix_time::current_unix_secs,
 };
@@ -58,7 +57,7 @@ impl PreparedClaim {
 	fn into_answer(self) -> Preparation {
 		match self {
 			Self::Success(built) => Preparation::Ready { extrinsic: built.extrinsic, params: None },
-			Self::GiveUp => Preparation::GiveUp,
+			Self::GiveUp => Preparation::GiveUp(GiveUpReason::default()),
 			Self::Retry => Preparation::Wait(WaitCondition::AskAgain),
 		}
 	}
@@ -112,8 +111,10 @@ impl SubmissionPolicy for PgasClaimPolicy {
 		let now = current_unix_secs();
 		let mut excluded = self.recent.lock().consumed_slots(now);
 		let (planned, undecodable) = planned_claims(batch);
-		let mut answers: HashMap<DurableTxId, Preparation> =
-			undecodable.into_iter().map(|id| (id, Preparation::GiveUp)).collect();
+		let mut answers: HashMap<DurableTxId, Preparation> = undecodable
+			.into_iter()
+			.map(|id| (id, Preparation::GiveUp(GiveUpReason::default())))
+			.collect();
 		for claim in planned {
 			let prepared = self.prepare_claim(&claim, &excluded, now).await;
 			if let PreparedClaim::Success(built) = &prepared {

@@ -8,13 +8,13 @@ import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepo
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.MessageForSync
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.MessagePageForSync
-import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.Placement
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageSyncCursor
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatVariant
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.SyncedMessagePlacement
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.onEdited
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.onReacted
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.onReactionRemoved
@@ -26,8 +26,8 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ProcessedChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
-import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessagePlacement
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessageSaveConflictStrategy
+import io.paritytech.polkadotapp.feature_chats_impl.domain.toChatMessagePlacement
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 import kotlin.time.Instant
@@ -44,18 +44,12 @@ class RealApplyRemoteChatMessageUseCase @Inject constructor(
     // Sync transports bytes; Custom renderers aren't needed here.
     private val customContentDecoder = AlwaysFailCustomContentDecoder()
 
-    override suspend fun apply(
-        encoded: ByteArray,
-        peerAccountId: AccountId,
-        isOutgoing: Boolean,
-        status: ChatMessage.Status,
-        placement: Placement,
-    ) {
-        val authorAccountId = if (isOutgoing) ourAccountId() else peerAccountId
-        val chatMessage = encoded.toChatMessageOrUnsupported(
+    override suspend fun apply(message: MessageForSync, placement: SyncedMessagePlacement) {
+        val authorAccountId = if (message.isOutgoing) ourAccountId() else message.peerAccountId
+        val chatMessage = message.encoded.toChatMessageOrUnsupported(
             authorAccountId = authorAccountId,
-            contactAccountId = peerAccountId,
-            messageStatus = status,
+            contactAccountId = message.peerAccountId,
+            messageStatus = message.status,
         )
             .logFailure("ApplyRemoteChatMessageUseCase: failed to decode remote/synced message; dropping")
             .getOrElse { return }
@@ -63,17 +57,17 @@ class RealApplyRemoteChatMessageUseCase @Inject constructor(
         val isSavedAsNew = chatEngine.saveMessage(
             chatMessage,
             ChatMessageSaveConflictStrategy.IGNORE,
-            placement.toChatMessagePlacement(),
+            placement.toChatMessagePlacement(senderOrder = message.order),
             isFromSync = true,
         )
 
         if (!isSavedAsNew) {
-            chatMessageRepository.updateMessageStatus(chatMessage.id, status)
+            chatMessageRepository.updateMessageStatus(chatMessage.id, message.status)
         }
 
         val mustProcess = processedChatMessageRepository.tryMarkProcessed(chatMessage.id)
         if (mustProcess) {
-            processChatMessages(peerAccountId, isOutgoing, chatMessage)
+            processChatMessages(message.peerAccountId, message.isOutgoing, chatMessage)
         }
     }
 
@@ -171,11 +165,6 @@ class RealApplyRemoteChatMessageUseCase @Inject constructor(
     private fun ChatMessage.toSyncableMessage(): ChatMessage? = when (val content = content) {
         is ChatMessage.Content.ChatRequest -> content.welcome?.let { this.copy(content = it) }
         else -> this
-    }
-
-    private fun Placement.toChatMessagePlacement(): ChatMessagePlacement = when (this) {
-        Placement.BY_TIMESTAMP -> ChatMessagePlacement.ByTimestamp
-        Placement.AFTER_EXISTING -> ChatMessagePlacement.Latest
     }
 
     private suspend fun ourAccountId(): AccountId {

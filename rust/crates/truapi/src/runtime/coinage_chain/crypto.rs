@@ -4,7 +4,10 @@
 
 use crate::{
 	host_logic::root_entropy::RootEntropy,
-	runtime::{statement_allowance::proof, vrf::Vrf},
+	runtime::{
+		membership::{RingExponent, RingVrfPublicKey},
+		vrf::Vrf,
+	},
 };
 use std::sync::Arc;
 use truapi_coinage::{
@@ -64,10 +67,20 @@ impl VoucherCryptography for HostVoucherCryptography {
 		message: &[u8],
 	) -> Result<Vec<u8>, String> {
 		self.check()?;
-		let domain = proof::domain_for_ring_exponent(ring_exponent)
-			.map_err(|_| "Coinage ring exponent is unsupported")?;
-		proof::ring_vrf_proof(&self.vrf, domain, &seed.0, ring_members, context, message)
-			.map_err(|_| "Coinage ring proof failed".into())
+		let exponent = match ring_exponent {
+			9 => RingExponent::R2e9,
+			10 => RingExponent::R2e10,
+			14 => RingExponent::R2e14,
+			_ => return Err("Coinage ring exponent is unsupported".into()),
+		};
+		let member = RingVrfPublicKey(self.member_key(seed)?);
+		let members: Vec<_> = ring_members.iter().copied().map(RingVrfPublicKey).collect();
+		let (proof, _) = self
+			.vrf
+			.prove(&seed.0, exponent.domain_size(), &member, &members, context, message)
+			.map_err(|_| "Coinage ring proof failed")?;
+		self.check()?;
+		Ok(proof)
 	}
 }
 

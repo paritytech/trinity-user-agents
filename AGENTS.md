@@ -15,8 +15,10 @@ rust/crates/
                          (placed chat, pinned Pocket card, Collectibles slot),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles or from one it imports by link, and reads the host build
-                         configs (`*.build.json`) that name a bundled one, its `chain` module
+                         bundles or from one it imports by link, reads the host build
+                         configs (`*.build.json`) that name a bundled one, and gives a native
+                         host's own features the stack's chains under the ids the apps
+                         keep, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,
@@ -36,9 +38,19 @@ rust/crates/
                          and receive cheques over the statement store; recovery reads the
                          seed's installations through `installation_registry` and scans
                          keys with the generic `gap_scan`, which coinage can reuse; its
+                         `installation` module holds the installation's id and whether it is
+                         the user's active one, which NFT recovery and purse calls wait for,
+                         and its `device_transfer` module exports and applies the core data a
+                         host carries to the user's next phone; its
                          `pgas_claims` module claims PGAS as deferred durable transactions
                          for NFT transfers to depend on, at most one active claim per
                          destination, each built from the signed-in session;
+                         its `membership` module finds the members-pallet ring that holds
+                         a ring-VRF key, in any collection on any chain, and proves through
+                         a `RingVrfSigner` that keeps the secret; its `personhood` module
+                         holds the People and LitePeople collections and the personhood
+                         prover over `membership`, which finds the collections a person
+                         can prove in with one wallet session's keys or fixed keys;
                          its `product_transactions` module keeps the durable transactions
                          products hand over through `Signing`, on Asset Hub and People,
                          signed and retried with a product account's key, or tracked as signed,
@@ -149,6 +161,10 @@ scripts/bundle-size.mjs    measure the JS/WASM of the asset groups given (raw, g
                            main's snapshot and comments the comparison on PRs
 scripts/refresh-host-import.sh
                            refresh a vendored host tree from its source repository
+scripts/publish-app-update-values.mjs
+                           set a nightly app's latest update-prompt build in Remote Config,
+                           touching nothing else in the template; the nightly workflows
+                           run it, docs/app-update-prompt.md says how
 scripts/host-papp-fixtures.ts
                            print host-papp's encoding of the SSO messages the core
                            pins, from a triangle-js-sdks checkout
@@ -371,6 +387,19 @@ Two ways to lose work that involve no pushing at all:
   get the build it runs. Labels are defined in `.github/labels.yml`, so never
   create one with `gh label` or the web UI. `docs/labels.md` describes the
   system.
+
+## Host apps
+
+- Before writing code under `hosts/ios` or `hosts/android`, read that host's
+  `CLAUDE.md` and load the docs its `.claude/docs/README.md` routing table
+  names for the task. Host reviewers check changes against those rules.
+- Give a new host feature its own module. On Android that is a
+  `feature/<name>/api` and `impl` pair created with
+  `developer-tools/create_module.kts` and listed in `.github/CODEOWNERS`, and
+  `app` only wires it in. On iOS it is a VIPER module under
+  `polkadot-app/Modules/` created with `generate-viper-module.sh`.
+- Look for an existing helper before writing one, such as the `Urls` object in
+  Android's `common` module for URL checks.
 
 ## Host telemetry
 

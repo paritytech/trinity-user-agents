@@ -47,7 +47,7 @@ class TrUAPIHostRuntimeProviderTest {
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig)) } returns nativeRuntime
+        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig), null, any()) } returns nativeRuntime
     }
 
     @After
@@ -120,7 +120,7 @@ class TrUAPIHostRuntimeProviderTest {
         confirmationLauncher = confirmationLauncher,
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
-        contactsBridge = mockk { every { observeContacts() } returns emptyFlow() },
+        contactsBridge = mockk { every { contactRemovals() } returns emptyFlow() },
         fundingBridge = mockk(relaxed = true),
         fundingProviders = mockk(relaxed = true),
         paymentPlatforms = mockk(relaxed = true),
@@ -130,7 +130,7 @@ class TrUAPIHostRuntimeProviderTest {
         coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
         materialsSwitch = mockk(relaxed = true),
-        workerSupervisor = { mockk(relaxed = true) },
+        webViewWorkerHost = { mockk(relaxed = true) },
         workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),
     )

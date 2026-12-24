@@ -7,9 +7,7 @@ final class SearchAccountWireframe: SearchAccountWireframeProtocol {
     let coinageServicing: CoinageServicing
     let moduleNavigator: ModuleNavigating
 
-    private lazy var qrScanResultHandler = WalletQRScanResultHandler(
-        dsfinvkRouter: W3sDsfinvkRouter.createDefault(coinageService: coinageServicing)
-    )
+    private let qrScanResultHandler = WalletQRScanResultHandler()
 
     init(coinageServicing: CoinageServicing, moduleNavigator: ModuleNavigating = ModuleNavigator()) {
         self.coinageServicing = coinageServicing

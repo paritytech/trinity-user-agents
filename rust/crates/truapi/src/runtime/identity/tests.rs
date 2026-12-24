@@ -89,7 +89,7 @@ impl ScriptedAssetHub {
 						DotnsPopController::pendingClaimsCall::abi_encode_returns(&Vec::new()),
 						false,
 					),
-					_ => username_view(dest, input),
+					_ => username_view(ACCOUNT, dest, input),
 				}
 			},
 		);

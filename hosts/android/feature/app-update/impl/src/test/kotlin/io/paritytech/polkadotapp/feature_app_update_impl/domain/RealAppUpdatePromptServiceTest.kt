@@ -143,6 +143,29 @@ class RealAppUpdatePromptServiceTest {
         assertEquals(AppUpdatePrompt.Required(TESTER_PAGE), service.observe().first())
     }
 
+    // The e2e build carries the default build number, below every nightly, and switches the prompt off at launch.
+    @Test
+    fun `a disabled prompt offers no update and blocks nothing`() = runTest {
+        latestBuild.value = "1121"
+        val service = serviceOn(installedBuild = 28)
+        val prompts = service.observe()
+        val beforeDisable = prompts.first()
+
+        service.disable()
+        val belowLatest = prompts.first()
+        minimumBuild.value = "1120"
+        val belowMinimum = prompts.first()
+
+        assertEquals(
+            listOf(
+                AppUpdatePrompt.Recommended(latestBuild = 1121, updateUrl = TESTER_PAGE),
+                AppUpdatePrompt.None,
+                AppUpdatePrompt.None,
+            ),
+            listOf(beforeDisable, belowLatest, belowMinimum),
+        )
+    }
+
     private companion object {
         const val PACKAGE = "io.parity.polkadotapp.nightly"
         const val TESTER_PAGE = "https://appdistribution.firebase.google.com/testerapps/example"

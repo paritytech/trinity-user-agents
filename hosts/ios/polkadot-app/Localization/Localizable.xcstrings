@@ -11,18 +11,6 @@
         }
       }
     },
-    "payments.setup.notice.dismiss" : {
-      "comment" : "Accessibility label of the close button on the payments setup notice",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dismiss"
-          }
-        }
-      }
-    },
     "payments.setup.notice.message" : {
       "comment" : "Notice at the top of the app while a payment waits for the installation's on-chain backup to complete",
       "extractionState" : "manual",
@@ -1818,6 +1806,39 @@
         }
       }
     },
+    "deviceTransfer.activation.failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t activate current device. Please, try again later."
+          }
+        }
+      }
+    },
+    "deviceTransfer.request.withdrawn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer request was cancelled"
+          }
+        }
+      }
+    },
+    "deviceTransfer.sender.failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer didn’t complete"
+          }
+        }
+      }
+    },
     "fee.title" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2532,28 +2553,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No internet connection"
-          }
-        }
-      }
-    },
-    "root.init.failure.tld.subtitle" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "We're working on a fix."
-          }
-        }
-      }
-    },
-    "root.init.failure.tld.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hub configuration failed"
           }
         }
       }

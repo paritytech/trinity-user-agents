@@ -5,7 +5,10 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use truapi::platform::{BuildConfig, Stack};
+use truapi::{
+	platform::{BuildConfig, Stack, StackRefresh},
+	time::{RealTimer, SystemClock},
+};
 
 use crate::stack_descriptor::{needs_reserved_values, refused};
 
@@ -25,21 +28,40 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// copy breaks a rule the core holds a bundled stack to. Also fails when the
 /// policy allows reserved values but the stack names none, which the core
 /// accepts: it pins a stack allowed them to its bundled copy, so a testnet
-/// allowed them would no longer follow a wipe. `validUntil` and `expiresAt`
-/// are not checked.
+/// allowed them would no longer follow a wipe. It also fails when `chainIds`
+/// names a role the copy has no chain for. The core ignores such a role, so
+/// a misspelt one would leave the app's data under an id no chain has. It
+/// fails too when the copy lacks a service a native app launches with, such
+/// as the DUB or the Coinage instance, since a fresh install of that app
+/// would stop at launch.
+/// `validUntil` and `expiresAt` are not checked.
 pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
 	Stack::bundled(config.pointer(), copy, config.reserved_values())
 		.with_context(|| format!("the core refuses this config with {copy_name}"))?;
-	if config.reserved_values().allowed {
-		let descriptor = trinity_stack::open(copy, config.pointer()).map_err(refused)?.descriptor;
-		if !needs_reserved_values(&config.pointer().stack_id(), &descriptor) {
-			bail!(
-				"{copy_name} names none of Polkadot's genesis hashes or the dot TLD; set \
-				 reservedValues.allowed to false, since allowing them would pin the stack to its \
-				 bundled copy"
-			);
-		}
+	futures::executor::block_on(StackRefresh::launch_services_on(
+		config.pointer().clone(),
+		copy,
+		config.reserved_values().clone(),
+		config.app_ids().clone(),
+		None,
+		&RealTimer,
+		&SystemClock,
+	))
+	.with_context(|| format!("a native app built with {copy_name} would stop at launch"))?;
+	let descriptor = trinity_stack::open(copy, config.pointer()).map_err(refused)?.descriptor;
+	if config.reserved_values().allowed &&
+		!needs_reserved_values(&config.pointer().stack_id(), &descriptor)
+	{
+		bail!(
+			"{copy_name} names none of Polkadot's genesis hashes or the dot TLD; set \
+			 reservedValues.allowed to false, since allowing them would pin the stack to its \
+			 bundled copy"
+		);
+	}
+	let app_ids = config.app_ids();
+	if let Some(role) = app_ids.chains().keys().find(|role| descriptor.chain(role).is_none()) {
+		bail!("chainIds names the role {role}, but {copy_name} has no chain with it");
 	}
 	Ok(())
 }

@@ -3,12 +3,11 @@
 use std::sync::Arc;
 
 use futures::StreamExt;
-use truapi::latest::{HostPlatform, MaterialFailure, RenderContext, RendererNode};
-
-use super::{
-	config::native_host_platform,
-	renderer::NativeSubscription,
+use truapi::latest::{
+	HostPlatform, HostRendererFailureSubscribeItem, MaterialFailure, RenderContext, RendererNode,
 };
+
+use super::{config::native_host_platform, subscription::NativeSubscription};
 use crate::{
 	HostRuntime, NodeFallback, ResolvedMaterials, ShaderLanguage, SigningHost, Spawner,
 	materials::FallbackReporter,
@@ -53,7 +52,7 @@ pub fn resolve_materials(
 	context: RenderContext,
 	float_filterable: bool,
 	observer: Arc<dyn NativeMaterialsObserver>,
-	failures: Box<dyn Fn(NodeFallback) + Send + Sync>,
+	failures: impl Fn(HostRendererFailureSubscribeItem) + Send + Sync + 'static,
 	spawner: &Spawner,
 ) -> Arc<NativeMaterialsResolution> {
 	// Metal on iOS. Android draws with OpenGL ES, and so does any other host.
@@ -61,8 +60,14 @@ pub fn resolve_materials(
 		HostPlatform::Ios => ShaderLanguage::Metal,
 		_ => ShaderLanguage::GlslEs,
 	};
-	let mut resolution =
-		runtime.resolve_materials(&tree, &context, language, float_filterable, failures);
+	let reported = context.clone();
+	let mut resolution = runtime.resolve_materials(
+		&tree,
+		&context,
+		language,
+		float_filterable,
+		Box::new(move |fallback| failures(fallback.report(reported.clone()))),
+	);
 	let reporter = resolution.reporter();
 	let subscription = spawner.spawn_observation(async move {
 		while let Some(materials) = resolution.next().await {

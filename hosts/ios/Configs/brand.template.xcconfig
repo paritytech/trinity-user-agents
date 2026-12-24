@@ -30,7 +30,6 @@ BRAND_DISPLAY_NAME = Example
 BRAND_BUNDLE_ROOT = com.example.app
 BRAND_DEEPLINK = exampleapp
 BRAND_SHARE_ROOT = example.com
-BRAND_SHARE_ROOT_TEST = test.example.com
 BRAND_CASH_SYMBOL = CASH
 BRAND_FIAT_SYMBOL = $
 BRAND_TERMS_HOST = example.com/terms

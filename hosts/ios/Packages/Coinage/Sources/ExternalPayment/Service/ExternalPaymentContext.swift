@@ -40,6 +40,16 @@ actor ExternalPaymentContext {
         }
     }
 
+    /// Nothing restarts on its own: the next observation schedules every non-terminal payment again.
+    func cancelAll() async {
+        pendingTasks.removeAll()
+        let task = currentTask
+        currentTask = nil
+        currentPaymentId = nil
+        task?.cancel()
+        await task?.value
+    }
+
     /// Called when payment execution finishes. Starts the next pending payment.
     func onComplete(paymentId: String) {
         guard currentPaymentId == paymentId else { return }

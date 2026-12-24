@@ -263,7 +263,7 @@ fn start_attempt_tagged(db: &Db, id: DurableTxId, tag: u8) -> bool {
 }
 
 fn abandon_waiting(db: &Db, id: DurableTxId) -> bool {
-	block_on(db.write(move |tx| abandon_submission(tx, id))).unwrap()
+	block_on(db.write(move |tx| abandon_submission(tx, id, &GiveUpReason::default()))).unwrap()
 }
 
 fn insert_rebuildable(db: &Db, params: u8) -> DurableTxId {

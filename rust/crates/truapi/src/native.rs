@@ -25,19 +25,18 @@ mod executor;
 mod funding;
 mod funding_feed;
 mod funding_page;
-mod host_placed_chat;
 mod materials;
 mod media;
 mod platform;
 mod pocket;
-mod privileged_product;
 mod product_archive;
 mod product_source;
+mod product_storage;
 mod public_profile;
-mod renderer;
 mod runtime;
 mod sso;
 mod subscribers;
+mod subscription;
 mod ws_bridge;
 
 pub use crate::{
@@ -46,12 +45,13 @@ pub use crate::{
 		dotns::{NavigateDecision, PocketDeeplinkAction, ProductLink},
 		scanner::{ScanFilter, ScanVerdict},
 	},
-	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketEntry},
+	pocket_cards::{PocketAddError, PocketCardRemoval, PocketEntry},
 };
 pub use callbacks::{
-	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeCoinageCallbackResult,
-	NativeCoinageCallbacks, NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
-	NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
+	ExecutionCallbacks, HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks,
+	NativeCoinageCallbackResult, NativeCoinageCallbacks, NativeContactsCallbacks,
+	NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks, NativeScannerCallbacks,
+	NativeStackCallbacks, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
@@ -66,24 +66,19 @@ pub use funding_page::{
 	funding_page_allows_media, funding_page_allows_navigation, funding_page_matches_return,
 	funding_page_origin,
 };
-#[allow(deprecated)]
-pub use host_placed_chat::{HostPlacedChat, host_placed_chats};
 pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
 pub use media::{NativeMediaCallbacks, NativeMediaError, NativeMediaEventSink};
 pub use pocket::NativePocketObserver;
-#[allow(deprecated)]
-pub use privileged_product::{
-	pinned_pocket_cards, privileged_product_id, privileged_product_label,
-};
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
+pub use product_storage::product_storage_key_owner;
 pub use public_profile::NativePublicProfileObserver;
-pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	NativeWorkerClaim, PermissionAuthorizationEntry,
+	PermissionAuthorizationEntry,
 };
 pub use sso::SsoRequestOutcome;
+pub use subscription::NativeSubscription;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
 use std::sync::Arc;
@@ -133,6 +128,34 @@ impl Stack {
 	/// serves it: `game.paseo` on a `paseo` stack for `game.dot.li`.
 	pub fn parse_product_share_host(&self, input: String) -> Option<ProductId> {
 		ProductId::from_share_host(&input).and_then(|product_id| self.served_id(&product_id).ok())
+	}
+
+	/// The network suffix that personhood proof contexts are built from: the
+	/// bytes of this stack's TLD, `paseo` on Paseo.
+	///
+	/// The core refuses any later copy of the stack that changes its TLD, so
+	/// every runtime built on this stack has the same suffix.
+	pub fn network_suffix(&self) -> Vec<u8> {
+		self.tld().as_bytes().to_vec()
+	}
+
+	/// A product link under a TLD this stack accepts, naming its product by the
+	/// id the stack serves it under: `game.dot.li` on a `paseo` stack links to
+	/// `game.paseo`.
+	///
+	/// `None` when `input` is not one: a scheme other than `http`, `https`,
+	/// `polkadot` or `polkadotapp`, a port or user info, or a host that names
+	/// no product under those TLDs.
+	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
+		ProductLink::parse_served(&input, self)
+	}
+
+	/// The id of the product called `name` under this stack's TLD.
+	///
+	/// Fails when `name` is not dot-separated DNS labels, is `localhost`, or
+	/// makes an id longer than [`crate::PRODUCT_ID_MAX_BYTES`].
+	pub fn product_id_from_name(&self, name: String) -> Result<ProductId, ProductIdError> {
+		ProductId::from_name(&name, self.tld())
 	}
 
 	/// Share domains of the TLDs this stack accepts product names under.
@@ -229,14 +252,6 @@ pub fn product_id_name(product_id: ProductId) -> Option<String> {
 #[uniffi::export]
 pub fn product_id_matches_network(product_id: ProductId, network_suffix: String) -> bool {
 	product_id.matches_network(&network_suffix)
-}
-
-/// Whether `product_id` is the game product, Jollity, on any network.
-///
-/// `app.dim2.dot` is not.
-#[uniffi::export]
-pub fn product_id_is_game(product_id: ProductId) -> bool {
-	product_id.is_game_product()
 }
 
 /// Name an executable under its product's full dotNS namespace.

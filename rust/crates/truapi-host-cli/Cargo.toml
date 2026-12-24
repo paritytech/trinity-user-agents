@@ -48,6 +48,7 @@ hex = { workspace = true }
 image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 parity-scale-codec = { workspace = true, features = ["derive"] }
 qrcode = { workspace = true }
+rand = { workspace = true }
 ratatui = { workspace = true, features = ["crossterm", "unstable-rendered-line-info"] }
 reqwest = { workspace = true, features = ["json", "rustls-tls"] }
 rqrr = { workspace = true }

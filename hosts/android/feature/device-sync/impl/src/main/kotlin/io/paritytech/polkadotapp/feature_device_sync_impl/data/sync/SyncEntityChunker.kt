@@ -29,6 +29,9 @@ class SyncEntityChunker(private val maxPayloadSize: InformationSize) {
             is SyncEntity.OutgoingRequestsAdded -> splitItems(entity.requests, SyncEntity::OutgoingRequestsAdded)
             is SyncEntity.OutgoingRequestsStatusUpdated -> splitItems(entity.updates, SyncEntity::OutgoingRequestsStatusUpdated)
             is SyncEntity.ContactDevicesChanged -> splitItems(entity.changes, SyncEntity::ContactDevicesChanged)
+            is SyncEntity.CoinsHandedOff -> splitItems(entity.coins, SyncEntity::CoinsHandedOff)
+            is SyncEntity.CoinageMessagesStatusUpdated -> splitItems(entity.payments, SyncEntity::CoinageMessagesStatusUpdated)
+            is SyncEntity.ChatsSeenStateUpdated -> splitItems(entity.states, SyncEntity::ChatsSeenStateUpdated)
         }
     }
 

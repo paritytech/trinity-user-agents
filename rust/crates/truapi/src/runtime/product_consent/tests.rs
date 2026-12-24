@@ -139,6 +139,8 @@ fn a_trusted_product_keeps_account_access_over_a_stored_denial() {
 	))
 	.unwrap();
 	assert_eq!((access(&consent, "dim2.dot"), prompts(&platform)), (Authorized, 0));
+	consent.require_explicit();
+	assert_eq!((access(&consent, "dim2.dot"), prompts(&platform)), (Denied, 0));
 }
 
 #[test]

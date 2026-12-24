@@ -1,5 +1,7 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.transfer.protocol
 
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
+import io.paritytech.polkadotapp.common.data.storage.lastMillisecondWithAllWritesCommitted
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.kilobytes
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase
@@ -8,7 +10,9 @@ import io.paritytech.polkadotapp.feature_device_sync_impl.data.storage.SyncUpdat
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.sync.SyncEntityChunker
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.ChatStateEntityCollector
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.ChatStateEntityCollector.Companion.NOTHING_SYNCED_CHECKPOINT
+import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.CoinageStateEntityCollector
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.ContactEntityCollector
+import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.SeenStateEntityCollector
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.SyncEntity
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.SyncUpdate
 import io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine.itemCount
@@ -27,9 +31,12 @@ sealed interface DeviceTransferSenderStep {
 class DeviceTransferSenderSequencer @Inject constructor(
     private val contactCollector: ContactEntityCollector,
     private val chatStateCollector: ChatStateEntityCollector,
+    private val seenStateCollector: SeenStateEntityCollector,
+    private val coinageStateCollector: CoinageStateEntityCollector,
     private val applyRemoteChatMessageUseCase: ApplyRemoteChatMessageUseCase,
     private val updateIdProvider: SyncUpdateIdProvider,
     private val timeProvider: TimeProvider,
+    private val databaseWriteLock: DatabaseWriteLock,
 ) {
     private val chunker = SyncEntityChunker(UPDATE_ENTITY_BUDGET)
 
@@ -38,17 +45,23 @@ class DeviceTransferSenderSequencer @Inject constructor(
             stateChangedAfter = NOTHING_SYNCED_CHECKPOINT,
             messagesUpdatedAfter = checkpoint ?: NOTHING_SYNCED_CHECKPOINT,
             messagesUpdatedUpTo = null,
-            end = timeProvider.now(),
+            end = databaseWriteLock.lastMillisecondWithAllWritesCommitted(timeProvider::now),
         )
         var chatState = collectChatState(round)
+        var trailingState = collectTrailingState(round)
         val messageCount = applyRemoteChatMessageUseCase.countMessagesForSync(round.messagesUpdatedAfter, round.messagesUpdatedUpTo)
-        emit(DeviceTransferSenderStep.Started(chatState.itemCount() + messageCount))
+        emit(DeviceTransferSenderStep.Started(chatState.itemCount() + messageCount + trailingState.itemCount()))
 
-        while (emitRound(round, chatState) > 0) {
-            val end = timeProvider.now()
+        while (emitRound(round, chatState, trailingState) > 0) {
+            val end = databaseWriteLock.lastMillisecondWithAllWritesCommitted(timeProvider::now)
             round = Round(stateChangedAfter = round.end, messagesUpdatedAfter = round.end, messagesUpdatedUpTo = end, end = end)
             chatState = collectChatState(round)
+            trailingState = collectTrailingState(round)
         }
+    }
+
+    private suspend fun collectTrailingState(round: Round): List<SyncEntity> {
+        return seenStateCollector.collect(round.stateChangedAfter) + coinageStateCollector.collect(round.stateChangedAfter)
     }
 
     private suspend fun collectChatState(round: Round): List<SyncEntity> {
@@ -56,7 +69,11 @@ class DeviceTransferSenderSequencer @Inject constructor(
         return chatState.filterNot { it is SyncEntity.ChatsRemoved }
     }
 
-    private suspend fun FlowCollector<DeviceTransferSenderStep>.emitRound(round: Round, chatState: List<SyncEntity>): Int {
+    private suspend fun FlowCollector<DeviceTransferSenderStep>.emitRound(
+        round: Round,
+        chatState: List<SyncEntity>,
+        trailingState: List<SyncEntity>,
+    ): Int {
         var itemCount = emitChanges(round, chatState)
         var cursor: ChatMessageSyncCursor? = null
 
@@ -71,6 +88,7 @@ class DeviceTransferSenderSequencer @Inject constructor(
             cursor = page.nextCursor
         } while (cursor != null)
 
+        itemCount += emitChanges(round, trailingState)
         emit(DeviceTransferSenderStep.Update(SyncUpdate(updateIdProvider.nextId(), emptyList(), round.end)))
         return itemCount
     }

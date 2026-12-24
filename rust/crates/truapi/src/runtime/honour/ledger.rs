@@ -23,8 +23,8 @@ use crate::{
 	durable::{
 		self, DeferredDurableTx, DomainId, DurableRegistry, DurableRequest, DurableSubmission,
 		DurableTxEngine, DurableTxEntry, DurableTxFailureKind, DurableTxId, DurableTxState,
-		DurableTxStatus, GroupId, PolicyError, PolicyParams, Preparation, RegistrationError,
-		SubmissionPlan, SubmissionPolicy, Unobservable, VerdictFailureKind,
+		DurableTxStatus, GiveUpReason, GroupId, PolicyError, PolicyParams, Preparation,
+		RegistrationError, SubmissionPlan, SubmissionPolicy, Unobservable, VerdictFailureKind,
 	},
 	store::DbError,
 };
@@ -209,7 +209,10 @@ impl SubmissionPolicy for NoRetries {
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		Ok(batch.iter().map(|deferred| (deferred.id, Preparation::GiveUp)).collect())
+		Ok(batch
+			.iter()
+			.map(|deferred| (deferred.id, Preparation::GiveUp(GiveUpReason::default())))
+			.collect())
 	}
 }
 

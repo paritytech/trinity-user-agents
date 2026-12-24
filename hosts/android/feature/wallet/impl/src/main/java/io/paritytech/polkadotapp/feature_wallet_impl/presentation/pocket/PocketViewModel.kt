@@ -53,7 +53,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import uniffi.truapi.ProductId
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
@@ -100,8 +99,6 @@ class PocketViewModel @Inject constructor(
         )
     }
 
-    private val warmedPrivilegedProducts = ConcurrentHashMap.newKeySet<ProductId>()
-
     private val bindings = ConcurrentHashMap<String, CardBinding>()
 
     /**
@@ -115,7 +112,6 @@ class PocketViewModel @Inject constructor(
     // standing beside them.
     private val productCards = interactor.observeProductCards()
         .map { cards -> cards.map { it.toUiModel() } }
-        .onEach(::warmUpPrivilegedProducts)
         .catch { failure ->
             Timber.e(failure, "PocketViewModel: the product card collection is unavailable")
             emit(emptyList())
@@ -300,16 +296,6 @@ class PocketViewModel @Inject constructor(
      */
     private fun warmUpProduct(card: PocketCardUiModel.ProductCard) = launchUnit {
         interactor.warmUpProduct(card.key).logFailure("PocketViewModel: failed to warm up ${card.id}")
-    }
-
-    /**
-     * Only the host places a privileged card, so this set cannot grow with use. Fetching its pages
-     * when the collection arrives spends the time the user spends looking at the cards, rather than
-     * the half second [selectCard] has to offer.
-     */
-    private fun warmUpPrivilegedProducts(cards: List<PocketCardUiModel.ProductCard>) {
-        cards.filter { it.pinned && warmedPrivilegedProducts.add(it.key.productId) }
-            .forEach(::warmUpProduct)
     }
 
     fun dismissCard() {

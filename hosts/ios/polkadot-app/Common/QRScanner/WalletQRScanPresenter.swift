@@ -4,7 +4,6 @@ final class WalletQRScanPresenter: QRScannerPresenter {
     private static let rescanIdleInterval: TimeInterval = 0.75
 
     weak var delegate: WalletQRScanDelegate?
-    private let dsfinvkParser: W3sDsfinvkReceiptParsing
     private let isAcceptedScheme: (String) -> Bool
     private var lastHandledCode: String?
     private var lastDetectionDate: Date?
@@ -16,14 +15,12 @@ final class WalletQRScanPresenter: QRScannerPresenter {
         wireframe: QRScannerWireframeProtocol,
         errorDisplayFactory: QRScannerErrorDisplayFactoryProtocol,
         delegate: WalletQRScanDelegate,
-        dsfinvkParser: W3sDsfinvkReceiptParsing,
         isAcceptedScheme: @escaping (String) -> Bool,
         qrScanService: QRCaptureServiceProtocol,
         qrExtractionService: QRExtractionServiceProtocol,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.delegate = delegate
-        self.dsfinvkParser = dsfinvkParser
         self.isAcceptedScheme = isAcceptedScheme
         self.matcher = matcher
 
@@ -50,11 +47,6 @@ final class WalletQRScanPresenter: QRScannerPresenter {
         guard view?.isCoveredByModal == false else { return }
         guard lastHandledCode != code else { return }
         lastHandledCode = code
-
-        if let receipt = dsfinvkParser.tryParse(code) {
-            delegate?.walletQRScanDidReceiveDsfinvkReceipt(receipt)
-            return
-        }
 
         if let address = matcher.match(code: code),
            let accountId = try? address.toAccountId() {

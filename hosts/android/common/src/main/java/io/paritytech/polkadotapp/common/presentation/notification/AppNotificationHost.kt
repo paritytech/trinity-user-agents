@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.common.presentation.compose.withCurrencyTickerStyle
@@ -128,12 +129,18 @@ private fun AppNotificationItem(notification: AppNotification, onTap: (() -> Uni
 
             NovaText(
                 modifier = Modifier.weight(1f),
-                text = notification.message.withCurrencyTickerStyle(PolkadotTheme.typography.title.small),
+                text = notification.text.resolve().withCurrencyTickerStyle(PolkadotTheme.typography.title.small),
                 color = PolkadotTheme.colors.fg.primary,
                 style = PolkadotTheme.typography.title.small,
             )
         }
     }
+}
+
+@Composable
+private fun AppNotificationText.resolve(): String = when (this) {
+    is AppNotificationText.Plain -> text
+    is AppNotificationText.Resource -> stringResource(textRes)
 }
 
 @Preview
@@ -142,7 +149,7 @@ private fun AppNotificationItemSuccessPreview() = CompositionLocalProvider(
     LocalPaymentAssetBrand provides PaymentAssetBrand.mocked
 ) {
     PolkadotTheme {
-        AppNotificationItem(notification = AppNotification.Success("Device connected"))
+        AppNotificationItem(notification = AppNotification.Success(AppNotificationText.Plain("Device connected")))
     }
 }
 
@@ -152,6 +159,6 @@ private fun AppNotificationItemErrorPreview() = CompositionLocalProvider(
     LocalPaymentAssetBrand provides PaymentAssetBrand.mocked
 ) {
     PolkadotTheme {
-        AppNotificationItem(notification = AppNotification.Error("Something went wrong. Please try again."))
+        AppNotificationItem(notification = AppNotification.Error(AppNotificationText.Plain("Something went wrong. Please try again.")))
     }
 }

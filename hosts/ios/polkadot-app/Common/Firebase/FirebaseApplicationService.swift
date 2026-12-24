@@ -1,10 +1,10 @@
 import Foundation
 import Operation_iOS
 import FirebaseCore
+import FirebaseInstallations
 import FirebaseRemoteConfig
 import Combine
 import ChainRegistry
-import Revive
 import TrUAPIHost
 
 protocol RemoteConfigDelegate: AnyObject {
@@ -27,6 +27,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     weak var delegate: (any RemoteConfigDelegate)?
     private let logger: LoggerProtocol = Logger.shared
+    private let flagOverrideStore = RemoteConfigFlagOverrideStore()
 
     // MARK: Initial methods
 
@@ -72,12 +73,8 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         asyncWaitForRemoteConfigValues(for: .chains)
     }
 
-    func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
-        asyncWaitForRemoteConfigValues(for: .w3sMerchants)
-    }
-
     func syncedCollectiblesEnabled() -> Bool {
-        remoteConfig[.collectiblesEnabled].boolValue
+        flagValue(for: .collectiblesEnabled)
     }
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
@@ -93,12 +90,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     func syncedAppConfig() -> RemoteAppConfig {
         RemoteAppConfig(
-            identityBackendUrl: url(for: .identityBackendUrl),
-            ipfsGatewayUrl: url(for: .ipfsGatewayUrl),
-            dotNsResolver: dotNsResolverAddress(),
-            dotNsNameRegistry: dotNsNameRegistryAddress(),
-            coinageInstanceId: coinageInstanceId(),
-            accountDataStoreContract: accountDataStoreContractAddress(),
+            hasChains: !remoteConfig[.chains].dataValue.isEmpty,
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
@@ -192,18 +184,6 @@ private extension FirebaseApplicationService {
         return URL(string: value)
     }
 
-    /// An unusable address stalls registration just like a missing one; only the log tells them apart.
-    func accountDataStoreContractAddress() -> EvmAddress? {
-        let config: AccountDataStoreConfigPayload? = payload(for: .accountDataStoreConfig)
-        guard let hex = config?.contractAddress, !hex.isEmpty else { return nil }
-
-        guard let address = try? EvmAddressFormat.validate(Data(hexString: hex)) else {
-            logger.error("Remote config carries an unusable AccountDataStore contract address: \(hex)")
-            return nil
-        }
-        return address
-    }
-
     func paymentAssetConfig() -> PaymentAssetConfig? {
         let config: PaymentAssetConfig.Payload? = payload(for: .paymentAssetConfig)
         return config.flatMap(PaymentAssetConfig.init(payload:))
@@ -219,25 +199,17 @@ private extension FirebaseApplicationService {
     }
 
     func materialsEnabled() -> Bool {
-        remoteConfig[.materialsEnabled].boolValue
+        flagValue(for: .materialsEnabled)
     }
 
-    func dotNsResolverAddress() -> String? {
-        let config: DotNsConfigPayload? = payload(for: .dotNsResolver)
-        return config?.resolverContractAddress
-    }
+    func flagValue(for key: String) -> Bool {
+        #if TESTNET_FEATURE
+            if let override = flagOverrideStore.overrides()[key] {
+                return override
+            }
+        #endif
 
-    func dotNsNameRegistryAddress() -> String? {
-        // Empty counts as absent: payloads published before manifest support carry no name
-        // registry, and an empty address would read as a configured one.
-        let config: DotNsConfigPayload? = payload(for: .dotNsResolver)
-        guard let address = config?.registryContractAddress, !address.isEmpty else { return nil }
-        return address
-    }
-
-    func coinageInstanceId() -> UInt32? {
-        guard let value = nonEmptyString(for: .coinageInstanceId) else { return nil }
-        return UInt32(value)
+        return remoteConfig[key].boolValue
     }
 
     func asyncWaitForRemoteConfigValues<T: Decodable>(for key: String) -> CompoundOperationWrapper<T> {
@@ -274,6 +246,10 @@ private extension FirebaseApplicationService {
         }
 
         var value: FirebaseRemoteConfig.CustomSignalValue {
+            .string(name)
+        }
+
+        var name: String {
             switch self {
             case .environment:
                 #if UNSTABLE
@@ -290,6 +266,27 @@ private extension FirebaseApplicationService {
     }
 }
 
+extension FirebaseApplicationService: RemoteConfigFlagsManaging {
+    var environment: String {
+        CustomSignal.environment.name
+    }
+
+    func flags() -> [RemoteConfigFlag] {
+        let keys = Set(remoteConfig.allKeys(from: .remote) + remoteConfig.allKeys(from: .default))
+        let remoteValues = Dictionary(uniqueKeysWithValues: keys.map { ($0, remoteConfig[$0].stringValue) })
+
+        return RemoteConfigFlag.flags(remoteValues: remoteValues, overrides: flagOverrideStore.overrides())
+    }
+
+    func save(value: Bool, for flag: RemoteConfigFlag) {
+        flagOverrideStore.save(value: value, for: flag)
+    }
+
+    func firebaseInstallationId() async throws -> String {
+        try await Installations.installations().installationID()
+    }
+}
+
 // MARK: - Constants
 
 // These keys have no bundled defaults: values come from Firebase Remote Config at runtime.
@@ -297,15 +294,9 @@ private extension FirebaseApplicationService {
 private extension String {
     static let latestAppVersion = "latest_ios_version"
     static let chains = "chains_v2"
-    static let w3sMerchants = "w3s_merchants"
     static let collectiblesEnabled = "collectibles_enabled"
     static let txExtensionVersions = "transaction_extension_versions"
-    static let identityBackendUrl = "identity_backend_url"
-    static let ipfsGatewayUrl = "ipfs_gateway_url"
-    static let dotNsResolver = "dot_ns_config"
-    static let coinageInstanceId = "coinage_instance_id"
     static let fundingConfig = "funding_config"
-    static let accountDataStoreConfig = "account_data_store_config"
     static let paymentAssetConfig = "payment_asset_config"
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"

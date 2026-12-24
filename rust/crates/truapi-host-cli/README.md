@@ -712,9 +712,11 @@ into the account's directory. After `/logout`, connecting as another account
 switches to that account's core and product storage and carries over only the
 session and the pairing state.
 
-Product-local KV is persisted independently under each identity root as `storage/<safe-product-slug>--<hash>.json`. Each
-document records its normalized product id and raw product keys. Product and core JSON writes use a flushed temporary
-file and atomic rename.
+Product-local KV is persisted independently under each identity root as
+`storage/<safe-product-slug>--<hash>.json`. Each document records its normalized
+product id and each value under the key the core stores it by, which names the
+wallet it belongs to or the signed-out state. Product and core JSON writes use a
+flushed temporary file and atomic rename.
 
 Scripts under `js/scripts/` include:
 
@@ -968,8 +970,9 @@ script passes it for each stack with a `stacks/light-specs/<name>.json`, which
 the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
-A host build config names the one stack a build runs and the build's policy on
-reserved values, and sits next to that stack's descriptor copy. `stacks/` holds
+A host build config names the one stack a build runs, the build's policy on
+reserved values and the ids the build's apps keep the stack's chains under,
+and sits next to that stack's descriptor copy. `stacks/` holds
 Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
 
 ```json
@@ -977,13 +980,15 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
   "$v": 1,
   "name": "paseo-next-v2",
   "link": "polkadotapp://stack?key=0x…&url=…",
-  "reservedValues": { "allowed": false }
+  "reservedValues": { "allowed": false },
+  "chainIds": { "People": "nightly-people" }
 }
 ```
 
 `name` is the copy's file name without `.json`, and `reservedValues` takes the
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
-`extraGenesisHashes` and `extraTlds`. `truapi-host stack verify --config
+`extraGenesisHashes` and `extraTlds`. The optional `chainIds` maps a chain's
+role to the id the build's apps keep that chain under. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.
@@ -998,10 +1003,11 @@ General (v5) `Resources.set_statement_store_account` extrinsic for each account
 that submits statements — its RFC-0028 `peopl.<tld>` identity account and the
 pairing host's per-pairing device key. The shared native implementation lives in
 `truapi/src/runtime/statement_allowance/` (metadata-driven
-signed-extension encoding, ring fetch, slot scan, ring-VRF proof, extrinsic
-assembly, submit). The signing account must be an attested member of at least
-one personhood collection, and may sit in an old ring, so the signing host scans
-back from the current ring index (slow, one-time per pairing).
+signed-extension encoding, slot scan, extrinsic assembly, submit), and the ring
+lookup and ring-VRF proof live in `truapi/src/runtime/personhood/` over
+`truapi/src/runtime/membership/`. The signing account must be an attested
+member of at least one personhood collection; the signing host finds its ring
+through `Members.Members`.
 
 Each collection is a separate alias space with its own budget, so a signer with full personhood has the slots returned
 by `Resources.get_stmt_store_slots_per_period` in `People` on top of `Resources.get_lite_stmt_store_slots_per_period` in
@@ -1017,12 +1023,12 @@ and `alloc-check --submit` may replace, and then take the globally oldest
 replaceable slot across all collections. Allocation on behalf of a connecting
 product may not: it reports the period as exhausted, because every entry in the
 table is one of this wallet's own products and reclaiming space belongs to the
-renewal pass. `alloc-check` prints both collections' member keys, ring indices and
-slot tables. Auto-managed accounts are stored in each session's `accounts.json`
-under its stack's directory in `<base-path>/v2`, the default session's in
-`<network>/signing-host`; mnemonics are plaintext local test secrets and the
-file is written with `0600` permissions on Unix. `alloc-check` verifies
-membership and can submit a test registration.
+renewal pass. `alloc-check` prints both collections' member keys, the ring that
+holds each key, and the slot tables. Auto-managed accounts are stored in each
+session's `accounts.json` under its stack's directory in `<base-path>/v2`, the
+default session's in `<network>/signing-host`; mnemonics are plaintext local
+test secrets and the file is written with `0600` permissions on Unix.
+`alloc-check` verifies membership and can submit a test registration.
 
 When a managed session has saved pairings, Statement Store exhaustion does not mark its signer as exhausted or rotate to
 another identity. If there is no slot for another device, pairing fails and preserves the existing identity and
@@ -1043,7 +1049,7 @@ truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 HOST_CLI_SIGNER_MNEMONIC="spin battle …" truapi-host signing-host --deeplink '<deeplink>' --auto-accept
 
 # Inspect on-chain statement-store allowance for a mnemonic:
-truapi-host alloc-check --mnemonic "spin battle …" --lookback 100
+truapi-host alloc-check --mnemonic "spin battle …"
 ```
 
 Every command takes the global `--network`: `paseo-next-v2` (default), `previewnet`, or
@@ -1068,12 +1074,13 @@ A command reaches its chains in one of two ways:
   the current copy or a newer one, for instance while the server is down, every
   command fetches again. A newer copy the fetch stores is run at once. The
   descriptor is also refreshed in the background while a command runs, and a
-  running host logs when a newer copy needs a restart, or moves an RPC URL, the
-  `dub` service or `dotns.popController`, which it reads only when it starts. A
-  published descriptor that changes the stack's `tld` is not kept, since every
-  account derives under the TLD, and neither is one the CLI cannot run on, for
-  instance one without a `dub` service, `dotns.popController` or one of the chains
-  it serves, or on the light client one without a light spec for a chain it runs.
+  running host logs when a newer copy needs a restart, no longer lists the
+  endpoint a run over RPC picked for a chain, or moves the `dub` service or
+  `dotns.popController`, which it reads only when it starts. A published
+  descriptor that changes the stack's `tld` is not kept, since every account
+  derives under the TLD, and neither is one the CLI cannot run on, for instance
+  one without a `dub` service, `dotns.popController` or one of the chains it
+  serves, or on the light client one without a light spec for a chain it runs.
   pcf-devnet runs on `dot`, so it is the one built-in network allowed Polkadot's
   reserved values, and the core pins it to the shipped copy: a published copy that
   changes the chain roles, a chain's genesis hash, `assets`, `contracts`, `dotns`
@@ -1087,14 +1094,15 @@ A command reaches its chains in one of two ways:
   the first command and kept like a built-in's copy; a local file is read on every
   run. Details below.
 
-Before anything runs, every endpoint of a stack reached over RPC is asked for its
-genesis, and People, once its genesis matches, for its `NetworkSuffix`. An endpoint
-that reports a genesis other than the one it is routed as, or a `NetworkSuffix` other
-than the `tld`, fails the checks. The chain may have restarted after the descriptor
-was published, so the CLI fetches the descriptor once more and repeats the checks on
-the copy that brings; without one it is an error. An endpoint that does not answer
-within 3 seconds is logged and left to fail on first use. On the light client the
-light specs are checked instead, and the `NetworkSuffix` is not.
+Before anything runs on a stack reached over RPC, the CLI asks the endpoint the run
+picked for each chain for its genesis, and People, once its genesis matches, for its
+`NetworkSuffix`. An endpoint that reports a genesis other than the one it is routed
+as, or a `NetworkSuffix` other than the `tld`, fails the checks. The chain may have
+restarted after the descriptor was published, so the CLI fetches the descriptor once
+more and, when that brings a newer copy, picks its endpoints again and repeats the
+checks on it; otherwise the failed check is an error. An endpoint that does not
+answer within 3 seconds is logged and left to fail on first use. On the light client
+the light specs are checked instead, and the `NetworkSuffix` is not.
 A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Such a
 stack runs only with `--allow-reserved-values` (or `HOST_CLI_ALLOW_RESERVED_VALUES`),
 which is refused for a stack that names neither. The core then pins the stack to the
@@ -1124,11 +1132,11 @@ For `--stack`, a link on any scheme or domain is read for its `url` and `key`, a
 a signed stack must verify against the key. A URL alone is read unsigned, and so is
 a local descriptor file, signed or not, which suits a local network: its `rpc` and
 `dub` URLs may be `ws://` and `http://` on loopback and private addresses. The stack's
-People, Asset Hub and Bulletin chains (first `rpc` and `genesisHash` of each
-role), its `dub` service as the identity backend (the `dub` URL with `/api/v1`
-appended), its `tld` and its `dotns.popController` replace the network's. A
-stack that lacks one of those roles, gives two of them one genesis hash, has a
-`tld` that is not a lowercase DNS label, has no `dub` service or no
+People, Asset Hub and Bulletin chains (`genesisHash` and one `rpc` entry of each
+role, picked at random once per run), its `dub` service as the identity backend (the
+`dub` URL with `/api/v1` appended), its `tld` and its `dotns.popController` replace
+the network's. A stack that lacks one of those roles, gives two of them one genesis
+hash, has a `tld` that is not a lowercase DNS label, has no `dub` service or no
 `dotns.popController`, cannot be fetched while none is kept, or is past `expiresAt`
 is an error for every command. The CLI's own username reads go through that `popController` without
 looking it up on chain; the signing host's core still discovers its controller on
@@ -1147,7 +1155,9 @@ without contacting a chain, so a harness can check it before starting a session:
 `schema_version`; `network`, the product namespace; `state_directory`, the name
 the stack's state is kept under; `namespace`, the network's `tld`;
 `identity_backend_base`; and `ws` and `genesis` for `people`, `asset_hub` and
-`bulletin`.
+`bulletin`. Each run picks its own `rpc` entry, so where a chain lists several,
+a session started afterwards may connect to an endpoint other than the printed
+`ws`.
 
 `HOST_CLI_IDENTITY_BACKEND_TOKEN` supplies the identity backend's bearer token
 instead of the CLI minting one. For username registration, an injected token's

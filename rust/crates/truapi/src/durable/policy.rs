@@ -53,9 +53,16 @@ pub enum Preparation {
 	/// It cannot be built yet. The engine asks again once `WaitCondition`
 	/// holds, and after a fixed interval at the latest.
 	Wait(WaitCondition),
-	/// It can never be built. The transaction fails.
-	GiveUp,
+	/// It can never be built. The transaction fails, and keeps the reason.
+	GiveUp(GiveUpReason),
 }
+
+/// Why a policy gave a transaction up, in its domain's encoding.
+///
+/// The engine stores it with the failure and never reads it. Only the domain
+/// gives it meaning. Empty when the policy names no reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GiveUpReason(pub Vec<u8>);
 
 /// What a waiting transaction waits for, besides the fixed interval after
 /// which the engine asks about it again anyway.

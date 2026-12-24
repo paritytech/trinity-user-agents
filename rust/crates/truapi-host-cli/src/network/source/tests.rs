@@ -6,7 +6,7 @@ use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 use super::{
 	super::{
 		ALLOW_RESERVED_VALUES_ENV, Network, STACK_ENV, StackArg,
-		testing::{edit_descriptor, serve_light_specs, serve_stack_and_light_specs, test_access},
+		testing::{edit_descriptor, serve_light_specs, serve_stack_and_light_specs, stack_source},
 	},
 	*,
 };
@@ -15,18 +15,6 @@ use crate::chain::ChainBackend;
 /// A stack from `source`.
 fn stack_arg(source: &'static str) -> Option<StackArg> {
 	Some(StackArg { value: "https://stack.example/s.json".to_string(), source })
-}
-
-/// The source of `--stack value` over `chain_backend`, keeping its state in
-/// `state`.
-fn stack_source(
-	value: &str,
-	chain_backend: ChainBackend,
-	state: &std::path::Path,
-) -> NetworkSource {
-	let stack = StackArg { value: value.to_string(), source: "--stack" };
-	NetworkSource::new(test_access(chain_backend), None, Some(stack), None, state.to_path_buf())
-		.expect("a stack alone is a source")
 }
 
 /// `--allow-reserved-values`, set by the flag.

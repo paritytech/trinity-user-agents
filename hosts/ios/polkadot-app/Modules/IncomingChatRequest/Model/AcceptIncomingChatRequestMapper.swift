@@ -18,6 +18,7 @@ extension AcceptIncomingChatRequestMapper: CoreDataMapperProtocol {
     enum MappingError: Error {
         case noExistingRequest
         case requestExists
+        case notIncomingRequest
     }
 
     func transform(entity _: CoreDataEntity) throws -> DataProviderModel {
@@ -34,11 +35,28 @@ extension AcceptIncomingChatRequestMapper: CoreDataMapperProtocol {
             try populateExisting(entity: entity, requestId: requestId, acceptorDevice: acceptorDevice, using: context)
         case let .new(remoteModel, acceptorDevice):
             try populateNotExisting(entity: entity, remote: remoteModel, acceptorDevice: acceptorDevice, using: context)
+        case .synced:
+            try populateSynced(entity: entity)
         }
     }
 }
 
 private extension AcceptIncomingChatRequestMapper {
+    func populateSynced(entity: CoreDataEntity) throws {
+        guard entity.identifier != nil else {
+            throw MappingError.noExistingRequest
+        }
+
+        guard let status = Chat.RequestStatus(rawValue: entity.status), case .incoming = status else {
+            throw MappingError.notIncomingRequest
+        }
+
+        entity.status = Chat.RequestStatus.incoming(.accepted).rawValue
+        entity.touchParent()
+        entity.contact?.pendingDevicesFanOut = true
+        entity.contact = nil
+    }
+
     func populateNotExisting(
         entity: CoreDataEntity,
         remote: ChatRequest.ValidatedRemoteModel,
@@ -83,6 +101,7 @@ private extension AcceptIncomingChatRequestMapper {
         try storeRequesterDevice(
             requestId: remote.requestId,
             on: contact,
+            changedAt: remote.message.timestamp,
             using: context
         )
     }
@@ -102,10 +121,16 @@ private extension AcceptIncomingChatRequestMapper {
         }
 
         entity.status = Chat.RequestStatus.incoming(.accepted).rawValue
+        entity.markModified()
         entity.touchParent()
         entity.contact?.acceptedAt = Date()
         entity.contact?.pendingDevicesFanOut = true
-        try storeRequesterDevice(requestId: requestId, on: entity.contact, using: context)
+        try storeRequesterDevice(
+            requestId: requestId,
+            on: entity.contact,
+            changedAt: UInt64(bitPattern: entity.timestamp),
+            using: context
+        )
         entity.contact = nil
 
         try context.setupAcceptMessage(
@@ -119,6 +144,7 @@ private extension AcceptIncomingChatRequestMapper {
     func storeRequesterDevice(
         requestId: String,
         on contact: CDChatContact?,
+        changedAt: UInt64,
         using context: NSManagedObjectContext
     ) throws {
         guard
@@ -131,7 +157,7 @@ private extension AcceptIncomingChatRequestMapper {
         }
 
         let device = try ChatRequestPeerDeviceMapper().transform(entity: deviceEntity).peerDevice
-        try context.addPeerDevice(device, to: contact)
+        try context.addPeerDevice(device, to: contact, changedAt: changedAt)
     }
 
     func markPendingDevicesFanOut(

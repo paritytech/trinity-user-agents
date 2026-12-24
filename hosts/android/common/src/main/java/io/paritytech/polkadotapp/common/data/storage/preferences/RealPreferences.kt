@@ -32,7 +32,7 @@ class RealPreferences @Inject constructor(
 
     override fun contains(field: String) = sharedPreferences.contains(field)
 
-    override fun fieldsWithPrefix(prefix: String) = sharedPreferences.all.keys.filter { it.startsWith(prefix) }
+    override fun fieldsStartingWith(prefix: String) = sharedPreferences.all.keys.filter { it.startsWith(prefix) }
 
     override fun putString(
         field: String,

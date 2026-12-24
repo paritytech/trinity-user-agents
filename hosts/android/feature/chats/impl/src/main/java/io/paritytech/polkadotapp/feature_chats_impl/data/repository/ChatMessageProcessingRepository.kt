@@ -1,9 +1,11 @@
 package io.paritytech.polkadotapp.feature_chats_impl.data.repository
 
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
 import io.paritytech.polkadotapp.common.domain.model.Timestamp
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.mapToSet
+import io.paritytech.polkadotapp.common.utils.mapToUnit
 import io.paritytech.polkadotapp.database.dao.ChatMessageProcessingDao
 import io.paritytech.polkadotapp.database.model.ChatMessageLocal
 import io.paritytech.polkadotapp.database.model.ChatMessageProcessingLocal
@@ -11,6 +13,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toLocal
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -28,7 +31,15 @@ interface ChatMessageProcessingRepository {
         chatId: ChatId,
     )
 
+    suspend fun markMessageProcessedFromSync(
+        extensionId: ChatExtensionId,
+        messageId: ChatMessageId,
+        chatId: ChatId,
+    )
+
     suspend fun getUnprocessedMessages(extensionId: ChatExtensionId): List<ChatMessageLocal>
+
+    fun observeProcessedChanges(extensionId: ChatExtensionId): Flow<Unit>
 
     suspend fun hasBotSentWelcomeMessage(botId: ChatExtensionId): Boolean
 
@@ -43,6 +54,7 @@ internal class RealChatMessageProcessingRepository @Inject constructor(
     private val dao: ChatMessageProcessingDao,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val preferences: Preferences,
+    private val databaseWriteLock: DatabaseWriteLock,
 ) : ChatMessageProcessingRepository {
     companion object {
         private const val WELCOME_MESSAGE_KEY = "RealChatMessageProcessingRepository.WELCOME_MESSAGE_KEY"
@@ -65,7 +77,8 @@ internal class RealChatMessageProcessingRepository @Inject constructor(
                 ChatMessageProcessingLocal(
                     chatId = chatId.toLocal(),
                     messageId = it.second,
-                    middlewareId = it.first
+                    middlewareId = it.first,
+                    processedAt = null,
                 )
             }
 
@@ -78,17 +91,39 @@ internal class RealChatMessageProcessingRepository @Inject constructor(
         messageId: ChatMessageId,
         chatId: ChatId,
     ) {
+        databaseWriteLock.withWriteLock {
+            dao.insertIfNotExists(
+                ChatMessageProcessingLocal(
+                    chatId = chatId.toLocal(),
+                    messageId = messageId,
+                    middlewareId = extensionId,
+                    processedAt = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    override suspend fun markMessageProcessedFromSync(
+        extensionId: ChatExtensionId,
+        messageId: ChatMessageId,
+        chatId: ChatId,
+    ) {
         dao.insertIfNotExists(
             ChatMessageProcessingLocal(
                 chatId = chatId.toLocal(),
                 messageId = messageId,
-                middlewareId = extensionId
+                middlewareId = extensionId,
+                processedAt = null,
             )
         )
     }
 
     override suspend fun getUnprocessedMessages(extensionId: ChatExtensionId): List<ChatMessageLocal> {
         return dao.getUnprocessedMessages(extensionId)
+    }
+
+    override fun observeProcessedChanges(extensionId: ChatExtensionId): Flow<Unit> {
+        return dao.observeLastProcessedAt(extensionId).mapToUnit()
     }
 
     override suspend fun hasBotSentWelcomeMessage(botId: ChatExtensionId): Boolean {

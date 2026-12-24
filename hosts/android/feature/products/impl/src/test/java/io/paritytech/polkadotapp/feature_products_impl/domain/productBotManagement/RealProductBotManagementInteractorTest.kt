@@ -1,10 +1,16 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.productBotManagement
 
+import io.mockk.coVerifyOrder
+import io.mockk.every
+import io.mockk.mockk
+import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocketCard
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocketCards
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.UninstallProductUseCase
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
+import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -54,15 +60,18 @@ class RealProductBotManagementInteractorTest {
     }
 
     private val uninstallProductUseCase: UninstallProductUseCase = mock()
+    private val resolveProductUseCase = mockk<ResolveProductUseCase>(relaxed = true)
+    private val runtime = mockk<TrUAPIHostRuntime>(relaxUnitFun = true)
 
     private val interactor = RealProductBotManagementInteractor(
         productRepository = mock(),
         integrationRepository = mock(),
         botStateController = mock(),
-        resolveProductUseCase = mock(),
+        resolveProductUseCase = resolveProductUseCase,
         uninstallProductUseCase = uninstallProductUseCase,
         dotNsTldProvider = mock(),
         debugPocketCards = debugPocketCards,
+        runtimeProvider = mockk<TrUAPIHostRuntimeProvider> { every { currentRuntime() } returns runtime },
         dispatchers = dispatchers,
     )
 
@@ -98,6 +107,17 @@ class RealProductBotManagementInteractorTest {
         interactor.updateProduct(PRODUCT, WORKER_URL, "Coinflip", CARD, APP_URL)
 
         assertEquals(APP_URL, storedAppUrl)
+    }
+
+    // A running worker keeps the script it booted with, and restarts from what the resolver holds.
+    @Test
+    fun `updating a product reloads its worker from the saved url`() = runBlocking {
+        interactor.updateProduct(PRODUCT, WORKER_URL, "Coinflip", CARD, APP_URL)
+
+        coVerifyOrder {
+            resolveProductUseCase.invalidate(PRODUCT)
+            runtime.reloadWorker(PRODUCT)
+        }
     }
 
     @Test

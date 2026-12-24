@@ -14,12 +14,15 @@ use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use web_time::Duration;
 
+use std::sync::Arc;
+
 use crate::{
+	chain::{WatchedHead, WatchedStorage},
 	chain_runtime::ChainRuntime,
 	host_logic::{
 		dotns_gateway::{
-			DotnsError, DotnsIdentity, DotnsTransport, classify_labels, discover_pop_controller,
-			resolve_labels,
+			DotnsError, DotnsIdentity, DotnsTransport, account_names_entry, classify_labels,
+			discover_pop_controller, resolve_labels,
 		},
 		session::SessionInfo,
 	},
@@ -27,7 +30,8 @@ use crate::{
 	session_usernames::SessionUsernames,
 };
 
-use futures::{FutureExt, pin_mut};
+use futures::{FutureExt, StreamExt, future::ready, pin_mut, stream::BoxStream};
+use subxt::utils::{AccountId32, H256};
 use tracing::{debug, instrument, warn};
 
 /// Budget for the whole username resolution of one session: every attempt for
@@ -70,7 +74,7 @@ pub async fn resolve_session_identity_with_chain(
 async fn read_session_identity(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
-	session: &SessionInfo,
+	accounts: &SessionAccounts,
 ) -> Result<Option<DotnsIdentity>, String> {
 	if asset_hub_chain_genesis_hash == [0; 32] {
 		return Err("dotNS username lookup unavailable: no Asset Hub configured".to_string());
@@ -79,7 +83,7 @@ async fn read_session_identity(
 	let budget = futures_timer::Delay::new(LOOKUP_BUDGET).fuse();
 	pin_mut!(budget);
 	let lookup = async {
-		let preferred_account = session.identity_account_id.unwrap_or(session.public_key);
+		let preferred_account = accounts.identity.unwrap_or(accounts.root);
 		match lookup_with_retries(
 			chain,
 			asset_hub_chain_genesis_hash,
@@ -88,11 +92,11 @@ async fn read_session_identity(
 		)
 		.await?
 		{
-			None if preferred_account != session.public_key => {
+			None if preferred_account != accounts.root => {
 				lookup_with_retries(
 					chain,
 					asset_hub_chain_genesis_hash,
-					session.public_key,
+					accounts.root,
 					"root identity",
 				)
 				.await
@@ -114,9 +118,9 @@ async fn read_session_identity(
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionAccounts {
 	/// The session's root key.
-	root: [u8; 32],
+	pub(crate) root: [u8; 32],
 	/// The session's identity account, when it has one.
-	identity: Option<[u8; 32]>,
+	pub(crate) identity: Option<[u8; 32]>,
 }
 
 impl SessionAccounts {
@@ -134,14 +138,58 @@ pub async fn lookup_session_identity(
 	asset_hub_chain_genesis_hash: [u8; 32],
 	session: &SessionInfo,
 ) -> Result<Option<DotnsIdentity>, String> {
-	let (chain, owned) = (chain.clone(), session.clone());
+	lookup_accounts(reads, chain, asset_hub_chain_genesis_hash, SessionAccounts::of(session)).await
+}
+
+pub(crate) async fn lookup_accounts(
+	reads: &DotnsReads,
+	chain: &ChainRuntime,
+	asset_hub_chain_genesis_hash: [u8; 32],
+	accounts: SessionAccounts,
+) -> Result<Option<DotnsIdentity>, String> {
+	let chain = chain.clone();
 	reads
 		.identities
-		.run(SessionAccounts::of(session), move || async move {
-			read_session_identity(&chain, asset_hub_chain_genesis_hash, &owned).await
+		.run(accounts.clone(), move || async move {
+			read_session_identity(&chain, asset_hub_chain_genesis_hash, &accounts).await
 		})
 		.await
 		.unwrap_or_else(|| Err("dotNS username lookup was cancelled".to_string()))
+}
+
+/// Yields when the gateway records a name for `session`'s identity account or
+/// root key in `DotnsGateway.AccountNames`, and first when such a record exists
+/// as the watch starts. The records are read at finalized heads, so a lookup at
+/// the best block after an item includes the registration.
+pub fn watch_gateway_registrations(
+	chain_storage: Arc<dyn WatchedStorage>,
+	asset_hub_chain_genesis_hash: [u8; 32],
+	session: &SessionInfo,
+) -> BoxStream<'static, ()> {
+	let accounts: Vec<(AccountId32,)> = [session.identity_account_id, Some(session.public_key)]
+		.into_iter()
+		.flatten()
+		.map(|account| (AccountId32(account),))
+		.collect();
+	chain_storage
+		.watch_entry_changes(
+			H256(asset_hub_chain_genesis_hash),
+			WatchedHead::Finalized,
+			account_names_entry(),
+			accounts,
+		)
+		.filter_map(|read| {
+			ready(match read {
+				Ok(records) => {
+					records.changed.iter().any(|(_, record)| record.is_some()).then_some(())
+				},
+				Err(error) => {
+					warn!(%error, "reading DotnsGateway.AccountNames failed");
+					None
+				},
+			})
+		})
+		.boxed()
 }
 
 /// Maximum lookup attempts per account on transient failure. The first attempt
@@ -249,6 +297,7 @@ pub(super) async fn lookup_local_identity(
 		let mut owned = Vec::new();
 		for label in labels {
 			if !crate::host_logic::dotns_gateway::is_dotted_lite_username(&label) {
+				owned.push(label);
 				continue;
 			}
 			let owner = lookup

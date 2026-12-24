@@ -8,6 +8,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSeenRepository
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.LastSeenMessage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.TransientMessage
+import io.paritytech.polkadotapp.feature_chats_impl.domain.seen.findPeerSeenOrder
 import javax.inject.Inject
 
 class TransientMessageProcessor @Inject constructor(
@@ -36,9 +37,7 @@ class TransientMessageProcessor @Inject constructor(
     }
 
     private suspend fun applyReceivedSeen(chatId: ChatId, seen: TransientMessage.Seen) {
-        val order = chatSeenRepository.getOutgoingOrder(chatId, seen.messageId)
-            ?: chatSeenRepository.getHighestSentOutgoingOrderUpTo(chatId, seen.timestamp)
-            ?: return
+        val order = chatSeenRepository.findPeerSeenOrder(chatId, seen.messageId, seen.timestamp) ?: return
 
         chatSeenRepository.raisePeerSeenOrder(chatId, order)
     }

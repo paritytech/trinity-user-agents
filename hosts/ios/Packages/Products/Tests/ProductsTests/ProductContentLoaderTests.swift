@@ -228,23 +228,8 @@ final class ProductContentLoaderTests {
     }
 
     @Test func stagesAWidgetOnlyProductWithoutInventingAnAppArchive() async throws {
-        let widgetId = try ProductId("widget.\(productId.rawValue)")
+        let widgetId = try publishWidgetOnlyProduct()
         defer { contentHashCache.removeContentHash(name: widgetId.rawValue) }
-        contracts.removeContentHash(name: productId.rawValue)
-        contracts.set(
-            text: #"""
-            {"$v":1,"displayName":"Widget","description":"Widget product",
-             "icon":{"cid":"bafyicon","format":"png"}}
-            """#,
-            name: productId.rawValue,
-            key: "manifest"
-        )
-        contracts.set(
-            text: #"{"$v":1,"kind":"widget","appVersion":[1,0,0],"dimensions":{"height":[1],"width":1}}"#,
-            name: widgetId.rawValue,
-            key: "executable"
-        )
-        contracts.set(contentHash: contentHash, name: widgetId.rawValue)
         let environment = try Environment(self)
 
         let content = try await environment.loader.open(productId, strategy: .fixed(.widget), policy: .attempts(1))
@@ -348,6 +333,63 @@ final class ProductContentLoaderTests {
         _ = try await environment.loader.open(productId, strategy: .fixed(.app), policy: .untilCancelled)
 
         #expect(await environment.loader.refresh(productId).isEmpty)
+    }
+
+    @Test func refreshOfANeverOpenedProductFetchesNothing() async throws {
+        let environment = try Environment(self)
+
+        #expect(await environment.loader.refresh(productId).isEmpty)
+        #expect(environment.fetcher.fetchCount == 0)
+    }
+
+    /// Nothing serves a never-opened executable, so it is applied at once: a release would wait for
+    /// a screen that does not exist.
+    @Test func refreshIncludingKindsAppliesANeverOpenedProductWithoutARelease() async throws {
+        let environment = try Environment(self)
+
+        let updates = await environment.loader.refresh(productId, including: [.app])
+
+        #expect(updates.isEmpty)
+        #expect(contentHashCache.getContentHash(name: productId.rawValue) == contentHash.toHex())
+
+        contracts.failAllReads(with: Unreachable())
+        _ = try await environment.loader.open(productId, strategy: .fixed(.app), policy: .attempts(1))
+
+        #expect(environment.fetcher.fetchCount == 1)
+    }
+
+    @Test func refreshIncludingKindsSkipsAKindTheProductDoesNotPublish() async throws {
+        let widgetId = try publishWidgetOnlyProduct()
+        defer { contentHashCache.removeContentHash(name: widgetId.rawValue) }
+        let environment = try Environment(self)
+
+        let updates = await environment.loader.refresh(productId, including: [.app, .widget, .worker])
+
+        #expect(updates.isEmpty)
+        #expect(contentHashCache.getContentHash(name: widgetId.rawValue) == contentHash.toHex())
+        #expect(environment.fetcher.fetchCount == 1)
+    }
+
+    @Test func refreshIncludingKindsStillHoldsBackAServedArchiveThatMoved() async throws {
+        let environment = try Environment(self)
+        let opened = try await environment.loader.open(productId, strategy: .fixed(.app), policy: .untilCancelled)
+
+        contracts.set(contentHash: updatedContentHash, name: productId.rawValue)
+        let update = try #require(await environment.loader.refresh(productId, including: [.app]).first)
+
+        #expect(update.archive?.contentHash == updatedContentHash.toHex())
+        #expect(try await environment.loader.open(productId, strategy: .fixed(.app), policy: .untilCancelled) == opened)
+    }
+
+    /// A refresh that asks for more kinds must not be answered by one in flight that fetches fewer.
+    @Test func refreshIncludingKindsIsNotAnsweredByANarrowerRefreshInFlight() async throws {
+        let environment = try Environment(self)
+
+        async let narrow = environment.loader.refresh(productId)
+        async let wide = environment.loader.refresh(productId, including: [.app])
+        _ = await (narrow, wide)
+
+        #expect(contentHashCache.getContentHash(name: productId.rawValue) == contentHash.toHex())
     }
 
     @Test func resolvingAnAppliedNameOutsideTheLoaderLeavesItsUpdateToTheLoader() async throws {
@@ -525,6 +567,27 @@ final class ProductContentLoaderTests {
 }
 
 private extension ProductContentLoaderTests {
+    func publishWidgetOnlyProduct() throws -> ProductId {
+        let widgetId = try ProductId("widget.\(productId.rawValue)")
+        contracts.removeContentHash(name: productId.rawValue)
+        contracts.set(
+            text: #"""
+            {"$v":1,"displayName":"Widget","description":"Widget product",
+             "icon":{"cid":"bafyicon","format":"png"}}
+            """#,
+            name: productId.rawValue,
+            key: "manifest"
+        )
+        contracts.set(
+            text: #"{"$v":1,"kind":"widget","appVersion":[1,0,0],"dimensions":{"height":[1],"width":1}}"#,
+            name: widgetId.rawValue,
+            key: "executable"
+        )
+        contracts.set(contentHash: contentHash, name: widgetId.rawValue)
+
+        return widgetId
+    }
+
     func applyUpdatedArchive(using environment: Environment) async throws {
         _ = try await environment.loader.open(productId, strategy: .fixed(.app), policy: .untilCancelled)
         contracts.set(contentHash: updatedContentHash, name: productId.rawValue)
@@ -560,13 +623,13 @@ private extension ProductContentLoaderTests {
                     contractApi: suite.contracts,
                     carFetcher: fetcher,
                     storage: localStorage,
-                    hostProvider: ProductHostFactory(tldProvider: StubTldProvider()),
+                    hostProvider: ProductHostFactory(stack: TestStack.polkadot),
                     resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger())
                 ),
                 cache: ProductContentCache(
                     store: ProductManifestFileStore(directory: suite.manifestsDirectory),
                     storage: localStorage,
-                    tldProvider: StubTldProvider(),
+                    stack: TestStack.polkadot,
                     resolverFactory: ProductResolverFactory(screening: .passingThrough, logger: SilentLogger()),
                     logger: SilentLogger()
                 ),

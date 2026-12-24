@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::{
 	super::{
 		ChainEndpoint, Network,
@@ -5,7 +7,7 @@ use super::{
 	},
 	*,
 };
-use crate::{chain::ChainBackend, stack_descriptor::Roles};
+use crate::chain::ChainBackend;
 
 /// `descriptor` as a stack, for a descriptor `Stack::new` may reject.
 fn read_stack(descriptor: Descriptor) -> Result<Stack> {
@@ -29,7 +31,7 @@ fn test_stack_from_descriptor() {
 				serde_json::json!({ "popController": format!("0x{}", "ab".repeat(20)) });
 		})
 		.with_chain_edit("People", |chain| {
-			chain["rpc"] = serde_json::json!(["ws://127.0.0.1:9944", "wss://b.example"]);
+			chain["rpc"] = serde_json::json!(["ws://127.0.0.1:9944"]);
 			chain["genesisHash"] = format!("0x{}", "11".repeat(32)).into();
 		});
 
@@ -38,7 +40,34 @@ fn test_stack_from_descriptor() {
 	assert_eq!(stack.identity_backend(), "https://dub.example/api/v1");
 	assert_eq!(stack.pop_controller(), [0xab; 20]);
 	let people = ChainEndpoint { genesis: [0x11; 32], ws: "ws://127.0.0.1:9944".to_owned() };
-	assert_eq!(*stack.chains(), Roles { people, ..paseo.chains().clone() });
+	// Each run picks its own endpoint, so an unedited chain is checked against paseo's list.
+	let listed_by_paseo = |role: &str, endpoint: &ChainEndpoint| {
+		let chain = paseo.descriptor().chain(role).expect("paseo-next-v2 has the role");
+		chain.genesis() == endpoint.genesis && chain.rpc.contains(&endpoint.ws)
+	};
+	let chains = stack.chains();
+	assert_eq!(
+		(
+			&chains.people,
+			listed_by_paseo("AssetHub", &chains.asset_hub),
+			listed_by_paseo("Bulletin", &chains.bulletin),
+		),
+		(&people, true, true)
+	);
+}
+
+/// Every run starting at a chain's first RPC endpoint would put the whole load
+/// of a stack's users on one provider, so each run picks one at random.
+#[test]
+fn test_a_run_picks_any_rpc_endpoint() {
+	let endpoints = ["wss://a.test.invalid", "wss://b.test.invalid"];
+	let descriptor = edit_chain("People", |chain| chain["rpc"] = serde_json::json!(endpoints));
+
+	let picked: BTreeSet<String> = (0..64)
+		.map(|_| routes(&descriptor).expect("the descriptor runs").chains.people.ws)
+		.collect();
+
+	assert_eq!(picked, endpoints.map(String::from).into());
 }
 
 /// The core serves names under a stack's TLD without knowing that TLD

@@ -35,4 +35,8 @@ class ChatStateForSync(
     class OutgoingRequestUpdate(val id: ChatRequestId, val isCancelled: Boolean)
 
     class ContactDeviceChange(val device: ContactDevice, val isActive: Boolean, val statusSentAt: Long)
+
+    class SeenState(val contactAccountId: AccountId, val peerSeen: SeenMark?, val sentSeen: SeenMark?)
+
+    class SeenMark(val messageId: ChatMessageId, val timestamp: Long)
 }

@@ -55,8 +55,8 @@ class MigrationTest {
 
 private class NoOpPreferences : Preferences {
     override val storageIdentifier = "no-op"
-    override fun fieldsWithPrefix(prefix: String): List<String> = emptyList()
     override fun contains(field: String) = false
+    override fun fieldsStartingWith(prefix: String): List<String> = emptyList()
     override fun putString(field: String, value: String?) = Unit
     override fun getString(field: String, defaultValue: String) = defaultValue
     override fun getString(field: String): String? = null

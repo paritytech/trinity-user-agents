@@ -160,7 +160,8 @@ const address = await productAccountAddress({ account: "alice", productId: asPro
   returns a string. `findProductStorage` returns the raw bytes. Product storage starts empty on every page load. From
   0.30, seed it with the `productStorage` fixture option or `testHost.seedProductStorage(key, value)`. Both take the
   product's own key, not the namespaced key the old `getProductStorage()` reported, so an old namespaced key still
-  typechecks and writes where the product never reads.
+  typechecks and writes where the product never reads. Storage is kept per account, so seed after `switchAccount`: a
+  value seeded for one account isn't read once another is signed in.
 - **Connection status.** `getConnectionStatus()` and `getChainStatus()` report the chain, as `"Connected"`,
   `"Disconnected"` or `"Idle"`, where the old `getConnectionStatus()` reported the product as `"connected"`. An
   assertion on `"connected"` still typechecks and then fails. Wait for the product with `testHost.waitForConnection()`.

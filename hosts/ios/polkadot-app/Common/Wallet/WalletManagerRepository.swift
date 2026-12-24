@@ -1,10 +1,11 @@
 import Foundation
 import KeyDerivation
 import Products
+import TrUAPIHost
 
-/// Resolves built-in account wallets. TLD-dependent accessors read the cached DotNs TLD and throw
-/// if it is missing (can't happen after onboarding, where the TLD is resolved and cached);
-/// TLD-independent accessors derive from fixed pallet-context paths and never fail.
+/// Resolves built-in account wallets. Stack-dependent accessors derive under the stack's
+/// personhood id and throw without a stack; stack-independent accessors derive from fixed
+/// pallet-context paths and never fail.
 protocol WalletManagerRepositoryProtocol {
     func main() throws -> WalletManaging
     func resourcesAlias() -> WalletManaging
@@ -13,14 +14,14 @@ protocol WalletManagerRepositoryProtocol {
 }
 
 struct WalletManagerRepository: WalletManagerRepositoryProtocol {
-    private let tldProvider: DotNsTldProviding
+    private let stack: Stack?
 
-    init(tldProvider: DotNsTldProviding) {
-        self.tldProvider = tldProvider
+    init(stack: Stack?) {
+        self.stack = stack
     }
 
     func main() throws -> WalletManaging {
-        try SelectedWallet.main(for: tldProvider.currentTldOrError())
+        try SelectedWallet.main(in: stack.orNotOpened())
     }
 
     func resourcesAlias() -> WalletManaging {
@@ -38,6 +39,6 @@ struct WalletManagerRepository: WalletManagerRepositoryProtocol {
 
 extension WalletManagerRepositoryProtocol where Self == WalletManagerRepository {
     static var shared: WalletManagerRepositoryProtocol {
-        WalletManagerRepository(tldProvider: DotNsTldProviderFacade.shared)
+        WalletManagerRepository(stack: TrUAPIBundledStack.opened)
     }
 }

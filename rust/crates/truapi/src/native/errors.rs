@@ -1,6 +1,6 @@
 use truapi::{latest::MaterialFailure, v01};
 
-use crate::{KeepMaterialError, platform::ChatFieldError};
+use crate::{KeepMaterialError, device_transfer::DeviceTransferError, platform::ChatFieldError};
 
 /// Native-friendly rejection error returned by callback methods that map onto
 /// [`truapi::v01::GenericError`].
@@ -84,6 +84,12 @@ impl From<v01::GenericError> for HostRejection {
 impl From<crate::latest::HostNotificationReceivingError> for HostRejection {
 	fn from(error: crate::latest::HostNotificationReceivingError) -> Self {
 		Self::Rejected { reason: format!("background receiving: {error:?}") }
+	}
+}
+
+impl From<DeviceTransferError> for HostRejection {
+	fn from(err: DeviceTransferError) -> Self {
+		HostRejection::Rejected { reason: err.to_string() }
 	}
 }
 

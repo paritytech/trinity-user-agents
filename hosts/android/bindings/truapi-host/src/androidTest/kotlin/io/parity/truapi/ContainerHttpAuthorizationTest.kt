@@ -27,6 +27,7 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ExecutableKind
@@ -65,10 +66,17 @@ class ContainerHttpAuthorizationTest {
             hostName = "HTTP authorization test",
             stack = bundledStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
+            installationStatus = InstallationStatus.Active,
         )
 
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("http-policy.testnet").getOrThrow(), kind)).use { execution ->
+        val product = ProductId.parse("http-policy.testnet").getOrThrow()
+        val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null
+        TrUAPIHostRuntime(bridge, config, workers ?: NoWorkers).use { runtime ->
+            val claim = workers?.let { requireNotNull(runtime.claimWorker(product)) }
+            val attempt = workers?.awaitStart()
+            val opened = attempt?.openExecution(bridge)
+                ?: runtime.openAppExecution(bridge, product)
+            opened.use { execution ->
                 val endpoint = execution.startWsBridge()
                 BridgeProxy(endpoint.port.toInt()).use { proxy ->
                     MockWebServer().use { server ->
@@ -130,6 +138,7 @@ class ContainerHttpAuthorizationTest {
 
                         try {
                             assertTrue("product script did not load", reports.ready.await(15, TimeUnit.SECONDS))
+                            if (attempt != null) assertTrue(attempt.moduleStarted())
                             val operations = listOf("script", "image", "fetch", "xhr")
                             for (operation in operations) {
                                 execution.setPermissionAuthorizationStatus(
@@ -162,6 +171,7 @@ class ContainerHttpAuthorizationTest {
                     }
                 }
             }
+            claim?.release()
         }
     }
 
@@ -187,6 +197,8 @@ class ContainerHttpAuthorizationTest {
         override suspend fun read(key: String): ByteArray? = values[key]
         override suspend fun write(key: String, value: ByteArray) { values[key] = value }
         override suspend fun clear(key: String) { values.remove(key) }
+        override suspend fun keys(prefix: String): List<String> =
+            values.keys.filterIsInstance<String>().filter { it.startsWith(prefix) }
         override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
         override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
         override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }

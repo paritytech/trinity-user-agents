@@ -56,7 +56,7 @@ public actor ProductResolver: ProductResolving {
     public func resolveProductManifest(_ productId: ProductId) async throws -> ProductManifest {
         let unprefixed = try productIdOwner(productId: productId)
 
-        guard let baseName = try await hostProvider.resolveHost(rawString: unprefixed.rawValue)?.toDotDomain() else {
+        guard let baseName = hostProvider.host(rawString: unprefixed.rawValue)?.toDotDomain() else {
             throw ProductResolutionError.productNotOnNetwork(unprefixed)
         }
 

@@ -13,8 +13,6 @@ internal class RealEncryptedPreferences @Inject constructor(
 ) : EncryptedPreferences {
     override val storageIdentifier: String get() = preferences.storageIdentifier
 
-    override fun fieldsWithPrefix(prefix: String) = preferences.fieldsWithPrefix(prefix)
-
     override fun putEncryptedStringCommitted(field: String, value: String) {
         val encrypted = encryptionUtil.encrypt(value)
         check(encrypted.isNotEmpty()) { "Preference encryption failed" }
@@ -45,6 +43,8 @@ internal class RealEncryptedPreferences @Inject constructor(
     override fun hasKey(field: String): Boolean {
         return preferences.contains(field)
     }
+
+    override fun keysStartingWith(prefix: String): List<String> = preferences.fieldsStartingWith(prefix)
 
     override fun removeKey(field: String) {
         preferences.removeField(field)

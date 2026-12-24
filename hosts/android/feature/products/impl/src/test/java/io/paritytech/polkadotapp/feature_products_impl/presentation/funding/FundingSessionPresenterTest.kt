@@ -7,6 +7,7 @@ import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotification
+import io.paritytech.polkadotapp.common.presentation.notification.AppNotificationText
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFlowInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFrameEvent
@@ -101,7 +102,7 @@ class FundingSessionPresenterTest {
         service.eventQueue.emit(FundingFrameEvent.Requested(INTENT, ramp))
         runCurrent()
         assertEquals(emptyList<String>(), service.calls)
-        assertEquals("Ramp wants to show a screen", notice.captured.message)
+        assertEquals(AppNotificationText.Plain("Ramp wants to show a screen"), notice.captured.text)
 
         (notice.captured as AppNotification.Tappable).onTap()
         runCurrent()
@@ -121,7 +122,7 @@ class FundingSessionPresenterTest {
         presenting()
 
         verify(exactly = 1) { notifier.notify(any()) }
-        assertEquals("Ramp wants to show a screen", notice.captured.message)
+        assertEquals(AppNotificationText.Plain("Ramp wants to show a screen"), notice.captured.text)
     }
 
     private companion object {

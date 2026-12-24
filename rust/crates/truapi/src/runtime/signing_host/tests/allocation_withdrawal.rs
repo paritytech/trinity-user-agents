@@ -25,8 +25,9 @@ use crate::{
 		StatementRenewalTarget,
 		allowances::AllowanceResource,
 		authority::AccountGrantOutcome,
+		membership::{RingVrfSigner, signer_with_entropy},
 		signing_host::wallet_account_holder::{UndeliveredGrant, UndeliveredGrantKind},
-		statement_allowance::{BulletinAuthorization, proof, slot},
+		statement_allowance::{BulletinAuthorization, slot},
 	},
 	test_support::{MemoryCoreStorage, RpcResponder},
 };
@@ -55,6 +56,11 @@ const SUBMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Wallet [`ENTROPY`]'s lite-person ring-VRF entropy on the test network.
 fn lite_entropy() -> [u8; 32] {
 	RootEntropy::new(ENTROPY).derive_lite_person_ring_vrf_entropy(TEST_NETWORK_SUFFIX)
+}
+
+/// The lite-person ring key of [`lite_entropy`].
+fn lite_member_key() -> [u8; 32] {
+	signer_with_entropy(lite_entropy()).member_key().expect("a member key").0
 }
 
 /// The product's statement-store allowance keypair.
@@ -188,7 +194,7 @@ impl PeopleChain {
 		node.metadata = PEOPLE_METADATA;
 		Self {
 			node,
-			member: proof::member_key_now(lite_entropy()),
+			member: lite_member_key(),
 			long_term_storage_claims_view: long_term_storage_claims_view_id(),
 			target,
 			slots: slot_entries(target),
@@ -245,7 +251,11 @@ impl PeopleChain {
 					.iter()
 					.map(|key| json!([key, self.storage(key.as_str().expect("a storage key"))]))
 					.collect();
-				vec![response(json!([{"block": INCLUSION_BLOCK, "changes": changes}]))]
+				// A read at a named block answers for that block, which the
+				// membership reader decodes as a hash.
+				let block = params.get(1).filter(|at| at.is_string()).cloned();
+				let block = block.unwrap_or_else(|| json!(INCLUSION_BLOCK));
+				vec![response(json!([{"block": block, "changes": changes}]))]
 			},
 			"author_submitAndWatchExtrinsic" => {
 				let extrinsic = params[0].as_str().expect("an extrinsic").to_string();
@@ -288,12 +298,18 @@ impl PeopleChain {
 		if bytes.starts_with(&prefix(b"Members", b"Collections")) {
 			return json!(LIVE_LITE_COLLECTION);
 		}
+		// Lite membership is indexed into ring 0 with a baked root at revision 0.
 		if bytes.starts_with(&prefix(b"Members", b"Members")) && bytes.ends_with(&self.member) {
-			// Included in ring 0, at position 0.
-			return json!("0x01000000000000000000000000");
+			let (included, ring_index, ring_page, ring_position) = (1u8, 0u32, 0u32, 0u32);
+			return hex_value((included, ring_index, ring_page, ring_position).encode());
 		}
-		// Only the first page, with the lite member, exists in ring 0.
-		// The missing status and root make it a one-member ring at revision 0.
+		if bytes.starts_with(&prefix(b"Members", b"RingKeysStatus")) {
+			let (total, included, no_immutable_since) = (1u32, 1u32, 0u8);
+			return hex_value((total, included, no_immutable_since).encode());
+		}
+		if bytes.starts_with(&prefix(b"Members", b"Root")) {
+			return hex_value(([0u8; 288], 0u32, [0u8; 848]).encode());
+		}
 		if bytes.starts_with(&prefix(b"Members", b"RingKeys")) &&
 			bytes.ends_with(&0u32.to_le_bytes())
 		{

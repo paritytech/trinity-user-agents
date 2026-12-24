@@ -7,7 +7,6 @@ enum BackgroundTaskReadiness: Equatable {
     case dashboard
     case notOnboarded
     case configUnavailable
-    case tldUnavailable
     case timedOut
 }
 
@@ -19,8 +18,7 @@ struct BackgroundTaskBootstrapDependencies {
     let initializer: AppSharedInitializing
     let chainRegistryClosure: ChainRegistryLazyClosure
     let remoteConfigManager: RemoteConfigManaging
-    let tldProvider: DotNsTldProviding
-    let appliedConfigReader: () -> RemoteAppConfig?
+    let launchReadiness: any DecisionResolver<LaunchReadiness>
     let destinationResolver: any DecisionResolver<RootDestination>
 }
 
@@ -54,20 +52,19 @@ extension BackgroundTaskBootstrapper: BackgroundTaskBootstrapping, @unchecked Se
             return evaluateReadiness()
         } catch {
             logger.warning("Background task readiness wait ended: \(error)")
-            return dependencies.appliedConfigReader()?.isValid == true ? .timedOut : .configUnavailable
+            return isLaunchReady ? .timedOut : .configUnavailable
         }
     }
 }
 
 private extension BackgroundTaskBootstrapper {
-    func evaluateReadiness() -> BackgroundTaskReadiness {
-        guard dependencies.appliedConfigReader()?.isValid == true else {
-            return .configUnavailable
-        }
+    var isLaunchReady: Bool {
+        (try? dependencies.launchReadiness.resolve()) == .ready
+    }
 
-        // Not resolved over the network here: the root screen does that on first launch.
-        guard dependencies.tldProvider.currentTld() != nil else {
-            return .tldUnavailable
+    func evaluateReadiness() -> BackgroundTaskReadiness {
+        guard isLaunchReady else {
+            return .configUnavailable
         }
 
         guard (try? dependencies.destinationResolver.resolve()) == .dashboard else {

@@ -4,7 +4,7 @@
 
 import type {
   WorkerRendererSubscription,
-  WorkerProductRuntime,
+  WasmWorkerExecution,
 } from "./wasm-module.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 import { errorMessage } from "./error.js";
@@ -12,24 +12,24 @@ import { errorMessage } from "./error.js";
 type PostToMain = (msg: WorkerToMain) => void;
 
 /**
- * Live render subscriptions, keyed by the main thread's render id. The core id
- * rides along so disposing one core cancels only its own renders.
+ * Live render subscriptions keyed by render ID, with the execution
+ * that owns each stream.
  */
 export type RenderSubscriptions = Map<
   number,
-  { coreId: number; subscription: WorkerRendererSubscription }
+  { executionId: bigint; subscription: WorkerRendererSubscription }
 >;
 
 /**
  * Open one render stream on the core and forward its items to the main thread.
- * Exactly one terminal is posted per render: the core rejects a request it
- * cannot start by throwing, and otherwise delivers the terminal asynchronously.
+ * The core rejects a request it cannot start by throwing. It delivers each
+ * redraw and the terminal callback asynchronously until cancellation.
  */
 export function handleRenderStart(
-  core: WorkerProductRuntime | undefined,
+  core: Pick<WasmWorkerExecution, "render"> | undefined,
   postToMain: PostToMain,
   renders: RenderSubscriptions,
-  coreId: number,
+  executionId: bigint,
   renderId: number,
   request: Uint8Array,
 ): void {
@@ -37,7 +37,7 @@ export function handleRenderStart(
     postToMain({
       kind: "renderError",
       renderId,
-      error: `render received for unknown core ${coreId}`,
+      error: "worker execution is closed",
     });
     return;
   }
@@ -54,7 +54,7 @@ export function handleRenderStart(
         postToMain({ kind: "renderError", renderId, error: reason });
       },
     );
-    renders.set(renderId, { coreId, subscription });
+    renders.set(renderId, { executionId, subscription });
   } catch (err) {
     postToMain({
       kind: "renderError",
@@ -72,16 +72,15 @@ export function stopRender(
   const entry = renders.get(renderId);
   if (!entry) return;
   renders.delete(renderId);
-  entry.subscription.cancel();
   entry.subscription.free();
 }
 
-/** Cancel every render belonging to one core, before that core is freed. */
-export function stopRendersForCore(
+/** Cancel every render belonging to the retiring execution. */
+export function stopExecutionRenders(
   renders: RenderSubscriptions,
-  coreId: number,
+  executionId: bigint,
 ): void {
   for (const [renderId, entry] of [...renders]) {
-    if (entry.coreId === coreId) stopRender(renders, renderId);
+    if (entry.executionId === executionId) stopRender(renders, renderId);
   }
 }

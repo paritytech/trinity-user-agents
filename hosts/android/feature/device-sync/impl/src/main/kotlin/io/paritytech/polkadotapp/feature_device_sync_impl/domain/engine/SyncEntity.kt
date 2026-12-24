@@ -3,7 +3,9 @@ package io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.X25519PublicKey
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.MessageForSync
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase.SettledPayment
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatStateForSync
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoin
 import kotlin.time.Instant
 
 typealias SyncUpdateId = UInt
@@ -28,6 +30,12 @@ sealed interface SyncEntity {
     class OutgoingRequestsStatusUpdated(val updates: List<ChatStateForSync.OutgoingRequestUpdate>) : SyncEntity
 
     class ContactDevicesChanged(val changes: List<ChatStateForSync.ContactDeviceChange>) : SyncEntity
+
+    class CoinsHandedOff(val coins: List<HandedOffCoin>) : SyncEntity
+
+    class CoinageMessagesStatusUpdated(val payments: List<SettledPayment>) : SyncEntity
+
+    class ChatsSeenStateUpdated(val states: List<ChatStateForSync.SeenState>) : SyncEntity
 }
 
 class SyncedDevice(
@@ -60,5 +68,8 @@ fun List<SyncEntity>.itemCount(): Int = sumOf { entity ->
         is SyncEntity.OutgoingRequestsAdded -> entity.requests.size
         is SyncEntity.OutgoingRequestsStatusUpdated -> entity.updates.size
         is SyncEntity.ContactDevicesChanged -> entity.changes.size
+        is SyncEntity.CoinsHandedOff -> entity.coins.size
+        is SyncEntity.CoinageMessagesStatusUpdated -> entity.payments.size
+        is SyncEntity.ChatsSeenStateUpdated -> entity.states.size
     }
 }

@@ -10,14 +10,9 @@ protocol ChatEngineFactoryProtocol {
 
 final class ChatEngineFactory: ChatEngineFactoryProtocol {
     let flowState: ChatFlowState
-    let tldProvider: DotNsTldProviding
 
-    init(
-        flowState: ChatFlowState,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
-    ) {
+    init(flowState: ChatFlowState) {
         self.flowState = flowState
-        self.tldProvider = tldProvider
     }
 
     func createChatEngine(for model: Chat.Id) throws -> any ChatEngineProtocol {

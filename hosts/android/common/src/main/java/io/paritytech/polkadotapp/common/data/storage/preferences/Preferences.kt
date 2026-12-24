@@ -10,8 +10,8 @@ interface Preferences {
 
     fun contains(field: String): Boolean
 
-    /** Snapshot of field names in this namespace, without reading their values. */
-    fun fieldsWithPrefix(prefix: String): List<String>
+    /** Snapshot of field names in this namespace, without decrypting their values. */
+    fun fieldsStartingWith(prefix: String): List<String>
 
     fun putString(
         field: String,

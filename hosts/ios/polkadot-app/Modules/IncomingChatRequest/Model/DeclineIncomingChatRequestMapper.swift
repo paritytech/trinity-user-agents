@@ -32,6 +32,7 @@ extension DeclineIncomingChatRequestMapper: CoreDataMapperProtocol {
         }
 
         entity.status = Chat.RequestStatus.incoming(.declined).rawValue
+        entity.markModified()
         context.deleteChatContactAndChat(for: contactId)
     }
 }

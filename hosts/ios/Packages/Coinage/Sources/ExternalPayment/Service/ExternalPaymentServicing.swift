@@ -34,6 +34,9 @@ public protocol ExternalPaymentServicing {
     ) -> AnyAsyncSequence<ExternalPaymentStatus>
 
     func setup(with context: DenominationBreakdownContext)
+
+    /// A cancelled run resumes from its last persisted stage on the next `setup`.
+    func throttle() async
 }
 
 public enum ExternalPaymentStatus: Sendable, Equatable {

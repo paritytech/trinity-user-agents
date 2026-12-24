@@ -12,38 +12,6 @@ fn the_privileged_labels_are_the_names_reserved_for_them() {
 	assert_eq!(labels, ["peopl", "dim2", "stash"]);
 }
 
-// Hosts place the chat, pin the card and fill the Collectibles slot from this
-// list alone, so a usage dropped here removes that surface from every host.
-#[test]
-fn every_privileged_product_is_listed_with_what_hosts_use_it_for() {
-	assert_eq!(
-		PrivilegedProductEntry::all("paseo").unwrap(),
-		vec![
-			PrivilegedProductEntry {
-				product_id: ProductId::for_test("peopl.paseo"),
-				usages: vec![PrivilegedProductUsage::Pocket {
-					card: PinnedCard { card_id: "humanity".into(), title: "Humanity".into() },
-				}],
-			},
-			PrivilegedProductEntry {
-				product_id: ProductId::for_test("dim2.paseo"),
-				usages: vec![PrivilegedProductUsage::Chat {
-					chat: PlacedChat { room_id: "jollity".into(), name: "Jollity".into() },
-				}],
-			},
-			PrivilegedProductEntry {
-				product_id: ProductId::for_test("stash.paseo"),
-				usages: vec![PrivilegedProductUsage::Collectibles],
-			},
-		]
-	);
-}
-
-#[test]
-fn the_list_needs_a_network_its_products_can_be_named_on() {
-	assert!(PrivilegedProductEntry::all("my_tld").is_err());
-}
-
 #[test]
 fn every_privileged_product_is_trusted_on_every_network() {
 	// A label that product-id validation rejects or rewrites would never

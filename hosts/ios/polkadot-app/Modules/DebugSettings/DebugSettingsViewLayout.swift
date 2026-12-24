@@ -53,6 +53,11 @@ final class DebugSettingsViewLayout: UIView {
         button.imageWithTitleView?.title = "Theme Selection"
     }
 
+    let featureFlagsButton: RoundedButton = .create { button in
+        button.applyMainStyle()
+        button.imageWithTitleView?.title = "Feature Flags"
+    }
+
     let resetTipsButton: RoundedButton = .create { button in
         button.applyMainStyle()
         button.imageWithTitleView?.title = "Reset Tips"
@@ -173,6 +178,7 @@ final class DebugSettingsViewLayout: UIView {
             simulateCrash,
             replaceEntropyButton,
             themeSelectionButton,
+            featureFlagsButton,
             resetTipsButton
         ]
 

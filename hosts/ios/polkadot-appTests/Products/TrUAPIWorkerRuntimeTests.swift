@@ -27,7 +27,9 @@ struct TrUAPIWorkerRuntimeTests {
     func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async {
         // Given
         let logger = RecordingLogger()
-        let runtime = makeRuntime(engine: FailingJSEngine(), logger: logger)
+        let engine = MockJSEngine()
+        engine.onInitialize = { throw ScriptExecutorError.engineInitFailed }
+        let runtime = makeRuntime(engine: engine, logger: logger)
 
         // When
         await #expect(throws: ScriptExecutorError.self) {
@@ -76,7 +78,10 @@ struct TrUAPIWorkerRuntimeTests {
         let engine = MockJSEngine()
         let execution = MockProductExecution()
         let runtime = makeRuntime(engine: engine, execution: execution)
-        engine.onInitialize = { await runtime.dispose() }
+        engine.onInitialize = { [weak engine] in
+            await runtime.dispose()
+            #expect(engine?.destroyCallCount == 1)
+        }
 
         await #expect(throws: CancellationError.self) {
             try await runtime.start {}
@@ -84,18 +89,33 @@ struct TrUAPIWorkerRuntimeTests {
 
         #expect(engine.destroyCallCount == 1)
         #expect(engine.evaluatedScripts.isEmpty)
-        #expect(execution.closeCallCount == 1)
-        #expect(execution.stopWsBridgeCallCount == 1)
+        #expect(execution.closeCallCount == 0)
+        #expect(execution.stopWsBridgeCallCount == 0)
     }
 
-    /// The worker owns the execution, so stopping it is what closes the
-    /// execution, its bridge and its chain pool, exactly once.
     @Test
-    func tearsDownTheExecutionOnce() async throws {
+    func aWebViewCannotStartAfterItsLaunchWasStopped() async {
+        let engine = WKWebViewJSEngine(
+            engineBaseUrl: URL(fileURLWithPath: "/"),
+            scriptHandlers: [],
+            hostWindowProvider: { nil },
+            logger: MockLogger()
+        )
+        await engine.destroy()
+
+        await #expect(throws: CancellationError.self) {
+            try await engine.initialize(with: [])
+        }
+        #expect(await engine.getState() == .destroyed)
+    }
+
+    @Test
+    func disposesItsWebViewAndChainPoolOnceWithoutClosingTheCoreExecution() async throws {
+        let engine = MockJSEngine()
         let execution = MockProductExecution()
         let chainConnections = MockChainConnections()
         let runtime = makeRuntime(
-            engine: MockJSEngine(),
+            engine: engine,
             execution: execution,
             chainConnections: chainConnections
         )
@@ -104,8 +124,9 @@ struct TrUAPIWorkerRuntimeTests {
         await runtime.dispose()
         await runtime.dispose()
 
-        #expect(execution.stopWsBridgeCallCount == 1)
-        #expect(execution.closeCallCount == 1)
+        #expect(engine.destroyCallCount == 1)
+        #expect(execution.stopWsBridgeCallCount == 0)
+        #expect(execution.closeCallCount == 0)
         #expect(chainConnections.closeAllCallCount == 1)
     }
 }
