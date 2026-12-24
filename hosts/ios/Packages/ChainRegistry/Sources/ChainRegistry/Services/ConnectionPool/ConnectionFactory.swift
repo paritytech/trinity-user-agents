@@ -28,7 +28,7 @@ public protocol ConnectionFactoryProtocol {
 
     func createOneShotConnection(for chain: ChainNodeConnectable) throws -> OneShotConnection
 
-    func createChainSocket(url: URL) -> ChainSocketProtocol
+    func createChainSocket(for chain: ChainNodeConnectable, attempt: Int) throws -> ChainSocketProtocol
 }
 
 public final class ConnectionFactory {
@@ -138,9 +138,18 @@ extension ConnectionFactory: ConnectionFactoryProtocol {
         }
     }
 
-    public func createChainSocket(url: URL) -> ChainSocketProtocol {
-        ChainSocket(
-            url: url,
+    public func createChainSocket(for chain: ChainNodeConnectable, attempt: Int) throws -> ChainSocketProtocol {
+        let urls = extractNodeUrls(
+            from: chain,
+            schemaPredicate: .wsProtocol
+        ).map(\.url)
+
+        guard !urls.isEmpty else {
+            throw ConnectionFactoryError.noNodes
+        }
+
+        return ChainSocket(
+            url: urls[attempt % urls.count],
             transportFactory: ConnectionTransportFactory(),
             logger: logger
         )
@@ -200,7 +209,9 @@ extension ConnectionFactory: ConnectionFactoryProtocol {
             case .roundRobin:
                 filteredNodes.sorted(by: { $0.order < $1.order })
             case .uniform:
-                filteredNodes.shuffled()
+                // Hashes are seeded per launch, so the order is random but stays the same until the next launch. If it
+                // changed on every call, `createChainSocket` could return to a dead node on the next attempt.
+                filteredNodes.sorted(by: { $0.url.hashValue < $1.url.hashValue })
             }
 
         return nodes.compactMap { nodeUrl(from: $0) }
