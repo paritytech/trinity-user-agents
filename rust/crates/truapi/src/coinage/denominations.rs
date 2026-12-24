@@ -53,9 +53,9 @@ impl Exponent {
 /// coins (P4).
 pub fn denominations(amount: u64, params: &ChainParams) -> Vec<Exponent> {
 	let largest = params.largest_exponent();
-	let whole = amount >> largest.get();
+	let largest_count = amount >> largest.get();
 	let remainder = amount & (largest.value() - 1);
-	let largest_coins = (0..whole).map(|_| largest);
+	let largest_coins = (0..largest_count).map(|_| largest);
 	let remainder_coins = (0..largest.get())
 		.rev()
 		.filter(|bit| remainder & (1 << bit) != 0)
