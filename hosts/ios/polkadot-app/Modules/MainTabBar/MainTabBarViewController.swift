@@ -176,7 +176,11 @@ final class MainTabBarViewController: UIViewController {
     }
 
     override var childForStatusBarStyle: UIViewController? {
-        container.selectedController
+        topBarBacking.pageStatusBarStyle == nil ? container.selectedController : nil
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        topBarBacking.pageStatusBarStyle ?? super.preferredStatusBarStyle
     }
 
     override var childForHomeIndicatorAutoHidden: UIViewController? {

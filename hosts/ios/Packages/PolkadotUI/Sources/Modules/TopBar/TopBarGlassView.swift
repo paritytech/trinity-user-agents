@@ -4,7 +4,7 @@ internal import SnapKit
 
 /// The system's regular glass in a capsule that fills the view, with the content of a Top bar control on it. It has no
 /// colour of the theme, and is light or dark with its context. The content uses `monochrome` colours to match. Before
-/// iOS 26 it is a thin blur.
+/// iOS 26 it is a thin blur with an outline, since the blur alone does not show on a plain background.
 final class TopBarGlassView: UIView {
     /// Holds the content. It keeps its size when a press swells the glass.
     let contentView = UIView()
@@ -54,6 +54,8 @@ final class TopBarGlassView: UIView {
 private extension TopBarGlassView {
     static let swell: CGFloat = 3
     static let litOpacity: CGFloat = 0.12
+    static let outlineWidth: CGFloat = 0.5
+    static let outlineOpacity: CGFloat = 0.2
     static let pressDuration: TimeInterval = 0.34
 
     static func makeEffect() -> UIVisualEffect {
@@ -69,6 +71,11 @@ private extension TopBarGlassView {
             effectView.cornerConfiguration = .capsule()
         } else {
             effectView.clipsToBounds = true
+            effectView.layer.borderWidth = Self.outlineWidth
+            applyOutlineColor()
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+                view.applyOutlineColor()
+            }
         }
         addSubview(effectView)
 
@@ -80,6 +87,11 @@ private extension TopBarGlassView {
         contentView.snp.makeConstraints { make in
             make.edges.equalTo(self)
         }
+    }
+
+    func applyOutlineColor() {
+        let color = UIColor.monochrome(.fgPrimary).resolvedColor(with: traitCollection)
+        effectView.layer.borderColor = color.withAlphaComponent(Self.outlineOpacity).cgColor
     }
 
     func placeEffect() {

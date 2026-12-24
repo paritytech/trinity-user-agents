@@ -12,6 +12,10 @@ extension MainTabBarViewController {
             make.bottom.equalTo(view.safeAreaLayoutGuide.snp.top).offset(TopBarView.safeAreaHeight)
         }
 
+        topBarBacking.onStatusBarStyleChange = { [weak self] in
+            self?.setNeedsStatusBarAppearanceUpdate()
+        }
+
         topBarBacking.addSubview(topBar)
         topBar.snp.makeConstraints { make in
             make.leading.trailing.top.equalTo(view.safeAreaLayoutGuide)

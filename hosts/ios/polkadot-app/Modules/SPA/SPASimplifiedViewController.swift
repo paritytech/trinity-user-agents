@@ -69,6 +69,13 @@ final class SPASimplifiedViewController: UIViewController, ViewHolder {
         setupTitleObservation()
         setupJSEngine()
         setContentScrollView(rootView.webView.scrollView, for: .top)
+        rootView.topBarBacking.onStatusBarStyleChange = { [weak self] in
+            self?.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        rootView.topBarBacking.pageStatusBarStyle ?? super.preferredStatusBarStyle
     }
 
     override func viewWillAppear(_ animated: Bool) {

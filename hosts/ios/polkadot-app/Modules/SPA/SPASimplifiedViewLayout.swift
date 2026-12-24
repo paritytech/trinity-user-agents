@@ -12,6 +12,7 @@ final class SPASimplifiedViewLayout: UIView {
     let activityIndicatorView = PolkadotLogoLoadingView()
 
     /// On screen in the full-screen layout only.
+    let topBarBacking = TopBarBackingView()
     let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
     let statusButton = TopBarStatusButton()
 
@@ -103,7 +104,6 @@ final class SPASimplifiedViewLayout: UIView {
         }
         webView.scrollView.contentInsetAdjustmentBehavior = .never
 
-        let topBarBacking = TopBarBackingView()
         addSubview(topBarBacking)
         topBarBacking.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()

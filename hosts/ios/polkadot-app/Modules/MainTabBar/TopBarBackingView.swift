@@ -4,8 +4,7 @@ import UIKit
 import WebKit
 
 /// Holds the Top bar. It is clear, so the content shows between the bar's controls. Only the system status bar has a
-/// tint behind it: the top scroll edge effect of the bound scroll view on iOS 26 and later, or a wash in the host
-/// theme before that.
+/// tint behind it: the top scroll edge effect of the bound scroll view on iOS 26 and later, or a wash before that.
 final class TopBarBackingView: UIView {
     /// How far the tint reaches into the bar.
     private static let tintReach: CGFloat = 20
@@ -15,6 +14,17 @@ final class TopBarBackingView: UIView {
     private var scrollEdgeInteraction: UIInteraction?
     private let themeWash = TopBarThemeWashView()
     private var pageSampler: TopBarPageSampler?
+
+    /// The system status bar's style over a page that is dark in a light theme, or light in a dark one. Nil leaves it
+    /// to the screen, as it always is from iOS 26, where the edge effect sets it.
+    private(set) var pageStatusBarStyle: UIStatusBarStyle? {
+        didSet {
+            guard pageStatusBarStyle != oldValue else { return }
+            onStatusBarStyleChange?()
+        }
+    }
+
+    var onStatusBarStyleChange: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -58,14 +68,14 @@ final class TopBarBackingView: UIView {
     }
 
     func bindScrollEdge(to scrollView: UIScrollView?) {
+        followPageColor(of: scrollView?.superview as? WKWebView)
+
         guard
             #available(iOS 26.0, *),
             let interaction = scrollEdgeInteraction as? UIScrollEdgeElementContainerInteraction
         else {
             return
         }
-
-        followPageColor(of: scrollView?.superview as? WKWebView)
 
         if scrollView === interaction.scrollView {
             return
@@ -80,13 +90,13 @@ private extension TopBarBackingView {
     static let darkPageLuminance: CGFloat = 0.4
     static let lightPageLuminance: CGFloat = 0.6
 
-    /// Follows the colour of the page under the bar. The web view takes it as its background, which iOS 27 tints the
-    /// edge effect with, and the bar's controls take its light or dark style.
+    /// Follows the colour of the page under the bar, whose light or dark style the bar's controls take.
     func followPageColor(of webView: WKWebView?) {
         pageSampler?.stop()
         pageSampler = nil
         guard let webView else {
             overrideUserInterfaceStyle = .unspecified
+            tintWash(over: nil)
             return
         }
 
@@ -100,18 +110,42 @@ private extension TopBarBackingView {
     }
 
     func applyPageColor(_ pageColor: UIColor, to webView: WKWebView) {
-        let currentColor = webView.backgroundColor?.resolvedColor(with: traitCollection)
-        let isCurrentColor = currentColor.map { pageColor.isClose(to: $0) } ?? false
-        if !isCurrentColor {
-            webView.backgroundColor = pageColor
-        }
-
         let luminance = pageColor.luminance
         if luminance < Self.darkPageLuminance {
             overrideUserInterfaceStyle = .dark
         } else if luminance > Self.lightPageLuminance {
             overrideUserInterfaceStyle = .light
         }
+
+        if Self.needsThemeWash {
+            tintWash(over: pageColor)
+        } else {
+            tintEdgeEffect(of: webView, with: pageColor)
+        }
+    }
+
+    /// iOS 27 tints the edge effect with the background of the web view.
+    func tintEdgeEffect(of webView: WKWebView, with pageColor: UIColor) {
+        let currentColor = webView.backgroundColor?.resolvedColor(with: traitCollection)
+        let isCurrentColor = currentColor.map { pageColor.isClose(to: $0) } ?? false
+        if !isCurrentColor {
+            webView.backgroundColor = pageColor
+        }
+    }
+
+    /// The wash keeps the theme's colour over a page that is as light or dark as the theme, so what scrolls under the
+    /// bar does not tint it.
+    func tintWash(over pageColor: UIColor?) {
+        let themeStyle: UIUserInterfaceStyle = UIColor.bgSurfaceMain.isLight ? .light : .dark
+        let pageStyle = overrideUserInterfaceStyle
+        guard let pageColor, pageStyle != .unspecified, pageStyle != themeStyle else {
+            themeWash.pageColor = nil
+            pageStatusBarStyle = nil
+            return
+        }
+
+        themeWash.pageColor = pageColor
+        pageStatusBarStyle = pageStyle == .dark ? .lightContent : .darkContent
     }
 
     /// Before iOS 26 there is no edge effect, so the wash is all the bar has. From iOS 26 the edge effect tints
