@@ -1,5 +1,4 @@
 import Foundation
-import Operation_iOS
 import FirebaseCore
 import FirebaseInstallations
 import FirebaseRemoteConfig
@@ -210,27 +209,6 @@ private extension FirebaseApplicationService {
         #endif
 
         return remoteConfig[key].boolValue
-    }
-
-    func asyncWaitForRemoteConfigValues<T: Decodable>(for key: String) -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper(targetOperation: AsyncClosureOperation<T>(
-            operationClosure: { [logger, weak self] closure in
-                guard let self else {
-                    return
-                }
-
-                let data = remoteConfig[key].dataValue
-                do {
-                    let models = try JSONDecoder().decode(T.self, from: data)
-
-                    closure(.success(models))
-                } catch {
-                    logger.error("Failed to decode remote config: \(error) \(key)")
-                    closure(.failure(error))
-                }
-            },
-            cancelationClosure: {}
-        ))
     }
 }
 

@@ -46,12 +46,3 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         chainConfigToReturn ?? (try? JSONEncoder().encode(chainsToReturn)) ?? Data()
     }
 }
-
-extension MockRemoteConfigManager: StackChainsSourceProtocol {
-    func chains() async throws -> [RemoteChainModel] {
-        if let error = errorToThrow {
-            throw error
-        }
-        return chainsToReturn
-    }
-}

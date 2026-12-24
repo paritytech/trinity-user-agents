@@ -10,7 +10,7 @@ import TrUAPIHost
 @testable import polkadot_app
 
 @Suite(.timeLimit(.minutes(1)))
-struct StackChainCachesTests {
+struct ChainSyncServiceCachesTests {
     /// The app may hold metadata and storage under a stack chain's id from before it read chains from the stack, and
     /// they may belong to a different chain than the stack's. With no key to compare, the app drops them once.
     @Test
@@ -18,7 +18,7 @@ struct StackChainCachesTests {
         let caches = Fixture()
         try await caches.seed(metadataFor: ["release-people", "hydration"])
 
-        try await caches.drop([Self.people(cacheKey: "a")])
+        try await caches.sync([Self.people(cacheKey: "a")])
 
         #expect(try await caches.cached() == Cached(metadataFor: ["hydration"], storageItems: 0))
     }
@@ -30,33 +30,47 @@ struct StackChainCachesTests {
     func onlyAMovedKeyDropsTheCaches() async throws {
         let caches = Fixture()
         let assetHub = Self.chain(role: "AssetHub", chainId: "release-ah", cacheKey: "a")
-        try await caches.drop([Self.people(cacheKey: "a"), assetHub])
+        try await caches.sync([Self.people(cacheKey: "a"), assetHub])
         try await caches.seed(metadataFor: ["release-people", "release-ah"])
 
-        try await caches.drop([Self.people(cacheKey: "a"), assetHub])
+        try await caches.sync([Self.people(cacheKey: "a"), assetHub])
         let afterRelaunch = try await caches.cached()
-        try await caches.drop([Self.people(cacheKey: "b"), assetHub])
+        try await caches.sync([Self.people(cacheKey: "b"), assetHub])
         let afterMove = try await caches.cached()
 
         #expect(afterRelaunch == Cached(metadataFor: ["release-ah", "release-people"], storageItems: 1))
         #expect(afterMove == Cached(metadataFor: ["release-ah"], storageItems: 0))
     }
 
-    /// If the key were stored while the old caches remain, the next sync would keep them, so a failed delete stores
-    /// no key and the next sync drops again.
+    /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
+    /// id. So a failed delete keeps the chains as they are and stores no key, and the next sync drops again.
     @Test
-    func aFailedDeleteStoresNoKey() async throws {
-        let caches = Fixture(failingDeletes: true)
+    func aFailedDeleteKeepsTheChainsAndStoresNoKey() async throws {
+        let caches = Fixture()
+        caches.failingStorage.fails = true
         try await caches.seed(metadataFor: ["release-people"])
 
-        await #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try await caches.drop([Self.people(cacheKey: "a")])
-        }
+        try await caches.sync([Self.people(cacheKey: "a")])
+        let savedAfterFailure = try await caches.savedChainIds()
         caches.failingStorage.fails = false
         try await caches.seed(metadataFor: ["release-people"])
-        try await caches.drop([Self.people(cacheKey: "a")])
+        try await caches.sync([Self.people(cacheKey: "a")])
 
+        #expect(savedAfterFailure == [])
+        #expect(try await caches.savedChainIds() == ["release-people"])
         #expect(try await caches.cached() == Cached(metadataFor: [], storageItems: 0))
+    }
+
+    /// When the chains cannot be read the sync keeps the ones it has, which still match their caches.
+    @Test
+    func aFailedReadDropsNoCache() async throws {
+        let caches = Fixture()
+        try await caches.seed(metadataFor: ["release-people"])
+        caches.source.errorToThrow = StackChainsSourceError.noStackServices
+
+        try await caches.sync([Self.people(cacheKey: "a")])
+
+        #expect(try await caches.cached() == Cached(metadataFor: ["release-people"], storageItems: 1))
     }
 }
 
@@ -67,20 +81,39 @@ private struct Cached: Equatable {
 
 private struct Fixture {
     let runtimeMetadata = InMemoryDataProviderRepository<RuntimeMetadataItem>()
-    let failingStorage: FailingDeletesRepository
-    let subject: StackChainCaches
+    let failingStorage = FailingDeletesRepository()
+    let source = MockStackChainsSource()
+    private let chains = InMemoryDataProviderRepository<ChainModel>()
+    private let settings = InMemorySettingsManager()
 
-    init(failingDeletes: Bool = false) {
-        failingStorage = FailingDeletesRepository(fails: failingDeletes)
-        subject = StackChainCaches(
-            settings: InMemorySettingsManager(),
+    /// Runs one sync of `stackChains` to its end, as a launch does.
+    func sync(_ stackChains: [HostChain]) async throws {
+        source.chainsToReturn = stackChains.map { chain in
+            StackChain(
+                hostChain: chain,
+                model: ChainMock.makeRemoteChain(id: chain.chainId, name: chain.role),
+                hasLooks: true
+            )
+        }
+        let eventCenter = MockEventCenter()
+        let service = ChainSyncService(
+            chainsSource: source,
+            chainConverter: ChainModelConverter(),
+            repository: AnyDataProviderRepository(chains),
             runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadata),
-            storageRepository: AnyDataProviderRepository(failingStorage)
+            storageRepository: AnyDataProviderRepository(failingStorage),
+            settings: settings,
+            eventCenter: eventCenter,
+            operationQueue: OperationManagerFacade.sharedDefaultQueue,
+            logger: MockLogger()
         )
+        service.syncUpChains()
+        let event = await eventCenter.waitForEvent { $0 is ChainSyncDidComplete || $0 is ChainSyncDidFail }
+        try #require(event is ChainSyncDidComplete)
     }
 
-    func drop(_ chains: [HostChain]) async throws {
-        try await subject.dropCaches(ofChainsIn: chains)
+    func savedChainIds() async throws -> [String] {
+        try await chains.fetchAllOperation(with: .init()).asyncExecute().map(\.chainId)
     }
 
     func seed(metadataFor chainIds: [String]) async throws {
@@ -110,12 +143,8 @@ private struct Fixture {
 private final class FailingDeletesRepository: DataProviderRepositoryProtocol, @unchecked Sendable {
     typealias Model = ChainStorageItem
 
-    var fails: Bool
+    var fails = false
     private let items = InMemoryDataProviderRepository<ChainStorageItem>()
-
-    init(fails: Bool) {
-        self.fails = fails
-    }
 
     func fetchOperation(
         by modelIdClosure: @escaping () throws -> String,
@@ -155,7 +184,7 @@ private final class FailingDeletesRepository: DataProviderRepositoryProtocol, @u
     }
 }
 
-private extension StackChainCachesTests {
+private extension ChainSyncServiceCachesTests {
     static func people(cacheKey: String) -> HostChain {
         chain(role: "People", chainId: "release-people", cacheKey: cacheKey)
     }

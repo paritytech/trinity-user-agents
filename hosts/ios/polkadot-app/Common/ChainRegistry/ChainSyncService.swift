@@ -5,6 +5,9 @@ import CommonService
 import ChainRegistry
 import EventCenter
 import StructuredConcurrency
+import SubstrateStorageSubscription
+@preconcurrency import Keystore_iOS
+import TrUAPIHost
 
 final class ChainSyncService: BaseSyncService {
     struct SyncModel {
@@ -17,8 +20,12 @@ final class ChainSyncService: BaseSyncService {
     private let chainsSource: StackChainsSourceProtocol
     private let chainConverter: ChainModelConversionProtocol
     private let repository: AnyDataProviderRepository<ChainModel>
+    private let runtimeMetadataRepository: AnyDataProviderRepository<RuntimeMetadataItem>
+    private let storageRepository: AnyDataProviderRepository<ChainStorageItem>
+    private let settings: SettingsManagerProtocol
     private let eventCenter: EventCenterProtocol
     private let operationQueue: OperationQueue
+    private var syncTask: Task<Void, Never>?
 
     // MARK: Initial methods
 
@@ -26,6 +33,9 @@ final class ChainSyncService: BaseSyncService {
         chainsSource: StackChainsSourceProtocol,
         chainConverter: ChainModelConversionProtocol,
         repository: AnyDataProviderRepository<ChainModel>,
+        runtimeMetadataRepository: AnyDataProviderRepository<RuntimeMetadataItem>,
+        storageRepository: AnyDataProviderRepository<ChainStorageItem>,
+        settings: SettingsManagerProtocol,
         eventCenter: EventCenterProtocol,
         operationQueue: OperationQueue,
         retryStrategy: ReconnectionStrategyProtocol = ExponentialReconnection(),
@@ -34,6 +44,9 @@ final class ChainSyncService: BaseSyncService {
         self.chainsSource = chainsSource
         self.chainConverter = chainConverter
         self.repository = repository
+        self.runtimeMetadataRepository = runtimeMetadataRepository
+        self.storageRepository = storageRepository
+        self.settings = settings
         self.eventCenter = eventCenter
         self.operationQueue = operationQueue
 
@@ -43,18 +56,27 @@ final class ChainSyncService: BaseSyncService {
     override func performSyncUp() {
         logger.debug("[ChainSync] Did start chains sync")
 
-        Task { [weak self] in
+        syncTask = Task { [weak self] in
             guard let self else { return }
 
             do {
                 let syncModel = try await fetchSyncModel()
                 let removedIds = syncModel.removed.map(\.chainId)
                 try await repository.saveOperation({ syncModel.newOrUpdated }, { removedIds }).asyncExecute()
+                try Task.checkCancellation()
                 complete(result: .success(syncModel))
             } catch {
+                // The sync that replaces a stopped one reports its own result.
+                guard !Task.isCancelled else { return }
+
                 complete(result: .failure(error))
             }
         }
+    }
+
+    override func stopSyncUp() {
+        syncTask?.cancel()
+        syncTask = nil
     }
 
     // MARK: Private methods
@@ -62,7 +84,8 @@ final class ChainSyncService: BaseSyncService {
     private func fetchSyncModel() async throws -> SyncModel {
         let localModels = try await repository.fetchAllOperation(with: .init()).asyncExecute()
         do {
-            let remoteModels = try await chainsSource.chains()
+            let stackChains = try chainsSource.chains()
+            let remoteModels = stackChains.map(\.model)
 
             logger.debug("[ChainSync] remote chains found \(remoteModels.count)")
 
@@ -72,11 +95,10 @@ final class ChainSyncService: BaseSyncService {
                 )
             }
 
-            let newOrUpdated = remoteModels.enumerated().compactMap { index, object in
-                chainConverter.update(
-                    localModel: localModels.first(where: { $0.chainId == object.chainId }),
-                    remoteModel: object,
-                    additionalAssets: [],
+            let newOrUpdated = stackChains.enumerated().compactMap { index, chain in
+                updatedModel(
+                    of: chain,
+                    localModel: localModels.first(where: { $0.chainId == chain.model.chainId }),
                     order: Int64(index)
                 )
             }
@@ -85,11 +107,46 @@ final class ChainSyncService: BaseSyncService {
             let chainsToRemove = localModels
                 .filter { !remoteIds.contains($0.chainId) }
 
+            // A failed drop keeps the local chains, which still match their caches.
+            try await dropStaleCaches(of: stackChains.map(\.hostChain))
+
             return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove)
         } catch {
+            try Task.checkCancellation()
+
             logger.error("[ChainSync] Keeping the local chains because the remote ones are unavailable: \(error)")
             return SyncModel(newOrUpdated: localModels, removed: [])
         }
+    }
+
+    /// The model to save for `chain`, or `nil` when `localModel` is up to date.
+    private func updatedModel(of chain: StackChain, localModel: ChainModel?, order: Int64) -> ChainModel? {
+        let updated = chainConverter.update(
+            localModel: localModel,
+            remoteModel: chain.model,
+            additionalAssets: [],
+            order: order
+        )
+        guard !chain.hasLooks, let localModel, let updated else {
+            return updated
+        }
+        let model = updated.keepingLooks(of: localModel)
+        return model != localModel ? model : nil
+    }
+
+    /// Drops the cached data of the chains `staleChainCaches` names, and stores the core's record only once the drops
+    /// succeed. The storage cache is keyed by a hash of chain id and storage key, so it is dropped whole.
+    private func dropStaleCaches(of chains: [HostChain]) async throws {
+        let stale = staleChainCaches(chains: chains, record: settings.string(for: .stackChainCacheKeys))
+        guard let record = stale.record else {
+            return
+        }
+
+        if !stale.chainIds.isEmpty {
+            try await runtimeMetadataRepository.saveOperation({ [] }, { stale.chainIds }).asyncExecute()
+            try await storageRepository.deleteAllOperation().asyncExecute()
+        }
+        settings.set(string: record, for: .stackChainCacheKeys)
     }
 
     private func complete(result: Result<SyncModel, Error>) {
@@ -138,5 +195,29 @@ extension ChainSyncService: ChainSyncServiceProtocol {
         let operation = repository.saveOperation({ [chain] }, { [] })
 
         operationQueue.addOperation(operation)
+    }
+}
+
+private extension ChainModel {
+    /// This chain with everything the stack does not give it, such as its name and assets, taken from `chain`.
+    func keepingLooks(of chain: ChainModel) -> ChainModel {
+        ChainModel(
+            chainId: chainId,
+            parentId: parentId,
+            name: chain.name,
+            assets: chain.assets,
+            nodes: nodes,
+            nodeSwitchStrategy: nodeSwitchStrategy,
+            addressPrefix: chain.addressPrefix,
+            explicitGenesisHash: explicitGenesisHash,
+            types: chain.types,
+            icon: chain.icon,
+            options: chain.options,
+            externalApis: externalApis,
+            explorers: chain.explorers,
+            order: order,
+            additional: chain.additional,
+            syncMode: syncMode
+        )
     }
 }
