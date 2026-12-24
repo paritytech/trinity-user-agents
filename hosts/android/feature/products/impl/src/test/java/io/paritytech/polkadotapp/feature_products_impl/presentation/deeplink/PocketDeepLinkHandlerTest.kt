@@ -22,17 +22,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ProductId
-import java.io.IOException
 
 class PocketDeepLinkHandlerTest {
     private val collectionLink = "polkadotapp://pocket"
     private val malformedLink = "polkadotapp://pocket/add"
     private val cardLink = "polkadotapp://pocket/add?product=game.paseo&card=loyalty"
 
-    // A fresh install with the People chain unreachable: no TLD is known yet.
+    // A build whose stack does not open has no TLD.
     private val tldProvider = mockk<DotNsTldProvider> {
         every { currentTldOrNull() } returns null
-        coEvery { getTld() } returns Result.failure(IOException("people chain unreachable"))
+        coEvery { getTld() } returns Result.failure(IllegalStateException("the bundled Trinity stack could not be opened"))
     }
 
     private fun handler(canParse: Boolean = true) = PocketDeepLinkHandler(

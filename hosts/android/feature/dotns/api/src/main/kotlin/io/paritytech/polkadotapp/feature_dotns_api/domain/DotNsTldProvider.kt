@@ -4,28 +4,24 @@ import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * The active network's dotNS TLD, successfully read once per process from the people chain's
- * network suffix. Failed reads are not cached.
- *
- * A chain that reports no usable suffix leaves the value unsettled, exactly as a transport failure
- * does - there is no substitute for a TLD the network did not report.
+ * The dotNS TLD of the Trinity stack the build bundles. The core refuses any copy of the stack
+ * that changes it, so it stays the same for as long as the build is installed, and it is the TLD
+ * the core runs. There is none only when the bundled stack could not be opened, a broken build.
  */
 interface DotNsTldProvider {
     /**
-     * The settled TLD, else the value persisted by a previous process, else `null`.
-     * A `null` answer kicks a background refresh; callers must treat it as
+     * The TLD, or `null` when the bundled stack could not be opened. Callers must treat `null` as
      * "not a dotNS decision", never substitute a guess for it.
      */
     fun currentTldOrNull(): DotNsTld?
 
-    /** Gets the settled TLD, allowing only one contract read at a time. Fails on transport errors. */
+    /** The TLD, failing when the bundled stack could not be opened. */
     suspend fun getTld(): Result<DotNsTld>
 }
 
 /**
- * Gets the settled TLD, retrying transport failures until one lands — never fails and never
- * guesses. For key-derivation paths, where a fallback guess would mint key material that belongs
- * to no network.
+ * Gets the TLD, waiting for as long as there is none. Never fails and never guesses. For
+ * key-derivation paths, where a fallback guess would mint key material that belongs to no network.
  */
 suspend fun DotNsTldProvider.getTldRetrying(): DotNsTld {
     while (true) {
