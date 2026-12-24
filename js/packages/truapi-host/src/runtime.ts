@@ -115,7 +115,7 @@ export interface StackImportPrompt {
   /**
    * The descriptor's `name`, whatever the stack calls itself. Control
    * characters, bidirectional overrides and zero width spaces are removed, and
-   * it is cut to 128 characters. Empty when nothing remains.
+   * it is cut to 128 characters. Empty when nothing visible remains.
    */
   name: string;
   /** The link carries no key, so whoever serves the descriptor decides it. */

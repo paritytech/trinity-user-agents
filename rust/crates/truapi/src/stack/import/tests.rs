@@ -90,8 +90,9 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 
 /// The name is whatever the descriptor's publisher wrote, and the host shows
 /// it beside its own words, so line breaks and bidirectional overrides drop
-/// out and a long name is cut. A name of zero width spaces reads as empty, so
-/// the host can show something in its place.
+/// out and a long name is cut. A name with nothing visible in it reads as
+/// empty, so the host can show something in its place. The joiners inside an
+/// emoji stay.
 #[test]
 fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 	let named = |name: String| {
@@ -105,13 +106,17 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 			named(" My\nStack\u{2028}\u{202e}kcats ".to_owned()),
 			named("n".repeat(200)),
 			named("\u{202e} \u{202e}".to_owned()),
-			named("\u{200b}\u{feff}".to_owned())
+			named("\u{200b}\u{feff}".to_owned()),
+			named("\u{2060}\u{200e} \u{200d}\u{3164}".to_owned()),
+			named("\u{1f468}\u{200d}\u{1f467} Devs".to_owned())
 		],
 		[
 			"MyStackkcats".to_owned(),
 			"n".repeat(MAX_PROMPT_NAME_CHARS),
 			String::new(),
-			String::new()
+			String::new(),
+			String::new(),
+			"\u{1f468}\u{200d}\u{1f467} Devs".to_owned()
 		]
 	);
 }

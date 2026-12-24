@@ -28,7 +28,7 @@ const MAX_PROMPT_NAME_CHARS: usize = 128;
 pub struct StackImportPrompt {
 	/// The descriptor's `name`, without control characters, line breaks,
 	/// bidirectional overrides or zero width spaces and cut to 128 characters.
-	/// Empty when nothing remains.
+	/// Empty when nothing visible remains.
 	pub name: String,
 	/// Whether the link carries no key, so whoever serves the descriptor
 	/// decides what it says.
