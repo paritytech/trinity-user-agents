@@ -138,17 +138,14 @@ pub enum ResponderExit {
 
 /// A refused pairing call on the signing host's responder side.
 ///
-/// The variants differ in what the host still owes the peer and its renewal
-/// target, which is why they are told apart here rather than by reading
-/// `reason`.
+/// Each variant says what the host still owes the peer and its renewal target.
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum PairingError {
 	/// The deeplink carries no pairing proposal.
 	///
-	/// Purely local: nothing was announced, no renewal target was tracked and
-	/// no peer is waiting, so there is nothing to undo and nobody to notify.
+	/// Nothing was announced or tracked, so there is nothing to undo.
 	#[error("{reason}")]
 	UndecodableDeeplink {
 		/// Human-readable rejection reason.
@@ -156,12 +153,11 @@ pub enum PairingError {
 	},
 	/// The handshake names a stack this host cannot pair on.
 	///
-	/// Nothing reached the peer, so nobody is owed a notice. A renewal target
-	/// the host tracked for the peer after [`PairingProposal::from_deeplink`]
-	/// is still tracked, and the host untracks it unless the device was already
-	/// paired. Call [`PairingProposal::answerable_on`] before tracking, or
-	/// `Stack::check_pairing_deeplink` on a native host, and a refusal leaves
-	/// nothing to undo.
+	/// Nothing reached the peer, so nobody is owed a notice. If the host
+	/// already tracked the peer's renewal target, it untracks it, unless the
+	/// device was already paired. To get this refusal before tracking, call
+	/// [`PairingProposal::answerable_on`], or `Stack::check_pairing_deeplink`
+	/// on a native host.
 	#[error(transparent)]
 	StackRefused {
 		/// Why, and which link the person opens on the pairing host when it

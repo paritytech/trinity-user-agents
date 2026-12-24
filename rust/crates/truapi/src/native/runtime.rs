@@ -777,17 +777,14 @@ impl NativeTrUApiHostRuntime {
 	/// Tell the pairing host behind `deeplink` that allowance allocation is
 	/// under way, so it leaves its QR screen while the allocation runs.
 	///
-	/// Answering at all needs this host's own statement-store allowance, so
-	/// register the `WalletSso` renewal target first. The peer's own device
-	/// statement account is the other target, read with
-	/// [`parse_pairing_deeplink`] and tracked before
-	/// [`Self::establish_pairing`] runs; the allocation this notice covers is
-	/// what that call waits on. The returned handle is owed a
-	/// [`Self::notify_pairing_failed`] if the pairing then fails: the peer has
-	/// dropped its QR and waits without a deadline of its own. No handle comes
-	/// back on [`PairingError::UndecodableDeeplink`] or
-	/// [`PairingError::StackRefused`], which are refused before anything
-	/// reaches the peer.
+	/// Register the `WalletSso` renewal target first, since the notice needs
+	/// this host's own statement-store allowance. [`Self::establish_pairing`]
+	/// names the other target and waits on the allocation.
+	///
+	/// If the pairing then fails, pass the returned handle to
+	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and waits
+	/// without a deadline of its own. [`PairingError::UndecodableDeeplink`] and
+	/// [`PairingError::StackRefused`] come before anything reaches the peer.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: String,
@@ -817,24 +814,16 @@ impl NativeTrUApiHostRuntime {
 	/// Answer a pairing host's handshake deeplink, without serving the session
 	/// it opens.
 	///
-	/// The answer is signed by this host's own SSO statement identity, so the
-	/// `WalletSso` renewal target has to be allocated for it to reach the
-	/// Statement Store at all. The peer's device statement account is the
-	/// other tracked target, since this host allocates the allowance the peer
-	/// authors its own session statements under; read it from the deeplink
-	/// with [`parse_pairing_deeplink`]. A pairing that fails after that leaves
-	/// the peer's target to untrack again, unless the device was already
-	/// paired and the target still carries a live pairing. That is what
-	/// [`PairingError::Rejected`] means here;
-	/// [`PairingError::UndecodableDeeplink`] never reached the peer and
-	/// leaves nothing tracked. [`PairingError::StackRefused`] also
-	/// comes before anything reaches the peer, but a target the host tracked
-	/// for it is still tracked.
+	/// Two renewal targets come first. This host's `WalletSso` target has to be
+	/// allocated, or the answer never reaches the Statement Store. The peer's
+	/// device statement account, which [`parse_pairing_deeplink`] reads, has to
+	/// be tracked, so the peer can write its own session statements. If the
+	/// pairing then fails, untrack that account unless the device was already
+	/// paired. [`PairingError`] says what else each failure leaves to do.
 	///
 	/// A device that pairs here is reported to
-	/// [`HostCallbacks::device_paired`]. Serving the session is
-	/// [`Self::resume_pairing`], which the host calls with the peer it
-	/// persisted.
+	/// [`HostCallbacks::device_paired`]. The host persists that peer and serves
+	/// the session with [`Self::resume_pairing`].
 	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), PairingError> {
 		self.runtime.establish_pairing(&deeplink).await
 	}

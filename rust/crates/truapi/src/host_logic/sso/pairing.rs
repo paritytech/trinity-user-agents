@@ -167,10 +167,9 @@ pub fn decode_pairing_deeplink(
 
 /// The custom handshake metadata key that names the pairing host's stack.
 ///
-/// Its value is the stack's id, [`trinity_stack::Pointer::stack_id`].
-/// [`VersionedHandshakeProposal::require_stack`] says when a signing host
-/// refuses it. The entry is a truapi extension that host-spec does not describe
-/// yet.
+/// Its value is the stack's id, [`trinity_stack::Pointer::stack_id`], which
+/// [`VersionedHandshakeProposal::require_stack`] checks. This is a truapi
+/// extension that host-spec does not describe yet.
 pub const STACK_METADATA_KEY: &str = "stack";
 
 /// Why a signing host refuses a handshake over the stack it names.
@@ -188,12 +187,11 @@ pub enum PairingStackRefusal {
 		 and scan its new code"
 	)]
 	OtherStack {
-		/// This host's stack's display name, as [`Stack::name`] gives it.
+		/// The name of this host's stack, from [`Stack::name`].
 		///
-		/// The message leaves it out, since it can be empty. That happens when
-		/// nothing visible in the descriptor's name is safe to show.
+		/// The error message leaves it out, since it can be empty.
 		name: String,
-		/// This host's stack's link.
+		/// The link of this host's stack.
 		link: String,
 	},
 	/// The handshake names a stack, and this host runs one with no link to

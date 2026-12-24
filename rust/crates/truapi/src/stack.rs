@@ -653,10 +653,9 @@ impl Stack {
 
 	/// The stack's display name, safe to show a person.
 	///
-	/// The descriptor's `name`, or the stack's id for a stack built from genesis
-	/// hashes, as with [`Self::new`]. Control characters, line breaks,
-	/// bidirectional overrides, zero width spaces and tag characters are left
-	/// out, and the name is cut to 128 characters. Empty when nothing visible
+	/// The descriptor's `name`, or the stack's id for a stack built from
+	/// genesis hashes, as with [`Self::new`]. It is cleaned and cut as
+	/// [`StackImportPrompt::name`] says, and empty when nothing visible
 	/// remains.
 	pub fn name(&self) -> &str {
 		&self.name
@@ -841,10 +840,8 @@ pub fn checks(stack: &Stack) -> Option<&StackChecks> {
 /// Longest stack name a host shows; the rest is dropped.
 const MAX_DISPLAY_NAME_CHARS: usize = 128;
 
-/// `name`, which a stack's publisher chose, as a host shows it to a person.
-///
-/// Empty when nothing visible remains once what is unsafe to render is left
-/// out.
+/// `name` as a host shows it to a person: safe to render, and empty when
+/// nothing visible remains.
 fn display_name(name: &str) -> String {
 	display_text::sanitize_for_display(name, MAX_DISPLAY_NAME_CHARS).unwrap_or_default()
 }
