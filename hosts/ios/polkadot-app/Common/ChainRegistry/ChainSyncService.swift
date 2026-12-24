@@ -5,7 +5,6 @@ import CommonService
 import ChainRegistry
 import EventCenter
 import StructuredConcurrency
-import SubstrateStorageSubscription
 @preconcurrency import Keystore_iOS
 import TrUAPIHost
 
@@ -22,8 +21,7 @@ final class ChainSyncService: BaseSyncService {
     private let chainsSource: StackChainsSourceProtocol
     private let chainConverter: ChainModelConversionProtocol
     private let repository: AnyDataProviderRepository<ChainModel>
-    private let runtimeMetadataRepository: AnyDataProviderRepository<RuntimeMetadataItem>
-    private let storageRepository: AnyDataProviderRepository<ChainStorageItem>
+    private let runtimeSyncService: RuntimeSyncServiceProtocol
     private let settings: SettingsManagerProtocol
     private let eventCenter: EventCenterProtocol
     private let operationQueue: OperationQueue
@@ -36,8 +34,7 @@ final class ChainSyncService: BaseSyncService {
         chainsSource: StackChainsSourceProtocol,
         chainConverter: ChainModelConversionProtocol,
         repository: AnyDataProviderRepository<ChainModel>,
-        runtimeMetadataRepository: AnyDataProviderRepository<RuntimeMetadataItem>,
-        storageRepository: AnyDataProviderRepository<ChainStorageItem>,
+        runtimeSyncService: RuntimeSyncServiceProtocol,
         settings: SettingsManagerProtocol,
         eventCenter: EventCenterProtocol,
         operationQueue: OperationQueue,
@@ -47,8 +44,7 @@ final class ChainSyncService: BaseSyncService {
         self.chainsSource = chainsSource
         self.chainConverter = chainConverter
         self.repository = repository
-        self.runtimeMetadataRepository = runtimeMetadataRepository
-        self.storageRepository = storageRepository
+        self.runtimeSyncService = runtimeSyncService
         self.settings = settings
         self.eventCenter = eventCenter
         self.operationQueue = operationQueue
@@ -130,13 +126,12 @@ final class ChainSyncService: BaseSyncService {
         }
     }
 
-    /// Drops the cached data of the chains `staleChainCaches` names, and returns the core's new record, if it changed.
-    /// The storage cache is keyed by a hash of chain id and storage key, so it is dropped whole.
+    /// Drops the runtime metadata of the chains `staleChainCaches` names, and returns the core's new record, if it
+    /// changed.
     private func dropStaleCaches(of chains: [HostChain]) async throws -> String? {
         let stale = staleChainCaches(chains: chains, record: settings.string(for: .stackChainCacheKeys))
         if !stale.roles.isEmpty {
-            try await runtimeMetadataRepository.saveOperation({ [] }, { stale.roles }).asyncExecute()
-            try await storageRepository.deleteAllOperation().asyncExecute()
+            try await runtimeSyncService.removeMetadata(for: stale.roles)
         }
         return stale.record
     }
