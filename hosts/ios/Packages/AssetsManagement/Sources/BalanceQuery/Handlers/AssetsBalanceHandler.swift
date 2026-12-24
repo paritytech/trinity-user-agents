@@ -53,7 +53,7 @@ private extension AssetsBalanceHandler {
         runtimeProvider: RuntimeCodingServiceProtocol
     ) async throws -> AssetsPallet.Account? {
         let codingFactory = try await runtimeProvider.fetchCoderFactoryOperation().asyncExecute()
-        let path = AssetsPallet.accountPath(from: nil)
+        let path = AssetsPallet.accountPath(from: AssetsPallet.name)
 
         let encodingOperation = DoubleMapKeyEncodingOperation<String, BytesCodable>(
             path: path,
@@ -85,7 +85,7 @@ private extension AssetsBalanceHandler {
         runtimeProvider: RuntimeCodingServiceProtocol
     ) async throws -> AssetsPallet.Details? {
         let codingFactory = try await runtimeProvider.fetchCoderFactoryOperation().asyncExecute()
-        let path = AssetsPallet.detailsPath(from: nil)
+        let path = AssetsPallet.detailsPath(from: AssetsPallet.name)
 
         let encodingOperation = MapKeyEncodingOperation<String>(
             path: path,
