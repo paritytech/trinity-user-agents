@@ -433,7 +433,6 @@ print("0x" + hashlib.blake2b(raw, digest_size=32).hexdigest())
 
 # Paseo Next v2 (the network dotli production runs on).
 refresh_spec "paseo.json"                     true  "https://paseo-rpc.n.dwellir.com" \
-                                                    "https://rpc.interweb-it.com/paseo" \
                                                     "https://rpc-paseo.stakeworld.io" || true
 refresh_spec "paseo-next-v2-asset-hub.json"   false "https://paseo-asset-hub-next-rpc.polkadot.io" || true
 refresh_spec "paseo-next-v2-bulletin.json"    false "https://paseo-bulletin-next-rpc.polkadot.io" || true
