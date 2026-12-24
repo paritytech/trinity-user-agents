@@ -78,13 +78,18 @@ enum ChainRegistryFactory {
         let chainProvider = createChainProvider(from: repositoryFacade, chainRepository: chainRepository)
 
         let chainSyncService = ChainSyncService(
-            chainsSource: createStackChainsSource(
-                from: repositoryFacade,
-                settings: settings,
-                runtimeMetadataRepository: runtimeMetadataRepository
+            chainsSource: StackChainsSource(
+                remoteConfig: FirebaseFacade.shared,
+                launchServices: { TrUAPIBundledStack.openedServices?.services },
+                chainFacts: { try $0.chainFacts(databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory()) },
+                logger: Logger.shared
             ),
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
+            runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),
+            storageRepository: OnChainStorageRepositoryFactory(storageFacade: repositoryFacade)
+                .createChainStorageItemRepository(),
+            settings: settings,
             eventCenter: EventCenter.shared,
             operationQueue: OperationManagerFacade.runtimeSyncQueue,
             logger: Logger.shared
@@ -103,26 +108,6 @@ enum ChainRegistryFactory {
             commonTypesSyncService: nil,
             chainProvider: chainProvider,
             specVersionSubscriptionFactory: specVersionSubscriptionFactory,
-            logger: Logger.shared
-        )
-    }
-
-    private static func createStackChainsSource(
-        from repositoryFacade: StorageFacadeProtocol,
-        settings: SettingsManagerProtocol,
-        runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem>
-    ) -> StackChainsSourceProtocol {
-        let chainCaches = StackChainCaches(
-            settings: settings,
-            runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),
-            storageRepository: OnChainStorageRepositoryFactory(storageFacade: repositoryFacade)
-                .createChainStorageItemRepository()
-        )
-        return StackChainsSource(
-            remoteConfig: FirebaseFacade.shared,
-            launchServices: { TrUAPIBundledStack.openedServices?.services },
-            chainFacts: { try $0.chainFacts(databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory()) },
-            chainCaches: chainCaches,
             logger: Logger.shared
         )
     }
