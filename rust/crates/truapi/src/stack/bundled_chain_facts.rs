@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use subxt::utils::H256;
 
 use truapi_provider::{ChainSource, EmbeddedChainProvider};
+use url::Url;
 
 use super::{
 	HostChain, StackServices,
@@ -157,7 +158,7 @@ impl BundledChainFacts {
 			let first_node: usize = rand::random();
 			let connect = |chain: &HostChain, attempt| {
 				let node = &chain.rpc[first_node.wrapping_add(attempt) % chain.rpc.len()];
-				let node = node.parse().expect("a descriptor's URLs parse; qed");
+				let node: Url = node.parse().expect("a descriptor's URLs parse; qed");
 				let provider = EmbeddedChainProvider::builder()
 					.chain(chain.genesis_hash, ChainSource::rpc_node(node))
 					.build();
@@ -186,7 +187,7 @@ impl BundledChainFacts {
 			let (read, asset) = time::within(limit, read).await.ok_or_else(timed_out)??;
 			Ok::<_, ChainFactsReadError>(((chain.role.clone(), read), asset))
 		});
-		let (chains, assets): (_, Vec<_>) =
+		let (chains, assets): (BTreeMap<String, BundledChain>, Vec<_>) =
 			futures::future::try_join_all(reads).await?.into_iter().unzip();
 		Ok(Self { stack: stack_id, chains, payment_asset: assets.into_iter().flatten().next() })
 	}
@@ -279,7 +280,7 @@ const STORE_FACTS: &str = r#"
 ///
 /// Reads over what `connect` gives for each attempt. A node that still syncs
 /// lacks an asset the others have, so a permanent failure holds only once every
-/// node gave one.
+/// node gave one in turn.
 async fn read_with_retries(
 	chain: &HostChain,
 	issued: Option<&IssuedPaymentAsset>,
@@ -287,6 +288,7 @@ async fn read_with_retries(
 ) -> Result<(BundledChain, Option<BundledPaymentAsset>), ChainFactsReadError> {
 	let issued = issued.filter(|issued| issued.asset().issuer_chain_id == chain.chain_id);
 	let mut attempt = 0;
+	let mut permanent_in_a_row = 0;
 	let mut passing_failure = None;
 	loop {
 		let runtime = connect(chain, attempt).checking_genesis(Arc::new(NobodyToTell));
@@ -308,17 +310,18 @@ async fn read_with_retries(
 		};
 		attempt += 1;
 		let nodes = chain.rpc.len();
-		let attempts = if error.is_permanent() { nodes } else { nodes.max(MIN_ATTEMPTS) };
-		if attempt >= attempts {
-			return Err(if error.is_permanent() {
-				passing_failure.unwrap_or(error)
-			} else {
-				error
-			});
-		}
-		tracing::warn!("reading a chain of the stack again: {error}");
-		if !error.is_permanent() {
+		tracing::warn!("a chain of the stack was not read: {error}");
+		if error.is_permanent() {
+			permanent_in_a_row += 1;
+			if permanent_in_a_row == nodes {
+				return Err(error);
+			}
+		} else {
+			permanent_in_a_row = 0;
 			passing_failure = Some(error);
+		}
+		if let Some(error) = passing_failure.take_if(|_| attempt >= nodes.max(MIN_ATTEMPTS)) {
+			return Err(error);
 		}
 	}
 }

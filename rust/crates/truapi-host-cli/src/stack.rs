@@ -280,8 +280,7 @@ async fn write_chain_facts(path: &Path, out: &Path) -> Result<()> {
 	let spawner = Spawner::new(Handle::current());
 	let facts = BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner)
 		.await
-		.map_err(anyhow::Error::from)
-		.map_err(|error| anyhow!("{error:#}, so {} is unchanged", out.display()))?;
+		.map_err(|error| anyhow!("{error}, so {} is unchanged", out.display()))?;
 	file_access::write_atomically(out, facts.to_file().as_bytes(), FileAccess::Shared)?;
 	println!("wrote {}, {chains} chains", out.display());
 	Ok(())

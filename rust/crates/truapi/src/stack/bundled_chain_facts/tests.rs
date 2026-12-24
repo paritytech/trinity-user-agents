@@ -209,14 +209,14 @@ fn an_asset_is_missing_only_when_every_node_lacks_it() {
 		let error = json!({ "code": -32000, "message": "down" });
 		vec![json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()]
 	}));
-	let read_missing = |down_at: Option<usize>| {
+	let read_missing = |is_down_at: fn(usize) -> bool| {
 		let mut services = with_node_count(2);
 		services.payment_asset.as_mut().expect("nightly pays in pUSD").id += 1;
 		let attempts = Mutex::new(0);
 		let connect = |chain: &HostChain, attempt| {
 			let is_asset_hub = chain.role == "AssetHub";
 			*attempts.lock().unwrap() += usize::from(is_asset_hub);
-			let is_down = is_asset_hub && down_at == Some(attempt);
+			let is_down = is_asset_hub && is_down_at(attempt);
 			let node = if is_down { asset_hub_down.clone() } else { up.clone() };
 			ChainRuntime::new(node, Spawner::for_test())
 		};
@@ -230,7 +230,12 @@ fn an_asset_is_missing_only_when_every_node_lacks_it() {
 		(is_permanent, attempts.into_inner().unwrap())
 	};
 
-	assert_eq!([None, Some(0)].map(read_missing), [(true, 2), (false, 2)]);
+	let outcomes = [
+		read_missing(|_| false),
+		read_missing(|attempt| attempt == 0),
+		read_missing(|attempt| attempt % 2 == 0),
+	];
+	assert_eq!(outcomes, [(true, 2), (true, 3), (false, 3)]);
 }
 
 /// What the refresh job writes is what a build parses. The file names the
