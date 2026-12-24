@@ -35,14 +35,17 @@ private extension NetworksIndicatorView {
         Circle()
             .inset(by: Self.lineWidth / 2)
             .trim(from: Self.halfGapDegrees / 360, to: 1 - Self.halfGapDegrees / 360)
-            .stroke(Color.fgPrimary.opacity(0.2), style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+            .stroke(
+                Color.monochrome(.fgPrimary).opacity(0.2),
+                style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round)
+            )
             .rotationEffect(.degrees(90))
     }
 
     var dots: some View {
         ForEach(Array(summary.networks.enumerated()), id: \.element.id) { index, network in
             Circle()
-                .fill(network.condition.color(fine: .fgPrimary))
+                .fill(network.condition.color(fine: .monochrome(.fgPrimary)))
                 .frame(width: Self.lineWidth, height: Self.lineWidth)
                 .offset(y: (Self.diameter - Self.lineWidth) / 2)
                 .rotationEffect(.degrees(dotDegrees(at: index)))
@@ -91,7 +94,7 @@ private extension NetworksIndicatorView {
         Image(network.icon.imageResource)
             .resizable()
             .scaledToFit()
-            .foregroundStyle(network.condition.color(fine: .fgPrimary))
+            .foregroundStyle(network.condition.color(fine: .monochrome(.fgPrimary)))
             .frame(width: Self.iconDiameter, height: Self.iconDiameter)
     }
 
@@ -109,10 +112,10 @@ private extension NetworksIndicatorView {
             EmptyView()
         case .slow:
             exclamationMark
-                .foregroundStyle(condition.color(fine: .fgPrimary))
+                .foregroundStyle(condition.color(fine: .monochrome(.fgPrimary)))
         case .offline:
             cross
-                .foregroundStyle(condition.color(fine: .fgPrimary))
+                .foregroundStyle(condition.color(fine: .monochrome(.fgPrimary)))
         case .connecting:
             SignalBarsView(condition: condition, width: Self.signalBarsWidth)
         }

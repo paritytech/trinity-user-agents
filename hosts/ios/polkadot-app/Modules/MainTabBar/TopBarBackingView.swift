@@ -1,10 +1,17 @@
+import PolkadotUI
 import SnapKit
 import UIKit
 import WebKit
 
-/// Holds the Top bar and draws under it the top scroll edge effect of the bound scroll view on iOS 26 and
-/// later, or a wash in the host theme where the system effect does not follow the theme.
+/// Holds the Top bar. It is clear, so the content shows between the bar's controls. Only the system status bar has a
+/// tint behind it: the top scroll edge effect of the bound scroll view on iOS 26 and later, or a wash in the host
+/// theme before that.
 final class TopBarBackingView: UIView {
+    /// How far the tint reaches into the bar.
+    private static let tintReach: CGFloat = 20
+
+    /// The edge effect grows to cover all that is in the view of its interaction, so the bar stays out of this one.
+    private let statusBarTint = UIView()
     private var scrollEdgeInteraction: UIInteraction?
     private let themeWash = TopBarThemeWashView()
     private var pageSampler: TopBarPageSampler?
@@ -12,7 +19,14 @@ final class TopBarBackingView: UIView {
     init() {
         super.init(frame: .zero)
 
-        addSubview(themeWash)
+        statusBarTint.isUserInteractionEnabled = false
+        addSubview(statusBarTint)
+        statusBarTint.snp.makeConstraints { make in
+            make.leading.trailing.top.equalToSuperview()
+            make.bottom.equalToSuperview().inset(TopBarView.safeAreaHeight - Self.tintReach)
+        }
+
+        statusBarTint.addSubview(themeWash)
         themeWash.snp.makeConstraints { make in
             make.leading.trailing.top.equalToSuperview()
             make.bottom.equalToSuperview().offset(TopBarThemeWashView.overhang)
@@ -22,7 +36,7 @@ final class TopBarBackingView: UIView {
         if #available(iOS 26.0, *) {
             let interaction = UIScrollEdgeElementContainerInteraction()
             interaction.edge = .top
-            addInteraction(interaction)
+            statusBarTint.addInteraction(interaction)
             scrollEdgeInteraction = interaction
         }
     }
@@ -62,12 +76,17 @@ final class TopBarBackingView: UIView {
 }
 
 private extension TopBarBackingView {
+    /// The gap between the two keeps a page whose colour sits near the middle from flipping the bar back and forth.
+    static let darkPageLuminance: CGFloat = 0.4
+    static let lightPageLuminance: CGFloat = 0.6
+
     /// Follows the colour of the page under the bar. The web view takes it as its background, which iOS 27 tints the
-    /// edge effect with.
+    /// edge effect with, and the bar's controls take its light or dark style.
     func followPageColor(of webView: WKWebView?) {
         pageSampler?.stop()
         pageSampler = nil
         guard let webView else {
+            overrideUserInterfaceStyle = .unspecified
             return
         }
 
@@ -86,6 +105,13 @@ private extension TopBarBackingView {
         if !isCurrentColor {
             webView.backgroundColor = pageColor
         }
+
+        let luminance = pageColor.luminance
+        if luminance < Self.darkPageLuminance {
+            overrideUserInterfaceStyle = .dark
+        } else if luminance > Self.lightPageLuminance {
+            overrideUserInterfaceStyle = .light
+        }
     }
 
     /// Before iOS 26 there is no edge effect, so the wash is all the bar has. From iOS 26 the edge effect tints
@@ -100,6 +126,11 @@ private extension TopBarBackingView {
 }
 
 private extension UIColor {
+    var luminance: CGFloat {
+        let (red, green, blue) = rgb
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
+
     func isClose(to other: UIColor) -> Bool {
         let (red, green, blue) = rgb
         let (otherRed, otherGreen, otherBlue) = other.rgb

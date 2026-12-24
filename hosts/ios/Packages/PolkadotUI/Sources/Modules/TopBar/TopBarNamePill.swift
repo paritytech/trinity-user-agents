@@ -8,7 +8,7 @@ final class TopBarNamePill: TopBarButton {
     private let nameLabel: Label = {
         let label = Label()
         label.typography = .titleMedium
-        label.textColor = .fgPrimary
+        label.textColor = .monochrome(.fgPrimary)
         label.lineBreakMode = .byTruncatingTail
         return label
     }()
@@ -104,11 +104,11 @@ private extension TopBarNamePill {
     }
 
     func setupLogo(_ logo: UIImage) {
-        logoView.backgroundColor = .fgPrimary.withAlphaComponent(Constants.logoCircleOpacity)
+        logoView.backgroundColor = .monochrome(.fgPrimary).withAlphaComponent(Constants.logoCircleOpacity)
         logoView.layer.cornerRadius = avatarView.proposedDimension / 2
 
         let glyphView = UIImageView(image: logo.withRenderingMode(.alwaysTemplate))
-        glyphView.tintColor = .fgPrimary
+        glyphView.tintColor = .monochrome(.fgPrimary)
         glyphView.contentMode = .scaleAspectFit
         logoView.addSubview(glyphView)
         glyphView.snp.makeConstraints { make in
@@ -130,7 +130,7 @@ private extension TopBarNamePill {
         contentStackView.spacing = Constants.imageSpacing
         contentStackView.isUserInteractionEnabled = false
 
-        addSubview(contentStackView)
+        glassView.contentView.addSubview(contentStackView)
         contentStackView.snp.makeConstraints { make in
             contentLeading = make.leading.equalToSuperview().offset(Constants.horizontalPadding).constraint
             make.trailing.equalToSuperview().offset(-Constants.horizontalPadding)
@@ -179,9 +179,9 @@ private extension TopBarNamePill {
         let outgoing = changingView.snapshotView(afterScreenUpdates: false)
         outgoingContentView = outgoing
         if let outgoing {
-            outgoing.frame = changingView.convert(changingView.bounds, to: self)
+            outgoing.frame = changingView.convert(changingView.bounds, to: glassView.contentView)
             outgoing.isUserInteractionEnabled = false
-            addSubview(outgoing)
+            glassView.contentView.addSubview(outgoing)
         }
 
         showContent(of: item)

@@ -35,9 +35,9 @@ private extension TopBarCircleButton {
             make.width.equalTo(Self.height)
         }
 
-        glyphView.tintColor = .fgPrimary
+        glyphView.tintColor = .monochrome(.fgPrimary)
         glyphView.contentMode = .scaleAspectFit
-        addSubview(glyphView)
+        glassView.contentView.addSubview(glyphView)
         glyphView.snp.makeConstraints { make in
             make.center.equalToSuperview()
             make.size.equalTo(size)

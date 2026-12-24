@@ -1,36 +1,31 @@
-import Observation
-import SwiftUI
 import UIKit
 
-/// The Docklet's glass in a capsule that fills the view, behind the content of a Top bar control.
+internal import SnapKit
+
+/// The system's regular glass in a capsule that fills the view, with the content of a Top bar control on it. It has no
+/// colour of the theme, and is light or dark with its context. The content uses `monochrome` colours to match. Before
+/// iOS 26 it is a thin blur.
 final class TopBarGlassView: UIView {
-    var isPressed: Bool {
-        get { model.isPressed }
-        set { model.isPressed = newValue }
+    /// Holds the content. It keeps its size when a press swells the glass.
+    let contentView = UIView()
+
+    var isPressed = false {
+        didSet { animatePress(from: oldValue, to: isPressed) }
     }
 
     /// Keeps the glass bright without the swell of a press, such as while the control's menu is open.
-    var isLit: Bool {
-        get { model.isLit }
-        set { model.isLit = newValue }
+    var isLit = false {
+        didSet { animatePress(from: oldValue, to: isLit) }
     }
 
-    private let model: TopBarGlassModel
-    private let hostingController: UIHostingController<TopBarGlass>
-    private var resizeAnimation: Animation?
+    private let effectView = UIVisualEffectView(effect: TopBarGlassView.makeEffect())
+    private let lightView = UIView()
+    private var resizeDuration: TimeInterval = 0
 
     override init(frame: CGRect) {
-        let model = TopBarGlassModel()
-        self.model = model
-        hostingController = UIHostingController(rootView: TopBarGlass(model: model))
-        // A screen may count the bar into its own top safe area, which would push the glass out of place.
-        hostingController.safeAreaRegions = []
-
         super.init(frame: frame)
-
         isUserInteractionEnabled = false
-        hostingController.view.backgroundColor = .clear
-        addSubview(hostingController.view)
+        setupLayout()
     }
 
     @available(*, unavailable)
@@ -38,69 +33,77 @@ final class TopBarGlassView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// SwiftUI draws at a new view size at once, even inside a UIKit animation, so the model carries the size and
-    /// SwiftUI animates it.
     override func layoutSubviews() {
         super.layoutSubviews()
 
-        UIView.performWithoutAnimation {
-            hostingController.view.frame = bounds
-        }
-        guard model.size != bounds.size else {
+        guard resizeDuration > 0 else {
+            UIView.performWithoutAnimation(placeEffect)
             return
         }
-        withAnimation(resizeAnimation) {
-            model.size = bounds.size
-        }
+        UIView.animate(withDuration: resizeDuration, animations: placeEffect)
     }
 
     /// Animates the glass to the size that `layout` gives the view.
     func animateResize(over duration: TimeInterval, layout: () -> Void) {
-        resizeAnimation = .easeInOut(duration: duration)
+        resizeDuration = duration
         layout()
-        resizeAnimation = nil
+        resizeDuration = 0
     }
 }
 
-@Observable
-private final class TopBarGlassModel {
-    var size = CGSize.zero
-    var isPressed = false
-    var isLit = false
-}
-
-private struct TopBarGlass: View {
-    let model: TopBarGlassModel
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Color.clear
-            .overlay(alignment: .topLeading) { glass }
-    }
-}
-
-private extension TopBarGlass {
-    static let capsule = Capsule(style: .continuous)
+private extension TopBarGlassView {
     static let swell: CGFloat = 3
-    static let litOpacity: Double = 0.12
-    static let pressCurve: Animation = .timingCurve(0.3, 1.25, 0.5, 1, duration: 0.34)
+    static let litOpacity: CGFloat = 0.12
+    static let pressDuration: TimeInterval = 0.34
 
-    var isBright: Bool { model.isPressed || model.isLit }
+    static func makeEffect() -> UIVisualEffect {
+        if #available(iOS 26, *) {
+            UIGlassEffect(style: .regular)
+        } else {
+            UIBlurEffect(style: .systemThinMaterial)
+        }
+    }
 
-    var outset: CGFloat { model.isPressed && !reduceMotion ? Self.swell : 0 }
+    func setupLayout() {
+        if #available(iOS 26, *) {
+            effectView.cornerConfiguration = .capsule()
+        } else {
+            effectView.clipsToBounds = true
+        }
+        addSubview(effectView)
 
-    var glass: some View {
-        DSDockletGlass(shape: Self.capsule)
-            .overlay { Color.white.opacity(isBright ? Self.litOpacity : 0) }
-            .clipShape(Self.capsule)
-            .overlay {
-                Self.capsule
-                    .strokeBorder(DSTabBarStyle.Palette.strokeGlass, lineWidth: DSTabBarStyle.strokeWidth)
-            }
-            .frame(width: model.size.width + 2 * outset, height: model.size.height + 2 * outset)
-            .padding(-outset)
-            .animation(Self.pressCurve, value: model.isPressed)
-            .animation(Self.pressCurve, value: model.isLit)
+        lightView.backgroundColor = .white
+        lightView.alpha = 0
+        effectView.contentView.addSubview(lightView)
+
+        effectView.contentView.addSubview(contentView)
+        contentView.snp.makeConstraints { make in
+            make.edges.equalTo(self)
+        }
+    }
+
+    func placeEffect() {
+        let outset = isPressed && !UIAccessibility.isReduceMotionEnabled ? Self.swell : 0
+        effectView.frame = bounds.insetBy(dx: -outset, dy: -outset)
+        lightView.frame = effectView.bounds
+        lightView.layer.cornerRadius = lightView.bounds.height / 2
+        if #unavailable(iOS 26) {
+            effectView.layer.cornerRadius = effectView.bounds.height / 2
+        }
+        effectView.layoutIfNeeded()
+    }
+
+    func animatePress(from oldValue: Bool, to newValue: Bool) {
+        guard oldValue != newValue else {
+            return
+        }
+        UIViewPropertyAnimator(
+            duration: Self.pressDuration,
+            controlPoint1: CGPoint(x: 0.3, y: 1.25),
+            controlPoint2: CGPoint(x: 0.5, y: 1)
+        ) { [self] in
+            lightView.alpha = isPressed || isLit ? Self.litOpacity : 0
+            placeEffect()
+        }.startAnimation()
     }
 }

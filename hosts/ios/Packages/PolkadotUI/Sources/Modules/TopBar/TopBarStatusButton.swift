@@ -49,7 +49,7 @@ private extension TopBarStatusButton {
         }
         indicatorView.backgroundColor = .clear
         indicatorView.isUserInteractionEnabled = false
-        addSubview(indicatorView)
+        glassView.contentView.addSubview(indicatorView)
         indicatorView.snp.makeConstraints { make in
             make.center.equalToSuperview()
             make.size.equalTo(NetworksIndicatorView.diameter)

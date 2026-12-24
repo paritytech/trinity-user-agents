@@ -16,7 +16,7 @@ The bottom tab bar is SwiftUI inside a thin UIKit shell. SwiftUI draws the bar r
 ```
 MainTabBarViewController            container, Top bar, widget and inset layout, SPAHosting
 ├── TabBarContainer                 mounts one tab or one SPA
-├── TopBarBackingView               scroll edge effect behind the Top bar
+├── TopBarBackingView               scroll edge effect behind the status bar
 │   └── TopBarView                  Status button as the trailing accessory
 │       └── TopBarContentView       Back, name pill and buttons of one item
 └── TabBarBottomChromeController    bar, panels, fold, outside tap, bar items
@@ -416,7 +416,7 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 
 The left-edge swipe works on these screens although the system navigation bar is hidden, because `AppNavigationController` clears the delegate of `interactivePopGestureRecognizer`. UIKit's delegate refuses the swipe while the bar is hidden. It still refuses the iOS 26 swipe that starts anywhere on the content (`interactiveContentPopGestureRecognizer`).
 
-**Glass.** Every control is a `TopBarButton` on `TopBarGlassView`, which draws the Docklet's glass in a capsule. A press swells the glass by 3 pt and brightens it. With Reduce Motion it only brightens. The size animates in SwiftUI, because a hosted view draws at a new UIKit size at once.
+**Glass.** Every control is a `TopBarButton` on `TopBarGlassView`, which draws the system's regular glass in a capsule, without a colour of the theme. The glass is light or dark with its context, and the content on it uses `monochrome` colours to match. Before iOS 26 it is a thin system blur. A press swells the glass by 3 pt and brightens it. With Reduce Motion it only brightens.
 
 **Touches.** Only a control takes a touch. Every other touch reaches the content under the bar.
 
@@ -424,7 +424,7 @@ The left-edge swipe works on these screens although the system navigation bar is
 
 **Networks popover.** A tap on the Status button goes through the presenter to the wireframe, which gets `showNetworks(_:from:)` from `NetworksPopoverPresentable`. The container and the Presented product both use it, and each gives its own button as `StatusButtonOwning`. It is a system popover on iPhone too, with the size of its content, and it scrolls when the content does not fit. The presenter writes each update into a `ConnectionStatusSheetViewModel`, so an open popover stays current. The button stays lit while the popover is on screen.
 
-**Background.** `TopBarBackingView` holds the bar and draws the scroll edge effect behind it, or a wash in the host theme before iOS 26. Over a product page on iOS 26 and later it samples the page's colour. The web view takes that colour as its background. The controls do not follow the page, because their glass has a fill in the host theme.
+**Background.** `TopBarBackingView` holds the bar and is clear, so content shows between the controls. The scroll edge effect, or a wash in the host theme before iOS 26, tints the system status bar and the first 20 pt of the bar. The effect grows to cover everything in the view of its interaction, so it has a view of its own without the bar in it. Over a product page on iOS 26 and later it samples the page's colour. The web view takes that colour as its background. The bar turns light or dark with that colour, and elsewhere it follows the theme.
 
 **Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
 
