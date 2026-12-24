@@ -92,7 +92,7 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 /// it beside its own words, so line breaks and bidirectional overrides drop
 /// out and a long name is cut. A name with nothing visible in it reads as
 /// empty, so the host can show something in its place. Invisible characters and
-/// spaces in front of a name cannot pass it off as empty or push it aside. The
+/// spaces around a name cannot pass it off as empty or push it aside. The
 /// joiners inside an emoji stay, and so does the selector after one.
 #[test]
 fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
@@ -109,7 +109,7 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 			named("\u{202e} \u{202e}".to_owned()),
 			named("\u{200b}\u{feff}".to_owned()),
 			named("\u{2060}\u{200e} \u{200d}\u{3164}".to_owned()),
-			named("\u{202e} Padded".to_owned()),
+			named("\u{202e} Padded \u{202e}".to_owned()),
 			named(format!("\u{200d}{}Hidden", " ".repeat(MAX_PROMPT_NAME_CHARS))),
 			named("\u{1f468}\u{200d}\u{1f467} Devs".to_owned()),
 			named("Love \u{2764}\u{fe0f}".to_owned())
