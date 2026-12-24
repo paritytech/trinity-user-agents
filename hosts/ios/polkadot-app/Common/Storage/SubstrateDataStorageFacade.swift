@@ -18,7 +18,7 @@ class SubstrateDataStorageFacade: StorageFacadeProtocol {
 
     let databaseService: CoreDataServiceProtocol
 
-    init(stack: StackStorage = .current) {
+    private init() {
         let databaseName = SubstrateStorageParams.databaseName
         let modelName = SubstrateStorageParams.modelVersion.rawValue
         let bundle = Bundle.main
@@ -38,7 +38,7 @@ class SubstrateDataStorageFacade: StorageFacadeProtocol {
         let modelURL = omoURL ?? momURL
 
         let persistentSettings = CoreDataPersistentSettings(
-            databaseDirectory: stack.coreDataDirectory,
+            databaseDirectory: SubstrateStorageParams.sharedStorageDirectoryURL,
             databaseName: databaseName,
             incompatibleModelStrategy: .ignore
         )

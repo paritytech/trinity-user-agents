@@ -44,7 +44,7 @@
             clearAllNotifications()
             deleteCloudBackup()
             deleteCoreDataDatabases()
-            await eraseOtherStacks()
+            await eraseStackData()
             await clearSDKCaches()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.
             await initializer.refetchConfig()
@@ -110,17 +110,10 @@
             StackStorage.current.publishAsRunning()
         }
 
-        /// The running stack's directory stays, because the core still has its database open there.
-        @MainActor
-        func eraseOtherStacks() async {
-            for error in StackDataEraser().eraseFiles(except: .current) {
-                logger.error("Failed to delete another stack's files: \(error)")
-            }
-
-            do {
-                try await StackDataEraser.eraseWebsiteData(except: .current)
-            } catch {
-                logger.error("Failed to delete another stack's web storage: \(error)")
+        func eraseStackData() async {
+            let eraser = StackDataEraser()
+            for error in await eraser.eraseFiles() + eraser.eraseWebsiteData() {
+                logger.error("Failed to delete a stack's data: \(error)")
             }
         }
 

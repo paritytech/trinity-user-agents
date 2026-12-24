@@ -216,7 +216,9 @@ extension ServiceCoordinator {
         RootDependencyLocator.setDependency(gameReminders as ProductGamePillProviding)
 
         let productFileProvider = CompositeProductFileProvider(
-            dotNsContentStorage: DotNsContentStorage(applicationSupport: StackStorage.current.applicationSupportDirectory),
+            dotNsContentStorage: DotNsContentStorage(
+                applicationSupport: StackStorage.current.applicationSupportDirectory
+            ),
             chatScriptStorage: FileChatScriptStorage(
                 applicationSupport: StackStorage.current.applicationSupportDirectory
             ),

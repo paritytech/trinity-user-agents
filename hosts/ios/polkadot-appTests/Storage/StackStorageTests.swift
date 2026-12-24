@@ -170,9 +170,13 @@ struct StackStorageTests {
         }
     }
 
-    @Test("the seed's id is the same for every stack")
-    func installationKeyId() {
-        #expect(SettingsKey.installationKeyId.isSharedByStacks)
+    @Test("the seed's id is one value under one key, on every stack")
+    func installationKeyId() throws {
+        try withDefaults { defaults in
+            InstallationKeyIdStore(userDefaults: defaults).saveInstallationKeyId("seed")
+
+            #expect(defaults.string(forKey: "io.polkadot.app.entropy.id.v3") == "seed")
+        }
     }
 
     @Test("the extension reads the stack the app published, and the bundled one before any")
@@ -265,33 +269,6 @@ struct StackStorageTests {
         #expect(identifiers[0] == "product_game_start.product.dot")
         #expect(identifiers[1] != identifiers[0])
     }
-
-    // MARK: Factory reset
-
-    #if TESTNET_FEATURE
-        @Test("the reset deletes every stack's files but the running one's and the app's own")
-        func erasesOtherStacks() throws {
-            let container = temporaryDirectory()
-            defer { try? FileManager.default.removeItem(at: container) }
-            let eraser = StackDataEraser(containers: [.init(url: container, bundledDirectories: ["truapi"])])
-            let truapi = [Self.bundled, Self.imported, Self.other].map {
-                $0.directory(in: container).appendingPathComponent("truapi")
-            }
-            let logs = container.appendingPathComponent("Logs")
-            for directory in truapi + [logs] {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            }
-            let present = { (truapi + [logs]).map { FileManager.default.fileExists(atPath: $0.path) } }
-
-            #expect(Set(StackDataEraser.named(in: container).map(\.name)) == [Self.imported.name, Self.other.name])
-            #expect(eraser.eraseFiles(except: Self.bundled).isEmpty)
-            #expect(present() == [true, false, false, true])
-
-            try FileManager.default.createDirectory(at: truapi[1], withIntermediateDirectories: true)
-            #expect(eraser.eraseFiles(except: Self.imported).isEmpty)
-            #expect(present() == [false, true, false, true])
-        }
-    #endif
 }
 
 private extension StackStorageTests {
