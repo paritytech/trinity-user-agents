@@ -1825,8 +1825,8 @@ The fields the CLI reads are these, `id` (the product namespace), `generation`,
 and the full `rpc` list of People, Asset Hub and Bulletin; the full list is
 compared because the Polkadot comparison below contacts the reference's nodes.
 The core of every host also reads `contracts`, which the host builds bundle from
-the same copies, so it counts as read too. `name` does not count, since it is
-only a label the core shows when it refuses a pairing. A published copy that
+the same copies, so it counts as read too. `name` does not count, since it is a
+label for people and changes nothing the core runs on. A published copy that
 changes none of these makes no notice print (below), whatever its light specs: a
 relay's spec rotates with every fresh checkpoint, and the light client fetches
 the one the descriptor names itself.

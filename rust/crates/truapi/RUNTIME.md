@@ -351,7 +351,7 @@ A refused import stores no record. `StackImportError` says why the import
 failed, and in the browser the error's `kind` does.
 
 The host keeps the prompt's `name` with the link so it can show the stack later.
-A native or browser host gets a running stack's name only from
+A native or browser host reads a running stack's name from
 `StackStatus::descriptor`, as the publisher wrote it. A Rust host reads
 `Stack::name`, which is cleaned as the prompt's is.
 

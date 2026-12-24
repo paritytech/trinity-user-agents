@@ -349,8 +349,9 @@ also limited to 64 MiB. The decoded value must be exactly one valid
 `polkadotapp://pair?handshake=...` proposal before it reaches the existing
 pairing responder.
 
-The signing host refuses a pairing link that names another stack, or its own by
-another link. The error gives the stack link to open on the pairing host.
+The signing host refuses a pairing link that names another stack, or its own
+signed stack when only one of the two hosts opened it by a link with the key.
+The error gives the stack link to open on the pairing host.
 [Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso) has the rules. A signing
 host on a local descriptor file has no stack link and refuses every pairing link
 that names a stack; run it with `--stack <link>` instead.
