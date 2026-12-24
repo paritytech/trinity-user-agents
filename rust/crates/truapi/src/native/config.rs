@@ -178,17 +178,14 @@ impl BundledStack {
 
 	/// Imports the stack [`Self::imported`] links to, before its first run.
 	///
-	/// The core fetches the descriptor through `fetcher`, checks it, stores it
-	/// in the core database in `database_directory` and returns what the host
-	/// shows the person. If an earlier import stored a copy there, it fetches
-	/// only if it would refuse that copy, as [`BuildConfig::import`] describes.
-	/// A link to the build's own stack, or no link, returns
+	/// Stores the descriptor in the core database in `database_directory` and
+	/// returns what the host shows the person. [`BuildConfig::import`] says when
+	/// it fetches the descriptor through `fetcher` and when it refuses the
+	/// stack. A link to the build's own stack, or no link, returns
 	/// [`StackImport::Bundled`] and touches nothing.
 	///
 	/// The host creates `database_directory` first, under the name
 	/// [`Self::storage_name`] gives. A failed import can leave a database there.
-	///
-	/// Fails with the [`StackImportError`] that says why.
 	pub async fn import_stack(
 		&self,
 		database_directory: String,
@@ -356,9 +353,9 @@ pub struct NativeResolvedHostRuntimeConfig {
 /// Why a native runtime or product configuration was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum NativeRuntimeConfigError {
-	/// A configuration field is invalid, or the stack's copy is refused, such as
-	/// an imported stack's stored copy that names a reserved value or lacks a
-	/// service the host needs. `reason` names what was refused.
+	/// A configuration field is invalid, or the stack's copy is refused. An
+	/// imported stack's stored copy is refused when it names a reserved value or
+	/// lacks a service the host needs.
 	#[error("{reason}")]
 	Invalid {
 		/// Which field was refused, and why.

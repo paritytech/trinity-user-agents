@@ -93,23 +93,20 @@ pub enum StackImportError {
 	/// be fetched. Trying again later may work.
 	#[display("{reason}")]
 	Unreachable {
-		/// The host's error, or the limit of the core's that the answer broke.
+		/// The host's error, or which of the core's limits the answer broke.
 		reason: String,
 	},
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
-	/// does not verify under the link's key or names a reserved value, or on
-	/// native it lacks a service the host's own features need. A stored copy
-	/// that lacks one is refused only when the core got no newer copy that
-	/// names it.
+	/// does not verify under the link's key, names a reserved value or, on
+	/// native, lacks a service the host's own features need.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
 		reason: String,
 	},
-	/// The descriptor is past its `expiresAt`, so the host no longer offers the
-	/// stack. When an earlier import stored the expired copy, the core also
-	/// asked for a renewed one and got none it accepts. If the server could not
-	/// be reached, trying again later may work.
+	/// The descriptor is past its `expiresAt`, and the core got no renewed copy
+	/// it accepts. If the server could not be reached, trying again later may
+	/// work.
 	#[display("the stack's descriptor expired")]
 	Expired,
 	/// The fetched copy could not be stored, or was not stored within half a
