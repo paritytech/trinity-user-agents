@@ -486,6 +486,21 @@ impl StackSource {
 		Self { requires_host_services: true, ..self }
 	}
 
+	/// This source, running and reporting the copy the last [`Self::fetched`]
+	/// took.
+	///
+	/// A runtime reports that copy once its record is stored, and may run it
+	/// only from the next start. An import has no runtime yet and judges the
+	/// copy before it stores it.
+	#[must_use]
+	pub fn on_fetched_copy(mut self) -> Self {
+		self.before_store = None;
+		if let Some(copy) = self.unstored.take() {
+			self.running = copy;
+		}
+		self
+	}
+
 	/// The descriptor of the copy the core runs.
 	pub fn descriptor(&self) -> &Descriptor {
 		&self.running.descriptor
