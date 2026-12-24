@@ -15,9 +15,9 @@ import io.paritytech.polkadotapp.database.model.chain.ChainLocal.ConnectionState
 import io.paritytech.polkadotapp.database.model.chain.ChainLocal.NodeSelectionStrategyLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 
-private const val ETHEREUM_OPTION = "ethereumBased"
-private const val TESTNET_OPTION = "testnet"
-private const val NO_SUBSTRATE_RUNTIME = "noSubstrateRuntime"
+internal const val ETHEREUM_OPTION = "ethereumBased"
+internal const val TESTNET_OPTION = "testnet"
+internal const val NO_SUBSTRATE_RUNTIME = "noSubstrateRuntime"
 const val DEFAULT_BLOCK_TIME = "defaultBlockTime"
 const val FINALITY_GAP_IDEAL = "finalityGapIdeal"
 const val FINALITY_GAP_OUTAGE = "finalityGapOutage"
@@ -103,7 +103,7 @@ fun mapRemoteAssetToLocal(
 }
 
 fun mapRemoteNodesToLocal(chainRemote: ChainRemote): List<ChainNodeLocal> {
-    return chainRemote.nodes.mapIndexed { index, chainNodeRemote ->
+    return chainRemote.nodes.distinctBy { it.url }.mapIndexed { index, chainNodeRemote ->
         ChainNodeLocal(
             url = chainNodeRemote.url,
             name = chainNodeRemote.name,
@@ -138,7 +138,7 @@ fun mapExternalApisToLocal(chainRemote: ChainRemote): List<ChainExternalApiLocal
                 url = url
             )
         }
-    }.orEmpty()
+    }.orEmpty().distinctBy { it.apiType to it.url }
 }
 
 private fun mapApiTypeRemoteToLocal(apiType: String): ApiType =

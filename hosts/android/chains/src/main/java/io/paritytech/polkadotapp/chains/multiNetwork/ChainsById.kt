@@ -9,7 +9,7 @@ import kotlin.text.get
 @JvmInline
 value class ChainsById(val value: Map<ChainId, Chain>) : Map<ChainId, Chain> by value {
     override operator fun get(key: ChainId): Chain? {
-        return value[key.removeHexPrefix()]
+        return value[key.registryKey()]
     }
 }
 
@@ -28,3 +28,9 @@ fun ChainsById.chainWithAssetOrNull(id: FullChainAssetId): ChainWithAsset? {
 
     return ChainWithAsset(chain, asset)
 }
+
+/**
+ * The key the registry has a chain under. A chain known by its genesis hash is kept without `0x`, while the id of a
+ * signed stack's chain, `<stack key>/<role>`, starts with the `0x` of the key.
+ */
+internal fun ChainId.registryKey(): ChainId = if ('/' in this) this else removeHexPrefix()

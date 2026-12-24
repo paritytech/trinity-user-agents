@@ -18,4 +18,5 @@ dependencies {
     implementation(libs.bundles.webrtc)
 
     testImplementation(libs.junit)
+    testImplementation(libs.mockk)
 }
