@@ -52,7 +52,7 @@ enum StackChainsSourceError: Error {
 
 private extension StackServices {
     /// `chain` as the registry takes it, with the assets `facts` names. Without a payment asset the app opens with no
-    /// chats and no wallet, so the `installed` one stays until the core has read the asset the stack changed to.
+    /// chats and no wallet, so the `installed` one stays while the core has none to give.
     func remoteChain(
         _ chain: HostChain,
         describedBy facts: ChainFacts?,
