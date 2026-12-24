@@ -5,7 +5,8 @@ import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    func chains() throws -> [StackChain]
+    /// The stack's chains. While the core has no payment asset to give, the one in `installed` stays.
+    func chains(installed: [ChainModel]) throws -> [StackChain]
 }
 
 /// A chain of the stack, as the core gives it and as the registry takes it.
@@ -29,13 +30,18 @@ final class StackChainsSource: StackChainsSourceProtocol {
         self.chainFacts = chainFacts
     }
 
-    func chains() throws -> [StackChain] {
+    func chains(installed: [ChainModel]) throws -> [StackChain] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
         let facts = try chainFacts(services)
         return services.chains.map { chain in
-            StackChain(hostChain: chain, model: services.remoteChain(chain, describedBy: facts[chain.role]))
+            let model = services.remoteChain(
+                chain,
+                describedBy: facts[chain.role],
+                installed: installed.first { $0.chainId == chain.role }
+            )
+            return StackChain(hostChain: chain, model: model)
         }
     }
 }
@@ -45,14 +51,20 @@ enum StackChainsSourceError: Error {
 }
 
 private extension StackServices {
-    /// `chain` as the registry takes it, with the assets `facts` names.
-    func remoteChain(_ chain: HostChain, describedBy facts: ChainFacts?) -> RemoteChainModel {
+    /// `chain` as the registry takes it, with the assets `facts` names. Without a payment asset the app opens with no
+    /// chats and no wallet, so the `installed` one stays until the core has read the asset the stack changed to.
+    func remoteChain(
+        _ chain: HostChain,
+        describedBy facts: ChainFacts?,
+        installed: ChainModel?
+    ) -> RemoteChainModel {
         let relayId = chains.map(\.role).first { $0 == AppConfig.Chains.relayChain }
         return RemoteChainModel(
             chainId: chain.role,
             parentId: chain.role == relayId ? nil : relayId,
             name: chain.role,
-            assets: facts?.remoteAssets ?? [],
+            assets: [facts?.remoteNativeToken, facts?.remotePaymentAsset ?? installed?.remotePaymentAsset]
+                .compactMap { $0 },
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             // Each app starts at a random node, so the apps on a stack spread over them.
             nodeSelectionStrategy: ChainModel.NodeSwitchStrategy.uniform.rawValue,
@@ -100,12 +112,14 @@ private extension HostChain {
 }
 
 private extension ChainFacts {
-    /// The chain's native token and the payment asset, when the chain has them.
-    var remoteAssets: [RemoteAssetModel] {
-        let native = nativeToken.map {
+    var remoteNativeToken: RemoteAssetModel? {
+        nativeToken.map {
             RemoteAssetModel(assetId: AssetModel.utilityAssetId, token: $0, priceId: nil, type: nil, typeExtras: nil)
         }
-        let payment = paymentAsset.map { asset in
+    }
+
+    var remotePaymentAsset: RemoteAssetModel? {
+        paymentAsset.map { asset in
             RemoteAssetModel(
                 assetId: RemoteAssetModel.Id(asset.assetId),
                 token: asset.token,
@@ -117,14 +131,37 @@ private extension ChainFacts {
                 ])
             )
         }
-        return [native, payment].compactMap { $0 }
     }
 
     /// The payment asset is a US dollar token without a price of its own on CoinGecko, so the app shows Tether's.
     static let paymentAssetPriceId = "tether"
 }
 
+private extension ChainModel {
+    /// The asset the app pays in, if this is the chain it pays on.
+    var remotePaymentAsset: RemoteAssetModel? {
+        let mainAsset = AppConfig.Assets.mainAsset
+        guard chainId == mainAsset.chainId else { return nil }
+        return asset(for: mainAsset.assetId).map(RemoteAssetModel.init(asset:))
+    }
+}
+
 private extension RemoteAssetModel {
+    init(asset: AssetModel) {
+        self.init(
+            assetId: asset.assetId,
+            icon: asset.icon,
+            name: asset.name,
+            symbol: asset.symbol,
+            precision: asset.precision,
+            priceId: asset.priceId,
+            staking: asset.stakings?.map(\.rawValue),
+            type: asset.type,
+            typeExtras: asset.typeExtras,
+            buyProviders: asset.buyProviders
+        )
+    }
+
     init(assetId: Id, token: Token, priceId: String?, type: String?, typeExtras: JSON?) {
         self.init(
             assetId: assetId,

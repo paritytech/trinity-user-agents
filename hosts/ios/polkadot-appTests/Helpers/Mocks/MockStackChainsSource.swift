@@ -6,6 +6,8 @@ import TrUAPIHost
 final class MockStackChainsSource: StackChainsSourceProtocol {
     var chainsToReturn: [StackChain]
     var errorToThrow: Error?
+    /// The installed chains the last read was given.
+    private(set) var installedChains: [ChainModel] = []
     /// Runs while the sync reads the chains.
     var onRead: () -> Void = {}
 
@@ -13,7 +15,8 @@ final class MockStackChainsSource: StackChainsSourceProtocol {
         chainsToReturn = chains
     }
 
-    func chains() throws -> [StackChain] {
+    func chains(installed: [ChainModel]) throws -> [StackChain] {
+        installedChains = installed
         onRead()
         if let errorToThrow {
             throw errorToThrow

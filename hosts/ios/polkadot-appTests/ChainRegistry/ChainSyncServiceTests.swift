@@ -338,6 +338,21 @@ struct ChainSyncServiceTests {
         #expect(stored.count == 2)
     }
 
+    // MARK: - Installed Chains
+
+    /// Without the installed chains the source has no payment asset to keep while the core has none to give, and the
+    /// sync would save the chain without one.
+    @Test("Gives the source the installed chains")
+    func givesTheSourceTheInstalledChains() async throws {
+        let installed = ChainMock.makeChainModel(from: ChainMock.makeRemoteChain(name: "People"), order: 0)
+        let sut = try await makeSUT(localChains: [installed])
+
+        sut.service.syncUpChains()
+        _ = try await sut.awaitSyncComplete()
+
+        #expect(sut.source.installedChains == [installed])
+    }
+
     // MARK: - Stopping
 
     /// A stopped sync must neither save nor report, or it would end the sync that replaced it.

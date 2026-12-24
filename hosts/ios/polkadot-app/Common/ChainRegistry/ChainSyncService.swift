@@ -94,7 +94,7 @@ final class ChainSyncService: BaseSyncService {
     private func fetchSyncModel() async throws -> SyncModel {
         let localModels = try await repository.fetchAllOperation(with: .init()).asyncExecute()
         do {
-            let stackChains = try chainsSource.chains()
+            let stackChains = try chainsSource.chains(installed: localModels)
             let remoteModels = stackChains.map(\.model)
 
             logger.debug("[ChainSync] remote chains found \(remoteModels.count)")

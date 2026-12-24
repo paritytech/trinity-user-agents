@@ -202,8 +202,9 @@ others, each named by its role in the stack. The nodes and the genesis hash come
 from the stack. The native token and the payment asset are what the core read
 from the chains, and until its first read they come from
 `stacks/chain-facts/<name>.json`, which the build ships beside its copy of the
-stack. The address prefix always comes from that file, and is 42 when the file
-gives none.
+stack. When the stack changes its payment asset, an installed app keeps the old
+one until the core has read the new one. The address prefix always comes from the
+file, and is 42 when the file gives none.
 
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
 `Relay`, the same in every environment. `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)

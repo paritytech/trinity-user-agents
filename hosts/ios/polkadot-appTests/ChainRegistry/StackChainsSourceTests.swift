@@ -17,7 +17,7 @@ struct StackChainsSourceTests {
         let storage = Self.chain(role: "Web3Storage")
         let source = Self.source(stackChains: [Self.stackPeople, storage])
 
-        let chains = try source.chains()
+        let chains = try source.chains(installed: [])
 
         let people = Self.remoteChain(
             Self.stackPeople,
@@ -42,7 +42,7 @@ struct StackChainsSourceTests {
         )
         let source = Self.source(stackChains: [Self.stackPeople], chainFacts: [Self.stackPeople.role: facts])
 
-        let chains = try source.chains()
+        let chains = try source.chains(installed: [])
 
         let native = Self.asset(id: 0, symbol: "PAS", precision: 10)
         let payment = Self.asset(
@@ -59,6 +59,20 @@ struct StackChainsSourceTests {
         #expect(chains.map(\.model.assets) == [[native, payment]])
     }
 
+    /// When the stack changes its payment asset, the core knows the new one only after it has read the chain. An app
+    /// that lost the old one until then would open without its chats and wallet.
+    @Test
+    func anInstalledPaymentAssetStaysUntilTheCoreHasReadTheNextOne() throws {
+        let before = try Self.source(paymentAsset: "pUSD").chains(installed: [])
+        let installed = before.map { ChainMock.makeChainModel(from: $0.model, order: 0) }
+
+        let unread = try Self.source(paymentAsset: nil).chains(installed: installed)
+        let read = try Self.source(paymentAsset: "pEUR").chains(installed: installed)
+
+        #expect(unread.map(\.model) == before.map(\.model))
+        #expect(read.map { $0.model.assets.map(\.symbol) } == [["pEUR"]])
+    }
+
     /// Every app shows an address in the format its chain declares. Until that is known it shows the generic Substrate
     /// format, which every wallet reads.
     @Test
@@ -69,7 +83,7 @@ struct StackChainsSourceTests {
             chainFacts: [Self.stackPeople.role: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
         )
 
-        let chains = try source.chains()
+        let chains = try source.chains(installed: [])
 
         #expect(chains.map(\.model.addressPrefix) == [2, 42])
     }
@@ -84,7 +98,7 @@ struct StackChainsSourceTests {
             hopNodes: ["wss://hop.stack.example"]
         )
 
-        let chains = try source.chains()
+        let chains = try source.chains(installed: [])
 
         let hop = try RemoteChainExternalApiSet(
             transactionHistory: nil,
@@ -100,12 +114,12 @@ struct StackChainsSourceTests {
         let source = Self.source(stackChains: nil)
 
         #expect(throws: StackChainsSourceError.noStackServices) {
-            try source.chains()
+            try source.chains(installed: [])
         }
     }
 
-    /// Listed without their facts, the chains would replace the installed ones and take the wallet's payment asset away.
-    /// The read fails instead, so the sync keeps the chains it has.
+    /// Listed without their facts, the chains would replace the installed ones and lose their tokens and address
+    /// prefixes. The read fails instead, so the sync keeps the chains it has.
     @Test
     func factsThatCannotBeReadFailTheRead() throws {
         let source = StackChainsSource(
@@ -114,7 +128,7 @@ struct StackChainsSourceTests {
         )
 
         #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try source.chains()
+            try source.chains(installed: [])
         }
     }
 }
@@ -183,6 +197,21 @@ private extension StackChainsSourceTests {
             explorers: nil,
             additional: additional
         )
+    }
+
+    /// The source of a stack whose People chain pays in the asset with the symbol `paymentAsset`, or in one the core
+    /// has not read.
+    static func source(paymentAsset: String?) -> StackChainsSource {
+        let held = paymentAsset.map { symbol in
+            HeldAsset(
+                assetId: UInt32(AppConfig.Assets.mainAsset.assetId),
+                token: Token(symbol: symbol, decimals: 6),
+                pallet: heldPusd.pallet,
+                key: heldPusd.key
+            )
+        }
+        let facts = ChainFacts(nativeToken: nil, addressPrefix: nil, paymentAsset: held)
+        return source(stackChains: [stackPeople], chainFacts: [stackPeople.role: facts])
     }
 
     static func source(
