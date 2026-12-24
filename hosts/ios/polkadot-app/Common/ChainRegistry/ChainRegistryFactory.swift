@@ -78,13 +78,13 @@ enum ChainRegistryFactory {
         let chainProvider = createChainProvider(from: repositoryFacade, chainRepository: chainRepository)
 
         let chainSyncService = ChainSyncService(
-            chainsSource: createStackChainsSource(
-                from: repositoryFacade,
-                settings: settings,
-                runtimeMetadataRepository: runtimeMetadataRepository
-            ),
+            chainsSource: createStackChainsSource(),
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
+            runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),
+            storageRepository: OnChainStorageRepositoryFactory(storageFacade: repositoryFacade)
+                .createChainStorageItemRepository(),
+            settings: settings,
             eventCenter: EventCenter.shared,
             operationQueue: OperationManagerFacade.runtimeSyncQueue,
             logger: Logger.shared
@@ -107,18 +107,8 @@ enum ChainRegistryFactory {
         )
     }
 
-    private static func createStackChainsSource(
-        from repositoryFacade: StorageFacadeProtocol,
-        settings: SettingsManagerProtocol,
-        runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem>
-    ) -> StackChainsSourceProtocol {
-        let chainCaches = StackChainCaches(
-            settings: settings,
-            runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),
-            storageRepository: OnChainStorageRepositoryFactory(storageFacade: repositoryFacade)
-                .createChainStorageItemRepository()
-        )
-        return StackChainsSource(
+    private static func createStackChainsSource() -> StackChainsSourceProtocol {
+        StackChainsSource(
             remoteConfig: FirebaseFacade.shared,
             launchServices: { TrUAPIBundledStack.openedServices?.services },
             chainFacts: { services in
@@ -134,7 +124,6 @@ enum ChainRegistryFactory {
                     bundled: TrUAPIBundledStack.chainFacts()
                 )
             },
-            chainCaches: chainCaches,
             logger: Logger.shared
         )
     }

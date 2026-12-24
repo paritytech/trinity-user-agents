@@ -50,7 +50,7 @@ extension TrUAPIBundledStack {
                 Logger.shared.warning("[truapi] taking the services from the bundled stack: \(error)")
                 directory = nil
             }
-            return try load().launchServices(databaseDirectory: directory)
+            return try loaded.get().launchServices(databaseDirectory: directory)
         },
         logger: Logger.shared,
         issues: IssueReportingFacade.shared

@@ -13,4 +13,10 @@ interface AppUpdatePromptService {
 
     /** Hides the recommended prompt for [latestBuild] until the app is next launched. */
     fun dismissRecommended(latestBuild: Long)
+
+    /**
+     * Shows no prompt until the app is next launched, for UI automation builds whose build number is not a
+     * nightly's.
+     */
+    fun disable()
 }

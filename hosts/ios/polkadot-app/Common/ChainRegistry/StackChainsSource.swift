@@ -4,7 +4,17 @@ import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    func chains() async throws -> [RemoteChainModel]
+    /// The stack's chains. One without an entry in Remote Config looks as it does in `installed`.
+    func chains(installed: [ChainModel]) throws -> [StackChain]
+}
+
+/// A chain of the stack, as the core gives it and as the registry takes it.
+struct StackChain: Equatable {
+    let hostChain: HostChain
+    let model: RemoteChainModel
+    /// Whether Remote Config has an entry for the chain. If not, `model` has the installed chain's name, assets and
+    /// other looks, or placeholders when the chain is not installed.
+    let hasEntry: Bool
 }
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
@@ -15,7 +25,6 @@ final class StackChainsSource: StackChainsSourceProtocol {
     private unowned let remoteConfig: RemoteConfigManaging
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
-    private let chainCaches: StackChainCachesProtocol
     private let logger: LoggerProtocol
 
     /// `chainFacts` gives what the stack's chains say of themselves, by chain id.
@@ -23,37 +32,41 @@ final class StackChainsSource: StackChainsSourceProtocol {
         remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
         chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
-        chainCaches: StackChainCachesProtocol,
         logger: LoggerProtocol
     ) {
         self.remoteConfig = remoteConfig
         self.launchServices = launchServices
         self.chainFacts = chainFacts
-        self.chainCaches = chainCaches
         self.logger = logger
     }
 
-    func chains() async throws -> [RemoteChainModel] {
+    func chains(installed: [ChainModel]) throws -> [StackChain] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
         let entries = try readableEntries()
         let facts = try chainFacts(services)
-        let chains = services.chains.map { chain in
+        return services.chains.map { chain in
             let entry = entries.first { $0.chainId == chain.chainId }
             warnIfEntryIsOfAnotherChain(entry, than: chain)
-            return services.remoteChain(chain, lookingLike: entry, describedBy: facts[chain.chainId])
+            let installedChain = installed.first { $0.chainId == chain.chainId }
+            return StackChain(
+                hostChain: chain,
+                model: services.remoteChain(
+                    chain,
+                    lookingLike: entry ?? installedChain.map(RemoteChainModel.init(entryFieldsOf:)),
+                    describedBy: facts[chain.chainId]
+                ),
+                hasEntry: entry != nil
+            )
         }
-
-        // The sync keeps the chains it has when this read fails, so drop the caches only once the chains are read, and
-        // fail the read when the drop fails.
-        try await chainCaches.dropCaches(ofChainsIn: services.chains)
-        return chains
     }
+}
 
-    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, which leaves only its
-    /// own chain without looks.
-    private func readableEntries() throws -> [RemoteChainModel] {
+private extension StackChainsSource {
+    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, so only its own
+    /// chain goes without.
+    func readableEntries() throws -> [RemoteChainModel] {
         let entries = try JSONDecoder().decode([ChainEntry].self, from: remoteConfig.syncedChainConfig())
         return entries.compactMap { entry in
             switch entry.chain {
@@ -67,7 +80,7 @@ final class StackChainsSource: StackChainsSourceProtocol {
     }
 
     /// Only a warning, because after a testnet wipe the entry still has the old genesis hash and its looks are right.
-    private func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
+    func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
         let stackGenesis = chain.genesisHash.toHex()
         guard let entryGenesis = entry?.genesisHash, entryGenesis != stackGenesis else {
             return
@@ -126,6 +139,45 @@ private extension StackServices {
             return nil
         }
         return RemoteChainExternalApiSet(transactionHistory: nil, hop: hopNodes.compactMap { URL(string: $0) })
+    }
+}
+
+private extension RemoteChainModel {
+    /// The fields of `chain` that an entry gives.
+    init(entryFieldsOf chain: ChainModel) {
+        self.init(
+            chainId: chain.chainId,
+            parentId: nil,
+            name: chain.name,
+            assets: chain.assets.filter { $0.source == .remote }.map(RemoteAssetModel.init(asset:)),
+            nodes: [],
+            nodeSelectionStrategy: nil,
+            addressPrefix: chain.addressPrefix,
+            genesisHash: nil,
+            types: chain.types,
+            icon: chain.icon,
+            options: chain.options?.map(\.rawValue),
+            externalApi: nil,
+            explorers: chain.explorers,
+            additional: chain.additional
+        )
+    }
+}
+
+private extension RemoteAssetModel {
+    init(asset: AssetModel) {
+        self.init(
+            assetId: asset.assetId,
+            icon: asset.icon,
+            name: asset.name,
+            symbol: asset.symbol,
+            precision: asset.precision,
+            priceId: asset.priceId,
+            staking: asset.stakings?.map(\.rawValue),
+            type: asset.type,
+            typeExtras: asset.typeExtras,
+            buyProviders: asset.buyProviders
+        )
     }
 }
 
