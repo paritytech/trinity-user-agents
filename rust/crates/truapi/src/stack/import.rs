@@ -19,6 +19,10 @@ use crate::{
 /// Longest stack name a prompt shows; the rest is dropped.
 const MAX_PROMPT_NAME_CHARS: usize = 128;
 
+/// Longest reason a [`StackImportError`] takes from a [`StackError`]; the rest
+/// is dropped.
+const MAX_REASON_CHARS: usize = 512;
+
 /// What a host shows a person before it first runs a stack they imported.
 ///
 /// The host also says the stack is imported, because `name` is whatever the
@@ -75,6 +79,10 @@ impl StackImportPrompt {
 }
 
 /// Why an import failed, so a host can tell the person what to do about it.
+///
+/// A `reason` can quote the link, its descriptor or its server. Such a reason
+/// is made safe to show as [`StackImportPrompt::name`] is, and cut to 512
+/// characters.
 #[must_use]
 #[derive(Debug, PartialEq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
@@ -135,7 +143,8 @@ pub enum StackImportError {
 
 impl From<StackError> for StackImportError {
 	fn from(error: StackError) -> Self {
-		let reason = error.to_string();
+		let reason = display_text::sanitize_for_display(&error.to_string(), MAX_REASON_CHARS)
+			.unwrap_or_default();
 		match error {
 			StackError::Pointer(_) => Self::InvalidLink { reason },
 			StackError::ImportsNotAccepted => Self::ImportsNotAccepted,

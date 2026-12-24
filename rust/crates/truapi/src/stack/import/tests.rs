@@ -91,8 +91,9 @@ fn the_prompt_states_each_risk_the_stack_carries() {
 /// The name is whatever the descriptor's publisher wrote, and the host shows
 /// it beside its own words, so line breaks and bidirectional overrides drop
 /// out and a long name is cut. A name with nothing visible in it reads as
-/// empty, so the host can show something in its place. The joiners inside an
-/// emoji stay.
+/// empty, so the host can show something in its place. Invisible characters and
+/// spaces in front of a name cannot pass it off as empty or push it aside. The
+/// joiners inside an emoji stay, and so does the selector after one.
 #[test]
 fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 	let named = |name: String| {
@@ -108,7 +109,10 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 			named("\u{202e} \u{202e}".to_owned()),
 			named("\u{200b}\u{feff}".to_owned()),
 			named("\u{2060}\u{200e} \u{200d}\u{3164}".to_owned()),
-			named("\u{1f468}\u{200d}\u{1f467} Devs".to_owned())
+			named("\u{202e} Padded".to_owned()),
+			named(format!("\u{200d}{}Hidden", " ".repeat(MAX_PROMPT_NAME_CHARS))),
+			named("\u{1f468}\u{200d}\u{1f467} Devs".to_owned()),
+			named("Love \u{2764}\u{fe0f}".to_owned())
 		],
 		[
 			"MyStackkcats".to_owned(),
@@ -116,7 +120,40 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 			String::new(),
 			String::new(),
 			String::new(),
-			"\u{1f468}\u{200d}\u{1f467} Devs".to_owned()
+			"Padded".to_owned(),
+			"Hidden".to_owned(),
+			"\u{1f468}\u{200d}\u{1f467} Devs".to_owned(),
+			"Love \u{2764}\u{fe0f}".to_owned()
+		]
+	);
+}
+
+/// A host may show why an import failed. The link's author wrote the chain role
+/// a refusal names and the address a redirect leads to, so neither may reorder
+/// or take over what the host shows around it.
+#[test]
+fn a_failed_import_shows_no_text_that_could_reorder_the_message() {
+	let written_by_the_author = format!("\u{202e}kcats\n{}", "n".repeat(MAX_REASON_CHARS));
+	let shown = |before: &str| {
+		let whole = format!("{before}kcats{}", "n".repeat(MAX_REASON_CHARS));
+		whole.chars().take(MAX_REASON_CHARS).collect::<String>()
+	};
+	let bad_role = trinity_stack::Error::ParaId(format!("missing on {written_by_the_author}"));
+
+	assert_eq!(
+		[
+			StackImportError::from(StackError::Descriptor(bad_role)),
+			StackImportError::from(StackError::Unreachable {
+				reason: format!("HTTP 302 to {written_by_the_author}"),
+			}),
+		],
+		[
+			StackImportError::Refused {
+				reason: shown("stack descriptor refused (para-id): paraId: missing on "),
+			},
+			StackImportError::Unreachable {
+				reason: shown("stack descriptor could not be fetched: HTTP 302 to "),
+			},
 		]
 	);
 }
