@@ -5,7 +5,7 @@ use super::*;
 use crate::{
 	coinage::{
 		PrivacyPolicy,
-		ledger::{AssetKind, CoinOnChain, EntryOnChain, allocate, create_purse, observe, snapshot},
+		ledger::{AssetKind, CoinOnChain, EntryOnChain, allocate, observe, snapshot},
 		operation::OpKey,
 		registration::{Admission, Rows},
 		testing::{
@@ -65,11 +65,6 @@ fn place_in(ring: u32) -> EntryOnChain {
 	}
 }
 
-fn balance_with_allowance(db: &Db, purse: PurseId, allowance: u32) -> Balance {
-	block_on(db.write(move |tx| observe_allowance(tx, allowance))).unwrap();
-	balance(&block_on(db.read(snapshot)).unwrap(), purse, NOW, &chain_params())
-}
-
 #[test]
 fn every_holding_falls_in_exactly_one_bucket() {
 	let db = wallet();
@@ -81,28 +76,16 @@ fn every_holding_falls_in_exactly_one_bucket() {
 	assert_eq!(balance, Balance { spendable: 8, held_back: 0, arriving: 4 + 2 });
 }
 
+/// The day's free tokens can be used up while the money is still there. A card
+/// that then showed less would tell the user that money is gone, so the payment
+/// that needs a token is refused instead.
 #[test]
-fn an_entry_is_spendable_only_while_a_token_can_unload_it() {
+fn a_ready_voucher_counts_as_spendable_without_a_free_token() {
 	let db = wallet();
+	block_on(db.write(|tx| observe_allowance(tx, 0))).unwrap();
 	holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
-	holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
-	holding(&db, PurseId::MAIN, AssetKind::Entry, 2, entry(5));
-	let both = balance_with_allowance(&db, PurseId::MAIN, 2);
-	assert_eq!(both, Balance { spendable: 36, held_back: 0, arriving: 0 }, "one token per ring");
-	let one = balance_with_allowance(&db, PurseId::MAIN, 1);
-	assert_eq!(one, Balance { spendable: 32, held_back: 0, arriving: 4 }, "the larger group gets the token");
-	let none = balance_with_allowance(&db, PurseId::MAIN, 0);
-	assert_eq!(none, Balance { spendable: 0, held_back: 0, arriving: 36 });
-}
-
-#[test]
-fn the_main_purse_takes_tokens_before_product_purses() {
-	let db = wallet();
-	let product = block_on(db.write(|tx| create_purse(tx, "p".into(), Vec::new(), 0))).unwrap();
-	holding(&db, product, AssetKind::Entry, 6, entry(0));
-	holding(&db, PurseId::MAIN, AssetKind::Entry, 1, entry(3));
-	assert_eq!(balance_with_allowance(&db, PurseId::MAIN, 1).spendable, 2);
-	assert_eq!(balance_with_allowance(&db, product, 1), Balance { spendable: 0, held_back: 0, arriving: 64 });
+	let spendable = Balance { spendable: 16, ..Balance::default() };
+	assert_eq!(balance_of_main(&db), spendable);
 }
 
 fn balance_of_main(db: &Db) -> Balance {

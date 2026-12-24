@@ -3,16 +3,13 @@
 //!
 //! Every holding is in exactly one bucket. *Held back* is value the user
 //! could have now by choosing a different policy; *arriving* is value no
-//! choice makes available sooner. An entry is *spendable* only while this
-//! period's free tokens can unload it, at one token per unload transaction.
-
-use std::collections::BTreeMap;
+//! choice makes available sooner. The free unload tokens play no part here: an
+//! operation that finds too few of them is refused when it starts (D1).
 
 use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	classification::{Selectability, classify},
 	ledger::{CoinRead, EntryOnChain, EntryRead, Read, Subject},
-	tokens::supply,
 };
 
 /// A purse's holdings, partitioned.
@@ -28,52 +25,18 @@ pub struct Balance {
 }
 
 /// The balance of `purse` at `now`.
-///
-/// The period's free tokens go to unload groups in one fixed order: the main
-/// purse first, then purses by identifier; within a purse, the groups of
-/// larger value first. A group is one ring at one revision, at most the
-/// per-unload cap of entries, and needs one token.
 pub fn balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Balance {
-	let mut tokens = supply(now, view, params).free().count();
-	let mut order: Vec<PurseId> = view.purses().map(|record| record.id).filter(|id| *id != PurseId::MAIN).collect();
-	order.sort();
-	order.insert(0, PurseId::MAIN);
-	for current in order {
-		let (balance, used) = purse_balance(view, current, now, params, tokens);
-		if current == purse {
-			return balance;
-		}
-		tokens -= used;
-	}
-	purse_balance(view, purse, now, params, tokens).0
-}
-
-/// The balance of one purse given `tokens` free tokens, and how many it uses.
-fn purse_balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams, tokens: usize) -> (Balance, usize) {
 	let mut balance = Balance::default();
-	let mut groups: BTreeMap<(Exponent, u32, u32), Vec<u64>> = BTreeMap::new();
 	for record in view.assets(purse) {
 		let value = record.exponent.value();
 		match classify(&record.asset, view, now, params).selectability {
-			Selectability::Never => {},
+			Selectability::Now => balance.spendable += value,
 			Selectability::HeldBack(_) => balance.held_back += value,
 			Selectability::Arriving(_) => balance.arriving += value,
-			Selectability::Now => match (record.asset, ring_of(view, &record.asset)) {
-				(Asset::Entry { .. }, Some((ring, revision))) => {
-					groups.entry((record.exponent, ring, revision)).or_default().push(value)
-				},
-				_ => balance.spendable += value,
-			},
+			Selectability::Never => {},
 		}
 	}
-	let cap = params.max_unload_entries().max(1) as usize;
-	let mut chunks: Vec<u64> =
-		groups.values().flat_map(|values| values.chunks(cap).map(|chunk| chunk.iter().sum())).collect();
-	chunks.sort_by(|a, b| b.cmp(a));
-	let used = chunks.len().min(tokens);
-	balance.spendable += chunks[..used].iter().sum::<u64>();
-	balance.arriving += chunks[used..].iter().sum::<u64>();
-	(balance, used)
+	balance
 }
 
 /// A purse's balance and the rows behind it, from one snapshot, so a screen
@@ -164,14 +127,6 @@ fn fungibility(capacity: u32, included: u32, unloaded: u32) -> u8 {
 	let denominator = included * capacity;
 	let rounded = (2 * numerator + denominator) / (2 * denominator);
 	u8::try_from(rounded.min(100)).unwrap_or(100)
-}
-
-/// The ring and revision an entry was last observed in.
-fn ring_of(view: &Snapshot, asset: &Asset) -> Option<(u32, u32)> {
-	match view.observation(&Subject::Asset(*asset))?.value.as_ref()? {
-		Read::Entry(EntryRead::Included(entry)) => Some((entry.ring, entry.revision)),
-		_ => None,
-	}
 }
 
 #[cfg(test)]

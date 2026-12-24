@@ -36,8 +36,12 @@ fn coin(db: &Db, exponent: u8) -> Asset {
 }
 
 fn coin_read(exponent: u8, locked_until: Option<u64>) -> Read {
+	present_coin(exponent, 0, locked_until)
+}
+
+fn present_coin(exponent: u8, age: u32, locked_until: Option<u64>) -> Read {
 	let exponent = Exponent::new(exponent).unwrap();
-	Read::Coin(CoinRead::Present(CoinOnChain { exponent, age: 0, locked_until }))
+	Read::Coin(CoinRead::Present(CoinOnChain { exponent, age, locked_until }))
 }
 
 fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
@@ -60,7 +64,7 @@ fn place_in(ring: u32) -> EntryOnChain {
 }
 
 fn request(want: Want) -> SelectRequest {
-	SelectRequest { purse: PurseId::MAIN, want, forms: Forms::Any, entries_first: false, held_back: false }
+	SelectRequest { purse: PurseId::MAIN, want, forms: Forms::Any, initiator: Some(Initiator::User), held_back: false }
 }
 
 fn select_on(db: &Db, request: SelectRequest, params: &ChainParams) -> Result<Selection, SelectError> {
@@ -93,7 +97,8 @@ fn coins_are_reshaped_by_the_split_plan_when_none_sum() {
 	let thirty_two = coin(&db, 5);
 	let four = coin(&db, 2);
 	let selection = select_on(&db, request(Want::Amount(27)), &chain_params()).unwrap();
-	let splits: Vec<(Asset, Vec<u8>)> = selection.splits.iter().map(|(coin, produce)| (*coin, raw(produce))).collect();
+	let splits: Vec<(Asset, Vec<u8>)> = 
+		selection.splits.iter().map(|split| (split.coin, raw(&split.produce))).collect();
 	assert_eq!(splits, [(four, vec![0, 0, 1]), (thirty_two, vec![3, 3, 4])]);
 	assert_eq!(selection.outputs.iter().map(|e| e.value()).sum::<u64>(), 27);
 	assert_eq!(selection.inputs, [four, thirty_two]);
@@ -104,7 +109,7 @@ fn a_spend_for_a_product_takes_entries_first() {
 	let db = wallet();
 	coin(&db, 4);
 	let held = entry(&db, 4, 0);
-	let product = SelectRequest { entries_first: true, ..request(Want::Amount(16)) };
+	let product = SelectRequest { initiator: Some(Initiator::Product), ..request(Want::Amount(16)) };
 	assert_eq!(select_on(&db, product, &chain_params()).unwrap().inputs, [held]);
 	let user = select_on(&db, request(Want::Amount(16)), &chain_params()).unwrap();
 	assert!(matches!(user.inputs[..], [Asset::Coin { .. }]));
@@ -194,6 +199,35 @@ fn coins_and_entries_together_cover_what_neither_does_alone() {
 	let selection = select_on(&db, request(Want::Amount(10)), &chain_params()).unwrap();
 	assert_eq!(selection.inputs, [two, eight]);
 	assert_eq!(selection.outputs.iter().map(|e| e.value()).sum::<u64>(), 10);
+}
+
+/// Every unload uses up one of the day's free tokens, and a coin that gets too
+/// old has to be recycled before it can be spent again.
+#[test]
+fn coins_go_first_and_the_older_one_before_the_newer() {
+	let db = wallet();
+	let newer = coin(&db, 2);
+	let older = hold(&db, AssetKind::Coin, 2, present_coin(2, 5, None));
+	let voucher = entry(&db, 4, 0);
+
+	let one_coin = select_on(&db, request(Want::Amount(4)), &chain_params()).unwrap();
+	assert_eq!(one_coin.inputs, [older]);
+
+	let voucher_would_do = select_on(&db, request(Want::Amount(16)), &chain_params()).unwrap();
+	assert_eq!(voucher_would_do.inputs, [older, newer, voucher]);
+	assert_eq!(raw(&voucher_would_do.outputs), [2, 2, 3]);
+}
+
+/// The apps have no moves between purses, so the rule that coins go first does
+/// not come from them. A move spends coins and vouchers together only when
+/// neither covers the amount alone.
+#[test]
+fn a_move_between_purses_takes_vouchers_alone_before_it_mixes() {
+	let db = wallet();
+	coin(&db, 2);
+	let voucher = entry(&db, 4, 0);
+	let between_purses = SelectRequest { initiator: None, ..request(Want::Amount(16)) };
+	assert_eq!(select_on(&db, between_purses, &chain_params()).unwrap().inputs, [voucher]);
 }
 
 #[test]
