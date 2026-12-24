@@ -1,5 +1,4 @@
 import Foundation
-import Operation_iOS
 import Testing
 import ChainRegistry
 import SubstrateSdk
@@ -13,45 +12,43 @@ struct StackChainsSourceTests {
     /// chains. The app's entry only says how the chain looks. A chain the stack does not have is not listed, whatever
     /// Remote Config holds.
     @Test
-    func theListIsTheStacksChainsWithTheLooksOfTheirEntries() async throws {
+    func theListIsTheStacksChainsWithTheLooksOfTheirEntries() throws {
         let people = ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "People", options: ["testnet"])
         let hydration = ChainMock.makeRemoteChain(id: "hydration", name: "Hydration")
         let remoteConfig = Self.remoteConfig(listing: [people, hydration])
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
-        #expect(chains == [
-            Self.remoteChain(
-                Self.stackPeople,
-                name: "People",
-                assets: people.assets,
-                addressPrefix: people.addressPrefix,
-                options: ["testnet"]
-            )
-        ])
-        #expect(chainCaches.droppedFor == [[Self.stackPeople]])
+        let model = Self.remoteChain(
+            Self.stackPeople,
+            name: "People",
+            assets: people.assets,
+            addressPrefix: people.addressPrefix,
+            options: ["testnet"]
+        )
+        #expect(chains == [StackChain(hostChain: Self.stackPeople, model: model, hasEntry: true)])
     }
 
     /// A product can reach any chain of the stack through the app, so one that Remote Config says nothing of is
     /// listed too.
     @Test
-    func aStackChainWithoutAnEntryIsListed() async throws {
+    func aStackChainWithoutAnEntryIsListed() throws {
         let storage = Self.chain(role: "Web3Storage", chainId: "previewnet/Web3Storage")
         let remoteConfig = Self.remoteConfig(listing: [])
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [storage])
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
-        #expect(chains == [Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)])
+        let model = Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)
+        #expect(chains == [StackChain(hostChain: storage, model: model, hasEntry: false)])
     }
 
     /// The chain decides what names the asset and how its amounts read: an entry that names another asset or the wrong
     /// decimals sends payments to the wrong asset or shows amounts off by orders of magnitude. The entry still says how
     /// the app shows the asset, and every other asset stays as the entry has it.
     @Test
-    func thePaymentAssetIsAsItsChainSays() async throws {
+    func thePaymentAssetIsAsItsChainSays() throws {
         let native = ChainMock.makeRemoteAsset()
         let listed = Self.pusd(symbol: "OLD", precision: 18, typeExtras: nil)
         let people = Self.people(assets: [native, listed])
@@ -68,15 +65,15 @@ struct StackChainsSourceTests {
             ]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
         let read = Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
-        #expect(chains.map(\.assets) == [[native, read]])
+        #expect(chains.map(\.model.assets) == [[native, read]])
     }
 
     /// Without the asset under its kept id the app has nothing to pay in, so a chain whose entry lacks it gets it.
     @Test
-    func thePaymentAssetIsAddedToAnEntryWithoutIt() async throws {
+    func thePaymentAssetIsAddedToAnEntryWithoutIt() throws {
         let native = ChainMock.makeRemoteAsset()
         let remoteConfig = Self.remoteConfig(listing: [Self.people(assets: [native])])
         let source = Self.source(
@@ -91,7 +88,7 @@ struct StackChainsSourceTests {
             ]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
         let added = RemoteAssetModel(
             assetId: 1,
@@ -105,14 +102,59 @@ struct StackChainsSourceTests {
             typeExtras: Self.pusdExtras,
             buyProviders: nil
         )
-        #expect(chains.map(\.assets) == [[native, added]])
+        #expect(chains.map(\.model.assets) == [[native, added]])
+    }
+
+    /// Coinage and the chats need the People chain's main asset. A Remote Config entry that is missing or cannot be
+    /// read must not take it from an installed app, which still follows the stack to the chain's new nodes. What the
+    /// core says of the chain still applies, since payments go to the asset the installed chain names.
+    @Test
+    func anInstalledChainWithoutAnEntryKeepsWhatAnEarlierOneGave() throws {
+        let installed = try Self.installedPeople(
+            nodes: [],
+            strategy: nil,
+            genesisHash: nil,
+            addressPrefix: 7,
+            nativePrecision: 10,
+            paymentAsset: Self.pusd(symbol: "OLD", precision: 18, typeExtras: nil)
+        )
+        let remoteConfig = Self.remoteConfig(listing: [])
+        let source = Self.source(
+            remoteConfig: remoteConfig,
+            stackChains: [Self.stackPeople],
+            chainFacts: [
+                Self.stackPeople.chainId: ChainFacts(
+                    nativeToken: Token(symbol: "PAS", decimals: 12),
+                    addressPrefix: 2,
+                    paymentAsset: Self.heldPusd
+                )
+            ]
+        )
+
+        let chain = try #require(source.chains(installed: [installed]).first)
+        let updated = ChainModelConverter().update(
+            localModel: installed,
+            remoteModel: chain.model,
+            additionalAssets: [],
+            order: 0
+        )
+
+        let expected = try Self.installedPeople(
+            nodes: Self.stackPeople.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
+            strategy: "uniform",
+            genesisHash: Self.stackPeople.genesisHash.toHex(),
+            addressPrefix: 2,
+            nativePrecision: 12,
+            paymentAsset: Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
+        )
+        #expect(updated == expected)
     }
 
     /// A build whose entry describes another network's token shows the token of the chain it runs on, so balances are
     /// not off by a power of ten. A chain whose entry lists no native asset shows none, and reading its token must not
     /// add one.
     @Test
-    func theNativeAssetTakesTheTokenItsChainNames() async throws {
+    func theNativeAssetTakesTheTokenItsChainNames() throws {
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let listed = Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
         let remoteConfig = Self.remoteConfig(listing: [Self.people(assets: [ChainMock.makeRemoteAsset(), listed])])
@@ -127,15 +169,15 @@ struct StackChainsSourceTests {
             chainFacts: [Self.stackPeople.chainId: facts, bulletin.chainId: facts]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
         let native = ChainMock.makeRemoteAsset(symbol: "PAS", precision: 12)
-        #expect(chains.map(\.assets) == [[native, listed], []])
+        #expect(chains.map(\.model.assets) == [[native, listed], []])
     }
 
     /// Every app shows an address in the format its chain declares, whatever format Remote Config lists for it.
     @Test
-    func theAddressPrefixIsTheOneTheChainDeclares() async throws {
+    func theAddressPrefixIsTheOneTheChainDeclares() throws {
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let remoteConfig = Self.remoteConfig(listing: [
             Self.people(assets: []),
@@ -147,30 +189,30 @@ struct StackChainsSourceTests {
             chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
-        #expect(chains.map(\.addressPrefix) == [2, 7])
+        #expect(chains.map(\.model.addressPrefix) == [2, 7])
     }
 
     /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's
     /// chains from it. A fresh install would have none and stop at launch.
     @Test
-    func anEntryThatCannotBeReadIsSkipped() async throws {
+    func anEntryThatCannotBeReadIsSkipped() throws {
         let people = ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "Polkadot People")
         let remoteConfig = MockRemoteConfigManager()
         remoteConfig.chainConfigToReturn = try Data(#"[{"chainId":"hydration"},"#.utf8)
             + JSONEncoder().encode(people) + Data("]".utf8)
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
-        #expect(chains.map(\.name) == ["Polkadot People"])
+        #expect(chains.map(\.model.name) == ["Polkadot People"])
     }
 
     /// An entry of another network gives the chain that network's assets and address prefix, which only the log shows.
     /// The chain is still listed, since a testnet wipe changes the genesis hash too.
     @Test
-    func anEntryWithAnotherGenesisHashIsLoggedAndStillUsed() async throws {
+    func anEntryWithAnotherGenesisHashIsLoggedAndStillUsed() throws {
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let otherGenesis = String(repeating: "cd", count: 32)
         let remoteConfig = Self.remoteConfig(listing: [
@@ -180,9 +222,9 @@ struct StackChainsSourceTests {
         let logger = RecordingLogger()
         let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople, bulletin], logger: logger)
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
-        #expect(chains.map(\.name) == ["Other People", "Bulletin"])
+        #expect(chains.map(\.model.name) == ["Other People", "Bulletin"])
         #expect(logger.lines == [
             .warning(
                 "[ChainSync] Remote Config's \(Self.stackPeople.chainId) has genesis \(otherGenesis), "
@@ -193,7 +235,7 @@ struct StackChainsSourceTests {
 
     /// The app looks for the HOP nodes on the Bulletin chain, and takes a chain without a parent for a relay chain.
     @Test
-    func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() async throws {
+    func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() throws {
         let relay = Self.chain(role: "Relay", chainId: AppConfig.Chains.relayChain)
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let remoteConfig = Self.remoteConfig(listing: [])
@@ -203,56 +245,36 @@ struct StackChainsSourceTests {
             hopNodes: ["wss://hop.stack.example"]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains(installed: [])
 
         let hop = try RemoteChainExternalApiSet(
             transactionHistory: nil,
             hop: [#require(URL(string: "wss://hop.stack.example"))]
         )
-        #expect(chains.map(\.parentId) == [nil, relay.chainId, relay.chainId])
-        #expect(chains.map(\.externalApi) == [nil, nil, hop])
+        #expect(chains.map(\.model.parentId) == [nil, relay.chainId, relay.chainId])
+        #expect(chains.map(\.model.externalApi) == [nil, nil, hop])
     }
 
-    /// An app that cannot read its stack does not know its chains. The read fails before any cache is dropped, so the
-    /// sync keeps the chains it has.
+    /// An app that cannot read its stack does not know its chains. The read fails, so the sync keeps the chains it has.
     @Test
-    func withoutStackServicesTheReadFails() async throws {
+    func withoutStackServicesTheReadFails() throws {
         let remoteConfig = Self.remoteConfig(listing: [ChainMock.makeRemoteChain(name: "People")])
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: nil, chainCaches: chainCaches)
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: nil)
 
-        await #expect(throws: StackChainsSourceError.noStackServices) {
-            try await source.chains()
+        #expect(throws: StackChainsSourceError.noStackServices) {
+            try source.chains(installed: [])
         }
-        #expect(chainCaches.droppedFor == [])
     }
 
-    /// When the read fails the sync keeps the chains it has, which still match their caches, so nothing is dropped.
-    /// Remote Config gives empty bytes for a key it does not hold.
+    /// Remote Config gives empty bytes for a key it does not hold. The read fails, so the sync keeps the chains it has.
     @Test
-    func aListThatCannotBeReadDropsNoCache() async throws {
+    func aListThatCannotBeReadFailsTheRead() throws {
         let remoteConfig = Self.remoteConfig(listing: [])
         remoteConfig.chainConfigToReturn = Data()
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
 
-        await #expect(throws: DecodingError.self) {
-            try await source.chains()
-        }
-        #expect(chainCaches.droppedFor == [])
-    }
-
-    /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
-    /// id. A failed drop fails the read instead, so the sync keeps the chains it has and the next sync drops again.
-    @Test
-    func aFailedCacheDropFailsTheRead() async throws {
-        let remoteConfig = Self.remoteConfig(listing: [])
-        let chainCaches = RecordingChainCaches()
-        chainCaches.failure = BaseOperationError.unexpectedDependentResult
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
-
-        await #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try await source.chains()
+        #expect(throws: DecodingError.self) {
+            try source.chains(installed: [])
         }
     }
 }
@@ -292,6 +314,47 @@ private extension StackChainsSourceTests {
     /// People's entry in Remote Config with these assets.
     static func people(assets: [RemoteAssetModel]) -> RemoteChainModel {
         remoteChain(stackPeople, name: "People", assets: assets, addressPrefix: 0)
+    }
+
+    /// People as the app saved it from an entry that gave every field an entry can give.
+    static func installedPeople(
+        nodes: [RemoteChainNodeModel],
+        strategy: String?,
+        genesisHash: String?,
+        addressPrefix: UInt16,
+        nativePrecision: UInt16,
+        paymentAsset: RemoteAssetModel
+    ) throws -> ChainModel {
+        let icon = try #require(URL(string: "https://icons.example/people.svg"))
+        let native = RemoteAssetModel(
+            assetId: 0,
+            icon: icon,
+            name: "Paseo",
+            symbol: "PAS",
+            precision: nativePrecision,
+            priceId: "polkadot",
+            staking: ["nomination-pools"],
+            type: "native",
+            typeExtras: .dictionaryValue(["existentialDeposit": .stringValue("1")]),
+            buyProviders: .dictionaryValue(["ramp": .stringValue("on")])
+        )
+        let remote = RemoteChainModel(
+            chainId: stackPeople.chainId,
+            parentId: nil,
+            name: "Polkadot People",
+            assets: [native, paymentAsset],
+            nodes: nodes,
+            nodeSelectionStrategy: strategy,
+            addressPrefix: addressPrefix,
+            genesisHash: genesisHash,
+            types: ChainModel.TypesSettings(url: nil, overridesCommon: true),
+            icon: icon,
+            options: ["testnet"],
+            externalApi: nil,
+            explorers: [ChainModel.Explorer(name: "Explorer", account: nil, extrinsic: nil, event: nil)],
+            additional: .dictionaryValue(["defaultBlockTime": .unsignedIntValue(6000)])
+        )
+        return ChainMock.makeChainModel(from: remote, order: 0)
     }
 
     static func chain(role: String, chainId: String) -> HostChain {
@@ -342,7 +405,6 @@ private extension StackChainsSourceTests {
         stackChains: [HostChain]?,
         hopNodes: [String] = [],
         chainFacts: [String: ChainFacts] = [:],
-        chainCaches: RecordingChainCaches = RecordingChainCaches(),
         logger: LoggerProtocol = StubLogger()
     ) -> StackChainsSource {
         let services = stackChains.map { chains in
@@ -355,20 +417,7 @@ private extension StackChainsSourceTests {
             remoteConfig: remoteConfig,
             launchServices: { services },
             chainFacts: { _ in chainFacts },
-            chainCaches: chainCaches,
             logger: logger
         )
-    }
-}
-
-private final class RecordingChainCaches: StackChainCachesProtocol {
-    private(set) var droppedFor: [[HostChain]] = []
-    var failure: Error?
-
-    func dropCaches(ofChainsIn chains: [HostChain]) async throws {
-        droppedFor.append(chains)
-        if let failure {
-            throw failure
-        }
     }
 }

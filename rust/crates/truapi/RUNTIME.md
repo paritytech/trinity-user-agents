@@ -236,9 +236,9 @@ While a chain is listed, the core fetches the descriptor every five minutes
 instead of every hour, since the operator publishes the new genesis hashes with
 the restart. Once the core holds a descriptor that changes a chain, it sets
 `restart_required` and fetches hourly again. It also fetches hourly again when
-the published descriptor changes a pinned field, because only a new build takes
-that descriptor. On a stack that is allowed reserved values the genesis hashes
-are pinned, so this is what happens after its chains restart.
+the published descriptor changes a pinned field, because the core refuses that
+descriptor each time. On a stack that is allowed reserved values the genesis
+hashes are pinned, so this is what happens after its chains restart.
 
 A host learns of a mismatch through its stack callbacks, and can read it from
 `stack_status`. truapi-host's `/web` and `/node` hosts run the core in a worker
@@ -254,8 +254,10 @@ off: the core keeps using People, so a host keeps People in service as well and
 shows the entry as a fault in the stack. The operator corrects it by setting
 People's suffix to the `tld`. A corrected descriptor on another TLD does not
 help a running build, and the entry stays listed. A host that fetches the
-descriptor sees that copy refused in `last_refresh`. Only a new host build that
-bundles that descriptor runs on its TLD.
+descriptor sees that copy refused in `last_refresh`. The bundled stack runs on
+the new TLD only in a new host build that bundles that descriptor. An imported
+stack needs its storage deleted, as
+[Importing a stack again](#importing-a-stack-again) says.
 
 The check has three limits:
 
@@ -353,7 +355,9 @@ the bundled stack on its usual storage. On storage picked by the link, the
 person would look signed out.
 
 A refused import stores no record. `StackImportError` says why the import
-failed, and in the browser the error's `kind` does.
+failed, and in the browser the error's `kind` does. Any text it quotes from the
+link, the descriptor or the server is filtered like the prompt's `name`, so a
+host can show it.
 
 The host keeps the prompt's `name` with the link so it can show the stack later.
 A native or browser host reads a running stack's name from

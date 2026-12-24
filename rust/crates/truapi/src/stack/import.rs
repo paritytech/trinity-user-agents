@@ -11,7 +11,14 @@ use super::{
 	BuildConfig, Stack, StackError, StackFetcher, StackRecords, StackRefresh, refresh,
 	source::StackSource,
 };
-use crate::time::{RealTimer, SystemClock, Timer};
+use crate::{
+	display_text,
+	time::{RealTimer, SystemClock, Timer},
+};
+
+/// Longest reason a [`StackImportError`] takes from a [`StackError`]; the rest
+/// is dropped.
+const MAX_REASON_CHARS: usize = 512;
 
 /// What a host shows a person before it first runs a stack they imported.
 ///
@@ -68,6 +75,10 @@ impl StackImportPrompt {
 }
 
 /// Why an import failed, so a host can tell the person what to do about it.
+///
+/// A `reason` can quote the link, its descriptor or its server. Such a reason
+/// is made safe to show as [`StackImportPrompt::name`] is, and cut to 512
+/// characters.
 #[must_use]
 #[derive(Debug, PartialEq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
@@ -128,7 +139,8 @@ pub enum StackImportError {
 
 impl From<StackError> for StackImportError {
 	fn from(error: StackError) -> Self {
-		let reason = error.to_string();
+		let reason = display_text::sanitize_for_display(&error.to_string(), MAX_REASON_CHARS)
+			.unwrap_or_default();
 		match error {
 			StackError::Pointer(_) => Self::InvalidLink { reason },
 			StackError::ImportsNotAccepted => Self::ImportsNotAccepted,
@@ -211,24 +223,19 @@ impl BuildConfig {
 		let stack_id = pointer.stack_id();
 		let stored = refresh::read_record(records, &stack_id, timer).await?;
 		let now = refresh::unix_now(&SystemClock);
-		let import_stored = |record: Option<&[u8]>| {
-			StackSource::import(&pointer, record, &policy, self.app_ids(), now)
-		};
-		let (source, fetched) = match import_stored(stored.as_deref())? {
+		let stored =
+			StackSource::import(&pointer, stored.as_deref(), &policy, self.app_ids(), now)?;
+		let (source, fetched) = match stored {
 			Some(source) if refuse_unoffered(&source).is_ok() => (source, None),
 			Some(mut source) => {
 				let newer =
 					refresh::fetch_newer_copy(&mut source, fetcher, timer, &SystemClock).await;
-				let renewed = match &newer {
-					Some((record, _)) => import_stored(Some(record))?,
-					None => None,
-				};
-				(renewed.unwrap_or(source), newer)
+				(source.on_fetched_copy(), newer)
 			},
 			None => {
 				let (source, record) = refresh::fetch_first_copy(
 					pointer.clone(),
-					policy.clone(),
+					policy,
 					self.app_ids().clone(),
 					fetcher,
 					timer,
