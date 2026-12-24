@@ -1635,8 +1635,8 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Answering needs this host's own statement-store allowance, so register
     /// the `WalletSso` renewal target first. The peer's own device statement
     /// account is the other target, read with ``parsePairingDeeplink(deeplink:)``
-    /// and tracked before ``establishPairing(deeplink:)`` runs; the allocation
-    /// this notice covers is what that call waits on. The returned handle is
+    /// and tracked before ``establishPairing(deeplink:)`` runs. That call does
+    /// not wait for the allocation, so finish it first. The returned handle is
     /// owed a ``notifyPairingFailed(announced:reason:)`` if pairing then
     /// fails: the peer has dropped its QR and waits without a deadline of its
     /// own, and the handle holds the responder secret until it is released.

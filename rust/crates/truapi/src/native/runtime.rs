@@ -779,7 +779,8 @@ impl NativeTrUApiHostRuntime {
 	///
 	/// Register the `WalletSso` renewal target first, since the notice needs
 	/// this host's own statement-store allowance. [`Self::establish_pairing`]
-	/// names the other target and waits on the allocation.
+	/// names the other target. It does not wait for the allocation, so finish
+	/// that before calling it.
 	///
 	/// If the pairing then fails, pass the returned handle to
 	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and waits

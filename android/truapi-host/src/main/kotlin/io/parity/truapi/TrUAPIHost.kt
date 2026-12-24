@@ -1611,8 +1611,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * Answering needs this host's own statement-store allowance, so register
      * the `WalletSso` renewal target first. The peer's own device statement
      * account is the other target, read with `parsePairingDeeplink` and
-     * tracked before [establishPairing] runs; the allocation this notice
-     * covers is what that call waits on. The returned handle is owed a
+     * tracked before [establishPairing] runs. That call does not wait for the
+     * allocation, so finish it first. The returned handle is owed a
      * [notifyPairingFailed] if pairing then fails: the peer has dropped its QR
      * and waits without a deadline of its own.
      *

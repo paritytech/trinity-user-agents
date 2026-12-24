@@ -367,20 +367,23 @@ The host does the rest of the work around these calls. To pair a device:
    `checkPairingDeeplink(deeplink:)` on the result. An imported stack needs its
    database directory here. If the check fails, there is nothing to undo.
 2. Read the peer with `parsePairingDeeplink(deeplink:)` and ask the user.
-3. Allocate `.walletSso`, the identity this host signs its answer with, and
-   track the peer's device statement account, so the peer can write to the
-   session.
+3. Allocate `.walletSso`, the identity this host signs its answer with. Then
+   call `notifyPairingAllowanceAllocation(deeplink:)`, so the peer leaves its QR
+   screen while it waits.
+4. Track the peer's device statement account and allocate it, so the peer can
+   write to the session.
    [Statement-store allowance renewal](#statement-store-allowance-renewal) shows
-   how to track both.
-4. Call `establishPairing(deeplink:)`.
+   how to track and allocate both.
+5. Call `establishPairing(deeplink:)`. It does not wait for the allocation, so
+   finish step 4 first.
 
-If pairing fails, the error's case says what to undo:
+If a step fails, this is what to undo:
 
-| Error | Was the peer reached? | What to undo |
+| What failed | Was the peer reached? | What to undo |
 | --- | --- | --- |
 | `.UndecodableDeeplink` | No | Nothing |
 | `.StackRefused` | No | Untrack the peer's account if it was tracked |
-| `.Rejected` | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
+| `.Rejected`, or an allocation | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
 
 Keep the account tracked if the device was already paired.
 
