@@ -181,7 +181,7 @@ fn an_entry_walks_from_arriving_through_held_back_to_ready() {
 		classify(&entry, &block_on(wallet.db.read(snapshot)).unwrap(), now, &chain_params()).selectability
 	};
 	assert_eq!(wallet.state(&entry).selectability, Selectability::Arriving(Arriving::NeverObserved));
-	assert_eq!(at(Read::Entry(EntryRead::Absent), NOW), Selectability::Arriving(Arriving::Minting));
+	assert_eq!(at(Read::Entry(EntryRead::Onboarding), NOW), Selectability::Arriving(Arriving::Minting));
 	assert_eq!(at(in_ring(0, 1, false, None), NOW), Selectability::Arriving(Arriving::NotIncluded));
 	let later = NOW + 61;
 	assert_eq!(at(in_ring(10, 10, false, None), later), Selectability::HeldBack(HeldBack::RingBelowThreshold));
@@ -206,6 +206,44 @@ fn an_entry_near_expiry_is_left_to_the_rescue_and_an_expired_one_is_gone() {
 	let state = wallet.state(&entry);
 	assert_eq!(state.class, Class::Entry { ring: RingAxis::Expired, local: EntryLocal::Available });
 	assert_eq!(state.selectability, Selectability::Never);
+}
+
+/// Without the first sight, the voucher would stay in the arriving balance for
+/// good: its ring is cleaned up, but no block ever showed it included.
+#[test]
+fn an_entry_whose_ring_was_cleaned_up_counts_nowhere() {
+	let mut wallet = Wallet::new(PrivacyPolicy::fastest());
+	let entry = wallet.allocate(AssetKind::Entry, 4);
+	let load = wallet.register(mint(entry), "PENDING_SUCCESS", None);
+	wallet.observe(entry, Read::Entry(EntryRead::Onboarding), NOW);
+	wallet.observe(entry, Read::Entry(EntryRead::Absent), NOW);
+	let reorganised = wallet.state(&entry).selectability;
+	assert_eq!(reorganised, Selectability::Arriving(Arriving::Minting));
+
+	set_status(&wallet.db, load, "FINALIZED_SUCCESS", None);
+	let state = wallet.state(&entry);
+	assert_eq!(state.class, Class::Entry { ring: RingAxis::Expired, local: EntryLocal::Available });
+	assert_eq!(state.selectability, Selectability::Never);
+}
+
+/// The recycling sweep may lock away only a share of the purse. Value that is
+/// gone must not raise that share.
+#[test]
+fn value_that_left_the_wallet_does_not_raise_the_recycling_budget() {
+	let policy = PrivacyPolicy {
+		recycle_at: RecycleAge::Age(2),
+		max_unavailable_share: 20,
+		..PrivacyPolicy::fastest()
+	};
+	let wallet = Wallet::new(policy);
+	let older = wallet.coin(1, 9);
+	let old = wallet.coin(1, 3);
+	wallet.coin(2, 0);
+	let spent_elsewhere = wallet.coin(6, 0);
+	wallet.observe(spent_elsewhere, Read::Coin(CoinRead::Absent), NOW);
+	let view = block_on(wallet.db.read(snapshot)).unwrap();
+	assert_eq!(recycle_due(&view, PurseId::MAIN, NOW, &chain_params()), [older]);
+	assert_eq!(wallet.state(&old).selectability, Selectability::Now);
 }
 
 #[test]

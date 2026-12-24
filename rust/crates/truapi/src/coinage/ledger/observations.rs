@@ -115,7 +115,7 @@ pub enum EntryRead {
 	/// It is suspended from its ring.
 	Suspended,
 	/// It is in a ring, and the chain marks its alias as unloaded.
-	Unloaded,
+	Unloaded(EntryOnChain),
 	/// It is in a ring, and its alias is not unloaded.
 	Included(EntryOnChain),
 }
@@ -223,12 +223,19 @@ impl Observation {
 		}
 	}
 
-	/// The place in a ring that the last value read shows for an entry.
+	/// The place in a ring that the last value read shows for an entry,
+	/// unloaded or not.
 	pub fn entry_in_ring(&self) -> Option<&EntryOnChain> {
 		match self.value.as_ref()? {
-			Read::Entry(EntryRead::Included(entry)) => Some(entry),
+			Read::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => Some(entry),
 			_ => None,
 		}
+	}
+
+	/// Whether the last value read shows an entry whose alias the chain marks
+	/// as unloaded.
+	pub fn shows_unloaded_entry(&self) -> bool {
+		matches!(self.value, Some(Read::Entry(EntryRead::Unloaded(_))))
 	}
 
 	/// This observation after `read` was made at `block`.

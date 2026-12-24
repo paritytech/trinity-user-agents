@@ -2,7 +2,8 @@
 //! transactions did with it, and whether it may be selected.
 
 use super::{
-	Arriving, EntryLocal, HeldBack, RingAxis, Selectability, Usage, is_never_observed, usage,
+	Arriving, EntryLocal, HeldBack, Presence, RingAxis, Selectability, Usage, is_never_observed,
+	presence, usage,
 };
 use crate::coinage::{
 	Asset, ChainParams, Snapshot,
@@ -45,7 +46,7 @@ pub fn entry_state(
 	let readiness = place.map(|place| readiness(place, included_at, policy, now, params));
 	let ring = match place.zip(readiness) {
 		Some((place, readiness)) => ring_axis(place, readiness, now),
-		None if included_at.is_some() => RingAxis::Expired,
+		None if presence(entry, view) == Presence::Gone => RingAxis::Expired,
 		None => RingAxis::Missing,
 	};
 	let local = entry_local(entry, view);
@@ -79,8 +80,9 @@ fn entry_local(entry: &Asset, view: &Snapshot) -> EntryLocal {
 		Usage::Void => EntryLocal::Void,
 		Usage::Consumed => EntryLocal::Consumed,
 		Usage::InUse(operation) => EntryLocal::InUse(operation),
-		Usage::Unused if view.shows_asset(entry) => EntryLocal::Available,
-		Usage::Unused => EntryLocal::Minting,
+		Usage::Unused if view.shows_unloaded_entry(entry) => EntryLocal::UnloadedElsewhere,
+		Usage::Unused if presence(entry, view) == Presence::Expected => EntryLocal::Minting,
+		Usage::Unused => EntryLocal::Available,
 	}
 }
 

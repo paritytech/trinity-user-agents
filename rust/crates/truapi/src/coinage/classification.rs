@@ -38,6 +38,10 @@ pub enum CoinClass {
 	/// The best block shows it, and nothing consumes it. Its creating
 	/// transaction may not be final yet.
 	Available,
+	/// The best block does not show it, and no transaction of this layer can
+	/// still bring it. Another device spent it, or it was imported or found and
+	/// is not on chain.
+	Gone,
 }
 
 /// An entry's place in its ring, as observed.
@@ -52,7 +56,8 @@ pub enum RingAxis {
 	/// The ring closed with this many members, and no rule will hold by time
 	/// alone.
 	Degraded(u32),
-	/// The ring was cleaned up while the entry was unconsumed.
+	/// The ring was cleaned up while the entry was unconsumed. Also an entry
+	/// that was imported or found and is not on chain.
 	Expired,
 }
 
@@ -71,6 +76,9 @@ pub enum EntryLocal {
 	Consumed,
 	/// Its creating transaction failed.
 	Void,
+	/// The chain marks it as unloaded, and no transaction of this layer
+	/// unloaded it: another device did.
+	UnloadedElsewhere,
 }
 
 /// A coin's class, or an entry's two axes.
@@ -124,7 +132,8 @@ pub enum Selectability {
 	HeldBack(HeldBack),
 	/// Unavailable by no one's choice.
 	Arriving(Arriving),
-	/// In no bucket: in use, spent, void, exported, expired or consumed.
+	/// In no bucket: in use, spent, void, exported, expired, consumed, gone or
+	/// unloaded elsewhere.
 	Never,
 }
 
@@ -206,7 +215,11 @@ pub fn recycle_due(view: &Snapshot, purse: PurseId, now: u64, params: &ChainPara
 		let value = u128::from(record.exponent.value());
 		match record.asset {
 			Asset::Coin { .. } => match coin_class(&record.asset, view) {
-				CoinClass::Exported | CoinClass::Void | CoinClass::Spent | CoinClass::InUse(_) => {},
+				CoinClass::Exported
+				| CoinClass::Void
+				| CoinClass::Spent
+				| CoinClass::InUse(_)
+				| CoinClass::Gone => {},
 				CoinClass::Minting => {
 					total += value;
 					unavailable += value;
@@ -257,8 +270,11 @@ fn coin_class(coin: &Asset, view: &Snapshot) -> CoinClass {
 		Usage::Void => CoinClass::Void,
 		Usage::Consumed => CoinClass::Spent,
 		Usage::InUse(operation) => CoinClass::InUse(operation),
-		Usage::Unused if view.shows_asset(coin) => CoinClass::Available,
-		Usage::Unused => CoinClass::Minting,
+		Usage::Unused => match presence(coin, view) {
+			Presence::OnChain => CoinClass::Available,
+			Presence::Expected => CoinClass::Minting,
+			Presence::Gone => CoinClass::Gone,
+		},
 	}
 }
 
@@ -287,6 +303,41 @@ fn usage(asset: &Asset, view: &Snapshot) -> Usage {
 		return Usage::Consumed;
 	}
 	consumers.first().map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
+}
+
+/// Whether the chain holds an asset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+	/// The best block shows it.
+	OnChain,
+	/// The best block does not show it, or was not read yet, and it can still
+	/// arrive.
+	Expected,
+	/// The best block does not show it, and it can no longer arrive.
+	Gone,
+}
+
+/// The presence of `asset`.
+///
+/// An absent asset can still arrive while its creating transaction is not
+/// final. After that, a block that does not show it yet may only be too old,
+/// so it counts as gone only once some block has shown it. Without a creating
+/// transaction nothing can bring it.
+fn presence(asset: &Asset, view: &Snapshot) -> Presence {
+	let observation = view.observation(&Subject::Asset(*asset));
+	let Some(observation) = observation.filter(|observation| observation.value.is_some()) else {
+		return Presence::Expected;
+	};
+	if observation.shows_asset() {
+		return Presence::OnChain;
+	}
+	match view.registrations().creator(asset) {
+		None => Presence::Gone,
+		Some(facts) if finally_succeeded(facts) && observation.first_seen.is_some() => {
+			Presence::Gone
+		},
+		Some(_) => Presence::Expected,
+	}
 }
 
 fn finally_succeeded(facts: &RecordFacts) -> bool {
