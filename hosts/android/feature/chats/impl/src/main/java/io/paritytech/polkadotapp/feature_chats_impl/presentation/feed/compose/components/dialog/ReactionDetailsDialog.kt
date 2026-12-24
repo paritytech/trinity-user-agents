@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
@@ -27,9 +25,8 @@ import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatt
 import io.paritytech.polkadotapp.design.components.avatar.AvatarUiModel
 import io.paritytech.polkadotapp.design.components.avatar.Mock
 import io.paritytech.polkadotapp.design.components.avatar.PolkadotAvatar
-import io.paritytech.polkadotapp.design.components.icon.NovaIcon
-import io.paritytech.polkadotapp.design.components.icon.NovaIcons
-import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
+import io.paritytech.polkadotapp.design.components.idBar.IdBarBackButton
+import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.components.spacer.HorizontalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -80,12 +77,10 @@ private fun ReactionDetailsContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
-                    NovaIcon(
-                        imageVector = NovaIcons.ArrowLeft,
-                        tint = PolkadotTheme.colors.fg.primary
-                    )
-                }
+                IdBarBackButton(
+                    contentDescription = stringResource(RCommon.string.common_back),
+                    onClick = onBack,
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -108,7 +103,7 @@ private fun ReactionDetailsContent(
                     )
                 }
 
-                HorizontalSpacer { LocalMinimumInteractiveComponentSize.current }
+                HorizontalSpacer { IdBarMetrics.ControlSize }
             }
 
             LazyColumn(

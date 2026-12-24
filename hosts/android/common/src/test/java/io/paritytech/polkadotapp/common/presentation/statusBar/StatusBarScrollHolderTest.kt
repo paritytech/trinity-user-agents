@@ -1,54 +1,48 @@
 package io.paritytech.polkadotapp.common.presentation.statusBar
 
+import androidx.compose.foundation.gestures.ScrollableState
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class StatusBarScrollHolderTest {
     private val holder = StatusBarScrollHolder()
 
+    private val scrolledList = list(canScrollBackward = true)
+    private val listAtRest = list(canScrollBackward = false)
+
     @Test
-    fun `the bar hides only after an unbroken 16dp downward run once the page is past 40dp`() {
-        // Given
-        holder.onScroll(downwardDp = 30f, atTop = false)
-        holder.onScroll(downwardDp = -1f, atTop = false)
-        holder.onScroll(downwardDp = 15f, atTop = false)
-        val pastTheOffsetWithAShortRun = holder.state.idBarHidden
-
-        // When
-        holder.onScroll(downwardDp = 1f, atTop = false)
-
-        // Then
-        assertEquals(false, pastTheOffsetWithAShortRun)
-        assertEquals(true, holder.state.idBarHidden)
+    fun `no shown list leaves the bar clear`() {
+        assertEquals(StatusBarScrollState(contentUnderBar = false), holder.state)
     }
 
     @Test
-    fun `a 10dp scroll up brings the bar back and the next 16dp run hides it again`() {
-        // Given
-        holder.onScroll(downwardDp = 100f, atTop = false)
-        holder.onScroll(downwardDp = -9f, atTop = false)
-        val beforeTheThreshold = holder.state.idBarHidden
+    fun `a scrolled list puts content under the bar`() {
+        holder.onListShown(scrolledList)
 
-        // When
-        holder.onScroll(downwardDp = -1f, atTop = false)
-        val backAfterTheScrollUp = holder.state.idBarHidden
-        holder.onScroll(downwardDp = 16f, atTop = false)
-
-        // Then
-        assertEquals(true, beforeTheThreshold)
-        assertEquals(false, backAfterTheScrollUp)
-        assertEquals(true, holder.state.idBarHidden)
+        assertEquals(StatusBarScrollState(contentUnderBar = true), holder.state)
     }
 
     @Test
-    fun `reaching the top shows the bar`() {
-        // Given
-        holder.onScroll(downwardDp = 100f, atTop = false)
+    fun `only the topmost list decides`() {
+        holder.onListShown(scrolledList)
+        holder.onListShown(listAtRest)
 
-        // When
-        holder.onScroll(downwardDp = -100f, atTop = true)
+        assertEquals(StatusBarScrollState(contentUnderBar = false), holder.state)
+    }
 
-        // Then
-        assertEquals(false, holder.state.idBarHidden)
+    @Test
+    fun `removing the top list hands the bar back to the list beneath`() {
+        holder.onListShown(scrolledList)
+        holder.onListShown(listAtRest)
+
+        holder.onListGone(listAtRest)
+
+        assertEquals(StatusBarScrollState(contentUnderBar = true), holder.state)
+    }
+
+    private fun list(canScrollBackward: Boolean) = mockk<ScrollableState> {
+        every { this@mockk.canScrollBackward } returns canScrollBackward
     }
 }

@@ -10,13 +10,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
+import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 
 /**
  * Transparent, overlaid at the very top like the system status indicators. [title] takes the
- * width [indicators] leave, so a long title ends before them, and starts near the edge: its lockup pads
- * itself, so a plate behind it lines up with the screen.
+ * width [indicators] leave, so a long title ends before them.
  */
 @Composable
 fun StatusBarRow(
@@ -27,9 +25,9 @@ fun StatusBarRow(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .height(ChainHealthBarDefaults.ContentHeight)
-            .padding(start = PolkadotTheme.spacings.extraSmall, end = PolkadotTheme.spacings.medium),
-        horizontalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.small),
+            .height(IdBarMetrics.BarHeight)
+            .padding(horizontal = IdBarMetrics.SideMargin),
+        horizontalArrangement = Arrangement.spacedBy(IdBarMetrics.Gap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(

@@ -40,6 +40,7 @@ import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.loading.onLoaded
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.LocalPaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.PaymentAssetBrand
+import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarTitle
 import io.paritytech.polkadotapp.common.presentation.statusBar.reportsScrollToStatusBar
 import io.paritytech.polkadotapp.design.components.button.default.PolkadotButton
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
@@ -93,6 +94,8 @@ fun DigitalDollarCardDetails(
     val fundingSheet by viewModel.fundingSheet.collectAsStateWithLifecycle()
 
     BackHandler { onBack() }
+
+    StatusBarTitle { CashIdBar(onBack) }
 
     DigitalDollarCardDetailsContent(
         card = card,

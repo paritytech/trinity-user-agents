@@ -26,6 +26,10 @@ import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonS
 import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonStyle
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButton
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButtonSize
+import io.paritytech.polkadotapp.design.components.docklet.DockletGlassTheme
+import io.paritytech.polkadotapp.design.components.icon.NovaIcon
+import io.paritytech.polkadotapp.design.components.idBar.IdBarCircleButton
+import io.paritytech.polkadotapp.design.components.idBar.IdBarMetrics
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import kotlinx.collections.immutable.ImmutableList
@@ -115,14 +119,18 @@ private fun TopBar(
         TopBarTitleSize.Medium -> PolkadotTheme.typography.title.large
         TopBarTitleSize.Large -> PolkadotTheme.typography.headline.small
     }
-    val hasLeading = navigationAction != null || leadingContent != null
     val edgePadding = if (content != null) PolkadotTheme.spacings.mediumIncreased else PolkadotTheme.spacings.tiny
     val innerModifier = Modifier
         .statusBarsPadding()
         .fillMaxWidth()
         .heightIn(min = TopBarHeight)
         .padding(
-            start = if (content == null && !hasLeading) PolkadotTheme.spacings.mediumIncreased else edgePadding,
+            start = when {
+                content != null -> edgePadding
+                navigationAction != null -> IdBarMetrics.SideMargin
+                leadingContent != null -> edgePadding
+                else -> PolkadotTheme.spacings.mediumIncreased
+            },
             end = edgePadding,
             top = PolkadotTheme.spacings.small,
             bottom = PolkadotTheme.spacings.small,
@@ -271,10 +279,18 @@ private fun LeadingGroup(
         horizontalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.small),
     ) {
         if (navigationAction != null) {
-            TopBarActionButton(
-                icon = navigationAction.icon,
-                onClick = navigationAction.action,
-            )
+            DockletGlassTheme {
+                IdBarCircleButton(
+                    contentDescription = null,
+                    onClick = navigationAction.action,
+                ) {
+                    NovaIcon(
+                        modifier = Modifier.size(IdBarMetrics.GlyphSize),
+                        imageVector = navigationAction.icon,
+                        tint = PolkadotTheme.colors.fg.primary,
+                    )
+                }
+            }
         }
 
         if (leadingContent != null) {

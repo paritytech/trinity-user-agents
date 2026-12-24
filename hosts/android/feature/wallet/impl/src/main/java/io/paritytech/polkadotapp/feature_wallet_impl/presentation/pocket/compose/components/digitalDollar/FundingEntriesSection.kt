@@ -34,10 +34,10 @@ import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButto
 import io.paritytech.polkadotapp.design.components.button.icon.PolkadotIconButtonSize
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
-import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowUpRight
 import io.paritytech.polkadotapp.design.components.icon.vectors.Clock
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
+import io.paritytech.polkadotapp.design.components.idBar.IdBarBackButton
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
@@ -169,13 +169,10 @@ internal fun FundingHistorySheetContent(
         verticalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.small),
     ) {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            PolkadotIconButton(
+            IdBarBackButton(
                 modifier = Modifier.align(Alignment.CenterStart),
-                icon = NovaIcons.ArrowLeft,
+                contentDescription = stringResource(RCommon.string.common_back),
                 onClick = onBack,
-                style = PolkadotButtonStyle.tertiary(),
-                size = PolkadotIconButtonSize.extraSmall(),
-                shape = PolkadotButtonShape.pill,
             )
             NovaText(
                 text = stringResource(RCommon.string.funding_history_title),

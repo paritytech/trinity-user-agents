@@ -129,8 +129,8 @@ class ChatMenuActionsProvider @Inject constructor() {
     private fun toolbarForContact(userInputState: ChatUserInputState): ImmutableList<ChatToolbarAction> {
         return buildList {
             if (userInputState is ChatUserInputState.SendMessage) {
-                add(ChatToolbarAction.AUDIO_CALL)
                 add(ChatToolbarAction.VIDEO_CALL)
+                add(ChatToolbarAction.AUDIO_CALL)
             }
             if (userInputState !is ChatUserInputState.ChatRequestCancelled) {
                 add(ChatToolbarAction.MENU)

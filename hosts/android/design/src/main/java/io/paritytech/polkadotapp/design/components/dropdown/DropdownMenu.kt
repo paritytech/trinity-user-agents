@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.design.components.dropdown
 
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberTransition
@@ -23,12 +24,14 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -47,6 +50,7 @@ fun NovaDropdownMenu(
     shape: Shape = PolkadotTheme.shapes.medium,
     color: Color = PolkadotTheme.colors.bg.surface.container,
     border: BorderStroke? = null,
+    motion: DropdownMenuMotion = DropdownMenuMotion.Default,
     content: @Composable BoxScope.() -> Unit
 ) {
     val expandedStates = remember { MutableTransitionState(false) }
@@ -74,9 +78,27 @@ fun NovaDropdownMenu(
                 shape = shape,
                 color = color,
                 border = border,
+                motion = motion,
                 content = content
             )
         }
+    }
+}
+
+@Immutable
+data class DropdownMenuMotion(
+    val enter: FiniteAnimationSpec<Float>,
+    val exit: FiniteAnimationSpec<Float>,
+    val startScale: Float,
+    val rise: Dp,
+) {
+    companion object {
+        val Default = DropdownMenuMotion(
+            enter = TransitionAnimation,
+            exit = TransitionAnimation,
+            startScale = 0f,
+            rise = 0.dp,
+        )
     }
 }
 
@@ -185,12 +207,13 @@ private fun DropdownMenuContent(
     shape: Shape,
     color: Color,
     border: BorderStroke? = null,
+    motion: DropdownMenuMotion,
     content: @Composable BoxScope.() -> Unit
 ) {
     val transition = rememberTransition(expandedStates, "dropdown_menu_transition")
 
     val transitionValue by transition.animateFloat(
-        transitionSpec = { TransitionAnimation },
+        transitionSpec = { if (targetState) motion.enter else motion.exit },
         label = "dropdown_transition_value"
     ) {
         if (it) 1f else 0f
@@ -199,9 +222,11 @@ private fun DropdownMenuContent(
     PolkadotSurface(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = transitionValue
-                scaleY = transitionValue
+                val scale = lerp(motion.startScale, 1f, transitionValue)
+                scaleX = scale
+                scaleY = scale
                 alpha = transitionValue
+                translationY = motion.rise.toPx() * (1f - transitionValue)
                 transformOrigin = transformOriginState
             }
             .widthIn(min = 148.dp),
