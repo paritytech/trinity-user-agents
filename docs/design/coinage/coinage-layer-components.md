@@ -287,17 +287,23 @@ The reference implementation of these rules is the `schnorrkel` library [schnorr
 
 **Owns** nothing. **Band:** pure. A3 is two data types and one function. `validate` checks the runtime the layer connects to against the layer's configuration and returns `ChainParams`, or rejects the runtime. A3 holds no value of either type; B2 stores the `ChainParams` from the last check that passed, and G3 gives them out. No component takes a chain limit, a call index or an origin index from anywhere but `ChainParams`, so a runtime change can break only A3.
 
-- **`ChainConfig`**: the per-network configuration, fixed when the layer is constructed. It gives the identifier of the coinage instance the layer serves. The runtime cannot say which of its instances that is, so the configuration must. It also gives every limit the runtime does not publish, and gives the rescue margin (F2 invariant 1), the share of the allowance kept as the token reserve (D1 invariant 2), the fallback age cutoff (below) and the longest validity window the layer gives a transaction.
+- **`ChainConfig`**: the per-network configuration, fixed when the layer is constructed. It gives the identifier of the coinage instance the layer serves. The runtime cannot say which of its instances that is, so the configuration must. It also gives every limit the runtime does not publish, among them the ring lifetime and the block time (below), and gives the rescue margin (F2 invariant 1), the share of the allowance kept as the token reserve (D1 invariant 2), the fallback age cutoff (below) and the longest validity window the layer gives a transaction.
 - **`ChainParams`**: the validated parameters. Only `validate` produces a value of this type, so holding one means every check below passed. A value contains the configuration; the limits the runtime publishes; the instance's external asset and its `asset_unit`, the amount of the external asset in one cent; and the index of every call and origin the layer uses (§1, the chain).
-- **`validate(runtime_description, instance_record, maximum_age, config)`** → `ChainParams`, or `UnsupportedRuntime` naming the check that failed. G3 reads the runtime description, the record of the configured instance and the runtime's maximum coin age from the chain and calls it at connection, and again whenever F1 observes a new runtime version. If the chain has no instance with the configured identifier, there is no record, and `validate` fails.
+- **`validate(runtime_description, instance_record, maximum_age, extension_version, config)`** → `ChainParams`, or `UnsupportedRuntime` naming the check that failed. G3 reads the runtime description, the record of the configured instance and the runtime's maximum coin age from the chain, and the extension version from the host, and calls it at connection, and again whenever F1 observes a new runtime version. If the chain has no instance with the configured identifier, there is no record, and `validate` fails.
 
 The **limits** in `ChainParams` are: the legal exponent range, coins per split, entries per unload, entries per unpaid load (the batch a top-up's load may carry), entries per reload (the fresh entries one unload may load with its surplus, which the chain bounds by the per-split output cap), the recycler ring size, which is the same for every denomination, and the ring lifetime, the age cutoff, the unload-token period (D1), the external asset's minimum balance, and the lock periods applied after a failure.
 
 The **age cutoff** is the coin age from which the layer no longer spends a coin and only recycles it (B1, F2). It is two below the maximum coin age the runtime reports. `maximum_age` is none when the runtime reports no maximum or the read fails, and the cutoff is then the fallback `ChainConfig` gives, 14 in the shipped configuration. Both rules are the shipped wallet's (§5).
 
+The **extension version** names the pipeline of transaction extensions a transaction is built with. The host maps each chain to one, and the core's extrinsic builder uses that mapping for every transaction, the layer's included. So the layer has no version of its own. `validate` looks for the coinage origins in the pipeline the host names, and fails when the host names none for the People chain or names one without them. Otherwise the error would appear only when the chain refuses the first transaction.
+
+The **ring lifetime** is how long a full ring stays usable. The runtime does not publish it, so the core has one value for each network, chosen by the People chain's genesis hash: 365 days on Polkadot and 90 days everywhere else, also on a network the core does not know. If the rings of an unknown network live shorter than that, the rescue comes too late (P1). A change of the lifetime on chain needs a new version of the core.
+
+The **block time** is 2 seconds, measured on Polkadot People over 10,000 blocks. The layer uses it wherever it compares a number of blocks with a time.
+
 **Invariants**
 1. Calls and origins are looked up **by name** in the runtime description, never by position. If a name is missing, `validate` fails. A reordered enumeration in the runtime therefore never makes the layer select a different call or origin.
-2. If a limit the runtime publishes disagrees with the configured value, `validate` fails. A limit the runtime does not publish has no default: `ChainConfig` must give it, and `validate` fails if it is missing. Among these are the values that guard the one way value can be lost (an entry's ring expiring). The age cutoff is the one limit whose read may fail without failing `validate`: it then takes the configured fallback (P12 states what that risks). The longest validity window must not exceed the protocol's maximum claim validity window (RFC deviations, gap 5), because a payer's reclaim waits only that long for a claim made in time. It must also be a power of two from 4 to 65536, because the durability layer accepts only such periods (§1).
+2. If a limit the runtime publishes disagrees with the configured value, `validate` fails. A limit the runtime does not publish has no default in A3: `ChainConfig` must give it, and `validate` fails if it is missing. Among these are the values that guard the one way value can be lost (an entry's ring expiring). The age cutoff is the one limit whose read may fail without failing `validate`: it then takes the configured fallback (P12 states what that risks). The longest validity window must not exceed the protocol's maximum claim validity window (RFC deviations, gap 5), because a payer's reclaim waits only that long for a claim made in time. It must also be a power of two from 4 to 4096. The durability layer accepts longer periods (§1), but such a transaction can be born only at some block numbers, and so not always at the latest finalized block.
 3. `validate` also checks four relations between values: that the exponent range is well formed; that **the per-split output cap exceeds the exponent range**, which A5 depends on; that the per-reload cap is at least the number of legal exponents, which F3 invariant 3 depends on (the per-unpaid-load cap may be smaller, because E1 cuts a top-up's load into batches of that size); and that the rescue margin exceeds one token period, the longest validity window and the engine's longest wait before rebuilding a record (§1), which P1 and P10 depend on.
 
 **Verified by** checking each assumption against a live runtime's description, and by fixed vectors for every proof message and every identifier the layer derives rather than reads.
@@ -318,20 +324,24 @@ struct PrivacyPolicy {
     held_back_for_products: HeldBackSpend,  // a spend layer 2 makes for a product (Initiator::Product)
     move_through_recycler: bool,            // how rebalance and delete_purse move value (G1)
 }
-struct ReadyRule { members: MemberThreshold, dwell: Duration }
-enum MemberThreshold { Count(u32), PercentOfRingSize(u8) }
+enum ReadyRule {
+    RingFill(u8),                                // percent of the ring size
+    SharedTime { time: Duration, members: u32 }, // time * members / unclaimed
+}
 enum RecycleAge { Age(u32), CutoffDividedBy(u32) }
 enum HeldBackSpend { Never, AfterConfirmation, Always }
 enum Initiator { User, Product }            // who asked for a spend (G1 export and offload)
 enum PolicyError { NoReadyRule, PercentAbove100, ZeroDivisor }
 enum PrivacyPreset { Fastest, Balanced, MostPrivate }   // the three presets below
+struct ReadinessThresholds { ring_fill: u8, time: Duration, members: u32 }   // one preset's two rules
+struct PrivacyThresholds { balanced: ReadinessThresholds, most_private: ReadinessThresholds }
 
 fn check(policy: PrivacyPolicy) -> Result<(), PolicyError>;
 fn effective(policy: PrivacyPolicy, params: ChainParams) -> PrivacyPolicy;
-fn preset_policy(preset: PrivacyPreset) -> PrivacyPolicy;   // the preset's column of the table below
+fn policy(preset: PrivacyPreset, thresholds: PrivacyThresholds) -> PrivacyPolicy;   // the preset's column of the table below
 ```
 
-- **`ready_when`**: when an entry counts as ready (B1). A rule holds when the ring's root includes at least `members` members, and `dwell` has passed since the entry's own key was first observed included in that root. `Count(n)` is `n` members. `PercentOfRingSize(p)` is `p` percent of the recycler ring size A3 gives, rounded up. The pallet sizes the rings of every denomination alike, from its one `RecyclerRingExponent`. An entry is ready when any rule holds.
+- **`ready_when`**: when an entry counts as ready (B1), once its ring's root includes its key. An entry is ready when any rule holds. `RingFill(p)` holds when the root includes at least `p` percent of the recycler ring size A3 gives, rounded up. The pallet sizes the rings of every denomination alike, from its one `RecyclerRingExponent`. `SharedTime { time, members }` holds once `time * members / unclaimed` has passed since the entry's own key was first observed included in that root. `unclaimed` is the number of included members that no unload has marked yet. They are the members the entry can hide among, so the more of them there are, the shorter the wait. With 10 minutes and 8 members, an entry among 8 unclaimed members waits 10 minutes, and one among 32 waits 2.5 minutes. The time changes whenever the ring does, so it is computed when it is read. The rule does not hold while the number of unclaimed members is zero or was never read.
 - **`recycle_at`**: the coin age from which the recycling sweep takes a coin, as far as the cap allows (B1 `recycle_due`, F2). `Age(a)` is the age `a`. `CutoffDividedBy(d)` is the age cutoff (A3) divided by `d`, rounded down, and at least 1, so it follows the chain's maximum.
 - **`max_unavailable_share`**: how much of a purse may be unavailable when the recycling sweep admits another coin (B1 `recycle_due`).
 - **`held_back_for_user`** and **`held_back_for_products`**: whether a spend may take held-back value (B1 `HeldBack`) when the value that is not held back does not cover it. The first applies to a spend the user starts, the second to a spend layer 2 makes for a product; the caller names which (G1 `export` and `offload`). `Never`: the spend does not take held-back value. `AfterConfirmation`: it takes held-back value only once the user has confirmed it; without the confirmation, `export` and `offload` fail with `NeedsConfirmation` and start nothing (E3, F3). `Always`: it takes held-back value without asking.
@@ -340,11 +350,11 @@ fn preset_policy(preset: PrivacyPreset) -> PrivacyPolicy;   // the preset's colu
 - **`check`** refuses a policy with no readiness rule, with a percentage above 100 (the share or a ring percentage), or with a divisor of zero. G1's `set_policy` refuses such a policy, and B2 stores any other policy exactly as given.
 - **`effective`** applies the first outer limit below to a stored policy: it resolves `recycle_at` to `Age(a)`, with `a` at most the age cutoff in `params` (A3). The second outer limit, the token reserve, is applied by D1 and is not a field of the policy. The *effective policy* is `effective` applied to the policy B2 stores, with the `ChainParams` G3 holds. Every component that reads the policy reads the effective policy, so a runtime upgrade that lowers the cutoff takes effect without a stored change.
 
-**The three presets** are the shipped wallet's settings, so the same choice does the same thing on every host (§5). A host that follows the shipped wallet offers these three. A fresh store starts with *Fastest* (G3 invariant 3). No code checks which preset the stored policy matches.
+**The three presets** are the shipped wallet's settings, so the same choice does the same thing on every host (§5). A host that follows the shipped wallet offers these three. A fresh store starts with *Fastest* (G3 invariant 3). No code checks which preset the stored policy matches. The values of the readiness rules in the table are the defaults of `PrivacyThresholds`, which both wallets ship. A host can pass others from its remote configuration, and calls G1's `set_policy` again when they change.
 
 | Field | Fastest | Balanced | Most private |
 |---|---|---|---|
-| `ready_when` | 0% of the ring size, no dwell | 20% of the ring size, no dwell; or 32 members and 10 minutes | 90% of the ring size, no dwell; or 32 members and 10 minutes |
+| `ready_when` | `RingFill(0)`: at once | `RingFill(20)`; or `SharedTime` of 10 minutes and 8 members | `RingFill(90)`; or `SharedTime` of 10 minutes and 16 members |
 | `recycle_at` | `CutoffDividedBy(1)`: at the age cutoff | `CutoffDividedBy(3)` | `Age(1)` |
 | `max_unavailable_share` | 0 | 20 | 100 |
 | `held_back_for_user` | `AfterConfirmation` | `AfterConfirmation` | `Never` |
@@ -411,7 +421,7 @@ A **coin** is a chain account holding one denomination. A **recycler entry** is 
 
 ```rust
 enum CoinClass  { Exported, Void, Spent, InUse(OpKey), Available, Gone, Minting }
-enum RingAxis   { Missing, Waiting, Ready, Degraded(u32), Expired }   // Degraded: the ring closed with this many members
+enum RingAxis   { Missing, Waiting, Ready, Degraded(u32), Expired }   // Degraded: the ring closed with this many members, and no rule holds yet
 enum EntryLocal { Minting, Available, InUse(OpKey), Consumed, Void, UnloadedElsewhere }
 enum Class { Coin(CoinClass), Entry { ring: RingAxis, local: EntryLocal } }
 
@@ -495,7 +505,7 @@ An entry has **two independent axes**. Reading one axis as the other loses infor
 
 ```
 in the ring:   Missing ──▶ Waiting ──▶ Ready
-                               └─────▶ Degraded(n)   ring closed to new members with n, below every rule's member count
+                               └─────▶ Degraded(n)   ring closed to new members with n, and no rule holds yet
                any ──▶ Expired                       ring cleaned up while the entry was unconsumed
 
 locally:       Minting │ Available │ InUse(op) │ Consumed │ Void │ UnloadedElsewhere
@@ -503,11 +513,11 @@ locally:       Minting │ Available │ InUse(op) │ Consumed │ Void │ Unl
 
 `UnloadedElsewhere` means that the chain marks the entry's alias as unloaded although no transaction of this layer unloaded it. Another device on the same seed did. Such an entry counts nowhere, as in both shipped wallets.
 
-`Ready` needs one of the policy's readiness rules to hold (A4 `ready_when`): the ring's root includes at least the rule's members, **and** the rule's dwell has passed since this entry's key was first observed included in that root. So that instant is stored per entry (B2). With the member count alone, an entry could be spent the moment its ring fills, and an observer could then link the entry to the moment the ring filled. Preventing that link is the purpose of the dwell. The layer adds no random delay of its own: the shipped wallet has none, and the dwell is the one timing protection the policy sets.
+`Ready` needs one of the policy's readiness rules to hold (A4 `ready_when`): the ring's root includes enough members, **or** enough time has passed since this entry's key was first observed included in that root. So that instant is stored per entry (B2), and it starts again when the entry's ring index changes. The time an entry still has to wait by such a rule is its **dwell**. The time rule makes an entry in a small ring wait longer, because fewer members hide it. It does not make such an entry safe: in a ring with one unclaimed member left, *Balanced* makes the entry ready after 80 minutes by time alone, although nobody else hides it. Both shipped wallets accept this, so that value in a ring that never fills does not stay unavailable. The layer adds no random delay of its own: the shipped wallet has none, and the time rule is the one timing protection the policy sets.
 
 An `Expired` entry counts in no bucket, and nothing selects it. The chain archives the entries of a ring that has reached the end of its life. Its value still exists there, but an unload with a free token no longer reaches it. Only a separate call can recover it, which a signed account has to pay for, and this layer does not make that call (§6). So for the user the value is out of reach.
 
-An entry is selectable (`Now`) when all of these hold: it is locally `Available`, it is `Ready` in the ring, its key is included in the ring root (invariant 4), any chain lock on it has elapsed, and its ring is not within the rescue margin of expiry (F2 invariant 1). An entry whose ring is within the rescue margin is left to the rescue sweep. A `Degraded` entry is never `Ready`, because no rule can hold for it; it is held back, so only a spend that may take held-back value takes it (A4).
+An entry is selectable (`Now`) when all of these hold: it is locally `Available`, it is `Ready` in the ring, its key is included in the ring root (invariant 4), any chain lock on it has elapsed, and its ring is not within the rescue margin of expiry (F2 invariant 1). An entry whose ring is within the rescue margin is left to the rescue sweep. A `Degraded` entry can no longer become `Ready` by its ring filling, only by time. Until then it is held back, so only a spend that may take held-back value takes it (A4).
 
 When an asset is not selectable now, `classify` names the first condition that fails, and that condition decides between *held back* and *arriving*:
 
@@ -520,13 +530,13 @@ When an asset is not selectable now, `classify` names the first condition that f
 | Ring within the rescue margin | `Arriving(RescueMargin)` |
 | Coin at or past the age cutoff | `Arriving(AgeCutoff)` |
 | Coin returned by `recycle_due` | `HeldBack(RecycleDue)` |
-| Some rule's member count reached, but no rule's dwell passed | `HeldBack(Dwell)` |
-| No rule's member count reached: ring `Waiting` or `Degraded` | `HeldBack(RingBelowThreshold)` |
+| No rule holds, and a time rule will hold at a known time | `HeldBack(Dwell)` |
+| No rule holds, and none will by time alone: the ring is not full enough, and the number of its unclaimed members is zero or unknown | `HeldBack(RingBelowThreshold)` |
 | Class `InUse`, `Spent`, `Void`, `Exported`, `Gone`, `Consumed`, `UnloadedElsewhere`, or ring `Expired` | `Never` |
 
 The `Arriving` rows are checked before the `HeldBack` rows, so a holding that fits both is *arriving* (B2). The free unload tokens play no part here: a ready entry is `Now` also when no token is left, and D1 refuses the operation that would need one.
 
-Only two parties can make a `Degraded` entry spendable, and a product is neither of them. The **rescue sweep** (F2) may unload a `Degraded` entry, because otherwise its ring expires and only a paid call could recover it. And the **user** may let a spend take held-back value, which trades anonymity for availability. That choice is a privacy preference like the others, so it arrives with the policy (A4 `held_back_for_user` and `held_back_for_products`), and `AfterConfirmation` asks the user each time. No primitive accepts a product's decision on it.
+A product cannot make a held-back entry spendable, and neither can the ring it is in. Besides time, only two parties can. The **rescue sweep** (F2) may unload any entry whose ring is about to expire, because otherwise only a paid call could recover its value. And the **user** may let a spend take held-back value, which trades anonymity for availability. That choice is a privacy preference like the others, so it arrives with the policy (A4 `held_back_for_user` and `held_back_for_products`), and `AfterConfirmation` asks the user each time. No primitive accepts a product's decision on it.
 
 **A third axis applies to coins and entries alike: has the chain reported on the asset at all?**
 
@@ -681,7 +691,7 @@ An operation that takes neither a `Snapshot` nor a `StoreTxn`, here and in B4 an
 | Bucket | Contents |
 |---|---|
 | **Spendable** | Selectable now (B1 `Now`), under the effective policy (A4). Whether a free token is left to unload an entry does not matter here (D1) |
-| **Held back** | B1 `HeldBack`: unavailable on purpose, to gain privacy: an entry inside its dwell, or in a ring below every rule's member count, and a coin the recycling sweep takes (B1 `recycle_due`) |
+| **Held back** | B1 `HeldBack`: unavailable on purpose, to gain privacy: an entry no readiness rule holds for yet, and a coin the recycling sweep takes (B1 `recycle_due`) |
 | **Arriving** | B1 `Arriving`: unavailable, but not by the user's choice |
 
 A holding that fits both *held back* and *arriving* is *arriving*. An asset held as an input (`InUse`) is in no bucket. Instead, the operation holding it counts through its outputs that land in this purse, and those outputs are *arriving* until a best block shows them. So a spend lowers the total at once, and a move or a payment's change is never counted twice. Assets B1 classifies `Never` are in no bucket.
@@ -728,7 +738,7 @@ Selection takes only assets that the best block shows. A coin or an entry that i
 
 One kind of input is not usable yet and is still taken: a coin inside a chain lock, because the lock ends at a known time. The operation registers it at once, which holds it (B1 invariant 2), and its transaction waits to be built until the lock has elapsed (B4 `Waiting`).
 
-With `held_back`, every held-back input (B1 `HeldBack`) counts as usable now: an entry inside its dwell, an entry whose ring has not reached any rule's member count, and a coin the recycling sweep would take. E3 and F3 set it only as the policy allows (A4). Entries that are usable without `held_back` are still taken before held-back entries, as the shipped wallet spends entries that are already private before those still gaining privacy. The strategies' own order applies within each of the two groups.
+With `held_back`, every held-back input (B1 `HeldBack`) counts as usable now: an entry no readiness rule holds for yet, and a coin the recycling sweep would take. E3 and F3 set it only as the policy allows (A4). Entries that are usable without `held_back` are still taken before held-back entries, as the shipped wallet spends entries that are already private before those still gaining privacy. The strategies' own order applies within each of the two groups.
 
 Selection has four strategies:
 - **exact coins**: spend coins that already sum to the amount;
@@ -929,7 +939,7 @@ fn prepare(batch: Vec<Waiting>) -> Vec<(RecordId, Build)>;   // a record without
 - **`open_pass`** is called once per recovery pass for a domain, with the domain's submitted records that the durability layer is deciding in that pass, and the pass's finalized and best heads (§1). It makes every read the answers need, at both heads, and returns a `Pass` that holds the results. It returns none only when it cannot read the snapshot; a chain read that fails gives an unknown result, not a failed pass (invariant 2).
 - **`proven_completed`** and **`proven_not_completed`** answer from what `open_pass` read, without reading anything more. Their rules are below.
 - **`can_retry`** answers from the failure, the record's retry policy (E3) and the clock alone (invariant 3).
-- **`prepare`** returns, for each record of the batch it can decide, either the next attempt's bytes with the birth block and period encoded in them, or `GiveUp`; a record it does not answer, or answers with `Wait`, keeps waiting (invariant 5). It rebuilds the planned transaction from C1's rows and the call in the record's policy parameters, and builds it through E2: it reads E2's context at the best block, chooses the window, and assembles. For an unload it first picks a token (D1 `pick`), for the records of the batch one after the other, and returns it in the record's parameters. The durability layer stores the parameters in the same write as the attempt. It then builds the records of the batch side by side, because a proof takes long. The period is A3's longest validity window. It is halved, until the window ends before the retry policy's deadline, only while none of the record's inputs is on chain. So a coin that is there gets the full window, also when it is built close to the deadline or after it. The birth block is the latest finalized block, because a reorganisation could drop a later one and with it the transaction's validity; for a period above 4096, it is the latest block at or before that one which the durability layer's rule on birth blocks allows (§1).
+- **`prepare`** returns, for each record of the batch it can decide, either the next attempt's bytes with the birth block and period encoded in them, or `GiveUp`; a record it does not answer, or answers with `Wait`, keeps waiting (invariant 5). It rebuilds the planned transaction from C1's rows and the call in the record's policy parameters, and builds it through E2: it reads E2's context at the best block, chooses the window, and assembles. For an unload it first picks a token (D1 `pick`), for the records of the batch one after the other, and returns it in the record's parameters. The durability layer stores the parameters in the same write as the attempt. It then builds the records of the batch side by side, because a proof takes long. The period is A3's longest validity window. It is halved, until the window ends before the retry policy's deadline, only while none of the record's inputs is on chain. So a coin that is there gets the full window, also when it is built close to the deadline or after it. The birth block is the latest finalized block, because a reorganisation could drop a later one and with it the transaction's validity.
 
 The effectful half of each plug-in is its reads: `open_pass` reads one snapshot and the chain at the pass's two heads; `prepare` reads one snapshot, the clock, the `ChainParams` and a top-up's `Funding` capability through `Running`, E2's context and, past a deadline, the record's inputs at the best block (invariant 5). Each answer is a pure function of what was read. `can_retry` reads only the clock (invariant 3). The plug-ins read the clock themselves, because deadlines, margins and periods need it.
 
@@ -1803,7 +1813,7 @@ Each argument names the property, **lists the ways it could fail**, and shows wh
 | Durable state is lost and the namespaces cannot be found again | F4 invariant 4: the installation registry is published on chain. A2 invariant 1 makes derivation reproducible |
 | After a wipe nobody starts a reconstruction, and forgotten entries expire | F4 invariant 5 and F2 invariant 3: the entry point starts the default reconstruction itself when it is due |
 | The store is lost before the registry write landed, so that namespace cannot be found | **Not excluded.** G3 invariant 4 reports the registration's progress, so the user learns that the wallet is not yet recoverable. Nothing guarantees that the registration lands |
-| A per-network limit is silently given a default, so a deadline is wrong | A3 invariant 2: an unpublished limit is never given a default. The limits that guard a ring's expiry are among those limits. The age cutoff alone falls back to a configured value; P12 states what that risks |
+| A per-network limit is silently given a default, so a deadline is wrong | A3 invariant 2: a limit the configuration does not give fails the check. Two limits can still be off. The ring lifetime of a network the core does not know counts as 90 days, and if its rings live shorter, the rescue comes too late (A3). The age cutoff falls back to a configured value; P12 states what that risks |
 | An installation is registered but never scanned, and reads as holding nothing | F4 invariant 5: scan progress is tracked per installation, and an installation is not done until its first scan completes |
 | A reconstruction stops early and reports a short result as a complete one | **Not excluded.** F4 makes the scan's stopping point explicit and offers a deeper scan, which makes a missed asset less likely without excluding it |
 | Value under a product purse identifier is not found | **Not excluded.** F4: the default reconstruction walks product purse identifiers from zero and stops after `purse_gap` empty purses, so a purse behind a longer run of empty ones is not found |
@@ -1957,9 +1967,9 @@ The property is about keys, because A2's reason for forbidding reuse applies to 
 | One transaction mints into two purses, linking them | E1 invariant 3 |
 | Diagnostics or logs reveal that link | G3 invariant 6 |
 | A key is reused, linking new activity to old | P5 |
-| A load is linked to its unload by timing | A4's dwell, as far as the policy sets one; the layer adds no random delay, as the shipped wallet adds none |
+| A load is linked to its unload by timing | A4's time rule, as far as the policy sets one; the layer adds no random delay, as the shipped wallet adds none |
 | A reconstructed entry loses its timers and becomes spendable immediately | F4 invariant 3: a missing inclusion instant reads as *now*, so the dwell is served again instead of being treated as satisfied |
-| An entry is spent from a ring too small to hide it | A4's threshold, applied in B1 invariant 3, reaches selection as a classification. B1 makes `Degraded` entries unselectable, not merely labelled |
+| An entry is spent from a ring too small to hide it | A4's rules, applied in B1 invariant 3: an entry waits until its ring is full enough, or for a time that grows as fewer unclaimed members are left. **Accepted:** in a ring that stays small, time alone makes the entry ready, as in both shipped wallets (B1) |
 | A product decides to spend entries below that threshold | B1: only the user's policy can allow it; no primitive accepts a caller's request for it |
 | The rescue sweep's exemption from the availability cap is used as a general bypass | F2: the exemption applies only to the rescue sweep, which unloads entries only into fresh coins of the purse they belong to, never to a payee |
 | Offload surplus lands as a fresh coin, linking the entry set again | F3 invariant 3, which A3 invariant 3's per-load cap always makes possible |
