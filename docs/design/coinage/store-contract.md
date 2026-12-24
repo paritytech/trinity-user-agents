@@ -7,7 +7,7 @@ status: "Proposal"
 
 Layer 1 ([`coinage-layer-components.md`](coinage-layer-components.md)), layer 2 ([`layer-2-components.md`](layer-2-components.md)) and the durability layer keep their state in **one store**. This document is the contract of that store. The store is the core database, which a native host installs with `set_core_db` before it starts the core's services. Other subsystems that need the same guarantees, including the NFT purses, use this contract instead of defining a second one.
 
-A host app's chat keeps its messages in the app's own store, not in this one. It therefore cannot commit a payment's handoff in the transaction that saves the message, and follows layer 1's ordering rule instead: it commits the handoff before it saves the message (layer 1, G1 invariant 3; [`native-interface.md`](native-interface.md) V2 invariant 2).
+A host app's chat keeps its messages in the app's own store, not in this one. It therefore cannot commit a payment's handoff in the transaction that saves the message, and follows layer 1's ordering rule instead: it commits the handoff as the last action inside the transaction that saves the message, so the commit is stored first (layer 1, G1 invariant 3; [`native-interface.md`](native-interface.md) V2 invariant 2).
 
 ## Why one store
 

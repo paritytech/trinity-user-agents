@@ -110,27 +110,27 @@ refund_topic  = BLAKE2b-256("coinage/refund-topic"  ‖ return_receivable)
 
 **Amend:** RFC-0021's variants take 64-byte sr25519 secrets, as RFC-6 and the wire do. Every such secret, including the coin secrets in a cheque, is in the canonical layout: first the 32-byte little-endian encoding of the secret scalar, then the 32-byte nonce (layer 1, A2). Both shipped apps send this layout. A secret in any other layout, such as the ed25519-compatible layout, which stores eight times the scalar, is refused, not reinterpreted. The reason is that about one in eight byte strings in the ed25519-compatible layout is also a valid canonical secret, for a different key (layer 1, G1 invariant 5).
 
-### 13 · A deposit is done only at the expected amount, and otherwise refunded — RFC-17 `deposit`, `CoinPaymentStatus`
+### 13 · A deposit is done only at the expected amount — RFC-17 `deposit`, `CoinPaymentStatus`
 
 **RFC-17:** `Done` means "All coins cleared". A `Failed` deposit may have cleared part of the value, and "product-specific refund policy decides how to handle failure".
 
-**This design:** a cheque declares its amount, but only the chain shows what its coins are actually worth. A deposit is `Done` only when the value that cleared equals the cheque's amount. Any other outcome (a coin missing, sniped, or worth a different amount than declared) is `Failed`. In that case the payee's user agent refunds the value that cleared by itself, without the product. So the payee never keeps a payment it did not agree to, and the payer gets back what arrived without anyone having to decide.
+**This design:** a cheque declares its amount, but only the chain shows what its coins are actually worth. A deposit is `Done` only when the value that cleared equals the cheque's amount. Any other outcome (a coin missing, sniped, or worth a different amount than declared) is `Failed`. The status says how much cleared, and that value stays in the purse. The user agent does not refund it by itself, because only the product knows whether it wants to keep a partial payment, ask for the rest, or send it back. This is what RFC-17 says about a failure.
 
-**Amend:** define `Done` as "cleared the cheque's amount", and require a failed deposit to be refunded automatically when its cheque carries a return path.
+**Amend:** define `Done` as "cleared the cheque's amount".
 
 ### 14 · A status may carry an empty clearing reference — RFC-17 `CoinPaymentStatus`
 
 **RFC-17:** `Done` and `Failed` carry a `CoinPaymentClearingReference`.
 
-**This design:** a rebalance or a deletion moves value between the user's own purses, and a cancellation takes value back to the payer. None of these is a payment that a reference could prove, so H4 builds no reference for them.
+**This design:** a rebalance or a deletion moves value between the user's own purses, and a cancellation takes value back to the payer. None of these is a payment that a reference could prove. A refund is a payment, but the payer claims its coins, and the payee's chain reads show only that the coins are gone, not which transaction took them. Finding that transaction would need a search through old blocks. So H4 builds no reference for any of the four.
 
-**Amend:** define the **empty reference** (an all-zero root with no leaves) as naming no transactions, and send it in these three cases.
+**Amend:** define the **empty reference** (an all-zero root with no leaves) as naming no transactions, and send it in these four cases.
 
 ### 15 · A low balance is reported only to a caller that may see the balance — RFC-17 `BalanceLow`
 
 **RFC-17:** a failure distinguishes a low balance from a denial.
 
-**This design:** telling a product that its purse is short reveals information about the balance. So `BalanceLow` goes only to a caller that may query the purse. Any other caller gets `Denied`, as RFC-6 already does for `InsufficientBalance` (layer 2, H5 invariant 2).
+**This design:** telling a product that its purse is short reveals information about the balance. So `BalanceLow` goes only to a caller that may query the purse. Any other caller gets `Denied`, as RFC-6 already does for `InsufficientBalance`. Such a caller is also asked for access before the balance is checked, so the speed of the answer tells it nothing (layer 2, H5 invariant 2).
 
 **Amend:** report `BalanceLow` only to callers with query access, as RFC-6 does.
 
@@ -154,13 +154,13 @@ These are not disagreements with RFC-17. They are RFC-17 behaviour that cannot b
 
 **How long the payer watches: two parameters, set by the implementation.**
 - A **claim timeout**: how long after a payment the payee may claim it. After that time, the payer may reclaim the coins without competing with a legitimate claim. Nothing else limits when a claim can happen: neither the chain nor RFC-17 sets a limit, and an unclaimed coin does not age. Without a claim timeout, the payer could never stop watching.
-- A **refund window**: how long after the claim timeout the payer keeps watching the refund topic.
+- A **refund window**: how long after the claim timeout the payer keeps watching the refund topic, 7 days in the core.
 
-The cheque carries its claim deadline, set by the payer, so payer and payee use the same instant even when their configured timeouts differ. Both keep network time, and the claim timeout is many hours long, so the difference between their clocks is small compared to it. The payer reclaims only after the deadline, the maximum claim validity window and a clock tolerance have all passed. So the payer's reclaim never competes with a claim made before the deadline.
+The cheque carries its claim deadline, set by the payer, so payer and payee use the same instant even when their configured timeouts differ. A refund cheque can be claimed for 7 days, because the payer does not expect it and may be offline. Both keep network time, and the claim timeout is many hours long, so the difference between their clocks is small compared to it. The payer reclaims only after the deadline, the maximum claim validity window and a clock tolerance have all passed. So the payer's reclaim never competes with a claim made before the deadline. A payee that was offline can still claim a coin after the deadline, as long as the coin is there, and whoever moves it first has it.
 
 When two implementations set different refund windows, nothing is lost. A refund sent after the payer stopped watching stays unclaimed. The payee's user agent then reclaims it at its deadline, and its value can be refunded again.
 
-**Amend:** carry the return receivable and the claim deadline inside `encrypted_secrets`, preceded by a version byte, so the cheque keeps RFC-17's three fields (layer 2, H3). Fix protocol-wide maximums for the claim timeout, the clock tolerance and the validity window of a claim transaction. Then a payee never refuses a cheque whose deadline the payer chose within these maximums, and a payer's reclaim never competes with the claim of a payee running another implementation. Leave the actual values, up to these maximums, and the refund window as parameters that each implementation sets. Add an error for a refund that has no return path. Since every payment cheque carries a return receivable, this error occurs only for a cheque that lacks one.
+**Amend:** carry the return receivable and the claim deadline inside `encrypted_secrets`, preceded by a version byte, so the cheque keeps RFC-17's three fields (layer 2, H3). Fix protocol-wide maximums for the claim timeout, the time a refund cheque can be claimed, the clock tolerance and the validity window of a claim transaction. Then a payee never refuses a cheque whose deadline the payer chose within these maximums, and a payer's reclaim never competes with the claim of a payee running another implementation. Leave the actual values, up to these maximums, and the refund window as parameters that each implementation sets. Add an error for a refund that has no return path. Since every payment cheque carries a return receivable, this error occurs only for a cheque that lacks one.
 
 ### 6 · A purse's creator does not survive a reinstall — RFC-17 *Purse*
 
@@ -177,7 +177,7 @@ So every purse has an owner that can grant access to it. Release R2 has no backu
 
 Once `create_cheque` has run, the coins in the cheque no longer count in the payer's balance. If the cheque is never deposited (because it was lost in transport, or the invoice was abandoned), nothing in RFC-17 brings the coins back. Layer 1 can bring them back: it can still derive the secrets of coins it exported, so it can move any coin that is still unclaimed into a fresh account. If the payee claimed a coin first, the payee keeps it.
 
-**Amend:** add a payer-side call, `cancel_cheque(cheque)`, returning the same status stream as `refund`. Decided: the call is explicit, and it serves to cancel before the claim deadline. After the claim deadline (gap 5), the payer's user agent reclaims whatever is still unclaimed by itself. This also recovers a cheque that a crash left behind before it was ever handed over. So `create_cheque` needs no identifier to be safe to retry.
+**Amend:** add a payer-side call, `cancel_cheque(cheque)`, returning the same status stream as `refund`. Decided: the call is explicit, and it serves to cancel before the claim deadline. After the claim deadline (gap 5), the payer's user agent reclaims whatever is still unclaimed by itself, once per run. A coin that is still being minted when the payer cancels is reclaimed once it is minted, because the payee may already hold its key. This also recovers a cheque that a crash left behind before it was ever handed over. So `create_cheque` needs no identifier to be safe to retry.
 
 ### 8 · A product cannot find its purses — RFC-17 `create_purse`, `query_purse`
 
@@ -191,11 +191,9 @@ Products need clearing references that a third party can verify, which means tha
 
 The receiving user agent already knows these coins, since it held their secrets. What is new is that the receiving product learns them too, and so does anyone the product shows the reference to.
 
-Two further consequences:
-- **A refund's reference names the payer's fresh account** directly, because the transaction the reference points at is the payer's claim of the refund. The product that sent the refund can follow what the payer does with that money next.
-- **The receiving product learns its own purse's coin accounts**, which it has no use for, because every transaction names its destination accounts. Moving value out of a purse is a transfer on chain, so the product can follow the value, for example into the main purse. Whether such moves go through the recycler first is decided by the user's privacy policy (layer 1, A4).
+A further consequence: **the receiving product learns its own purse's coin accounts**, which it has no use for, because every transaction names its destination accounts. Moving value out of a purse is a transfer on chain, so the product can follow the value, for example into the main purse. Whether such moves go through the recycler first is decided by the user's privacy policy (layer 1, A4).
 
-A payment's clearing references go only to the receiving product; `create_cheque` gives the payer none. Gav's sample API already exposes all of this, because its leaves are transaction hashes. It is RFC-17's privacy requirement that conflicts with this structure.
+A refund's reference is empty (entry 14), so it reveals nothing about the payer. A payment's clearing references go only to the receiving product; `create_cheque` gives the payer none. Gav's sample API already exposes all of this, because its leaves are transaction hashes. It is RFC-17's privacy requirement that conflicts with this structure.
 
 **Decided:** keep Gav's structure. The reference names the transactions, and its root is a Merkle root over the leaves, so a product can prove one claim to a third party without revealing the payer's other coins. Layer 2 fixes the construction (H4).
 
