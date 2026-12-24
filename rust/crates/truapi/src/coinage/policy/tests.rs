@@ -1,11 +1,20 @@
 use super::*;
 use crate::coinage::{
 	params::validate,
-	testing::{chain_config, chain_params, instance_record, people_metadata},
+	testing::{
+		PEOPLE_EXTENSION_VERSION, chain_config, chain_params, instance_record, people_metadata,
+	},
 };
 
 fn params_with_cutoff(maximum_age: u16) -> ChainParams {
-	validate(&people_metadata(), Some(&instance_record()), Some(maximum_age), chain_config()).unwrap()
+	validate(
+		&people_metadata(),
+		Some(&instance_record()),
+		Some(maximum_age),
+		PEOPLE_EXTENSION_VERSION,
+		chain_config(),
+	)
+	.unwrap()
 }
 
 #[test]

@@ -21,8 +21,6 @@ pub struct ChainConfig {
 	/// The coinage instance the layer serves. The runtime cannot say which of
 	/// its instances that is.
 	pub instance: u32,
-	/// The extension pipeline that carries the coinage origins.
-	pub extension_version: u8,
 	/// How long a full recycler ring stays usable before it expires.
 	pub ring_lifetime: Duration,
 	/// How many members one page of a ring holds (B1 invariant 4).
@@ -53,7 +51,6 @@ impl ChainConfig {
 	pub fn shipped(instance: u32) -> Self {
 		Self {
 			instance,
-			extension_version: 0,
 			ring_lifetime: Duration::from_secs(90 * 24 * 3600),
 			ring_page_size: 255,
 			token_grace: Duration::from_secs(3600),
@@ -174,15 +171,18 @@ impl UnsupportedRuntime {
 /// runs with.
 ///
 /// `runtime` is the runtime description, `instance` the record of the
-/// configured instance (none when the chain has no such instance), and
+/// configured instance (none when the chain has no such instance),
 /// `maximum_age` the maximum coin age the runtime reports (none when it
-/// reports none, or its read failed). Calls and origins are looked up by name
+/// reports none, or its read failed), and `extension_version` the extension
+/// pipeline the host builds the People chain's transactions with (none when
+/// the host maps the chain to no pipeline). Calls and origins are looked up by name
 /// (invariant 1); the age cutoff is two below `maximum_age`, or the configured
 /// fallback (invariant 2); and the relations of invariant 3 are checked.
 pub fn validate(
 	runtime: &Metadata,
 	instance: Option<&InstanceRecord>,
 	maximum_age: Option<u16>,
+	extension_version: Option<u8>,
 	config: ChainConfig,
 ) -> Result<ChainParams, UnsupportedRuntime> {
 	let pallet = runtime
@@ -196,7 +196,8 @@ pub fn validate(
 	if pallet.view_function_by_name(chain::FREE_TOKEN_INFO).is_none() {
 		return Err(UnsupportedRuntime::new(format!("no view function {}::{}", chain::PALLET, chain::FREE_TOKEN_INFO)));
 	}
-	check_origins(runtime, config.extension_version)?;
+	let extension_version = require_extension_version(extension_version)?;
+	check_origins(runtime, extension_version)?;
 
 	let constant = |name: &str| {
 		pallet
@@ -264,8 +265,19 @@ pub fn validate(
 	})
 }
 
+/// The extension pipeline the host maps the People chain to.
+fn require_extension_version(mapped: Option<u8>) -> Result<u8, UnsupportedRuntime> {
+	mapped.ok_or_else(|| {
+		UnsupportedRuntime::new("the host maps the People chain to no extension pipeline")
+	})
+}
+
 /// Checks that pipeline `extension_version` carries the coinage origins and
 /// the signature a coin origin needs, and that the origins exist by name.
+///
+/// Every coinage transaction is built with the host's pipeline. Without this
+/// check, a wrong mapping would show only when the chain refuses the first
+/// transaction.
 fn check_origins(runtime: &Metadata, extension_version: u8) -> Result<(), UnsupportedRuntime> {
 	let pipeline = runtime
 		.extrinsic()
@@ -274,15 +286,12 @@ fn check_origins(runtime: &Metadata, extension_version: u8) -> Result<(), Unsupp
 		.map(|extension| (extension.identifier().to_owned(), extension.extra_ty()))
 		.collect::<Vec<_>>();
 	let declared = |name: &str| pipeline.iter().find(|(identifier, _)| identifier == name);
+	let missing =
+		|name: &str| UnsupportedRuntime::new(format!("pipeline {extension_version} has no {name}"));
+	let (_, origin_type) = declared(chain::EXTENSION).ok_or_else(|| missing(chain::EXTENSION))?;
 	if declared(chain::VERIFY_SIGNATURE).is_none() {
-		return Err(UnsupportedRuntime::new(format!(
-			"pipeline {extension_version} has no {}",
-			chain::VERIFY_SIGNATURE
-		)));
+		return Err(missing(chain::VERIFY_SIGNATURE));
 	}
-	let (_, origin_type) = declared(chain::EXTENSION).ok_or_else(|| {
-		UnsupportedRuntime::new(format!("pipeline {extension_version} has no {}", chain::EXTENSION))
-	})?;
 	let origins = origin_names(runtime.types(), *origin_type)
 		.ok_or_else(|| UnsupportedRuntime::new(format!("{} names no origins", chain::EXTENSION)))?;
 	for origin in chain::ORIGINS {
