@@ -173,8 +173,9 @@ and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
-`stack.build.json` and its descriptor as `stack.json`, and the stack's `chain-facts/` file, if it has one, as
-`stack.chain-facts.json`. `TrUAPIBundledStack` passes their bytes to the core. If
+`stack.build.json` and its descriptor as `stack.json`. It copies the stack's `chain-facts/` file as
+`stack.chain-facts.json`, and fails when that file is missing or names no payment asset. `TrUAPIBundledStack` passes
+the bytes of all three to the core. If
 the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from
 the bundled stack.
 

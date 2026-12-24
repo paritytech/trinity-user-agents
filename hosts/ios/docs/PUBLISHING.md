@@ -156,8 +156,9 @@ with an inert Firebase configuration until you drop in real plists.
 At launch the app fetches Remote Config (`FirebaseApplicationService`). No
 parameter is required, but a new install waits for a first fetch that gives it at
 least one, so that its features start with their settings. Until then it stays on
-the startup screen with a "Configuring application…" notice. Later launches start
-with the values fetched last.
+the startup screen, which says after three seconds that this takes longer than
+usual, and shows an error when the fetch fails. Later launches start with the
+values fetched last.
 
 The chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS gateway, the
 DotNS contracts, the `AccountDataStore` contract and the Coinage instance come from
@@ -236,9 +237,9 @@ fields, the pipeline warns and builds without the check. A fork's pipeline needs
 
 The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
 config. A fork writes that file for its own stack with
-`truapi-host stack chain-facts --config <config> --out <directory>/chain-facts/<name>.json`. The build warns when the
-file is missing: a new install then has no payment asset at its first launch, so no Wallet tab and no Coinage until the
-launch after the core has read the stack's chains.
+`truapi-host stack chain-facts --config <config> --out <directory>/chain-facts/<name>.json`. The build fails when the
+file is missing or names no payment asset. Chats, the Wallet and payments all need that asset when the app opens, and
+until the core has read the stack's chains, a new install knows it only from this file.
 
 Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
 TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The
