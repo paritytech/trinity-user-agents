@@ -1,3 +1,4 @@
+import DesignSystem
 import PolkadotUI
 import SnapKit
 import UIKit
@@ -14,6 +15,7 @@ final class TopBarBackingView: UIView {
     private var scrollEdgeInteraction: UIInteraction?
     private let themeWash = TopBarThemeWashView()
     private var pageSampler: TopBarPageSampler?
+    private var pageColor: UIColor?
 
     /// The system status bar's style over a page that is dark in a light theme, or light in a dark one. Nil leaves it
     /// to the screen, as it always is from iOS 26, where the edge effect sets it.
@@ -42,6 +44,11 @@ final class TopBarBackingView: UIView {
             make.bottom.equalToSuperview().offset(TopBarThemeWashView.overhang)
         }
         themeWash.isHidden = !Self.needsThemeWash
+        if Self.needsThemeWash {
+            registerForTraitChanges([DSThemeTrait.self]) { (view: Self, _) in
+                view.tintWash()
+            }
+        }
 
         if #available(iOS 26.0, *) {
             let interaction = UIScrollEdgeElementContainerInteraction()
@@ -96,7 +103,8 @@ private extension TopBarBackingView {
         pageSampler = nil
         guard let webView else {
             overrideUserInterfaceStyle = .unspecified
-            tintWash(over: nil)
+            pageColor = nil
+            tintWash()
             return
         }
 
@@ -118,7 +126,8 @@ private extension TopBarBackingView {
         }
 
         if Self.needsThemeWash {
-            tintWash(over: pageColor)
+            self.pageColor = pageColor
+            tintWash()
         } else {
             tintEdgeEffect(of: webView, with: pageColor)
         }
@@ -135,8 +144,9 @@ private extension TopBarBackingView {
 
     /// The wash keeps the theme's colour over a page that is as light or dark as the theme, so what scrolls under the
     /// bar does not tint it.
-    func tintWash(over pageColor: UIColor?) {
-        let themeStyle: UIUserInterfaceStyle = UIColor.bgSurfaceMain.isLight ? .light : .dark
+    func tintWash() {
+        let themeColor = UIColor.bgSurfaceMain.resolvedColor(with: traitCollection)
+        let themeStyle: UIUserInterfaceStyle = themeColor.isLight ? .light : .dark
         let pageStyle = overrideUserInterfaceStyle
         guard let pageColor, pageStyle != .unspecified, pageStyle != themeStyle else {
             themeWash.pageColor = nil
