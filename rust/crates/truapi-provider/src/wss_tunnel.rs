@@ -63,7 +63,7 @@ struct Tunnel {
 
 /// Clears a tunnel's `alive` flag when its accept loop ends, so a dead port is
 /// never handed out as live. A guard rather than a store at each exit because
-/// the loop has four of them. It also covers an unwind, but the release profile
+/// the loop has several of them. It also covers an unwind, but the release profile
 /// sets `panic = "abort"`, so that is a property of test builds only.
 struct AliveUntilDropped(Arc<AtomicBool>);
 
@@ -191,7 +191,7 @@ fn ensure_tunnel(host: &str, port: u16) -> Option<u16> {
 	}
 
 	// Bind synchronously so the caller learns the port before the spec is
-	// rewritten; the accept loop then runs on its own runtime.
+	// rewritten; the accept loop then runs on the shared IO thread.
 	let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
 		Ok(listener) => listener,
 		Err(error) => {
@@ -202,63 +202,76 @@ fn ensure_tunnel(host: &str, port: u16) -> Option<u16> {
 	let local = listener.local_addr().ok()?.port();
 	let upstream_host = host.to_owned();
 	let alive = Arc::new(AtomicBool::new(true));
-	let loop_alive = Arc::clone(&alive);
-	if let Err(error) =
-		std::thread::Builder::new().name(format!("truapi-wss-{local}")).spawn(move || {
-			let _alive = AliveUntilDropped(loop_alive);
-			run_tunnel(listener, upstream_host, port);
-		}) {
-		tracing::warn!(%error, "could not start a tunnel thread; leaving the bootnode as wss");
-		return None;
-	}
+	let executor = match tunnel_executor() {
+		Ok(handle) => handle,
+		Err(error) => {
+			tracing::warn!(%error, "could not start the tunnel executor; leaving the bootnode as wss");
+			return None;
+		},
+	};
+	let lifetime = AliveUntilDropped(alive.clone());
+	executor.spawn(async move {
+		let _alive = lifetime;
+		run_tunnel(listener, upstream_host, port).await;
+	});
 
 	guard.insert(key, Tunnel { local, alive });
 	tracing::debug!(host, port, local, "tunnelling a wss bootnode over loopback ws");
 	Some(local)
 }
 
-/// Accept loop for one upstream, on a dedicated single-threaded runtime.
+/// All bootnodes share one IO driver and a bounded DNS pool. Neither the
+/// caller's executor nor the number of hosts in the spec determines how many
+/// threads survive for the lifetime of this process. Called under `TUNNELS`.
+fn tunnel_executor() -> std::io::Result<&'static tokio::runtime::Handle> {
+	static HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+	if let Some(handle) = HANDLE.get() {
+		return Ok(handle);
+	}
+	let runtime = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.max_blocking_threads(2)
+		.build()?;
+	let handle = runtime.handle().clone();
+	std::thread::Builder::new()
+		.name("truapi-wss".into())
+		.spawn(move || runtime.block_on(core::future::pending::<()>()))?;
+	Ok(HANDLE.get_or_init(|| handle))
+}
+
+/// Accept loop for one upstream.
 ///
 /// Accept errors are transient (a descriptor limit, a peer that vanished between
 /// the SYN and the accept), so the loop reports and continues. Only losing the
 /// listener itself ends it, which drops [`AliveUntilDropped`] and is how
 /// [`ensure_tunnel`] learns the tunnel is gone.
-fn run_tunnel(listener: std::net::TcpListener, host: String, port: u16) {
-	let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-		Ok(runtime) => runtime,
+async fn run_tunnel(listener: std::net::TcpListener, host: String, port: u16) {
+	if let Err(error) = listener.set_nonblocking(true) {
+		tracing::warn!(%error, host, port, "wss tunnel listener is unusable");
+		return;
+	}
+	let listener = match TcpListener::from_std(listener) {
+		Ok(listener) => listener,
 		Err(error) => {
-			tracing::warn!(%error, host, port, "wss tunnel runtime failed to start");
+			tracing::warn!(%error, host, port, "wss tunnel listener is unusable");
 			return;
 		},
 	};
-	runtime.block_on(async move {
-		if let Err(error) = listener.set_nonblocking(true) {
-			tracing::warn!(%error, host, port, "wss tunnel listener is unusable");
-			return;
-		}
-		let listener = match TcpListener::from_std(listener) {
-			Ok(listener) => listener,
+	loop {
+		let downstream = match listener.accept().await {
+			Ok((downstream, _)) => downstream,
 			Err(error) => {
-				tracing::warn!(%error, host, port, "wss tunnel listener is unusable");
-				return;
+				tracing::debug!(%error, "wss tunnel accept failed");
+				continue;
 			},
 		};
-		loop {
-			let downstream = match listener.accept().await {
-				Ok((downstream, _)) => downstream,
-				Err(error) => {
-					tracing::debug!(%error, "wss tunnel accept failed");
-					continue;
-				},
-			};
-			let host = host.clone();
-			tokio::spawn(async move {
-				if let Err(error) = relay(downstream, &host, port).await {
-					tracing::debug!(%error, "wss tunnel connection ended");
-				}
-			});
-		}
-	});
+		let host = host.clone();
+		tokio::spawn(async move {
+			if let Err(error) = relay(downstream, &host, port).await {
+				tracing::debug!(%error, "wss tunnel connection ended");
+			}
+		});
+	}
 }
 
 /// Relay one accepted connection to `host:port` over TLS, repairing the `Host`
