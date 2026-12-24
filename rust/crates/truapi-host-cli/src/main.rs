@@ -2639,8 +2639,8 @@ async fn establish_paired_host(
 	Ok(candidate)
 }
 
-/// Records `candidate` as paired, or undoes its pairing when `answered` failed
-/// before the answer or the record cannot be written.
+/// Records `candidate` as paired. Undoes its pairing instead when `answered`
+/// failed before the answer, or succeeded but the record cannot be written.
 ///
 /// Fails when `answered` did, also when it leaves the device paired.
 async fn settle_pairing(
