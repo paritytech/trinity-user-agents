@@ -5,7 +5,6 @@ public enum DotNsContractError: Error {
     case contentHashTooShort
     case unsupportedEip1577Prefix(Data)
     case contractCallFailed(Error)
-    case tldNotFound
 }
 
 /// Protocol for interacting with the DotNS resolver smart contract on Asset Hub.

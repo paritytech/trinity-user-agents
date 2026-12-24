@@ -23,6 +23,7 @@ Add the label to your pull request. The run posts a comment on it with the downl
 |---|---|---|---|
 | `ci:ios-simulator` | macOS | An arm64 simulator `.app`, for Apple Silicon Macs | 14 days |
 | `ci:ios-device` | macOS | A signed `.ipa` for registered devices | 14 days |
+| `ci:ios-xcode27` | macOS, the one Xcode 27 runner | The iOS tests, and a signed `.ipa` built with Xcode 27 for registered devices | 14 days |
 | `ci:android-device` | Linux | An APK signed with the shared develop key | 5 days |
 
 The Android build does not queue behind the macOS jobs.
@@ -43,7 +44,7 @@ Sign the emulator into a Google account before onboarding; claiming a username o
 
 ## iOS simulator, locally
 
-Prerequisites: Xcode 26.4.1, the version CI pins (`hosts/ios/.github/actions/install/action.yml`), and the Rust toolchain with `aarch64-apple-ios-sim`.
+Prerequisites: Xcode 26.4.1, the version CI pins (in `hosts/ios/.github/actions/install/action.yml`, `.github/workflows/ios-app.yml` and `.github/workflows/ios-device-preview.yml`), and the Rust toolchain with `aarch64-apple-ios-sim`.
 
 | File | Contents | Required |
 |---|---|---|

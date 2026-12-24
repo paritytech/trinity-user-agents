@@ -27,15 +27,15 @@
 //! loop has no caller to return one to. The host READMEs under `ios/truapi-host`
 //! and `android/truapi-host` carry the platform-specific form of this.
 
+use crate::runtime::personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver};
 use std::time::Duration;
 
 use futures::lock::Mutex;
 use tracing::{debug, info, warn};
 
 use super::{
-	CollectionScanParams, PersonhoodSigner, PooledRegistrationParams, RegistrationOutcome,
-	StatementAllowanceError, allocated_in,
-	collection::PersonhoodCollection,
+	CollectionScanParams, PooledRegistrationParams, RegistrationOutcome, StatementAllowanceError,
+	allocated_in,
 	extension::Metadata,
 	register_statement_account_pooled,
 	rpc::RpcClient,
@@ -50,10 +50,10 @@ use super::{
 /// on `paseo-next-v2`, so a pass has ample slack and this only decides how
 /// promptly a transient failure is retried. A host scheduling its own wake-ups
 /// does not need this cadence; one pass per period is enough.
-const MAX_TICK_INTERVAL: Duration = Duration::from_secs(3_600);
+const MAX_TICK_INTERVAL: Duration = Duration::from_hours(1);
 /// Margin after a period boundary before the boundary tick fires, so the
 /// chain has rotated to the new period by the time we scan slots.
-const PERIOD_BOUNDARY_MARGIN: Duration = Duration::from_secs(120);
+const PERIOD_BOUNDARY_MARGIN: Duration = Duration::from_mins(2);
 
 /// Why one target's renewal failed, whether the host had no slot left, and
 /// whether the wallet that started the pass can no longer sign.
@@ -159,12 +159,12 @@ pub struct RenewalChainContext<'a> {
 	/// Every collection the host can derive aliases for, so an allowance already
 	/// held in a collection whose ring cannot currently be proved is still seen.
 	pub collections: &'a [PersonhoodCollection],
-	/// Authorizes each synchronous alias and proof in this pass.
-	pub signer: &'a dyn PersonhoodSigner,
+	/// Derives the person's aliases in each of `collections`.
+	pub personhood: &'a PersonhoodProver<'a>,
 	/// Every collection the host can prove membership in, widest budget first.
 	/// Renewal pools slots across all of them, so a device with full personhood
 	/// renews against the combined budget rather than one collection's share.
-	pub memberships: &'a [super::ring::RingParams],
+	pub memberships: &'a [PersonhoodMembership<'a>],
 }
 
 /// Register every target for `period`, continuing past per-target failures
@@ -195,7 +195,7 @@ pub async fn renew_targets(
 			scan_collections(
 				context.rpc,
 				context.metadata,
-				context.signer,
+				context.personhood,
 				context.collections,
 				CollectionScanParams {
 					network_suffix: context.network_suffix,
@@ -236,7 +236,7 @@ pub async fn renew_targets(
 				scan_collections(
 					context.rpc,
 					context.metadata,
-					context.signer,
+					context.personhood,
 					context.collections,
 					CollectionScanParams {
 						network_suffix: context.network_suffix,
@@ -254,7 +254,6 @@ pub async fn renew_targets(
 						context.rpc,
 						context.metadata,
 						context.target_chain,
-						context.signer,
 						&scans,
 						context.memberships,
 						PooledRegistrationParams {

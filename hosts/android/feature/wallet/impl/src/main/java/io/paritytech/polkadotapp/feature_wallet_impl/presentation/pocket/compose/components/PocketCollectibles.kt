@@ -8,11 +8,13 @@ import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
@@ -26,17 +28,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -47,6 +52,7 @@ import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.ProductWebViewHost
+import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.rememberProductSafeArea
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.ShownProduct
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.COLLECTIBLES_LIFT_DURATION_MS
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.COLLECTIBLES_LIFT_TILT_DEGREES
@@ -117,15 +123,17 @@ fun PocketCollectibles(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .windowInsetsPadding(LocalAppNavigationBarInsets.current)
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         val pageInset = PolkadotTheme.spacings.mediumIncreased
+        val screenDensity = LocalDensity.current
+        val navigationBarInsets = LocalAppNavigationBarInsets.current
+        val topInset = WindowInsets.statusBars.getTop(screenDensity)
+        val bottomInset = navigationBarInsets.getBottom(screenDensity)
+        val frame = Modifier
+            .statusBarsPadding()
+            .windowInsetsPadding(navigationBarInsets)
         CollectiblesPage(
-            modifier = Modifier
+            modifier = frame
                 .fillMaxSize()
                 .collectiblesPageLayer(book, inset = pageInset),
             stage = stage
@@ -136,9 +144,9 @@ fun PocketCollectibles(
             ProductWebViewHost(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clipToBounds()
-                    .graphicsLayer { translationY = book.pageMargin(pageInset.toPx()) },
-                webView = webView
+                    .pageWindow(book, inset = pageInset, topInset = topInset, bottomInset = bottomInset),
+                webView = webView,
+                safeArea = rememberProductSafeArea(overlayTop = 0, overlaySettled = stage == BookStage.Shown)
             )
         }
 
@@ -148,6 +156,8 @@ fun PocketCollectibles(
                 .pageFrameMask(
                     book = book,
                     inset = pageInset,
+                    topInset = topInset,
+                    bottomInset = bottomInset,
                     color = PolkadotTheme.colors.bg.surface.main,
                     veilsPage = { stage == BookStage.Opened && isPageRevealed }
                 )
@@ -156,7 +166,7 @@ fun PocketCollectibles(
         )
 
         CollectiblesSketchbook(
-            modifier = Modifier
+            modifier = frame
                 .fillMaxWidth()
                 .padding(PolkadotTheme.spacings.mediumIncreased)
                 .pocketCollectiblesImageSharedElement()
@@ -208,26 +218,67 @@ private fun Modifier.collectiblesPageLayer(book: CollectiblesBookMotion, inset: 
     clip = true
 }
 
+private fun Modifier.pageWindow(
+    book: CollectiblesBookMotion,
+    inset: Dp,
+    topInset: Int,
+    bottomInset: Int,
+): Modifier = drawWithContent {
+    if (book.expansion.value < 1f) {
+        val page = book.pageRect(size, inset.toPx(), topInset, bottomInset)
+        clipRect(page.left, page.top, page.right, page.bottom) {
+            this@drawWithContent.drawContent()
+        }
+    } else {
+        drawContent()
+    }
+}
+
+private fun CollectiblesBookMotion.pageRect(size: Size, insetPx: Float, topInset: Int, bottomInset: Int): Rect {
+    val expansion = expansion.value
+    val margin = pageMargin(insetPx)
+    val frameHeight = (size.height - topInset - bottomInset).coerceAtLeast(0f)
+    val pageTop = topInset + margin
+    val pageBottom = pageTop + frameHeight * pageScale(size.width, insetPx)
+    return Rect(
+        left = margin,
+        top = lerp(pageTop, 0f, expansion),
+        right = size.width - margin,
+        bottom = lerp(pageBottom, size.height, expansion),
+    )
+}
+
+private fun CollectiblesBookMotion.frameRect(size: Size, topInset: Int, bottomInset: Int): Rect {
+    val expansion = expansion.value
+    return Rect(
+        left = 0f,
+        top = lerp(topInset.toFloat(), 0f, expansion),
+        right = size.width,
+        bottom = lerp(size.height - bottomInset, size.height, expansion),
+    )
+}
+
 private fun Modifier.pageFrameMask(
     book: CollectiblesBookMotion,
     inset: Dp,
+    topInset: Int,
+    bottomInset: Int,
     color: Color,
     veilsPage: () -> Boolean,
 ): Modifier = drawWithCache {
-    val bounds = size.toRect()
     val outsideFrame = Path().apply { fillType = PathFillType.EvenOdd }
     onDrawBehind {
         val veiling = veilsPage()
-        val margin = book.pageMargin(inset.toPx())
-        if (margin > 0f) {
-            val frameBottom = margin + size.height * book.pageScale(size.width, inset.toPx())
+        val frame = book.frameRect(size, topInset, bottomInset)
+        if (book.pageMargin(inset.toPx()) > 0f) {
+            val page = book.pageRect(size, inset.toPx(), topInset, bottomInset)
             val radius = book.pageMargin(PageCornerRadius.toPx())
             outsideFrame.rewind()
-            outsideFrame.addRect(bounds)
-            outsideFrame.addRoundRect(RoundRect(margin, margin, size.width - margin, frameBottom, CornerRadius(radius)))
+            outsideFrame.addRect(frame)
+            outsideFrame.addRoundRect(RoundRect(page, CornerRadius(radius)))
             drawPath(outsideFrame, color, alpha = if (veiling) 1f else book.pageAlpha.value)
         }
-        if (veiling) drawRect(color, alpha = 1f - book.pageAlpha.value)
+        if (veiling) drawRect(color, frame.topLeft, frame.size, alpha = 1f - book.pageAlpha.value)
     }
 }
 

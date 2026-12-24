@@ -22,8 +22,11 @@ final class RecordingHostEventRecorder: HostEventRecording, @unchecked Sendable 
         let recorded: [HostEvent]
     }
 
-    func record(_ event: @autoclosure () -> HostEvent) {
-        let event = event()
+    func record(_ event: @autoclosure () -> HostEvent?) {
+        guard let event = event() else {
+            return
+        }
+
         lock.withLock { recordedEvents.append(event) }
         eventContinuation.yield(event)
     }

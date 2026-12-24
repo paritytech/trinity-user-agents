@@ -97,6 +97,15 @@ class DataChannelMessaging(
         }
     }
 
+    suspend fun awaitSendBufferEmpty() {
+        while (isOpen()) {
+            val bufferedAmount = dataChannel?.bufferedAmount() ?: return
+            if (bufferedAmount == 0L) return
+
+            withTimeoutOrNull(BUFFER_DRAIN_POLL) { bufferedAmountChanged.receive() }
+        }
+    }
+
     private fun createObserver() = object : DataChannel.Observer {
         override fun onBufferedAmountChange(previousAmount: Long) {
             bufferedAmountChanged.trySend(Unit)

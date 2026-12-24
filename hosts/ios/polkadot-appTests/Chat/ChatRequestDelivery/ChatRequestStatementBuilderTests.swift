@@ -67,7 +67,11 @@ private extension ChatRequestStatementBuilderTests {
                 content: .v1(Chat.RequestContentV1(pushToken: nil, welcomeMessage: nil))
             ),
             session: MessageExchange.SessionRequest(
-                own: .init(signKeyId: WalletDerivationPath.main(for: "dot"), encryptionKeyId: "chat", pin: nil),
+                own: .init(
+                    signKeyId: WalletDerivationPath.main(in: TestStacks.paseoNextV2()),
+                    encryptionKeyId: "chat",
+                    pin: nil
+                ),
                 peer: .init(
                     accountId: Data(repeating: 0x0A, count: 32),
                     publicKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,

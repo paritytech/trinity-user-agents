@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt;
+use futures::{StreamExt, future::BoxFuture};
 use tracing::warn;
 use truapi::latest as api;
 
@@ -17,17 +17,21 @@ use crate::{
 		sso_messages::{
 			CreateAccountProofResponse, CreateTransactionLegacyPayload, CreateTransactionPayload,
 			CreateTransactionRequest, CreateTransactionResponse,
-			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
-			ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
+			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
+			HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
+			ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
 			RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
-			ResourceAllocationResponse, RingVrfSignResponse, SignRawWithLegacyAccountRequest,
+			ResourceAllocationResponse, RingVrfSignResponse, RotateSessionError,
+			RotateSessionRequest, RotateSessionResponse, SignRawWithLegacyAccountRequest,
 			SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse,
 			SsoAllocatedResource, SsoAllocationOutcome,
 		},
 		sso_wire::ResponseOutcome,
 	},
 	host_logic::product_account::product_public_key_to_address,
-	platform::{Platform, ResourceAllocationReview, SignVrfReview, UserConfirmationReview},
+	platform::{
+		Platform, ProductId, ResourceAllocationReview, SignVrfReview, UserConfirmationReview,
+	},
 	runtime::{
 		authority::{
 			AccountHolder, AuthorityError, AuthoritySession, CreateTransactionAuthorityRequest,
@@ -60,6 +64,11 @@ impl SsoAccountHolderService {
 	}
 
 	/// Run the wallet's `operation` only once the user confirms the paired host's request.
+	///
+	/// A request whose review names a product the stack does not serve is
+	/// refused before the user is asked, because the wallet would refuse it
+	/// anyway. Each handler serves the relayed caller and the products its
+	/// payload names before the wallet sees them.
 	async fn confirmed<'a, T, F>(
 		&self,
 		invocation: AccountInvocation<'a>,
@@ -69,10 +78,21 @@ impl SsoAccountHolderService {
 	where
 		F: Future<Output = Result<T, AuthorityError>>,
 	{
+		self.review(&invocation, review).await?;
+		operation(invocation).await
+	}
+
+	/// Show `review` to the user, once the stack serves every product in it.
+	/// Fails when the user does not confirm it.
+	async fn review(
+		&self,
+		invocation: &AccountInvocation<'_>,
+		review: UserConfirmationReview,
+	) -> Result<(), AuthorityError> {
+		let review = self.wallet.serve(review)?.into_inner();
 		self.consent
 			.review(invocation.call, invocation.caller.clone(), self.platform.as_ref(), review)
-			.await?;
-		operation(invocation).await
+			.await
 	}
 
 	/// Require the activation that authenticated this peer.
@@ -121,26 +141,30 @@ impl SsoAccountHolderService {
 		request: SignRequest,
 	) -> Result<api::HostSignPayloadResponse, String> {
 		let watermarked = matches!(request, SignRequest::Raw(_));
-		match request {
-			SignRequest::Payload(request) => {
-				// A relayed request carries no caller identity, and this role
-				// confirms every one of them anyway.
-				let invocation = cx.account_invocation(None);
-				let request = SignPayloadAuthorityRequest::Product(*request);
-				let review = request.review(&invocation.caller);
-				self.confirmed(invocation, review, |invocation| {
-					self.wallet.sign_payload(invocation, request)
-				})
-				.await
-			},
-			SignRequest::Raw(raw) | SignRequest::RawUnwatermarkedDeprecated(raw) => {
-				self.serve_sign_raw(cx, SignRawAuthorityRequest::Product(raw), watermarked)
+		async {
+			match request {
+				SignRequest::Payload(request) => {
+					// A relayed request carries no caller identity, and this role
+					// confirms every one of them anyway.
+					let invocation = cx.account_invocation(None);
+					let request =
+						SignPayloadAuthorityRequest::Product(self.wallet.serve(*request)?);
+					let review = request.review(&invocation.caller);
+					self.confirmed(invocation, review, |invocation| {
+						self.wallet.sign_payload(invocation, request)
+					})
 					.await
-			},
-			SignRequest::RawWithLegacyAccountUnwatermarkedDeprecated(request) => {
-				self.serve_sign_raw_with_legacy_account(cx, request, false).await
-			},
+				},
+				SignRequest::Raw(raw) | SignRequest::RawUnwatermarkedDeprecated(raw) => {
+					let request = SignRawAuthorityRequest::Product(self.wallet.serve(raw)?);
+					self.serve_sign_raw(cx, request, watermarked).await
+				},
+				SignRequest::RawWithLegacyAccountUnwatermarkedDeprecated(request) => {
+					self.serve_sign_raw_with_legacy_account(cx, request, false).await
+				},
+			}
 		}
+		.await
 		.map_err(|error| error.to_string())
 	}
 
@@ -282,12 +306,9 @@ impl SsoAccountHolderService {
 		cx: &SsoRequestContext,
 		request: ProductRequest<api::HostAccountGetAliasRequest>,
 	) -> GetAccountAliasResponse {
-		self.wallet
-			.account_alias(
-				cx.account_invocation(Some(&request.calling_product_id)),
-				request.payload,
-			)
-			.await
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		let payload = self.wallet.serve(request.payload)?;
+		self.wallet.account_alias(cx.account_invocation(Some(&caller)), payload).await
 	}
 
 	/// Allocate SSO-backed resources for a product.
@@ -299,9 +320,13 @@ impl SsoAccountHolderService {
 		let mut failures = Vec::new();
 		let payload = async {
 			let count = request.resources.len();
-			let invocation = cx.account_invocation(Some(&request.calling_product_id));
+			let caller = self
+				.wallet
+				.serve(request.calling_product_id)
+				.map_err(|error| error.to_string())?;
+			let invocation = cx.account_invocation(Some(&caller));
 			let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
-				calling_product_id: request.calling_product_id.clone(),
+				calling_product_id: ProductId::clone(&caller),
 				resources: request.resources.clone(),
 			});
 			let allocation = |invocation| {
@@ -372,7 +397,10 @@ impl SsoAccountHolderService {
 		request: CreateTransactionRequest,
 	) -> CreateTransactionResponse {
 		let CreateTransactionPayload::V1(payload) = request.payload;
-		let payload = payload.into_product_payload();
+		let payload = self
+			.wallet
+			.serve(payload.into_product_payload())
+			.map_err(AuthorityError::into_sso_reason)?;
 		self.serve_create_transaction(cx, CreateTransactionAuthorityRequest::Product(payload))
 			.await
 	}
@@ -412,8 +440,37 @@ impl SsoAccountHolderService {
 		cx: &SsoRequestContext,
 		request: ProductRequest<api::HostAccountCreateProofRequest>,
 	) -> CreateAccountProofResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		let payload = self.wallet.serve(request.payload)?;
+		self.wallet.create_proof(cx.account_invocation(Some(&caller)), payload).await
+	}
+
+	/// Submit the user's Honour vote or clear, with its sheet on this device.
+	async fn honour(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<HonourOperation>,
+	) -> HonourResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		let prompt_invocation = cx.account_invocation(Some(&caller));
+		let prompt = |review: UserConfirmationReview| -> BoxFuture<'_, Result<(), AuthorityError>> {
+			Box::pin(self.review(&prompt_invocation, review))
+		};
 		self.wallet
-			.create_proof(cx.account_invocation(Some(&request.calling_product_id)), request.payload)
+			.honour(cx.account_invocation(Some(&caller)), request.payload, &prompt)
+			.await
+	}
+
+	/// Report the status of the caller's latest Honour vote or clear on a
+	/// subject.
+	async fn honour_status(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<HonourStatusQuery>,
+	) -> HonourStatusResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		self.wallet
+			.honour_status(cx.account_invocation(Some(&caller)), request.payload)
 			.await
 	}
 
@@ -423,21 +480,32 @@ impl SsoAccountHolderService {
 		cx: &SsoRequestContext,
 		request: ProductRequest<api::HostAccountSignVrfRequest>,
 	) -> SignVrfResponse {
-		let invocation = cx.account_invocation(Some(&request.calling_product_id));
 		async {
+			let caller = self.wallet.serve(request.calling_product_id)?;
 			validate_vrf_transcript(&request.payload)
 				.map_err(|reason| AuthorityError::Unknown { reason })?;
+			let payload = self.wallet.serve(request.payload)?.into_inner();
 			let review = UserConfirmationReview::SignVrf(SignVrfReview {
-				calling_product_id: request.calling_product_id.clone(),
-				request: request.payload.clone(),
+				calling_product_id: ProductId::clone(&caller),
+				request: payload.clone(),
 			});
-			self.confirmed(invocation, review, |invocation| {
-				self.wallet.sign_vrf(invocation, request.payload)
+			self.confirmed(cx.account_invocation(Some(&caller)), review, |invocation| {
+				self.wallet.sign_vrf(invocation, payload)
 			})
 			.await
 		}
 		.await
 		.map_err(api::HostAccountSignVrfError::from)
+	}
+
+	/// Refuse a change of the session's keys: this signing host keeps serving
+	/// the keys it paired with.
+	async fn rotate_session(
+		&self,
+		_cx: &SsoRequestContext,
+		_request: RotateSessionRequest,
+	) -> RotateSessionResponse {
+		Err(RotateSessionError::Unsupported)
 	}
 
 	/// Consent-free product hard-subtree public key.
@@ -446,8 +514,9 @@ impl SsoAccountHolderService {
 		cx: &SsoRequestContext,
 		request: ProductSubtreeRequest,
 	) -> ProductSubtreeResponse {
+		let product_id = self.wallet.serve(request.product_id).map_err(|err| err.to_string())?;
 		self.wallet
-			.product_subtree_public_key(cx.account_invocation(None), &request.product_id)
+			.product_subtree_public_key(cx.account_invocation(None), &product_id)
 			.await
 			.map_err(|err| err.to_string())?
 			.resolve()
@@ -461,11 +530,9 @@ impl SsoAccountHolderService {
 		cx: &SsoRequestContext,
 		request: ProductRequest<api::HostAccountRegisterRingVrfKeyRequest>,
 	) -> RegisterRingVrfKeyResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
 		self.wallet
-			.register_ring_vrf_key(
-				cx.account_invocation(Some(&request.calling_product_id)),
-				request.payload,
-			)
+			.register_ring_vrf_key(cx.account_invocation(Some(&caller)), request.payload)
 			.await
 	}
 
@@ -475,11 +542,10 @@ impl SsoAccountHolderService {
 		cx: &SsoRequestContext,
 		request: ProductRequest<api::HostAccountListRingVrfKeysRequest>,
 	) -> ListRingVrfKeysResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		let payload = self.wallet.serve(request.payload)?;
 		self.wallet
-			.list_ring_vrf_keys(
-				cx.account_invocation(Some(&request.calling_product_id)),
-				request.payload,
-			)
+			.list_ring_vrf_keys(cx.account_invocation(Some(&caller)), payload)
 			.await
 	}
 
@@ -489,12 +555,9 @@ impl SsoAccountHolderService {
 		cx: &SsoRequestContext,
 		request: ProductRequest<api::HostAccountRingVrfSignRequest>,
 	) -> RingVrfSignResponse {
-		self.wallet
-			.ring_vrf_sign(
-				cx.account_invocation(Some(&request.calling_product_id)),
-				request.payload,
-			)
-			.await
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		let payload = self.wallet.serve(request.payload)?;
+		self.wallet.ring_vrf_sign(cx.account_invocation(Some(&caller)), payload).await
 	}
 }
 

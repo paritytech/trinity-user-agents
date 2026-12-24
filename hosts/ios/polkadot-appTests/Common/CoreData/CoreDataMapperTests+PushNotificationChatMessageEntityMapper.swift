@@ -25,7 +25,7 @@ extension CoreDataMapperTests {
 
         @Test("populate delegates to base mapper when messageId is nil")
         func populateWhenNoMessageIdSet() async throws {
-            let mapper = PushNotificationChatMessageEntityMapper()
+            let mapper = PushNotificationChatMessageEntityMapper(orderAllocator: InMemoryChatMessageOrderAllocator())
             let chatId = Chat.Id.person(Data(repeating: 0x01, count: 32))
             let model = Chat.LocalMessage(
                 messageId: "new-id",

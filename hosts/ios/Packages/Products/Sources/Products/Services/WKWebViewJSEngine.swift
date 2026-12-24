@@ -59,6 +59,7 @@ private extension WKWebViewJSEngine {
 
     @MainActor
     func performDestroy() {
+        completeInitialization(error: CancellationError())
         state = .destroyed
         cleanup()
     }
@@ -205,6 +206,8 @@ extension WKWebViewJSEngine: JSEngineProtocol {
                 switch self.state {
                 case .ready:
                     continuation.resume(returning: ())
+                case .destroyed:
+                    continuation.resume(throwing: CancellationError())
                 default:
                     self.state = .initializing
                     self.initContinuation = continuation
@@ -270,7 +273,7 @@ extension WKWebViewJSEngine: WKNavigationDelegate {
     }
 
     public func webViewWebContentProcessDidTerminate(_: WKWebView) {
-        logger.error("JSEngine WebView process terminated")
+        logger.error("JSEngine WebView process terminated: \(engineBaseUrl.logDescription)")
 
         guard initContinuation == nil else {
             completeInitialization(error: JSEngineError.processTerminated)

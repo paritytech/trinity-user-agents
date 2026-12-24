@@ -67,6 +67,7 @@ dependencies {
     api(libs.google.android.material)
 
     api(libs.google.gson)
+    api(libs.kotlinx.serialization.json)
     api(libs.bundles.nova.substrate)
     api(libs.jakewharton.timber)
 
@@ -104,3 +105,12 @@ dependencies {
 }
 
 apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))
+
+// The core checkout's `stacks/`, where each build config sits beside the descriptor copy it names.
+val coreStacksDir: File = rootProject.file("../../stacks")
+
+tasks.withType<Test>().configureEach {
+    // The deeplink tests read the share hosts of every config's stack, so a refreshed stack reruns them.
+    inputs.dir(coreStacksDir).withPropertyName("stacks").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("truapi.stacks", coreStacksDir.relativeTo(projectDir).path)
+}

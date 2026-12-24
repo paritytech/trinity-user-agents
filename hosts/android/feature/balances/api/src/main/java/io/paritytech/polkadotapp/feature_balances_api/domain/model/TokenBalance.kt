@@ -3,9 +3,6 @@ package io.paritytech.polkadotapp.feature_balances_api.domain.model
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.Chain
 import io.paritytech.polkadotapp.chains.network.binding.Balance
 
-// TODO we can reduce interface surface by introducing
-// withdrawable(preservation: BalancePreservation): Balance
-// function which will replace transferable
 interface TokenBalance {
     companion object;
 
@@ -28,16 +25,5 @@ interface TokenBalance {
     // Amount that can be transferred
     val transferable: Balance
 
-    // Balance counted towards Existential Deposit
-    // If it drops below Existential Deposit, the account balance will be reaped
-    val balanceCountedTowardsED: Balance
-
     val total: Balance
-
-    fun reservable(existentialDeposit: Balance): Balance
-
-    /**
-     * Whether it is possible to reserve [amount] given current balance
-     */
-    fun canReserve(amount: Balance): Boolean
 }

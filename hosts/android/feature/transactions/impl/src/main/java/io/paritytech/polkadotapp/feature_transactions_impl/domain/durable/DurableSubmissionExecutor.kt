@@ -7,6 +7,8 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.flatten
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.runWhileThisInstallation
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.AsyncDurableSubmissionPolicy
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxId
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxRegistrationError
@@ -22,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -49,6 +52,7 @@ class DurableSubmissionExecutor @Inject constructor(
     private val launcher: DurableSubmissionLauncher,
     private val recoveryScheduler: DurableRecoveryScheduler,
     private val chainConnectionRefCounter: ChainConnectionRefCounter,
+    private val activeInstallationStateProvider: ActiveInstallationStateProvider,
     dispatchers: CoroutineDispatchers,
 ) {
     private val scope = CoroutineScope(
@@ -83,6 +87,10 @@ class DurableSubmissionExecutor @Inject constructor(
      * one that reads the same as the last may still hide a transaction that left and came back meanwhile.
      */
     private suspend fun collectPendingSubmissions() {
+        activeInstallationStateProvider.runWhileThisInstallation { supervisorScope { collectPendingSubmissionsIn(this) } }
+    }
+
+    private suspend fun collectPendingSubmissionsIn(bucketScope: CoroutineScope) {
         var lastPending = emptySet<DurableTxId>()
 
         repository.subscribePendingSubmissions()
@@ -99,14 +107,14 @@ class DurableSubmissionExecutor @Inject constructor(
                 }
                 lastPending = ids
 
-                pending.mapToSet { it.bucket() }.forEach { launchIfIdle(it) }
+                pending.mapToSet { it.bucket() }.forEach { launchIfIdle(bucketScope, it) }
             }
     }
 
-    private suspend fun launchIfIdle(bucket: Bucket) = mutex.withLock {
+    private suspend fun launchIfIdle(bucketScope: CoroutineScope, bucket: Bucket) = mutex.withLock {
         if (buckets[bucket]?.isActive == true) return@withLock
 
-        buckets[bucket] = scope.launch { runBucket(bucket) }
+        buckets[bucket] = bucketScope.launch { runBucket(bucket) }
     }
 
     private suspend fun runBucket(bucket: Bucket) {

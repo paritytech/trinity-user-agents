@@ -17,9 +17,11 @@ use subxt::utils::H256;
 
 use super::{
 	dao,
-	model::{DomainId, DurableTxId, DurableTxState, DurableTxStatus, GroupId},
+	model::{DomainId, DurableTxEntry, DurableTxId, DurableTxState, DurableTxStatus, GroupId},
 	oracle::DurableRegistry,
 	ownership::Ownership,
+	policy::PendingSubmissionWaitTag,
+	wait_tag_signals::WaitTagSignals,
 };
 use crate::{
 	Spawner,
@@ -32,7 +34,9 @@ use executor::SubmissionExecutor;
 
 pub use executor::MAX_REBUILD_COOLDOWN;
 pub use recovery::RecoveryError;
-pub use registration::{DurableRequest, DurableSubmission, EmptyRequest, RegistrationError};
+pub use registration::{
+	DeferredSubmission, DurableRequest, DurableSubmission, EmptyRequest, RegistrationError,
+};
 pub use reporting::DurableWorkObserver;
 
 /// What the engine runs on.
@@ -72,6 +76,8 @@ pub struct DurableTxEngine {
 	timer: Arc<dyn Timer>,
 	spawner: Spawner,
 	ownership: Arc<Ownership>,
+	/// Wakes the transactions waiting on a tag.
+	wait_tags: WaitTagSignals,
 	/// Wakes running recovery loops.
 	recovery_wakes: WakeSignal,
 	/// Asks the host for recovery when no loop is running to hear a wake.
@@ -96,6 +102,7 @@ impl DurableTxEngine {
 			timer: deps.timer,
 			spawner: deps.spawner,
 			ownership: Arc::default(),
+			wait_tags: WaitTagSignals::default(),
 			recovery_wakes: WakeSignal::default(),
 			host_wakes: WakeSignal::default(),
 			pass_lock: futures::lock::Mutex::new(()),
@@ -104,6 +111,12 @@ impl DurableTxEngine {
 		});
 		engine.start_builder(builder);
 		engine
+	}
+
+	/// Asks again at once about every transaction of `domain` whose policy
+	/// last answered that it waits for `tag`.
+	pub fn on_wait_tag(&self, domain: &DomainId, tag: &PendingSubmissionWaitTag) {
+		self.wait_tags.fire(domain, tag);
 	}
 
 	/// The status of `id`, or `None` when no such transaction exists.
@@ -136,6 +149,13 @@ impl DurableTxEngine {
 		group: &GroupId,
 	) -> BoxStream<'static, Result<Vec<DurableTxState>, DbError>> {
 		dao::observe_group(&self.db, domain.clone(), group.clone())
+	}
+
+	/// Every transaction of `domain` that awaits a verdict, in registration
+	/// order.
+	pub async fn read_undecided(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
+		let domain = domain.clone();
+		self.db.read(move |conn| dao::undecided_entries(conn, &domain)).await
 	}
 
 	/// Genesis hash of the chain `domain` lives on.

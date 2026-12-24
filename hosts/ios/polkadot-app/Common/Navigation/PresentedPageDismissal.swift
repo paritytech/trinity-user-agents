@@ -9,13 +9,12 @@ protocol ModalPresenting: AnyObject {
 extension UIViewController: ModalPresenting {}
 
 @MainActor
-enum PresentedPageDismissal {
-    static func dismissingPresented(
-        on presenter: ModalPresenting?,
+extension ModalPresenting {
+    func dismissPresented(
         unless isPinned: (UIViewController) -> Bool = { _ in false },
         then navigate: @escaping () -> Void
     ) {
-        guard let presenter, let presented = presenter.presentedViewController else {
+        guard let presented = presentedViewController else {
             navigate()
             return
         }
@@ -26,6 +25,6 @@ enum PresentedPageDismissal {
             return
         }
 
-        presenter.dismiss(animated: false, completion: navigate)
+        dismiss(animated: false, completion: navigate)
     }
 }

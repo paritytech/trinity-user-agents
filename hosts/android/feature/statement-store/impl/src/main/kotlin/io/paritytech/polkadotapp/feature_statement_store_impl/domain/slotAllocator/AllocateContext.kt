@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_statement_store_impl.domain.slotAlloca
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.Chain
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_people_api.domain.PeopleCollection
 import io.paritytech.polkadotapp.feature_people_api.domain.useCase.ActivePeopleCollectionUseCase
 import javax.inject.Inject
@@ -19,7 +20,7 @@ class AllocateContextResolver @Inject constructor(
     private val activePeopleCollectionUseCase: ActivePeopleCollectionUseCase,
     private val currentPeriodProvider: CurrentPeriodProvider,
 ) {
-    suspend fun resolve(): Result<AllocateContext> = runCatching {
+    suspend fun resolve(): Result<AllocateContext> = runCancellableCatching {
         val chain = chainRegistry.getChain(knownChains.people)
         val availableCollections = activePeopleCollectionUseCase.getAvailableCollections()
         val period = currentPeriodProvider.current()

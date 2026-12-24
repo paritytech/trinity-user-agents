@@ -5,9 +5,11 @@ import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.MessageForSync
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.SyncedMessagePlacement
 import io.paritytech.polkadotapp.feature_chats_impl.data.model.toEncodedMessage
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
@@ -20,6 +22,7 @@ import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.mockito.Mockito.anyBoolean
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
 
@@ -44,18 +47,28 @@ class RealApplyRemoteChatMessageUseCaseTest {
         withNewMessageSaved()
         withMessageAlreadyProcessed()
 
-        useCase.apply(encodedIncomingText(), peerAccountId, isOutgoing = false, status = ChatMessage.Status.NEW)
+        useCase.apply(
+            MessageForSync(
+                encoded = encodedIncomingText(),
+                peerAccountId = peerAccountId,
+                isOutgoing = false,
+                status = ChatMessage.Status.NEW,
+                order = 42L,
+            ),
+            SyncedMessagePlacement.BY_TIMESTAMP,
+        )
 
         verify(chatEngine).saveMessage(
             any(),
             eq(ChatMessageSaveConflictStrategy.IGNORE),
             eq(ChatMessagePlacement.ByTimestamp),
+            eq(true),
             any(),
         )
     }
 
     private suspend fun withNewMessageSaved() {
-        whenever(chatEngine.saveMessage(any(), any(), any(), any())).thenReturn(true)
+        whenever(chatEngine.saveMessage(any(), any(), any(), anyBoolean(), any())).thenReturn(true)
     }
 
     private suspend fun withMessageAlreadyProcessed() {
@@ -70,6 +83,7 @@ class RealApplyRemoteChatMessageUseCaseTest {
             origin = ChatMessageOrigin.Contact(peerAccountId),
             content = ChatMessage.Content.Text("hi"),
             status = ChatMessage.Status.NEW,
+            sortOrder = null,
         ).toEncodedMessage().getOrThrow()
     }
 

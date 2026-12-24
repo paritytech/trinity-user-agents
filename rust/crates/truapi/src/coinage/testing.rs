@@ -19,9 +19,9 @@ use super::{
 };
 use crate::{
 	durable::{
-		DeferredDurableTx, DurableRegistry, DurableRequest, DurableTxEngine, DurableTxEntry, DurableTxId,
-		PolicyError, PolicyParams, Preparation, RegistrationError, SubmissionPolicy, Unobservable,
-		VerdictFailureKind,
+		DeferredDurableTx, DeferredSubmission, DurableRegistry, DurableRequest, DurableTxEngine,
+		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
+		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
 	installation::InstallationId,
 	store::{Db, DbError},
@@ -87,8 +87,9 @@ impl SubmissionPolicy for NeverBuilds {
 		false
 	}
 
-	async fn prepare(&self, _: &[DeferredDurableTx]) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		Ok(HashMap::new())
+	async fn prepare(&self, batch: &[DeferredDurableTx]) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
+		let ask_again = |waiting: &DeferredDurableTx| (waiting.id, Preparation::Wait(WaitCondition::AskAgain));
+		Ok(batch.iter().map(ask_again).collect())
 	}
 }
 
@@ -102,7 +103,9 @@ pub fn register_rows(
 ) -> Result<Vec<DurableTxId>, RegisterError> {
 	let count = rows.len();
 	let request = DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
-		Ok(vec![PolicyParams(Vec::new()); count])
+		Ok(core::iter::repeat_with(|| DeferredSubmission::independent(PolicyParams(Vec::new())))
+			.take(count)
+			.collect())
 	});
 	let operation = operation.clone();
 	let registered = block_on(engine.execute_with(request, move |tx, ids| {

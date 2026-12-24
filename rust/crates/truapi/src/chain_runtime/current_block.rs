@@ -17,7 +17,7 @@ use super::{
 
 /// Deadline for reading the current block, connecting included. It is longer
 /// than all the halt pauses together, so a late re-follow can still serve.
-const CURRENT_BLOCK_TIMEOUT: Duration = Duration::from_secs(60);
+const CURRENT_BLOCK_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// One failed attempt at reading the current block.
 #[derive(Display)]

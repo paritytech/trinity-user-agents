@@ -1,0 +1,129 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::test_support::test_stack_link;
+
+fn config() -> Value {
+	json!({
+		"$v": 1,
+		"name": "paseo-next-v2",
+		"link": test_stack_link(Some(&[0x11; 32])),
+		"reservedValues": { "allowed": false },
+	})
+}
+
+/// Which check refused the config, or `None` when it reads.
+fn refusal(config: &Value) -> Option<&'static str> {
+	let error = BuildConfig::parse(config.to_string().as_bytes()).err()?;
+	Some(match error {
+		BuildConfigError::Malformed(_) => "malformed",
+		BuildConfigError::UnknownVersion { .. } => "unknown version",
+		BuildConfigError::InvalidName { .. } => "invalid name",
+		BuildConfigError::Link(_) => "not a link",
+		BuildConfigError::InvalidGenesisHash { .. } => "invalid genesis hash",
+	})
+}
+
+/// `stack verify --config` passes a config only once this reads it, so a
+/// misspelt field that would drop part of the policy, or a name that is a
+/// path or a config's own file name, has to be refused here. A config in a
+/// newer format is refused for its version rather than for a field it adds,
+/// so the error names the version. Each case changes one thing in a config
+/// that reads.
+#[test]
+fn parse_refuses_a_config_outside_the_format() {
+	let refused = |edit: fn(&mut Value)| {
+		let mut edited = config();
+		edit(&mut edited);
+		refusal(&edited)
+	};
+
+	let refusals = [
+		("as written", refused(|_| {})),
+		(
+			"with extra values",
+			refused(|config| {
+				config["reservedValues"]["extraGenesisHashes"] =
+					json!([format!("0x{}", "ab".repeat(32))]);
+				config["reservedValues"]["extraTlds"] = json!(["test"]);
+			}),
+		),
+		("not an object", refused(|config| *config = json!([]))),
+		(
+			"misspelt policy field",
+			refused(|config| config["reservedValues"]["extraTLDs"] = json!(["test"])),
+		),
+		("unknown field", refused(|config| config["stacks"] = json!([]))),
+		(
+			"no policy",
+			refused(|config| drop(config.as_object_mut().unwrap().remove("reservedValues"))),
+		),
+		("no version", refused(|config| drop(config.as_object_mut().unwrap().remove("$v")))),
+		("version 2", refused(|config| config["$v"] = json!(2))),
+		(
+			"version 2 with a new field",
+			refused(|config| {
+				config["$v"] = json!(2);
+				config["stacks"] = json!([]);
+			}),
+		),
+		("dot in name", refused(|config| config["name"] = json!("stack.build"))),
+		("capital in name", refused(|config| config["name"] = json!("Paseo"))),
+		("path in name", refused(|config| config["name"] = json!("../polkadot"))),
+		("keyless link", refused(|config| config["link"] = json!(test_stack_link(None)))),
+		("not a link", refused(|config| config["link"] = json!("https://stack.example/s.json"))),
+		(
+			"short extra genesis hash",
+			refused(|config| config["reservedValues"]["extraGenesisHashes"] = json!(["0x1234"])),
+		),
+		(
+			"extra genesis hash without 0x",
+			refused(|config| {
+				config["reservedValues"]["extraGenesisHashes"] = json!(["ab".repeat(32)]);
+			}),
+		),
+	];
+
+	assert_eq!(
+		refusals,
+		[
+			("as written", None),
+			("with extra values", None),
+			("not an object", Some("malformed")),
+			("misspelt policy field", Some("malformed")),
+			("unknown field", Some("malformed")),
+			("no policy", Some("malformed")),
+			("no version", Some("malformed")),
+			("version 2", Some("unknown version")),
+			("version 2 with a new field", Some("unknown version")),
+			("dot in name", Some("invalid name")),
+			("capital in name", Some("invalid name")),
+			("path in name", Some("invalid name")),
+			("keyless link", None),
+			("not a link", Some("not a link")),
+			("short extra genesis hash", Some("invalid genesis hash")),
+			("extra genesis hash without 0x", Some("invalid genesis hash")),
+		]
+	);
+}
+
+/// `stack verify --config` checks the copy the config names under the policy
+/// it wrote, so the reader keeps every extra value and names `<name>.json`.
+#[test]
+fn parse_reads_the_policy_and_names_the_copy() {
+	let hash = [0xab; 32];
+	let mut written = config();
+	written["reservedValues"] = json!({
+		"allowed": false,
+		"extraGenesisHashes": [format!("0x{}", hex::encode(hash))],
+		"extraTlds": ["test"],
+	});
+
+	let read = BuildConfig::parse(written.to_string().as_bytes()).expect("config reads");
+
+	let ReservedValuesPolicy { allowed, extra_genesis_hashes, extra_tlds } = read.reserved_values();
+	assert_eq!(
+		(read.descriptor_file_name(), *allowed, extra_genesis_hashes.clone(), extra_tlds.clone()),
+		("paseo-next-v2.json".to_owned(), false, vec![hash], vec!["test".to_owned()])
+	);
+}

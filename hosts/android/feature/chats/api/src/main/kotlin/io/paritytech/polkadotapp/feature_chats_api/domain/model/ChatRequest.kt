@@ -1,11 +1,16 @@
 package io.paritytech.polkadotapp.feature_chats_api.domain.model
 
+import io.paritytech.polkadotapp.common.domain.model.AccountId
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
+
 data class ChatRequest(
     val welcomeMessageId: ChatMessageId,
+    val peer: AccountId?,
     val timestamp: Long,
     val direction: Direction,
     val status: Status,
     val delivery: Delivery,
+    val encodedContent: DataByteArray?,
 ) {
     val id: ChatRequestId = welcomeMessageId
 
@@ -17,7 +22,8 @@ data class ChatRequest(
     enum class Status {
         PENDING,
         ACCEPTED,
-        DECLINED
+        DECLINED,
+        CANCELLED
     }
 
     sealed interface Delivery {

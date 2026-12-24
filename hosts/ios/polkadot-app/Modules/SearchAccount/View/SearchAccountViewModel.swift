@@ -40,9 +40,14 @@ extension SearchAccountViewModel {
         let showsLoader: Bool
     }
 
+    struct ContactRow: Hashable {
+        let accountType: AccountType
+        let isPeerLeft: Bool
+    }
+
     struct Content {
         let recent: [RecipientViewModel]
-        let contacts: [AccountType]
+        let contacts: [ContactRow]
         let global: [AccountType]
         var showsSelfTransfer: Bool
 

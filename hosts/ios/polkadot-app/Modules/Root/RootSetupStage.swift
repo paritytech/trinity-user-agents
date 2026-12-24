@@ -4,5 +4,6 @@ import Foundation
 enum RootSetupStage: Equatable {
     case config
     case chains
-    case tld
+    /// The stack services the app reads at launch.
+    case services
 }

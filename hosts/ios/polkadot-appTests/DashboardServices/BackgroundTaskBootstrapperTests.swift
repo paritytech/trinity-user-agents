@@ -16,20 +16,12 @@ struct BackgroundTaskBootstrapperTests {
         #expect(migrator.migratedOnMainThread)
     }
 
-    @Test func readyForDashboardWhenConfigChainsTldAndUserAreInPlace() async {
+    @Test func readyForDashboardWhenConfigChainsAndUserAreInPlace() async {
         let bootstrapper = makeBootstrapper()
 
         let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
 
         #expect(readiness == .dashboard)
-    }
-
-    @Test func notReadyWithoutCachedTld() async {
-        let bootstrapper = makeBootstrapper(tld: nil)
-
-        let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
-
-        #expect(readiness == .tldUnavailable)
     }
 
     @Test func notReadyBeforeOnboardingFinishes() async {
@@ -47,27 +39,29 @@ struct BackgroundTaskBootstrapperTests {
 
         #expect(readiness == .configUnavailable)
     }
+
+    @Test func notReadyWithoutTheStacksServices() async {
+        let bootstrapper = makeBootstrapper(launchedServices: nil)
+
+        let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
+
+        #expect(readiness == .configUnavailable)
+    }
 }
 
 private extension BackgroundTaskBootstrapperTests {
     static let validConfig = RemoteAppConfig(
-        identityBackendUrl: URL(string: "https://example.com"),
-        ipfsGatewayUrl: URL(string: "https://ipfs.example.com"),
-        dotNsResolver: "resolver.example.com",
-        dotNsNameRegistry: nil,
-        coinageInstanceId: 1,
-        fundingUrl: nil,
-        offrampUrl: nil,
-        accountDataStoreContract: nil,
+        hasChains: true,
         paymentAsset: nil,
-        appSharingUrl: nil
+        appSharingUrl: nil,
+        coinagePrivacyConfig: nil
     )
 
     func makeBootstrapper(
         migrator: MockMigrator = MockMigrator(),
-        tld: String? = "dot",
         destination: RootDestination = .dashboard,
-        appliedConfig: RemoteAppConfig? = Self.validConfig
+        appliedConfig: RemoteAppConfig? = Self.validConfig,
+        launchedServices: LaunchedServices? = .stub
     ) -> BackgroundTaskBootstrapper {
         let chainRegistry = MockChainRegistry()
         chainRegistry.chainsOnSubscribe = [
@@ -91,8 +85,10 @@ private extension BackgroundTaskBootstrapperTests {
                 initializer: initializer,
                 chainRegistryClosure: { chainRegistry },
                 remoteConfigManager: remoteConfigManager,
-                tldProvider: StubDotNsTldProvider(tld: tld),
-                appliedConfigReader: { appliedConfig },
+                launchReadiness: SequentialDecisionResolver.launchReadiness(
+                    appliedConfigReader: { appliedConfig },
+                    launchedServicesReader: { launchedServices }
+                ),
                 destinationResolver: MockDecisionResolver(destination: destination)
             ),
             clock: ContinuousClock(),

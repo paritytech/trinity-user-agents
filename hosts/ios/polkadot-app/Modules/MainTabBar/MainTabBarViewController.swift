@@ -15,7 +15,10 @@ final class MainTabBarViewController: UIViewController {
     let chromeController = TabBarBottomChromeController()
 
     lazy var widgetController = TabBarWidgetController { [weak self] in
-        self?.updateWidgetLayout()
+        guard let self else {
+            return
+        }
+        updateWidgetLayout(for: chromeContext(for: container.selectedController))
     }
 
     private lazy var statusBarHost = UIHostingController(rootView: ChainConnectionStatusBarView(models: []))
@@ -49,8 +52,11 @@ final class MainTabBarViewController: UIViewController {
     private var isSearchSwipePending = false
     /// Set while the landing focuses search, so the bar's hide plays no feedback.
     private var isFocusingFromSwipe = false
+    /// Set while a programmatic open carries the panel toward Search; the open's settle lands it.
+    private var landsSearchOnOpen = false
     /// The Tab index the user tapped while an outgoing navigation transition was running.
     private var pendingSelectionIndex: Int?
+    private(set) var isAlwaysShown = false
 
     init(
         presenter: MainTabBarPresenterProtocol,
@@ -82,13 +88,14 @@ final class MainTabBarViewController: UIViewController {
 
         chromeController.statusStripAnchorProvider = { [weak self] in self?.chainStatusAnchorGuide }
         chromeController.makeCenterContent = { [weak self] in self?.makeScanPanel() }
-        chromeController.contentHeightForCenterPanel = { [weak self] in
+        chromeController.contentHeightForCenterPanel = { [weak self] panelWidth in
+            let unfocusedHeight = ScanPanelViewLayout.declaredHeight(forPanelWidth: panelWidth)
             guard let self else {
-                return .fits(ScanPanelViewLayout.declaredHeight)
+                return .fits(unfocusedHeight)
             }
             return isSearchSwipePending
                 ? .fill
-                : scanPanel?.declaredContentHeight() ?? .fits(ScanPanelViewLayout.declaredHeight)
+                : scanPanel?.declaredContentHeight(forPanelWidth: panelWidth) ?? .fits(unfocusedHeight)
         }
         chromeController.onCenterPanelWillClose = { [weak self] in
             self?.cancelSearchSwipe()
@@ -102,6 +109,8 @@ final class MainTabBarViewController: UIViewController {
         chromeController.onCenterPanelDidChangeOpen = { [weak self] isOpen in
             if !isOpen {
                 self?.cancelSearchSwipe()
+            } else if self?.landsSearchOnOpen == true {
+                self?.landSearchSwipe()
             }
             guard isOpen else { return }
             self?.scanPanel?.setCaptureActive(true)
@@ -142,6 +151,10 @@ final class MainTabBarViewController: UIViewController {
                 return
             }
             applyWidgetLayout(for: chromeContext(for: container.selectedController))
+        }
+
+        chromeController.onDockletStateCommitted = { [weak self] in
+            self?.applyDockletStateCommitted()
         }
 
         presenter.setup()
@@ -218,22 +231,48 @@ private extension MainTabBarViewController {
         ChainConnectionStatusBarView.bottomPadding + ChainConnectionStatusBarView.preferredHeight / 2
     }
 
-    func makeStatusBarTitleViewModel() -> StatusBarTitleViewModel {
+    func makeStatusBarTitleViewModel(showing screen: UIViewController?) -> StatusBarTitleViewModel {
         switch container.selection {
         case let .spa(tabId):
             let provider = container.selectedController as? StatusBarTitleProviding
             return StatusBarTitleViewModel(
                 title: provider?.statusBarTitle ?? spaChipViewModels.first { $0.id == tabId }?.name ?? "",
                 showsLogo: true,
-                menu: provider?.makeStatusBarMenu()
+                menu: provider?.makeStatusBarMenu(),
+                backAction: nil
             )
         case let .tab(index):
+            guard tabs.indices.contains(index) else {
+                return StatusBarTitleViewModel(title: "", showsLogo: false, menu: nil, backAction: nil)
+            }
+            let item = tabs[index]
+            if item == .wallet, let navigation = container.selectedController as? UINavigationController {
+                return makeWalletStatusBarTitleViewModel(navigation: navigation, showing: screen)
+            }
             return StatusBarTitleViewModel(
-                title: tabs.indices.contains(index) ? Self.statusBarTitle(for: tabs[index]) : "",
+                title: Self.statusBarTitle(for: item),
                 showsLogo: false,
-                menu: nil
+                menu: nil,
+                backAction: nil
             )
         }
+    }
+
+    func makeWalletStatusBarTitleViewModel(
+        navigation: UINavigationController,
+        showing screen: UIViewController?
+    ) -> StatusBarTitleViewModel {
+        let shown = screen ?? navigation.topViewController
+        let openItem = shown as? PocketItemScreen
+        let backAction: (() -> Void)? = openItem == nil
+            ? nil
+            : { [weak navigation] in navigation?.popViewController(animated: true) }
+        return StatusBarTitleViewModel(
+            title: (openItem ?? navigation.nearestPocketItem)?.statusStripTitle ?? Self.statusBarTitle(for: .wallet),
+            showsLogo: false,
+            menu: nil,
+            backAction: backAction
+        )
     }
 
     static func statusBarTitle(for item: TabBarItem) -> String {
@@ -271,12 +310,34 @@ private extension MainTabBarViewController {
             return TabBarChromeContext(
                 tabController: controller,
                 contentController: controller,
-                isTabRoot: true,
                 foldDerived: .none,
                 screen: controller
             )
         }
         return chromeContext(tabController: navigation, stack: navigation.viewControllers, showing: top)
+    }
+
+    /// Animates the widgets and the Clearance together for a Docklet state committed in place. A main scroll view
+    /// keeps its distance from the bottom edge when the Clearance moves that edge, so its last row moves with it.
+    func applyDockletStateCommitted() {
+        let mainScrollView = container.selectedController?.viewIfLoaded?.mainScrollView
+        let positionBefore = mainScrollView?.bottomPosition
+
+        DSTabBarStyle.animateCenterChange(in: view) {
+            self.applyWidgetLayout(for: self.chromeContext(for: self.container.selectedController))
+            self.view.layoutIfNeeded()
+            guard
+                let mainScrollView,
+                let positionBefore,
+                let positionAfter = mainScrollView.bottomPosition
+            else {
+                return
+            }
+            let bottomShift = abs(positionAfter.bottomOffset - positionBefore.bottomOffset)
+            if bottomShift > 0, positionBefore.distanceToBottom <= bottomShift {
+                mainScrollView.keepDistanceToBottom(positionBefore.distanceToBottom)
+            }
+        }
     }
 
     func handleReselection() {
@@ -291,14 +352,11 @@ private extension MainTabBarViewController {
     }
 
     func scrollToTop(in target: UIViewController) {
-        guard
-            let root = target.viewIfLoaded,
-            let scrollView = TabBarScrollToTopLocator.scrollView(in: root)
-        else {
+        guard let scrollView = target.viewIfLoaded?.mainScrollView else {
             return
         }
 
-        TabBarScrollToTopLocator.scrollToTop(scrollView)
+        scrollView.scrollToTopIfNeeded()
     }
 }
 
@@ -378,6 +436,11 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         chromeController.setLabels(visible: visible)
     }
 
+    func setAlwaysShown(_ isOn: Bool) {
+        isAlwaysShown = isOn
+        chromeController.setAlwaysShown(isOn)
+    }
+
     func view(for tab: TabBarItem) -> UIViewController? {
         controllerByItem[tab]
     }
@@ -410,7 +473,14 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
 // MARK: - Scan panel
 
 extension MainTabBarViewController {
-    func openScanPanel() {
+    /// Opens the scan panel with its search field focused.
+    func openContactSearch() {
+        if chromeController.panelController.open == .content(.scan), let scanPanel {
+            scanPanel.focusSearch()
+            return
+        }
+        beginSearchSwipe()
+        landsSearchOnOpen = true
         chromeController.openPanelShowingDocklet(.content(.scan))
     }
 
@@ -458,6 +528,7 @@ private extension MainTabBarViewController {
 
     func landSearchSwipe() {
         isSearchSwipePending = false
+        landsSearchOnOpen = false
         isFocusingFromSwipe = true
         scanPanel?.focusSearch()
         isFocusingFromSwipe = false
@@ -466,13 +537,8 @@ private extension MainTabBarViewController {
     /// Drops a swipe that did not land, and returns the scan panel to the Scan state's layout.
     func cancelSearchSwipe() {
         isSearchSwipePending = false
+        landsSearchOnOpen = false
         scanPanel?.setSearchPending(false)
-    }
-}
-
-extension MainTabBarViewController: TopmostChildProviding {
-    var topmostChild: UIViewController? {
-        container.selectedController
     }
 }
 
@@ -486,24 +552,169 @@ extension MainTabBarViewController {
         applyChips()
     }
 
-    func applyChrome(
-        _ context: TabBarChromeContext,
-        animatingAlongside transitionCoordinator: UIViewControllerTransitionCoordinator? = nil
-    ) {
+    func applyChrome(_ context: TabBarChromeContext) {
         chromeController.apply(context)
-        applyWidgetLayout(for: context, animatingAlongside: transitionCoordinator)
-        refreshStatusBarTitle()
+        applyWidgetLayout(for: context)
+        refreshStatusBarTitle(showing: context.screen)
     }
 
-    func refreshStatusBarTitle() {
-        statusBarTitleButton.bind(viewModel: makeStatusBarTitleViewModel())
+    /// `screen` is the screen being shown. Nil reads the top of the selected Wallet stack.
+    func refreshStatusBarTitle(showing screen: UIViewController? = nil) {
+        statusBarTitleButton.bind(viewModel: makeStatusBarTitleViewModel(showing: screen))
     }
 
-    func attachWidget(_ configuration: any HashableContentConfiguration, for id: AppWidgetID) {
-        widgetController.attach(configuration, for: id)
+    /// Crossfades the title to `screen`'s over `duration`, so it changes with the transition rather than after it.
+    func crossfadeStatusBarTitle(showing screen: UIViewController, duration: TimeInterval) {
+        UIView.transition(
+            with: statusBarTitleButton,
+            duration: duration,
+            options: [.transitionCrossDissolve, .allowUserInteraction]
+        ) {
+            self.refreshStatusBarTitle(showing: screen)
+        }
+    }
+}
+
+// MARK: - Navigation Stack
+
+private extension UINavigationController {
+    /// The topmost Pocket item on the stack, at the top or below a deeper screen.
+    var nearestPocketItem: PocketItemScreen? {
+        viewControllers.reversed().lazy.compactMap { $0 as? PocketItemScreen }.first
+    }
+}
+
+// MARK: - Main Scroll View
+
+private extension UIView {
+    /// The scroll view a tab reselection or a Clearance change acts on.
+    var mainScrollView: UIScrollView? {
+        var candidates: [MainScrollViewCandidate] = []
+        collectMainScrollViewCandidates(root: self, depth: 0, into: &candidates)
+
+        guard let largestArea = candidates.map(\.visibleArea).max() else {
+            return nil
+        }
+
+        return candidates
+            .filter { $0.visibleArea >= largestArea * MainScrollViewCandidate.dominanceRatio }
+            .min(by: MainScrollViewCandidate.isOrderedBefore)?
+            .scrollView
     }
 
-    func detachWidget(for id: AppWidgetID) {
-        widgetController.detach(for: id)
+    func collectMainScrollViewCandidates(
+        root: UIView,
+        depth: Int,
+        into candidates: inout [MainScrollViewCandidate]
+    ) {
+        guard !isHidden, alpha > MainScrollViewCandidate.minimumAlpha else {
+            return
+        }
+
+        if let scrollView = self as? UIScrollView,
+           let candidate = scrollView.mainScrollViewCandidate(in: root, depth: depth) {
+            candidates.append(candidate)
+        }
+
+        for subview in subviews {
+            subview.collectMainScrollViewCandidates(root: root, depth: depth + 1, into: &candidates)
+        }
+    }
+}
+
+private extension UIScrollView {
+    static var positionTolerance: CGFloat { 0.5 }
+
+    var bottomOffset: CGFloat {
+        contentSize.height - bounds.height + adjustedContentInset.bottom
+    }
+
+    func scrollToTopIfNeeded() {
+        let top = -adjustedContentInset.top
+
+        guard contentOffset.y > top + Self.positionTolerance else {
+            return
+        }
+
+        setContentOffset(CGPoint(x: contentOffset.x, y: top), animated: true)
+    }
+
+    /// The offset that rests a scroll view at its bottom edge, and how far it sits above that offset. Nil when its
+    /// content fits in the visible height.
+    var bottomPosition: (bottomOffset: CGFloat, distanceToBottom: CGFloat)? {
+        let top = -adjustedContentInset.top
+        let bottom = bottomOffset
+
+        guard bottom > top + Self.positionTolerance else {
+            return nil
+        }
+
+        return (bottom, max(0, bottom - contentOffset.y))
+    }
+
+    /// Scrolls a view to sit `distance` above its bottom edge, without animation, so the caller's animation carries
+    /// it there.
+    func keepDistanceToBottom(_ distance: CGFloat) {
+        let top = -adjustedContentInset.top
+        let offsetY = max(top, bottomOffset - distance)
+        contentOffset = CGPoint(x: contentOffset.x, y: offsetY)
+    }
+
+    func mainScrollViewCandidate(in root: UIView, depth: Int) -> MainScrollViewCandidate? {
+        guard scrollsToTop, let area = visibleArea(in: root) else {
+            return nil
+        }
+
+        let inset = adjustedContentInset
+        let tolerance = Self.positionTolerance
+        let scrollsVertically = contentSize.height > bounds.height - inset.top - inset.bottom + tolerance
+        let scrollsHorizontally = contentSize.width > bounds.width - inset.left - inset.right + tolerance
+
+        guard scrollsVertically || !scrollsHorizontally else {
+            return nil
+        }
+
+        return MainScrollViewCandidate(
+            scrollView: self,
+            visibleArea: area,
+            scrollsVertically: scrollsVertically,
+            depth: depth
+        )
+    }
+
+    func visibleArea(in root: UIView) -> CGFloat? {
+        let visible = convert(bounds, to: root).intersection(root.bounds)
+
+        guard
+            !visible.isNull,
+            visible.width > Self.positionTolerance,
+            visible.height > Self.positionTolerance
+        else {
+            return nil
+        }
+
+        return visible.width * visible.height
+    }
+}
+
+private struct MainScrollViewCandidate {
+    static var dominanceRatio: CGFloat { 0.5 }
+    static var minimumAlpha: CGFloat { 0.01 }
+
+    let scrollView: UIScrollView
+    let visibleArea: CGFloat
+    let scrollsVertically: Bool
+    let depth: Int
+
+    static func isOrderedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.scrollsVertically != rhs.scrollsVertically {
+            return lhs.scrollsVertically
+        }
+
+        if lhs.visibleArea != rhs.visibleArea {
+            return lhs.visibleArea > rhs.visibleArea
+        }
+
+        return lhs.depth < rhs.depth
     }
 }

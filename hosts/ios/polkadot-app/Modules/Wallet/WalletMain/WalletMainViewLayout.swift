@@ -1,4 +1,5 @@
 import SwiftUI
+import Materials
 import PolkadotUI
 import Products
 
@@ -48,6 +49,7 @@ struct WalletView: View {
             // peek a card shows is all of it that takes a press, the
             // rest is under the card above.
             PocketCollectionCardView(card: card)
+                .materialsHiddenWhenScrolledAway()
                 .pocketMotion(motion(ofPosition: index + 1))
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .global)
@@ -112,7 +114,7 @@ private extension WalletView {
             cardAt: position,
             openAt: openPosition,
             openOffset: viewModel.openPocketCardOffset,
-            cleared: viewModel.isPocketCleared
+            clearance: viewModel.pocketClearance
         )
     }
 
@@ -123,7 +125,7 @@ private extension WalletView {
         } label: {
             CollectiblesCardView(isColoured: viewModel.collectiblesPeek != .resting)
         }
-        .buttonStyle(CollectiblesPressStyle())
+        .buttonStyle(CollectiblesPressStyle { viewModel.onCollectiblesPress?($0) })
         .accessibilityLabel(String(localized: .Products.collectibles))
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .global)
@@ -134,7 +136,7 @@ private extension WalletView {
         .alignmentGuide(.bottom) { dimensions in
             dimensions[.top] + collectiblesPeekHeight
         }
-        .opacity(viewModel.isPocketCleared || viewModel.collectiblesPeek == .lifted ? 0 : 1)
+        .opacity(viewModel.collectiblesPeek == .lifted ? 0 : 1 - viewModel.pocketClearance)
     }
 }
 
@@ -153,9 +155,11 @@ private struct TopScrollEdgeEffectHidden: ViewModifier {
 }
 
 private extension View {
-    /// Applied inside any geometry reader, so a card's slot stays where layout puts it.
+    /// Applied inside any geometry reader, so a card's slot stays where layout puts it. Grouped, so a part of the
+    /// card that fades in during a move travels with the card instead of from where it was last drawn.
     func pocketMotion(_ motion: PocketCardMotion) -> some View {
-        offset(motion.offset)
+        geometryGroup()
+            .offset(motion.offset)
             .scaleEffect(motion.scale)
             .opacity(motion.opacity)
     }
@@ -178,9 +182,14 @@ private struct ConditionalOverlayModifier<V: View>: ViewModifier {
 
 /// The Collectibles peek shrinks a little while it is pressed, as Android's does.
 private struct CollectiblesPressStyle: ButtonStyle {
+    let onPressChange: (Bool) -> Void
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? CollectiblesBookTiming.pressedScale : 1)
             .animation(.easeOut(duration: CollectiblesBookTiming.pressDuration), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { _, isPressed in
+                onPressChange(isPressed)
+            }
     }
 }

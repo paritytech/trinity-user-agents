@@ -29,7 +29,7 @@ A pull request usually carries a size and a status, and nothing else.
 
 ## area
 
-[`.github/areas.yml`](../.github/areas.yml) maps paths to areas. When a pull request merges, `issue-areas.yml` adds the areas of the paths it changed to every issue it closes. Only closing references count: `Closes #12`, `Fixes #12`, or an issue linked under Development. A mention like "part of #12" does not, so an epic does not collect every area its pull requests touch, and a pull request that never merges labels nothing. Areas are only added, so one set by hand when the issue is filed stays.
+[`.github/areas.yml`](../.github/areas.yml) maps paths to areas. When a pull request merges, `issue-areas.yml` adds the areas of the paths it changed to every issue it closes. Only closing references count: `Closes #12`, `Fixes #12`, or an issue linked under Development. A mention like "part of #12" does not, so an epic does not collect every area its pull requests touch, and a pull request that never merges labels nothing. Areas are only added, so one set by hand when the issue is filed stays. A pull request from a fork labels nothing.
 
 | Label | Paths |
 | --- | --- |
@@ -78,20 +78,20 @@ One at a time on a pull request, named for who has to act next. All but `status:
 | `status:ready-to-merge` | Approved, and waiting only to be queued. Set when it is approved, and moved back if a push dismisses the approval. |
 | `status:blocked` | Cannot move until something else lands. Say what in a comment. Set and cleared by hand, and while it is on the status is not changed automatically. |
 
-A draft carries no status, and converting a pull request back to draft removes it. A comment review leaves the status as it is, so a reviewer can still set `status:waiting-on-author` by hand. A review on a pull request from a fork cannot change labels, so its status catches up on the next push.
+A draft carries no status, and converting a pull request back to draft removes it. A comment review leaves the status as it is, so a reviewer can still set `status:waiting-on-author` by hand. A pull request from a fork runs with a read-only token, so it gets no size or status.
 
 ## size
 
-Set on every pull request from the lines it adds and removes, and kept current as it changes.
+Set on every pull request from the lines it adds and removes, and kept current as it changes. Size is for pull requests only: it measures how much there is to read, not how much work an issue is.
 
 | Label | Lines |
 | --- | --- |
-| `size:XS` | under 10 |
-| `size:S` | 10 to 29 |
-| `size:M` | 30 to 99 |
-| `size:L` | 100 to 499 |
-| `size:XL` | 500 to 999 |
-| `size:XXL` | 1000 or more |
+| `size:XS` | under 50 |
+| `size:S` | 50 to 199 |
+| `size:M` | 200 to 499 |
+| `size:L` | 500 to 999 |
+| `size:XL` | 1000 to 1999 |
+| `size:XXL` | 2000 or more |
 
 Lines a reviewer does not read are left out: anything `.gitattributes` marks `linguist-generated`, which GitHub also collapses in the diff, plus lockfiles, Room database schemas and Core Data models. Marking a new generated file there keeps it out of the count. A backport of a vendored host tree carries no size, because its line count says nothing about how much there is to review.
 
@@ -106,6 +106,7 @@ Each starts as soon as it is added and follows the branch from then on. The [REA
 | `ci:ios-simulator` | Builds the iOS app for the simulator and attaches it |
 | `ci:ios-tests` | Runs the iOS app's tests on a draft or a pull request into neither main nor a release branch, which skip them otherwise |
 | `ci:ios-device` | Attaches a signed iOS build for registered devices |
+| `ci:ios-xcode27` | Runs the iOS app's tests and attaches a signed build, both with Xcode 27 on the one runner that has it |
 | `ci:android-device` | Attaches an Android APK for any phone |
 | `ci:android-emulator-tests` | Runs the Android instrumented tests on an emulator |
 | `ci:host-playground-e2e` | Runs the host-playground e2e inside both apps |
@@ -115,7 +116,7 @@ The first time a pull request touches an app, a comment lists `ci:ios-simulator`
 
 ## Outside the families
 
-A few labels are applied by automation that names them, so they keep plain names: `backport-host` on the pull requests `backport-host.yml` opens, `dependencies` on Dependabot's and `update-chain-specs.yml`'s, and `diagnosis-report`, which the playground puts on the issues it opens.
+A few labels are applied by automation that names them, so they keep plain names: `backport-host` on the pull requests `backport-host.yml` opens, `dependencies` on Dependabot's, `update-chain-specs.yml`'s and `update-stacks.yml`'s, and `diagnosis-report`, which the playground puts on the issues it opens.
 
 ## What is not a label
 

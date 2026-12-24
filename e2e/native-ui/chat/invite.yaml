@@ -1,0 +1,34 @@
+# Account side: invites PEER to chat with MESSAGE. The app starts with no chats, so the search
+# result opens the invitation.
+appId: ${APP_ID}
+name: Chat invite
+---
+- runFlow: ../flows/launch.yaml
+- tapOn:
+    id: chats_new_chat_button
+- tapOn:
+    id: chats_new_chat_username_input
+- inputText: ${PEER}
+# The search finds the username on chain. The field below the results holds the same text.
+- extendedWaitUntil:
+    visible:
+      text: ${PEER}
+      above:
+        id: chats_new_chat_username_input
+    timeout: 60000
+- tapOn:
+    text: ${PEER}
+    above:
+      id: chats_new_chat_username_input
+- extendedWaitUntil:
+    visible:
+      id: chats_invite_message_input
+    timeout: 30000
+- tapOn:
+    id: chats_invite_message_input
+- inputText: ${MESSAGE}
+- tapOn:
+    id: chats_invite_send_button
+- extendedWaitUntil:
+    visible: Message request sent
+    timeout: 60000
