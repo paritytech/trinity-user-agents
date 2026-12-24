@@ -121,17 +121,19 @@ as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the sto
   and on `refreshStack()`. A sleeping device can stretch that hour, so call `refreshStack()` when the page becomes
   visible again.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
-  `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
-  of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native
-  host's own features take at launch, such as the DUB or `accountDataStore`, and applies once the runtime is built
-  again. The core refuses a copy whose TLD is not the bundled descriptor's or, for an imported stack, its first copy's.
-  If the build config allows the bundled stack reserved values, the core also refuses a copy of it that changes another
-  pinned field, such as a chain's genesis hash. In both cases `lastRefresh` says `refused` and why. `generation` should
-  change when the stack restarts its chains, but an operator can leave it as it was, so store cached chain data under
-  both `generation` and the chain's genesis hash. `mismatches` lists each chain whose last connection gave a different
-  genesis hash from the descriptor's. On a signing host it also lists People's `NetworkSuffix` when that is not the
-  descriptor's `tld`. The runtime reads the suffix during its allowance work and keeps it in memory only, so a runtime
-  built again does not list it until it has read it again.
+  `mismatches` changes, when a chain's answer changes it. The status has these main fields:
+  - `restartRequired`: the core stored a newer copy that it can only use after a restart, so build the runtime again.
+    Such a copy changes the genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the generation,
+    or a service or contract a native host's own features take at launch, such as the DUB or `accountDataStore`.
+  - `lastRefresh`: how the last fetch ended. When its `outcome` is `refused`, `reason` says why, and the core keeps the
+    copy it has. The core refuses, for example, a copy that moves the stack to another TLD. The TLD is fixed by the
+    bundled descriptor or, for an imported stack, by the first copy the core stored. If the build config allows the
+    bundled stack reserved values, more fields are fixed, such as each chain's genesis hash.
+  - `generation`: store cached chain data under both this and the chain's genesis hash. `generation` should change when
+    the stack restarts its chains, but an operator can leave it as it was.
+  - `mismatches`: each chain whose last connection gave a different genesis hash from the descriptor's. On a signing
+    host it also lists People's `NetworkSuffix` when that is not the descriptor's `tld`. A runtime reads the suffix
+    during its allowance work and does not store it, so a new runtime does not list it until it has read it.
 
 After a stack's chains restart from genesis, the same endpoints serve new chains with new genesis hashes. To catch that,
 the core asks every chain connection for its genesis hash before anything else uses it. If the hash is not the
