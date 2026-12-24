@@ -61,7 +61,7 @@ Before an imported stack's first run, the host imports it:
    the stack again gives the same prompt. If they decline, the host deletes the stack's storage, unless they confirmed
    the stack before. In that case the storage holds what they did on it.
 
-A host on the `/web` or `/node` entry cannot import a stack yet, because neither exposes `importStack` or makes the raw
+A host on the `/web` or `/node` entry cannot import a stack yet, because neither exposes `importStack` or the raw
 callbacks it takes.
 
 `prompt` holds:
