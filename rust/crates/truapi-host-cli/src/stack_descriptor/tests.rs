@@ -65,7 +65,7 @@ async fn test_fetch_http_status_error() {
 	);
 }
 
-/// A descriptor with every role, the `dub`, `turn` and `ipfs-gateway` services and a
+/// A descriptor with every role, the `dub`, `turn`, `ipfs-gateway` and `hop` services and a
 /// `popController`, edited.
 fn stack_descriptor(edit: impl FnOnce(&mut serde_json::Value)) -> Descriptor {
 	let chain = |role: &str, byte: &str, para_id: Option<u32>| {
@@ -86,6 +86,7 @@ fn stack_descriptor(edit: impl FnOnce(&mut serde_json::Value)) -> Descriptor {
 			{ "kind": "dub", "urls": ["http://127.0.0.1:8080/"] },
 			{ "kind": "turn", "urls": ["http://127.0.0.1:8090/"] },
 			{ "kind": "ipfs-gateway", "urls": ["http://127.0.0.1:8100/ipfs/"] },
+			{ "kind": "hop", "urls": ["ws://127.0.0.1:8110/"] },
 		],
 		"dotns": { "popController": format!("0x{}", "ab".repeat(20)) },
 		"chains": [
@@ -119,7 +120,7 @@ fn test_reads_same_by_field() {
 	let people = |edit: fn(&mut serde_json::Value)| {
 		move |descriptor: &mut serde_json::Value| edit(&mut descriptor["chains"][1])
 	};
-	let differs: [(&str, DescriptorEdit); 11] = [
+	let differs: [(&str, DescriptorEdit); 13] = [
 		("id", Box::new(|descriptor| descriptor["id"] = "other".into())),
 		("tld", Box::new(|descriptor| descriptor["tld"] = "testnet".into())),
 		("generation", Box::new(|descriptor| descriptor["generation"] = "g2".into())),
@@ -140,6 +141,12 @@ fn test_reads_same_by_field() {
 			Box::new(|descriptor| {
 				descriptor["services"][2]["urls"] =
 					serde_json::json!(["http://127.0.0.1:8101/ipfs/"]);
+			}),
+		),
+		(
+			"hop",
+			Box::new(|descriptor| {
+				descriptor["services"][3]["urls"] = serde_json::json!(["ws://127.0.0.1:8111/"]);
 			}),
 		),
 		(
@@ -171,6 +178,15 @@ fn test_reads_same_by_field() {
 			"role first rpc",
 			Box::new(people(|chain| chain["rpc"] = serde_json::json!(["ws://127.0.0.1:9998"]))),
 		),
+		(
+			"relay rpc",
+			Box::new(|descriptor| {
+				descriptor["chains"][0]["rpc"]
+					.as_array_mut()
+					.unwrap()
+					.push("ws://127.0.0.1:9997".into());
+			}),
+		),
 	];
 	let light_specs: [(&str, DescriptorEdit); 2] = [
 		("role light spec", Box::new(people(|chain| chain["lightSpec"] = light_spec("06")))),
@@ -197,11 +213,13 @@ fn test_reads_same_by_field() {
 			("dub", true, true),
 			("turn", true, true),
 			("ipfs-gateway", true, true),
+			("hop", true, true),
 			("popController", true, true),
 			("contracts", true, true),
 			("role genesis", true, true),
 			("role rpc", true, true),
 			("role first rpc", true, true),
+			("relay rpc", true, true),
 		]
 	);
 	assert_eq!(
