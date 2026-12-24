@@ -303,15 +303,15 @@ It chooses them by the stack's pointer. The descriptor cannot tell stacks
 apart: a fork has the same genesis hashes and TLD as its source, and its
 descriptor can declare any `id`, its source's included.
 
-The stack whose data the host already keeps without a name can stay that way, so
-nothing moves when the host starts offering other stacks. The data of every
-other stack goes under its own name:
+One stack can keep its data without a name, so nothing moves when a host that
+has run a single stack starts offering others. Every other stack's data goes
+under its own name:
 
 - In a native app the bundled stack is the one without a name.
   `BundledStack::storage_name` returns `None` for it, and `stack_storage_name`
   of the stack id for an imported stack.
 - A browser host can bundle several stacks. It puts a prefix on the storage keys
-  of each other stack, bundled or imported, as the
+  of every stack except the one without a name, as the
   [`@parity/truapi-host` README](../../../js/packages/truapi-host/README.md)
   describes.
 - The CLI gives every stack a directory. A built-in network's directory has the
@@ -321,31 +321,36 @@ other stack goes under its own name:
 #### Imported stacks
 
 A build whose config sets `imports` can also run a stack a person picks from a
-link. The host passes the core a `BundledStack`: the build config, the bundled
-copy and, once the person picked a stack, its link in `imported`. Every native
-entry point takes that value, and a browser runtime takes it as
-`runtimeConfig.stack`.
+link. The host puts the link in `BundledStack::imported`, beside the build
+config and the bundled copy, and passes that value to every native entry point.
+A browser runtime takes it as `runtimeConfig.stack`.
 
-A link to the build's own stack runs the bundled stack in every build, with no
-import and no prompt. A signed link names that stack by its key, an unsigned one
-by its URL. When an import answers `Bundled`, the host drops the link and uses
-the bundled stack's storage. If it picked storage by the link, that storage
-would be empty and the person would look signed out.
+A build that accepts imports should never hold a production seed, because an
+imported stack's publisher decides, through the stack's dotNS, what its trusted
+products are. The core trusts `peopl`, `dim2` and `stash` on an imported stack
+too, so that a test stack behaves like the real one. They get every permission
+and other products' accounts without a prompt, and sign with product accounts
+without a review. A device permission still needs the OS grant.
 
-The host imports a stack before its first run, with `BundledStack::import_stack`
-on native and `importStack` in the browser bundle. The core fetches the
-descriptor through the host, checks it, saves it in that stack's own storage and
-returns what to show in the confirmation prompt. The import fails when:
+##### Importing a stack
 
-- the build does not accept imports;
-- the descriptor cannot be fetched;
-- the core cannot run the stack, for example because it names a reserved value;
-- the stack is past its `expiresAt` or, on native, lacks a service the app
-  needs;
-- the stack's storage cannot be read, since it may hold the copy that pinned the
-  stack;
-- the fetched copy cannot be stored, since a later start may then find no copy
-  to open.
+A host imports a stack before its first run:
+
+1. Call `BundledStack::import_stack` on native, or `importStack` in the browser
+   bundle. The core fetches the descriptor through the host, checks it and
+   stores it in that stack's own storage.
+2. Show the prompt the import returns and ask the person to confirm.
+3. If they confirm, remember that they did, because importing the stack again
+   gives the same prompt.
+4. If they decline, delete the stack's storage, where a native import has
+   already created a core database. Keep it if they had confirmed the stack
+   before, because it holds what they did there.
+
+The import answers `Bundled` when there is no link or the link names the build's
+own stack, which every build runs without an import. A signed link names a stack
+by its key, an unsigned one by its URL. The host then drops the link and runs
+the bundled stack on its usual storage. On storage picked by the link, the
+person would look signed out.
 
 A refused import stores no record. `StackImportError` says why the import
 failed, and in the browser the error's `kind` does.
@@ -354,28 +359,29 @@ The host keeps the prompt's `name` with the link so it can show the stack later.
 A running stack has the name only in `StackStatus::descriptor`, as the publisher
 wrote it.
 
-Importing a stack again gives the same prompt, so the host has to remember which
-stacks the person confirmed. If they decline a stack they never confirmed, the
-host deletes its storage, where a native import has already created a core
-database. If they had confirmed it before, the host keeps the storage, which
-holds what they did on that stack.
+##### Importing a stack again
 
-An import uses the stored copy when there is one the core can run. If that copy
-expired or, on native, lacks a service the app needs, the core fetches the
-descriptor again, and a newer copy that passes replaces the stored one.
-Otherwise the stored copy stays and the import fails. If the newer copy is also
-expired or lacks a service, the error is about that copy. If the core got no
-newer copy it accepts, the error is about the stored one. A host that shows
-`Expired` can therefore offer to try again.
+An import uses the stored copy without a fetch when the core can run it. If that
+copy expired or, on native, lacks a service the app needs, the core fetches the
+descriptor again. A newer copy without these problems replaces the stored one.
+Otherwise the stored copy stays and the import fails.
+
+If the newer copy is also expired or lacks a service, the error is about that
+copy. If the core got no newer copy it accepts, the error is about the stored
+one. Each try fetches again, so a host that shows `Expired` can offer to try
+again.
 
 Trying again does not help when the publisher moved the stack to another TLD.
 Accounts derive under the TLD, so the stored copy pins it and the core refuses a
 copy on another one. To get the new copy, the host has to delete the stack's
-storage and import the stack again, which loses what the person did on it.
+storage and import the stack again, which loses what the person did there.
 
-Later starts open the stored copy without a fetch. A stack past its `expiresAt`
-still opens, so the person can finish or switch. When a native start fails, the
-error tells the host what to do:
+##### Running an imported stack
+
+Later starts open the stored copy without a fetch, even past its `expiresAt`, so
+the person can finish or switch. While the stack runs, the core keeps the copy
+current as [Descriptor refresh](#descriptor-refresh) describes. When a native
+start fails, the error tells the host what to do:
 
 - `NotImported`: import the stack again.
 - `ImportsNotAccepted`: run the bundled stack, since this build runs no other.
@@ -385,24 +391,11 @@ error tells the host what to do:
   a service the stored copy lacks: import the stack again to fetch a newer copy,
   or run the bundled stack.
 
-While the stack runs, the core keeps the copy current as
-[Descriptor refresh](#descriptor-refresh) describes.
-
 An imported stack may not name a reserved value, even in a build whose own stack
 may. The config's `chainIds` name the bundled stack's chains, so an imported
-stack's chains get ids of their own: `stack_storage_name` of the stack id, a NUL
-and the role. Such an id is safe in a file name. An unsigned stack's own id is
-not, since it is a URL. The payment asset keeps the `assetId` the config's
-`paymentAssetIds` gives it. The import is in
-[stack/import.rs](src/stack/import.rs) and the ids are in
-[stack/build_config.rs](src/stack/build_config.rs).
-
-The core trusts the products `peopl`, `dim2` and `stash` on an imported stack
-too, so that a test stack behaves like the real one. They get every permission
-and other products' accounts without a prompt, and sign with product accounts
-without a review. A device permission still needs the OS grant. The stack's
-publisher decides through its dotNS what these products are, so a build that
-accepts imports should never hold a production seed.
+stack's chains get ids of their own from `AppIds::chain_id` in
+[stack/build_config.rs](src/stack/build_config.rs). The payment asset keeps the
+`assetId` the config's `paymentAssetIds` gives it.
 
 #### Descriptor refresh
 
