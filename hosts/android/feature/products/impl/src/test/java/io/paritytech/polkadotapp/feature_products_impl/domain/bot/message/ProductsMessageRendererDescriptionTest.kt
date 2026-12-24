@@ -12,7 +12,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RecordingWorker
-import kotlinx.coroutines.test.StandardTestDispatcher
+import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -52,8 +52,8 @@ class ProductsMessageRendererDescriptionTest {
             )
         }
 
-        val renders = ProductMessageRenders(product, RecordingWorker(), StandardTestDispatcher(testScheduler), emptySet())
-        return ProductsMessageRenderer(context, product, renders, mockk(), resolveProduct).formatNotificationContent(message)
+        val renders = ProductMessageRenders(testDispatchers(), emptySet())
+        return ProductsMessageRenderer(context, product, RecordingWorker(), renders, mockk(), resolveProduct).formatNotificationContent(message)
     }
 
     private fun custom(alt: String?) = ChatMessage.Content.Custom(

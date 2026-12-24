@@ -26,6 +26,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.Message
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.LastMessageUiModel
+import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
@@ -36,6 +37,7 @@ import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsWidg
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.LocalJsImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -46,18 +48,10 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import io.paritytech.polkadotapp.common.R as RCommon
 
-/**
- * Renderer for custom messages from Products scripts.
- *
- * Draws the widget tree [ProductMessageRenders] holds for each message, and shows a loading
- * indicator until the tree arrives.
- *
- * Where a message is listed rather than drawn, it reads as its alt, then the product's manifest
- * description, then a generic label.
- */
 class ProductsMessageRenderer(
     private val appContext: Context,
     private val product: Product,
+    private val worker: ProductWorker,
     private val renders: ProductMessageRenders,
     productImages: ProductImageResolver,
     private val resolveProduct: ResolveProductUseCase,
@@ -109,7 +103,7 @@ class ProductsMessageRenderer(
         content: ProductsMessageContent,
         roomId: ProductChatIdParameter?,
     ) {
-        val render = remember(renders, messageId) { renders.render(roomId, messageId, content) }
+        val render = remember(worker, messageId) { renders.render(product, worker, roomId, messageId, content) }
         val state by render.collectAsState()
         val spinner by remember(render) { render.spinnerAfter(SpinnerDelay) }.collectAsState(initial = false)
 
@@ -135,7 +129,7 @@ class ProductsMessageRenderer(
                     JsWidgetRenderer(
                         widget = currentState.data,
                         jsEventHandler = { actionId, eventType ->
-                            renders.dispatchEvent(roomId, messageId, content, actionId, eventType)
+                            dispatchEvent(roomId, messageId, content, actionId, eventType)
                         },
                     )
                 }
@@ -148,6 +142,24 @@ class ProductsMessageRenderer(
                 )
             }
         }
+    }
+
+    fun dispatchEvent(
+        roomId: ProductChatIdParameter?,
+        messageId: String,
+        content: ProductsMessageContent,
+        actionId: String,
+        eventType: JsUiEvent.Type,
+    ) {
+        worker.dispatchEvent(
+            JsUiEvent(
+                messageId = messageId,
+                messageType = content.messageType,
+                actionId = actionId,
+                eventType = eventType,
+                roomId = roomId,
+            )
+        )
     }
 
     override suspend fun formatNotificationContent(
@@ -177,7 +189,6 @@ class ProductsMessageRenderer(
     }
 }
 
-/** Whether a cell still in [LoadingState.Loading] shows its spinner: never before [delay] has passed. */
 @OptIn(ExperimentalCoroutinesApi::class)
 fun Flow<LoadingState<JsWidget>>.spinnerAfter(delay: Duration): Flow<Boolean> =
     transformLatest { state ->

@@ -22,6 +22,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParamet
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenders
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
@@ -82,8 +83,7 @@ class ProductChatExtensionTest {
             mockk(),
             mockk(),
             footerStorage,
-            TestCoroutineDispatchers(Dispatchers.Unconfined),
-            emptySet(),
+            ProductMessageRenders(TestCoroutineDispatchers(Dispatchers.Unconfined), emptySet()),
         ).create(product, origin)
     }
 

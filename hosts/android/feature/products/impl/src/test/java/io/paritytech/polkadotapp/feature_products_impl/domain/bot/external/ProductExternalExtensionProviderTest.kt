@@ -11,6 +11,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotFact
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtension
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtensionOrigin
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatSurfaces
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenders
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.IntegrationType
 import io.paritytech.polkadotapp.test_shared.TestCoroutineDispatchers
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +40,7 @@ class ProductExternalExtensionProviderTest {
     private val hostPlacedProducts: HostPlacedProducts = mockk()
     private val provider = ProductExternalExtensionProvider(
         integrationRepository,
-        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }, TestCoroutineDispatchers(Dispatchers.Unconfined), emptySet()),
+        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }, ProductMessageRenders(TestCoroutineDispatchers(Dispatchers.Unconfined), emptySet())),
         hostPlacedProducts,
     )
 
@@ -69,7 +70,7 @@ class ProductExternalExtensionProviderTest {
         }
         val provider = ProductExternalExtensionProvider(
             integrationRepository,
-            ProductBotFactory(context, mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }, TestCoroutineDispatchers(Dispatchers.Unconfined), emptySet()),
+            ProductBotFactory(context, mockk(), ProductChatSurfaces(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }, ProductMessageRenders(TestCoroutineDispatchers(Dispatchers.Unconfined), emptySet())),
             HostPlacedProducts(stack),
         )
         every { integrationRepository.observeProductsByType(IntegrationType.Chat) } returns flowOf(emptyList())

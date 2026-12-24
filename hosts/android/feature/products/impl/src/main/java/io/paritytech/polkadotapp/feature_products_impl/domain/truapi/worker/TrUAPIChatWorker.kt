@@ -23,12 +23,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -98,10 +96,7 @@ class TrUAPIChatWorker(
 
     private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
         runtime.renderFollowingWorker(productId, "TrUAPI chat render for $label") {
-            when (context) {
-                is RenderContext.ChatMessage -> messageRender(context, payload, label)
-                else -> chatRender(context, payload, label)
-            }
+            chatRender(context, payload, label)
         }
             .conflate()
             .flowOn(dispatchers.computation)
@@ -132,20 +127,6 @@ class TrUAPIChatWorker(
         Timber.w(reason)
         return Result.failure(IllegalArgumentException(reason))
     }
-
-    // Bounded for a message alone: a failed one is asked for again when it is next shown, while
-    // nothing asks again for a room footer, which reopens for as long as it is collected.
-    private fun WorkerExecution.messageRender(context: RenderContext.ChatMessage, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
-        flow {
-            var drewAny = false
-            val streams = chatRender(context, payload, label)
-                .onEach { drewAny = true }
-                // A cell that drew keeps reopening so its face stays live; one that never did reads the failure
-                // after RENDER_STREAMS streams, as on iOS.
-                .reopenAfterFailure("TrUAPI chat render for $label") { failures -> drewAny || failures < RENDER_STREAMS - 1 }
-                .catch { cause -> emit(Result.failure(cause)) }
-            emitAll(streams)
-        }
 
     private fun WorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
         flow {
@@ -182,8 +163,5 @@ class TrUAPIChatWorker(
     private companion object {
         const val NATIVE_PEER = "native"
         val MATERIALS_REPORT_TIMEOUT = 1.seconds
-
-        // Streams opened for a message that has drawn nothing before its failure is reported, as on iOS.
-        const val RENDER_STREAMS = 3L
     }
 }
