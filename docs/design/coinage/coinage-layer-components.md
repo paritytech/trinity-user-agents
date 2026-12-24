@@ -589,7 +589,7 @@ enum PurseState {
 struct PurseRecord { id: PurseId, name: String, created: Time, tag: Vec<u8>, state: PurseState }
 
 // what F1 reports; all reads of one call are at one block (F1 invariant 5)
-struct Facts { at: BlockRef, finalized: u32, reads: Vec<(Subject, Read)> }   // finalized: the highest finalized block F1 has seen
+struct Facts { at: BlockRef, finalized: u32, reads: Vec<(Subject, Read)> }   // finalized: the finalized block at the time of the reads
 enum Subject { Asset(Asset), Token(TokenId), UnloadAllowance }
 enum Read {
     Failed,                                         // the read did not return (invariant 6)
@@ -601,6 +601,12 @@ enum Read {
 enum CoinRead  { Absent, Present(CoinOnChain), OtherInstance }   // OtherInstance: a coin of another coinage instance (§1)
 enum EntryRead { Absent, Onboarding, Suspended, Unloaded, Included(EntryOnChain) }   // Unloaded: the chain marks its alias
 struct FirstSeen { block: u32, at: Time }        // the best block that first showed the asset
+struct Observation {                             // what is stored about one subject
+    observed: Observed,                          // B1's third axis
+    value: Option<Read>,                         // the last value read, never Failed
+    included_at: Option<Time>,                   // for an entry: when its key was first seen included in its ring's root
+    first_seen: Option<FirstSeen>,
+}
 struct CoinOnChain { exponent: Exponent, age: u32, locked_until: Option<Time> }
 struct EntryOnChain {
     ring: u32, revision: u32, page: u32, position: u32,     // §1: a position is reported within its page
@@ -622,15 +628,16 @@ fn resolve_purse(purse: PurseId) -> PurseId;
 
 // assets
 fn allocate(txn: StoreTxn, purse: PurseId, kind: AssetKind, outputs: Vec<Exponent>) -> Vec<Asset>;
-fn adopt(txn: StoreTxn, found: Vec<(AssetRecord, Read)>);         // F4: with the value the scan read
+fn adopt(txn: StoreTxn, block: BlockRef, found: Vec<(AssetRecord, Read)>, now: Time);   // F4: with the values the scan read at `block`
 fn asset(asset: Asset) -> Option<AssetRecord>;
 fn assets(purse: PurseId) -> Vec<AssetRecord>;                    // under every known installation (invariant 5)
 fn observe(txn: StoreTxn, facts: Facts, now: Time);
-fn first_seen(asset: Asset) -> Option<FirstSeen>;
+fn observation(subject: Subject) -> Option<Observation>;
 fn record_final_claims(txn: StoreTxn, coins: Vec<Asset>, now: Time);   // F1: exported coins whose claim is final (B1)
+fn claimed_at(coin: Asset) -> Option<Time>;                       // when that was recorded
 
 // secrets of peer coins being imported
-fn keep_secrets(txn: StoreTxn, claim: OpKey, secrets: Vec<CoinSecret>);
+fn keep_secrets(txn: StoreTxn, claim: OpKey, secrets: Vec<(AccountId, CoinSecret)>);
 fn secret(claim: OpKey, coin: AccountId) -> Option<CoinSecret>;
 fn forget_secrets(txn: StoreTxn, ended: Vec<(OpKey, AccountId)>);
 
@@ -642,7 +649,7 @@ fn uncommitted() -> Vec<Asset>;
 fn mark(asset: Asset) -> Option<Mark>;
 
 // installations, policy, ids, backup
-fn record_first_start(txn: StoreTxn, policy: PrivacyPolicy, backup: Option<Vec<u8>>) -> Result<(), Error>;   // G3 invariant 3
+fn record_first_start(txn: StoreTxn, policy: PrivacyPolicy, backup: Option<Vec<u8>>, now: Time) -> Result<(), Error>;   // G3 invariant 3
 fn has_started() -> bool;                           // whether the layer has started on this store
 fn first_head() -> Option<u32>;                     // the first best block this installation observed (F4 invariant 5)
 fn add_installations(txn: StoreTxn, ids: Vec<InstallationId>);
@@ -668,9 +675,9 @@ An operation that takes neither a `Snapshot` nor a `StoreTxn`, here and in B4 an
 - **`allocate`** records one fresh asset per output in `purse` under the current installation, at the next indices, with the output's exponent, and returns them in order (invariant 4). E3 calls it in step 2. **`adopt`** records assets a reconstruction found, under their own installation and with the values the scan read, so they count before the next block is observed. It places them by invariant 5, creates the purse when the store has none for it, and advances no counter.
 - **`keep_secrets`** stores the secrets of the peer coins an import claims, each under the operation that claims it; E3 calls it in the import's registration. **`secret`** returns the secret stored for one claim and one coin account, which C2's `prepare` passes to E2 to sign the claim. **`forget_secrets`** deletes the entries of claims that have ended; F2 calls it (G1 invariant 5). A second claim of the same coin has an entry of its own, so the end of an old claim never deletes the key of a new one.
 - **`asset`** / **`assets`** read asset identities. `assets` returns the assets of a purse under every known installation (invariant 5).
-- **`observe`** stores what F1 reported. For each read it sets the third axis of B1: a value replaces the stored one and makes the asset *observed at* the block of the read, and a `Failed` read leaves the stored value and makes the asset *read failed since* the stored block. The last read wins, also when its block is lower than the last one, because a reorganisation can lead to a shorter chain. Only facts read below `finalized` change nothing (invariant 6). The first time a block shows an asset, `observe` records that block and `now` as its `FirstSeen`. The first time an entry's key is seen included in its ring's root, its inclusion instant is set to `now`. An entry's read carries its ring's unloaded count, which `holdings` reads. A `Token` read is stored for the token identity, and D1's `token_state` reads it. **`record_final_claims`** stores that the claim of an exported coin is final, and F1 does not read that coin again.
+- **`observe`** stores what F1 reported. For each read it sets the third axis of B1: a value replaces the stored one and makes the asset *observed at* the block of the read, and a `Failed` read leaves the stored value and makes the asset *read failed since* the stored block. The last read wins, also when its block is lower than the last one, because a reorganisation can lead to a shorter chain. The ledger keeps the highest `finalized` it was given, and facts read below that block count as failed reads (invariant 6). The first time a block shows an asset, `observe` records that block and `now` as its `FirstSeen`. The first time an entry's key is seen included in its ring's root, its inclusion instant is set to `now`. An entry's read carries its ring's unloaded count, which `holdings` reads. A `Token` read is stored for the token identity, and D1's `token_state` reads it. **`record_final_claims`** stores that the claim of an exported coin is final, and F1 does not read that coin again.
 - **`mark_disclosed`** writes uncommitted marks. For a coin an export hands out as it is, which no registration holds, it refuses a coin that is already marked or held, in the same store transaction (invariant 2). **`commit_disclosed`** makes marks committed. **`release_disclosed`** deletes uncommitted marks and leaves committed ones; G1's `release_export` and G3's start sequence (G3 invariant 5, using `uncommitted`) call it.
-- **`record_first_start`** stores the initial policy, restores the purse backup if one is given, and marks the layer as started, all in `txn` (G3 invariant 3). It fails with `UndecodableStore` if the backup does not decode. **`has_started`** reads that mark. **`add_installations`** records earlier installations a reconstruction learned (F4); **`record_scan`** stores F4's scan progress for an installation.
+- **`record_first_start`** stores the initial policy, restores the purse backup if one is given, records the main purse, and marks the layer as started, all in `txn` (G3 invariant 3). On a store where the layer has started before, it changes nothing. It fails with `UndecodableStore` if the backup does not decode. **`has_started`** reads that mark. **`add_installations`** records earlier installations a reconstruction learned (F4); **`record_scan`** stores F4's scan progress for an installation.
 - **`set_policy`** replaces the stored policy; nothing stored changes with it (invariant 1). **`next_operation_id`** returns the next id from the counter for the layer's own operations.
 - **`purse_backup`** returns `SCALE(Vec<PurseRecord>)` of every purse ever created, closed ones included, so that a restored backup keeps both the owners and the drain targets, and allocation continues past every identifier.
 - **`balance`** computes the three-way partition below from `view` at `now` with `params`. It takes each asset's bucket from B1's `selectability` and from nothing else.
