@@ -1,10 +1,9 @@
 name: Refresh Stack Descriptors
 
-# Refresh the stack descriptors bundled in truapi-host (how the CLI uses them:
-# rust/crates/truapi-host-cli/SPEC.md §14.1), the light specs they list, and the chain facts the
-# apps ship beside them. A descriptor that changed only the light specs it lists, such as a relay's
-# new warp-sync checkpoint, is refreshed once a week like the chain specs in update-chain-specs.yml.
-# Any other change opens the PR the day the stack publishes it.
+# Refresh the stack descriptors bundled in truapi-host, the light specs they list, and the chain facts
+# the apps ship beside them. rust/crates/truapi-host-cli/SPEC.md §14.1 says how the CLI uses them.
+# A descriptor that changed only its light specs, such as a relay's new warp-sync checkpoint, is
+# refreshed once a week. Any other change opens the PR at the next daily run.
 on:
   schedule:
     # Daily at 01:00 UTC.

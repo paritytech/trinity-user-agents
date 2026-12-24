@@ -113,10 +113,9 @@ pub enum StackCommand {
 	/// Read what a stack's chains say of themselves, and write the file a host
 	/// build ships beside its copy of the stack.
 	///
-	/// Holds each chain's address prefix, which the app takes only from this
-	/// file, and each native token and the payment asset's details, which a new
-	/// install uses until it has read the chains. Reads each chain over its RPC
-	/// nodes and leaves `--out` untouched when one cannot be read.
+	/// An app takes each chain's address prefix only from this file. It uses
+	/// the native tokens and payment asset in it until it has read the chains.
+	/// Leaves `--out` untouched when a chain cannot be read over its RPC nodes.
 	ChainFacts {
 		/// The host build config, with the descriptor copy it names in the same
 		/// directory.
