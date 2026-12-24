@@ -4,14 +4,14 @@ import SubstrateSdk
 
 /// Keychain-backed secrets the Rust core keeps encrypted at rest. `Keychain()`
 /// items are `ThisDeviceOnly`, so they never reach another device. One item per
-/// core key, hex-encoded after a prefix.
+/// core key, hex-encoded after the stack's prefix.
 final class TrUAPIEncryptedStorage: @unchecked Sendable {
-    private static let keyPrefix = "truapi.encrypted."
-
     private let keychain: KeystoreProtocol
+    private let keyPrefix: String
 
-    init(keychain: KeystoreProtocol) {
+    init(keychain: KeystoreProtocol, stack: StackStorage = .current) {
         self.keychain = keychain
+        keyPrefix = stack.key("truapi.encrypted.")
     }
 
     /// Only a missing item reads as `nil`; a Keychain that cannot be read
@@ -38,6 +38,6 @@ final class TrUAPIEncryptedStorage: @unchecked Sendable {
     }
 
     private func identifier(for key: Data) -> String {
-        Self.keyPrefix + key.toHex()
+        keyPrefix + key.toHex()
     }
 }

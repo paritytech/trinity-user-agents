@@ -29,7 +29,7 @@ enum ChainRegistryFactory {
     ///  - Returns: new instance conforming to `ChainRegistryProtocol`.
     static func createDefaultRegistry(
         from repositoryFacade: StorageFacadeProtocol,
-        settings: SettingsManagerProtocol = SettingsManager.shared
+        settings: SettingsManagerProtocol = StackSettingsManager.shared
     ) -> ChainRegistryProtocol {
         let runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem> =
             repositoryFacade.createRepository()
@@ -131,7 +131,7 @@ enum ChainRegistryFactory {
     private static func createFilesOperationFactory() -> RuntimeFilesOperationFactoryProtocol {
         let topDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ??
             FileManager.default.temporaryDirectory
-        let runtimeDirectory = topDirectory.appendingPathComponent("runtime").path
+        let runtimeDirectory = StackStorage.current.directory(in: topDirectory).appendingPathComponent("runtime").path
         return RuntimeFilesOperationFactory(
             repository: FileRepository(),
             directoryPath: runtimeDirectory

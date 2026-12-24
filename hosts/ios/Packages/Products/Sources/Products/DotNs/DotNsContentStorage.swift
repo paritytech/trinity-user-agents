@@ -33,10 +33,9 @@ public final class DotNsContentStorage: DotNsContentStorageProtocol {
     private let baseDirectory: URL
     private let fileManager: FileManager
 
-    public init(fileManager: FileManager = .default) {
+    public init(applicationSupport: URL, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        baseDirectory = appSupport.appendingPathComponent("DotNsContent")
+        baseDirectory = applicationSupport.appendingPathComponent("DotNsContent")
     }
 
     // Stage into a temp location and atomically move it into place. This guarantees

@@ -1,0 +1,62 @@
+import Foundation
+
+/// Where one Trinity stack keeps its data on this device. Every store whose data belongs to a stack asks it for its
+/// directory or key, so two stacks never read or overwrite each other's data.
+///
+/// `name` is what the core's `BundledStack.storageName()` gives. The bundled stack has none and uses the plain paths
+/// and keys. Any other stack's data goes under its name. Chain ids and genesis hashes cannot take the name's place,
+/// because a fork has the same ones as its source.
+struct StackStorage: Equatable {
+    /// Holds one directory per named stack, in each container that has per-stack files.
+    private static let stacksDirectory = "Stacks"
+
+    let name: String?
+
+    func directory(in container: URL) -> URL {
+        guard let name else { return container }
+
+        return Self.stacksDirectory(in: container).appendingPathComponent(name, isDirectory: true)
+    }
+
+    func key(_ key: String) -> String {
+        guard let name else { return key }
+
+        return "\(name).\(key)"
+    }
+
+    /// `key` without the name ``key(_:)`` put before it.
+    static func unscoped(_ key: String) -> String {
+        String(key.trimmingPrefix(/stack-[0-9a-f]{32}\./))
+    }
+
+    static func stacksDirectory(in container: URL) -> URL {
+        container.appendingPathComponent(stacksDirectory, isDirectory: true)
+    }
+}
+
+extension StackStorage {
+    var applicationSupportDirectory: URL {
+        directory(in: .applicationSupportDirectory)
+    }
+
+    /// Both Core Data stores and the chat message counter, which the app shares with the notification extension.
+    var coreDataDirectory: URL {
+        directory(in: SharedContainerGroup.containerURL).appendingPathComponent("CoreData")
+    }
+}
+
+// MARK: - The stack the app runs, for the notification extension
+
+extension StackStorage {
+    /// The stack the app was running when it last launched.
+    static func running(in defaults: UserDefaults = SharedContainerGroup.userDefaults) -> StackStorage {
+        StackStorage(name: defaults.string(forKey: SettingsKey.runningStack.rawValue))
+    }
+
+    /// The app calls it at launch, before it opens a store. A stack picked for the next launch does not belong here:
+    /// the extension would write to it while the app still runs this one.
+    func publishAsRunning(in defaults: UserDefaults = SharedContainerGroup.userDefaults) {
+        defaults.set(name, forKey: SettingsKey.runningStack.rawValue)
+        defaults.synchronize()
+    }
+}

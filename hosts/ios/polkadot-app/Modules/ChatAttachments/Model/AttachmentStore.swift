@@ -39,20 +39,15 @@ extension AttachmentStore {
         attachmentsInDocument(directory: "ChatDownloads", fileManager: fileManager)
     }
 
-    static func attachmentsInDocument(directory: String, fileManager: FileManager = .default) -> AttachmentStoring? {
-        let directory = fileManager
-            .urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            )
-            .first?
-            .appendingPathComponent(directory, isDirectory: true)
-
-        guard let directory else {
-            return nil
-        }
-
-        return AttachmentStore(fileManager: fileManager, baseDirectory: directory)
+    static func attachmentsInDocument(
+        directory: String,
+        stack: StackStorage = .current,
+        fileManager: FileManager = .default
+    ) -> AttachmentStoring? {
+        AttachmentStore(
+            fileManager: fileManager,
+            baseDirectory: stack.applicationSupportDirectory.appendingPathComponent(directory, isDirectory: true)
+        )
     }
 }
 

@@ -26,10 +26,9 @@ public final class ProductManifestFileStore: ProductManifestStoring, @unchecked 
         self.fileManager = fileManager
     }
 
-    public convenience init(fileManager: FileManager = .default) {
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    public convenience init(applicationSupport: URL, fileManager: FileManager = .default) {
         self.init(
-            directory: appSupport.appendingPathComponent("DotNsContent").appendingPathComponent("Manifests"),
+            directory: applicationSupport.appendingPathComponent("DotNsContent").appendingPathComponent("Manifests"),
             fileManager: fileManager
         )
     }

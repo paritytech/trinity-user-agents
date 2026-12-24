@@ -44,6 +44,7 @@
             clearAllNotifications()
             deleteCloudBackup()
             deleteCoreDataDatabases()
+            await eraseOtherStacks()
             await clearSDKCaches()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.
             await initializer.refetchConfig()
@@ -98,10 +99,28 @@
         func eraseAllUserDefaults() {
             SettingsManager.shared.removeAll()
 
-            for suiteName in [SharedContainerGroup.name, ContentHashCache.suiteName] {
+            let stacks = StackDataEraser.named() + [StackStorage(name: nil), StackStorage.current]
+            for suiteName in [SharedContainerGroup.name] + stacks.map({ $0.key(ContentHashCache.suiteName) }) {
                 let defaults = UserDefaults(suiteName: suiteName)
                 defaults?.removePersistentDomain(forName: suiteName)
                 defaults?.synchronize()
+            }
+
+            // The process keeps running this stack, and the notification extension has to stay on it too.
+            StackStorage.current.publishAsRunning()
+        }
+
+        /// The running stack's directory stays, because the core still has its database open there.
+        @MainActor
+        func eraseOtherStacks() async {
+            for error in StackDataEraser().eraseFiles(except: .current) {
+                logger.error("Failed to delete another stack's files: \(error)")
+            }
+
+            do {
+                try await StackDataEraser.eraseWebsiteData(except: .current)
+            } catch {
+                logger.error("Failed to delete another stack's web storage: \(error)")
             }
         }
 

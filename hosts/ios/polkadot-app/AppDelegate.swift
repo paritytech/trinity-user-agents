@@ -34,6 +34,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         deviceReadingsMonitor.start()
         appLifecycleLogger.start()
 
+        // Before anything opens a store, so the notification extension uses the same stack's.
+        StackStorage.current.publishAsRunning()
+
         // The OS requires every background task handler to be registered before launch finishes.
         StatementRenewalBackgroundTask.shared?.register()
         CoreDurableRecoveryTask.shared.register()

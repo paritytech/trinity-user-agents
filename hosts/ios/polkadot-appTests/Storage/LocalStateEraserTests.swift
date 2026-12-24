@@ -1,29 +1,27 @@
 import Foundation
-import Keystore_iOS
 import Testing
 
 @testable import polkadot_app
 
 struct LocalStateEraserTests {
-    private let settings = InMemorySettingsManager()
-
-    @Test("the previous wallet's identity and progress go, device preferences stay")
-    func erasesWalletStateOnly() {
-        settings.set(value: "alice", for: SettingsKey.username.rawValue)
-        settings.set(value: true, for: SettingsKey.usernameClaimed.rawValue)
-        settings.set(value: "session", for: SettingsKey.backendSessionId.rawValue)
-        settings.set(value: 7, for: SettingsKey.nextSyncUpdateId.rawValue)
-        settings.set(value: "dark", for: SettingsKey.themeSelected.rawValue)
-        settings.set(value: "USD", for: SettingsKey.selectedCurrencyCode.rawValue)
-        settings.set(value: true, for: SettingsKey.playerTooltipShown.rawValue)
-
-        LocalStateEraser(settingsManager: settings, logger: StubLogger()).eraseUserState()
-
-        for key in LocalStateEraser.identityKeys + LocalStateEraser.walletProgressKeys {
-            #expect(settings.anyValue(for: key.rawValue) == nil, "\(key) should be erased")
+    /// Every stack's wallet comes from the entropy that is gone, so all of them lose their identity.
+    @Test("the previous wallet's identity and progress go on every stack, device preferences stay")
+    func erasesWalletStateOnly() throws {
+        let suiteName = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let stacks = [StackStorage(name: nil), StackStorage(name: "stack-0123456789abcdef0123456789abcdef")]
+        let erased = (LocalStateEraser.identityKeys + LocalStateEraser.walletProgressKeys).flatMap { setting in
+            stacks.map { $0.key(setting.rawValue) }
         }
-        #expect(settings.string(for: SettingsKey.themeSelected.rawValue) == "dark")
-        #expect(settings.string(for: SettingsKey.selectedCurrencyCode.rawValue) == "USD")
-        #expect(settings.bool(for: SettingsKey.playerTooltipShown.rawValue) == true)
+        let kept: [SettingsKey] = [.themeSelected, .selectedCurrencyCode, .playerTooltipShown]
+        for key in erased + kept.map(\.rawValue) {
+            defaults.set("value", forKey: key)
+        }
+
+        LocalStateEraser(defaults: defaults, logger: StubLogger()).eraseUserState()
+
+        #expect(erased.filter { defaults.object(forKey: $0) != nil } == [])
+        #expect(kept.filter { defaults.string(forKey: $0.rawValue) == nil } == [])
     }
 }

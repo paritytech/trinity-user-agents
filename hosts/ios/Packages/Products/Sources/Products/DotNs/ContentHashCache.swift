@@ -9,16 +9,16 @@ public protocol ContentHashCacheProtocol: Sendable {
 }
 
 public final class ContentHashCache: ContentHashCacheProtocol, @unchecked Sendable {
-    public static let shared = ContentHashCache()
-
     public static let suiteName = "io.products.dotns.cache"
+    private let suiteName: String
     private let defaults: UserDefaults
 
-    public init() {
-        guard let defaults = UserDefaults(suiteName: Self.suiteName) else {
+    public init(suiteName: String = ContentHashCache.suiteName) {
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
             fatalError("Can't create user defaults. Check suite name")
         }
 
+        self.suiteName = suiteName
         self.defaults = defaults
     }
 
@@ -35,11 +35,11 @@ public final class ContentHashCache: ContentHashCacheProtocol, @unchecked Sendab
     }
 
     public func allContentHashes() -> Set<String> {
-        let entries = defaults.persistentDomain(forName: Self.suiteName) ?? [:]
+        let entries = defaults.persistentDomain(forName: suiteName) ?? [:]
         return Set(entries.values.compactMap { $0 as? String })
     }
 
     public func clearAll() {
-        defaults.removePersistentDomain(forName: Self.suiteName)
+        defaults.removePersistentDomain(forName: suiteName)
     }
 }

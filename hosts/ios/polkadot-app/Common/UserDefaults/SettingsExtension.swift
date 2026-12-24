@@ -31,9 +31,55 @@ enum SettingsKey: String {
     case issueReportGitHubUsername
     case stackChainCacheKeys
     case remoteConfigFlagOverrides
+    case runningStack
     #if TESTNET_FEATURE
         case tipsResetPending
     #endif
+}
+
+extension SettingsKey {
+    /// Whether every stack uses the same value: the seed and what belongs to the app or the device. Anything about a
+    /// wallet's data on a network, or about products, is kept for each stack.
+    var isSharedByStacks: Bool {
+        switch self {
+        case .installationKeyId,
+             .runningStack,
+             .selectedCurrencyCode,
+             .themeSelected,
+             .tabBarLabelsEnabled,
+             .tabBarAlwaysShownEnabled,
+             .playerTooltipShown,
+             .swipeTooltipShown,
+             .localNetworkPermissionRequested,
+             .showTransferStrategyDebug,
+             .hostPlacementEnabled,
+             .issueReportGitHubUsername,
+             .remoteConfigFlagOverrides:
+            true
+        case .username,
+             .usernameClaimed,
+             .waitingRoomNotificationDate,
+             .registrationStartNotificationDates,
+             .gameAboutToStartNotificationDate,
+             .registrationOpenNotificationDates,
+             .productGameReminders,
+             .gameCalendarReminder,
+             .deviceEncryptId,
+             .nextSyncUpdateId,
+             .deviceTransferCheckpoint,
+             .deviceTransferCheckpointSender,
+             .installationStatus,
+             .backendSessionId,
+             .coinageRecyclingStrategy,
+             .debugPocketCards,
+             .stackChainCacheKeys:
+            false
+        #if TESTNET_FEATURE
+            case .tipsResetPending:
+                true
+        #endif
+        }
+    }
 }
 
 extension SettingsManagerProtocol {

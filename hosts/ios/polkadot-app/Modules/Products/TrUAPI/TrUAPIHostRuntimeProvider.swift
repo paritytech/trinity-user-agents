@@ -270,12 +270,14 @@ extension TrUAPIHostRuntimeProvider {
         )
     }
 
-    /// The core database directory under Application Support, created if
+    /// The stack's core database directory under Application Support, created if
     /// needed and excluded from backup: a durable-transaction ledger restored
     /// onto another device would act on transactions that already settled.
-    static func coreDatabaseDirectory(fileManager: FileManager = .default) throws -> String {
-        var directory = try fileManager
-            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    static func coreDatabaseDirectory(
+        stack: StackStorage = .current,
+        fileManager: FileManager = .default
+    ) throws -> String {
+        var directory = stack.applicationSupportDirectory
             .appendingPathComponent("truapi", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues()

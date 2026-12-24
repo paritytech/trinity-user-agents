@@ -138,6 +138,8 @@ private extension WKWebViewJSEngine {
 
         if !settings.usesPersistentLocalStorage {
             config.websiteDataStore = .nonPersistent()
+        } else if let websiteDataStoreId = settings.websiteDataStoreId {
+            config.websiteDataStore = WKWebsiteDataStore(forIdentifier: websiteDataStoreId)
         }
 
         let webView = WKWebView(

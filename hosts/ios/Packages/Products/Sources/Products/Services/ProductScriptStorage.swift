@@ -20,9 +20,9 @@ public final class FileChatScriptStorage: ChatScriptStorageProtocol {
     private let fileManager: FileManager
     private let baseDirectory: URL
 
-    public init(fileManager: FileManager = .default) {
+    public init(applicationSupport: URL, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        baseDirectory = Self.resolveBaseDirectory(fileManager: fileManager)
+        baseDirectory = applicationSupport.appendingPathComponent("Products")
     }
 
     public func saveScript(productId: ProductId, content: String) throws {
@@ -76,10 +76,5 @@ public final class FileChatScriptStorage: ChatScriptStorageProtocol {
             at: dir,
             withIntermediateDirectories: true
         )
-    }
-
-    private static func resolveBaseDirectory(fileManager: FileManager) -> URL {
-        let appSupportURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return appSupportURL.appendingPathComponent("Products")
     }
 }

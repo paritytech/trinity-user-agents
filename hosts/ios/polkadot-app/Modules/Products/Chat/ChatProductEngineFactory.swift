@@ -41,7 +41,10 @@ enum ChatProductEngineFactory {
                 urlSchemeHandlers: [
                     productContentScheme(): schemeHandler
                 ],
-                settings: WKWebViewJSEngineSettings(applicationNameForUserAgent: ProductUserAgent.applicationName),
+                settings: WKWebViewJSEngineSettings(
+                    websiteDataStoreId: StackStorage.current.websiteDataStoreId,
+                    applicationNameForUserAgent: ProductUserAgent.applicationName
+                ),
                 logger: logger
             )
         }

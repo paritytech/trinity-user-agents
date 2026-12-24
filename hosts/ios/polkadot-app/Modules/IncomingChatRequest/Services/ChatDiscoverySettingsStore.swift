@@ -7,7 +7,7 @@ protocol ChatDiscoverySettingsStoring: AnyObject {
     func saveLastChatRequestDay(_ lastChatRequestDay: ChatRequest.Day?, for accountId: AccountId)
 }
 
-extension SettingsManager: ChatDiscoverySettingsStoring {
+extension StackSettingsManager: ChatDiscoverySettingsStoring {
     private func chatRequestDayKey(for accountId: AccountId) -> String {
         ["lastChatRequestDay", accountId.toHex()].joined(with: .colon)
     }

@@ -216,8 +216,10 @@ extension ServiceCoordinator {
         RootDependencyLocator.setDependency(gameReminders as ProductGamePillProviding)
 
         let productFileProvider = CompositeProductFileProvider(
-            dotNsContentStorage: DotNsContentStorage(),
-            chatScriptStorage: FileChatScriptStorage(),
+            dotNsContentStorage: DotNsContentStorage(applicationSupport: StackStorage.current.applicationSupportDirectory),
+            chatScriptStorage: FileChatScriptStorage(
+                applicationSupport: StackStorage.current.applicationSupportDirectory
+            ),
             contentHashCache: ContentHashCache.shared
         )
 
@@ -244,7 +246,7 @@ extension ServiceCoordinator {
         let truapiRuntimeProvider = TrUAPIHostRuntimeProvider(
             chainRegistry: ChainRegistryFacade.sharedRegistry,
             entropyManager: RootEntropyManager.shared,
-            settingsManager: SettingsManager.shared,
+            settingsManager: StackSettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),

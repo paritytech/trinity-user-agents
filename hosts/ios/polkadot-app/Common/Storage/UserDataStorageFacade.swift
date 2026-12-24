@@ -18,9 +18,7 @@ enum UserStorageParams {
     static let modelDirectory: String = "UserDataModel.momd"
     static let databaseName = "UserDataModel_v3.sqlite"
 
-    static let sharedStorageDirectoryURL: URL = SharedContainerGroup
-        .containerURL
-        .appendingPathComponent("CoreData")
+    static let sharedStorageDirectoryURL: URL = StackStorage.current.coreDataDirectory
 
     static var storageURL: URL {
         sharedStorageDirectoryURL.appendingPathComponent(databaseName)
@@ -33,13 +31,14 @@ enum UserStorageParams {
     /// CoreDataHistoryCleaner needs a timestamp for EVERY target before it deletes anything, and each
     /// process writes its timestamp under its own bundle identifier.
     /// Bundle.main is unusable here: in the NSE process it resolves to the extension.
-    static var historyTrackingTargets: [String] {
+    /// The timestamps live in the app group under these names, so each stack's store has its own.
+    static func historyTrackingTargets(for stack: StackStorage) -> [String] {
         let bundleRoot = AppConfig.Brand.bundleRoot
 
         return [
             bundleRoot,
             bundleRoot + notificationServiceExtensionSuffix
-        ]
+        ].map(stack.key)
     }
 }
 
@@ -48,7 +47,7 @@ class UserDataStorageFacade: StorageFacadeProtocol {
 
     let databaseService: CoreDataServiceProtocol
 
-    private init() {
+    init(stack: StackStorage = .current) {
         let modelName = UserStorageParams.modelVersion.rawValue
         let bundle = Bundle.main
 
@@ -67,13 +66,13 @@ class UserDataStorageFacade: StorageFacadeProtocol {
         let modelURL = omoURL ?? momURL
 
         let historyTracking = CoreDataHistoryTrackingSettings(
-            transactionAuthor: Bundle.main.bundleIdentifier ?? "",
-            targets: UserStorageParams.historyTrackingTargets,
+            transactionAuthor: stack.key(Bundle.main.bundleIdentifier ?? ""),
+            targets: UserStorageParams.historyTrackingTargets(for: stack),
             sharedContainerName: SharedContainerGroup.name
         )
 
         let persistentSettings = CoreDataPersistentSettings(
-            databaseDirectory: UserStorageParams.sharedStorageDirectoryURL,
+            databaseDirectory: stack.coreDataDirectory,
             databaseName: UserStorageParams.databaseName,
             incompatibleModelStrategy: .ignore,
             historyTracking: historyTracking

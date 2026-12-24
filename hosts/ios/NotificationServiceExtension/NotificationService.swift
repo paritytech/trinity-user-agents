@@ -20,6 +20,14 @@ class NotificationService: UNNotificationServiceExtension {
 
         self.contentHandler = contentHandler
 
+        // The app has moved to another stack since this process opened its stores. The app gets the message itself.
+        guard StackStorage.current == .running() else {
+            contentHandler(
+                NotificationContentResult.createNewMessageResult().toUserNotificationContent(with: request.content)
+            )
+            return
+        }
+
         do {
             let message = try NotificationMessage(userInfo: request.content.userInfo)
 

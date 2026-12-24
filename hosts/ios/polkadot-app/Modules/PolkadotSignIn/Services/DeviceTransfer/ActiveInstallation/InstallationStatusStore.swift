@@ -16,20 +16,24 @@ protocol InstallationStatusStoring: Sendable {
 
 /// `@unchecked`: `UserDefaults` is thread-safe. Kept in the app group so the notification extension can read it.
 final class InstallationStatusStore: @unchecked Sendable {
-    private static let statusKey = SettingsKey.installationStatus.rawValue
-
     private let userDefaults: UserDefaults
+    private let statusKey: String
     private let logger: LoggerProtocol
 
-    init(userDefaults: UserDefaults = SharedContainerGroup.userDefaults, logger: LoggerProtocol) {
+    init(
+        userDefaults: UserDefaults = SharedContainerGroup.userDefaults,
+        stack: StackStorage = .current,
+        logger: LoggerProtocol
+    ) {
         self.userDefaults = userDefaults
+        statusKey = stack.key(SettingsKey.installationStatus.rawValue)
         self.logger = logger
     }
 }
 
 extension InstallationStatusStore: InstallationStatusStoring {
     var status: SavedInstallationStatus? {
-        guard let data = userDefaults.data(forKey: Self.statusKey) else { return nil }
+        guard let data = userDefaults.data(forKey: statusKey) else { return nil }
 
         do {
             return try JSONDecoder().decode(SavedInstallationStatus.self, from: data)
@@ -43,7 +47,7 @@ extension InstallationStatusStore: InstallationStatusStoring {
         guard let saved = SavedInstallationStatus(status) else { return }
 
         do {
-            try userDefaults.set(JSONEncoder().encode(saved), forKey: Self.statusKey)
+            try userDefaults.set(JSONEncoder().encode(saved), forKey: statusKey)
         } catch {
             logger.error("Installation status can't be saved: \(error)")
         }

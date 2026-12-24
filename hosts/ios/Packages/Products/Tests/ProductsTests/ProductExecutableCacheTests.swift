@@ -300,7 +300,7 @@ final class ProductExecutableCacheTests {
         _ = try await loader.openWorker(baseName, policy: .attempts(1))
         let workerFiles = CompositeProductFileProvider(
             dotNsContentStorage: storage,
-            chatScriptStorage: FileChatScriptStorage(),
+            chatScriptStorage: FileChatScriptStorage(applicationSupport: FileManager.default.temporaryDirectory),
             contentHashCache: contentHashCache
         )
 

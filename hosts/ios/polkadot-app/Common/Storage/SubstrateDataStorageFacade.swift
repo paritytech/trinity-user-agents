@@ -6,9 +6,7 @@ enum SubstrateStorageParams {
     static let modelDirectory: String = "SubstrateDataModel.momd"
     static let modelVersion: SubstrateStorageVersion = .version4
 
-    static let sharedStorageDirectoryURL: URL = SharedContainerGroup
-        .containerURL
-        .appendingPathComponent("CoreData")
+    static let sharedStorageDirectoryURL: URL = StackStorage.current.coreDataDirectory
 
     static var storageURL: URL {
         sharedStorageDirectoryURL.appendingPathComponent(databaseName)
@@ -20,7 +18,7 @@ class SubstrateDataStorageFacade: StorageFacadeProtocol {
 
     let databaseService: CoreDataServiceProtocol
 
-    private init() {
+    init(stack: StackStorage = .current) {
         let databaseName = SubstrateStorageParams.databaseName
         let modelName = SubstrateStorageParams.modelVersion.rawValue
         let bundle = Bundle.main
@@ -40,7 +38,7 @@ class SubstrateDataStorageFacade: StorageFacadeProtocol {
         let modelURL = omoURL ?? momURL
 
         let persistentSettings = CoreDataPersistentSettings(
-            databaseDirectory: SubstrateStorageParams.sharedStorageDirectoryURL,
+            databaseDirectory: stack.coreDataDirectory,
             databaseName: databaseName,
             incompatibleModelStrategy: .ignore
         )
