@@ -312,9 +312,9 @@ where
 	/// Tries again every thirty seconds, unless the failure is
 	/// [permanent](PaymentAssetReadError::is_permanent), such as the chain not
 	/// holding the asset as the descriptor names it. It then logs why and
-	/// clears the facts the database held, so [`StackServices::chain_facts`]
-	/// gives only those the build ships. Calls `changed` if the facts the
-	/// database holds for the asset changed, and only logs a failed write.
+	/// clears the facts it kept before, so [`StackServices::chain_facts`] gives
+	/// only those the build ships or the stack's import stored. Calls `changed`
+	/// if the facts it keeps for the asset changed, and only logs a failed write.
 	pub async fn run(self, asset: IssuedPaymentAsset, changed: impl FnOnce()) {
 		let facts = loop {
 			match asset.read(&self.chain).await {

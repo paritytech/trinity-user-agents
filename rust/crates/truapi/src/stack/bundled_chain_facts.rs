@@ -103,7 +103,8 @@ pub enum ChainFactsReadError {
 }
 
 impl ChainFactsReadError {
-	/// Whether reading the same node again cannot help.
+	/// Whether the chain answered, and has no payment asset the core can use.
+	/// Another of its nodes may still have one.
 	pub fn is_permanent(&self) -> bool {
 		matches!(self, Self::PaymentAsset(cause) if cause.is_permanent())
 	}
@@ -132,13 +133,12 @@ impl BundledChainFacts {
 	/// over them. A chain whose node fails is read from its next one, while the
 	/// others keep what they have. It fails once each of its nodes was tried,
 	/// and three times when it lists fewer and does not answer, or after
-	/// `limit`. Dropping the future stops the read; a connection being opened
-	/// then ends by itself.
+	/// `limit`. Dropping the future stops the read, but a connection that is
+	/// being opened can outlast it.
 	///
 	/// Fails if a chain or the payment asset cannot be read, permanently only
-	/// when every node gave a permanent failure. Leaves out a token
-	/// the chain's spec does not name and an address prefix its runtime does not
-	/// declare.
+	/// when every node gave a permanent failure. Leaves out a token the chain's
+	/// spec does not name and an address prefix its runtime does not declare.
 	///
 	/// # Panics
 	///
@@ -289,7 +289,7 @@ async fn read_with_retries(
 	let issued = issued.filter(|issued| issued.asset().issuer_chain_id == chain.chain_id);
 	let mut attempt = 0;
 	let mut permanent_in_a_row = 0;
-	let mut passing_failure = None;
+	let mut temporary_failure = None;
 	loop {
 		let runtime = connect(chain, attempt).checking_genesis(Arc::new(NobodyToTell));
 		let read = async {
@@ -318,9 +318,11 @@ async fn read_with_retries(
 			}
 		} else {
 			permanent_in_a_row = 0;
-			passing_failure = Some(error);
+			temporary_failure = Some(error);
 		}
-		if let Some(error) = passing_failure.take_if(|_| attempt >= nodes.max(MIN_ATTEMPTS)) {
+		if attempt >= nodes.max(MIN_ATTEMPTS) &&
+			let Some(error) = temporary_failure.take()
+		{
 			return Err(error);
 		}
 	}

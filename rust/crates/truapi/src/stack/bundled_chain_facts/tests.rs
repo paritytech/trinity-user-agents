@@ -234,8 +234,9 @@ fn an_asset_is_missing_only_when_every_node_lacks_it() {
 		read_missing(|_| false),
 		read_missing(|attempt| attempt == 0),
 		read_missing(|attempt| attempt % 2 == 0),
+		read_missing(|attempt| attempt % 2 == 1),
 	];
-	assert_eq!(outcomes, [(true, 2), (true, 3), (false, 3)]);
+	assert_eq!(outcomes, [(true, 2), (true, 3), (false, 3), (false, 3)]);
 }
 
 /// What the refresh job writes is what a build parses. The file names the

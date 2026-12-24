@@ -398,15 +398,17 @@ payment asset or a new chain, the app has no facts for it until a running core
 has read them, and no address prefix for a new chain until the next import.
 
 The stored facts are used as a build's file is. They stay valid when the stack
-restarts its chains, and what a running core reads replaces them. A running core
-does not read address prefixes, so those stay as the import read them.
+restarts its chains, and a token or payment asset that a running core has read
+is used in their place. A running core does not read address prefixes, so those
+stay as the import read them.
 
 ##### Importing a stack again
 
 An import uses the stored copy without a fetch when the core can run it. If that
 copy expired or, on native, lacks a service the app needs, the core fetches the
-descriptor again. A newer copy without these problems replaces the stored one.
-Otherwise the stored copy stays and the import fails.
+descriptor again. A newer copy without these problems replaces the stored one,
+on native once the core has read the stack's chains again. Otherwise the stored
+copy stays and the import fails.
 
 If the newer copy is also expired or lacks a service, the error is about that
 copy. If the core got no newer copy it accepts, the error is about the stored
