@@ -9,7 +9,7 @@ import io.paritytech.polkadotapp.database.model.DurableTxLocal
 import kotlinx.coroutines.flow.Flow
 
 /** Holding whatever their domain locked: submitted and undecided, or waiting to be built. */
-private const val LIVE_STATUSES = "('PENDING', 'PENDING_SUCCESS', 'PENDING_SUBMISSION')"
+internal const val LIVE_DURABLE_TX_STATUSES = "('PENDING', 'PENDING_SUCCESS', 'PENDING_SUBMISSION')"
 
 /** What a recovery pass can decide: something was submitted and nothing has concluded about it. */
 private const val EVALUABLE_STATUSES = "('PENDING', 'PENDING_SUCCESS')"
@@ -112,7 +112,7 @@ abstract class DurableTxDao {
     )
     abstract suspend fun getPendingSubmissions(policyId: String, groupId: String?): List<DurableTxLocal>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM durable_tx WHERE status IN $LIVE_STATUSES)")
+    @Query("SELECT EXISTS(SELECT 1 FROM durable_tx WHERE status IN $LIVE_DURABLE_TX_STATUSES)")
     abstract suspend fun hasLiveTransactions(): Boolean
 
     /** Only these domains need their oracle opened; the rest have nothing a pass could decide. */

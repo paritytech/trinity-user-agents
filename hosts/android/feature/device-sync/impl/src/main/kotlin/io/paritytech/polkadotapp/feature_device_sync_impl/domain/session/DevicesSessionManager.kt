@@ -19,6 +19,7 @@ import io.paritytech.polkadotapp.feature_statement_store_api.data.encryption.Com
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSessionCreator
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivityReporting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -116,7 +117,10 @@ class DevicesSessionManager @Inject constructor(
         val walletAccount = accountRepository.getWalletAccount()
         val localAccountId = walletAccount.accountIdIn(chainRegistry.getChain(knownChains.people))
         localSessionAccount = SessionAccount.Local(accountId = localAccountId, pin = null)
-        return sessionCreatorFactory.create(account = walletAccount).also { creator = it }
+        return sessionCreatorFactory.create(
+            account = walletAccount,
+            activityReporting = StatementStoreActivityReporting.NotReported,
+        ).also { creator = it }
     }
 
     private class DiffablePeer(val session: ActiveSsoSession) : Identifiable {

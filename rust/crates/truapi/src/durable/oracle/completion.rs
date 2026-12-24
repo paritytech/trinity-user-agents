@@ -7,10 +7,10 @@ use crate::{
 	durable::model::{DurableTxEntry, HeadKind},
 };
 
-/// A domain's answer to the two questions the completion ladder asks of it.
+/// A domain's answer to the questions the completion ladder asks of it.
 ///
-/// Neither answer ever becomes a verdict by being absent: a transaction
-/// neither proven completed nor proven not completed falls through to the
+/// No answer ever becomes a verdict by being absent: a transaction neither
+/// proven completed nor proven not completed falls through to the
 /// block-body search.
 #[async_trait::async_trait]
 pub trait CompletionOracle: Send + Sync {
@@ -33,15 +33,33 @@ pub trait CompletionOracle: Send + Sync {
 
 /// What a domain proved about its transactions for one pass.
 pub trait PassScope: Send + Sync {
-	/// Positive proof `tx` took effect at `head`. Safe to claim at the best
-	/// head: a reorg demotes it again.
+	/// Whether `tx` took effect at `head`.
+	///
+	/// The ladder asks this at both heads. A yes at the finalized head
+	/// finalizes the transaction. A yes at the best head marks it succeeded
+	/// until a reorg undoes it.
 	fn proven_completed(&self, tx: &DurableTxEntry, head: HeadKind) -> bool;
 
-	/// Positive proof `tx` has not taken effect at `head`, and cannot have
-	/// taken effect and been undone since. Past the era, at the finalized
-	/// head, this fails the transaction for good, so claim it only for an
-	/// effect that is monotone and written by this transaction alone.
+	/// Whether `tx` has not taken effect at `head` and cannot have taken
+	/// effect and been undone since.
+	///
+	/// The ladder asks this at the best head while the transaction can still
+	/// be included, and there a yes skips the block search for this pass. It
+	/// asks at the finalized head once no later block can include the
+	/// transaction, and there a yes fails the transaction for good.
 	fn proven_not_completed(&self, _tx: &DurableTxEntry, _head: HeadKind) -> bool {
+		false
+	}
+
+	/// Whether no block after `head` can include `tx`, for example because
+	/// the nonce it signed is used up.
+	///
+	/// The ladder asks this at the finalized head before the transaction's
+	/// era ends. A yes fails the transaction early, once the block search has
+	/// not found it in any block up to that head. The implementation does not
+	/// need to know whether `tx` was included at or before `head`. The caller
+	/// checks that with the block search.
+	fn proven_unincludable(&self, _tx: &DurableTxEntry, _head: HeadKind) -> bool {
 		false
 	}
 }

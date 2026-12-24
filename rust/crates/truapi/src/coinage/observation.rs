@@ -14,13 +14,13 @@ use super::{
 	chain::{AliasState, ChainCoin, CoinageChain, RingPosition},
 	ledger::{self, BlockRef, CoinOnChain, Emptied, EntryOnChain, Facts, Observed, Read, Subject, TokenId},
 	namespace::{coin_key, entry_seed},
-	plugins::{PersonhoodSource, Seed},
+	plugins::{PersonhoodSource, Seed, strongest_membership},
 	tokens::period_of,
 };
 use crate::{
 	chain::HashAndNumber,
 	durable::DurableTxStatus,
-	runtime::{load_vrf, statement_allowance::collection::PersonhoodCollection},
+	runtime::{load_vrf, personhood::PersonhoodCollection},
 	store::Db,
 };
 
@@ -137,10 +137,12 @@ pub async fn on_block(deps: &ObserverDeps, block: HashAndNumber, now: u64, param
 		}
 	}
 
-	if let Some((signer, ring, _)) = deps.personhood.person().await {
+	if let Some(prover) = deps.personhood.prover().await &&
+		let Some(person) = strongest_membership(&prover).await
+	{
 		let allowance = match deps.chain.free_token_limits_at(block).await {
 			Ok(limits) => {
-				let allowance = match ring.collection {
+				let allowance = match person.collection() {
 					PersonhoodCollection::People => limits.people,
 					PersonhoodCollection::LitePeople => limits.lite_people,
 				};
@@ -156,7 +158,7 @@ pub async fn on_block(deps: &ObserverDeps, block: HashAndNumber, now: u64, param
 		let tokens: Vec<(TokenId, [u8; 32])> = (0..allowance)
 			.filter_map(|slot| {
 				let token = TokenId { period, slot };
-				signer.alias(ring.collection, &free_token_context(token)).ok().map(|alias| (token, alias))
+				person.signer().alias(&free_token_context(token)).ok().map(|alias| (token, alias))
 			})
 			.collect();
 		let keys: Vec<(u32, [u8; 32])> = tokens.iter().map(|(token, alias)| (token.period, *alias)).collect();

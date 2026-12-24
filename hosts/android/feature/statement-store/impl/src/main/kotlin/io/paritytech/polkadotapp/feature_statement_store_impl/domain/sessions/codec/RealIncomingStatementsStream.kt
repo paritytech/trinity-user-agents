@@ -4,6 +4,7 @@ import io.paritytech.polkadotapp.feature_statement_store_api.data.Statement
 import io.paritytech.polkadotapp.feature_statement_store_api.data.StatementStoreService
 import io.paritytech.polkadotapp.feature_statement_store_api.data.TopicFilter
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.StatementStoreMessageProver
+import io.paritytech.polkadotapp.feature_statement_store_impl.data.StatementSubscriptionTracker
 import io.paritytech.polkadotapp.feature_statement_store_impl.domain.models.StatementTransportEvent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -24,6 +25,7 @@ class RealIncomingStatementsStream(
     private val statementStoreService: StatementStoreService,
     private val prover: StatementStoreMessageProver,
     private val decoder: StatementDecoder,
+    private val subscriptionTracker: StatementSubscriptionTracker,
 ) : IncomingStatementsStream {
     override suspend fun fetch(): Result<List<StatementTransportEvent>> {
         val specs = topicsProvider.topics().first()
@@ -36,7 +38,7 @@ class RealIncomingStatementsStream(
     override fun subscribe(): Flow<Result<List<StatementTransportEvent>>> {
         return topicsProvider.topics().flatMapLatest { specs ->
             val filter = TopicFilter.MatchAny(specs.map { it.topic })
-            statementStoreService.subscribeStatements(filter).map { statementsResult ->
+            subscriptionTracker.track(statementStoreService.subscribeStatements(filter)).map { statementsResult ->
                 statementsResult.map { it.statements.mapToEvents(specs) }
             }
         }

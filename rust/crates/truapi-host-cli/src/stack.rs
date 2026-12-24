@@ -2,6 +2,7 @@
 //! `trinity-stack` crate, the same rules the host core runs.
 
 use std::{
+	collections::BTreeMap,
 	fs,
 	io::{IsTerminal, Write},
 	path::{Path, PathBuf},
@@ -11,17 +12,18 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
 use crossterm::style::Stylize;
 use trinity_stack::{
-	DEFAULT_LINK_BASE, Document, Fetched, Pointer, PublishState, Rendered, Status, accept, open,
-	render,
+	DEFAULT_LINK_BASE, Descriptor, Document, Fetched, Pointer, PublishState, Rendered, Status,
+	accept, open, render,
 };
 use zeroize::Zeroizing;
 
 use crate::{
+	build_config,
+	file_access::{self, FileAccess},
 	network::ensure_built_in_runnable,
-	platform,
 	stack_descriptor::{
-		FETCH_TIMEOUT, describe_pin_change, fetch, pointer_of, read_stack, reads_same, refused,
-		unix_now,
+		FETCH_TIMEOUT, bundles_same, describe_pin_change, fetch, light_client_chains, pointer_of,
+		read_stack, refused, unix_now,
 	},
 	terminal_ui::qr_rows,
 };
@@ -65,15 +67,22 @@ pub enum StackCommand {
 	/// monitoring job can rely on the exit code. A stale copy is reported, not failed.
 	Verify {
 		/// A link, a URL or a local file.
-		stack: String,
+		#[arg(required_unless_present = "config")]
+		stack: Option<String>,
 		/// The public key the descriptor must be signed with.
-		#[arg(long)]
+		#[arg(long, conflicts_with = "config")]
 		key: Option<String>,
+		/// A host build config to check, with the descriptor copy it names in the same
+		/// directory, in place of a stack. Also exits non-zero when the core would refuse
+		/// the copy under the config, and reads no network.
+		#[arg(long, conflicts_with = "stack")]
+		config: Option<PathBuf>,
 	},
-	/// Fetch and verify a signed stack, and write the copy a host build ships.
+	/// Fetch and verify a stack, and write the copy a host build ships.
 	///
-	/// The previous copy at `--out` counts as stored, so a rebundle never lowers
-	/// `sequence`, and pins the `tld`. Refuses an expired copy.
+	/// The previous copy at `--out` counts as stored: it pins the `tld`, and a
+	/// rebundle of a signed stack never lowers `sequence`. Refuses an expired
+	/// copy.
 	Bundle {
 		/// A link or a URL.
 		stack: String,
@@ -84,9 +93,14 @@ pub enum StackCommand {
 		#[arg(long)]
 		out: PathBuf,
 		/// Leave `--out` untouched when the fetched copy differs from it only in
-		/// fields truapi-host does not read.
+		/// fields truapi-host does not read and the core does not pin.
 		#[arg(long)]
 		skip_same_projection: bool,
+		/// Also fetch and check the light specs of the relay, People, Asset Hub
+		/// and Bulletin, and write them to this file by their `sha256`, for the
+		/// light client to start from without their servers.
+		#[arg(long)]
+		light_specs: Option<PathBuf>,
 	},
 	/// Print the link that carries a pointer, and its QR code.
 	Link {
@@ -107,9 +121,15 @@ pub async fn run(command: StackCommand) -> Result<()> {
 			let secret = secret.as_deref();
 			publish(&model, &generation, &out, secret, state.as_deref(), url.as_deref())
 		},
-		StackCommand::Verify { stack, key } => verify(&stack, key.as_deref()).await,
-		StackCommand::Bundle { stack, key, out, skip_same_projection } => {
-			bundle(&stack, key.as_deref(), &out, skip_same_projection).await
+		StackCommand::Verify { config: Some(config), .. } => verify_config(&config),
+		StackCommand::Verify { stack: Some(stack), key, config: None } => {
+			verify(&stack, key.as_deref()).await
+		},
+		StackCommand::Verify { stack: None, config: None, .. } => {
+			unreachable!("clap requires a stack or --config")
+		},
+		StackCommand::Bundle { stack, key, out, skip_same_projection, light_specs } => {
+			bundle(&stack, key.as_deref(), &out, skip_same_projection, light_specs.as_deref()).await
 		},
 		StackCommand::Link { url, key } => {
 			let link =
@@ -130,7 +150,7 @@ pub async fn run(command: StackCommand) -> Result<()> {
 fn keygen(out: &Path) -> Result<()> {
 	let mut secret = Zeroizing::new([0u8; 32]);
 	getrandom::getrandom(secret.as_mut()).map_err(|error| anyhow!("no randomness: {error}"))?;
-	if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+	if let Some(parent) = out.parent().filter(|parent| !parent.is_empty()) {
 		fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
 	}
 	let mut options = fs::OpenOptions::new();
@@ -192,9 +212,10 @@ fn publish(
 	// The state goes first: if the descriptor write then fails, a retry repeats the same
 	// `sequence` rather than skipping one the readers never saw.
 	if let Some(state_file) = state_file {
-		write_atomically(state_file, &serde_json::to_vec_pretty(&state)?)?;
+		let encoded = serde_json::to_vec_pretty(&state)?;
+		file_access::write_atomically(state_file, &encoded, FileAccess::Shared)?;
 	}
-	write_atomically(&path, &document)?;
+	file_access::write_atomically(&path, &document, FileAccess::Shared)?;
 	println!("wrote {}, sequence {}", path.display(), state.sequence);
 	if let Some(link) = link {
 		println!("{link}");
@@ -202,18 +223,26 @@ fn publish(
 	Ok(())
 }
 
-/// Replaces `path` in one step, so a web root or a build never sees half a file. The file gets the
-/// umask's permissions, so a web server running as another user can serve it.
-fn write_atomically(path: &Path, contents: &[u8]) -> Result<()> {
-	platform::atomic_write(path, contents)?;
-	Ok(())
-}
-
 async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
 	let (pointer, bytes) = read_stack(stack, key).await?;
-	let bytes = bytes.as_slice();
+	print_report(stack, &pointer, &bytes)
+}
+
+/// Checks the build config at `path` with its descriptor copy, then prints the copy as
+/// [`verify`] prints a stack.
+fn verify_config(path: &Path) -> Result<()> {
+	let config = build_config::read(path)?;
+	let copy_path = path.with_file_name(config.descriptor_file_name());
+	let copy = fs::read(&copy_path).with_context(|| format!("read {}", copy_path.display()))?;
+	build_config::check(&config, &copy)?;
+	print_report(&copy_path.display().to_string(), config.pointer(), &copy)
+}
+
+/// Prints the descriptor in `bytes`, read under `pointer` from `stack`, with whether it is
+/// signed, stale or expired. Fails when it breaks a rule or is past `expiresAt`.
+fn print_report(stack: &str, pointer: &Pointer, bytes: &[u8]) -> Result<()> {
 	let accepted =
-		accept(&pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
+		accept(pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
 	// `signed` means a signature was checked against a key; `envelope` says the file carries one,
 	// so a signed stack read without `--key` is not mistaken for an unsigned one.
 	let envelope = matches!(Document::parse(bytes), Ok(Document::Envelope { .. }));
@@ -236,9 +265,10 @@ async fn bundle(
 	key: Option<&str>,
 	out: &Path,
 	skip_same_projection: bool,
+	light_specs_out: Option<&Path>,
 ) -> Result<()> {
-	let Some(pointer) = pointer_of(stack, key)?.filter(|pointer| pointer.key().is_some()) else {
-		bail!("bundle needs a signed stack: a link or URL with a key");
+	let Some(pointer) = pointer_of(stack, key)? else {
+		bail!("bundle needs a link or URL to fetch the stack from");
 	};
 	let previous = match fs::read(out) {
 		Ok(bytes) => Some(bytes),
@@ -267,6 +297,7 @@ async fn bundle(
 	let descriptor = &accepted.stack.descriptor;
 	ensure_built_in_runnable(&pointer, descriptor)
 		.map_err(|error| anyhow!("not bundled: {error}"))?;
+	let mut is_current = false;
 	if let Some(bytes) = previous.as_deref() {
 		let stored_document = Document::parse(bytes).map_err(|error| {
 			anyhow!(
@@ -284,22 +315,58 @@ async fn bundle(
 				out.display()
 			);
 		}
-		let is_current = skip_same_projection &&
+		is_current = skip_same_projection &&
 			open(bytes, &pointer).is_ok() &&
-			reads_same(stored_descriptor, descriptor) &&
+			bundles_same(stored_descriptor, descriptor) &&
 			stored_descriptor.expires_at == descriptor.expires_at &&
 			stored_descriptor.valid_until == descriptor.valid_until;
-		if is_current {
-			println!(
-				"{} is current: {} sequence {} changes no field truapi-host reads",
-				out.display(),
-				descriptor.id,
-				descriptor.sequence
-			);
-			return Ok(());
-		}
 	}
-	write_atomically(out, &accepted.document)?;
+	// A copy left in place as current names the same light specs as the
+	// fetched one, so these are the specs of the copy at `out` either way.
+	if let Some(light_specs_out) = light_specs_out {
+		let specs = fetch_light_specs(descriptor)
+			.await
+			.map_err(|error| anyhow!("not bundled: {error}, {} is unchanged", out.display()))?;
+		let mut written = serde_json::to_vec_pretty(&specs)?;
+		written.push(b'\n');
+		file_access::write_atomically(light_specs_out, &written, FileAccess::Shared)?;
+		println!("wrote {}, {} light specs", light_specs_out.display(), specs.len());
+	}
+	if is_current {
+		println!(
+			"{} is current: {} sequence {} changes no field truapi-host reads or a build pins",
+			out.display(),
+			descriptor.id,
+			descriptor.sequence
+		);
+		return Ok(());
+	}
+	file_access::write_atomically(out, &accepted.document, FileAccess::Shared)?;
 	println!("wrote {}, {} sequence {}", out.display(), descriptor.id, descriptor.sequence);
 	Ok(())
+}
+
+/// The light specs `descriptor` names for the chains the light client runs,
+/// by their `sha256`, each fetched and checked against the descriptor. Fails
+/// when one is not named, cannot be fetched or fails the check.
+async fn fetch_light_specs(descriptor: &Descriptor) -> Result<BTreeMap<String, String>> {
+	let mut specs = BTreeMap::new();
+	for chain in light_client_chains(descriptor) {
+		let role = &chain.role;
+		let named = chain
+			.light_spec
+			.as_ref()
+			.with_context(|| format!("{} names no lightSpec for {role}", descriptor.id))?;
+		let url = &named.url;
+		let bytes = fetch(url, FETCH_TIMEOUT).await.map_err(|cause| {
+			anyhow!("the light spec of {role} at {url} is unreachable: {cause}")
+		})?;
+		chain
+			.check_light_spec(&bytes)
+			.map_err(|error| anyhow!("the light spec of {role} at {url} is {}", refused(error)))?;
+		let spec = String::from_utf8(bytes)
+			.with_context(|| format!("the light spec of {role} at {url} is not UTF-8"))?;
+		specs.insert(named.sha256.clone(), spec);
+	}
+	Ok(specs)
 }

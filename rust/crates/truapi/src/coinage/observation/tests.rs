@@ -13,7 +13,13 @@ use crate::{
 		testing::{ENTROPY, FakeChain, FixedSeed, NOW, NoPerson, TestWallet, chain_params, coin_read, entry_read},
 	},
 	installation::InstallationId,
-	runtime::statement_allowance::{PersonhoodSigner, StatementAllowanceError, ring::RingParams},
+	runtime::{
+		membership::{
+			BEST_BLOCK, GENESIS, MembersChain, RingVrfSigner, included_member_in_collection, ring_in_collection,
+			signer_with_entropy,
+		},
+		personhood::{CollectionCandidate, FixedPersonhoodKeys, PersonhoodProver},
+	},
 };
 
 fn deps(wallet: &TestWallet, chain: Arc<FakeChain>) -> ObserverDeps {
@@ -81,28 +87,29 @@ fn an_entry_is_observed_in_its_ring_with_its_expiry() {
 	assert_eq!(on_chain.expires_at, Some(NOW + 90 * 24 * 3600));
 }
 
-/// A person of one collection, whose every alias is the same.
-struct Person(PersonhoodCollection);
+/// A person whose key a ring of one personhood collection holds.
+struct Person(MembersChain);
 
-impl PersonhoodSigner for Person {
-	fn member(&self, _: PersonhoodCollection) -> Result<[u8; 32], StatementAllowanceError> {
-		Ok([7; 32])
-	}
+/// The secret of [`Person`]'s key, the same in every collection.
+const PERSON_ENTROPY: [u8; 32] = [6; 32];
 
-	fn alias(&self, _: PersonhoodCollection, _: &[u8]) -> Result<[u8; 32], StatementAllowanceError> {
-		Ok([8; 32])
-	}
-
-	fn prove(&self, _: &RingParams, _: &[u8], _: &[u8]) -> Result<Vec<u8>, StatementAllowanceError> {
-		Ok(Vec::new())
+impl Person {
+	fn in_ring_of(collection: PersonhoodCollection) -> Self {
+		let member = signer_with_entropy(PERSON_ENTROPY).member_key().unwrap();
+		let chain = MembersChain::empty();
+		let mut entries = ring_in_collection(collection.ring_collection(), 0, &[member], 1);
+		entries.push(included_member_in_collection(collection.ring_collection(), member, 0));
+		chain.store(BEST_BLOCK, entries);
+		Self(chain)
 	}
 }
 
 #[async_trait::async_trait]
 impl PersonhoodSource for Person {
-	async fn person(&self) -> Option<(Arc<dyn PersonhoodSigner>, RingParams, u32)> {
-		let ring = RingParams { collection: self.0, members: Vec::new(), exponent: 9, ring_index: 0, block_hash: String::new() };
-		Some((Arc::new(Person(self.0)), ring, 0))
+	async fn prover(&self) -> Option<PersonhoodProver<'static>> {
+		let candidate = |collection| CollectionCandidate { collection, entropy: PERSON_ENTROPY };
+		let keys = FixedPersonhoodKeys::load(PersonhoodCollection::ALL.map(candidate).to_vec()).await.ok()?;
+		Some(PersonhoodProver::new(self.0.prover(), GENESIS, Box::new(keys)))
 	}
 }
 
@@ -114,7 +121,7 @@ fn every_block_reads_the_allowance_of_the_users_collection() {
 	let chain = Arc::new(FakeChain::default());
 	*chain.free_tokens.lock() = Some(FreeTokenLimits { people: 30, lite_people: 5 });
 	let observed = |collection| {
-		let deps = ObserverDeps { personhood: Arc::new(Person(collection)), ..deps(&wallet, chain.clone()) };
+		let deps = ObserverDeps { personhood: Arc::new(Person::in_ring_of(collection)), ..deps(&wallet, chain.clone()) };
 		block_on(on_block(&deps, block(20), NOW, &chain_params())).unwrap();
 		wallet.view().unload_allowance()
 	};

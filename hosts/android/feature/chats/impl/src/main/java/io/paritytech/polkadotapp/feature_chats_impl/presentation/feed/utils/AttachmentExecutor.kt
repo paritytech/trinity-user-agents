@@ -9,6 +9,7 @@ import androidx.activity.result.ActivityResult
 import io.paritytech.polkadotapp.common.data.storage.file.FileProvider
 import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.utils.ActivityResultExecutor
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.InformationSize
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.bytes
 import java.io.File
@@ -22,8 +23,9 @@ data class AttachmentResult(
 
 class AttachmentExecutor @Inject constructor(
     private val contextManager: ContextManager,
-    private val fileProvider: FileProvider
-) : ActivityResultExecutor<AttachmentResult?>(contextManager.requireActivity()) {
+    private val fileProvider: FileProvider,
+    coroutineDispatchers: CoroutineDispatchers,
+) : ActivityResultExecutor<AttachmentResult?>(contextManager, coroutineDispatchers) {
     private var cameraFile: File? = null
     private var cameraAllowed: Boolean = true
 

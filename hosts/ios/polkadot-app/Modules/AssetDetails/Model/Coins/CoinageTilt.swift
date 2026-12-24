@@ -1,5 +1,6 @@
 import CoreMotion
 import Foundation
+import GPURendering
 import PolkadotUI
 import simd
 
@@ -78,8 +79,8 @@ final class CoinageTilt {
     /// for the same reason, since a field redrawn for hand tremor is a field that never sleeps.
     private static let epsilon: Double = 0.002
 
-    private let motion: DeviceMotionObservable
-    private var subscription: DeviceMotionToken?
+    private let motion: MotionInputProtocol
+    private var subscription: ObservationToken?
     private var neutral: Pose?
     private var previous: Pose?
     private var stillFor: TimeInterval = 0
@@ -87,7 +88,7 @@ final class CoinageTilt {
 
     private(set) var turn = Turn()
 
-    init(motion: DeviceMotionObservable = DeviceMotionSource.shared) {
+    init(motion: MotionInputProtocol = MotionInput.shared) {
         self.motion = motion
     }
 
@@ -100,8 +101,8 @@ final class CoinageTilt {
         guard subscription == nil else { return }
 
         let interval = motion.updateInterval
-        subscription = motion.observe { [weak self] gravity in
-            self?.absorb(Pose(gravity: gravity), after: interval)
+        subscription = motion.observe { [weak self] reading in
+            self?.absorb(Pose(gravity: reading.gravity), after: interval)
         }
     }
 

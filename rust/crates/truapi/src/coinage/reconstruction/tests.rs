@@ -25,7 +25,7 @@ fn datastore() -> CoinSecret {
 }
 
 fn key() -> RegistryKey {
-	RegistryKey::of(&datastore()).unwrap()
+	RegistryKey::of(&datastore())
 }
 
 #[test]

@@ -3,7 +3,6 @@ import PolkadotUI
 import Products
 import Testing
 import TrUAPIHost
-import UIKitExt
 @testable import polkadot_app
 
 /// A chat card names its images the way a Pocket card does, so the bot the
@@ -42,12 +41,8 @@ struct ChatCardImagesTests {
         dotNsResolver: any DotNsResolverProtocol,
         gateway: URL
     ) throws -> WidgetImageResolver {
-        let factory = ProductBotFactory(
-            productFileProvider: NoChatProductFiles(),
-            runtimeProvider: NoRuntime(),
-            workers: { nil },
-            workerManager: NoWorkers(),
-            productImages: ProductImageSources(dotNsResolver: dotNsResolver, ipfsGatewayBaseUrl: gateway)
+        let factory = makeFactory(
+            images: ProductImageSources(dotNsResolver: dotNsResolver, ipfsGatewayBaseUrl: gateway)
         )
         let bot = try #require(factory.create(resolved: gameProduct()))
         let decoder = try #require(bot.customDecoders.first as? ProductMessageDecoder)
@@ -56,19 +51,13 @@ struct ChatCardImagesTests {
     }
 }
 
-private struct Unavailable: Error {}
-
-private final class NoRuntime: TrUAPIHostRuntimeProviding {
-    func sharedRuntime() throws -> TrUAPIHostRuntime { throw Unavailable() }
-    @MainActor func setPresentationView(_: ControllerBackedProtocol) {}
-    @MainActor var presentationView: ControllerBackedProtocol? { nil }
-    func attach(workerManager _: any TrUAPIWorkerManaging) {}
-}
-
-private struct NoWorkers: ProductWorkerManaging {
-    func acquire(productId _: ProductId) async -> ProductWorkerLease {
-        ProductWorkerLease(token: ProductWorkerToken {}, result: .failure(Unavailable()))
-    }
+private func makeFactory(images: ProductImageSources) -> ProductBotFactory {
+    ProductBotFactory(
+        productFileProvider: NoChatProductFiles(),
+        runtimeProvider: StubWorkerRuntime(),
+        contexts: ProductWorkerContexts(presentationFallback: { nil }),
+        productImages: images
+    )
 }
 
 private func gameProduct() -> ResolvedProduct {

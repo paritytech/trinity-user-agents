@@ -39,12 +39,14 @@ final class AppScannerHostBridge: ScannerHostBridge, @unchecked Sendable {
                 return .notVisible
             }
             return await withCheckedContinuation { continuation in
-                var presented = true
-                let scanner = makeScanner(productId, request) { scan in
-                    continuation.resume(returning: presented ? scan : .notVisible)
+                var isAnswered = false
+                let answer = { (scan: HostScan) in
+                    guard !isAnswered else { return }
+                    isAnswered = true
+                    continuation.resume(returning: scan)
                 }
-                pending.screen = scanner.controller
-                presented = routerFacade.productsRouter.present(view: scanner)
+                let scanner = makeScanner(productId, request, answer)
+                pending.track(routerFacade.productsRouter.present(view: scanner) { answer(.notVisible) })
             }
         }
     }

@@ -53,7 +53,8 @@ enum RootPresenterFactory: RootPresenterFactoryProtocol {
                     entropyManager: RootEntropyManager.shared,
                     backupHelper: MnemonicBackupHelper()
                 ),
-                RootGate.Username(usernameStorage: UsernameStorage())
+                RootGate.Username(usernameStorage: UsernameStorage()),
+                RootGate.Installation(statusStore: InstallationStatusStore(logger: Logger.shared))
             ],
             fallback: .dashboard
         )
@@ -61,7 +62,7 @@ enum RootPresenterFactory: RootPresenterFactoryProtocol {
         let chainRegistryClosure = { ChainRegistryFacade.sharedRegistry }
 
         let productPrewarmer = ProductContentPrewarmer(
-            labelsProvider: ProductPrewarmLabelsProvider(flowStateProvider: flowStateProvider),
+            labelsProvider: ProductPrewarmLabelsProvider(),
             chainRegistryClosure: chainRegistryClosure,
             flowStateProvider: flowStateProvider,
             activity: ApplicationActivity()
@@ -72,6 +73,7 @@ enum RootPresenterFactory: RootPresenterFactoryProtocol {
             initializer: AppSharedInitializer.shared,
             logger: Logger.shared,
             resolver: resolver,
+            launchReadiness: SequentialDecisionResolver.launchReadiness(),
             tokenManager: JWTTokenManager.shared,
             remoteConfigManager: FirebaseFacade.shared,
             productPrewarmer: productPrewarmer,

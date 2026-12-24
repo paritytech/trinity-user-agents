@@ -1,14 +1,19 @@
 //! Waiting: [`Timer`] for waits that tests can control, and [`retry`] with
-//! [`Backoff`] for retrying an operation.
+//! [`Backoff`] for retrying an operation. [`Clock`] reads the time, for code
+//! whose timing a test drives.
 
-use core::time::Duration;
-use std::sync::OnceLock;
+use core::{future::Future, time::Duration};
+use std::sync::LazyLock;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-use futures::future::{BoxFuture, ready};
+use core::future::ready;
+
+use futures::future::{BoxFuture, Either};
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
+
+use crate::unix_time::current_unix_secs;
 
 /// Waits for a duration, and tells the time.
 pub trait Timer: Send + Sync {
@@ -31,8 +36,31 @@ impl Timer for RealTimer {
 	}
 
 	fn now(&self) -> Duration {
-		static ORIGIN: OnceLock<Instant> = OnceLock::new();
-		ORIGIN.get_or_init(Instant::now).elapsed()
+		static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+		ORIGIN.elapsed()
+	}
+}
+
+/// Reads the time.
+pub trait Clock: Send + Sync {
+	/// Seconds since the Unix epoch.
+	fn unix_secs(&self) -> u64;
+}
+
+/// [`Clock`] over the local clock.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+	fn unix_secs(&self) -> u64 {
+		current_unix_secs()
+	}
+}
+
+/// `future`'s output, or `None` once `limit` passed first.
+pub(crate) async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
+	match futures::future::select(core::pin::pin!(future), futures_timer::Delay::new(limit)).await {
+		Either::Left((output, _)) => Some(output),
+		Either::Right(_) => None,
 	}
 }
 

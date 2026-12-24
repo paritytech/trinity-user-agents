@@ -2,6 +2,7 @@
 
 use super::grant_revision;
 use crate::{
+	host_logic::root_entropy::RootEntropy,
 	platform::CoreStorageKey,
 	runtime::{
 		ProductRuntimeHost,
@@ -16,7 +17,7 @@ use crate::{
 	test_support::*,
 };
 use truapi::{
-	api::Account,
+	api::Account, v01,
 	versioned::account::{
 		HostAccountRingVrfSignError, HostAccountRingVrfSignRequest, HostAccountRingVrfSignResponse,
 	},
@@ -36,18 +37,13 @@ fn auto_signing_ring_vrf_requires_registration_and_signs_locally() {
 	);
 	install_pairing_session(&host, session.clone());
 
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
-	let domain = crate::host_logic::product_account::derive_ring_vrf_domain_entropy(
-		&[0xAB; 16],
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
+	let root_entropy = RootEntropy::new([0xAB; 16]);
+	let subtree = root_entropy
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
+	let domain = root_entropy
+		.derive_ring_vrf_domain_entropy(&ProductId::for_test("myapp.dot"))
+		.unwrap();
 	futures::executor::block_on(remember_auto_key(
 		&pairing_host,
 		&session,
@@ -66,12 +62,12 @@ fn auto_signing_ring_vrf_requires_registration_and_signs_locally() {
 	});
 	let error = futures::executor::block_on(host.ring_vrf_sign(&CallContext::default(), request))
 		.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostAccountRingVrfSignError::V1(
 			v01::HostAccountRingVrfSignError::KeyNotRegistered
 		))
-	));
+	);
 
 	let ring = ring_location_fixture();
 	let entropy = crate::host_logic::product_account::derive_ring_vrf_entropy_from_domain(
@@ -125,12 +121,12 @@ fn auto_signing_ring_vrf_requires_registration_and_signs_locally() {
 		}),
 	))
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostAccountRingVrfSignError::V1(
 			v01::HostAccountRingVrfSignError::Unknown { reason }
 		)) if reason.contains("does not match the AutoSigning capability")
-	));
+	);
 }
 
 #[test]
@@ -183,13 +179,9 @@ fn stale_secret_allocations_cannot_persist_after_reset_and_same_owner_reactivati
 	);
 	install_pairing_session(&host, session.clone());
 	let stale_revision = grant_revision(pairing_host.accounts());
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
+	let subtree = RootEntropy::new([0xAB; 16])
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
 
 	futures::executor::block_on(pairing_host.logout_and_reset_pairing()).unwrap();
 	futures::executor::block_on(
@@ -228,9 +220,9 @@ fn stale_secret_allocations_cannot_persist_after_reset_and_same_owner_reactivati
 		panic!("the old Bulletin allocation completion must be rejected");
 	};
 
-	assert!(matches!(auto_signing_error, AuthorityError::Disconnected));
-	assert!(matches!(statement_store_error, AuthorityError::Disconnected));
-	assert!(matches!(bulletin_error, AuthorityError::Disconnected));
+	std::assert_matches!(auto_signing_error, AuthorityError::Disconnected);
+	std::assert_matches!(statement_store_error, AuthorityError::Disconnected);
+	std::assert_matches!(bulletin_error, AuthorityError::Disconnected);
 	assert!(
 		!platform
 			.local_storage
@@ -240,7 +232,7 @@ fn stale_secret_allocations_cannot_persist_after_reset_and_same_owner_reactivati
 		"the stale allocation must not restore durable AutoSigning authority"
 	);
 	assert!(
-		platform.local_storage.lock().expect("local storage mutex poisoned").is_empty(),
+		stored_besides_the_product_storage_owner(&platform).is_empty(),
 		"stale allowance completions must not restore durable slot secrets"
 	);
 	assert!(
@@ -264,18 +256,13 @@ fn product_clear_preserves_other_capabilities_and_fences_stale_work() {
 	install_pairing_session(&host, session.clone());
 	cache_test_product_subtree(&host, &session, "other.dot");
 	let stale_revision = grant_revision(pairing_host.accounts());
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let first = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
-	let other = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("other.dot"),
-	)
-	.unwrap();
+	let entropy = RootEntropy::new([0xAB; 16]);
+	let first = entropy
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
+	let other = entropy
+		.derive_product_subtree_keypair(&ProductId::for_test("other.dot"))
+		.unwrap();
 
 	for (product_id, subtree) in
 		[(ProductId::for_test("myapp.dot"), &first), (ProductId::for_test("other.dot"), &other)]
@@ -368,7 +355,7 @@ fn product_clear_preserves_other_capabilities_and_fences_stale_work() {
 		.is_some()
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(remember_auto_key(
 			&pairing_host,
 			&session,
@@ -379,8 +366,8 @@ fn product_clear_preserves_other_capabilities_and_fences_stale_work() {
 			[0x42; 32],
 		)),
 		Err(AuthorityError::Disconnected)
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		futures::executor::block_on(retain_allowance_key(
 			&pairing_host,
 			AllowanceResource::StatementStore,
@@ -390,7 +377,7 @@ fn product_clear_preserves_other_capabilities_and_fences_stale_work() {
 			first.secret.to_bytes().to_vec(),
 		)),
 		Err(AuthorityError::Disconnected)
-	));
+	);
 	assert_eq!(cache_sizes(&pairing_host), (1, 1, 1, 1));
 	assert_eq!(
 		platform.local_storage.lock().expect("local storage mutex poisoned").len(),
@@ -412,13 +399,9 @@ fn reset_session_state_clears_all_capabilities_without_peer_traffic() {
 	);
 	install_pairing_session(&host, session.clone());
 	let grant_revision = grant_revision(pairing_host.accounts());
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
+	let subtree = RootEntropy::new([0xAB; 16])
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
 	futures::executor::block_on(remember_auto_key(
 		&pairing_host,
 		&session,
@@ -474,13 +457,9 @@ fn identity_replacement_clears_all_stale_wallet_capabilities() {
 	install_pairing_session(&host, session.clone());
 	request_auto_signing(&host, "auto-replace");
 	let grant_revision = grant_revision(pairing_host.accounts());
-	let root =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap();
+	let subtree = RootEntropy::new([0xAB; 16])
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
+		.unwrap();
 	futures::executor::block_on(retain_allowance_key(
 		&pairing_host,
 		AllowanceResource::StatementStore,
@@ -516,7 +495,7 @@ fn identity_replacement_clears_all_stale_wallet_capabilities() {
 			.contains_key(&core_storage_test_key(CoreStorageKey::AutoSigningKeys))
 	);
 	assert!(
-		platform.local_storage.lock().expect("local storage mutex poisoned").is_empty(),
+		stored_besides_the_product_storage_owner(&platform).is_empty(),
 		"a replacement wallet must not leave the prior session's durable allowance secrets"
 	);
 	assert!(
@@ -587,8 +566,7 @@ fn a_pairing_test_host_keeps_a_submitted_preimage_and_serves_it_back() {
 	);
 	install_pairing_session(&host, session.clone());
 	let grant_revision = grant_revision(pairing_host.accounts());
-	let allowance =
-		crate::host_logic::product_account::derive_root_keypair_from_entropy(&[0x42; 32]).unwrap();
+	let allowance = RootEntropy::new([0x42; 32]).derive_root_keypair().unwrap();
 	futures::executor::block_on(retain_allowance_key(
 		&pairing_host,
 		AllowanceResource::Bulletin,
@@ -714,4 +692,19 @@ async fn register_vrf_key(
 
 fn cache_sizes(pairing_host: &PairingHost) -> (usize, usize, usize, usize) {
 	pairing_host.accounts().grants.capability_cache_sizes_for_tests()
+}
+
+/// What `platform` stores besides the owner of unscoped product storage
+/// values, which a pairing host records when it installs a session and keeps
+/// with product storage after the session ends.
+fn stored_besides_the_product_storage_owner(platform: &StubPlatform) -> Vec<String> {
+	let owner = core_storage_test_key(CoreStorageKey::UnscopedProductStorageOwner);
+	platform
+		.local_storage
+		.lock()
+		.expect("local storage mutex poisoned")
+		.keys()
+		.filter(|key| **key != owner)
+		.cloned()
+		.collect()
 }

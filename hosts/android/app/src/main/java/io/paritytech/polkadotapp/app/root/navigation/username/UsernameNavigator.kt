@@ -5,32 +5,28 @@ import io.paritytech.polkadotapp.app.root.navigation.BaseNavigator
 import io.paritytech.polkadotapp.app.root.navigation.LegalUrls
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.common.presentation.BrowserNavigator
-import io.paritytech.polkadotapp.common.utils.toPayloadBundle
-import io.paritytech.polkadotapp.feature_backup_api.presentation.BackupFoundPayload
 import io.paritytech.polkadotapp.feature_usernames_impl.presentation.UsernamesRouter
 import javax.inject.Inject
+import io.paritytech.polkadotapp.common.R as RCommon
 
 class UsernameNavigator @Inject constructor(
     navigationHolder: NavigationHolder,
     private val browserNavigator: BrowserNavigator
 ) : BaseNavigator(navigationHolder), UsernamesRouter {
-    override fun openMain() {
-        performNavigation(R.id.action_global_to_main_graph)
+    override fun openInstallationCheck() {
+        performNavigation(R.id.action_global_to_installationCheckFragment)
     }
 
-    override fun openBackupFound(payload: BackupFoundPayload) {
-        performNavigation(
-            actionId = R.id.action_claim_username_to_backupFoundBottomSheet,
-            args = payload.toPayloadBundle()
-        )
+    override fun openCreateWallet() {
+        performNavigation(R.id.action_claim_username_to_createWalletFragment)
+    }
+
+    override fun openWriteDownPhrase() {
+        performNavigation(R.id.action_claim_username_to_writeDownPhraseFragment)
     }
 
     override fun openRecoverOptions() {
         performNavigation(R.id.action_claim_username_to_recoverOptionsBottomSheet)
-    }
-
-    override fun openRecoverOptionsFromClaimUnavailable() {
-        performNavigation(R.id.action_claim_unavailable_to_recoverOptionsBottomSheet)
     }
 
     override fun openRegistrationQueue() {
@@ -63,5 +59,9 @@ class UsernameNavigator @Inject constructor(
 
     override fun openPrivacyPolicy() {
         browserNavigator.open(LegalUrls.PRIVACY_POLICY)
+    }
+
+    override fun openDownloadsPage() {
+        browserNavigator.open(RCommon.string.polkadot_downloads_address)
     }
 }

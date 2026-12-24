@@ -6,7 +6,7 @@ import StructuredConcurrency
 import SubstrateSdk
 @preconcurrency import SubstrateStorageQuery
 
-/// Reads the suffix straight from the chain under test, which has no cached TLD to take it from.
+/// Reads the suffix straight from the chain under test.
 struct ChainNetworkSuffixProvider: NetworkSuffixProviding, @unchecked Sendable {
     let chainId: ChainModel.Id
     let chainRegistry: ChainRegistryProtocol

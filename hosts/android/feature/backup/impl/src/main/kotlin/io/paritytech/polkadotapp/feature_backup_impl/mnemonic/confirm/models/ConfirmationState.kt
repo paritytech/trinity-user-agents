@@ -9,4 +9,13 @@ import kotlinx.collections.immutable.persistentListOf
 data class ConfirmationState(
     val addedWords: ImmutableList<Word> = persistentListOf(),
     val allWords: ImmutableList<Word> = persistentListOf()
-)
+) {
+    val placedCount: Int
+        get() = addedWords.size
+
+    val totalCount: Int
+        get() = allWords.size
+
+    val isComplete: Boolean
+        get() = placedCount == totalCount
+}

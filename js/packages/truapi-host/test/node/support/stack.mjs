@@ -3,12 +3,14 @@ import { readFileSync } from "node:fs";
 const stacks = new URL("../../../../../../stacks/", import.meta.url);
 
 /**
- * The stack `name` as a host build bundles it: the link and signed copy in
- * the repository's `stacks/`.
+ * The stack a host build bundles under `stacks/<build>.build.json`: that
+ * config and the signed copy it names, in the repository's `stacks/`.
  */
-export function bundledStack(name) {
+export function bundledStack(build) {
+  const config = readFileSync(new URL(`${build}.build.json`, stacks));
+  const { name } = JSON.parse(config.toString("utf8"));
   return {
-    pointer: readFileSync(new URL(`${name}.link`, stacks), "utf8").trim(),
+    config: new Uint8Array(config),
     descriptor: new Uint8Array(readFileSync(new URL(`${name}.json`, stacks))),
   };
 }

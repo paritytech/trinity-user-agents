@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.usecase
 
 import com.google.gson.Gson
+import io.mockk.coEvery
+import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
@@ -10,8 +12,14 @@ import io.paritytech.polkadotapp.feature_products_impl.data.manifest.ManifestPar
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocketCard
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocketCards
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.RealProductScriptResolver
 import io.paritytech.polkadotapp.test_shared.whenever
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,6 +123,28 @@ class RealResolveProductUseCaseTest {
     }
 
     @Test
+    fun `reloading a worker during a lookup reads the saved script URL`() = runTest {
+        val old = "https://worker.test/old.js"
+        val updated = "https://worker.test/updated.js"
+        val finish = CompletableDeferred<Unit>()
+        val repository = mockk<ProductRepository> {
+            coEvery { getUserWorkerUrl(productId) } returnsMany listOf(old, updated)
+            coEvery { upsertResolvedProduct(any()) } coAnswers { finish.await() }
+        }
+        whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(null))
+        val resolver = RealResolveProductUseCase(dotNsResolver, manifestParser, repository, debugPocketCards)
+        val scripts = RealProductScriptResolver(resolver)
+
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { scripts.resolveWorker(productId).getOrThrow() }
+        val invalidation = launch(start = CoroutineStart.UNDISPATCHED) { resolver.invalidate(productId) }
+        finish.complete(Unit)
+        invalidation.join()
+
+        assertEquals(old, pending.await().scriptUrl)
+        assertEquals(updated, scripts.resolveWorker(productId).getOrThrow().scriptUrl)
+    }
+
+    @Test
     fun `a successful resolution is served from cache`() = runBlocking<Unit> {
         whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(null))
         val useCase = useCase()
@@ -140,7 +170,7 @@ class RealResolveProductUseCaseTest {
      */
     @Test
     fun `a debug worker carries the card the debug menu names`() = runBlocking {
-        debugCard = DebugPocketCard(PocketCardId("loyalty"), "Loyalty", DEV_FACE, faceShown = true)
+        debugCard = DebugPocketCard(PocketCardId("loyalty"), "Loyalty", DEV_FACE, startsCovered = false)
         whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(null))
         whenever(productRepository.getUserWorkerUrl(productId)).thenReturn(DEV_WORKER)
 
@@ -167,7 +197,7 @@ class RealResolveProductUseCaseTest {
     /** A published worker is the product's own word; a local override must not quietly beat it. */
     @Test
     fun `a published worker still wins over the debug one`() = runBlocking {
-        debugCard = DebugPocketCard(PocketCardId("loyalty"), "Loyalty", DEV_FACE, faceShown = true)
+        debugCard = DebugPocketCard(PocketCardId("loyalty"), "Loyalty", DEV_FACE, startsCovered = false)
         whenever(dotNsResolver.getMetadataEntry(base, "manifest")).thenReturn(Result.success(rootJson()))
         whenever(dotNsResolver.getMetadataEntry("app.$base", "executable")).thenReturn(Result.success(appJson()))
         whenever(dotNsResolver.getMetadataEntry("widget.$base", "executable")).thenReturn(Result.success(null))

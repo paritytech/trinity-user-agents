@@ -23,6 +23,22 @@
                </EnvironmentBuildable>
             </ActionContent>
          </ExecutionAction>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Generate stack xcconfig"
+               scriptText = "&quot;${SRCROOT}/Runscripts/generate_stack_xcconfig.sh&quot;&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "A5EDAAD42E93ECAF005DDA62"
+                     BuildableName = "polkadot-app.app"
+                     BlueprintName = "polkadot-app"
+                     ReferencedContainer = "container:polkadot-app.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
       </PreActions>
       <BuildActionEntries>
          <BuildActionEntry

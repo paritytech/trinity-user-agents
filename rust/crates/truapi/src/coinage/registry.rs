@@ -9,12 +9,13 @@
 use std::sync::Arc;
 
 use alloy_sol_types::SolCall;
+use futures::stream::BoxStream;
 use subxt::utils::H256;
 
 use super::{
 	CoinSecret, ledger,
 	namespace::datastore_key,
-	plugins::{PersonhoodSource, RegistryWriter, Seed},
+	plugins::{PersonhoodSource, RegistryWriter, Seed, strongest_membership},
 	reconstruction::InstallationRegistry,
 };
 use crate::{
@@ -22,7 +23,7 @@ use crate::{
 	chain_runtime::ChainRuntime,
 	evm_contract::EvmContractCaller,
 	host_internal::extrinsic::Sr25519Signer,
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
 	runtime::statement_allowance::{self, ChainClient, pgas, rpc::RpcClient},
 	store::Db,
 };
@@ -92,8 +93,6 @@ pub struct ContractRegistryWriter {
 	pub extrinsics: Arc<ExtrinsicService>,
 	/// Asset Hub's genesis.
 	pub asset_hub_genesis: H256,
-	/// The People chain's genesis, where the person's ring lives.
-	pub people_genesis: H256,
 	/// The contract's address.
 	pub contract: [u8; 20],
 	/// The person whose ring proof claims the PGAS.
@@ -121,20 +120,16 @@ impl ContractRegistryWriter {
 		if pgas::holds_a_full_claim(asset_hub.rpc(), &asset_hub_metadata, &account).await.map_err(failed)? {
 			return Ok(());
 		}
-		let (signer, ring, _) = self.personhood.person().await.ok_or("the person's ring is not available")?;
-		let people = self.client("coinage registry ring", self.people_genesis).await?;
-		let people_metadata = statement_allowance::fetch_metadata(people.rpc()).await.map_err(failed)?;
+		let prover = self.personhood.prover().await.ok_or("the person's keys are not available")?;
+		let membership = strongest_membership(&prover).await.ok_or("the person's ring is not available")?;
 		let network_suffix = statement_allowance::slot::read_network_suffix(asset_hub.rpc()).await.map_err(failed)?;
 		pgas::claim_pgas(pgas::PgasClaim {
 			asset_hub_rpc: asset_hub.rpc(),
 			asset_hub_metadata: &asset_hub_metadata,
 			asset_hub_target: asset_hub.extrinsic_target(&self.extrinsics),
-			people_rpc: people.rpc(),
-			people_metadata: &people_metadata,
-			signer: signer.as_ref(),
 			network_suffix: &network_suffix,
 			target: &account,
-			ring: &ring,
+			membership: &membership,
 		})
 		.await
 		.map_err(failed)?;
@@ -159,17 +154,31 @@ impl InstallationRegistry for NoRegistry {
 }
 
 /// The installation the coinage layer minted, handed to the rest of the core
-/// (G3 invariant 3).
-pub struct StoredInstallation(pub Db);
+/// (G3 invariant 3). Whether it is the user's active one stays the host's to
+/// say.
+pub struct StoredInstallation {
+	/// The store the layer minted the installation in.
+	pub store: Db,
+	/// The host's own provider.
+	pub host: Arc<dyn InstallationProvider>,
+}
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for StoredInstallation {
+impl InstallationProvider for StoredInstallation {
 	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
-		let current = self.0.read(ledger::current_installation).await;
+		let current = self.store.read(ledger::current_installation).await;
 		let failure = |reason: String| GenericError { reason };
 		current
 			.map_err(|error| failure(format!("the coinage store failed: {error}")))?
 			.ok_or_else(|| failure("the coinage layer has not minted its installation yet".into()))
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		self.host.current_status()
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		self.host.active_installation_status()
 	}
 }
 

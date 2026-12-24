@@ -133,7 +133,7 @@ pub enum ResponderExit {
 	SubscriptionEnded,
 }
 
-/// Why [`crate::SigningHostRuntime::resume_pairing`] stopped serving.
+/// Why [`crate::HostRuntime::resume_pairing`] stopped serving.
 ///
 /// Either way the peer is still paired.
 #[derive(Debug, derive_more::Display, derive_more::Error)]
@@ -343,14 +343,14 @@ impl SsoResponderService {
 		services: Arc<RuntimeServices>,
 		wallet: Arc<WalletAccountHolder>,
 		consent: Arc<ProductConsent>,
-	) -> Arc<Self> {
-		Arc::new(Self {
+	) -> Self {
+		Self {
 			services,
 			wallet,
 			consent,
 			replay_locks: SsoReplayLocks::default(),
 			unpublished_answers: UnpublishedAnswers::default(),
-		})
+		}
 	}
 
 	fn account_holder_service(&self, session: AuthoritySession) -> SsoAccountHolderService {
@@ -394,8 +394,7 @@ impl SsoResponderService {
 	) -> Result<EstablishedPairing, String> {
 		let peer = PairedSsoPeer::from_deeplink(deeplink).map_err(|err| err.to_string())?;
 		let wallet_session = self.wallet_session()?;
-		let device_enc_secret =
-			X25519PrivateKey::from(self.services.device_encryption_secret().await?);
+		let device_enc_secret = X25519PrivateKey::from(self.wallet.encryption_secret().await?);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
 		let (session, statement) = self
 			.wallet
@@ -741,7 +740,8 @@ fn log_request_received(incoming: &IncomingSsoRequest) {
 	}
 }
 
-/// Serve one inbound request statement exactly once across redeliveries.
+/// Serve one inbound request statement once across redeliveries, except an
+/// Honour status read, which is served on every delivery.
 ///
 /// Fails without acking once `service`'s wallet activation is replaced, which
 /// leaves the request to the loop serving the new activation.
@@ -755,6 +755,14 @@ async fn serve_statement(
 	service.require_current_session().map_err(|error| error.to_string())?;
 	let services = &responder.services;
 	let request_id = incoming.request_id.clone();
+	// A paired host polls Honour statuses, and serving a read again changes
+	// nothing, so reads stay out of the replay ledger, which holds at most 1024
+	// requests for up to 7 days.
+	if is_status_read(&incoming) {
+		let ack = SsoResponseCode::Success;
+		acknowledge_request(services, session, request_id, ack, "sso-responder ack").await?;
+		return serve_request(services, service, session, incoming, &mut Vec::new()).await;
+	}
 	let request =
 		ReplayRequest { id: &request_id, expires_at_unix_secs: incoming.expires_at_unix_secs };
 	let duplicate_exit = duplicate_request_exit(&incoming);
@@ -782,6 +790,13 @@ async fn serve_statement(
 			duplicate_exit
 		},
 		ReplayExecution::Executed(exit) => exit,
+	})
+}
+
+/// Whether every message of `incoming` reads an Honour status.
+fn is_status_read(incoming: &IncomingSsoRequest) -> bool {
+	incoming.messages.iter().all(|message| {
+		matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::HonourStatusRequest(_)))
 	})
 }
 
@@ -945,8 +960,9 @@ async fn publish(
 	.await
 }
 
-/// Run `submit`, and again after a pause while the People chain is
-/// unreachable, as long as `resend` allows. Any answer from the store is final.
+/// Run `submit`, and again after a pause while the People chain is unreachable
+/// or the light provider cannot verify capacity, as long as `resend` allows.
+/// Admission rejections are final; unverified capacity has not been broadcast.
 /// Resending is safe: the store answers `known` for a statement it holds.
 async fn resend_while_unreachable<SubmitFn, SubmitFuture>(
 	label: &'static str,

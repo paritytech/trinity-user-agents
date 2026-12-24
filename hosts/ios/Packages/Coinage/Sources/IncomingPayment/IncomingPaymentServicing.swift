@@ -27,4 +27,7 @@ public protocol IncomingPaymentServicing: Sendable {
     /// mirroring
     /// `ExternalPaymentServicing`.
     func setup(with denomination: DenominationBreakdownContext)
+
+    /// Records stay active, so the next `setup` claims again.
+    func throttle()
 }

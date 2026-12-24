@@ -152,7 +152,7 @@ async fn run(
 	let entropy = deps.seed.entropy().ok_or(ReconstructError::Unavailable)?;
 	if let Some(records) = deps.registry.records().await {
 		let (datastore, _) = super::namespace::datastore_key(&entropy).map_err(|_| ReconstructError::Unavailable)?;
-		let key = RegistryKey::of(&datastore).ok_or(ReconstructError::Unavailable)?;
+		let key = RegistryKey::of(&datastore);
 		let learned: Vec<InstallationId> = records.iter().filter_map(|record| key.open(record)).collect();
 		deps.store.write(move |tx| ledger::add_installations(tx, &learned)).await?;
 	}

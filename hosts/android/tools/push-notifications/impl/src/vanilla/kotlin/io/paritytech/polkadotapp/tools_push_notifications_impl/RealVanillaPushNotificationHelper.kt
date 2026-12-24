@@ -5,10 +5,13 @@ import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushNotificationsHelper
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushRule
 import io.paritytech.polkadotapp.tools_push_notifications_api.SubscriptionSnapshot
+import io.paritytech.polkadotapp.tools_push_notifications_impl.data.PushNotificationSender
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 
-class RealVanillaPushNotificationHelper @Inject constructor() : PushNotificationsHelper {
+class RealVanillaPushNotificationHelper @Inject constructor(
+    private val pushNotificationSender: PushNotificationSender
+) : PushNotificationsHelper {
     override fun subscribeTokenChanges(): Flow<String?> {
         return flowOf { null }
     }
@@ -23,7 +26,13 @@ class RealVanillaPushNotificationHelper @Inject constructor() : PushNotification
         pushId: ByteArray,
         encryptedMessage: ByteArray,
         isVoIP: Boolean
-    ): Result<Unit> = failure()
+    ): Result<Unit> = pushNotificationSender.send(
+        platformToken = platformToken,
+        operatingSystem = operatingSystem,
+        pushId = pushId,
+        encryptedMessage = encryptedMessage,
+        isVoIP = isVoIP
+    )
 
     override suspend fun registerSubscription(token: String): Result<SubscriptionSnapshot> = failure()
 

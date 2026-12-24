@@ -1,6 +1,6 @@
 # Tab Bar Container
 
-The bottom tab bar is SwiftUI inside a thin UIKit shell. SwiftUI draws the bar row, the center control, the center panel and the shelf. UIKit keeps the three jobs that need a `UIViewControllerTransitionCoordinator` or a `UIView` hit test: the fold, the passthrough hit testing, and the resting bottom clearance that content is inset by.
+The bottom tab bar is SwiftUI inside a thin UIKit shell. SwiftUI draws the bar row, the center control, the center panel and the shelf. UIKit keeps the three jobs that need a `UIViewControllerTransitionCoordinator` or a `UIView` hit test: the fold, the passthrough hit testing, and the Clearance that content is inset by.
 
 `MainTabBarViewController` is a plain `UIViewController`. It mounts one child at a time, owns the top status strip, and writes the bottom insets on the tab and content controllers.
 
@@ -21,7 +21,7 @@ MainTabBarViewController            container, status strip, widget and inset la
     ├── dimHost                     UIHostingController<TabBarDimView>, full-screen scrim below the surface
     ├── TabBarFoldController        visibility state, auto-hide, hide progress via DockletMotion,
     │                               CADisplayLink; sole writer of the surface transform
-    └── TabBarChromePassthroughView full-bleed, hit tests only the grab zone and the outside-tap area
+    └── TabBarChromePassthroughView full-bleed, hit tests only the outside-tap area while a panel is open, and the Grab zone while a tip is up
         ├── TabBarChromeSurfaceView fold transform target, bar layout
         │   └── TabBarBarHostView   accepts touches in the bar row and the open panel's rise
         │       └── UIHostingController<TabBarBarView>
@@ -40,14 +40,14 @@ MainTabBarViewController            container, status strip, widget and inset la
 | Tab-vs-SPA selection | `polkadot-app/Modules/MainTabBar/Container/TabBarContentSelection.swift` |
 | `hidesBottomBarWhenPushed` resolution | `polkadot-app/Modules/MainTabBar/Container/TabBarHiddenPolicy.swift` |
 | Re-tap behaviour | `polkadot-app/Modules/MainTabBar/Container/TabBarReselectionPolicy.swift` |
-| Scroll-to-top target search | `polkadot-app/Modules/MainTabBar/Container/TabBarScrollToTopLocator.swift` |
+| Main scroll view search (scroll-to-top, bottom pin) | `polkadot-app/Modules/MainTabBar/MainTabBarViewController.swift` (`UIView.mainScrollView`) |
 | Bottom chrome: bar, panels, fold, clearance | `polkadot-app/Modules/MainTabBar/Chrome/TabBarBottomChromeController.swift` |
 | Chrome apply input | `polkadot-app/Modules/MainTabBar/Chrome/TabBarChromeContext.swift` |
 | Passthrough hit testing | `polkadot-app/Modules/MainTabBar/Chrome/TabBarChromePassthroughView.swift` |
 | Edge glow band, boost and shimmer | `polkadot-app/Modules/MainTabBar/Chrome/TabBarEdgeGlowView.swift` |
 | Fold transform target, bar width | `polkadot-app/Modules/MainTabBar/Chrome/TabBarChromeSurfaceView.swift` |
 | Fold state machine | `polkadot-app/Modules/MainTabBar/Chrome/TabBarFoldController.swift` |
-| Fold state resolution | `polkadot-app/Modules/MainTabBar/Chrome/TabBarVisibilityPolicy.swift` |
+| Fold state resolution | `polkadot-app/Modules/MainTabBar/Chrome/TabBarVisibilityState.swift` |
 | Docklet motion core: hide progress, settle (spring or Reduce Motion fade), release velocity, content fade target | `polkadot-app/Modules/MainTabBar/Chrome/DockletMotion.swift`, `DockletSpring.swift`, `DockletReducedFade.swift`, `DockletDragSamples.swift` (pure value types) |
 | Path: pose, hold, aim, direction lock, Edge glow and Grab zone rects | `polkadot-app/Modules/MainTabBar/Chrome/DockletPath.swift`, `DockletDrawbridge*.swift`, `DockletHeldPose.swift`, `DockletAim.swift`, `DockletDirectionLock.swift`, `DockletGeometry.swift` (pure value types) |
 | Auto-hide and session peek | `polkadot-app/Modules/MainTabBar/Chrome/DockletAutoHide.swift`, `DockletTouchObserver.swift`, `DockletPeek.swift` |
@@ -68,6 +68,7 @@ MainTabBarViewController            container, status strip, widget and inset la
 | Tip step (anchor, `onShow`), anchors, popover body | `polkadot-app/Modules/MainTabBar/Tips/TabBarTipStep.swift`, `TabBarTipAnchor.swift`, `TabBarTipViewStyle.swift` |
 | First eligible tip step | `polkadot-app/Modules/MainTabBar/Tips/TabBarTipOrderedSequence.swift`, `TabBarTipSequenceProtocol.swift` |
 | Floating widgets | `polkadot-app/Modules/MainTabBar/TabBarWidgetController.swift`, `MainTabBarFloatingWidgetStackView.swift` |
+| Hosted SwiftUI screen safe area (moves with Clearance) | `Packages/PolkadotUI/Sources/Helpers/SafeAreaFollowingHostingController.swift` |
 | Bar, center control, shelf container | `Packages/PolkadotUI/Sources/Components/DSTabBarShell/DSTabBarContainer.swift`, `DSTabBarCenterControl.swift` |
 | Centre glyph, grabber, rim | `Packages/PolkadotUI/Sources/Components/DSTabBarShell/DSTabBarCenterGlyph.swift` |
 | Content fade (icons and labels opacity, read by leaf views) | `Packages/PolkadotUI/Sources/Components/DSTabBarShell/DSTabBarContentFade.swift` |
@@ -229,11 +230,11 @@ The rise is the taller of two values:
 
 The rise is set when the panel state commits and is not animated. The live region is set as soon as the bar is installed. The SwiftUI springs animate what is drawn inside it.
 
-`TabBarChromePassthroughView` claims only the Grab zone and, while a panel is open, the dismiss area. Every other touch goes to the content behind the chrome.
+The Grab zone is a 10 pt strip on the Path's edge, as tall as the Edge glow and narrower than it. It is only a rect, and no view claims it in hit testing, with one exception: while a tip is up, the chrome root claims it, so a drag from it passes the tip's popover (`tipGrabZone`). `TabBarChromePassthroughView` claims only the outside-tap area, and only while a panel is open. Every other touch goes to the content behind the chrome. Without a tip up, that includes touches in the Grab zone: a tap or a long press there reaches the content, and the bar stays tucked. With a tip up, a tap there does nothing and the tip stays up.
 
 The fold pan recognizer starts on any part of the bar row, the center button and the center hole included, for a drag that the Path accepts as sideways. It does not start while the bar is `hidden` or a panel is open. It refuses touches in the Grab zone.
 
-A second pan takes only touches in the Grab zone, in any direction. The two pans never share a touch.
+The grab pan (`grabPanRecognizer`, owned by `TabBarBottomChromeController`) sits on the tab container's view, which is the chrome view's superview and an ancestor of the tab content. The chrome attaches it in its layout pass. It accepts only touches that begin in the Grab zone, in any direction, and it cancels the content's touch when it begins. UIKit cannot re-deliver a touch. The content therefore gets the touch first, and the grab pan takes it over once the finger moves. Inside the Grab zone, list scrolling, a Product's web view scrolling and the system back swipe wait for the grab pan to fail. Screen-edge pans are left out of that rule, because the Wallet stack's left-edge back swipe already makes every other pan wait for it. A modally presented screen is outside the tab container's view, so a drag at its right edge does not move the bar. The two pans never share a touch. A Product's web view feeds touches to its page through recognizers that are not pans, so the wait rule does not stop them. When the grab pan begins, the chrome therefore cancels every gesture recognizer on the views under the drag's start point. The page then gets a touch start, a few touch moves and a touch cancel, and does not scroll while the Docklet is dragged.
 
 ## Fold
 
@@ -243,19 +244,19 @@ The three states are `shown`, `tucked` and `hidden`. The bar's position between 
 
 - **Shown.** The bar sits at the bottom of the screen.
 - **Tucked.** On the Drawbridge, the bar turns a quarter and slides out to the right, and the Edge glow stays on the right edge (`DockletDrawbridge`).
-- **Hidden.** The bar slides fully off the leading edge. There is no Edge glow and no grab zone, so tab navigation is not available on that screen. The only conformer to `TabBarChromeVisibilityCustomizing` in the app is `ChatViewController`.
+- **Hidden.** The bar slides fully off the leading edge. There is no Edge glow and no grab zone, so tab navigation is not available on that screen. No type conforms to `TabBarChromeVisibilityCustomizing` yet, so no screen sets Hidden.
 
-`TabBarVisibilityPolicy.state(derived:override:)` resolves the state in this order:
+`TabBarVisibilityState.init(derived:override:)` resolves the state in this order:
 
 1. A derived `hidden` (chat) wins over everything.
 2. A user override (`tucked` or `shown`) wins.
 3. Otherwise the derived state applies.
 
-A tab root follows the same order and can be tucked by a user override. Tab-root bottom clearance does not change when the bar tucks, and it does not follow the motion.
+A tab root follows the same order and can be tucked by a user override. Its Clearance follows the state, so a tucked tab root takes none, and the floating widgets above it move down with the Docklet.
 
 The derived state comes from `TabBarHiddenPolicy.deriveFoldState(in:showing:)`. It is `hidden` when the target opts out. It is `tucked` when any controller above the root, up to the target, sets `hidesBottomBarWhenPushed`. The root is excluded, so a tab root that sets the flag does not tuck. A mounted product also derives `tucked`. The grab zone can bring the bar back over it.
 
-A screen that conforms to `TabBarRootStandIn` counts as a tab root (`TabBarHiddenPolicy.isTabRoot`), wherever it sits in the stack. It keeps the root's clearance and ignores a tap on the selected tab. The only conformer is `PocketCardScreenViewController`, an open Pocket card pushed over the Wallet.
+A pushed screen without the flag derives no state, so the Docklet stays Shown on it and the screen takes Clearance. `ExpandedPocketCardViewController` is one such screen: `PocketNavigation` pushes it onto the Wallet's stack without setting the flag.
 
 `TabBarFoldController` holds one user override, not one per screen: `none`, `shown` or `tucked`. A user tuck or restore sets it, and so does an auto-hide tuck. The value lives in memory, so a relaunch starts with the bar shown. The fold controller ignores override requests while the bar is `hidden`.
 
@@ -263,7 +264,7 @@ A screen that conforms to `TabBarRootStandIn` counts as a tab root (`TabBarHidde
 
 **Tucked and hidden.** Moving between `tucked` and `hidden` writes the end pose without animation, because the bar is off screen at both ends.
 
-**Interactive pops.** The fold follows the transition. When it ends, the chrome commits the incoming screen's state, or rebuilds the staying screen's state if the pop was cancelled.
+**Navigation transitions.** Every animated push or pop with a transition coordinator moves the fold on the push curve, interactive or not. The host sets the incoming screen's state inside the coordinator's alongside animation, and the navigation controller's did-show callback commits it through `applyChrome(_:)`. A cancelled interactive pop applies the staying screen's rebuilt chrome in the interaction-changed callback. A transition without a coordinator, or an unanimated one, calls `applyChrome(_:)` directly. Tab switches, drags, taps and Auto-hide keep the display-link spring. See [ADR 0001](../../../docs/adr/0001-docklet-motion-display-link.md#navigation-transitions).
 
 **Drag.** A horizontal pan that starts on the bar follows the finger live. The Path decides which pans it accepts (`acceptsPan`). A touch catches a moving bar where it is. A release that changes the rest records the user override.
 
@@ -275,20 +276,22 @@ A screen that conforms to `TabBarRootStandIn` counts as a tab root (`TabBarHidde
 
 **Animation.** A release starts a spring (`DockletSpring`) with the release velocity, driven by a `CADisplayLink`. `TabBarFoldController` is the only writer of the chrome surface transform.
 
-**Auto-hide.** A shown bar tucks itself without a drag, in two cases:
+**Auto-hide.** Off until the user turns on Auto-hide docklet in Settings. With auto-hide on, a shown bar tucks itself without a drag, in two cases:
 
 - Any touch that begins outside the Docklet tucks it at once: a tap, the start of a scroll or swipe, or a long press. The touch still reaches the screen beneath it.
 - Otherwise it tucks 3 s after the last touch or hardware key press.
 
-The Docklet is the bar, the open panel and the Grab zone. A touch counts as the bar only when it hit-tests into the bar host's views. The host's frame is sized for the centre panel and covers most of the screen, so its frame is never the test. The Edge glow strip does not count while the bar is shown. A tap that closes an open panel or a tip does not tuck the bar, because both are blockers. A touch on the Docklet restarts the 3 s countdown and cancels a pending outside-touch tuck. Further outside touches do not restart that tuck. The tuck is stored as the user override.
+The Docklet is the bar and the open panel. A touch in the Grab zone is not a touch on the Docklet. A touch counts as the bar only when it hit-tests into the bar host's views. The host's frame is sized for the centre panel and covers most of the screen, so its frame is never the test. The Edge glow strip does not count while the bar is shown. A tap that closes an open panel or a tip does not tuck the bar, because both are blockers. A touch on the Docklet restarts the 3 s countdown and cancels a pending outside-touch tuck. Further outside touches do not restart that tuck. The tuck is stored as the user override.
 
-Blockers hold the tuck: an open panel, the keyboard, a drag or settle in progress, a bar that is not shown, any TipKit tip on screen, R1 or Docklet (`tipShown`), and VoiceOver (`voiceOver`). While a blocker holds, an outside touch starts no tuck. Clearing the last blocker restarts the 3 s countdown from that moment.
+Blockers hold the tuck: an open panel, the keyboard, a drag or settle in progress, a bar that is not shown, any TipKit tip on screen, R1 or Docklet (`tipShown`), VoiceOver (`voiceOver`), and the always-shown setting (`alwaysShown`). While a blocker holds, an outside touch starts no tuck. Clearing the last blocker restarts the 3 s countdown from that moment.
 
 `DockletAutoHide` is the pure policy, and `DockletTouchObserver` feeds it the touches.
 
 **Quiet hide.** The auto-hide tuck settles on a softer spring, with no haptic. The content inside the glass stays visible.
 
-**Peek.** The first tuck that lands in a launch, user or auto-hide, starts a peek. 700 ms later the hide progress goes from 1 to 0.86 and back to 1 over 400 ms, out and back on a cosine. The peek follows the same pose path as a pull, so the bar's top end shows about 15 to 20 pt past the edge. It plays once per launch. A touch on the Docklet, a drag, or a restore cancels it. It is off under Reduce Motion.
+**Keyboard tuck.** A rising keyboard tucks a shown bar on the quiet settle, with no tip (`TabBarFoldController.setKeyboardUp(_:tucksShownBar:)`). An open panel, a drag or VoiceOver prevents it. While the keyboard is up, a tucked bar has no Edge glow or Grab zone.
+
+**Peek.** The first tuck that lands in a launch, user or auto-hide, starts a peek. A keyboard tuck does not start one. 700 ms later the hide progress goes from 1 to 0.86 and back to 1 over 400 ms, out and back on a cosine. The peek follows the same pose path as a pull, so the bar's top end shows about 15 to 20 pt past the edge. It plays once per launch. A drag from the Grab zone or a restore cancels it. It is off under Reduce Motion. A Tucked bar at rest takes no touches, Peek included, so a tap on the end that shows during the Peek reaches the content under it. A bar under a finger or in a settle takes touches.
 
 ### Adding a Path
 
@@ -309,13 +312,17 @@ Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, an
 
 **Trigger.** A landed tuck shows the tip for its `DockletTuckKind`, user or auto-hide. The chrome clears the tip when the bar leaves `tucked` and when any pan begins.
 
-**Presentation.** The popover points at the Edge glow from the Path's edge. The Grab zone still takes touches while the tip is up, so a tap elsewhere does not close a Docklet tip.
+**Presentation.** The popover points at the Edge glow from the Path's edge. While a Docklet tip is up:
+
+- A touch on the content outside the tip closes the tip and goes no further.
+- A tap in the Grab zone does nothing, and the tip stays up.
+- A drag from the Grab zone brings the Docklet back at once, and the tip closes when the drag begins.
 
 **Tap.** A tap on the body of the tip closes it with `.tipClosed`, as on an R1 tip, so it does not return. The bar stays tucked. The Docklet tips have no close button.
 
 **Return clears the tip.** Any return of the bar from `tucked` closes a Docklet tip: a drag from the Grab zone, a VoiceOver activation, opening the Scan panel from a screen (`openPanelShowingDocklet`), or a screen whose state is not `tucked`.
 
-**Outside tap.** An outside tap closes an R1 tip for good. A Docklet tip ignores it (see Presentation). Every tip stays a popover on compact width.
+**Outside tap.** An outside tap closes the tip on screen, as described in Presentation. An R1 tip closes for good. A Docklet tip is shown once per device, so it does not return. Every tip stays a popover on compact width.
 
 **Other closes.** A slot tap or a center panel opening invalidates the tip on screen (`retireForUserInteraction`). A panel opening or leaving the screen closes the popover without invalidating it. Such a tip stays eligible.
 
@@ -331,26 +338,45 @@ The R1 tips keep their style: a tap on the body closes the tip, and there is no 
 
 ## Clearance and Safe Area
 
-Two bottom insets stack, and they go on different controllers so they compose.
+Clearance is the space at the bottom of a native screen that a Shown Docklet covers. The Docklet publishes it through the bottom safe area, so screens lay out on it. Two bottom insets stack, and they go on different controllers so they compose.
 
 | Inset | Applied to |
 |---|---|
 | Bar clearance | the tab's `UINavigationController`, or the tab controller itself when there is none |
 | Widget height | the top screen's controller, or added to the tab controller when there is no navigation controller |
 
-The two change at different rates. The navigation controller is stable for the tab's lifetime, and the widget height follows the top screen. `updateContentSafeAreaInset()` zeroes the controller it inset last before it writes the new one.
+The two change at different rates. The navigation controller is stable for the tab's lifetime, and the widget height follows the top screen. `TabBarWidgetController.updateContentSafeAreaInset(barClearance:fittingWidth:)` zeroes the widget inset on the screen it inset last, unless that screen is the one on screen. It then writes both insets.
 
-- `restingBarHeight` is the bar's resting height on a tab root (`DSTabBarStyle.restingHeight`). Elsewhere it is the raw bottom safe area.
-- `restingBottomClearance` is `restingBarHeight` minus the bottom safe area, floored at zero.
-- Clearance is contributed only on a tab root, or on a screen that stands in for one. A pushed screen that does not set `hidesBottomBarWhenPushed` reserves no space. The bar floats over its bottom content and takes touches in its capsule. Such a screen should either set the flag or keep interactive content clear of the bottom.
-- The shelf and the center panel overlay content. They do not change clearance.
+**State-based rule.** The Clearance depends on the state the Docklet resolves to, not on the kind of screen.
+
+- `TabBarVisibilityState.bottomClearance(bottomSafeAreaInset:)`: resting height minus the bottom safe area when Shown, 0 when Tucked or Hidden. `TabBarBottomChromeController.bottomClearance(for:)` applies it to the state a context resolves to; plus the bottom safe area, it sets the widgets' bottom offset.
+- The Clearance goes on the tab's navigation controller. A tucked tab root, an open chat and a mounted product take none. The shelf and the center panel overlay content and leave it unchanged.
+- Navigation lays out for the incoming screen alongside its transition, interactive pops and their cancellation included.
+- A state committed in place (drag release, auto-hide, `openPanelShowingDocklet`) fires `onDockletStateCommitted`; `apply(_:)` does not. `MainTabBarViewController.applyDockletStateCommitted()` then animates the widgets and the Clearance with `DSTabBarStyle.animateCenterChange(in:_:)`, snapping under Reduce Motion. A main scroll view within the moved distance of its bottom keeps that distance, so its last rows follow the Docklet.
 - `TabBarChromeSurfaceView` reads both safe-area insets from its superview, not from itself. The fold transforms the surface, and a transformed view's own insets change with the transform.
 
-**Recalculation.** Three events recompute the insets from `container.selectedController`: the container's safe area changes, the chrome's safe area changes, and a tab mounts. Re-deriving from the selected controller stops a late `didShow` from a background tab pinning insets to a screen that is not on screen.
+**Recalculation.** Three events recompute the insets from `container.selectedController`:
 
-**Fold inputs.** `isTabRoot`, the derived state and the screen change only through `applyChrome(_:animatingAlongside:)`. The inset path reads them but never writes them.
+- The container's safe area changes (`MainTabBarViewController.viewSafeAreaInsetsDidChange()`).
+- The chrome's safe area changes (`TabBarBottomChromeController.onBottomClearanceInvalidated`).
+- A tab mounts (`TabBarContainer.onContentInsetInvalidated`).
+
+Navigation and tab switches (`applyChrome(_:)`), the in-place commit, and widget attach and detach also run the same layout. Re-deriving from the selected controller stops a late `didShow` from a background tab pinning insets to a screen that is not on screen.
+
+**Fold inputs.** The derived state and the screen change only through `TabBarBottomChromeController.apply(_:)`, which `applyChrome(_:)` calls. The inset path reads them but never writes them. `resolvedState(for:)` reads the user override and does not change it.
 
 **No window.** `updateWidgetLayout` returns while the view has no window, so a `.fullScreen` presentation elsewhere does not produce bad insets. The last applied insets hold until the view reattaches.
+
+### Hosted SwiftUI screens
+
+A `UIHostingController` hands SwiftUI a new safe area without animation, so a SwiftUI screen jumps to a new Clearance in one frame. `SafeAreaFollowingHostingController<Content>` moves it on the Docklet's ease instead.
+
+- It sets `safeAreaRegions = .keyboard`, and its root, `SafeAreaFollowingRoot`, applies `.ignoresSafeArea(.container)` (needed on iOS 18) and hands `view.safeAreaInsets` back through `.safeAreaPadding`.
+- `applySafeAreaInsets()` writes the insets on every change. A subclass picks how through `bottomSafeAreaChange`: `animated` (default, on `DSTabBarStyle.centerEaseOut` when only the bottom changed, on screen, Reduce Motion off), `immediate`, or `held` (keeps the bottom inset until the subclass calls `applySafeAreaInsets()`).
+- `viewIsAppearing` writes the insets without animation, so the first frame never lays out on zero insets.
+- `WalletMainViewController` holds while the Collectibles peek is pressed or lifted, so the book lifts from where it was touched. It is `immediate` while a Pocket item is open, so the item flies back to the frame the Pocket reports. On iOS 18.6 the hold does not take on a tap.
+
+Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Settings theme screen, inside the tab container only in builds without `FEATURE_PRODUCTS`). Scroll-only, modal and window-root screens use a plain `UIHostingController`. A SwiftUI `ScrollView` takes the inset on SwiftUI's own animation, so the bottom pin leaves it alone.
 
 ## Top Status Strip
 
@@ -368,11 +394,11 @@ A Presented product covers the container, so it draws its own strip with the sam
 
 A tap on the selected tab is a re-tap. `TabBarReselectionPolicy.action(for:)` checks these cases in order:
 
-1. A modal is presented from the target, or the target is a `TabBarRootStandIn`: ignore.
+1. A modal is presented from the target, or there is no target: ignore.
 2. The navigation stack is deeper than its root: pop to root.
 3. Otherwise: scroll to top.
 
-Scroll-to-top fires only at the tab root, so returning from a detail screen keeps the root's scroll position. `TabBarScrollToTopLocator` picks the scroll view by visible area, then vertical scrolling, then depth. A screen cannot nominate one.
+Scroll-to-top fires only at the tab root, so returning from a detail screen keeps the root's scroll position. `UIView.mainScrollView`, a private extension in `MainTabBarViewController.swift`, picks the scroll view by visible area, then vertical scrolling, then depth. A screen cannot nominate one.
 
 While an SPA is mounted, a tap on the selected tab switches back to the tab. It is not treated as a re-tap.
 
@@ -385,7 +411,7 @@ Opening a product with Browse:
 1. `SPABrowserCoordinator.findOrCreateTab(for:)` matches on `dotDomain`. An existing tab with another page is navigated in place.
 2. `SPAControllerPool` vends one `SPAViewController` per tab id.
 3. `container.mountSPA(_:for:)` sets the selection to `.spa(id)` and shows the controller at once.
-4. `applyChrome(.spa(controller))` sets `isTabRoot: false` and a derived state of `tucked`. The bar tucks and contributes no clearance.
+4. `applyChrome(.spa(controller))` uses `TabBarChromeContext.spa(_:)`, which derives `tucked`. The bar tucks, and the product takes no Clearance.
 
 `presentProduct(page:)` is the one-shot path for funding products. In both builds it presents a page sheet. The product never enters the tab store, so closing it leaves no chip.
 

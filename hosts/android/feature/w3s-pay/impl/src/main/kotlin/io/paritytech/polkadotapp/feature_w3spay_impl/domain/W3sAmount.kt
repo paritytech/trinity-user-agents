@@ -2,7 +2,7 @@ package io.paritytech.polkadotapp.feature_w3spay_impl.domain
 
 import java.math.BigDecimal
 
-/** Maximum amount accepted from the `pay-w3s` deeplink. */
+/** Maximum amount accepted from the `pay/cheque` deeplink. */
 const val W3S_MAX_DEEPLINK_AMOUNT = 10_000
 
 private val W3S_AMOUNT_REGEX = Regex("^\\d+(\\.\\d{1,2})?$")

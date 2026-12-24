@@ -79,10 +79,8 @@ public enum DSTabBarStyle {
     static let dimBlurIntensity: Double = 0.3
     /// `dimBlurIntensity` on iOS 26 and later, lighter under Liquid Glass.
     static let dimBlurIntensityGlass: Double = 0.15
-    /// Opacity of the black layer over the Liquid Glass on iOS 26 and later, which takes 15% off its brightness.
-    static let glassDimming: Double = 0.15
-    /// Opacity of the theme's main surface tinting the Liquid Glass on iOS 26 and later.
-    static let glassTintOpacity: Double = 0.15
+    /// Opacity of the theme's main surface over the Liquid Glass on iOS 26 and later.
+    static let glassFillOpacity: Double = 0.65
     /// Strength of the frost under the Liquid Glass on iOS 26 and later, in dark themes.
     static let glassFrostIntensity: Double = 0.15
     /// `glassFrostIntensity` for light themes.
@@ -203,8 +201,6 @@ public enum DSTabBarStyle {
 
     /// Distance the camera sits below the top of the open scan panel with search unfocused.
     public static let scanCameraTopInset: CGFloat = 19
-    /// Side of the square camera in the open scan panel with search unfocused.
-    public static let scanCameraSide: CGFloat = 110
     /// Gap from the camera's bottom edge to the search field's top edge.
     public static let scanFieldTopGap: CGFloat = 9
     /// Height of the search field in the open scan panel.
@@ -212,8 +208,10 @@ public enum DSTabBarStyle {
     /// Gap from the search field's bottom edge to the bottom of the panel body.
     public static let scanFieldBottomInset: CGFloat = 18
 
-    /// Content height of the open scan panel with search unfocused. The same at every panel width.
-    public static var scanStateHeight: CGFloat {
-        scanCameraTopInset + scanCameraSide + scanFieldTopGap + scanFieldHeight + scanFieldBottomInset
+    /// Content height of the open scan panel `panelWidth` wide with search unfocused. The camera is a square as
+    /// wide as the search field, so the height follows the panel width.
+    public static func scanStateHeight(forPanelWidth panelWidth: CGFloat) -> CGFloat {
+        let cameraSide = max(0, panelWidth - 2 * DSSpacings.mediumIncreased)
+        return scanCameraTopInset + cameraSide + scanFieldTopGap + scanFieldHeight + scanFieldBottomInset
     }
 }

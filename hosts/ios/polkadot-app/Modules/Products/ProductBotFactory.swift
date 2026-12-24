@@ -1,39 +1,29 @@
 import Foundation
 import FoundationExt
 import UIKit
-import Keystore_iOS
 import PolkadotUI
 import Products
 
 /// Creates ``ProductBot`` instances for a given product.
 ///
-/// The native path is a thin adapter over the shared ``ProductWorkerManager`` —
-/// the worker itself is assembled by ``DefaultProductWorkerFactory``. The rust
-/// path is a chat seam onto the product's one worker, which
-/// ``TrUAPIWorkerManager`` runs.
+/// A bot binds Chat to the product's worker for the active dashboard session.
 final class ProductBotFactory {
     private let productFileProvider: ChatProductFileProviding
-    private let settingsManager: SettingsManagerProtocol
-    private let runtimeProvider: TrUAPIHostRuntimeProviding
-    private let workers: @Sendable () -> (any TrUAPIWorkerManaging)?
-    private let workerManager: ProductWorkerManaging
+    private let runtimeProvider: any ProductWorkerRuntimeProviding
+    private let contexts: ProductWorkerContexts
     private let productImages: ProductImageSources
     private let logger: LoggerProtocol
 
     init(
         productFileProvider: ChatProductFileProviding,
-        runtimeProvider: TrUAPIHostRuntimeProviding,
-        workers: @Sendable @escaping () -> (any TrUAPIWorkerManaging)?,
-        workerManager: ProductWorkerManaging,
+        runtimeProvider: any ProductWorkerRuntimeProviding,
+        contexts: ProductWorkerContexts,
         productImages: ProductImageSources,
-        settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productFileProvider = productFileProvider
-        self.settingsManager = settingsManager
         self.runtimeProvider = runtimeProvider
-        self.workers = workers
-        self.workerManager = workerManager
+        self.contexts = contexts
         self.productImages = productImages
         self.logger = logger
     }
@@ -46,26 +36,16 @@ final class ProductBotFactory {
         let images = productImages.resolver(contentId: { source.contentId })
         let resolveImage = WidgetImageResolver.cached { await images.resolve($0) }
 
-        if settingsManager.isTrUAPIRuntimeEnabled, let workers = workers() {
-            let runtime = TrUAPIChatHandler(
-                productId: product.id,
-                workers: workers,
-                logger: logger
-            )
-            return ProductBot(
-                product: product,
-                description: description,
-                runtime: runtime,
-                resolveImage: resolveImage,
-                logger: logger
-            )
-        }
-
-        let runtime = ManagedChatRuntime(productId: product.id, manager: workerManager)
+        let handler = TrUAPIChatHandler(
+            productId: product.id,
+            runtimeProvider: runtimeProvider,
+            context: contexts.context(for: product.id),
+            logger: logger
+        )
         return ProductBot(
             product: product,
             description: description,
-            runtime: runtime,
+            runtime: handler,
             resolveImage: resolveImage,
             logger: logger
         )

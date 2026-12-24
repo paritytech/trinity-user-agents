@@ -215,7 +215,7 @@ impl PreparedEvmTransaction<'_> {
 			.extrinsics
 			.build_mortal_extrinsic(caller.genesis)
 			.with_call_args(REVIVE_PALLET, "call", call)
-			.with_signer(signer)
+			.with_origin(signer)
 			.build()
 			.await?)
 	}
