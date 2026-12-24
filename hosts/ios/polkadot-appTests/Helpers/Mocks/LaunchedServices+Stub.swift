@@ -4,6 +4,8 @@ import TrUAPIHost
 
 extension LaunchedServices {
     static let stub = try! LaunchedServices(StackServices(
+        chains: [],
+        hopNodes: [],
         dub: "https://dub.example.com/",
         turn: "https://turn.example.com/",
         ipfsGateway: "https://ipfs.example.com/ipfs/",
