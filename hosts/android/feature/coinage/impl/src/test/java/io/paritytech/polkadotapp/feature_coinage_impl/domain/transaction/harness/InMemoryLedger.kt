@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.harness
 
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoin
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageAssetState
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageAssetStates
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageInput
@@ -36,9 +37,11 @@ import io.paritytech.polkadotapp.feature_transactions_impl.data.durable.DurableT
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.Instant
 
 internal data class HandoffRow(val asset: OwnAsset, val committed: Boolean)
 
@@ -328,9 +331,13 @@ private class InMemoryCoinageAssetLedger(private val store: InMemoryLedger) : Co
         }
 
         val handedOff = inputKeys.filterTo(mutableSetOf()) { it in store.handoffs }
-        inputs.firstOrNull { it.publicKey in handedOff }?.let {
+        inputs.firstOrNull { it.publicKey in handedOff && it.input !is CoinageInput.Coin.Reclaimed }?.let {
             return io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model
                 .CoinageRegistrationError.InputHandedOff(it.input)
+        }
+        inputs.firstOrNull { it.publicKey !in handedOff && it.input is CoinageInput.Coin.Reclaimed }?.let {
+            return io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model
+                .CoinageRegistrationError.ReclaimedInputNotHandedOff(it.input)
         }
 
         val claimed = store.filterClaimed(inputKeys) + inputKeys.duplicates()
@@ -372,6 +379,12 @@ private class InMemoryCoinageAssetLedger(private val store: InMemoryLedger) : Co
             if (key in keys) row.copy(committed = true) else row
         }
     }
+
+    override suspend fun getCommittedCoinHandoffs(committedAfter: Instant?): List<HandedOffCoin> = emptyList()
+
+    override suspend fun insertSyncedHandoffs(assets: List<LedgerAsset>) = Unit
+
+    override fun observeHandoffChanges(): Flow<Unit> = flowOf(Unit)
 
     override suspend fun releaseUncommittedHandoffs(): Result<Unit> = store.transaction {
         store.handoffs = store.handoffs.filterValues { it.committed }
@@ -499,6 +512,7 @@ private fun CoinageInput.kind() = when (this) {
 
 private fun CoinageInput.ownOrNull(): OwnAsset? = when (this) {
     is CoinageInput.Coin.Own -> OwnAsset.Coin(derivationIndex)
+    is CoinageInput.Coin.Reclaimed -> OwnAsset.Coin(derivationIndex)
     is CoinageInput.Coin.Received -> null
     is CoinageInput.Voucher -> OwnAsset.Voucher(ringVrfIndex)
 }

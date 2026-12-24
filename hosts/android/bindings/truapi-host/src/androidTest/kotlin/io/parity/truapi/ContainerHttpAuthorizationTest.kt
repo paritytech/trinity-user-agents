@@ -27,6 +27,7 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ExecutableKind
@@ -55,6 +56,7 @@ class ContainerHttpAuthorizationTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val container = ContainerScriptBundle.load(context)
+        val testSdk = instrumentation.context.assets.open("truapi-test-sdk.js").bufferedReader().use { it.readText() }
         val reports = Reports()
         val bridge = PermissionBridge()
         val permission = RemotePermissionRequest(RemotePermission.Remote(listOf("localhost")))
@@ -62,12 +64,19 @@ class ContainerHttpAuthorizationTest {
         val authorizedLoads = AtomicInteger()
         val config = HostRuntimeConfig(
             hostName = "HTTP authorization test",
-            stack = previewnetStack(),
+            stack = bundledStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
+            installationStatus = InstallationStatus.Active,
         )
 
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("http-policy.paseo").getOrThrow(), kind)).use { execution ->
+        val product = ProductId.parse("http-policy.testnet").getOrThrow()
+        val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null
+        TrUAPIHostRuntime(bridge, config, workers ?: NoWorkers).use { runtime ->
+            val claim = workers?.let { requireNotNull(runtime.claimWorker(product)) }
+            val attempt = workers?.awaitStart()
+            val opened = attempt?.openExecution(bridge)
+                ?: runtime.openAppExecution(bridge, product)
+            opened.use { execution ->
                 val endpoint = execution.startWsBridge()
                 BridgeProxy(endpoint.port.toInt()).use { proxy ->
                     MockWebServer().use { server ->
@@ -109,7 +118,7 @@ class ContainerHttpAuthorizationTest {
                             val bootstrap = LocalhostBridgeBootstrap.script(proxy.port.toUShort(), endpoint.token)
                             WebViewCompat.addDocumentStartJavaScript(
                                 webView,
-                                "$bootstrap\nwindow.__truapi_localhost.nativeHttp = true;\n$container",
+                                "$bootstrap\nwindow.__truapi_localhost.nativeHttp = true;\n$container\n$testSdk",
                                 setOf("http://product.test"),
                             )
                             webView.loadUrl("http://product.test/")
@@ -129,6 +138,7 @@ class ContainerHttpAuthorizationTest {
 
                         try {
                             assertTrue("product script did not load", reports.ready.await(15, TimeUnit.SECONDS))
+                            if (attempt != null) assertTrue(attempt.moduleStarted())
                             val operations = listOf("script", "image", "fetch", "xhr")
                             for (operation in operations) {
                                 execution.setPermissionAuthorizationStatus(
@@ -161,6 +171,7 @@ class ContainerHttpAuthorizationTest {
                     }
                 }
             }
+            claim?.release()
         }
     }
 
@@ -185,6 +196,8 @@ class ContainerHttpAuthorizationTest {
         override suspend fun read(key: String): ByteArray? = values[key]
         override suspend fun write(key: String, value: ByteArray) { values[key] = value }
         override suspend fun clear(key: String) { values.remove(key) }
+        override suspend fun keys(prefix: String): List<String> =
+            values.keys.filterIsInstance<String>().filter { it.startsWith(prefix) }
         override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
         override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
         override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }
@@ -245,10 +258,9 @@ class ContainerHttpAuthorizationTest {
         const val PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
         val PAGE = """
             <!doctype html><html><body><script>
-            const host = window.__HOST_API_CLIENT__;
-            const client = host.client;
+            const client = truapiTestSdk.getClientSync();
             let connected = false;
-            host.subscribeConnectionStatus(status => {
+            truapiTestSdk.subscribeConnectionStatus(status => {
               if (status === 'connected') connected = true;
               if (connected && status === 'disconnected') httpReport.disconnected();
             });
@@ -256,7 +268,7 @@ class ContainerHttpAuthorizationTest {
               const result = await client.permissions.requestRemotePermission({
                 permission: { tag: 'Remote', value: { domains: ['localhost'] } }
               });
-              return result.isOk() && result.value.granted && host.client === client;
+              return result.isOk() && result.value.granted && truapiTestSdk.getClientSync() === client;
             };
             window.loadResource = (kind, url) => new Promise((resolve, reject) => {
               if (kind === 'fetch') { fetch(url).then(response => resolve(response.ok), reject); return; }

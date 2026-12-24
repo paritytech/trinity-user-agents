@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.DebugPocket
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.isDebugServableUrl
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.IntegrationType
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.UninstallProductUseCase
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -64,6 +65,7 @@ class RealProductBotManagementInteractor @Inject constructor(
     private val uninstallProductUseCase: UninstallProductUseCase,
     private val dotNsTldProvider: DotNsTldProvider,
     private val debugPocketCards: DebugPocketCards,
+    private val runtimeProvider: TrUAPIHostRuntimeProvider,
     private val dispatchers: CoroutineDispatchers,
 ) : ProductBotManagementInteractor {
     override fun observeProducts(): Flow<List<Product>> {
@@ -120,6 +122,7 @@ class RealProductBotManagementInteractor @Inject constructor(
             debugPocketCards.setAppUrl(productId, appUrl)
             // The card rides on the resolved worker, so a changed one is only seen after this.
             resolveProductUseCase.invalidate(productId)
+            runtimeProvider.currentRuntime()?.reloadWorker(productId)
         }
     }
 

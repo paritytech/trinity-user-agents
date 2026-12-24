@@ -17,6 +17,12 @@ class ProductWorkerArchive @Inject constructor(
         return dotNsResolver.resolveToLocalFile(workerHost.value).mapCatching { archive -> archive.fileInside(path) }
     }
 
+    suspend fun prefetch(productId: ProductId): Result<Unit> {
+        val workerHost = ProductManifest.hostOf(productId, ExecutableKind.WORKER)
+            .getOrElse { return Result.failure(it) }
+        return dotNsResolver.prefetch(workerHost.value)
+    }
+
     private fun File.fileInside(path: String): File {
         val file = File(this, path)
         require(file.canonicalPath.startsWith(canonicalPath + File.separator)) { "path escapes the archive" }

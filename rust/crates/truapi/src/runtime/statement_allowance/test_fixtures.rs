@@ -4,6 +4,7 @@
 use std::sync::LazyLock;
 
 use super::{extension::Metadata, view_cache::MetadataViewCache};
+use crate::test_support::PEOPLE_METADATA;
 
 /// `MembersSubscriber.RingRoots[(LitePeople, 5)]` captured alongside the
 /// metadata, at block
@@ -25,10 +26,6 @@ static ASSET_HUB: LazyLock<Metadata> = LazyLock::new(|| {
 /// The Asset Hub fixture's raw `RuntimeMetadataPrefixed` bytes.
 pub const ASSET_HUB_METADATA: &[u8] =
 	include_bytes!("../../../tests/fixtures/paseo-next-asset-hub-metadata.scale");
-
-/// The People fixture's raw `RuntimeMetadataPrefixed` bytes.
-pub const PEOPLE_METADATA: &[u8] =
-	include_bytes!("../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
 
 /// Borrow the decoded Asset Hub fixture.
 pub fn asset_hub() -> &'static Metadata {

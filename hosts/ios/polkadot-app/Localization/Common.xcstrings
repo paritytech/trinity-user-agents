@@ -7,7 +7,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "It looks like the app environment was updated and your account no longer exists on-chain. You'll need to start fresh."
+            "value" : "It looks like the app environment was updated and your account no longer exists there. You'll need to start fresh."
           }
         }
       }
@@ -40,7 +40,62 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Environment has been reset"
+            "value" : "The environment has been reset"
+          }
+        }
+      }
+    },
+    "appUpdate.available.message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A newer build is ready to install."
+          }
+        }
+      }
+    },
+    "appUpdate.available.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update available"
+          }
+        }
+      }
+    },
+    "appUpdate.later" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Later"
+          }
+        }
+      }
+    },
+    "appUpdate.required.message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This build is too old."
+          }
+        }
+      }
+    },
+    "appUpdate.required.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update required"
           }
         }
       }
@@ -216,7 +271,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copy email"
+            "value" : "Copy Email"
           }
         }
       }
@@ -282,7 +337,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please try again later"
+            "value" : "Try again later"
           }
         }
       }
@@ -293,7 +348,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Internal error"
+            "value" : "Internal Error"
           }
         }
       }
@@ -304,7 +359,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "URL error"
+            "value" : "URL Error"
           }
         }
       }
@@ -315,7 +370,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Transaction failed"
+            "value" : "Transaction Failed"
           }
         }
       }
@@ -326,7 +381,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Transaction not executed for reason: %1$(reason)@"
+            "value" : "The transaction didn't go through: %1$(reason)@"
           }
         }
       }
@@ -337,7 +392,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fee loading failed. Would you like to retry?"
+            "value" : "Couldn't load the fee. Try again?"
           }
         }
       }
@@ -348,7 +403,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Go back"
+            "value" : "Go Back"
           }
         }
       }
@@ -359,7 +414,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Got it"
+            "value" : "Got It"
           }
         }
       }
@@ -414,7 +469,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not now"
+            "value" : "Not Now"
           }
         }
       }
@@ -425,7 +480,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open settings"
+            "value" : "Open Settings"
           }
         }
       }
@@ -458,7 +513,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Product widget"
+            "value" : "App widget"
           }
         }
       }
@@ -480,7 +535,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Data loading failed. Would you like to retry?"
+            "value" : "Couldn't load the data. Try again?"
           }
         }
       }

@@ -18,7 +18,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Amount too low"
+            "value": "Amount Too Low"
           }
         }
       }
@@ -73,7 +73,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Invalid recipient"
+            "value": "Invalid Recipient"
           }
         }
       }
@@ -84,7 +84,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your remaining balance after paying the transaction fee must stay above the Existential Deposit."
+            "value": "Your balance has to stay above the minimum after paying the transaction fee."
           }
         }
       }

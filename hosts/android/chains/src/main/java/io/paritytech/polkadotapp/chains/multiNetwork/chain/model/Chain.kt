@@ -2,7 +2,6 @@ package io.paritytech.polkadotapp.chains.multiNetwork.chain.model
 
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.utils.Identifiable
-import java.math.BigInteger
 
 typealias ChainId = String
 typealias ChainAssetId = Int
@@ -68,13 +67,7 @@ data class Chain(
             data class Orml(
                 val currencyIdScale: String,
                 val currencyIdType: String,
-                val existentialDeposit: BigInteger,
-                val subType: SubType,
-            ) : Type() {
-                enum class SubType {
-                    DEFAULT, HYDRATION_EVM
-                }
-            }
+            ) : Type()
 
             data object Unsupported : Type()
         }

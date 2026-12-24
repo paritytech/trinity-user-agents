@@ -7,6 +7,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -70,11 +71,6 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlin.random.Random
 import io.paritytech.polkadotapp.common.R as RCommon
 
-private val ScanTileSize = 110.dp
-private val ScanTileTop = 19.dp
-private val ScanTileRadius = 24.dp
-private val SearchButtonGap = 9.dp
-
 enum class AddContactStep { Scan, Search }
 
 @Composable
@@ -133,7 +129,7 @@ private fun AddContactPanelInternal(
             .then(dockletContentsTransition())
         when (shownStep) {
             AddContactStep.Scan -> AddContactScanStep(
-                modifier = stepModifier.padding(horizontal = PolkadotTheme.spacings.mediumIncreased),
+                modifier = stepModifier.padding(horizontal = DockletGeometry.ScanFrameInset),
                 actions = actions,
                 scanner = scanner,
             )
@@ -163,20 +159,23 @@ private fun AddContactScanStep(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        VerticalSpacer { ScanTileTop }
+        VerticalSpacer { DockletGeometry.ScanFrameTop }
         PolkadotSurface(
-            modifier = Modifier.size(ScanTileSize),
-            shape = RoundedCornerShape(ScanTileRadius),
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .aspectRatio(1f, matchHeightConstraintsFirst = true),
+            shape = RoundedCornerShape(DockletGeometry.ScanFrameRadius),
             color = PolkadotTheme.colors.bg.surface.container,
         ) {
             scanner(Modifier.fillMaxSize())
         }
-        VerticalSpacer { SearchButtonGap }
+        VerticalSpacer { DockletGeometry.ScanFrameSearchGap }
         DockletSearchButton(
             modifier = Modifier.fillMaxWidth(),
             text = stringResource(RCommon.string.common_search),
             onClick = actions.onSearchFieldClick,
         )
+        VerticalSpacer { DockletGeometry.ScanStepBottom }
     }
 }
 
@@ -249,7 +248,7 @@ private fun AddContactPanelPreview(state: AddContactUiState, step: AddContactSte
                 AddContactPanelInternal(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .size(width = 382.dp, height = if (step == AddContactStep.Scan) 204.dp else 424.dp),
+                        .size(width = 382.dp, height = if (step == AddContactStep.Scan) DockletGeometry.step1BodyHeight(382.dp) else 424.dp),
                     step = step,
                     state = state,
                     keyboardRequested = false,

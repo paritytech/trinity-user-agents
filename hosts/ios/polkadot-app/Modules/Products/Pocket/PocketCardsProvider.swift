@@ -1,15 +1,26 @@
 import Foundation
 import PolkadotUI
 import Products
+import TrUAPIHost
 
 /// One card as the Wallet tab draws it.
 struct PocketCardViewModel: Identifiable {
     let key: PocketCardKey
     let title: String
     let privileged: Bool
+    /// The tree the face is drawn from, which its Materials are resolved against.
+    let tree: RendererNode?
     let face: CustomMessageWidgetNode?
 
     var id: String { key.storageId }
+
+    init(key: PocketCardKey, title: String, privileged: Bool, tree: RendererNode?) {
+        self.key = key
+        self.title = title
+        self.privileged = privileged
+        self.tree = tree
+        face = tree?.toWidgetNode()
+    }
 }
 
 /// Assembles the collection the Wallet tab shows: the cards the host holds,
@@ -20,16 +31,13 @@ struct PocketCardViewModel: Identifiable {
 /// immediately, offline and at cold start, without waiting on any worker.
 struct PocketCardsProvider {
     private let store: any PocketCardStore
-    private let resolver: any WidgetDesignTokenResolving
     private let logger: LoggerProtocol
 
     init(
         store: any PocketCardStore,
-        resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver(),
         logger: LoggerProtocol = Logger.shared
     ) {
         self.store = store
-        self.resolver = resolver
         self.logger = logger
     }
 
@@ -74,7 +82,7 @@ struct PocketCardsProvider {
             key: card.key,
             title: card.title,
             privileged: card.privileged,
-            face: face?.toWidgetNode(resolver: resolver)
+            tree: face
         )
     }
 }

@@ -383,6 +383,11 @@ fn document_cases() -> Vec<DocumentCase> {
 			"duplicate-chain-role",
 		),
 		plain(
+			"duplicate-genesis-hash",
+			with(|value| value["chains"][2]["genesisHash"] = json!(ASSET_HUB)),
+			"duplicate-genesis-hash",
+		),
+		plain(
 			"duplicate-service-kind",
 			with(|value| value["services"][1]["kind"] = json!("dub")),
 			"duplicate-service-kind",
@@ -881,12 +886,13 @@ const NEW_GENERATION: &str = "2026-10-15T00:00:00Z";
 
 /// The signed copies the refresh cases fetch and bundle, by file.
 fn refresh_documents() -> Vec<(&'static str, Vec<u8>)> {
-	let at = |sequence: u64, edit: &dyn Fn(&mut Value)| {
-		signed(&with(|value| {
+	let descriptor_at = |sequence: u64, edit: &dyn Fn(&mut Value)| {
+		with(|value| {
 			value["sequence"] = json!(sequence);
 			edit(value);
-		}))
+		})
 	};
+	let at = |sequence: u64, edit: &dyn Fn(&mut Value)| signed(&descriptor_at(sequence, edit));
 	vec![
 		("refresh/41.json", at(41, &|_| {})),
 		("refresh/42.json", at(42, &|_| {})),
@@ -896,6 +902,7 @@ fn refresh_documents() -> Vec<(&'static str, Vec<u8>)> {
 			at(43, &|value| value["generation"] = json!(NEW_GENERATION)),
 		),
 		("refresh/44.json", at(44, &|_| {})),
+		("refresh/44-plain.json", serde_json::to_vec(&descriptor_at(44, &|_| {})).unwrap()),
 	]
 }
 
@@ -1028,8 +1035,19 @@ fn refresh_cases() -> Vec<Value> {
 				get(NOW + 1, Some(42), Value::Null),
 			],
 		),
+		case(
+			"a-request-time-ahead-of-the-clock-is-due",
+			max_age.clone(),
+			Some("refresh/42.json"),
+			vec![
+				get(NOW + 86_400, Some(42), fetch(None)),
+				fetched(None, None, NOW + 86_400, outcome("unreachable", 42, false)),
+				get(NOW, Some(42), fetch(None)),
+				get(NOW + 1, Some(42), Value::Null),
+			],
+		),
 		json!({
-			"name": "an-unsigned-store-never-moves-back-past-its-build-copy",
+			"name": "a-newer-build-copy-moves-an-unsigned-store-forward",
 			"pointer": { "url": URL, "key": null },
 			"refresh": "never",
 			"build": "refresh/42.json",
@@ -1039,6 +1057,38 @@ fn refresh_cases() -> Vec<Value> {
 				{ "restart": NOW, "build": "refresh/44.json" },
 				get(NOW, Some(44), Value::Null),
 				{ "restart": NOW, "build": "refresh/42.json" },
+				get(NOW, Some(43), Value::Null),
+			],
+		}),
+		json!({
+			"name": "an-unsigned-store-keeps-an-older-copy-served-after-its-build-copy",
+			"pointer": { "url": URL, "key": null },
+			"refresh": "never",
+			"build": "refresh/44.json",
+			"steps": [
+				{ "refresh": NOW, "expect": { "fetch": fetch(None) } },
+				fetched(Some("refresh/42.json"), None, NOW, outcome("updated", 42, true)),
+				{ "restart": NOW, "build": "refresh/44.json" },
+				get(NOW, Some(42), Value::Null),
+				{ "restart": NOW, "build": "refresh/43.json" },
+				get(NOW, Some(42), Value::Null),
+				{ "refresh": NOW, "expect": { "fetch": fetch(None) } },
+				fetched(Some("refresh/42.json"), None, NOW, outcome("unchanged", 42, true)),
+				{ "restart": NOW, "build": "refresh/44.json" },
+				get(NOW, Some(42), Value::Null),
+				{ "restart": NOW, "build": "refresh/44-plain.json" },
+				get(NOW, Some(42), Value::Null),
+			],
+		}),
+		json!({
+			"name": "a-new-build-copy-of-the-same-sequence-moves-an-unsigned-store-forward",
+			"pointer": { "url": URL, "key": null },
+			"refresh": "never",
+			"build": "refresh/43.json",
+			"steps": [
+				{ "refresh": NOW, "expect": { "fetch": fetch(None) } },
+				fetched(Some("refresh/42.json"), None, NOW, outcome("updated", 42, true)),
+				{ "restart": NOW, "build": "refresh/43-new-generation.json" },
 				get(NOW, Some(43), Value::Null),
 			],
 		}),

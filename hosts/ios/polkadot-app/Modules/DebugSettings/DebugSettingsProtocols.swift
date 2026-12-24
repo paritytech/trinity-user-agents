@@ -6,7 +6,6 @@ protocol DebugSettingsViewProtocol: ControllerBackedProtocol {
     func didReceive(canClearReferral: Bool)
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
-    func didReceive(truApiRuntimeEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
 }
 
@@ -21,8 +20,8 @@ protocol DebugSettingsPresenterProtocol: AnyObject {
     func showDotNsBrowser()
     func replaceWithRandomEntropy()
     func showThemeSelection()
+    func showFeatureFlags()
     func toggleStrategyDebug()
-    func toggleTruApiRuntime()
     func toggleHostPlacement()
     func openTrUAPIPlayground()
     #if DEBUG
@@ -41,7 +40,6 @@ protocol DebugSettingsInteractorInputProtocol: AnyObject {
     func makeLogsDraft() -> EmailDraft?
     func replaceWithRandomEntropy()
     func toggleStrategyDebug()
-    func toggleTruApiRuntime()
     func toggleHostPlacement()
     func restartApp()
     func resetTips()
@@ -53,7 +51,6 @@ protocol DebugSettingsInteractorOutputProtocol: AnyObject {
     func didReceive(canClearReferral: Bool)
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
-    func didReceive(truApiRuntimeEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
 }
 
@@ -62,6 +59,7 @@ protocol DebugSettingsWireframeProtocol: AnyObject, AlertPresentable {
     func showProducts(from view: ControllerBackedProtocol?)
     func showDotNsBrowser(from view: ControllerBackedProtocol?)
     func showThemeSelection(from view: ControllerBackedProtocol?)
+    func showFeatureFlags(from view: ControllerBackedProtocol?)
     func showTrUAPIPlayground(from view: ControllerBackedProtocol?)
     #if DEBUG
         func showDevServer(from view: ControllerBackedProtocol?)

@@ -92,12 +92,19 @@ lane :base_build_app do |options|
   # Emit an .xcresult bundle so CI can extract & ratchet build warnings.
   result_bundle = options[:result_bundle] == true || options[:result_bundle] == 'true'
 
+  # The Trinity stack build config, when the caller names one. Release's xcconfig
+  # names none, so a Release build fails without it.
+  require "shellwords"
+  xcargs = "-skipPackagePluginValidation -skipMacroValidation RUN_IN_CI=#{ENV['RUN_IN_CI']}"
+  stack_build_config = ENV["TRINITY_STACK_BUILD_CONFIG"].to_s
+  xcargs += " TRINITY_STACK_BUILD_CONFIG=#{stack_build_config.shellescape}" unless stack_build_config.empty?
+
   # Base gym parameters
   gym_params = {
     scheme: scheme,
     output_name: output_name,
     configuration: configuration,
-    xcargs: "-skipPackagePluginValidation -skipMacroValidation RUN_IN_CI=#{ENV['RUN_IN_CI']}",
+    xcargs: xcargs,
     clean: true,
     result_bundle: result_bundle,
     cloned_source_packages_path: source_packages_path,

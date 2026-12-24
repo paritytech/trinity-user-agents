@@ -11,4 +11,6 @@ enum DeviceSyncConnectionFailure: Error {
     case disconnected
     case collectionFailed(Error)
     case sendFailed(Error)
+    /// An entity could not be applied; the update was not acknowledged and is resent after the session is replaced.
+    case applyFailed(Error)
 }

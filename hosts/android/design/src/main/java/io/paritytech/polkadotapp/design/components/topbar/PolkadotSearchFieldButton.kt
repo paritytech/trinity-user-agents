@@ -12,9 +12,11 @@ fun PolkadotSearchFieldButton(
     modifier: Modifier = Modifier,
     placeholder: String?,
     onClick: () -> Unit,
+    leadingIconContent: (@Composable () -> Unit)? = null,
 ) {
     PolkadotSearchField(
         modifier = modifier,
+        leadingIconContent = leadingIconContent,
         value = "",
         onValueChange = {},
         onClear = {},

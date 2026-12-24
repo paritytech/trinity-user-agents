@@ -50,7 +50,6 @@ final class VoIPCallKitManager: NSObject {
     private let hasPendingEndSubject = AsyncCurrentValueSubject<Bool>(false)
     private let mutedActionSubject = AsyncCurrentValueSubject<Bool?>(nil)
 
-    private var pendingStartAction: CXStartCallAction?
     private var pendingAnswerAction: CXAnswerCallAction?
     private var pendingEndAction: CXEndCallAction?
     private var pendingMutedAction: CXSetMutedCallAction?
@@ -156,7 +155,6 @@ extension VoIPCallKitManager: VoIPCallKitManaging {
 
     func markCallDisconnected(with reason: CXCallEndedReason) {
         queue.async { [weak self] in
-            self?.fulfillPendingStartAction(isSuccessful: false)
             self?.fulfillPendingAnswerAction(isSuccessful: false)
             self?.fulfillPendingEndAction()
             self?.fulfillPendingMutedAction(isSuccessful: false)
@@ -274,7 +272,7 @@ extension VoIPCallKitManager: CXProviderDelegate {
             return
         }
 
-        pendingStartAction = action
+        action.fulfill()
     }
 
     func provider(_: CXProvider, perform action: CXAnswerCallAction) {
@@ -344,10 +342,12 @@ extension VoIPCallKitManager: CXProviderDelegate {
     }
 
     func provider(_: CXProvider, didActivate session: AVAudioSession) {
+        logger.debug("Audio session activated")
         audioSessionManager.setEnabled(true, for: session)
     }
 
     func provider(_: CXProvider, didDeactivate session: AVAudioSession) {
+        logger.debug("Audio session deactivated")
         audioSessionManager.setEnabled(false, for: session)
     }
 }
@@ -580,7 +580,6 @@ private extension VoIPCallKitManager {
         }
 
         logger.debug("Reporting incoming call as connected \(callData.uuid)")
-        fulfillPendingStartAction(isSuccessful: true)
         fulfillPendingAnswerAction(isSuccessful: true)
 
         activeCallData = .init(
@@ -601,7 +600,6 @@ private extension VoIPCallKitManager {
         }
 
         logger.debug("Reporting outgoing call as connected \(callData.uuid)")
-        fulfillPendingStartAction(isSuccessful: true)
         provider.reportOutgoingCall(with: callData.uuid, connectedAt: Date())
 
         activeCallData = .init(
@@ -610,18 +608,6 @@ private extension VoIPCallKitManager {
             pendingAnswerOrEndActionSource: nil,
             pendingMutedActionSource: nil
         )
-    }
-
-    func fulfillPendingStartAction(isSuccessful: Bool) {
-        guard let action = pendingStartAction else {
-            return
-        }
-        if isSuccessful {
-            action.fulfill()
-        } else {
-            action.fail()
-        }
-        pendingStartAction = nil
     }
 
     func fulfillPendingAnswerAction(isSuccessful: Bool) {
@@ -662,7 +648,6 @@ private extension VoIPCallKitManager {
     func clearState() {
         activeCallData = nil
 
-        pendingStartAction = nil
         pendingAnswerAction = nil
         pendingEndAction = nil
         pendingMutedAction = nil

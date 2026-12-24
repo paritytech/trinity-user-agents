@@ -16,7 +16,8 @@ import kotlinx.collections.immutable.ImmutableList
 data class ChatSearchUiState(
     val query: String,
     val results: SearchState<SizedList<ChatSearchSectionUiModel>>,
-    val recents: ImmutableList<RecentChatUiModel>,
+    // Null until known, so the screen doesn't show the search prompt only to swap it for the recents.
+    val recents: ImmutableList<RecentChatUiModel>?,
 )
 
 @Immutable

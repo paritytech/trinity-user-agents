@@ -15,9 +15,13 @@ export interface WorkerRendererSubscription {
 /** One product-scoped core inside the worker. */
 export interface WorkerProductRuntime {
   receiveFrame(frame: Uint8Array): Promise<void>;
-  /** Drop cached contact handles after a contact is removed or blocked. */
-  notifyContactsChanged(): void;
   dispose(): void;
+  free(): void;
+}
+
+/** A callable execution published by the worker manager. */
+export interface WasmWorkerExecution {
+  readonly id: bigint;
   free(): void;
   /** Throws when the connection may not reach Chat. */
   publishChatAction(action: Uint8Array): void;
@@ -30,10 +34,9 @@ export interface WorkerProductRuntime {
   /**
    * Start the host-initiated render subscription for one body. `request` is a
    * SCALE-encoded `ProductRendererRenderRequest`. `onUpdate` receives each
-   * SCALE-encoded `RendererNode`, then exactly one of `onComplete` (last tree
-   * stands) or `onError` (the product could not serve the render; the last
-   * tree is partial). Terminals never arrive during the call itself; a request
-   * the core refuses outright throws instead.
+   * SCALE-encoded `RendererNode`. A clean end calls `onComplete`; an error
+   * calls `onError`. Freeing the handle stops delivery. A request the core
+   * refuses outright throws.
    */
   render(
     request: Uint8Array,
@@ -43,29 +46,52 @@ export interface WorkerProductRuntime {
   ): WorkerRendererSubscription;
 }
 
-/** What the host does with a product's worker after demand on it changed. */
-export type WorkerTransition = "Start" | "Stop";
+export interface WorkerAttempt {
+  readonly id: bigint;
+  readonly productId: ProductId;
+  openExecution(callbacks: unknown): WorkerProductRuntime;
+  moduleStarted(): boolean;
+  failed(reason: string): boolean;
+  free(): void;
+}
+
+export type WasmWorkerListener = (
+  ...args: ["idle" | "pending" | "finished"] | ["running", WasmWorkerExecution]
+) => void;
+
+export interface WasmWorkerHold {
+  waitForExecution(listener: WasmWorkerListener): { free(): void } | undefined;
+  release(): void;
+  free(): void;
+}
 
 /** The long-lived runtime product cores are created from, in either role. */
 export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
+  free(): void;
   productRuntime(
     product: unknown,
     coreCallbacks: unknown,
   ): WorkerProductRuntime;
   disconnectSession(): Promise<void>;
-  notifyContactsChanged(): void;
   /** Only on a core built with `test-host`. */
   setSubmitPreimagesLocally?(local: boolean): void;
   /**
-   * Take one reference on the product's worker. The first one reports
-   * `"Start"` through the runtime's `requestWorkerTransition` callback.
+   * The id the host's stack serves the product `name` names under. Throws for
+   * a name it does not serve.
    */
-  acquireWorker(productId: ProductId): void;
+  parseProductId(name: string): ProductId;
+  /** Free the returned handle to release this consumer's reference. */
+  claimWorker(productId: ProductId): WasmWorkerHold | undefined;
+  reloadWorker(productId: ProductId): void;
+  observeWorker(
+    productId: ProductId,
+    listener: WasmWorkerListener,
+  ): { free(): void };
   /**
-   * Release one reference. The last one reports `"Stop"` the same way.
+   * Forget one product: its grants, Allow once answers and keys, and the
+   * values it wrote to product storage.
    */
-  releaseWorker(productId: ProductId): void;
-  free(): void;
+  clearProductState(productId: ProductId): Promise<void>;
 }
 
 /** The pairing-host runtime: the user's keys live in a paired wallet. */
@@ -74,7 +100,7 @@ export interface WorkerPairingHostRuntime extends WorkerHostRuntime {
   notifySessionStoreChanged(): void;
   sessionChatIdentityKey(): Uint8Array | undefined;
   deviceStatementKey(): Uint8Array | undefined;
-  deviceEncryptionKey(): Promise<Uint8Array>;
+  deviceEncryptionKey(): Promise<Uint8Array | undefined>;
   productSubtreePublicKey(
     productId: ProductId,
     timeoutMs?: number,
@@ -115,19 +141,30 @@ export interface WasmModuleShape {
   default: (input?: unknown) => Promise<unknown>;
   /** Validate and normalize an identifier using the core's canonical parser. */
   parseProductId: (value: string) => ProductId;
-  WasmPairingHostRuntime: new (
-    callbacks: unknown,
-    hostConfig: unknown,
-  ) => WorkerPairingHostRuntime;
+  /**
+   * Each runtime is built with `create`, which resolves once the core has read
+   * its stack record from the host's core storage, or after a few seconds
+   * without it.
+   */
+  WasmPairingHostRuntime: {
+    create(
+      callbacks: unknown,
+      hostConfig: unknown,
+    ): Promise<WorkerPairingHostRuntime>;
+  };
   /** Only in the `testing` bundle; see {@link WorkerSigningHostRuntime}. */
-  WasmSigningHostRuntime?: new (
-    callbacks: unknown,
-    hostConfig: unknown,
-  ) => WorkerSigningHostRuntime;
-  WasmProductRuntime: new (
-    callbacks: unknown,
-    runtimeConfig: unknown,
-  ) => WorkerProductRuntime;
+  WasmSigningHostRuntime?: {
+    create(
+      callbacks: unknown,
+      hostConfig: unknown,
+    ): Promise<WorkerSigningHostRuntime>;
+  };
+  WasmProductRuntime: {
+    create(
+      callbacks: unknown,
+      runtimeConfig: unknown,
+    ): Promise<WorkerProductRuntime>;
+  };
   setLogLevel?: (level: string) => void;
   /**
    * Derive a product account public key from that product's hard-subtree

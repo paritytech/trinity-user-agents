@@ -1,10 +1,11 @@
 package io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs
 
 import java.io.File
+import java.io.IOException
+
+class CarFetchHttpException(val statusCode: Int, url: String) : IOException("IPFS fetch failed: HTTP $statusCode for $url")
 
 interface CarFetcher {
-    suspend fun fetchCar(contentHash: ByteArray): Result<ByteArray>
-
     /**
      * Streams the CAR archive to a temporary file instead of buffering it in memory, for archives
      * too large to hold on the heap. The caller owns the returned file and must delete it once the

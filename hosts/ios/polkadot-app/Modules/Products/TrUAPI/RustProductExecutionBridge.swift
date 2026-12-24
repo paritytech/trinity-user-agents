@@ -33,7 +33,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         let preimageCache: TrUAPIPreimageLookuping
         let hostProvider: ProductHostProviding
         let themeManager: ThemeManagerProtocol
-        let logger: LoggerProtocol
+        let logger: CoreEventLoggerProtocol
     }
 
     let storage: HostStorageBackend
@@ -41,13 +41,16 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
 
     private let dependencies: Dependencies
     private weak var execution: TrUAPIProductExecutionProtocol?
+    /// Weak because the card owns the runtime that retains this bridge.
+    private weak var card: (any ExpandedCardCovering)?
     private let cachedTheme = OSAllocatedUnfairLock(
         uncheckedState: HostThemeSubscribeItem(name: .default, variant: .dark)
     )
     private var themeObservation: Task<Void, Never>?
 
-    init(dependencies: Dependencies) {
+    init(dependencies: Dependencies, card: (any ExpandedCardCovering)? = nil) {
         self.dependencies = dependencies
+        self.card = card
         storage = ProductStorageBackend(storage: dependencies.productStorage)
         coreStorage = CoreStorageBackend(storage: dependencies.coreStorage)
     }
@@ -67,7 +70,20 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         dependencies.logger.logCoreLine(marker: marker, detail: detail)
     }
 
+    func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
+        dependencies.logger.logCoreEvent(marker: marker, attributes: attributes)
+    }
+
     func navigateTo(url: String) async throws {
+        if url == notificationSettingsUrl() {
+            do {
+                try await dependencies.navigationRouter.openNotificationSettings()
+            } catch {
+                dependencies.logger.error("[truapi] notification settings did not open: \(error)")
+                throw HostNavigateToError.Unknown(reason: "notification settings did not open: \(error)")
+            }
+            return
+        }
         if let destination = dependencies.hostProvider.page(navigationDestination: url) {
             try await dependencies.navigationRouter.navigateTo(destination: destination)
         } else if let parsed = URL(string: url) {
@@ -122,6 +138,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     func pushNotification(request: HostPushNotificationRequest) async throws -> UInt32 {
         try await dependencies.notificationScheduler.schedule(
             productId: dependencies.productId,
+            title: request.title,
             request: request.toScheduledNotificationRequest()
         )
     }
@@ -140,14 +157,11 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await dependencies.confirmationPresenter.confirm(review: review, from: dependencies.productId.rawValue)
+        await dependencies.confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await dependencies.confirmationPresenter.confirmPermission(
-            review: review,
-            from: dependencies.productId.rawValue
-        )
+        await dependencies.confirmationPresenter.confirmPermission(review: review)
     }
 
     func chainConnect(genesisHash: Data) throws -> UInt32? {
@@ -170,6 +184,12 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         cachedTheme.withLock { $0 }
     }
 
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
+        guard let card else { return .notPresented }
+
+        return await card.setCardCovered(covered)
+    }
+
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
         switch request {
         case let .chain(genesisHash):
@@ -188,10 +208,6 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
 
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         try TrUAPIExtensionVersions.make(chainRegistry: dependencies.chainRegistry)
-    }
-
-    func authStateChanged(state: AuthState) {
-        dependencies.logger.info("[truapi.auth] \(dependencies.productId): \(state.logMarker)")
     }
 }
 
@@ -227,26 +243,69 @@ extension RustProductExecutionBridge: TrUAPIChainEventHandling {
 // MARK: - Game reminders
 
 extension RustProductExecutionBridge: GameHostBridge {
-    func scheduleReminder(startsAt: UInt64) async throws {
-        let asker = dependencies.reminderPermissionAsker
-        let ringAlarm: Bool
-        if await asker.askAlarm() {
-            ringAlarm = true
-        } else if await asker.askNotifications() {
-            ringAlarm = false
-        } else {
-            throw HostRejection.Rejected(reason: "alarms and notifications are both turned off")
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
+        let startDate = Date(timeIntervalSince1970: startsAt.millisecondsToSeconds())
+        let reply: HostRemindNextGameResponse
+        do {
+            reply = try await askReminderPermissions(dependencies.reminderPermissionAsker)
+        } catch {
+            await dependencies.gameReminders?.cancel(productId: dependencies.productId)
+            throw HostRejection.Rejected(reason: error.reason)
         }
         await dependencies.gameReminders?.schedule(
             productId: dependencies.productId,
-            startsAt: Date(timeIntervalSince1970: startsAt.millisecondsToSeconds()),
-            ringAlarm: ringAlarm,
+            startsAt: startDate,
+            ringAlarm: reply.alarm == .granted,
             addCalendarEvent: true
         )
+        return reply
     }
 
     func cancelReminder() async throws {
         await dependencies.gameReminders?.cancel(productId: dependencies.productId)
+    }
+}
+
+private extension RustProductExecutionBridge {
+    /// The alarm delivers the reminder where AlarmKit exists, and notifications below iOS 26.1. The
+    /// calendar is asked once delivery is allowed.
+    func askReminderPermissions(
+        _ asker: ReminderPermissionAsking
+    ) async throws(ReminderRefusal) -> HostRemindNextGameResponse {
+        let alarmIsAvailable = asker.alarmIsAvailable()
+        if alarmIsAvailable {
+            guard await asker.askAlarm() else {
+                throw .alarms
+            }
+        } else {
+            guard await asker.askNotifications() else {
+                throw .notifications
+            }
+        }
+        guard await asker.askCalendar() else {
+            throw .calendar
+        }
+        return HostRemindNextGameResponse(
+            alarm: alarmIsAvailable ? .granted : .notAsked,
+            notifications: alarmIsAvailable ? .notAsked : .granted,
+            calendar: .granted
+        )
+    }
+}
+
+/// A reminder permission the player refused.
+private enum ReminderRefusal: Error {
+    case alarms
+    case notifications
+    case calendar
+
+    /// The fixed reason the product receives.
+    var reason: String {
+        switch self {
+        case .alarms: "alarms are turned off"
+        case .notifications: "notifications are not allowed"
+        case .calendar: "calendar access is turned off"
+        }
     }
 }
 

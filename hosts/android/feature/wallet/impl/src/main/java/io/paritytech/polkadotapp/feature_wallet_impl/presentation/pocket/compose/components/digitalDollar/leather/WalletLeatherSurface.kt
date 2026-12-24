@@ -40,7 +40,6 @@ import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
-import kotlin.math.exp
 
 @Composable
 internal fun WalletLeatherSurface(modifier: Modifier = Modifier) {
@@ -130,10 +129,7 @@ internal object WalletLeatherSnapshot {
     }
 }
 
-/**
- * Where the light is heading and where it has got to, in the shader's tilt units. Written from the main
- * thread, eased on the render thread.
- */
+/** Written from the main thread, read on the render thread. */
 internal class WalletLight {
     @Volatile
     var targetX = REST_X
@@ -197,9 +193,6 @@ private class WalletLeatherLoop(
 
     private var width = 0
     private var height = 0
-    private var valueX = WalletLight.REST_X
-    private var valueY = WalletLight.REST_Y
-    private var lastFrame = 0L
     private var drawnAt = 0L
     private var drawnWidth = -1
     private var drawnHeight = -1
@@ -219,8 +212,6 @@ private class WalletLeatherLoop(
 
         if (!ready) return@post
 
-        valueX = light.targetX
-        valueY = light.targetY
         running = true
         light.onAim = { handler.post { schedule() } }
         schedule()
@@ -261,7 +252,6 @@ private class WalletLeatherLoop(
         if (!running || scheduled) return
 
         scheduled = true
-        lastFrame = 0L
         Choreographer.getInstance().postFrameCallback(this)
     }
 
@@ -270,29 +260,22 @@ private class WalletLeatherLoop(
 
         if (!running) return
 
-        val seconds = if (lastFrame == 0L) 0f else ((frameTimeNanos - lastFrame) / NANOSECONDS).coerceIn(0f, LONGEST)
-        lastFrame = frameTimeNanos
-
-        val ease = 1f - exp(-seconds * SMOOTHING)
         val targetX = light.targetX
         val targetY = light.targetY
 
-        valueX += (targetX - valueX) * ease
-        valueY += (targetY - valueY) * ease
-
         val resized = width != drawnWidth || height != drawnHeight
-        val moved = abs(valueX - drawnX) > IDLE || abs(valueY - drawnY) > IDLE
+        val moved = abs(targetX - drawnX) > IDLE || abs(targetY - drawnY) > IDLE
         val due = frameTimeNanos - drawnAt >= MIN_INTERVAL
 
         if (resized || (moved && due)) {
-            renderer.draw(width, height, valueX, valueY)
+            renderer.draw(width, height, targetX, targetY)
             // A hand-held phone keeps the light moving, so a settle capture may never come.
             WalletLeatherSnapshot.seed(width, height)
             EGL14.eglSwapBuffers(display, eglSurface)
             drawnWidth = width
             drawnHeight = height
-            drawnX = valueX
-            drawnY = valueY
+            drawnX = targetX
+            drawnY = targetY
             drawnAt = frameTimeNanos
         }
 
@@ -354,12 +337,6 @@ private class WalletLeatherLoop(
     }
 
     private companion object {
-        const val NANOSECONDS = 1_000_000_000f
-        const val LONGEST = 0.1f
-
-        /** Easing rate of the light, per second: the reference's `tilt.smoothing`. */
-        const val SMOOTHING = 5f
-
         /** Light movement, in tilt units, below which no frame is drawn: the reference's `render.idle`. */
         const val IDLE = 0.002f
 

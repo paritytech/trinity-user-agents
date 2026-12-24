@@ -93,6 +93,7 @@ private fun summary(item: ChainHealthItemModel): String {
         ChainHealthIndicator.Connecting,
         ChainHealthIndicator.Disconnected,
         ChainHealthIndicator.Offline,
+        ChainHealthIndicator.Unavailable,
         -> state
     }
 }
@@ -145,6 +146,7 @@ internal fun ChainHealthItemModel.labelRes(): Int = when (indicator) {
     ChainHealthIndicator.Connecting -> RCommon.string.chain_health_state_connecting
     ChainHealthIndicator.Disconnected -> row.brokenLabelRes()
     ChainHealthIndicator.Offline -> RCommon.string.chain_health_state_offline
+    ChainHealthIndicator.Unavailable -> RCommon.string.chain_health_state_unavailable
 }
 
 private fun IndicatorRow.brokenLabelRes(): Int = when (this) {

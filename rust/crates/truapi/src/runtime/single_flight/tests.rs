@@ -101,7 +101,7 @@ fn a_read_every_caller_gave_up_on_is_stopped_and_lets_go_of_what_it_holds() {
 	block_on(async {
 		let mut caller = Box::pin(flight.run("peopl", move || async move {
 			let _held = held;
-			futures::future::pending::<u32>().await
+			core::future::pending::<u32>().await
 		}));
 		assert!(futures::poll!(caller.as_mut()).is_pending());
 	});

@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.fragment.app.viewModels
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.common.presentation.screens.BaseComposeBottomSheet
+import io.paritytech.polkadotapp.common.utils.observeWhenStarted
 import io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfirm.compose.TrUAPIConfirmationScreen
 
 @AndroidEntryPoint
@@ -16,6 +17,8 @@ class TrUAPIConfirmationBottomSheet : BaseComposeBottomSheet<TrUAPIConfirmationV
         super.onViewCreated(view, savedInstanceState)
         isCancelable = false
         bottomSheetBehavior?.isDraggable = false
+
+        viewModel.answered.observeWhenStarted { viewModel.close() }
     }
 
     @Composable

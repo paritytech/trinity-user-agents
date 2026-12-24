@@ -20,8 +20,8 @@ class AmountPreset(
 
 /**
  * How the entered amount is delivered. Each variant carries exactly the data its delivery method
- * needs — the recipient account for the in-chat / external flows, or the statement-store topic +
- * merchant encryption key for the W3S real-time payment flow.
+ * needs — the recipient account for the in-chat / external flows, or an opaque payload for a
+ * registered `CoinsSubmitter`.
  */
 sealed interface TransferMethodPayload : Parcelable {
     /**
@@ -40,7 +40,7 @@ sealed interface TransferMethodPayload : Parcelable {
      * Coins are handed to the [io.paritytech.polkadotapp.feature_coinage_api.domain.submitter.CoinsSubmitter]
      * registered under [submitterId]. [submitterPayload] is opaque to the send flow — the submitter
      * (e.g. the W3S feature) defines and decodes it. [recipientLabel] is the human-readable recipient
-     * shown on the amount screen (e.g. the merchant name, falling back to the cash-register serial).
+     * shown on the amount screen (e.g. the merchant name, falling back to the cheque id).
      */
     @Parcelize
     data class CoinsViaSubmitter(

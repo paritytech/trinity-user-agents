@@ -57,6 +57,10 @@ final class StubExternalPaymentPlanner: ExternalPaymentPlanning, @unchecked Send
         state.withLock { $0.blockUntilCancelled = true }
     }
 
+    func unblock() {
+        state.withLock { $0.blockUntilCancelled = false }
+    }
+
     var calls: [Balance] { state.withLock { $0.calls } }
     var privateCalls: [Balance] { state.withLock { $0.privateCalls } }
 

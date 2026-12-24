@@ -101,9 +101,8 @@ fn push_storage_notification(
 }
 
 fn store_values_at_block(node: &mut Node, number: u64, entries: &[(&[u8], &[u8])]) {
-	let at = node.block(number).hash;
-	let entries = entries.iter().map(|(key, value)| (key.to_vec(), value.to_vec()));
-	node.storage.entry(at).or_default().extend(entries);
+	let entries = entries.iter().map(|(key, value)| (key.to_vec(), value.to_vec())).collect();
+	node.store_at_block(number, entries);
 }
 
 /// Blocks up to 7 with block 5 best, so a best watch's first notification

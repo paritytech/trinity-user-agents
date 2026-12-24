@@ -2,9 +2,10 @@ package io.paritytech.polkadotapp.feature_usernames_impl.domain.interactor
 
 import io.paritytech.polkadotapp.common.data.storage.SingleValueStorage
 import io.paritytech.polkadotapp.common.utils.RealCoroutineDispatchers
+import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessRegionHandle
+import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.data.storage.newaccount.NewAccountStorage
-import io.paritytech.polkadotapp.feature_backup_api.domain.usecase.TryRecoverFromBackupAndCreateAccountUseCase
 import io.paritytech.polkadotapp.feature_usernames_api.data.LocalUsernameStorage
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.Username
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObserveAccountOnboardingStatusUseCase
@@ -20,6 +21,7 @@ import io.paritytech.polkadotapp.feature_usernames_impl.domain.usecase.CreateCla
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.whenever
+import io.paritytech.polkadotapp.tools_backup_api.domain.WalletPasskeysService
 import io.paritytech.polkadotapp.tools_integrity_api.domain.error.IntegrityError
 import io.paritytech.polkadotapp.tools_jwt_auth_api.domain.error.AuthError
 import io.paritytech.polkadotapp.tools_jwt_auth_api.domain.error.BackendRequestError
@@ -27,6 +29,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.times
@@ -46,8 +49,7 @@ class UsernamesClaimInteractorTest {
     private val createClaimParamsUseCase: CreateClaimParamsUseCase = mock(CreateClaimParamsUseCase::class.java)
     private val observeAccountOnboardingStatusUseCase: ObserveAccountOnboardingStatusUseCase =
         mock(ObserveAccountOnboardingStatusUseCase::class.java)
-    private val tryRecoverFromBackupAndCreateAccountUseCase: TryRecoverFromBackupAndCreateAccountUseCase =
-        mock(TryRecoverFromBackupAndCreateAccountUseCase::class.java)
+    private val walletPasskeysService: WalletPasskeysService = mock(WalletPasskeysService::class.java)
     private val accountRepository: AccountRepository = mock(AccountRepository::class.java)
     private val recoverUsernameUseCase: RecoverUsernameUseCase = mock(RecoverUsernameUseCase::class.java)
 
@@ -59,7 +61,7 @@ class UsernamesClaimInteractorTest {
         queuedClaimStorage = queuedClaimStorage,
         createClaimParamsUseCase = createClaimParamsUseCase,
         observeAccountOnboardingStatusUseCase = observeAccountOnboardingStatusUseCase,
-        tryRecoverFromBackupAndCreateAccountUseCase = tryRecoverFromBackupAndCreateAccountUseCase,
+        walletPasskeysService = walletPasskeysService,
         accountRepository = accountRepository,
         recoverUsernameUseCase = recoverUsernameUseCase
     )
@@ -130,7 +132,7 @@ class UsernamesClaimInteractorTest {
             .thenReturn(Result.failure(integrityFailure(IntegrityError.AttestationTransient)))
             .thenReturn(Result.success(UsernameAvailabilityState.Available(listOf("07"))))
 
-        val result = interactor.checkUsernameAvailable(username)
+        val result = checkAvailability()
 
         assertEquals(UsernameAvailabilityState.Available(listOf("07")), result.getOrThrow())
         verify(usernameRepository, times(2)).checkUsernameAvailable(eq(username))
@@ -141,7 +143,7 @@ class UsernamesClaimInteractorTest {
         whenever(usernameRepository.checkUsernameAvailable(eq(username)))
             .thenReturn(Result.failure(integrityFailure(IntegrityError.AttestationTransient)))
 
-        val result = interactor.checkUsernameAvailable(username)
+        val result = checkAvailability()
 
         assertEquals(UsernameFlowError.VerificationBusy, result.exceptionOrNull())
         verify(usernameRepository, times(2)).checkUsernameAvailable(eq(username))
@@ -152,11 +154,31 @@ class UsernamesClaimInteractorTest {
         whenever(usernameRepository.checkUsernameAvailable(eq(username)))
             .thenReturn(Result.failure(integrityFailure(IntegrityError.AttestationRejected)))
 
-        val result = interactor.checkUsernameAvailable(username)
+        val result = checkAvailability()
 
         assertEquals(UsernameFlowError.VerificationRejected, result.exceptionOrNull())
         verify(usernameRepository, times(1)).checkUsernameAvailable(eq(username))
     }
+
+    @Test
+    fun `the check and its retry run inside one stall region`() = runTest {
+        val handle = mock(StalenessRegionHandle::class.java)
+        val collector = mock(StalenessReportCollector::class.java)
+        whenever(collector.startRegion(any())).thenReturn(handle)
+        whenever(usernameRepository.checkUsernameAvailable(eq(username)))
+            .thenReturn(Result.failure(integrityFailure(IntegrityError.AttestationTransient)))
+            .thenReturn(Result.success(UsernameAvailabilityState.Available(listOf("07"))))
+
+        with(collector) { interactor.checkUsernameAvailable(username) }
+
+        val order = inOrder(collector, usernameRepository, handle)
+        order.verify(collector).startRegion(any())
+        order.verify(usernameRepository, times(2)).checkUsernameAvailable(eq(username))
+        order.verify(handle).end()
+    }
+
+    private suspend fun checkAvailability(): Result<UsernameAvailabilityState> =
+        with(StalenessReportCollector.NoOp) { interactor.checkUsernameAvailable(username) }
 
     private fun integrityFailure(error: IntegrityError): BackendRequestError =
         BackendRequestError.Auth(AuthError.Integrity(error))
