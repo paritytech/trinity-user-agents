@@ -17,12 +17,10 @@ use crate::{
 /// The most Asset Hub allows for an asset's symbol.
 const MAX_SYMBOL_BYTES: usize = 50;
 
-/// A token's symbol and the number of decimals of its amounts, as a host
-/// shows them.
+/// A token's symbol and decimals, as a host shows them.
 ///
-/// Its symbol is 1 to 50 bytes long and it has at most 38 decimals, whether it
-/// was read from a chain, from the core database or from the facts a build
-/// ships.
+/// The symbol is 1 to 50 bytes long and there are at most 38 decimals, wherever
+/// they were read from.
 #[derive(Clone, PartialEq, Serialize, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Token {
@@ -64,14 +62,11 @@ impl<'de> Deserialize<'de> for Token {
 	}
 }
 
-/// What one of a stack's chains says of itself that the stack's descriptor
-/// does not.
+/// What one of a stack's chains says of itself beyond the stack's descriptor.
 ///
-/// A fact is what the core read from the chain, else the one the build ships,
-/// as when the core's database does not open.
-/// It is `None` when there is neither: the core has not read the chain yet, or
-/// the chain gave nothing the core can use. The core does not read the address
-/// prefix, so that one is always the one the build ships.
+/// Each fact is what the core read from the chain, or else what the build
+/// ships, and `None` when neither has it. The address prefix always comes from
+/// the build, because the core does not read it.
 #[derive(Default, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct ChainFacts {

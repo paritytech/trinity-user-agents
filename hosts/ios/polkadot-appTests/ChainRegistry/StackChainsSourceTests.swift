@@ -13,29 +13,28 @@ struct StackChainsSourceTests {
     /// The app keeps the runtime metadata of the chains its own features read, and knows their block time, without
     /// which a transaction would expire several times sooner than the app says.
     @Test
-    func theListIsTheStacksChains() async throws {
+    func theListIsTheStacksChains() throws {
         let storage = Self.chain(role: "Web3Storage")
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(stackChains: [Self.stackPeople, storage], chainCaches: chainCaches)
+        let source = Self.source(stackChains: [Self.stackPeople, storage])
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
+        let people = Self.remoteChain(
+            Self.stackPeople,
+            options: ["fullSyncByDefault"],
+            additional: .dictionaryValue(["defaultBlockTime": .unsignedIntValue(2_000)])
+        )
         #expect(chains == [
-            Self.remoteChain(
-                Self.stackPeople,
-                options: ["fullSyncByDefault"],
-                additional: .dictionaryValue(["defaultBlockTime": .unsignedIntValue(2_000)])
-            ),
-            Self.remoteChain(storage)
+            StackChain(hostChain: Self.stackPeople, model: people),
+            StackChain(hostChain: storage, model: Self.remoteChain(storage))
         ])
-        #expect(chainCaches.droppedFor == [[Self.stackPeople, storage]])
     }
 
     /// The app pays in the asset it finds under the kept id, and shows amounts with its decimals. An asset keyed or
     /// formatted otherwise than its chain says sends payments to the wrong asset or shows amounts off by orders of
     /// magnitude.
     @Test
-    func aChainHasTheNativeTokenAndThePaymentAssetItNames() async throws {
+    func aChainHasTheNativeTokenAndThePaymentAssetItNames() throws {
         let facts = ChainFacts(
             nativeToken: Token(symbol: "PAS", decimals: 10),
             addressPrefix: nil,
@@ -43,7 +42,7 @@ struct StackChainsSourceTests {
         )
         let source = Self.source(stackChains: [Self.stackPeople], chainFacts: [Self.stackPeople.role: facts])
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
         let native = Self.asset(id: 0, symbol: "PAS", precision: 10)
         let payment = Self.asset(
@@ -57,27 +56,27 @@ struct StackChainsSourceTests {
                 "palletName": .stringValue("Assets")
             ])
         )
-        #expect(chains.map(\.assets) == [[native, payment]])
+        #expect(chains.map(\.model.assets) == [[native, payment]])
     }
 
     /// Every app shows an address in the format its chain declares. Until that is known it shows the generic Substrate
     /// format, which every wallet reads.
     @Test
-    func theAddressPrefixIsTheOneTheChainDeclares() async throws {
+    func theAddressPrefixIsTheOneTheChainDeclares() throws {
         let bulletin = Self.chain(role: "Bulletin")
         let source = Self.source(
             stackChains: [Self.stackPeople, bulletin],
             chainFacts: [Self.stackPeople.role: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
-        #expect(chains.map(\.addressPrefix) == [2, 42])
+        #expect(chains.map(\.model.addressPrefix) == [2, 42])
     }
 
     /// The app looks for the HOP nodes on the Bulletin chain, and takes a chain without a parent for a relay chain.
     @Test
-    func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() async throws {
+    func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() throws {
         let relay = Self.chain(role: "Relay")
         let bulletin = Self.chain(role: "Bulletin")
         let source = Self.source(
@@ -85,56 +84,37 @@ struct StackChainsSourceTests {
             hopNodes: ["wss://hop.stack.example"]
         )
 
-        let chains = try await source.chains()
+        let chains = try source.chains()
 
         let hop = try RemoteChainExternalApiSet(
             transactionHistory: nil,
             hop: [#require(URL(string: "wss://hop.stack.example"))]
         )
-        #expect(chains.map(\.parentId) == [nil, relay.role, relay.role])
-        #expect(chains.map(\.externalApi) == [nil, nil, hop])
+        #expect(chains.map(\.model.parentId) == [nil, relay.role, relay.role])
+        #expect(chains.map(\.model.externalApi) == [nil, nil, hop])
     }
 
-    /// An app that cannot read its stack does not know its chains. The read fails before any cache is dropped, so the
-    /// sync keeps the chains it has.
+    /// An app that cannot read its stack does not know its chains. The read fails, so the sync keeps the chains it has.
     @Test
-    func withoutStackServicesTheReadFails() async throws {
-        let chainCaches = RecordingChainCaches()
-        let source = Self.source(stackChains: nil, chainCaches: chainCaches)
+    func withoutStackServicesTheReadFails() throws {
+        let source = Self.source(stackChains: nil)
 
-        await #expect(throws: StackChainsSourceError.noStackServices) {
-            try await source.chains()
+        #expect(throws: StackChainsSourceError.noStackServices) {
+            try source.chains()
         }
-        #expect(chainCaches.droppedFor == [])
     }
 
-    /// When the read fails the sync keeps the chains it has, which still match their caches, so nothing is dropped. The
-    /// facts cannot be read while the core's database does not open.
+    /// Listed without their facts, the chains would replace the installed ones and take the wallet's payment asset away.
+    /// The read fails instead, so the sync keeps the chains it has.
     @Test
-    func factsThatCannotBeReadDropNoCache() async throws {
-        let chainCaches = RecordingChainCaches()
+    func factsThatCannotBeReadFailTheRead() throws {
         let source = StackChainsSource(
             launchServices: { LaunchedServices.stub.services },
-            chainFacts: { _ in throw BaseOperationError.unexpectedDependentResult },
-            chainCaches: chainCaches
+            chainFacts: { _ in throw BaseOperationError.unexpectedDependentResult }
         )
 
-        await #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try await source.chains()
-        }
-        #expect(chainCaches.droppedFor == [])
-    }
-
-    /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
-    /// id. A failed drop fails the read instead, so the sync keeps the chains it has and the next sync drops again.
-    @Test
-    func aFailedCacheDropFailsTheRead() async throws {
-        let chainCaches = RecordingChainCaches()
-        chainCaches.failure = BaseOperationError.unexpectedDependentResult
-        let source = Self.source(stackChains: [Self.stackPeople], chainCaches: chainCaches)
-
-        await #expect(throws: BaseOperationError.unexpectedDependentResult) {
-            try await source.chains()
+        #expect(throws: BaseOperationError.unexpectedDependentResult) {
+            try source.chains()
         }
     }
 }
@@ -208,8 +188,7 @@ private extension StackChainsSourceTests {
     static func source(
         stackChains: [HostChain]?,
         hopNodes: [String] = [],
-        chainFacts: [String: ChainFacts] = [:],
-        chainCaches: RecordingChainCaches = RecordingChainCaches()
+        chainFacts: [String: ChainFacts] = [:]
     ) -> StackChainsSource {
         let services = stackChains.map { chains in
             var services = LaunchedServices.stub.services
@@ -219,20 +198,7 @@ private extension StackChainsSourceTests {
         }
         return StackChainsSource(
             launchServices: { services },
-            chainFacts: { _ in chainFacts },
-            chainCaches: chainCaches
+            chainFacts: { _ in chainFacts }
         )
-    }
-}
-
-private final class RecordingChainCaches: StackChainCachesProtocol {
-    private(set) var droppedFor: [[HostChain]] = []
-    var failure: Error?
-
-    func dropCaches(ofChainsIn chains: [HostChain]) async throws {
-        droppedFor.append(chains)
-        if let failure {
-            throw failure
-        }
     }
 }

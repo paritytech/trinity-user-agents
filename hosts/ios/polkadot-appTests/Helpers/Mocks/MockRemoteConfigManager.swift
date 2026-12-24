@@ -1,17 +1,13 @@
 import Foundation
-import Operation_iOS
 import ChainRegistry
 
 @testable import polkadot_app
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
-    var chainsToReturn: [RemoteChainModel] = []
     var errorToThrow: Error?
     var collectiblesEnabled = false
     var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
     var hangs = false
-    private var heldChains: [RemoteChainModel]?
-    private let heldChainsRelease = AsyncStream<Void>.makeStream()
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
         isFetched: true,
@@ -40,31 +36,5 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
         txExtensionVersions
-    }
-
-    /// Holds the next `chains()` read until `releaseHeldChainsRead()`. The held read returns the chains listed when
-    /// the hold was set, as a sync that read the chain facts before a change does.
-    func holdNextChainsRead() {
-        heldChains = chainsToReturn
-    }
-
-    func releaseHeldChainsRead() {
-        heldChainsRelease.continuation.yield()
-    }
-}
-
-extension MockRemoteConfigManager: StackChainsSourceProtocol {
-    func chains() async throws -> [RemoteChainModel] {
-        if let error = errorToThrow {
-            throw error
-        }
-        guard let held = heldChains else {
-            return chainsToReturn
-        }
-        heldChains = nil
-        for await _ in heldChainsRelease.stream {
-            break
-        }
-        return held
     }
 }

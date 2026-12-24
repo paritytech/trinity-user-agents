@@ -5,7 +5,13 @@ import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    func chains() async throws -> [RemoteChainModel]
+    func chains() throws -> [StackChain]
+}
+
+/// A chain of the stack, as the core gives it and as the registry takes it.
+struct StackChain: Equatable {
+    let hostChain: HostChain
+    let model: RemoteChainModel
 }
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. What a chain
@@ -13,30 +19,24 @@ protocol StackChainsSourceProtocol: AnyObject {
 final class StackChainsSource: StackChainsSourceProtocol {
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
-    private let chainCaches: StackChainCachesProtocol
 
-    /// `chainFacts` gives what the stack's chains say of themselves, by chain id.
+    /// `chainFacts` gives what the stack's chains say of themselves, by the chain's role.
     init(
         launchServices: @escaping () -> StackServices?,
-        chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
-        chainCaches: StackChainCachesProtocol
+        chainFacts: @escaping (StackServices) throws -> [String: ChainFacts]
     ) {
         self.launchServices = launchServices
         self.chainFacts = chainFacts
-        self.chainCaches = chainCaches
     }
 
-    func chains() async throws -> [RemoteChainModel] {
+    func chains() throws -> [StackChain] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
         let facts = try chainFacts(services)
-        let chains = services.chains.map { services.remoteChain($0, describedBy: facts[$0.role]) }
-
-        // The sync keeps the chains it has when this read fails, so drop the caches only once the chains are read, and
-        // fail the read when the drop fails.
-        try await chainCaches.dropCaches(ofChainsIn: services.chains)
-        return chains
+        return services.chains.map { chain in
+            StackChain(hostChain: chain, model: services.remoteChain(chain, describedBy: facts[chain.role]))
+        }
     }
 }
 

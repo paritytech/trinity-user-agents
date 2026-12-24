@@ -70,8 +70,8 @@ and run (`Cmd+R`).
 
 To get past the startup screen the app needs a **Firebase project of your own**:
 a new install waits for its first settings from Firebase Remote Config, and the
-placeholder plists point at nothing. The chains, the identity backend and its
-TURN issuer, the IPFS gateway, the DotNS contracts, the Coinage instance and the
+placeholder plists point at nothing. The chains and their RPC nodes, the identity
+backend and its TURN issuer, the IPFS gateway, the DotNS contracts, the Coinage instance and the
 `AccountDataStore` contract come from the Trinity stack the build ships. [docs/PUBLISHING.md](./docs/PUBLISHING.md)
 lists every Remote Config parameter and build-time variable and the brand
 identity keys in `Configs/brand.xcconfig`; the identity backend is open source

@@ -29,13 +29,10 @@ use crate::{
 /// What a stack's chains say of themselves, as a host build ships it.
 ///
 /// It has each chain's address prefix, which the core does not keep, and the
-/// tokens a new install has before the core has read the chains.
-///
-/// [`Self::facts_of`] gives them for the chains of the same stack only, and
-/// the payment asset only while the stack names the same one. They stay in use
-/// after the chains restarted from genesis: a testnet that restarts keeps its
-/// tokens, and without them a host would have no payment asset until the core
-/// has read the new chains.
+/// tokens a new install uses until the core has read the chains. They stay in
+/// use after a testnet restarts from genesis, because it keeps its tokens and a
+/// host would otherwise have no payment asset until the core has read the new
+/// chains.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -106,9 +103,9 @@ impl BundledChainFacts {
 	/// Reads the facts of every chain of `services`, those of the stack
 	/// `stack_id`, and of its payment asset, over `provider`.
 	///
-	/// Asks each chain once and fails on the first that cannot be read. A
-	/// chain whose spec names no token, or whose runtime declares no address
-	/// prefix, is written without it.
+	/// Fails if a chain or the payment asset cannot be read, without trying
+	/// again. Leaves out a token the chain's spec does not name and an address
+	/// prefix its runtime does not declare.
 	pub async fn read(
 		stack_id: String,
 		services: &StackServices,
@@ -155,8 +152,10 @@ impl BundledChainFacts {
 			services.payment_asset.as_ref().is_none_or(is_paid_in)
 	}
 
-	/// What these facts say of the chains of `services`, by role. The chains of
-	/// another stack have none.
+	/// What these facts say of the chains of `services`, by role.
+	///
+	/// The chains of another stack have none, and a payment asset that
+	/// `services` does not name is left out.
 	pub fn facts_of(&self, services: &StackServices) -> HashMap<String, ChainFacts> {
 		let mut facts: HashMap<String, ChainFacts> = services
 			.chains

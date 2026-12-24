@@ -106,11 +106,10 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	);
 }
 
-/// A launch without the database still needs the payment asset, and a new
-/// install has no chains saved to fall back on, so it gets what its build
-/// ships. When the build ships no file, or one of another stack or payment
-/// asset, the call fails: given chains without the asset, the app would save
-/// them, and nothing would tell it to take the facts again.
+/// A launch without the database still needs the payment asset, so it gets the
+/// facts its build ships. When there are none, or they are of another stack or
+/// payment asset, the call fails: an app given chains without the asset would
+/// save them, and nothing would tell it to take the facts again.
 #[test]
 fn without_a_database_the_facts_are_the_bundled_ones_or_a_failure() {
 	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");

@@ -1,6 +1,5 @@
 import Foundation
 import SubstrateSdk
-import ChainRegistry
 
 enum AppConfig {
     static var termsOfUseLink: URL { Brand.termsURL }

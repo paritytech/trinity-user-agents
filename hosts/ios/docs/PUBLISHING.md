@@ -22,7 +22,7 @@ Configuration comes from four places:
 - **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
 - **The Trinity stack** the build ships (§4), or a newer copy of it the core
-  has fetched: the chains the app connects to, the identity backend and its TURN
+  has fetched: the chains and their RPC nodes, the identity backend and its TURN
   issuer, the IPFS gateway, the DotNS contracts, the `AccountDataStore` contract
   and the Coinage instance.
 - **Runtime configuration**, fetched at launch from Firebase Remote Config (§3):
@@ -159,7 +159,7 @@ least one, so that its features start with their settings. Until then it stays o
 the startup screen with a "Configuring application…" notice. Later launches start
 with the values fetched last.
 
-The app's chains, the identity backend and its TURN issuer, the IPFS gateway, the
+The chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS gateway, the
 DotNS contracts, the `AccountDataStore` contract and the Coinage instance come from
 the Trinity stack the build ships (§4), or from a newer copy the core fetched and
 stored on an earlier run. The app reads them once per launch, from whichever copy the core

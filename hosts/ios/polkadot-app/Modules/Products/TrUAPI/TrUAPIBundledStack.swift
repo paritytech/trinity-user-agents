@@ -16,13 +16,16 @@ enum TrUAPIBundledStack {
         case notOpened
     }
 
+    /// The stack in the app's own bundle, read on first use, or why it cannot be read.
+    static let loaded = Result { try load() }
+
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
     /// when the bundled copy is missing, unreadable or refused. The copy and the
     /// checks on it are the same on every launch, so only a broken build gets `nil`.
     static let opened: Stack? = {
         do {
-            return try Stack.openBundled(stack: load())
+            return try Stack.openBundled(stack: loaded.get())
         } catch {
             Logger.shared.error("[truapi.stack] The bundled Trinity stack could not be opened: \(error)")
             return nil
