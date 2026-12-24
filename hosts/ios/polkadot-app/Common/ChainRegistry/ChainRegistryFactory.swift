@@ -85,9 +85,7 @@ enum ChainRegistryFactory {
             ),
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
-            runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),
-            storageRepository: OnChainStorageRepositoryFactory(storageFacade: repositoryFacade)
-                .createChainStorageItemRepository(),
+            runtimeSyncService: runtimeSyncService,
             settings: settings,
             eventCenter: EventCenter.shared,
             operationQueue: OperationManagerFacade.runtimeSyncQueue,
