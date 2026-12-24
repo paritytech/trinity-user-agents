@@ -30,9 +30,11 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.design.utils.collectAsEffect
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatFooterRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatHeaderRenderer
+import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.LocalChatLoadingMessages
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.MessageDrawingContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.asAnyRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
+import io.paritytech.polkadotapp.feature_chats_api.presentation.compose.ChatLoadingSpinner
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatDateSeparatorStyle
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageGrouping
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageSurfaceStyle
@@ -95,6 +97,11 @@ internal fun ChatFeed(
     val itemIndexOffset = if (footerRenderer != null) 1 else 0
 
     val lazyListState = createLazyListStateForMessagesState(chatMessagesState, itemIndexOffset)
+
+    val loadingMessages = LocalChatLoadingMessages.current
+    LaunchedEffect(loadingMessages, lazyListState) {
+        loadingMessages.visibleItemKeys = { lazyListState.layoutInfo.visibleItemsInfo.map { it.key } }
+    }
 
     val currentHighlightId = rememberHighlightedMessageId(highlightEvents, lazyListState)
     ScrollDownUponNewMessageHandler(chatMessagesState.messages, lazyListState)
@@ -302,6 +309,15 @@ internal fun ChatFeed(
             }
 
             showHeaderIfNeeded(headerRenderer = headerRenderer)
+        }
+
+        if (loadingMessages.fillScreen) {
+            ChatLoadingSpinner(
+                visible = true,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = footerHeight),
+            )
         }
 
         FloatingDateLabelOverlay(
