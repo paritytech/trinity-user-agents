@@ -186,7 +186,7 @@ public protocol HostBridge: AnyObject, Sendable {
     ///
     /// The core has no chat of its own, so announcing the new device to the
     /// user's existing contacts is the host's to do. At least once per
-    /// successful pairing, and the host keeps its own record of which devices it has
+    /// pairing, and the host keeps its own record of which devices it has
     /// already seen: a resumed pairing reports nothing and the core has no
     /// list to replay. Arrives on the thread answering the handshake, while
     /// the pairing call is still running: hand the device off rather than
@@ -1638,9 +1638,8 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// and tracked before ``establishPairing(deeplink:)`` runs. That call does
     /// not wait for the allocation, so finish it first. The returned handle is
     /// owed a ``notifyPairingFailed(announced:reason:)`` if pairing then
-    /// fails before the peer is answered: the peer has dropped its QR and waits
-    /// without a deadline of its own. The handle holds the responder secret
-    /// until it is released.
+    /// fails: the peer has dropped its QR and waits without a deadline of its
+    /// own, and the handle holds the responder secret until it is released.
     public func notifyPairingAllowanceAllocation(
         deeplink: String
     ) async throws -> NativeAnnouncedPairing {
@@ -1670,8 +1669,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// allocated, so the peer can write its own session statements. Before
     /// tracking it, call `Stack.checkPairingDeeplink(deeplink:)` to refuse a
     /// peer on another stack. If the pairing fails after that, untrack the
-    /// account unless the device was already paired or the call threw
-    /// `PairingError.FailedAfterAnswer`.
+    /// account unless the device was already paired.
     ///
     /// A device that pairs here reaches ``HostBridge/devicePaired(device:)``.
     /// Persist that peer and serve the session with ``resumePairing(peer:)``.

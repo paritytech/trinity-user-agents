@@ -383,16 +383,9 @@ If a step fails, this is what to undo:
 | --- | --- | --- |
 | `.UndecodableDeeplink` | No | Nothing |
 | `.StackRefused` | No | Untrack the peer's account if it was tracked |
-| `.FailedAfterAnswer` | Yes, it has the answer | Nothing, but see below |
 | `.Rejected`, or an allocation | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
 
 Keep the account tracked if the device was already paired.
-
-After `.FailedAfterAnswer`, the peer is paired with the wallet that answered, and
-another wallet may be active by now. Store the peer for the wallet that
-answered, and call `resumePairing(peer:)` only while that wallet is active.
-`devicePaired` does not report such a device, so announce it yourself, also only
-while that wallet is active.
 
 When the `refusal` of a `.StackRefused` is `.otherStack(name:link:)`, show its
 `name` and `link`. They belong to this host's stack, and the user has to open
@@ -423,7 +416,7 @@ of the session.
 `devicePaired` on the runtime bridge reports a device that finished pairing
 with this signing host, carrying the `PairedSsoPeer` the pairing produced. The
 core has no chat of its own, so announcing the new device to the user's
-existing contacts is the host's to do. It fires at least once per successful pairing, so
+existing contacts is the host's to do. It fires at least once per pairing, so
 a device that pairs again reports again; a resumed pairing reports nothing, so
 the host keeps its own record of which devices it has already seen. It arrives
 on the thread answering the handshake, so hand the device off rather than

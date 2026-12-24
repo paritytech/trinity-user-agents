@@ -196,7 +196,7 @@ pub trait HostCallbacks: Send + Sync {
 	///
 	/// The core has no chat of its own, so announcing the new device to the
 	/// user's existing contacts is the host's to do. At least once per
-	/// successful pairing, and the host keeps its own record of which devices it has
+	/// pairing, and the host keeps its own record of which devices it has
 	/// already seen: a resumed pairing reports nothing and the core has no
 	/// list to replay.
 	///
