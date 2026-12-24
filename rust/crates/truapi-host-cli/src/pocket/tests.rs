@@ -74,7 +74,7 @@ fn removal_follows_the_protocol_rules_and_republishes_the_list() {
 		.expect("no stream error");
 	assert_eq!(first.cards.len(), 2);
 
-	assert!(matches!(remove(&host, "humanity"), Err(HostPocketRemoveCardError::Privileged)));
+	std::assert_matches!(remove(&host, "humanity"), Err(HostPocketRemoveCardError::Privileged));
 	assert!(remove(&host, "absent").is_ok());
 	assert!(remove(&host, "loyalty").is_ok());
 

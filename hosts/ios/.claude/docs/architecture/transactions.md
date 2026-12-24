@@ -14,9 +14,7 @@ Extrinsic construction and submission for Polkadot/Substrate chains. Uses `Extri
 - `Common/Services/Extrinsic/` — extrinsic handling utilities
 - `Modules/TransferAmount/` — transfer flow UI
 - `Modules/TransactionResult/` — result display
-- `Modules/SelectToken/` — token selection for transfers
 - `Packages/XcmDefinition/` — XCM message definitions
-- `Packages/XcmTransfer/` — XCM transfer operations
 
 ## Transaction Flow
 

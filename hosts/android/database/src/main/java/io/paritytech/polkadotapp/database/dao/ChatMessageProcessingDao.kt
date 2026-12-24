@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import io.paritytech.polkadotapp.database.model.ChatMessageLocal
 import io.paritytech.polkadotapp.database.model.ChatMessageProcessingLocal
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ChatMessageProcessingDao {
@@ -17,6 +18,9 @@ interface ChatMessageProcessingDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfNotExists(item: ChatMessageProcessingLocal)
+
+    @Query("SELECT MAX(processedAt) FROM chat_message_processing WHERE middlewareId = :extensionId")
+    fun observeLastProcessedAt(extensionId: String): Flow<Long?>
 
     /**
      * Get messages not yet processed by a specific extension.

@@ -7,7 +7,9 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.paritytech.polkadotapp.app.root.navigation.backup.BackupNavigator
 import io.paritytech.polkadotapp.app.root.navigation.chats.ChatsNavigator
+import io.paritytech.polkadotapp.app.root.navigation.deviceTransfer.DeviceTransferNavigator
 import io.paritytech.polkadotapp.app.root.navigation.products.ProductsNavigator
+import io.paritytech.polkadotapp.app.root.navigation.remoteconfig.RemoteConfigNavigator
 import io.paritytech.polkadotapp.app.root.navigation.root.RootNavigator
 import io.paritytech.polkadotapp.app.root.navigation.scan.ScanNavigator
 import io.paritytech.polkadotapp.app.root.navigation.settings.SettingsNavigator
@@ -22,7 +24,7 @@ import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.presentation.tabs.BottomTabSelection
 import io.paritytech.polkadotapp.feature_backup_impl.BackupRouter
 import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRouter
+import io.paritytech.polkadotapp.feature_device_sync_api.presentation.DeviceTransferRouter
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import io.paritytech.polkadotapp.feature_scan_impl.ScanRouter
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
@@ -32,6 +34,7 @@ import io.paritytech.polkadotapp.feature_usernames_impl.presentation.UsernamesRo
 import io.paritytech.polkadotapp.feature_videogame_impl.VideoGameRouter
 import io.paritytech.polkadotapp.feature_w3spay_impl.W3sPayRouter
 import io.paritytech.polkadotapp.feature_wallet_impl.PocketRouter
+import io.paritytech.polkadotapp.tools_remoteconfig_impl.RemoteConfigRouter
 import javax.inject.Singleton
 
 @Module
@@ -86,13 +89,17 @@ interface NavigatorsModule {
 
     @Binds
     @Singleton
+    fun bindDeviceTransferRouter(impl: DeviceTransferNavigator): DeviceTransferRouter
+
+    @Binds
+    @Singleton
     fun bindProductsRouter(impl: ProductsNavigator): ProductsRouter
 
     @Binds
     @Singleton
-    fun bindSigningRouter(impl: ProductsNavigator): SigningRouter
+    fun bindW3sPayRouter(impl: W3sPayNavigator): W3sPayRouter
 
     @Binds
     @Singleton
-    fun bindW3sPayRouter(impl: W3sPayNavigator): W3sPayRouter
+    fun bindRemoteConfigRouter(impl: RemoteConfigNavigator): RemoteConfigRouter
 }

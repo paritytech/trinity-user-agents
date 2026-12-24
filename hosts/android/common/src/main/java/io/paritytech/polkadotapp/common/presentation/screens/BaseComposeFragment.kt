@@ -18,6 +18,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.fragment.findNavController
+import io.paritytech.polkadotapp.common.presentation.navigation.observeNavigationResult
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.LocalPaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.PaymentAssetBrandProvider
@@ -103,10 +104,6 @@ abstract class BaseComposeFragment<T : BaseViewModel> : Fragment() {
         lifecycleOwner: LifecycleOwner = viewLifecycleOwner,
         onResult: (T) -> Unit,
     ) {
-        val navController = findNavController()
-        navController.currentBackStackEntry?.savedStateHandle?.getLiveData<T>(key)?.observe(lifecycleOwner) { result ->
-            onResult(result)
-            navController.currentBackStackEntry?.savedStateHandle?.remove<T>(key)
-        }
+        findNavController().observeNavigationResult(key, lifecycleOwner, onResult)
     }
 }

@@ -6,9 +6,12 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
-	collections::VecDeque,
+	collections::{HashMap, VecDeque},
 	sync::{Arc, Mutex, OnceLock},
 };
+
+use async_lock::OnceCell;
+use core::future::Future;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::durable::{DurableTxEngine, DurableWorkObserver};
@@ -18,24 +21,32 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
+	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
-		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
+		BalancePlatform, ChatPlatform, ContactsPlatform, CoreStorageKey, GamePlatform, HostInfo,
+		PaymentPlatform, PermissionStatusHost, Platform, PocketPlatform, ProductId,
+		ProductStorageScope, ScannerPlatform, Stack, TopUpPlatform,
 	},
 	runtime::{
-		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
-		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
+		bulletin_rpc::BulletinRpc,
+		identity::{LookupOutcome, SessionAccounts},
+		single_flight::SingleFlight,
+		sso_responder_service::DevicePairingObserver,
+		statement_allowance,
 		statement_store_rpc::StatementStoreRpc,
+		worker_manager::WorkerManager,
 	},
+	unix_time::current_unix_secs,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
 	encrypted_storage::EncryptedStorage,
-	installation::InstallationIdProvider,
+	installation::InstallationProvider,
 	materials::Materials,
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
+	pgas_claims::PgasClaims,
+	product_transactions::ProductTransactions,
 };
 use truapi::latest;
 
@@ -43,8 +54,8 @@ use truapi::latest;
 /// content propagates to the lookup backend, not a store, so it stays small.
 const PREIMAGE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// Upper bound on accepted statements retained while the remote Statement
-/// Store catches up.
+/// Upper bound on submitted statements kept for their products, across all
+/// products of the host.
 const STATEMENT_CACHE_MAX_ENTRIES: usize = 64;
 
 /// dotNS reads running now. Callers asking for the same thing while one runs
@@ -52,12 +63,12 @@ const STATEMENT_CACHE_MAX_ENTRIES: usize = 64;
 #[derive(Clone)]
 pub struct DotnsReads {
 	/// Root manifest reads, by product label.
-	pub root_manifests: SingleFlight<String, Result<Option<String>, ManifestSource>>,
+	pub root_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Worker manifest reads, by product label.
 	pub worker_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Username lookups, by the accounts they read. The keys are never
 	/// written to storage or to a log.
-	pub identities: SingleFlight<SessionAccounts, Option<DotnsIdentity>>,
+	pub identities: SingleFlight<SessionAccounts, LookupOutcome>,
 }
 
 impl DotnsReads {
@@ -87,6 +98,7 @@ pub struct RuntimeServices {
 	/// Host Pocket adapter, installed once at startup by a host with a Pocket
 	/// surface. Unset leaves every product Pocket call `Unsupported`.
 	pocket_platform: OnceLock<Arc<dyn PocketPlatform>>,
+	pocket_faces: OnceLock<Arc<dyn crate::PocketFaceStore>>,
 	/// Funding sessions shared by every product runtime of this host.
 	funding: Arc<crate::runtime::funding::FundingRegistry>,
 	/// Funding providers the host offers, kept current against dotNS.
@@ -103,9 +115,6 @@ pub struct RuntimeServices {
 	/// Host contacts adapter, installed once at startup by a host with a
 	/// contact picker. Unset leaves every product contacts call `Unsupported`.
 	contacts_platform: OnceLock<Arc<dyn ContactsPlatform>>,
-	/// Contact handles already resolved, shared by every product runtime of
-	/// this host and emptied when the host says its contacts changed.
-	pub contact_handles: crate::runtime::contacts::ContactHandleCache,
 	/// dotNS reads running now, shared by the callers that overlap them.
 	pub dotns_reads: DotnsReads,
 	/// Public profile resolution and native cache retention shared by host callers.
@@ -130,6 +139,12 @@ pub struct RuntimeServices {
 	/// Durable transaction engine over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_engine: OnceLock<Arc<DurableTxEngine>>,
+	/// PGAS claims through the durable engine, installed with it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pgas_claims: OnceLock<PgasClaims>,
+	/// Products' durable transactions, installed with the durable engine.
+	#[cfg(not(target_arch = "wasm32"))]
+	product_transactions: OnceLock<ProductTransactions>,
 	/// The NFT ledger (purse records and item keys) over the core database,
 	/// installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -147,7 +162,7 @@ pub struct RuntimeServices {
 	holding_tracker: OnceLock<HoldingTracker>,
 	/// Provider of the installation id NFT purse item keys are derived under.
 	#[cfg(not(target_arch = "wasm32"))]
-	installation_provider: OnceLock<Arc<dyn InstallationIdProvider>>,
+	installation_provider: OnceLock<Arc<dyn InstallationProvider>>,
 	/// Host storage encrypted at rest, for secrets the core database must not
 	/// hold.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -158,8 +173,7 @@ pub struct RuntimeServices {
 	durable_work_observer: OnceLock<Arc<dyn DurableWorkObserver>>,
 	/// The stack the host runs, fixed for the life of the runtime.
 	stack: Stack,
-	/// Reference counts per product worker.
-	pub worker_ledger: WorkerLedger,
+	workers: Arc<WorkerManager>,
 	/// Shared chainHead-v1 runtime behind the Chain surface.
 	pub chain: ChainRuntime,
 	/// Builds the core's own extrinsics over `chain`.
@@ -179,33 +193,21 @@ pub struct RuntimeServices {
 	/// its key unresolvable for the rest of the run.
 	#[cfg(feature = "test-host")]
 	local_preimages: Mutex<std::collections::HashMap<[u8; 32], Vec<u8>>>,
-	/// Confirmed submissions served to new subscriptions until the remote
-	/// Statement Store reports them.
+	/// Statements products submitted, each served to its own product's new
+	/// subscriptions until the remote Statement Store reports it or it expires.
 	statement_cache: Mutex<StatementCache>,
+	/// The move of each product's unscoped product storage values into each
+	/// scope, shared by the product's connections so it runs once.
+	unscoped_storage_moves: Mutex<HashMap<UnscopedStorageMove, Arc<OnceCell<()>>>>,
+	/// Held while the core reads or fixes whose those values are, so it never
+	/// fixes them to two different scopes.
+	unscoped_storage_owner: async_lock::Mutex<()>,
 	/// Task spawner for background runtime work.
 	pub spawner: Spawner,
 	next_core_instance: AtomicU64,
 }
 
 impl RuntimeServices {
-	/// The host reports that `product_id`'s worker stopped without being
-	/// asked to. While something holds it, it is started again once the
-	/// ledger's backoff for its run of crashes has passed.
-	pub fn worker_exited(self: &Arc<Self>, product_id: &crate::platform::ProductId) {
-		let Some(wait_ms) = self.worker_ledger.exited(product_id, crate::current_unix_millis())
-		else {
-			return;
-		};
-		let services = Arc::downgrade(self);
-		let product_id = product_id.clone();
-		self.spawner.spawn(async move {
-			futures_timer::Delay::new(core::time::Duration::from_millis(wait_ms)).await;
-			if let Some(services) = services.upgrade() {
-				services.worker_ledger.restart(&product_id);
-			}
-		});
-	}
-
 	/// Build role-neutral runtime services from the platform, the host
 	/// identity reported to products, and the stack whose People chain backs
 	/// the statement store, whose Bulletin chain takes in-core preimage
@@ -230,6 +232,10 @@ impl RuntimeServices {
 	) -> Arc<Self> {
 		let chain_provider = Arc::new(HostChainProvider::new(platform.clone()));
 		let chain = ChainRuntime::new(chain_provider, spawner.clone());
+		let chain = match crate::stack::checks(&stack) {
+			Some(checks) => chain.checking_genesis(checks.genesis_check()),
+			None => chain,
+		};
 		let public_profiles = Arc::new(crate::public_profile::PublicProfilesService::new(
 			chain.clone(),
 			stack.chains().asset_hub,
@@ -251,14 +257,14 @@ impl RuntimeServices {
 			chat_platform,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
+			pocket_faces: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
 			top_up_platform: OnceLock::new(),
 			payment_platform: OnceLock::new(),
 			balance_platform: OnceLock::new(),
-			contacts_platform: contacts_platform.map(OnceLock::from).unwrap_or_default(),
-			contact_handles: Default::default(),
+			contacts_platform: contacts_platform.map_or_default(OnceLock::from),
 			dotns_reads: DotnsReads::new(spawner.clone()),
 			public_profiles,
 			game_platform: OnceLock::new(),
@@ -269,6 +275,10 @@ impl RuntimeServices {
 			core_db: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_engine: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			pgas_claims: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			product_transactions: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -285,7 +295,7 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
 			stack,
-			worker_ledger: WorkerLedger::default(),
+			workers: WorkerManager::new(spawner.clone()),
 			chain,
 			extrinsics,
 			statement_store,
@@ -295,6 +305,8 @@ impl RuntimeServices {
 			#[cfg(feature = "test-host")]
 			local_preimages: Mutex::new(std::collections::HashMap::new()),
 			statement_cache: Mutex::new(StatementCache::default()),
+			unscoped_storage_moves: Mutex::new(HashMap::new()),
+			unscoped_storage_owner: async_lock::Mutex::new(()),
 			spawner,
 			next_core_instance: AtomicU64::new(1),
 		})
@@ -308,9 +320,49 @@ impl RuntimeServices {
 		self.permission_status.set(host).is_ok()
 	}
 
+	/// People's `NetworkSuffix`, read over `people`, the People chain's client.
+	///
+	/// The suffix also goes to the stack's checks, which report one that is
+	/// not the stack's `tld`. Over a client the host routes by another chain's
+	/// genesis hash, that chain's suffix is returned and does not go to the
+	/// checks.
+	///
+	/// Fails when the read fails or the chain holds no suffix of one to
+	/// sixteen bytes. A failed read changes nothing the checks report: a
+	/// suffix reported before stays reported.
+	pub async fn people_network_suffix(
+		&self,
+		people: &statement_allowance::ChainClient,
+	) -> Result<Vec<u8>, statement_allowance::StatementAllowanceError> {
+		let suffix = statement_allowance::slot::read_network_suffix(people.rpc()).await?;
+		if people.configured_genesis_hash() == self.stack.chains().people &&
+			let Some(checks) = crate::stack::checks(&self.stack)
+		{
+			checks.people_suffix_answered(&suffix);
+		}
+		Ok(suffix)
+	}
+
+	/// The worker manager shared by host claims and core operations.
+	pub fn workers(&self) -> &Arc<WorkerManager> {
+		&self.workers
+	}
+
 	/// The stack the host runs.
 	pub fn stack(&self) -> &Stack {
 		&self.stack
+	}
+
+	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// a privileged product under an id the stack serves, or a funding
+	/// provider the host lists, for as long as it lists it. Stored decisions
+	/// don't change this.
+	///
+	/// Only remote permissions follow this. Everything else the host trusts a
+	/// product with, such as consent and the `Context` manifest scope, follows
+	/// [`Stack::trusts`].
+	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
+		self.stack.trusts(product_id) || self.funding_providers.lists(product_id)
 	}
 
 	/// The Asset Hub dotNS reads run against.
@@ -387,6 +439,16 @@ impl RuntimeServices {
 	/// The host's balance view, when one is installed.
 	pub fn balance_platform(&self) -> Option<Arc<dyn BalancePlatform>> {
 		self.balance_platform.get().cloned()
+	}
+
+	/// Install the host's face store once, returning whether this call installed it.
+	pub fn install_pocket_face_store(&self, store: Arc<dyn crate::PocketFaceStore>) -> bool {
+		self.pocket_faces.set(store).is_ok()
+	}
+
+	/// The optional store shared by this host's Pocket renders.
+	pub fn pocket_face_store(&self) -> Option<&dyn crate::PocketFaceStore> {
+		self.pocket_faces.get().map(Arc::as_ref)
 	}
 
 	/// The host's Pocket adapter, when one is installed.
@@ -485,6 +547,33 @@ impl RuntimeServices {
 		self.durable_engine.get().cloned()
 	}
 
+	/// Install the PGAS claims of the durable engine. Set-once, like the
+	/// engine they register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_pgas_claims(&self, claims: PgasClaims) -> bool {
+		self.pgas_claims.set(claims).is_ok()
+	}
+
+	/// The PGAS claims of the durable engine, once it is installed.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn pgas_claims(&self) -> Option<PgasClaims> {
+		self.pgas_claims.get().cloned()
+	}
+
+	/// Install products' durable transactions. Set-once, like the engine they
+	/// register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_product_transactions(&self, transactions: ProductTransactions) -> bool {
+		self.product_transactions.set(transactions).is_ok()
+	}
+
+	/// Products' durable transactions, once the durable engine is installed.
+	/// Only a signing host installs them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions(&self) -> Option<&ProductTransactions> {
+		self.product_transactions.get()
+	}
+
 	/// Install the materials on the device. Set-once, like the database they
 	/// are kept in. Returns whether this call installed them.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -568,13 +657,13 @@ impl RuntimeServices {
 	/// Install the provider of the installation id. Set-once; returns
 	/// whether this call installed it.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn install_installation_provider(&self, provider: Arc<dyn InstallationIdProvider>) -> bool {
+	pub fn install_installation_provider(&self, provider: Arc<dyn InstallationProvider>) -> bool {
 		self.installation_provider.set(provider).is_ok()
 	}
 
 	/// The provider of the installation id, once installed.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn installation_provider(&self) -> Option<Arc<dyn InstallationIdProvider>> {
+	pub fn installation_provider(&self) -> Option<Arc<dyn InstallationProvider>> {
 		self.installation_provider.get().cloned()
 	}
 
@@ -616,6 +705,65 @@ impl RuntimeServices {
 		self.durable_work_observer.get().cloned()
 	}
 
+	/// Runs `move_values`, which moves `product_id`'s unscoped product storage
+	/// values into `scope`, until it succeeds once for every connection of the
+	/// product.
+	pub async fn move_unscoped_storage_once<F>(
+		&self,
+		product_id: &ProductId,
+		scope: ProductStorageScope,
+		move_values: impl FnOnce() -> F,
+	) -> Result<(), latest::HostLocalStorageWriteError>
+	where
+		F: Future<Output = Result<(), latest::HostLocalStorageWriteError>>,
+	{
+		let moved = self
+			.unscoped_storage_moves
+			.lock()
+			.expect("unscoped storage moves mutex poisoned")
+			.entry(UnscopedStorageMove { product_id: product_id.clone(), scope })
+			.or_default()
+			.clone();
+		moved.get_or_try_init(move_values).await.map(|_| ())
+	}
+
+	/// The scope the unscoped product storage values belong to, fixed to
+	/// `current` the first time the core asks. `None` when the slot holds an
+	/// owner this core cannot read, such as one a later release recorded, so
+	/// those values stay where they are.
+	///
+	/// Read from [`CoreStorageKey::UnscopedProductStorageOwner`] on each call
+	/// rather than kept in memory, so a host that keeps core storage apart
+	/// per user answers from the store it has selected.
+	pub async fn unscoped_storage_owner(
+		&self,
+		current: ProductStorageScope,
+	) -> Result<Option<ProductStorageScope>, latest::HostLocalStorageWriteError> {
+		use parity_scale_codec::{DecodeAll, Encode};
+
+		let core_storage_failed =
+			|reason: String| latest::HostLocalStorageWriteError::Unknown { reason };
+		let _deciding = self.unscoped_storage_owner.lock().await;
+		let key = CoreStorageKey::UnscopedProductStorageOwner;
+		let stored = self
+			.platform
+			.read_core_storage(key.clone())
+			.await
+			.map_err(|error| core_storage_failed(error.reason))?;
+		if let Some(stored) = stored {
+			let owner = ProductStorageScope::decode_all(&mut stored.as_slice());
+			if let Err(error) = &owner {
+				tracing::warn!(%error, "unscoped product storage has an unreadable owner");
+			}
+			return Ok(owner.ok());
+		}
+		self.platform
+			.write_core_storage(key, current.encode())
+			.await
+			.map_err(|error| core_storage_failed(error.reason))?;
+		Ok(Some(current))
+	}
+
 	/// Allocate the next per-product-runtime id, used to scope chain follow
 	/// operation ids within the shared host runtime.
 	pub fn next_core_instance(&self) -> u64 {
@@ -653,27 +801,31 @@ impl RuntimeServices {
 		self.preimage_cache.lock().expect("preimage cache mutex poisoned").get(key)
 	}
 
-	/// Retain a remotely accepted statement for read-after-write consistency.
-	pub fn cache_statement(&self, statement: latest::SignedStatement) {
+	/// Keep a statement `product` submitted, so its own subscriptions show it
+	/// before the Statement Store does.
+	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
 		self.statement_cache
 			.lock()
 			.expect("statement cache mutex poisoned")
-			.insert(statement);
+			.insert(product.clone(), statement, current_unix_secs());
 	}
 
-	/// Return accepted statements matching a Statement Store topic filter.
+	/// The unexpired statements `product` submitted that match a Statement
+	/// Store topic filter. Statements another product submitted are left out.
 	pub fn cached_statements(
 		&self,
+		product: &ProductId,
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
 		self.statement_cache
 			.lock()
 			.expect("statement cache mutex poisoned")
-			.matching(kind, topics)
+			.matching(product, kind, topics, current_unix_secs())
 	}
 
-	/// Drop bridge entries once a remote subscription reports them.
+	/// Drop kept statements once a remote subscription reports them, whichever
+	/// product submitted them: the Statement Store serves them from then on.
 	pub fn mark_statements_visible(&self, statements: &[latest::SignedStatement]) {
 		self.statement_cache
 			.lock()
@@ -716,30 +868,59 @@ impl PreimageCache {
 	}
 }
 
-/// Entry-bounded, insertion-ordered Statement Store propagation bridge.
+/// One product's unscoped product storage values, moving into one scope.
+#[derive(PartialEq, Eq, Hash)]
+struct UnscopedStorageMove {
+	product_id: ProductId,
+	scope: ProductStorageScope,
+}
+
+/// A statement and the product that submitted it.
+struct SubmittedStatement {
+	product: ProductId,
+	statement: latest::SignedStatement,
+}
+
+/// Entry-bounded, insertion-ordered statements products submitted, each shown
+/// to its own product's subscriptions until the Statement Store reports it or
+/// it expires.
+///
+/// A kept statement is not proof a store holds it: one the submit response
+/// reported as `Broadcast` is kept like one it reported as `Stored`, so the
+/// product sees what it submitted either way and no other product does.
 #[derive(Default)]
 struct StatementCache {
-	entries: VecDeque<latest::SignedStatement>,
+	entries: VecDeque<SubmittedStatement>,
 }
 
 impl StatementCache {
-	fn insert(&mut self, statement: latest::SignedStatement) {
-		if let Some(index) = self.entries.iter().position(|existing| existing == &statement) {
-			self.entries.remove(index);
+	/// Keeps `statement` for `product`. One already past its expiry is not
+	/// kept, so it never pushes a live entry out of the bound.
+	fn insert(&mut self, product: ProductId, statement: latest::SignedStatement, now: u64) {
+		self.drop_expired(now);
+		if statement.expiry.is_some_and(|expiry| statement_expiry_elapsed(expiry, now)) {
+			return;
 		}
-		self.entries.push_back(statement);
+		self.entries
+			.retain(|entry| entry.product != product || entry.statement != statement);
+		self.entries.push_back(SubmittedStatement { product, statement });
 		while self.entries.len() > STATEMENT_CACHE_MAX_ENTRIES {
 			self.entries.pop_front();
 		}
 	}
 
 	fn matching(
-		&self,
+		&mut self,
+		product: &ProductId,
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
+		now: u64,
 	) -> Vec<latest::SignedStatement> {
+		self.drop_expired(now);
 		self.entries
 			.iter()
+			.filter(|entry| &entry.product == product)
+			.map(|entry| &entry.statement)
 			.filter(|statement| match kind {
 				crate::host_logic::statement_store::TopicFilterKind::MatchAll => {
 					topics.iter().all(|topic| statement.topics.contains(topic))
@@ -754,7 +935,17 @@ impl StatementCache {
 
 	fn remove_all(&mut self, statements: &[latest::SignedStatement]) {
 		self.entries
-			.retain(|cached| !statements.iter().any(|visible| visible == cached));
+			.retain(|cached| !statements.iter().any(|visible| visible == &cached.statement));
+	}
+
+	/// Drops the statements whose expiry passed. One without an expiry stays.
+	fn drop_expired(&mut self, now: u64) {
+		self.entries.retain(|entry| {
+			!entry
+				.statement
+				.expiry
+				.is_some_and(|expiry| statement_expiry_elapsed(expiry, now))
+		});
 	}
 }
 
@@ -766,3 +957,6 @@ impl Drop for ScanClaim<'_> {
 		self.0.store(false, Ordering::Release);
 	}
 }
+
+#[cfg(test)]
+mod tests;

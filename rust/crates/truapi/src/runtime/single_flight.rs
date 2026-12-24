@@ -104,7 +104,7 @@ where
 	}
 
 	fn lock(&self) -> MutexGuard<'_, Reads<K, V>> {
-		self.reads.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+		self.reads.lock().expect("single-flight reads mutex poisoned")
 	}
 }
 

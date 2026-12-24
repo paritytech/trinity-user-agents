@@ -1,15 +1,24 @@
 mod activation;
+#[cfg(not(target_arch = "wasm32"))]
+mod allocation_withdrawal;
 mod allowance_keys;
 mod auto_signing;
 mod cross_product_account;
+mod honour_vote;
 #[cfg(feature = "test-host")]
 mod local_preimages;
+mod product_call;
 mod raw_signing;
 mod remote_consent;
+#[cfg(not(target_arch = "wasm32"))]
+mod username_lookup;
 #[cfg(feature = "test-host")]
 mod withheld_resources;
 
 use std::sync::Arc;
+
+use futures::{FutureExt, stream::BoxStream};
+use subxt::utils::H256;
 
 use super::{
 	super::{
@@ -22,9 +31,10 @@ use super::{
 		},
 	},
 	LocalActivation, TEST_NETWORK_SUFFIX, WalletAccountHolder,
-	ring_vrf::{MemberCandidate, ResolvedRing, RingResolver},
 };
 use crate::{
+	chain::{ChainHeads, HashAndNumber, HeadEvent, Heads},
+	chain_runtime::{ChainRuntime, RuntimeFailure},
 	host_internal::{
 		extrinsic::tests::split_v4,
 		sso_messages::{ProductRequest, RemoteMessage, RemoteMessageData, RingVrfError},
@@ -32,21 +42,22 @@ use crate::{
 		transaction::{extrinsic_payload_extensions, extrinsic_payload_preimage},
 	},
 	host_logic::{
-		product_account::{
-			SR25519_SIGNING_CONTEXT, derive_identity_keypair, derive_product_keypair,
-			derive_ring_vrf_entropy, derive_root_keypair_from_entropy, index_bytes,
-		},
-		sso::pairing::derive_x25519_keypair_from_entropy,
+		product_account::{SR25519_SIGNING_CONTEXT, index_bytes},
+		root_entropy::RootEntropy,
 	},
 	platform::{CoreStorageKey, Platform, ProductContext, ProductId},
 	runtime::{
+		membership::{
+			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, MembershipProver, RING_REVISION,
+			RingVrfPublicKey, included_member, ring,
+		},
 		sso_service::Dispatch,
 		tests::{
-			ENTROPY, active_signing_host, grant_auto_signing, product_runtime_for,
+			ENTROPY, active_signing_host, grant_auto_signing, product_runtime_for, served,
 			signing_runtime_on_asset_hub,
 		},
 	},
-	test_support::StubPlatform,
+	test_support::{StubPlatform, paseo_test_stack},
 };
 use truapi::{
 	CallContext, CallError,
@@ -65,47 +76,6 @@ use truapi::{
 		signing::{HostSignRawError, HostSignRawRequest, HostSignRawResponse},
 	},
 };
-
-#[derive(Clone)]
-struct StubRingResolver {
-	/// Holds the next ring validation until the test releases it.
-	validation_gate: Arc<std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
-	/// Holds the next ring resolution until the test releases it.
-	resolution_gate: Arc<std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
-	collection: [u8; 32],
-	ring: ResolvedRing,
-}
-
-#[async_trait::async_trait]
-impl RingResolver for StubRingResolver {
-	async fn members_pallet_index(&self, _chain_id: &[u8; 32]) -> Result<u8, RingVrfError> {
-		Ok(42)
-	}
-
-	async fn validate(&self, _location: &v01::RingLocation) -> Result<[u8; 32], RingVrfError> {
-		let gate = self.validation_gate.lock().unwrap().take();
-		if let Some(gate) = gate {
-			gate.await.unwrap();
-		}
-		Ok(self.collection)
-	}
-
-	async fn resolve(
-		&self,
-		_location: &v01::RingLocation,
-		candidates: &[MemberCandidate],
-	) -> Result<ResolvedRing, RingVrfError> {
-		let gate = self.resolution_gate.lock().unwrap().take();
-		if let Some(gate) = gate {
-			gate.await.unwrap();
-		}
-		assert!(
-			candidates.contains(&self.ring.selected),
-			"signing host offered the explicitly registered key"
-		);
-		Ok(self.ring.clone())
-	}
-}
 
 /// #660 and #655 join here: the hash the signing role installs is the one
 /// the grant path adjudicates against.
@@ -189,8 +159,9 @@ fn relayed<'a>(cx: &'a CallContext, session: &'a AuthoritySession) -> AccountInv
 
 /// The service a paired host reaches, bound to `authority`'s wallet from `ENTROPY`.
 fn sso_service(authority: &SigningHost) -> SsoAccountHolderService {
-	let statement = derive_identity_keypair(&ENTROPY, TEST_NETWORK_SUFFIX).unwrap();
-	let (_, encryption) = derive_x25519_keypair_from_entropy(&ENTROPY, b"sso");
+	let entropy = RootEntropy::new(ENTROPY);
+	let statement = entropy.derive_identity_keypair(authority.services.stack().tld()).unwrap();
+	let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
 	authority
 		.sso_responder()
 		.open_service(statement.public.to_bytes(), encryption)
@@ -215,29 +186,72 @@ fn full_person_key_handle() -> v01::ProductAccountId {
 	}
 }
 
-fn full_person_ring_resolver() -> Arc<StubRingResolver> {
-	let full_entropy = derive_ring_vrf_entropy(
-		&ENTROPY,
-		&ProductId::for_test("peopl.dot"),
-		&v01::DerivationIndex::Index(0),
-	)
-	.expect("full-person entropy");
-	let full_member = futures::executor::block_on(crate::runtime::vrf::load())
+/// The index of the ring each test chain holds its key in.
+const RING_INDEX: u32 = 7;
+
+/// A chain whose ring [`RING_INDEX`] of [`COLLECTION`] holds `member` alone.
+fn chain_with_member_ring(member: [u8; 32]) -> MembersChain {
+	let chain = MembersChain::empty();
+	let member = RingVrfPublicKey(member);
+	let mut entries = ring(RING_INDEX, &[member], 1);
+	entries.push(included_member(member, RING_INDEX));
+	chain.store(BEST_BLOCK, entries);
+	chain
+}
+
+/// Chain heads that hold the first read until the test releases `gate`.
+struct GatedHeads {
+	heads: ChainRuntime,
+	gate: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+}
+
+#[async_trait::async_trait]
+impl ChainHeads for GatedHeads {
+	async fn heads(&self, genesis: H256) -> Result<Heads, RuntimeFailure> {
+		let gate = self.gate.lock().unwrap().take();
+		if let Some(gate) = gate {
+			gate.await.unwrap();
+		}
+		self.heads.heads(genesis).await
+	}
+
+	async fn finalized_block(&self, genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
+		self.heads.finalized_block(genesis).await
+	}
+
+	async fn head_events(
+		&self,
+		genesis: H256,
+	) -> Result<BoxStream<'static, Result<HeadEvent, RuntimeFailure>>, RuntimeFailure> {
+		self.heads.head_events(genesis).await
+	}
+}
+
+/// A prover over `chain` that reads no ring until `gate`, when given, is
+/// released.
+fn gated_membership(
+	chain: &MembersChain,
+	gate: Option<futures::channel::oneshot::Receiver<()>>,
+) -> MembershipProver {
+	let gate = std::sync::Mutex::new(gate);
+	let heads = Arc::new(GatedHeads { heads: chain.runtime(), gate });
+	MembershipProver::new(chain.storage(), heads)
+}
+
+/// The full-person ring-VRF key `ENTROPY` derives.
+fn full_person_member() -> [u8; 32] {
+	let full_entropy = RootEntropy::new(ENTROPY)
+		.derive_ring_vrf_entropy(&ProductId::for_test("peopl.dot"), &v01::DerivationIndex::Index(0))
+		.expect("full-person entropy");
+	futures::executor::block_on(crate::runtime::vrf::load())
 		.expect("verifiable is linked")
 		.member(&full_entropy)
-		.expect("full-person member");
-	Arc::new(StubRingResolver {
-		validation_gate: Default::default(),
-		resolution_gate: Default::default(),
-		collection: *b"pop:polkadot.network/people     ",
-		ring: ResolvedRing {
-			selected: MemberCandidate { member: full_member },
-			ring_index: 7,
-			ring_revision: 11,
-			domain_size: crate::runtime::vrf::DOMAIN_2E11,
-			members: vec![full_member],
-		},
-	})
+		.expect("full-person member")
+}
+
+/// A prover over a chain whose ring holds the full-person key of `ENTROPY`.
+fn full_person_membership() -> MembershipProver {
+	chain_with_member_ring(full_person_member()).prover()
 }
 
 /// Seed `owner`'s cached manifest so a grant lookup resolves without a
@@ -247,15 +261,16 @@ fn cache_grant(platform: &StubPlatform, owner: &str, trusted_products: &str) {
 		r#"{{"$v":1,"displayName":"D","description":"d",
              "icon":{{"cid":"c","format":"png"}},"trustedProducts":{trusted_products}}}"#
 	);
-	let entry = crate::runtime::product_manifest::CachedManifest {
-		fetched_at_secs: crate::unix_time::current_unix_secs(),
-		json: Some(json),
-	};
+	let entry = crate::runtime::product_manifest::encode_cached_root_manifest(
+		&paseo_test_stack().run(),
+		Some(&json),
+		crate::unix_time::current_unix_secs(),
+	);
 	futures::executor::block_on(
 		<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
 			platform,
 			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-			parity_scale_codec::Encode::encode(&entry),
+			entry,
 		),
 	)
 	.expect("stub core storage accepts the entry");
@@ -291,8 +306,8 @@ fn a_context_grant_lets_a_foreign_product_prove_with_the_owners_key() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
 	let (services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring_location = full_person_ring_location();
@@ -311,8 +326,8 @@ fn a_foreign_proof_is_refused_when_the_owner_granted_nothing() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"someone-else":["context"]}"#);
 	let (services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring_location = full_person_ring_location();
@@ -371,7 +386,7 @@ fn a_refusal_tells_the_host_what_it_judged_by() {
 /// is not mistaken for a product that publishes none.
 #[test]
 fn a_failed_lookup_is_named_in_the_refusal() {
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let _ = foreign_proof_through(Door::Product, None);
 	});
 	assert_eq!(
@@ -397,7 +412,7 @@ fn a_failed_lookup_is_named_in_the_refusal() {
 #[test]
 fn a_refused_signature_tells_the_host_what_it_judged_by() {
 	let seeded_at_secs = crate::unix_time::current_unix_secs();
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let _ =
 			foreign_ring_vrf_sign_through(Door::Product, Some(r#"{"someone-else":["context"]}"#));
 	});
@@ -413,13 +428,13 @@ fn a_refused_signature_tells_the_host_what_it_judged_by() {
 /// A refusal by the context check names the context it refused.
 ///
 /// A stored denial lists the scopes the manifest grants, which shows the
-/// manifest was not the reason. A context on another network reads no
-/// manifest at all, so its line has no source.
+/// manifest was not the reason. A context off the owner's network, as a
+/// localhost id is, reads no manifest at all, so its line has no source.
 #[test]
 fn a_context_refusal_tells_the_host_which_context() {
 	let context_grants = Some(r#"{"dim2next":["context"]}"#);
 	let seeded_at_secs = crate::unix_time::current_unix_secs();
-	let denied = crate::logging::testing::host_sink_lines(|| {
+	let denied = host_lines_before_teardown(|| {
 		let _ = third_product_context(
 			Door::Product,
 			OWNER_GRANTS_DIM2NEXT,
@@ -428,12 +443,12 @@ fn a_context_refusal_tells_the_host_which_context() {
 			|platform| deny_account_access(platform, "dim2next.dot", "dim2.dot"),
 		);
 	});
-	let off_network = crate::logging::testing::host_sink_lines(|| {
+	let off_network = host_lines_before_teardown(|| {
 		let _ = third_product_context(
 			Door::Product,
 			OWNER_GRANTS_DIM2NEXT,
 			context_grants,
-			context_of("dim2.paseo"),
+			context_of("localhost:3000"),
 			|_| {},
 		);
 	});
@@ -443,7 +458,7 @@ fn a_context_refusal_tells_the_host_which_context() {
 	);
 	let off_network_line = refusal_line(
 		"because=context on another network, entry=dim2next, caller=dim2next.dot, \
-		 owner=peopl.dot, context=dim2.paseo, scopes=None",
+		 owner=peopl.dot, context=localhost:3000, scopes=None",
 	);
 	assert_eq!(
 		(pin_cache_ages(denied, seeded_at_secs, 0), off_network),
@@ -455,7 +470,7 @@ fn a_context_refusal_tells_the_host_which_context() {
 /// A granted proof and alias read stay off the host log.
 #[test]
 fn a_granted_proof_warns_nobody() {
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let (proof, alias) = third_product_context(
 			Door::Product,
 			OWNER_GRANTS_DIM2NEXT,
@@ -477,8 +492,8 @@ fn a_consented_alias_read_warns_nobody() {
 	// Cached, so no failed chain lookup warns on the way.
 	cache_grant(&platform, "peopl.dot", r#"{"someone-else":["context"]}"#);
 	let authority =
-		SigningHost::new_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		SigningHost::on_test_stack_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring_location = full_person_ring_location();
@@ -489,15 +504,24 @@ fn a_consented_alias_read_warns_nobody() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test("myapp.dot")),
-			HostAccountGetAliasRequest {
+			served(HostAccountGetAliasRequest {
 				key_handle: full_person_key_handle(),
 				context: context_of("other.dot"),
 				ring_location,
-			},
+			}),
 		))
 		.expect("the user consented to the read");
 	});
 	assert_eq!(lines, Vec::<String>::new());
+}
+
+/// The host log lines of `emit`, without the warning a signing host's
+/// teardown logs when it stops a username lookup still waiting on the chain.
+fn host_lines_before_teardown(emit: impl FnOnce()) -> Vec<String> {
+	crate::logging::testing::host_sink_lines(emit)
+		.into_iter()
+		.filter(|line| !line.contains("json-rpc connection closed with"))
+		.collect()
 }
 
 /// The host log line of a ring-VRF refusal carrying `fields`, cut where the
@@ -538,13 +562,14 @@ fn refusal_lines_from_an_hour_old_cache(trusted_products: Option<&str>) -> Vec<S
 	let seeded_at_secs = crate::unix_time::current_unix_secs();
 	let fetched_at_secs = seeded_at_secs - HOUR_SECS;
 	let json = trusted_products.map(crate::host_internal::product_manifest::test_manifest_json);
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let _ = foreign_proof_through_with(Door::Product, None, |platform| {
 			futures::executor::block_on(
 				<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
 					platform,
 					CoreStorageKey::product_manifest(&ProductId::for_test("peopl.dot")),
 					crate::runtime::product_manifest::encode_cached_root_manifest(
+						&paseo_test_stack().run(),
 						json.as_deref(),
 						fetched_at_secs,
 					),
@@ -601,6 +626,30 @@ fn a_blessed_product_proves_with_a_context_grant_despite_a_stored_denial() {
 	);
 }
 
+/// Only a product the stack trusts is exempt from a stored refusal. A trusted
+/// label under a TLD the stack does not serve is held to it like any other
+/// product.
+#[test]
+fn a_trusted_label_off_the_stack_is_held_to_a_stored_denial() {
+	use crate::host_internal::product_manifest::Granted;
+	let platform = Arc::new(StubPlatform::default());
+	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
+	deny_account_access(&platform, "dim2.testnet", "peopl.dot");
+	let (services, _authority) =
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+
+	let granted = |caller: &str| {
+		futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
+			&services,
+			platform.as_ref(),
+			&ProductId::for_test(caller),
+			&ProductId::for_test("peopl.dot"),
+			Granted::Context,
+		))
+	};
+	assert_eq!([granted("dim2.dot"), granted("dim2.testnet")], [true, false]);
+}
+
 /// A `context` grant covers the identity read, so the two calls agree.
 ///
 /// The contextual alias and the proof come out of one VRF evaluation, so a
@@ -617,8 +666,8 @@ fn a_context_grant_covers_the_identity_read() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -632,11 +681,11 @@ fn a_context_grant_covers_the_identity_read() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountGetAliasRequest {
+			served(v01::HostAccountGetAliasRequest {
 				key_handle: full_person_key_handle(),
 				context: context.clone(),
 				ring_location: ring.clone(),
-			},
+			}),
 		))
 	};
 
@@ -679,9 +728,12 @@ fn a_context_grant_covers_the_identity_read() {
 fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
+	// The development id grants the same, so only its being on no network
+	// refuses its context below.
+	cache_grant(&platform, "localhost:3000", r#"{"dim2":["context"]}"#);
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -692,7 +744,7 @@ fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountCreateProofRequest {
+			served(v01::HostAccountCreateProofRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test(context),
@@ -700,7 +752,7 @@ fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 				},
 				ring_location: ring.clone(),
 				message: b"m".to_vec(),
-			},
+			}),
 		))
 	};
 
@@ -726,16 +778,10 @@ fn a_grantee_cannot_mint_the_owners_alias_in_a_third_partys_context() {
 		"the granting product is all its executables, so its context is too"
 	);
 	assert_eq!(
-		mint("dim2.dot", "dim2.paseo").err(),
+		mint("dim2.dot", "localhost:3000").err(),
 		Some(RingVrfError::NotAllowlisted),
-		"the grantee's own namesake on another network is a different \
-         product, so its context is not the grantee's"
-	);
-	assert_eq!(
-		mint("dim2.dot", "peopl.paseo").err(),
-		Some(RingVrfError::NotAllowlisted),
-		"a grant published on one network must not reach the pseudonym a \
-         namesake presents on another"
+		"a grant published on a network must not reach the pseudonym a \
+         development id presents, which is on none"
 	);
 }
 
@@ -774,6 +820,7 @@ fn third_product_context(
 				&platform,
 				CoreStorageKey::product_manifest(&ProductId::for_test("dim2.dot")),
 				crate::runtime::product_manifest::encode_cached_root_manifest(
+					&paseo_test_stack().run(),
 					None,
 					crate::unix_time::current_unix_secs(),
 				),
@@ -783,8 +830,8 @@ fn third_product_context(
 	}
 	seed(&platform);
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -805,11 +852,11 @@ fn third_product_context(
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("dim2next.dot")),
-		v01::HostAccountGetAliasRequest {
+		served(v01::HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context,
 			ring_location: ring,
-		},
+		}),
 	));
 	(proof, alias)
 }
@@ -859,7 +906,7 @@ fn a_product_may_grant_a_grantee_its_context() {
 /// and at each door.
 #[test]
 fn a_context_the_naming_product_did_not_grant_is_refused() {
-	let cases: [(&str, Option<&str>, &str, &str); 5] = [
+	let cases: [(&str, Option<&str>, &str, &str); 4] = [
 		(
 			OWNER_GRANTS_DIM2NEXT,
 			None,
@@ -883,14 +930,6 @@ fn a_context_the_naming_product_did_not_grant_is_refused() {
 			Some(r#"{"dim2next":["storage"]}"#),
 			"dim2.dot",
 			"a narrower scope does not imply context",
-		),
-		(
-			// `dim2.dot`'s manifest is cached by bare label, so it is the
-			// document a `.paseo` context would read: a namesake's grant.
-			OWNER_GRANTS_DIM2NEXT,
-			Some(r#"{"dim2next":["context"]}"#),
-			"dim2.paseo",
-			"a grant must not reach the pseudonym on another network",
 		),
 	];
 	for (owner, grants, context, why) in cases {
@@ -977,8 +1016,8 @@ fn own_and_owner_contexts_need_no_context_grant() {
 fn an_owner_listing_its_own_keys_is_not_prompted_for_its_own_account() {
 	let platform = Arc::new(StubPlatform::default());
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -988,10 +1027,10 @@ fn an_owner_listing_its_own_keys_is_not_prompted_for_its_own_account() {
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("PEOPL.DOT")),
-		v01::HostAccountListRingVrfKeysRequest {
+		served(v01::HostAccountListRingVrfKeysRequest {
 			owner: ProductId::for_test("peopl.dot"),
 			disclosure: v01::RingVrfKeyDisclosure::PublicKey,
-		},
+		}),
 	));
 	assert!(
 		listed.is_ok(),
@@ -1021,8 +1060,8 @@ fn a_cross_network_namesake_is_not_treated_as_the_owner() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"peopl":["context"]}"#);
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -1034,7 +1073,7 @@ fn a_cross_network_namesake_is_not_treated_as_the_owner() {
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("peopl.paseo")),
-		v01::HostAccountCreateProofRequest {
+		served(v01::HostAccountCreateProofRequest {
 			key_handle: full_person_key_handle(),
 			context: v01::ProductProofContext {
 				product_id: ProductId::for_test("bank.dot"),
@@ -1042,7 +1081,7 @@ fn a_cross_network_namesake_is_not_treated_as_the_owner() {
 			},
 			ring_location: ring.clone(),
 			message: b"m".to_vec(),
-		},
+		}),
 	));
 	assert_eq!(
 		minted.err(),
@@ -1061,8 +1100,8 @@ fn a_grantee_may_spell_its_own_context_differently() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -1072,7 +1111,7 @@ fn a_grantee_may_spell_its_own_context_differently() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test("dim2.dot")),
-			v01::HostAccountCreateProofRequest {
+			served(v01::HostAccountCreateProofRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test(context),
@@ -1080,7 +1119,7 @@ fn a_grantee_may_spell_its_own_context_differently() {
 				},
 				ring_location: ring.clone(),
 				message: b"m".to_vec(),
-			},
+			}),
 		))
 	};
 	assert!(mint("dim2.dot").is_ok(), "control: the canonical spelling");
@@ -1118,7 +1157,7 @@ fn a_refusal_recorded_before_this_release_still_overrides_a_grant() {
 	))
 	.expect("stub core storage accepts the decision");
 	let (services, _authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
 
 	assert!(
 		!futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
@@ -1159,7 +1198,11 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 	});
 	cache_grant(&platform, "peopl.dot", r#"{"ordinary":["context"]}"#);
 	futures::executor::block_on(
-		crate::runtime::product_consent::ProductConsent::new(platform.clone()).account_access(
+		crate::runtime::product_consent::ProductConsent::new(
+			platform.clone(),
+			crate::test_support::test_stack(TEST_NETWORK_SUFFIX, [0; 32], [0xbb; 32], [0xcc; 32]),
+		)
+		.account_access(
 			&ProductId::for_test("ordinary.dot"),
 			&ProductId::for_test("peopl.dot"),
 			platform.as_ref(),
@@ -1167,7 +1210,7 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 	)
 	.expect("the stub records the declined decision");
 	let (services, _authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
 	for target in ["peopl.dot", "app.peopl.dot", "worker.peopl.dot"] {
 		assert!(
 			!futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
@@ -1194,9 +1237,12 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 fn a_grantee_cannot_read_the_owners_alias_in_a_third_partys_context() {
 	let platform = Arc::new(StubPlatform::default());
 	cache_grant(&platform, "peopl.dot", r#"{"dim2":["context"]}"#);
+	// The development id grants the same, so only its being on no network
+	// refuses its context below.
+	cache_grant(&platform, "localhost:3000", r#"{"dim2":["context"]}"#);
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -1206,14 +1252,14 @@ fn a_grantee_cannot_read_the_owners_alias_in_a_third_partys_context() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountGetAliasRequest {
+			served(v01::HostAccountGetAliasRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test(context),
 					suffix: v01::DerivationIndex::Index(0),
 				},
 				ring_location: ring.clone(),
-			},
+			}),
 		))
 	};
 
@@ -1232,7 +1278,7 @@ fn a_grantee_cannot_read_the_owners_alias_in_a_third_partys_context() {
 		"the granting product is all its executables here too"
 	);
 	assert_eq!(
-		alias("dim2.dot", "peopl.paseo").err(),
+		alias("dim2.dot", "localhost:3000").err(),
 		Some(RingVrfError::NotAllowlisted),
 		"the network rule binds the read as well as the proof: the alias and \
          the proof come out of one VRF evaluation"
@@ -1255,8 +1301,8 @@ fn a_grantee_cannot_read_the_owners_alias_in_a_third_partys_context() {
 fn an_owner_spelled_differently_still_proves_with_its_own_key() {
 	let platform = Arc::new(StubPlatform::default());
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring = full_person_ring_location();
@@ -1266,7 +1312,7 @@ fn an_owner_spelled_differently_still_proves_with_its_own_key() {
 			&session,
 			&CallContext::default(),
 			&ProductContext::new(ProductId::for_test(caller)),
-			v01::HostAccountCreateProofRequest {
+			served(v01::HostAccountCreateProofRequest {
 				key_handle: full_person_key_handle(),
 				context: v01::ProductProofContext {
 					product_id: ProductId::for_test("peopl.dot"),
@@ -1274,7 +1320,7 @@ fn an_owner_spelled_differently_still_proves_with_its_own_key() {
 				},
 				ring_location: ring.clone(),
 				message: b"m".to_vec(),
-			},
+			}),
 		))
 	};
 	assert!(prove("peopl.dot").is_ok(), "control: the canonical spelling");
@@ -1298,7 +1344,7 @@ fn a_refusal_covers_every_executable_of_the_refused_product() {
 	cache_grant(&platform, "peopl.dot", r#"{"ordinary":["context"]}"#);
 	deny_account_access(&platform, "ordinary.dot", "peopl.dot");
 	let (services, _authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
 
 	let granted = |caller: &str| {
 		futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
@@ -1318,7 +1364,7 @@ fn a_refusal_covers_every_executable_of_the_refused_product() {
 	let clean = Arc::new(StubPlatform::default());
 	cache_grant(&clean, "peopl.dot", r#"{"ordinary":["context"]}"#);
 	let (services, _authority) =
-		signing_runtime_with_ring_resolver(clean.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(clean.clone(), full_person_membership());
 	assert!(
 		futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
 			&services,
@@ -1340,11 +1386,11 @@ fn a_grant_of_all_satisfies_context_at_the_runtime_seam() {
 	assert_eq!(granted, DOORS.map(|door| (door, Ok(()))), "`all` must satisfy `context`");
 }
 
-fn signing_runtime_with_ring_resolver(
+fn signing_runtime_with_membership(
 	platform: Arc<StubPlatform>,
-	ring_resolver: Arc<StubRingResolver>,
+	membership: MembershipProver,
 ) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
-	let authority = SigningHost::new_with_ring_resolver(platform, ring_resolver);
+	let authority = SigningHost::on_test_stack_with_membership(platform, membership);
 	(authority.services.clone(), authority)
 }
 
@@ -1449,9 +1495,8 @@ fn with_the_owners_kept_key(trusted_products: &str) -> (Arc<SigningHost>, Author
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
 	cache_grant(&platform, "peopl.dot", trusted_products);
 	cache_grant(&platform, "bank.dot", "{}");
-	let (services, authority) =
-		signing_runtime_with_ring_resolver(platform, full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	let (services, authority) = signing_runtime_with_membership(platform, full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	grant_auto_signing(&product_runtime_for(services, authority.clone(), "peopl.dot"));
 	let session = authority.accounts().current_session().expect("active session");
@@ -1479,7 +1524,7 @@ fn a_grant_is_refused_when_the_stored_decision_cannot_be_read() {
 	});
 	cache_grant(&platform, "peopl.dot", r#"{"ordinary":["context"]}"#);
 	let (services, _authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
 
 	let granted = futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
 		&services,
@@ -1499,7 +1544,7 @@ fn a_grant_is_refused_when_the_stored_decision_cannot_be_read() {
 	let readable = Arc::new(StubPlatform::default());
 	cache_grant(&readable, "peopl.dot", r#"{"ordinary":["context"]}"#);
 	let (services, _authority) =
-		signing_runtime_with_ring_resolver(readable.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(readable.clone(), full_person_membership());
 	assert!(
 		futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
 			&services,
@@ -1530,7 +1575,7 @@ fn a_grant_lookup_with_a_cold_cache_dials_the_configured_asset_hub() {
 	let platform = Arc::new(StubPlatform::default());
 	// Deliberately no `cache_grant`: this must take the chain branch.
 	let (services, _authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
 
 	let granted = futures::executor::block_on(crate::runtime::product_manifest::grants_scope(
 		&services,
@@ -1604,7 +1649,7 @@ impl Door {
 				session,
 				&CallContext::default(),
 				&ProductContext::new(ProductId::for_test(caller)),
-				request,
+				served(request),
 			)),
 			Door::Paired => paired_request(authority, caller, request),
 		}
@@ -1623,7 +1668,7 @@ impl Door {
 				session,
 				&CallContext::default(),
 				&ProductContext::new(ProductId::for_test(caller)),
-				request,
+				served(request),
 			)),
 			Door::Paired => paired_request(authority, caller, request),
 		}
@@ -1649,8 +1694,8 @@ fn foreign_ring_vrf_sign_through_as(
 		cache_grant(&platform, "peopl.dot", trusted_products);
 	}
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform, full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform, full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	register_full_person_key(&authority, &session, &full_person_ring_location());
@@ -1687,8 +1732,8 @@ fn foreign_proof_through_with(
 	}
 	seed(&platform);
 	let (_services, authority) =
-		signing_runtime_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		signing_runtime_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let ring_location = full_person_ring_location();
@@ -1726,12 +1771,15 @@ fn foreign_proof_request(
 	)
 }
 
+/// The members pallet's index in the People runtime the test chain serves.
+const MEMBERS_PALLET_INDEX: u8 = 67;
+
 fn full_person_ring_location() -> v01::RingLocation {
 	v01::RingLocation {
-		chain_id: [0x22; 32],
+		chain_id: GENESIS.0,
 		junctions: vec![
-			v01::RingLocationJunction::PalletInstance(42),
-			v01::RingLocationJunction::CollectionId(b"pop:polkadot.network/people     ".to_vec()),
+			v01::RingLocationJunction::PalletInstance(MEMBERS_PALLET_INDEX),
+			v01::RingLocationJunction::CollectionId(COLLECTION.0.to_vec()),
 		],
 	}
 }
@@ -1755,10 +1803,10 @@ fn register_full_person_key(
 
 #[test]
 fn ring_alias_and_proof_share_the_explicit_registered_key() {
-	let resolver = full_person_ring_resolver();
+	let membership = full_person_membership();
 	let platform: Arc<dyn crate::platform::Platform> = Arc::new(StubPlatform::default());
-	let authority = SigningHost::new_with_ring_resolver(platform, resolver);
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	let authority = SigningHost::on_test_stack_with_membership(platform, membership);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let cx = CallContext::default();
@@ -1773,37 +1821,73 @@ fn ring_alias_and_proof_share_the_explicit_registered_key() {
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("peopl.dot")),
-		HostAccountGetAliasRequest {
+		served(HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context: context.clone(),
 			ring_location: ring_location.clone(),
-		},
+		}),
 	))
 	.expect("alias succeeds");
 	let proof = futures::executor::block_on(authority.accounts().create_proof(
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("peopl.dot")),
-		HostAccountCreateProofRequest {
+		served(HostAccountCreateProofRequest {
 			key_handle: full_person_key_handle(),
 			context,
 			ring_location,
 			message: b"prove me".to_vec(),
-		},
+		}),
 	))
 	.expect("proof succeeds");
 
 	assert!(!proof.proof.is_empty());
 	assert_eq!(proof.contextual_alias, alias);
-	assert_eq!(proof.ring_index, 7);
-	assert_eq!(proof.ring_revision, 11);
+	assert_eq!(proof.ring_index, RING_INDEX);
+	assert_eq!(proof.ring_revision, RING_REVISION);
+}
+
+/// A proof whose wallet disconnects while its ring is read is refused: the
+/// key's secret is taken only when the proof is made, under the session the
+/// call began with.
+#[test]
+fn a_product_proof_whose_wallet_disconnects_is_refused() {
+	let (release, gate) = futures::channel::oneshot::channel();
+	let membership = gated_membership(&chain_with_member_ring(full_person_member()), Some(gate));
+	let platform: Arc<dyn crate::platform::Platform> = Arc::new(StubPlatform::default());
+	let authority = SigningHost::on_test_stack_with_membership(platform, membership);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("activation succeeds");
+	let session = authority.accounts().current_session().expect("active session");
+	let ring_location = full_person_ring_location();
+	register_full_person_key(&authority, &session, &ring_location);
+	let cx = CallContext::default();
+	let product = ProductContext::new(ProductId::for_test("peopl.dot"));
+	let request = served(HostAccountCreateProofRequest {
+		key_handle: full_person_key_handle(),
+		context: v01::ProductProofContext {
+			product_id: ProductId::for_test("peopl.dot"),
+			suffix: v01::DerivationIndex::Index(0),
+		},
+		ring_location,
+		message: b"prove me".to_vec(),
+	});
+	let proof = authority.accounts().create_proof(&session, &cx, &product, request);
+	futures::pin_mut!(proof);
+	assert!(proof.as_mut().now_or_never().is_none(), "the proof waits on its ring");
+
+	futures::executor::block_on(authority.disconnect());
+	release.send(()).unwrap();
+
+	let disconnected = RingVrfError::Unknown { reason: AuthorityError::Disconnected.to_string() };
+	assert_eq!(futures::executor::block_on(proof).map(|_| ()), Err(disconnected));
 }
 
 #[test]
 fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 	let platform: Arc<dyn crate::platform::Platform> = Arc::new(StubPlatform::default());
-	let authority = SigningHost::new_with_ring_resolver(platform, full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	let authority = SigningHost::on_test_stack_with_membership(platform, full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let registered_ring = full_person_ring_location();
@@ -1813,7 +1897,7 @@ fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(ProductId::for_test("peopl.dot")),
-		HostAccountGetAliasRequest {
+		served(HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context: v01::ProductProofContext {
 				product_id: ProductId::for_test("myapp.dot"),
@@ -1823,7 +1907,7 @@ fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 				chain_id: registered_ring.chain_id,
 				junctions: vec![],
 			},
-		},
+		}),
 	))
 	.unwrap_err();
 
@@ -1834,8 +1918,8 @@ fn alias_checks_the_exact_registry_ring_before_resolving_it() {
 fn foreign_alias_prompts_but_foreign_proof_is_refused_without_a_prompt() {
 	let platform = Arc::new(StubPlatform::default());
 	let authority =
-		SigningHost::new_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		SigningHost::on_test_stack_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let cx = CallContext::default();
@@ -1850,11 +1934,11 @@ fn foreign_alias_prompts_but_foreign_proof_is_refused_without_a_prompt() {
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("myapp.dot")),
-		HostAccountGetAliasRequest {
+		served(HostAccountGetAliasRequest {
 			key_handle: full_person_key_handle(),
 			context: context.clone(),
 			ring_location: ring_location.clone(),
-		},
+		}),
 	));
 	assert_eq!(alias, Err(RingVrfError::Rejected));
 
@@ -1862,12 +1946,12 @@ fn foreign_alias_prompts_but_foreign_proof_is_refused_without_a_prompt() {
 		&session,
 		&cx,
 		&ProductContext::new(ProductId::for_test("myapp.dot")),
-		HostAccountCreateProofRequest {
+		served(HostAccountCreateProofRequest {
 			key_handle: full_person_key_handle(),
 			context,
 			ring_location,
 			message: b"prove me".to_vec(),
-		},
+		}),
 	));
 	assert_eq!(proof, Err(RingVrfError::NotAllowlisted));
 	assert_eq!(
@@ -1885,8 +1969,8 @@ fn cross_product_alias_reuses_persisted_account_access_grant() {
 	let platform =
 		Arc::new(StubPlatform { account_access_confirmed: true, ..StubPlatform::default() });
 	let authority =
-		SigningHost::new_with_ring_resolver(platform.clone(), full_person_ring_resolver());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+		SigningHost::on_test_stack_with_membership(platform.clone(), full_person_membership());
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let cx = CallContext::default();
@@ -1905,12 +1989,15 @@ fn cross_product_alias_reuses_persisted_account_access_grant() {
 		&session,
 		&cx,
 		&product,
-		request.clone(),
+		served(request.clone()),
 	))
 	.expect("first alias succeeds");
-	futures::executor::block_on(
-		authority.accounts().account_alias(&session, &cx, &product, request),
-	)
+	futures::executor::block_on(authority.accounts().account_alias(
+		&session,
+		&cx,
+		&product,
+		served(request),
+	))
 	.expect("second alias succeeds from cached grant");
 
 	assert_eq!(
@@ -1926,11 +2013,12 @@ fn cross_product_alias_reuses_persisted_account_access_grant() {
 #[test]
 fn local_activation_exposes_the_peopl_dot_identity_account() {
 	let (_services, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 
 	let session = authority.accounts().current_session().expect("active session");
-	let identity = derive_identity_keypair(&ENTROPY, TEST_NETWORK_SUFFIX)
+	let identity = RootEntropy::new(ENTROPY)
+		.derive_identity_keypair(TEST_NETWORK_SUFFIX)
 		.expect("peopl.dot identity derivation")
 		.public
 		.to_bytes();
@@ -1940,7 +2028,7 @@ fn local_activation_exposes_the_peopl_dot_identity_account() {
 #[test]
 fn activate_then_sign_raw_verifies_against_derived_product_key() {
 	let (services, activation) = signing_runtime();
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, activation);
 	let cx = CallContext::default();
@@ -1956,9 +2044,9 @@ fn activate_then_sign_raw_verifies_against_derived_product_key() {
 		futures::executor::block_on(runtime.sign_raw(&cx, request)).expect("sign_raw ok");
 	assert!(response.signed_transaction.is_none());
 
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let keypair =
-		derive_product_keypair(&root, &ProductId::for_test("myapp.dot"), index_bytes(0)).unwrap();
+	let keypair = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
 	let signature =
 		schnorrkel::Signature::from_bytes(&response.signature).expect("64-byte signature");
 	assert!(
@@ -1973,7 +2061,7 @@ fn activate_then_sign_raw_verifies_against_derived_product_key() {
 #[test]
 fn sign_vrf_replays_transcript_and_returns_verifiable_proof() {
 	let (_services, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let request = v01::HostAccountSignVrfRequest {
@@ -1989,13 +2077,13 @@ fn sign_vrf_replays_transcript_and_returns_verifiable_proof() {
 		&session,
 		&CallContext::default(),
 		&connection(&authority, "myapp.dot"),
-		request,
+		served(request),
 	))
 	.expect("VRF signing succeeds");
 
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let keypair =
-		derive_product_keypair(&root, &ProductId::for_test("myapp.dot"), index_bytes(0)).unwrap();
+	let keypair = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
 	let mut transcript = merlin::Transcript::new(b"pop:airdrop");
 	transcript.append_message(b"domain", b"lottery");
 	transcript.append_message(b"round", &7u32.to_le_bytes());
@@ -2015,7 +2103,7 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 		..StubPlatform::default()
 	});
 	let (services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, authority.clone());
 	let allocation = futures::executor::block_on(ResourceAllocation::request(
@@ -2042,7 +2130,7 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 		&session,
 		&CallContext::default(),
 		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
+		served(vrf_request("myapp.dot")),
 	))
 	.expect("granted product signs without another confirmation");
 	assert!(
@@ -2058,7 +2146,7 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 		&session,
 		&CallContext::default(),
 		&connection(&authority, "other.dot"),
-		vrf_request("myapp.dot"),
+		served(vrf_request("myapp.dot")),
 	))
 	.expect_err("different calling product remains confirmation-bound");
 	assert_eq!(error, AuthorityError::Rejected);
@@ -2070,98 +2158,51 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("other.dot"));
 }
 
+/// A kept AutoSigning key belongs to the root that granted it, so a replacement
+/// root does not sign with it.
 #[test]
 fn auto_signing_grant_does_not_cross_root_identity_replacement() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
+	let (services, authority) = signing_runtime_with_platform(platform);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
-	let runtime = product_runtime(services, authority.clone());
-	futures::executor::block_on(ResourceAllocation::request(
-		&runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, authority.clone()));
+	assert!(keeps_auto_signing_key(&authority, "myapp.dot"), "the grant keeps a key");
 
-	futures::executor::block_on(authority.activate_local_session([0xCD; 16].to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new([0xCD; 16])))
 		.expect("replacement activation succeeds");
-	let replacement = authority.accounts().current_session().expect("replacement session");
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&replacement,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("replacement root must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&authority, "myapp.dot"), "the replacement root keeps none");
 }
 
+/// A disconnect drops the kept AutoSigning keys, so the same wallet signing in
+/// again has to be granted again.
 #[test]
 fn auto_signing_grant_does_not_cross_disconnect_and_same_wallet_reactivation() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
+	let (services, authority) = signing_runtime_with_platform(platform);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
-	let runtime = product_runtime(services, authority.clone());
-	futures::executor::block_on(ResourceAllocation::request(
-		&runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, authority.clone()));
+	assert!(keeps_auto_signing_key(&authority, "myapp.dot"), "the grant keeps a key");
 
 	futures::executor::block_on(authority.disconnect());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("same wallet reactivation succeeds");
-	let reactivated = authority.accounts().current_session().expect("reactivated session");
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&reactivated,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("reactivated wallet must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&authority, "myapp.dot"), "the reactivated wallet keeps none");
 }
 
 #[test]
 fn stale_auto_signing_completion_cannot_grant_same_wallet_reactivation() {
-	let platform = Arc::new(StubPlatform { sign_vrf_confirmed: false, ..StubPlatform::default() });
-	let (_services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	let (_services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
 	let stale = authority.accounts().current_session().expect("first session snapshot");
 
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("same wallet replacement activation succeeds");
 	let current = authority.accounts().current_session().expect("replacement session");
 	assert_ne!(stale.validation_id, current.validation_id);
@@ -2177,70 +2218,46 @@ fn stale_auto_signing_completion_cannot_grant_same_wallet_reactivation() {
 	.expect_err("completion captured from the old activation is stale");
 	assert_eq!(error, AuthorityError::Disconnected);
 
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&current,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("stale allocation must not grant the replacement activation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
+	assert!(
+		!keeps_auto_signing_key(&authority, "myapp.dot"),
+		"a stale allocation keeps no key for the replacement activation",
 	);
 }
 
+/// Kept AutoSigning keys live in one runtime, so another runtime over the same
+/// root keeps none.
 #[test]
 fn auto_signing_grant_does_not_cross_runtime_instance() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
 	let (services, granting_authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(granting_authority.activate_local_session(ENTROPY.to_vec()))
-		.expect("granting runtime activates");
-	let granting_runtime = product_runtime(services, granting_authority);
-	futures::executor::block_on(ResourceAllocation::request(
-		&granting_runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	futures::executor::block_on(
+		granting_authority.activate_local_session(RootEntropy::new(ENTROPY)),
+	)
+	.expect("granting runtime activates");
+	grant_auto_signing(&product_runtime(services, granting_authority.clone()));
+	assert!(keeps_auto_signing_key(&granting_authority, "myapp.dot"), "the grant keeps a key");
 
-	let (_replacement_services, replacement) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(replacement.activate_local_session(ENTROPY.to_vec()))
+	let (_replacement_services, replacement) = signing_runtime_with_platform(platform);
+	futures::executor::block_on(replacement.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("replacement runtime activates with the same root");
-	let session = replacement.accounts().current_session().expect("replacement session");
-	let error = futures::executor::block_on(replacement.accounts().sign_vrf(
-		&session,
-		&CallContext::default(),
-		&connection(&replacement, "myapp.dot"),
-		vrf_request("myapp.dot"),
-	))
-	.expect_err("a separate runtime must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&replacement, "myapp.dot"), "the other runtime keeps none");
+}
+
+/// Whether the host keeps an AutoSigning key for `product_id` in its current
+/// session, which is what lets it sign for the product with that key.
+fn keeps_auto_signing_key(host: &SigningHost, product_id: &str) -> bool {
+	let session = host.wallet.session_state().current().expect("a session is active");
+	let product_id = ProductId::for_test(product_id);
+	let key = host.accounts().grants().auto_signing_key(&session, &product_id);
+	futures::executor::block_on(key).expect("the grant store is readable").is_some()
 }
 
 #[test]
 fn sign_payload_product_and_legacy_use_the_substrate_preimage() {
 	let (_services, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let cx = CallContext::default();
@@ -2258,16 +2275,16 @@ fn sign_payload_product_and_legacy_use_the_substrate_preimage() {
 
 	let product_response = futures::executor::block_on(authority.wallet.sign_payload(
 		relayed(&cx, &session),
-		SignPayloadAuthorityRequest::Product(v01::HostSignPayloadRequest {
+		SignPayloadAuthorityRequest::Product(served(v01::HostSignPayloadRequest {
 			account: product_account(0),
 			payload: payload.clone(),
-		}),
+		})),
 	))
 	.expect("product payload signing succeeds");
 
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let keypair =
-		derive_product_keypair(&root, &ProductId::for_test("myapp.dot"), index_bytes(0)).unwrap();
+	let keypair = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
 	assert_eq!(product_response.signature.len(), 65);
 	assert_eq!(product_response.signature[0], 1);
 	let signature = schnorrkel::Signature::from_bytes(&product_response.signature[1..]).unwrap();
@@ -2295,7 +2312,7 @@ fn sign_payload_product_and_legacy_use_the_substrate_preimage() {
 	let legacy_response = futures::executor::block_on(authority.wallet.sign_payload(
 		relayed(&cx, &session),
 		SignPayloadAuthorityRequest::LegacyAccount {
-			product_account: product_account(0),
+			product_account: served(product_account(0)),
 			request: v01::HostSignPayloadWithLegacyAccountRequest {
 				signer: format!("0x{}", hex::encode(keypair.public.to_bytes())),
 				payload,
@@ -2317,11 +2334,11 @@ fn sign_payload_product_and_legacy_use_the_substrate_preimage() {
 #[test]
 fn sign_raw_legacy_accepts_only_the_peopl_dot_identity_key() {
 	let (_services, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = authority.accounts().current_session().expect("active session");
 	let cx = CallContext::default();
-	let identity = derive_identity_keypair(&ENTROPY, TEST_NETWORK_SUFFIX).unwrap();
+	let identity = RootEntropy::new(ENTROPY).derive_identity_keypair(TEST_NETWORK_SUFFIX).unwrap();
 	let request = |account| SignRawAuthorityRequest::IdentityAccount {
 		account,
 		request: v01::HostSignRawWithLegacyAccountRequest {
@@ -2350,7 +2367,7 @@ fn sign_raw_legacy_accepts_only_the_peopl_dot_identity_key() {
 		true,
 	))
 	.expect_err("unknown legacy account is rejected");
-	assert!(matches!(error, AuthorityError::Unavailable { .. }));
+	std::assert_matches!(error, AuthorityError::Unavailable { .. });
 }
 
 #[test]
@@ -2366,7 +2383,7 @@ fn sign_raw_requires_active_session() {
 		payload: v01::RawPayload::Bytes { bytes: vec![1, 2, 3] },
 	});
 	let err = futures::executor::block_on(runtime.sign_raw(&cx, request)).expect_err("no session");
-	assert!(matches!(err, CallError::Domain(HostSignRawError::V1(_))));
+	std::assert_matches!(err, CallError::Domain(HostSignRawError::V1(_)));
 }
 
 fn product_account(index: u32) -> v01::ProductAccountId {
@@ -2376,8 +2393,8 @@ fn product_account(index: u32) -> v01::ProductAccountId {
 	}
 }
 
-fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
-	v01::ProductAccountTxPayload {
+fn tx_payload(tx_ext_version: u8) -> truapi::latest::ProductAccountTxPayload {
+	truapi::latest::ProductAccountTxPayload {
 		signer: product_account(0),
 		genesis_hash: [0xaa; 32],
 		call_data: vec![0x00, 0x00],
@@ -2387,7 +2404,6 @@ fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
 			additional_signed: vec![2, 3],
 		}],
 		tx_ext_version,
-		contacts: Vec::new(),
 	}
 }
 
@@ -2398,18 +2414,18 @@ fn create_transaction_reaches_chain_metadata_resolution() {
 		..StubPlatform::default()
 	});
 	let (_services, activation) = signing_runtime_with_platform(platform);
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = activation.accounts().current_session().expect("active session");
 	let cx = CallContext::default();
 
 	let err = futures::executor::block_on(activation.wallet.create_transaction(
 		relayed(&cx, &session),
-		CreateTransactionAuthorityRequest::Product(tx_payload(0)),
+		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
 	))
 	.expect_err("fixture cannot resolve metadata");
-	assert!(
-		matches!(err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata")),
+	std::assert_matches!(
+		err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata"),
 		"choosing the extrinsic format reads the runtime metadata"
 	);
 }
@@ -2417,14 +2433,14 @@ fn create_transaction_reaches_chain_metadata_resolution() {
 #[test]
 fn create_transaction_legacy_signer_mismatch_errors() {
 	let (_services, activation) = signing_runtime();
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let session = activation.accounts().current_session().expect("active session");
 	let cx = CallContext::default();
 
 	let payload = tx_payload(0);
 	let request = CreateTransactionAuthorityRequest::LegacyAccount {
-		product_account: product_account(0),
+		product_account: served(product_account(0)),
 		request: v01::LegacyAccountTxPayload {
 			signer: [0xff; 32], // does not match the derived slot-zero key
 			genesis_hash: payload.genesis_hash,
@@ -2437,7 +2453,7 @@ fn create_transaction_legacy_signer_mismatch_errors() {
 		activation.wallet.create_transaction(relayed(&cx, &session), request),
 	)
 	.expect_err("mismatched legacy signer");
-	assert!(matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match")));
+	std::assert_matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match"));
 }
 
 #[test]
@@ -2446,14 +2462,14 @@ fn create_transaction_requires_active_session() {
 	// A session snapshot cannot exist without activation, so construct the
 	// request against a role that has never been activated.
 	let (_s2, other) = signing_runtime();
-	futures::executor::block_on(other.activate_local_session(ENTROPY.to_vec())).unwrap();
+	futures::executor::block_on(other.activate_local_session(RootEntropy::new(ENTROPY))).unwrap();
 	let stale_session = other.accounts().current_session().expect("session");
 	futures::executor::block_on(other.disconnect());
 	let cx = CallContext::default();
 
 	let err = futures::executor::block_on(activation.wallet.create_transaction(
 		relayed(&cx, &stale_session),
-		CreateTransactionAuthorityRequest::Product(tx_payload(0)),
+		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
 	))
 	.expect_err("no active session");
 	assert_eq!(err, AuthorityError::Disconnected);
@@ -2462,7 +2478,7 @@ fn create_transaction_requires_active_session() {
 #[test]
 fn derive_entropy_matches_ios_vector_over_local_session() {
 	let (services, activation) = signing_runtime();
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime_for(services, activation, "test.product.dot");
 	let cx = CallContext::default();
@@ -2489,16 +2505,16 @@ fn get_account_gates_on_local_session() {
 	});
 	let err =
 		futures::executor::block_on(runtime.get_account(&cx, request)).expect_err("no session yet");
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
 }
 
 #[test]
 fn sign_raw_leaves_already_wrapped_payload_untouched() {
 	let (services, activation) = signing_runtime();
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, activation);
 	let cx = CallContext::default();
@@ -2511,9 +2527,9 @@ fn sign_raw_leaves_already_wrapped_payload_untouched() {
 	});
 	let HostSignRawResponse::V1(response) =
 		futures::executor::block_on(runtime.sign_raw(&cx, request)).expect("sign_raw ok");
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let keypair =
-		derive_product_keypair(&root, &ProductId::for_test("myapp.dot"), index_bytes(0)).unwrap();
+	let keypair = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
 	let signature =
 		schnorrkel::Signature::from_bytes(&response.signature).expect("64-byte signature");
 	assert!(
@@ -2535,13 +2551,13 @@ fn sign_raw_leaves_already_wrapped_payload_untouched() {
 #[test]
 fn reactivation_invalidates_prior_session_snapshot() {
 	let (_services, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation");
 	let stale = authority.accounts().current_session().expect("snapshot");
 
 	// Re-activate with different entropy: a fresh public key, hence a
 	// different validation id.
-	futures::executor::block_on(authority.activate_local_session([0xCD; 16].to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new([0xCD; 16])))
 		.expect("second activation");
 	assert_ne!(
 		authority.accounts().current_session().expect("session").public_key,
@@ -2558,7 +2574,7 @@ fn reactivation_invalidates_prior_session_snapshot() {
 	};
 	let err = futures::executor::block_on(authority.wallet.sign_raw(
 		relayed(&cx, &stale),
-		SignRawAuthorityRequest::Product(request),
+		SignRawAuthorityRequest::Product(served(request)),
 		true,
 	))
 	.expect_err("stale snapshot rejected");
@@ -2568,7 +2584,7 @@ fn reactivation_invalidates_prior_session_snapshot() {
 #[test]
 fn disconnect_clears_local_session() {
 	let (_services, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation");
 	let session = authority.accounts().current_session().expect("connected");
 
@@ -2585,7 +2601,7 @@ fn disconnect_clears_local_session() {
 	};
 	let err = futures::executor::block_on(authority.wallet.sign_raw(
 		relayed(&cx, &session),
-		SignRawAuthorityRequest::Product(request),
+		SignRawAuthorityRequest::Product(served(request)),
 		true,
 	))
 	.expect_err("no session after disconnect");
@@ -2609,7 +2625,7 @@ fn a_pgas_request_waits_on_the_asset_hub_connection() {
 		..StubPlatform::default()
 	});
 	let (_services, authority) = signing_runtime_on_asset_hub(platform, [0xcc; 32]);
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation");
 	let session = authority.accounts().current_session().expect("connected");
 	let cx = CallContext::default();
@@ -2625,7 +2641,7 @@ fn a_pgas_request_waits_on_the_asset_hub_connection() {
 			)],
 		},
 	));
-	let waker = futures::task::noop_waker();
+	let waker = core::task::Waker::noop().clone();
 	let mut task_cx = Context::from_waker(&waker);
 
 	match allocation.as_mut().poll(&mut task_cx) {
@@ -2641,7 +2657,7 @@ fn a_pgas_request_waits_on_the_asset_hub_connection() {
 #[test]
 fn a_withdrawn_allocation_is_refused_before_its_review() {
 	let (_services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation");
 	let session = authority.accounts().current_session().expect("connected");
 	let cancel = truapi::CancellationToken::default();
@@ -2681,7 +2697,7 @@ fn a_withdrawn_allocation_starts_no_further_resource() {
 	use futures::StreamExt;
 
 	let (_services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation");
 	let session = authority.accounts().current_session().expect("connected");
 	let cancel = truapi::CancellationToken::default();
@@ -2737,7 +2753,7 @@ fn direct_allocation_handles_empty_and_optional_resource_batches() {
 		..StubPlatform::default()
 	});
 	let (_services, authority) = signing_runtime_with_platform(platform);
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation");
 	let session = authority.accounts().current_session().expect("connected");
 	let cx = CallContext::default();

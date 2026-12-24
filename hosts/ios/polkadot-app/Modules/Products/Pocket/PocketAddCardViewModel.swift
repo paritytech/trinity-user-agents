@@ -1,5 +1,6 @@
 import struct TrUAPIHost.ProductId
 import Foundation
+import Materials
 import Observation
 import PolkadotUI
 import Products
@@ -17,6 +18,8 @@ final class PocketAddCardViewModel {
 
     private(set) var state: State = .loading
     private(set) var isAdding = false
+    /// Draws the offered face's Materials. Nil where they cannot draw, which leaves them Plain.
+    private(set) var materialsFace: MaterialsFace?
 
     var onFinish: () -> Void = {}
 
@@ -28,19 +31,19 @@ final class PocketAddCardViewModel {
     private let productId: ProductId
     private let cardId: PocketCardId
     private let interactor: PocketAddCardInteractor
-    private let resolver: any WidgetDesignTokenResolving
+    private let makeMaterialsFace: @MainActor (PocketAddCardOffer) -> MaterialsFace?
 
     init(
         productId: ProductId,
         cardId: PocketCardId,
         interactor: PocketAddCardInteractor,
         images: (ProductId) -> ProductImageResolver?,
-        resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver()
+        makeMaterialsFace: @escaping @MainActor (PocketAddCardOffer) -> MaterialsFace? = { _ in nil }
     ) {
         self.productId = productId
         self.cardId = cardId
         self.interactor = interactor
-        self.resolver = resolver
+        self.makeMaterialsFace = makeMaterialsFace
         resolveImage = images(productId).map { images in
             WidgetImageResolver.cached { await images.resolve($0) }
         }
@@ -49,7 +52,9 @@ final class PocketAddCardViewModel {
     func load() async {
         do {
             let offer = try await interactor.loadOffer(productId: productId, cardId: cardId)
-            state = .offered(offer, face: offer.face.toWidgetNode(resolver: resolver))
+            materialsFace = makeMaterialsFace(offer)
+            materialsFace?.show(offer.face)
+            state = .offered(offer, face: offer.face.toWidgetNode())
         } catch {
             state = .refused(message(for: error))
         }

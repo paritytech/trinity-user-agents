@@ -33,9 +33,9 @@ fn without_spacing(source: &str) -> String {
 	let mut rest = source;
 	while let Some(next) = rest.chars().next() {
 		if let Some(comment) = rest.strip_prefix("//") {
-			rest = comment.find('\n').map_or("", |end| &comment[end..]);
+			rest = comment.find('\n').map_or_default(|end| &comment[end..]);
 		} else if let Some(comment) = rest.strip_prefix("/*") {
-			rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+			rest = comment.find("*/").map_or_default(|end| &comment[end + 2..]);
 		} else {
 			if !next.is_whitespace() {
 				kept.push(next);

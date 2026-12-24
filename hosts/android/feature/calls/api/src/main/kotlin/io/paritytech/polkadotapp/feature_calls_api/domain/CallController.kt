@@ -9,6 +9,8 @@ interface CallController {
     fun openOngoingCallScreen()
     fun declineCall()
     fun endCall()
+    suspend fun endCall(chatId: ChatId): Result<Unit>
+    fun endCallLocally(chatId: ChatId)
     fun setCameraEnabled(enabled: Boolean)
     fun setMicrophoneEnabled(enabled: Boolean)
     fun selectAudioDevice(deviceId: Int)

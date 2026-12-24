@@ -140,38 +140,66 @@ fn scan<T: Decode>(
 	older: impl Fn(u16, &mut &[u8]) -> Option<T>,
 ) -> Result<Scanned<T>, DbError> {
 	let mut scanned = Scanned { records: Vec::new(), newer: None };
+	// What the rows this core cannot read add up to, reported once below
+	// rather than once a row.
+	let (mut left_behind, mut oldest, mut undecodable) = (0u64, None::<u16>, 0u64);
 	let mut statement = tx.prepare_cached(table.select)?;
 	let mut rows = statement.query([])?;
 	while let Some(row) = rows.next()? {
-		let intent: String = row.get("intent")?;
 		let record: Vec<u8> = row.get("record")?;
 		let input = &mut &record[..];
 		match u16::decode(input) {
 			Ok(stored) if stored > table.format => scanned.newer = scanned.newer.max(Some(stored)),
 			Ok(stored) if stored < table.format => match older(stored, input) {
 				Some(value) if input.is_empty() => scanned.records.push(value),
-				_ => error!(
-					table = table.name,
-					%intent,
-					stored,
-					format = table.format,
-					"funding record of an older format; leaving it in place"
-				),
+				_ => {
+					error!(
+						table = table.name,
+						stored,
+						format = table.format,
+						"funding record of an older format; leaving it in place"
+					);
+					left_behind += 1;
+					oldest = Some(oldest.map_or(stored, |seen: u16| seen.min(stored)));
+				},
 			},
 			Ok(_) => match T::decode(input) {
 				Ok(value) if input.is_empty() => scanned.records.push(value),
-				_ => unreadable(table, &intent, &record),
+				_ => {
+					unreadable(table, &record);
+					undecodable += 1;
+				},
 			},
-			Err(_) => unreadable(table, &intent, &record),
+			Err(_) => {
+				unreadable(table, &record);
+				undecodable += 1;
+			},
 		}
+	}
+	// One event a table rather than one a row. A format bump leaves every
+	// stored record behind at once, and on every launch after it, so a count
+	// is both what a reader needs and what keeps the table's own budget from
+	// standing in for the rest.
+	if left_behind > 0 {
+		crate::logging::CoreEvent::new(crate::markers::FUNDING_STORE_RECORD_OLDER_FORMAT)
+			.label("table", table.name)
+			.count("records", left_behind)
+			.count("stored", u64::from(oldest.unwrap_or_default()))
+			.count("format", u64::from(table.format))
+			.emit();
+	}
+	if undecodable > 0 {
+		crate::logging::CoreEvent::new(crate::markers::FUNDING_STORE_RECORD_UNDECODABLE)
+			.label("table", table.name)
+			.count("records", undecodable)
+			.emit();
 	}
 	Ok(scanned)
 }
 
-fn unreadable(table: &Table, intent: &str, record: &[u8]) {
+fn unreadable(table: &Table, record: &[u8]) {
 	error!(
 		table = table.name,
-		%intent,
 		bytes = record.len(),
 		"funding record does not decode; leaving it in place"
 	);

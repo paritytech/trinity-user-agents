@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import IssueMonitoring
 import Testing
@@ -5,72 +6,61 @@ import Testing
 
 @Suite("Product notification diagnostics")
 struct ProductNotificationDiagnosticsTests {
-    private let deliveredAt = Date(timeIntervalSince1970: 2_000_000_000)
+    private struct BookingFailure: Error {}
+
     private let recorder = RecordingHostEventRecorder()
 
     private var diagnostics: ProductNotificationDiagnostics {
-        ProductNotificationDiagnostics(
-            recorder: recorder,
-            origin: GameReminderDiagnostics.testOrigin,
-            monotonicMilliseconds: { GameReminderDiagnostics.testMonotonicMilliseconds }
-        )
+        .recording(into: recorder)
     }
 
-    private func productInfo(deeplink: String? = nil) -> [AnyHashable: Any] {
-        var info: [AnyHashable: Any] = [PushNotificationKeys.pushSource: PushNotificationSource.products.rawValue]
-        info[PushNotificationKeys.deeplink] = deeplink
-        return info
-    }
+    private let productId = try! ProductId("example.dot")
 
-    private func expectedEvent(_ step: String, productId: String) -> HostEvent {
-        HostEvent(
-            name: "host.product_notification.\(step)",
-            tags: [
-                "host.app_variant": "test",
-                "host.platform": "ios",
-                "host.native_app_version": "1.2.3",
-                "host.os_version": "26.5",
-                "product_notification.product_id": productId
-            ],
-            extras: [
-                "host.app_build": .integer(456),
-                "event.monotonic_ms": .integer(GameReminderDiagnostics.testMonotonicMilliseconds),
-                "app.launch_id": .string("d93fe846-8f3c-4cfa-a440-402b6f7b43d3"),
-                "product_notification.delivered_at_unix_ms": .integer(2_000_000_000_000)
-            ]
-        )
-    }
+    /// Counts what the store held, which the scheduler's own slot limit cannot stand in for.
+    @Test func aRefusedBookingNamesTheProductAndHowManyTheStoreHeld() {
+        diagnostics.refused(productId: productId, booked: 70)
 
-    @Test func shownThenTappedNamesOnlyTheProductNotItsDeeplinkOrText() {
-        let info = productInfo(deeplink: "example.dot/game/7")
-        diagnostics.shown(identifier: "product:example.dot:42", userInfo: info, deliveredAt: deliveredAt)
-        diagnostics.tapped(identifier: "product:example.dot:42", userInfo: info, deliveredAt: deliveredAt)
-
-        #expect(
-            recorder.events == [
-                expectedEvent("shown", productId: "example.dot"),
-                expectedEvent("tapped", productId: "example.dot")
-            ]
-        )
+        #expect(recorder.events == [expectedLimitReachedMarkerEvent(productId: "example.dot", booked: 70)])
     }
 
     @Test(arguments: [
-        ("product:example.dot:42", PushNotificationSource.chat),
-        ("chat:example.dot:42", .products),
-        ("product::42", .products),
-        ("product:example.dot", .products)
+        ProductNotificationDiagnostics.Reason.sweepFailed,
+        .readFailed,
+        .addFailed,
+        .storeFailed
     ])
-    func notificationsAProductDidNotScheduleRecordNothing(identifier: String, source: PushNotificationSource) {
-        let info: [AnyHashable: Any] = [PushNotificationKeys.pushSource: source.rawValue]
-        diagnostics.shown(identifier: identifier, userInfo: info, deliveredAt: deliveredAt)
-        diagnostics.tapped(identifier: identifier, userInfo: info, deliveredAt: deliveredAt)
+    func aFailedBookingNamesItsStepItsErrorAndTheBookingId(reason: ProductNotificationDiagnostics.Reason) {
+        diagnostics.notScheduled(productId: productId, notificationId: 42, reason: reason, error: BookingFailure())
 
-        #expect(recorder.events == [])
+        #expect(
+            recorder.events == [
+                expectedNotScheduledMarkerEvent(
+                    productId: "example.dot",
+                    id: 42,
+                    reason: reason.rawValue,
+                    error: BookingFailure.self
+                )
+            ]
+        )
     }
 
-    @Test func aProductIdWithAPortKeepsIt() {
-        diagnostics.shown(identifier: "product:localhost:3000:42", userInfo: productInfo(), deliveredAt: deliveredAt)
+    @Test func aFailureBeforeTheBookingHadAnIdCarriesNone() {
+        diagnostics.notScheduled(
+            productId: productId,
+            notificationId: nil,
+            reason: .readFailed,
+            error: BookingFailure()
+        )
 
-        #expect(recorder.events == [expectedEvent("shown", productId: "localhost:3000")])
+        #expect(
+            recorder.events == [
+                expectedNotScheduledMarkerEvent(
+                    productId: "example.dot",
+                    id: nil,
+                    reason: "read_failed",
+                    error: BookingFailure.self
+                )
+            ]
+        )
     }
 }

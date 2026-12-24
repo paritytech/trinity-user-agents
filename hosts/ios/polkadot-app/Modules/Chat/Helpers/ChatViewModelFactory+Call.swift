@@ -10,7 +10,7 @@ extension ChatViewModelFactory {
         status: Chat.LocalMessage.Status,
         isSeenByPeer: Bool,
         deliveryDate: Date?,
-        actions: ChatViewModelActions
+        startCall: ((ChatCallType) -> Void)?
     ) -> [IdentifiableAnyContentConfiguration<ChatViewLayout.ItemIdentifierType>] {
         switch payload {
         case let .offer(offerContent):
@@ -21,7 +21,7 @@ extension ChatViewModelFactory {
                     status: status,
                     isSeenByPeer: isSeenByPeer,
                     deliveryDate: deliveryDate,
-                    actions: actions
+                    startCall: startCall
                 )
             ]
         case .answer,
@@ -40,7 +40,7 @@ private extension ChatViewModelFactory {
         status: Chat.LocalMessage.Status,
         isSeenByPeer: Bool,
         deliveryDate: Date?,
-        actions: ChatViewModelActions
+        startCall: ((ChatCallType) -> Void)?
     ) -> IdentifiableAnyContentConfiguration<ChatViewLayout.ItemIdentifierType> {
         let callState = message.resolveCallState() ?? .calling
         let callType: ChatCallMessageConfiguration.CallType =
@@ -70,7 +70,7 @@ private extension ChatViewModelFactory {
             switch callState {
             case .missed,
                  .cancelled:
-                { actions.startCall(chatCallType) }
+                startCall.map { start in { start(chatCallType) } }
             case .calling,
                  .active,
                  .finished:

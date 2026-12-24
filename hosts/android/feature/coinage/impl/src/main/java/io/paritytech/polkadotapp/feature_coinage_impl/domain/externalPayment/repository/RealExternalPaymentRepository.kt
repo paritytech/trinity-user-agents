@@ -25,6 +25,8 @@ class RealExternalPaymentRepository @Inject constructor(
     override suspend fun getNextPending(): ExternalPayment? =
         dao.getNextPending()?.toDomain()
 
+    override suspend fun countPending(): Int = dao.countPending()
+
     override fun observe(key: ExternalPaymentKey): Flow<ExternalPayment?> =
         dao.observeById(key.origin, key.id).map { it?.toDomain() }
 

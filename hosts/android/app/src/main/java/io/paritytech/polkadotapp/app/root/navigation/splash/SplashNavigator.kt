@@ -9,8 +9,8 @@ import javax.inject.Inject
 class SplashNavigator @Inject constructor(
     navigationHolder: NavigationHolder
 ) : BaseNavigator(navigationHolder), SplashRouter {
-    override fun openMain() {
-        performNavigation(R.id.action_global_to_main_graph)
+    override fun openInstallationCheck() {
+        performNavigation(R.id.action_global_to_installationCheckFragment)
     }
 
     override fun openClaimUsername() {

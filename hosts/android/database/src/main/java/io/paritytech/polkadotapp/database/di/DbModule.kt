@@ -6,8 +6,10 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
 import io.paritytech.polkadotapp.database.AppDatabase
+import io.paritytech.polkadotapp.database.RoomDatabaseWriteLock
 import io.paritytech.polkadotapp.database.dao.BrowserTabDao
 import io.paritytech.polkadotapp.database.dao.ChatAcceptanceDao
 import io.paritytech.polkadotapp.database.dao.ChatDraftDao
@@ -18,6 +20,7 @@ import io.paritytech.polkadotapp.database.dao.ChatRequestDao
 import io.paritytech.polkadotapp.database.dao.ChatRequestSyncStateDao
 import io.paritytech.polkadotapp.database.dao.ChatRoomDao
 import io.paritytech.polkadotapp.database.dao.ChatSearchRecentDao
+import io.paritytech.polkadotapp.database.dao.ChatSeenDao
 import io.paritytech.polkadotapp.database.dao.CoinDao
 import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.database.dao.ContactDeviceDao
@@ -36,8 +39,6 @@ import io.paritytech.polkadotapp.database.dao.ScheduledProductNotificationDao
 import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
 import io.paritytech.polkadotapp.database.dao.SsoSessionDao
 import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
-import io.paritytech.polkadotapp.database.dao.TokenPriceDao
-import io.paritytech.polkadotapp.database.dao.TrackedExtrinsicDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
 import javax.inject.Singleton
 
@@ -53,6 +54,9 @@ class DbModule {
     ) = AppDatabase.create(context, preferences, chatMessageContentMigrations)
 
     @Provides
+    fun provideDatabaseWriteLock(appDatabase: AppDatabase): DatabaseWriteLock = RoomDatabaseWriteLock(appDatabase)
+
+    @Provides
     @Singleton
     fun provideChainDao(appDatabase: AppDatabase) = appDatabase.chainDao()
 
@@ -63,10 +67,6 @@ class DbModule {
     @Provides
     @Singleton
     fun provideMetaAccountDao(appDatabase: AppDatabase) = appDatabase.metaAccountDao()
-
-    @Provides
-    @Singleton
-    fun provideTokenBalanceDao(appDatabase: AppDatabase) = appDatabase.tokenBalanceDao()
 
     @Provides
     @Singleton
@@ -85,10 +85,6 @@ class DbModule {
     @Provides
     @Singleton
     fun provideContactDeviceDao(appDatabase: AppDatabase): ContactDeviceDao = appDatabase.contactDeviceDao()
-
-    @Provides
-    @Singleton
-    fun provideTokenPriceDao(appDatabase: AppDatabase): TokenPriceDao = appDatabase.tokenPriceDao()
 
     @Provides
     @Singleton
@@ -172,6 +168,10 @@ class DbModule {
 
     @Provides
     @Singleton
+    fun provideChatSeenDao(appDatabase: AppDatabase): ChatSeenDao = appDatabase.chatSeenDao()
+
+    @Provides
+    @Singleton
     fun provideChatRequestSyncStateDao(appDatabase: AppDatabase): ChatRequestSyncStateDao = appDatabase.chatRequestSyncStateDao()
 
     @Provides
@@ -215,10 +215,6 @@ class DbModule {
     @Singleton
     fun provideScheduledProductNotificationDao(appDatabase: AppDatabase): ScheduledProductNotificationDao =
         appDatabase.scheduledProductNotificationDao()
-
-    @Provides
-    @Singleton
-    fun provideTrackedExtrinsicDao(appDatabase: AppDatabase): TrackedExtrinsicDao = appDatabase.trackedExtrinsicDao()
 
     @Provides
     @Singleton

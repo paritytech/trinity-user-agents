@@ -24,4 +24,12 @@ class SystemBarsAppearanceStateHolder @Inject constructor() {
         forceDarkBackgroundRequests = (forceDarkBackgroundRequests - 1).coerceAtLeast(0)
         forceDarkBackgroundState.value = forceDarkBackgroundRequests > 0
     }
+
+    private val pageUnderStatusBarDarkState = MutableStateFlow<Boolean?>(null)
+
+    val pageUnderStatusBarDark: StateFlow<Boolean?> = pageUnderStatusBarDarkState.asStateFlow()
+
+    fun setPageUnderStatusBarDark(dark: Boolean?) {
+        pageUnderStatusBarDarkState.value = dark
+    }
 }

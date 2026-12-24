@@ -19,6 +19,8 @@ extension ChatViewModelFactory {
             return ChatRequestCancelledBannerView.ViewModel(username: metadata.peerName)
         case .blockedUser:
             return makeBlockedUserInputConfiguration(for: metadata.peerMetadata, actions: actions)
+        case .peerLeft:
+            return ChatPeerLeftBannerView.ViewModel(username: metadata.peerName)
         case let .productCard(messageType, payload):
             guard case let .chatExtension(_, roomId?) = metadata.chatMetadata.chatId else { return nil }
             return productMessageDecoder?

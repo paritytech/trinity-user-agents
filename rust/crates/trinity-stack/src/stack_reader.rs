@@ -3,7 +3,9 @@
 //! fetches, stores and tracks time; [`StackReader`] decides when, and what to use.
 
 use crate::{
-	Accepted, Error, Fetched, Pointer, Status, Verified, accept, envelope::open, format,
+	Accepted, Error, Fetched, Pointer, Status, Verified, accept,
+	envelope::{open, verified_content_hash},
+	format,
 	reader::passed,
 };
 use serde::{Deserialize, Serialize};
@@ -115,6 +117,8 @@ pub struct StackReader {
 #[derive(Clone, Debug, Default)]
 struct Stack {
 	copy: Option<StackCopy>,
+	/// The newest build copy a reader on the store had before the server served `copy`.
+	served_after: Option<BuildCopy>,
 	fetches: FetchState,
 }
 
@@ -134,6 +138,25 @@ struct StoredRecord {
 	document: String,
 	fetched_at: Option<i64>,
 	etag: Option<String>,
+	served_after: Option<BuildCopy>,
+}
+
+/// A build copy, by `sequence` and by the 0x-prefixed [`content_hash`](crate::content_hash) of
+/// its descriptor, so the same descriptor in another envelope or layout is the same build copy.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildCopy {
+	sequence: u32,
+	content_hash: String,
+}
+
+impl From<&StackCopy> for BuildCopy {
+	fn from(copy: &StackCopy) -> Self {
+		Self {
+			sequence: copy.stack.descriptor.sequence,
+			content_hash: format::to_hex(&verified_content_hash(&copy.stack)),
+		}
+	}
 }
 
 /// When to fetch a stack.
@@ -168,10 +191,14 @@ impl StackReader {
 		Self { refresh, stacks: BTreeMap::new() }
 	}
 
-	/// Starts a stack from the copy a build bundled and the record the caller stored, the newer
-	/// of the two: the store can move a stack forward from the build's copy, never back. Either
-	/// may be absent, and a stored record that no longer reads is ignored. Fails when the build
-	/// copy breaks a rule.
+	/// Starts a stack from the copy a build bundled or the record the caller stored. The stored
+	/// copy wins when its `sequence` is higher or its content the same, so the store moves a
+	/// stack forward from the build copy, never back. An unsigned stack's server may lower
+	/// `sequence`, so its stored copy also wins at any `sequence` when the server served it after
+	/// a reader on the store had this build copy or one with a higher `sequence`. Against any
+	/// other build copy the higher `sequence` wins, as for a signed stack. Either may be absent,
+	/// and a stored record that no longer reads is ignored. Fails when the build copy breaks a
+	/// rule.
 	pub fn load(
 		&mut self,
 		pointer: &Pointer,
@@ -195,25 +222,34 @@ impl StackReader {
 				.ok()
 		});
 		let stored_copy = record.and_then(|record| {
-			Some(StackCopy {
+			let copy = StackCopy {
 				stack: open(record.document.as_bytes(), pointer).ok()?,
 				document: record.document.into_bytes(),
 				fetched_at: record.fetched_at,
 				etag: record.etag,
-			})
+			};
+			Some((copy, record.served_after))
 		});
-		// By `sequence` even when unsigned, where `accept` would take an older copy.
-		let copy = match (build, stored_copy) {
-			(Some(build), Some(stored)) => {
+		let build_copy = build.as_ref().map(BuildCopy::from);
+		let (copy, served_after) = match (build, stored_copy) {
+			(Some(build), Some((stored, served_after))) => {
 				let (built, stored_sequence) =
 					(build.stack.descriptor.sequence, stored.stack.descriptor.sequence);
-				let newer = stored_sequence > built ||
+				let served_since_build = served_after.as_ref().is_some_and(|after| {
+					after.sequence > built || Some(after) == build_copy.as_ref()
+				});
+				// Not by `accept`, which takes any copy an unsigned stack's server serves.
+				let stored_wins = (pointer.key().is_none() && served_since_build) ||
+					stored_sequence > built ||
 					(stored_sequence == built && stored.stack.same_content(&build.stack));
-				Some(if newer { stored } else { build })
+				let copy = if stored_wins { stored } else { build };
+				(Some(copy), if served_since_build { served_after } else { build_copy })
 			},
-			(build, stored) => build.or(stored),
+			(build, None) => (build, build_copy),
+			(None, Some((stored, served_after))) => (Some(stored), served_after),
 		};
-		self.stacks.insert(pointer.stack_id(), Stack { copy, ..Default::default() });
+		self.stacks
+			.insert(pointer.stack_id(), Stack { copy, served_after, ..Default::default() });
 		Ok(())
 	}
 
@@ -352,6 +388,7 @@ impl Stack {
 			document: String::from_utf8(copy.document.clone()).expect("descriptor is not UTF-8"),
 			fetched_at: copy.fetched_at,
 			etag: copy.etag.clone(),
+			served_after: self.served_after.clone(),
 		};
 		Some(serde_json::to_vec(&record).expect("failed to serialize the stored record"))
 	}

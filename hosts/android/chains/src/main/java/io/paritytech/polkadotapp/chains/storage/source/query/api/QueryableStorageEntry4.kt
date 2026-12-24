@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.chains.storage.source.query.api
 import io.novasama.substrate_sdk_android.runtime.metadata.module.StorageEntry
 import io.paritytech.polkadotapp.chains.storage.source.query.StorageKeyComponents
 import io.paritytech.polkadotapp.chains.storage.source.query.StorageQueryContext
+import kotlinx.coroutines.flow.Flow
 import kotlin.reflect.KType
 
 data class StorageKey4<I1, I2, I3, I4>(
@@ -18,6 +19,9 @@ interface QueryableStorageEntry4<I1, I2, I3, I4, T> {
 
     context(storage: StorageQueryContext)
     suspend fun entries(keys: List<StorageKey4<I1, I2, I3, I4>>): Map<StorageKey4<I1, I2, I3, I4>, T?>
+
+    context(storage: StorageQueryContext)
+    suspend fun observe(keys: List<StorageKey4<I1, I2, I3, I4>>): Flow<Map<StorageKey4<I1, I2, I3, I4>, T?>>
 
     context(storage: StorageQueryContext)
     suspend fun findExistingKeys(keys: Collection<StorageKey4<I1, I2, I3, I4>>): Set<StorageKey4<I1, I2, I3, I4>>
@@ -54,6 +58,17 @@ class RealQueryableStorageEntry4<I1, I2, I3, I4, T>(
     override suspend fun entries(keys: List<StorageKey4<I1, I2, I3, I4>>): Map<StorageKey4<I1, I2, I3, I4>, T?> {
         return with(storage) {
             storageEntry.entries(
+                keysArguments = keys.encoded(),
+                keyExtractor = { it.bindKeys() },
+                binding = { decoded, _ -> decoded?.let { valueCodec.decode(it) } },
+            )
+        }
+    }
+
+    context(storage: StorageQueryContext)
+    override suspend fun observe(keys: List<StorageKey4<I1, I2, I3, I4>>): Flow<Map<StorageKey4<I1, I2, I3, I4>, T?>> {
+        return with(storage) {
+            storageEntry.observe(
                 keysArguments = keys.encoded(),
                 keyExtractor = { it.bindKeys() },
                 binding = { decoded, _ -> decoded?.let { valueCodec.decode(it) } },

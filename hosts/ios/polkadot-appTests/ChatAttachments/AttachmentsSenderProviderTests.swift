@@ -8,15 +8,15 @@ struct AttachmentsSenderProviderTests {
     @Test func uploadsFromSharedChatHopAccount() async throws {
         let wallet = try await makeProvider().getWallet()
 
-        #expect(try wallet.getRawPublicKey() == account(at: ChatKeyPaths.hop(tld: "dot")))
+        #expect(try wallet.getRawPublicKey() == account(at: ChatKeyPaths.hop(stack: TestStacks.polkadot())))
     }
 }
 
 private extension AttachmentsSenderProviderTests {
-    func makeProvider() -> AttachmentsSenderProvider {
-        AttachmentsSenderProvider(
+    func makeProvider() throws -> AttachmentsSenderProvider {
+        try AttachmentsSenderProvider(
             entropyManager: entropyManager,
-            tldProvider: StubDotNsTldProvider(tld: "dot")
+            stack: TestStacks.polkadot()
         )
     }
 

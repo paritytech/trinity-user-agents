@@ -35,20 +35,9 @@ interface JsRuntime {
     /**
      * Load an entry module relative to the runtime's origin (`<script type="module" src>`), so the
      * module and its relative imports are fetched from that origin's served archive.
+     * Return once execution starts. Top-level await may need a call from the host.
      */
     suspend fun loadEntryModule(srcPath: String): Result<Unit>
-
-    /**
-     * Register [js] to run at document-start on every navigation, before any page script.
-     *
-     * Used to install the host bridge/container before product code can touch the transport,
-     * closing the race where a product calls into the host API before injection completes
-     * (manifesting as "Environment is not correct"). Persists across navigations.
-     *
-     * @return `true` if document-start injection is active; `false` if the runtime cannot
-     *   support it (e.g. WebView provider too old) so the caller can fall back to page-load injection.
-     */
-    suspend fun injectDocumentStartScript(js: String, allowedOriginRules: Set<String>): Boolean
 
     suspend fun waitForReady()
 

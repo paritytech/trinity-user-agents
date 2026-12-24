@@ -5,7 +5,7 @@ use parity_scale_codec::Encode;
 
 use crate::{
 	host_internal::sso_messages::OnExistingAllowancePolicy,
-	host_logic::product_account::{derive_full_person_ring_vrf_entropy, derive_sr25519_hard_path},
+	host_logic::root_entropy::RootEntropy,
 	runtime::{statement_allowance, statement_allowance::slot},
 };
 
@@ -16,9 +16,10 @@ const PEOPLE_METADATA: &[u8] =
 
 /// Slot 0 already holds the product's allowance.
 fn chain_with_allocated_slot() -> Arc<StubPlatform> {
-	let allowance =
-		derive_sr25519_hard_path(&ENTROPY, &["allowance", "statement-store", PRODUCT_ID])
-			.expect("allowance derivation succeeds");
+	let entropy = RootEntropy::new(ENTROPY);
+	let allowance = entropy
+		.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID])
+		.expect("allowance derivation succeeds");
 	let slot_entry = slot::StatementStoreAllowanceEntry {
 		account_id: allowance.public.to_bytes(),
 		seq: 0,
@@ -26,7 +27,7 @@ fn chain_with_allocated_slot() -> Arc<StubPlatform> {
 	}
 	.encode();
 	let people_row = slot::testing::slot_row(
-		derive_full_person_ring_vrf_entropy(&ENTROPY, TEST_NETWORK_SUFFIX),
+		entropy.derive_full_person_ring_vrf_entropy(TEST_NETWORK_SUFFIX),
 		TEST_NETWORK_SUFFIX.as_bytes(),
 		slot::current_period(crate::unix_time::current_unix_secs()),
 		&[Some(format!(r#""0x{}""#, hex::encode(&slot_entry)))],
@@ -89,9 +90,9 @@ fn sent_rpc_count(platform: &StubPlatform) -> usize {
 /// rather than passing quietly.
 #[test]
 fn an_existing_allowance_is_served_without_touching_the_ring() {
-	let allowance =
-		derive_sr25519_hard_path(&ENTROPY, &["allowance", "statement-store", PRODUCT_ID])
-			.expect("allowance derivation succeeds");
+	let allowance = RootEntropy::new(ENTROPY)
+		.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID])
+		.expect("allowance derivation succeeds");
 	let platform = chain_with_allocated_slot();
 	let signing_host = active_signing_host(platform.clone());
 
@@ -102,11 +103,15 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 	let allocation = futures::executor::block_on(async {
 		let session = signing_host.wallet.current_session().unwrap();
 		let product_id = ProductId::for_test(PRODUCT_ID);
+		let cx = CallContext::default();
+		let commitment = Default::default();
 		futures::select! {
 			result = signing_host.wallet.allocate_statement_store_allowance(
 				&session,
 				&product_id,
 				OnExistingAllowancePolicy::Ignore,
+				&cx,
+				&commitment,
 			)
 			.fuse() => result,
 			_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
@@ -127,8 +132,8 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 		})
 		.collect();
 
-	// `find_including_rings` opens with `chain_getFinalizedHead`, so none of
-	// these means no ring was resolved.
+	// Reading a ring starts with the People chain's heads, which reads
+	// `chain_getFinalizedHead`, so none of these means no ring was read.
 	assert_eq!(
 		methods.iter().filter(|method| *method == "chain_getFinalizedHead").count(),
 		0,
@@ -205,7 +210,7 @@ fn a_preimage_larger_than_the_bulletin_authorization_extends_it_before_submittin
 		..Default::default()
 	});
 	let (services, signing_host) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(signing_host.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, signing_host);
 
@@ -257,7 +262,7 @@ fn a_preimage_the_bulletin_authorization_holds_is_submitted_without_extending_it
 		..Default::default()
 	});
 	let (services, signing_host) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(signing_host.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, signing_host);
 

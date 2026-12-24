@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use truapi::{CallContext, CallError, latest};
 
-use super::{host_failure, operations::Drain};
+use super::{host_failure, operations::Drain, owner_lookup_failure, read_failure};
 use crate::{
 	durable::RegistrationError,
 	host_logic::x25519_seal::SealError,
@@ -55,7 +55,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		}
 		let from = PurseId(from.0);
 		let not_found = CallError::Domain(latest::HostNftPurseCreateChequeError::PurseNotFound);
-		let owner = purses.owner_of(from).await.map_err(host_failure)?.ok_or(not_found)?;
+		let owner = purses.owner_of(from).await.map_err(owner_lookup_failure)?.ok_or(not_found)?;
 		let item_count = u32::try_from(items.len()).map_err(host_failure)?;
 		let drain =
 			Drain { from, owner, item_count, destination: NftPurseDrainDestination::Cheque };
@@ -144,9 +144,14 @@ async fn refund_confirmation_info(
 	id: &latest::NftPurseChequeId,
 ) -> Result<Drain, CallError<latest::HostNftPurseRefundError>> {
 	let drain = purses.refund_drain(depositor, id).await.map_err(refund_refusal)?;
-	let owner = purses.owner_of(drain.from).await.map_err(host_failure)?.ok_or_else(|| {
-		host_failure(format!("purse {} of a deposit does not exist", drain.from.0))
-	})?;
+	let owner =
+		purses
+			.owner_of(drain.from)
+			.await
+			.map_err(owner_lookup_failure)?
+			.ok_or_else(|| {
+				host_failure(format!("purse {} of a deposit does not exist", drain.from.0))
+			})?;
 	let item_count = u32::try_from(drain.item_count).map_err(host_failure)?;
 	let destination = NftPurseDrainDestination::Refund;
 	Ok(Drain { from: drain.from, owner, item_count, destination })
@@ -165,14 +170,18 @@ fn refund_failure(
 }
 
 /// A deposit this product never made is not found, one still moving is in
-/// progress, a repeated refund exists, and a refund that would move nothing
-/// is unavailable. Anything else is the host's failure.
+/// progress, a repeated refund exists, and a refund that would move nothing,
+/// or whose items another spend took meanwhile, is unavailable. Anything else
+/// is the host's failure.
 fn refund_refusal(refusal: StartOperationError) -> CallError<latest::HostNftPurseRefundError> {
 	let domain = match refusal {
 		StartOperationError::ImportNotFound => latest::HostNftPurseRefundError::ChequeNotFound,
 		StartOperationError::ImportUnsettled => latest::HostNftPurseRefundError::DepositInProgress,
 		StartOperationError::OperationExists => latest::HostNftPurseRefundError::OperationExists,
-		StartOperationError::NothingIdle => latest::HostNftPurseRefundError::ItemUnavailable,
+		StartOperationError::NothingIdle | StartOperationError::ItemUnavailable(_) => {
+			latest::HostNftPurseRefundError::ItemUnavailable
+		},
+		StartOperationError::SessionEnded(_) => return CallError::Denied,
 		other => return host_failure(other),
 	};
 	CallError::Domain(domain)
@@ -190,6 +199,7 @@ fn revoke_failure(
 		RegistrationError::Hook(StartOperationError::ItemUnavailable(_)) => {
 			CallError::Domain(latest::HostNftPurseRevokeChequeError::ItemsInUse)
 		},
+		RegistrationError::Hook(StartOperationError::SessionEnded(_)) => CallError::Denied,
 		RegistrationError::UnknownDomain(_) => CallError::Unsupported,
 		other => host_failure(other),
 	}
@@ -214,6 +224,7 @@ fn deposit_failure(refusal: DepositRefusal) -> CallError<latest::HostNftPurseDep
 		DepositRefusal::Start(StartImportError::Registration(error)) => {
 			return import_registration_failure(error);
 		},
+		DepositRefusal::Read(error) => return read_failure(error),
 		other => return host_failure(other),
 	};
 	CallError::Domain(domain)
@@ -233,6 +244,7 @@ fn import_registration_failure(
 		RegistrationError::Hook(StartOperationError::ItemUnavailable(_)) => {
 			CallError::Domain(latest::HostNftPurseDepositError::ItemsInUse)
 		},
+		RegistrationError::Hook(StartOperationError::SessionEnded(_)) => CallError::Denied,
 		RegistrationError::UnknownDomain(_) => CallError::Unsupported,
 		other => host_failure(other),
 	}
@@ -256,6 +268,11 @@ fn create_cheque_failure(
 			let reason = latest::GenericError { reason: error.to_string() };
 			latest::HostNftPurseCreateChequeError::Other(reason)
 		},
+		HandoffError::ItemsMovesExhausted(items) => {
+			let items = items.into_iter().map(|key| latest::NftPurseItemKey(key.0)).collect();
+			latest::HostNftPurseCreateChequeError::ItemsMovesExhausted(items)
+		},
+		HandoffError::SessionEnded(_) => return CallError::Denied,
 		other => return host_failure(other),
 	};
 	CallError::Domain(refusal)
@@ -274,6 +291,7 @@ fn create_receive_key_failure(
 			let reason = latest::GenericError { reason: error.to_string() };
 			CallError::Domain(latest::HostNftPurseCreateReceiveKeyError::Other(reason))
 		},
+		CreateReceiveKeyError::Read(error) => read_failure(error),
 		error => host_failure(error),
 	}
 }

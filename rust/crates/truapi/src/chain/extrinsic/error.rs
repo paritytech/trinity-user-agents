@@ -13,7 +13,9 @@ pub enum ExtrinsicBuildError {
 	#[error("the host could not list its V5 chains: {0}")]
 	HostVersions(String),
 	/// The builder was given no call.
-	#[error("no call was given, expected one call through with_call or with_call_args")]
+	#[error(
+		"no call was given, expected one call through with_call, with_call_args or with_decoded_call"
+	)]
 	NoCall,
 	/// A call could not be encoded against the runtime's metadata.
 	#[error("call {pallet}.{call} does not encode against metadata: {reason}")]
@@ -53,7 +55,7 @@ pub enum ExtrinsicBuildError {
 		supported: Vec<u8>,
 	},
 	/// A V4 extrinsic was requested without a signer.
-	#[error("a V4 extrinsic needs a signer, expected with_signer or a V5 version")]
+	#[error("a V4 extrinsic needs a signer, expected with_origin or a V5 version")]
 	UnsignedV4,
 	/// The caller supplied an extension the chosen pipeline does not list.
 	#[error(

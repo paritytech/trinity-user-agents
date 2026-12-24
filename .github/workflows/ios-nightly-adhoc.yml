@@ -1,0 +1,212 @@
+name: Nightly ad-hoc build
+
+# The night's TestFlight build again, signed ad-hoc so it installs from a
+# download page, through AltStore or onto a registered device, without being a
+# TestFlight tester. It is the Nightly configuration under the develop bundle
+# id, signed with the profile the iOS device preview uses, so testers' devices
+# are already registered and it installs alongside the TestFlight app.
+#
+# The nightly calls this after TestFlight, so the build carries the same
+# version and build number as the one testers see there.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "The commit to build."
+        required: true
+        type: string
+      core_artifact:
+        description: >-
+          An artifact an earlier job in the calling run packed the in-tree core
+          into. Empty builds the core here.
+        required: false
+        type: string
+        default: ""
+      build_number:
+        description: "The TestFlight build's CFBundleVersion."
+        required: true
+        type: string
+    outputs:
+      published:
+        description: "true once the build is on the download page."
+        value: ${{ jobs.build.outputs.published }}
+    secrets:
+      FASTLANE_RO_PAT:
+        required: true
+      GOOGLE_SERVICE_INFO_DEV_BASE64:
+        required: true
+      KEYCHAIN_PASSWORD:
+        required: true
+      MATCH_PASSWORD:
+        required: true
+      MISSION_CONTROL_TOKEN:
+        required: true
+      MISSION_CONTROL_URL:
+        required: true
+      SENTRY_AUTH_TOKEN:
+        required: true
+      SENTRY_DSN_IOS:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IOS_BUNDLE_ID: "io.parity.polkadotapp.develop"
+  IOS_EXTENSION_BUNDLE_ID: "io.parity.polkadotapp.develop.NotificationServiceExtension"
+  PROVISIONING_PROFILE_SPECIFIER: "match AdHoc io.parity.polkadotapp.develop"
+  EXTENSION_PROVISIONING_PROFILE_SPECIFIER: "match AdHoc io.parity.polkadotapp.develop.NotificationServiceExtension"
+  CODE_SIGN_IDENTITY: "Apple Distribution"
+  EXPORT_METHOD: "ad-hoc"
+  FASTLANE_CONFIGURATION: "Nightly"
+  RUN_IN_CI: "true"
+  BUILD_NUMBER: ${{ inputs.build_number }}
+  SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+
+jobs:
+  build:
+    name: Build and publish the ad-hoc IPA
+    runs-on: parity-macos
+    timeout-minutes: 60
+    # TestFlight already has the night's build, so a failure here costs the
+    # announcement its download link, never the night.
+    continue-on-error: true
+    outputs:
+      published: ${{ steps.publish.outcome == 'success' }}
+    steps:
+      # Checked before any Mac time is spent, since nothing can be published
+      # without them.
+      - name: Check the download page can be reached
+        env:
+          MC_URL: ${{ secrets.MISSION_CONTROL_URL }}
+          MC_TOKEN: ${{ secrets.MISSION_CONTROL_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MC_URL}" ] || [ -z "${MC_TOKEN}" ]; then
+            echo "::error::MISSION_CONTROL_URL or MISSION_CONTROL_TOKEN is not set"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/mac-preflight
+        with:
+          simulator: "false"
+
+      - name: Setup iOS Environment
+        uses: ./hosts/ios/.github/actions/install
+        with:
+          match_auth_required: "true"
+          match_repository_pat: ${{ secrets.FASTLANE_RO_PAT }}
+
+      - name: Bootstrap the in-tree core
+        if: inputs.core_artifact == ''
+        uses: ./.github/actions/bootstrap-ios-core
+
+      - name: Restore the in-tree core
+        if: inputs.core_artifact != ''
+        uses: ./.github/actions/restore-ios-core
+        with:
+          name: ${{ inputs.core_artifact }}
+
+      - name: Configure Google services
+        uses: ./hosts/ios/.github/actions/configure-google-services
+        with:
+          google_service_info_base64: ${{ secrets.GOOGLE_SERVICE_INFO_DEV_BASE64 }}
+          expected_bundle_id: ${{ env.IOS_BUNDLE_ID }}
+
+      - name: Configure secrets
+        uses: ./hosts/ios/.github/actions/configure-secrets
+        with:
+          sentry_dsn: ${{ secrets.SENTRY_DSN_IOS }}
+
+      # The lane points the targets at the develop bundle id, but the app group
+      # in the entitlements is derived from APP_MAIN_BUNDLE, which Nightly sets
+      # to the production id, and the URL scheme is the TestFlight app's. The
+      # ad-hoc profile only grants the develop group, and two installed apps
+      # claiming one scheme open at random, so both take DevCI's values on this
+      # runner.
+      - name: Take the develop app group and URL scheme
+        working-directory: hosts/ios
+        run: |
+          set -euo pipefail
+          config="Configs/base.nightly.xcconfig"
+          # shellcheck disable=SC2016  # $(BRAND_...) is xcconfig, and must not expand here
+          sed -i '' -E \
+            -e 's/^APP_MAIN_BUNDLE( +)= \$\(BRAND_BUNDLE_ROOT\)$/APP_MAIN_BUNDLE\1= $(BRAND_BUNDLE_ROOT).develop/' \
+            -e 's/^DEEPLINK( +)= \$\(BRAND_DEEPLINK\)$/DEEPLINK\1= $(BRAND_DEEPLINK)dev/' \
+            "$config"
+          # shellcheck disable=SC2016  # the same xcconfig text, matched literally
+          if ! grep -qE '^APP_MAIN_BUNDLE += \$\(BRAND_BUNDLE_ROOT\)\.develop$' "$config" \
+            || ! grep -qE '^DEEPLINK += \$\(BRAND_DEEPLINK\)dev$' "$config"; then
+            echo "::error::$config no longer sets APP_MAIN_BUNDLE and DEEPLINK the way this step expects"
+            grep -nE '^(APP_MAIN_BUNDLE|DEEPLINK)' "$config" || true
+            exit 1
+          fi
+
+      - name: Build the signed archive
+        working-directory: hosts/ios
+        env:
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+        run: bundle exec fastlane build_app_ci
+
+      # AltStore refuses an update whose bundle id or build differs from what
+      # the download page lists, so both are read back from the signed app.
+      - name: Check the bundle id, build number and signature
+        id: package
+        working-directory: hosts/ios
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          archives=(*.ipa)
+          if [ ${#archives[@]} -ne 1 ]; then
+            echo "::error::Expected exactly one .ipa, found ${#archives[@]}"
+            exit 1
+          fi
+
+          work="$(mktemp -d)"
+          unzip -q "${archives[0]}" -d "$work"
+          apps=("$work"/Payload/*.app)
+          if [ ${#apps[@]} -ne 1 ]; then
+            echo "::error::Expected exactly one .app in the payload, found ${#apps[@]}"
+            exit 1
+          fi
+
+          plist="${apps[0]}/Info.plist"
+          bundle_id="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist")"
+          build="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$plist")"
+          version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist")"
+          if [ "${bundle_id}" != "${IOS_BUNDLE_ID}" ]; then
+            echo "::error::The app is ${bundle_id}, expected ${IOS_BUNDLE_ID}"
+            exit 1
+          fi
+          if [ "${build}" != "${BUILD_NUMBER}" ]; then
+            echo "::error::The app is build ${build}, expected TestFlight's ${BUILD_NUMBER}"
+            exit 1
+          fi
+
+          codesign --verify --deep --strict --verbose=1 "${apps[0]}"
+
+          mv "${archives[0]}" "polkadot-app-nightly-${build}.ipa"
+          {
+            echo "version=${version}"
+            echo "ipa=hosts/ios/polkadot-app-nightly-${build}.ipa"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish to mission-control
+        id: publish
+        uses: ./.github/actions/publish-to-mission-control
+        with:
+          platform: ios
+          version: ${{ steps.package.outputs.version }}
+          build: ${{ inputs.build_number }}
+          notes: "iOS nightly from ${{ inputs.ref }}."
+          file: ${{ steps.package.outputs.ipa }}
+          url: ${{ secrets.MISSION_CONTROL_URL }}
+          token: ${{ secrets.MISSION_CONTROL_TOKEN }}

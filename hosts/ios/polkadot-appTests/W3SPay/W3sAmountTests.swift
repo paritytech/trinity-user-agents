@@ -46,7 +46,7 @@ struct W3sAmountTests {
     func enforcesCap() {
         #expect(W3sAmount.parse("10000", maxUnits: 10_000) != nil)
         #expect(W3sAmount.parse("10000.01", maxUnits: 10_000) == nil)
-        // No cap is applied when nil (DSFinV-K path).
+        // No cap is applied when nil.
         #expect(W3sAmount.parse("100000", maxUnits: nil) != nil)
     }
 

@@ -13,7 +13,7 @@ class RecoverMnemonicFragment : BaseComposeFragment<RecoverMnemonicViewModel>() 
 
     @Composable
     override fun Screen() {
-        SensitiveScreenEffect()
+        SensitiveScreenEffect(hideFromCapture = true)
         RecoverMnemonicScreen(viewModel)
     }
 }

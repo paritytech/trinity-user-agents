@@ -1,5 +1,8 @@
 package io.paritytech.polkadotapp.common.data.storage.preferences.store
 
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
+
 interface PreferencesSingleValueSerializer<T> {
     companion object {
         fun <T> from(
@@ -7,6 +10,17 @@ interface PreferencesSingleValueSerializer<T> {
             fromString: (String) -> T
         ): PreferencesSingleValueSerializer<T> {
             return DelegatingPreferencesSingleValueSerializer(toString, fromString)
+        }
+
+        fun boolean(): PreferencesSingleValueSerializer<Boolean> {
+            return from(toString = Boolean::toString, fromString = String::toBooleanStrict)
+        }
+
+        fun <T> json(json: Json, serializer: KSerializer<T>): PreferencesSingleValueSerializer<T> {
+            return from(
+                toString = { value -> json.encodeToString(serializer, value) },
+                fromString = { raw -> json.decodeFromString(serializer, raw) },
+            )
         }
     }
 

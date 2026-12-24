@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -20,6 +20,12 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+
+const val SHIMMER_HIGHLIGHT_MILLIS = 1300
+private const val HIGHLIGHT_CENTER_ALPHA = 0.8f
+private const val HIGHLIGHT_MID_ALPHA = 0.4f
+private const val SHIMMER_OFFSET_START = -1000f
+private const val SHIMMER_OFFSET_SPAN = 3000f
 
 @Composable
 fun Shimmer(
@@ -56,19 +62,41 @@ fun rememberShimmerBrush(): Brush {
     )
 }
 
+/**
+ * How far along a surface a shimmer stands, from 0 to 1, starting over each run. Read it while drawing, so a
+ * run redraws without recomposing.
+ */
 @Composable
-private fun rememberShimmerOffset(durationMillis: Int): Float {
-    val offset by rememberInfiniteTransition(label = "shimmer").animateFloat(
-        initialValue = -1000f,
-        targetValue = 2000f,
+fun rememberShimmerRun(durationMillis: Int = SHIMMER_HIGHLIGHT_MILLIS): State<Float> =
+    rememberInfiniteTransition(label = "shimmer").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "shimmerOffset"
+        label = "shimmerRun"
     )
-    return offset
+
+/**
+ * A band of [color] for a filled surface between [startX] and [endX], such as a progress line: it enters
+ * from before the start and leaves past the end as [run] goes from 0 to 1.
+ */
+fun shimmerHighlightBrush(color: Color, run: Float, startX: Float, endX: Float, bandWidth: Float): Brush {
+    val left = startX - bandWidth + (endX - startX + bandWidth) * run
+    return shimmerBrush(
+        edge = Color.Transparent,
+        leftMid = color.copy(alpha = HIGHLIGHT_MID_ALPHA),
+        center = color.copy(alpha = HIGHLIGHT_CENTER_ALPHA),
+        rightMid = color.copy(alpha = HIGHLIGHT_MID_ALPHA),
+        start = Offset(left, 0f),
+        end = Offset(left + bandWidth, 0f)
+    )
 }
+
+@Composable
+private fun rememberShimmerOffset(durationMillis: Int): Float =
+    SHIMMER_OFFSET_START + SHIMMER_OFFSET_SPAN * rememberShimmerRun(durationMillis).value
 
 private fun shimmerBrush(
     edge: Color,

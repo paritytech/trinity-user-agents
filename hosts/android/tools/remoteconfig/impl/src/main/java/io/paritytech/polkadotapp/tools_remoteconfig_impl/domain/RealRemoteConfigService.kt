@@ -2,11 +2,14 @@ package io.paritytech.polkadotapp.tools_remoteconfig_impl.domain
 
 import com.google.gson.Gson
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
+import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.awaitTrue
+import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.logSuccess
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
+import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.FlagOverrideStorage
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.data.RemoteConfigDataSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +27,7 @@ class RealRemoteConfigService @Inject constructor(
     private val dataSource: RemoteConfigDataSource,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val gson: Gson,
+    private val overrideStorage: FlagOverrideStorage,
 ) : RemoteConfigService {
     private val isSynced = MutableStateFlow(false)
     private val syncingMutex = Mutex()
@@ -56,11 +60,11 @@ class RealRemoteConfigService @Inject constructor(
     }
 
     override suspend fun getBoolean(key: String): Result<Boolean> {
-        return runCatching { dataSource.getBoolean(key) }
+        return runCatching { flagValue(key) }
     }
 
     override suspend fun getSyncedBoolean(key: String): Result<Boolean> {
-        return getSyncedValue { dataSource.getBoolean(key) }
+        return getSyncedValue { flagValue(key) }
     }
 
     override suspend fun getLong(key: String): Result<Long> {
@@ -90,6 +94,12 @@ class RealRemoteConfigService @Inject constructor(
 
     override suspend fun <T> getJsonObject(key: String, clazz: Class<T>): Result<T> {
         return runCancellableCatching { gson.fromJson<T>(dataSource.getString(key), clazz) }
+    }
+
+    private suspend fun flagValue(key: String): Boolean {
+        val override = if (FeatureOption.DEBUG_MENU.isEnabled) overrideStorage.overrides()[key] else null
+
+        return override ?: dataSource.getBoolean(key)
     }
 
     private suspend inline fun <R> getSyncedValue(retrieve: () -> R): Result<R> {

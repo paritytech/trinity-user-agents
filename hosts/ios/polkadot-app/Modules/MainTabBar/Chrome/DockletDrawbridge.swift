@@ -10,8 +10,8 @@ struct DockletDrawbridge {
     private static let extraSlide: CGFloat = 60
     /// Width of the Edge glow strip on the trailing edge.
     private static let edgeGlowWidth: CGFloat = 24
-    /// Width of the Grab zone on the trailing edge, which is wider than the glow so it is easier to catch.
-    private static let grabZoneWidth: CGFloat = 47
+    /// Width of the Grab zone on the trailing edge, a strip narrower than the glow.
+    private static let grabZoneWidth: CGFloat = 10
     /// Height of the Edge glow and the Grab zone.
     private static let edgeZoneLength: CGFloat = 200
     /// Shortest drag that takes the bar from shown to tucked.

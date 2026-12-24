@@ -138,7 +138,8 @@ pub fn extract_all(krates: &[Crate]) -> Result<PlatformDefinition> {
 	}
 	merged.traits.sort_by(|a, b| a.name.cmp(&b.name));
 	merged.types.sort_by(|a, b| a.name.cmp(&b.name));
-	if let Some(pair) = merged.types.windows(2).find(|pair| pair[0].name == pair[1].name) {
+	let duplicate = merged.types.array_windows::<2>().find(|pair| pair[0].name == pair[1].name);
+	if let Some(pair) = duplicate {
 		bail!("platform type name `{}` is defined by more than one crate", pair[0].name);
 	}
 	Ok(merged)
@@ -363,24 +364,21 @@ fn is_super_trait(trait_inner: &serde_json::Value) -> bool {
 	let no_methods = trait_inner
 		.get("items")
 		.and_then(|value| value.as_array())
-		.map(|arr| arr.is_empty())
-		.unwrap_or(true);
+		.is_none_or(|arr| arr.is_empty());
 
 	let has_local_trait_bound = trait_inner
 		.get("bounds")
 		.and_then(|value| value.as_array())
-		.map(|bounds| {
+		.is_some_and(|bounds| {
 			bounds.iter().any(|bound| {
 				bound
 					.get("trait_bound")
 					.and_then(|tb| tb.get("trait"))
 					.and_then(|t| t.get("path"))
 					.and_then(|p| p.as_str())
-					.map(|name| name != "Send" && name != "Sync")
-					.unwrap_or(false)
+					.is_some_and(|name| name != "Send" && name != "Sync")
 			})
-		})
-		.unwrap_or(false);
+		});
 
 	no_methods && has_local_trait_bound
 }
@@ -607,8 +605,7 @@ fn resolve_inner_type(ty: &serde_json::Value, names: &NameContext) -> Result<Typ
 		resolved
 			.get("path")
 			.and_then(|v| v.as_str())
-			.map(|p| p.rsplit("::").next().unwrap_or(p) == "Box")
-			.unwrap_or(false) &&
+			.is_some_and(|p| p.rsplit("::").next().unwrap_or(p) == "Box") &&
 		let Some(arg) = generic_arg(resolved, 0) &&
 		let Some(dyn_trait) = arg.get("dyn_trait")
 	{

@@ -31,10 +31,13 @@ extension ChatRequest {
         let acceptorDevice: Chat.PeerDevice?
         /// The acceptor's `DeviceChatAccepted`, stored in the same transaction as the acceptance.
         let peerAcceptance: PeerAcceptance?
+        /// False for an acceptance applied from sync, so it isn't sent back.
+        let marksModified: Bool
     }
 
     struct PeerAcceptance {
         let device: Chat.PeerDevice
+        let changedAt: UInt64
         /// `nil` when the caller stores the message itself.
         let message: Chat.RemoteMessage?
     }
@@ -42,10 +45,13 @@ extension ChatRequest {
     enum AcceptIncoming {
         case existing(requestId: String, acceptorDevice: Chat.PeerDevice)
         case new(ChatRequest.ValidatedRemoteModel, acceptorDevice: Chat.PeerDevice)
+        /// Accepted on a sibling: not echoed; the acceptance row and the device arrive by sync on their own.
+        case synced(requestId: String)
 
         var requestId: String {
             switch self {
-            case let .existing(requestId, _):
+            case let .existing(requestId, _),
+                 let .synced(requestId):
                 requestId
             case let .new(validatedRemoteModel, _):
                 validatedRemoteModel.requestId

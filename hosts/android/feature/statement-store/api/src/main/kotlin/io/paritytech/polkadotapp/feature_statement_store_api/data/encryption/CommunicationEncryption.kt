@@ -1,11 +1,12 @@
 package io.paritytech.polkadotapp.feature_statement_store_api.data.encryption
 
+import io.paritytech.polkadotapp.common.data.encryption.MessageEncryption
 import io.paritytech.polkadotapp.common.domain.model.X25519KeyPair
 import io.paritytech.polkadotapp.common.domain.model.X25519PublicKey
 import io.paritytech.polkadotapp.common.domain.model.X25519SharedSecret
 import io.paritytech.polkadotapp.feature_account_api.domain.model.SharedSecretDerivationDomain
 
-interface CommunicationEncryption {
+interface CommunicationEncryption : MessageEncryption {
     interface Factory {
         suspend fun create(
             domain: SharedSecretDerivationDomain,
@@ -35,8 +36,4 @@ interface CommunicationEncryption {
     val sharedSecret: X25519SharedSecret
 
     val localPublicKey: X25519PublicKey
-
-    fun encrypt(message: ByteArray): ByteArray
-
-    fun decrypt(encryptedMessage: ByteArray): ByteArray
 }

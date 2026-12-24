@@ -360,7 +360,9 @@ pub struct RemoteChainTransactionBroadcastResponse {
 ///
 /// Each variant's name is the role a Trinity stack descriptor lists that chain
 /// under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, strum::IntoStaticStr)]
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, strum::EnumString, strum::IntoStaticStr,
+)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ChainIdentifier {
 	/// The relay chain.

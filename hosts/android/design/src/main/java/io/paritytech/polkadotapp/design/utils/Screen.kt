@@ -5,8 +5,10 @@ import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import androidx.activity.compose.LocalActivity
+import androidx.annotation.IdRes
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,16 +49,15 @@ fun LockScreenOrientation() {
 }
 
 private const val UNPROTECTED_SCREEN_MESSAGE = "LocalView parent is not a ViewGroup, the screen is not protected"
+private const val UNPROTECTED_CAPTURE_MESSAGE = "No activity window, the screen is not protected from capture"
 
 @Composable
-fun SensitiveScreenEffect() {
+fun SensitiveScreenEffect(hideFromCapture: Boolean = false) {
     // AndroidComposeView never runs onFilterTouchEventForSecurity, so the flag goes on the view above it.
     val hostView = LocalView.current.parent as? ViewGroup
 
     if (hostView == null) {
-        LaunchedEffect(Unit) {
-            if (BuildConfig.DEBUG) error(UNPROTECTED_SCREEN_MESSAGE) else Timber.e(UNPROTECTED_SCREEN_MESSAGE)
-        }
+        ReportUnprotectedScreenEffect(UNPROTECTED_SCREEN_MESSAGE)
     } else {
         DisposableEffect(hostView) {
             val originalFilter = hostView.filterTouchesWhenObscured
@@ -74,34 +75,63 @@ fun SensitiveScreenEffect() {
 
     val window = LocalActivity.current?.window
 
-    if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        DisposableEffect(window) {
-            window.retainOverlayHiding()
+    if (window == null) {
+        if (hideFromCapture) ReportUnprotectedScreenEffect(UNPROTECTED_CAPTURE_MESSAGE)
+    } else {
+        DisposableEffect(window, hideFromCapture) {
+            window.retainSensitiveProtections(hideFromCapture)
 
             onDispose {
-                window.releaseOverlayHiding()
+                window.releaseSensitiveProtections(hideFromCapture)
             }
         }
     }
 }
 
-// Fragments share the activity window, so restoring a saved value would clear it under the next screen.
-@RequiresApi(Build.VERSION_CODES.S)
-internal fun Window.retainOverlayHiding() {
-    val count = decorView.getTag(R.id.overlay_hiding_count) as? Int ?: 0
-    if (count == 0) {
-        setHideOverlayWindows(true)
+@Composable
+private fun ReportUnprotectedScreenEffect(message: String) {
+    LaunchedEffect(Unit) {
+        if (BuildConfig.DEBUG) error(message) else Timber.e(message)
     }
-    decorView.setTag(R.id.overlay_hiding_count, count + 1)
+}
+
+internal fun Window.retainSensitiveProtections(hideFromCapture: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) retainOverlayHiding()
+    if (hideFromCapture) retainCaptureProtection()
+}
+
+internal fun Window.releaseSensitiveProtections(hideFromCapture: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) releaseOverlayHiding()
+    if (hideFromCapture) releaseCaptureProtection()
 }
 
 @RequiresApi(Build.VERSION_CODES.S)
-internal fun Window.releaseOverlayHiding() {
-    val count = decorView.getTag(R.id.overlay_hiding_count) as Int - 1
+internal fun Window.retainOverlayHiding() = retain(R.id.overlay_hiding_count) { setHideOverlayWindows(true) }
+
+@RequiresApi(Build.VERSION_CODES.S)
+internal fun Window.releaseOverlayHiding() = release(R.id.overlay_hiding_count) { setHideOverlayWindows(false) }
+
+internal fun Window.retainCaptureProtection() =
+    retain(R.id.capture_protection_count) { addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+
+internal fun Window.releaseCaptureProtection() =
+    release(R.id.capture_protection_count) { clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+
+// Fragments share the activity window, so restoring a saved value would clear it under the next screen.
+private inline fun Window.retain(@IdRes countTag: Int, onFirst: () -> Unit) {
+    val count = decorView.getTag(countTag) as? Int ?: 0
     if (count == 0) {
-        setHideOverlayWindows(false)
+        onFirst()
     }
-    decorView.setTag(R.id.overlay_hiding_count, count)
+    decorView.setTag(countTag, count + 1)
+}
+
+private inline fun Window.release(@IdRes countTag: Int, onLast: () -> Unit) {
+    val count = decorView.getTag(countTag) as Int - 1
+    if (count == 0) {
+        onLast()
+    }
+    decorView.setTag(countTag, count)
 }
 
 private object SensitiveEventsAccessibilityDelegate : View.AccessibilityDelegate() {

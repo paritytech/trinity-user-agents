@@ -10,9 +10,7 @@ use zeroize::Zeroizing;
 use super::{WalletAccountHolder, WalletKeys};
 use crate::{
 	host_logic::{
-		dotns_gateway::account_to_h160,
-		keyed_hash::blake2b_256_keyed,
-		product_account::{ProductAccountError, derive_sr25519_hard_path},
+		dotns_gateway::account_to_h160, keyed_hash, product_account::ProductAccountError,
 		x25519_seal::AeadKey,
 	},
 	installation::InstallationId,
@@ -55,20 +53,21 @@ impl WalletKeys {
 
 	/// The key the seed's installation records are encrypted under.
 	pub fn installation_record_encryption_key(&self) -> Result<AeadKey, ProductAccountError> {
-		let secret = Zeroizing::new(self.data_store_account()?.secret.to_ed25519_bytes());
+		let secret = Zeroizing::new(self.data_store_account()?.secret.to_bytes());
 		Ok(record_encryption_key_from_secret(&secret))
 	}
 
 	/// The seed's `//datastore` account.
 	fn data_store_account(&self) -> Result<Keypair, ProductAccountError> {
-		derive_sr25519_hard_path(&self.entropy, &[DATA_STORE_JUNCTION])
+		self.entropy.derive_sr25519_hard_path(&[DATA_STORE_JUNCTION])
 	}
 }
 
-/// BLAKE2b-256 of the context, keyed with the 64-byte secret in schnorrkel's
-/// ed25519 form, the form polkadot-js and the Android SDK hold.
+/// BLAKE2b-256 of the context, keyed with the 64-byte secret as the apps hold
+/// it: the canonical scalar, then the nonce. The ed25519 form, whose scalar is
+/// multiplied by 8, gives another key.
 fn record_encryption_key_from_secret(secret: &[u8; 64]) -> AeadKey {
-	let key = blake2b_256_keyed(RECORD_KEY_CONTEXT, secret);
+	let key = keyed_hash::blake2b_256_keyed(RECORD_KEY_CONTEXT, secret);
 	AeadKey::from_bytes(Zeroizing::new(key))
 }
 

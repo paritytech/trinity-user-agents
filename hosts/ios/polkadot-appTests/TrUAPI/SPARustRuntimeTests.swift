@@ -9,8 +9,7 @@ import TrUAPIHost
 // MARK: - Helpers
 
 private func makeConfiguration(contentSource: SPAContentSource) throws -> SPAConfiguration {
-    let tldProvider = StubTldProvider()
-    let factory = ProductHostFactory(tldProvider: tldProvider)
+    let factory = try ProductHostFactory(stack: TestStacks.polkadot())
     let host = try #require(factory.host(rawString: "test.dot"))
 
     return SPAConfiguration(
@@ -20,28 +19,6 @@ private func makeConfiguration(contentSource: SPAContentSource) throws -> SPACon
         page: ProductPage(host: host),
         contentSource: contentSource
     )
-}
-
-private struct StubTldProvider: DotNsTldProviding {
-    func currentTld() -> String? {
-        "dot"
-    }
-
-    func resolveTld() async throws -> String {
-        "dot"
-    }
-
-    func refresh() {}
-
-    func reset() {}
-
-    func currentTldElseResolve() async throws -> String {
-        if let tld = currentTld() {
-            return tld
-        }
-
-        return try await resolveTld()
-    }
 }
 
 private func productPublishingAWidget() throws -> ResolvedProduct {
@@ -72,7 +49,7 @@ private func makeRuntime(
     contentLoader: ProductContentLoading = StubProductContentLoader(),
     strategy: ExecutableKindStrategy = .fixed(.app),
     productResolver: ProductResolving = StubProductResolver(),
-    hostEventRecorder: HostEventRecording = NoopHostEventRecorder()
+    logger: LoggerProtocol = Logger.shared
 ) -> SPARustRuntime {
     SPARustRuntime(
         executionModel: makeExecutionModel(execution: execution, chainConnections: chainConnections),
@@ -83,8 +60,7 @@ private func makeRuntime(
             resolver: productResolver
         ),
         schemeHandlerProxy: SchemeHandlerProxy(),
-        logger: Logger.shared,
-        hostEventRecorder: hostEventRecorder
+        logger: logger
     )
 }
 
@@ -102,12 +78,7 @@ struct SPARustRuntimeTests {
         let configuration = try makeConfiguration(contentSource: .directURL(directURL))
         let execution = MockProductExecution()
         let engine = MockJSEngine()
-        let hostEventRecorder = RecordingHostEventRecorder()
-        let runtime = makeRuntime(
-            execution: execution,
-            configuration: configuration,
-            hostEventRecorder: hostEventRecorder
-        )
+        let runtime = makeRuntime(execution: execution, configuration: configuration)
 
         let url = try await runtime.start(with: engine).url
 
@@ -128,11 +99,29 @@ struct SPARustRuntimeTests {
         #expect(engine.initializedScripts[2].insertionPoint == .atDocEnd)
         #expect(engine.initializedScripts[2].frameScope == .mainFrameOnly)
 
-        let webViewEvent = try #require(hostEventRecorder.events.first)
-        #expect(webViewEvent.name == "host.webview.created")
-        #expect(webViewEvent.tags["host.platform"] == "ios")
-        #expect(webViewEvent.extras["host.session_id"] != nil)
-        #expect(webViewEvent.extras["event.monotonic_ms"] != nil)
+        await runtime.dispose()
+    }
+
+    @Test func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async throws {
+        // Given
+        let logger = RecordingLogger()
+        let engine = MockJSEngine()
+        engine.onInitialize = { throw ScriptExecutorError.engineInitFailed }
+        let configuration = try makeConfiguration(
+            contentSource: .directURL(#require(URL(string: "http://localhost:3000")))
+        )
+        let runtime = makeRuntime(configuration: configuration, logger: logger)
+
+        // When
+        await #expect(throws: ScriptExecutorError.self) {
+            try await runtime.start(with: engine)
+        }
+
+        // Then
+        let launchLines = logger.lines.filter {
+            $0.level == .debug && $0.message.hasPrefix("Memory at product launch test: process=")
+        }
+        #expect(launchLines.count == 1)
 
         await runtime.dispose()
     }

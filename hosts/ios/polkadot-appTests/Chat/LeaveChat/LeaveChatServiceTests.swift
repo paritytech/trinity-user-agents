@@ -47,6 +47,22 @@ struct LeaveChatServiceTests {
         #expect(try await !consentStore().hasConsent(for: peerAccountId))
     }
 
+    @Test func leavingEndsCallWithThatPeer() async throws {
+        try await insertContact()
+        let callCoordinator = SpyCallCoordinator()
+
+        try await makeService(callCoordinator: callCoordinator).leaveChat(.init(
+            peer: .person(makeContact()),
+            message: nil,
+            unreadDisplayMessageCount: 0,
+            hasIncomingReaction: false,
+            createdAt: nil,
+            roomMetadata: nil
+        ))
+
+        #expect(callCoordinator.endedPeers == [peerAccountId])
+    }
+
     /// A product room leaves the device the way a chat with a person does: the room and the
     /// messages it holds go, with nothing to send since the product reads its own room list. The
     /// product goes with its last room, or its worker would boot again only to recreate the room.
@@ -115,14 +131,16 @@ private extension LeaveChatServiceTests {
         ChatSigningConsentStore(storageFacade: facade, dateProvider: MockDateProvider())
     }
 
-    func makeService() -> LeaveChatService {
+    func makeService(callCoordinator: CallCoordinating = SpyCallCoordinator()) -> LeaveChatService {
         LeaveChatService(
-            outboxService: StubLeaveOutbox(),
+            outboxService: StubChatOutboxService(),
             removalCleanupService: ChatRemovalCleanupService(
                 allowanceCleanupService: cleanupService,
                 signingConsentStore: consentStore(),
+                notificationsCleaner: StubPushNotificationsCleaner(),
                 storageFacade: facade
             ),
+            callCoordinator: callCoordinator,
             storageFacade: facade
         )
     }
@@ -242,37 +260,4 @@ private final class WriterSaveCounter: @unchecked Sendable {
     private func recordSave() {
         lock.withLock { saves += 1 }
     }
-}
-
-private final class StubLeaveOutbox: ChatOutboxServicing {
-    var exchangeService: AnyMessageExchangeService<Chat.OpaqueMessage>?
-
-    func setupCallCoordinator(_: CallCoordinating) {}
-    func setContactsByAccountId(_: [AccountId: Chat.Contact]) {}
-    func syncPendingRemoteMessages(_: [Chat.RemoteMessage], for _: MessageExchange.Peer) {}
-    func schedulePendingMessages() {}
-
-    func handleSentMessages(
-        _: [Chat.RemoteMessage],
-        to _: Chat.Contact,
-        withError _: MessageExchange.OutgoingMessageError?
-    ) {}
-
-    func handleDeliveredMessages(
-        _: [Chat.RemoteMessage],
-        to _: Chat.Contact,
-        withError _: MessageExchange.OutgoingMessageError?
-    ) {}
-
-    func handleCompactedMessages(
-        compactedMessage _: Chat.RemoteMessage,
-        originalMessages _: [Chat.RemoteMessage],
-        for _: MessageExchange.Peer
-    ) {}
-
-    func sendPeerLeftMessage(to _: Chat.Contact, completion: @escaping () -> Void) {
-        completion()
-    }
-
-    func sendDirectly(_: Chat.RemoteMessage, to _: AccountId) {}
 }

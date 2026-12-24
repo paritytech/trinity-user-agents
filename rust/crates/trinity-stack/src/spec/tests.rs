@@ -35,5 +35,5 @@ fn test_light_spec_malformed_genesis_error() {
 
 	chain.genesis_hash = "0xnot-hex".into();
 	let error = chain.check_light_spec(bytes).unwrap_err();
-	assert!(matches!(error, Error::InvalidHex { field: "genesisHash", .. }));
+	std::assert_matches!(error, Error::InvalidHex { field: "genesisHash", .. });
 }

@@ -62,10 +62,5 @@ and reads the next message only after the current one is answered.
 - A second channel for control messages was dropped. The per-account statement cap could still evict a request, and no
   host has used a second channel before.
 
-## Open questions
-
-1. Android decodes SSO in Kotlin and does not use the core's responder. It needs its own `Cancel` handling and prompt
-   dismissal.
-
 [cancel]: request-cancellation.md
 [478]: https://github.com/paritytech/trinity-user-agents/issues/478

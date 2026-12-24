@@ -8,10 +8,12 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 
 fun outgoingRequest(id: String, delivery: ChatRequest.Delivery): ChatRequest = ChatRequest(
     welcomeMessageId = id,
+    peer = null,
     timestamp = 1_000L,
     direction = ChatRequest.Direction.OUTGOING,
     status = ChatRequest.Status.PENDING,
     delivery = delivery,
+    encodedContent = null,
 )
 
 fun deliverySigner(delivery: ChatRequest.Delivery, seed: Byte = 7): ChatRequestDeliverySigner {

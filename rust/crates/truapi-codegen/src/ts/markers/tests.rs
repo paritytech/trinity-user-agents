@@ -16,8 +16,11 @@ fn the_file_holds_every_marker_in_table_order() {
 
 #[test]
 fn an_exported_marker_carries_its_severity() {
-	let entry = map_entry(&truapi::markers::TRACING_ERROR);
-	assert_eq!(entry, r#"["truapi.tracing.error", { kind: "export", severity: "error" }]"#);
+	let entry = map_entry(&truapi::markers::WIRE_UNKNOWN_DISCRIMINANT);
+	assert_eq!(
+		entry,
+		r#"["truapi.wire.unknown_discriminant", { kind: "export", severity: "error" }]"#
+	);
 }
 
 #[test]

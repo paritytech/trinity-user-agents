@@ -1,15 +1,22 @@
-import os
+import Coinage
 import UIKit
+import os
 import Operation_iOS
+import StructuredConcurrency
 import SubstrateSdk
 import Foundation_iOS
 
 final class ChatInteractor {
+    private struct ReactionToggle: Sendable {
+        let messageId: String
+        let emoji: String
+    }
+
     weak var presenter: ChatInteractorOutputProtocol?
 
     private let chatId: Chat.Id
     let engine: ChatEngineProtocol
-    private let reactionRepository: ChatReactionRepositoryProtocol
+    private let reclaimCoinsService: any ReclaimCoinsServicing
     private let logger: LoggerProtocol
     private let usernameStorage: UsernameStoring
     private let permissionsService: CallPermissionsServicing
@@ -17,8 +24,11 @@ final class ChatInteractor {
     private var messagesTask: Task<Void, Never>?
     private var metadataTask: Task<Void, Never>?
     private var footerTask: Task<Void, Never>?
+    /// Taps are queued in tap order and run one at a time, each reading the row the previous one stored.
+    private let reactionToggles = CommandQueue<ReactionToggle>()
     private let state = ChatInteractorState()
     private let feedPolicy = OSAllocatedUnfairLock(initialState: ChatFeedPolicy())
+    private let isPeerLeft = OSAllocatedUnfairLock(initialState: false)
 
     private let notificationsCleaner: any PushNotificationsCleaning
 
@@ -27,7 +37,7 @@ final class ChatInteractor {
     init(
         chatId: Chat.Id,
         engine: ChatEngineProtocol,
-        reactionRepository: ChatReactionRepositoryProtocol,
+        reclaimCoinsService: any ReclaimCoinsServicing,
         usernameStorage: UsernameStoring = UsernameStorage(),
         permissionsService: CallPermissionsServicing = CallPermissionsService(),
         logger: LoggerProtocol = Logger.shared,
@@ -36,18 +46,22 @@ final class ChatInteractor {
     ) {
         self.chatId = chatId
         self.engine = engine
-        self.reactionRepository = reactionRepository
+        self.reclaimCoinsService = reclaimCoinsService
         self.usernameStorage = usernameStorage
         self.permissionsService = permissionsService
         self.logger = logger
         self.foregroundVisibilityReporter = foregroundVisibilityReporter
         self.notificationsCleaner = notificationsCleaner
+        reactionToggles.start { [weak self] toggle in
+            await self?.performReactionToggle(messageId: toggle.messageId, emoji: toggle.emoji)
+        }
     }
 
     deinit {
         messagesTask?.cancel()
         metadataTask?.cancel()
         footerTask?.cancel()
+        reactionToggles.stop()
     }
 }
 
@@ -66,6 +80,7 @@ private extension ChatInteractor {
                     if let chatMetadata {
                         let isIncomingRequest = chatMetadata.peerMetadata.input == .incomingRequest
                         self?.feedPolicy.withLock { $0.isIncomingRequest = isIncomingRequest }
+                        self?.isPeerLeft.withLock { $0 = chatMetadata.peerMetadata.input == .peerLeft }
                         let metadata = MessageListMetadata(chatMetadata: chatMetadata, myUsername: currentUsername)
                         lastMetadata = metadata
                         await self?.presenter?.didReceive(metadata: metadata)
@@ -153,6 +168,11 @@ extension ChatInteractor: ChatInteractorInputProtocol {
         replyToMessageId: String?
     ) {
         Task {
+            guard !isPeerLeft.withLock({ $0 }) else {
+                await presenter?.didFailSendToLeftChat()
+                return
+            }
+
             do {
                 let content: Chat.LocalMessage.Content
                 // map empty "" messages to nil
@@ -226,50 +246,42 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     }
 
     func toggleReaction(messageId: String, emoji: String) {
-        Task {
-            do {
-                let userOrigin = Chat.LocalMessage.Origin.user
+        reactionToggles.submit(ReactionToggle(messageId: messageId, emoji: emoji))
+    }
 
-                let ownReactions = try await reactionRepository
-                    .fetchReactions(for: messageId)
-                    .asyncExecute()
-                    .filter { userOrigin == $0.origin }
+    private func performReactionToggle(messageId: String, emoji: String) async {
+        do {
+            let userOrigin = Chat.LocalMessage.Origin.user
 
-                let hasReaction = ownReactions.contains(where: {
-                    $0.emoji == emoji
-                })
+            let ownReactions = try await engine.storedMessage(withId: messageId)?.reactions
+                .filter { userOrigin == $0.origin } ?? []
 
-                if hasReaction {
-                    try await removeOwnReactions(ownReactions)
-                } else {
-                    try await updateReactions(
-                        from: ownReactions,
-                        to: .init(
-                            messageId: messageId,
-                            emoji: emoji,
-                            origin: userOrigin,
-                            chatId: chatId,
-                            timestamp: Date().toChatTimestamp()
-                        )
+            let hasReaction = ownReactions.contains { $0.emoji == emoji }
+
+            if hasReaction {
+                try await removeOwnReactions(ownReactions)
+            } else {
+                try await updateReactions(
+                    from: ownReactions,
+                    to: .init(
+                        messageId: messageId,
+                        emoji: emoji,
+                        origin: userOrigin,
+                        chatId: chatId,
+                        timestamp: Date().toChatTimestamp()
                     )
-                }
-            } catch {
-                logger.error("\(error)")
+                )
             }
+        } catch {
+            logger.error("\(error)")
         }
     }
 
+    // The aggregate is derived from the stored rows by the message mapper, so sending is all that's needed.
     private func updateReactions(
         from ownReactions: [Chat.MessageReaction],
         to reaction: Chat.MessageReaction
     ) async throws {
-        try await reactionRepository
-            .updateReaction(
-                reaction,
-                removing: ownReactions
-            )
-            .asyncExecute()
-
         try await engine.sendUserMessage(with: .reacted(.init(
             messageId: reaction.messageId,
             emoji: reaction.emoji
@@ -288,10 +300,6 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     private func removeOwnReactions(
         _ ownReactions: [Chat.MessageReaction]
     ) async throws {
-        try await reactionRepository
-            .removeReactions(ownReactions)
-            .asyncExecute()
-
         for reaction in ownReactions {
             try await engine.sendUserMessage(
                 with: .reactionRemoved(.init(
@@ -386,6 +394,20 @@ extension ChatInteractor: ChatInteractorInputProtocol {
     func processAction(_ action: Chat.Action) {
         Task {
             await engine.processAction(action)
+        }
+    }
+
+    func reclaimTransfer(messageId: Chat.MessageId, coinKeys: [Data]) {
+        Task {
+            do {
+                try await reclaimCoinsService.reclaim(
+                    coinKeys: coinKeys,
+                    groupId: ChatTransferGroups.reclaim(messageId)
+                )
+            } catch {
+                logger.error("Failed to reclaim transfer \(messageId): \(error)")
+                await presenter?.didFailReclaim(messageId: messageId, error: error)
+            }
         }
     }
 }

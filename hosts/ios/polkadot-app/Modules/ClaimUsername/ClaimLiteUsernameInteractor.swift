@@ -14,6 +14,7 @@ struct ClaimLiteUsernameDependency {
     ) throws -> LitePersonParamsFactoryProtocol
     let chainTimeProvider: () -> ChainTimeProviding
     let signingContextProvider: () -> AccountSigningContextProviding
+    let consumerRegistrationFormatProvider: () -> ConsumerRegistrationFormatProviding
     let usernameOperationFactory: () -> UsernameOperationFactoryProtocol
     let usernameStorage: () -> UsernameStoring
     let walletRepo: WalletManagerRepositoryProtocol
@@ -94,7 +95,12 @@ private extension ClaimLiteUsernameInteractor {
     ) async throws -> Username {
         async let attester = usernameOperationFactory.attester().asyncExecute().attester
         async let signingContexts = dependencies.signingContextProvider().fetchContexts()
-        let (resolvedAttester, resolvedContexts) = try await (attester, signingContexts)
+        async let registrationFormat = dependencies.consumerRegistrationFormatProvider().fetchFormat()
+        let (resolvedAttester, resolvedContexts, resolvedFormat) = try await (
+            attester,
+            signingContexts,
+            registrationFormat
+        )
 
         // Read the time last: the reservation signature is only valid for a window after signedAt.
         let signedAt = try await dependencies.chainTimeProvider().nowSeconds()
@@ -103,7 +109,10 @@ private extension ClaimLiteUsernameInteractor {
             for: username,
             attester: resolvedAttester,
             signedAt: signedAt,
-            signingContexts: resolvedContexts
+            signingRuntime: LitePersonSigningRuntime(
+                contexts: resolvedContexts,
+                consumerRegistrationFormat: resolvedFormat
+            )
         )
 
         let response = try await usernameOperationFactory.claimUsername(using: requestParams).asyncExecute()
@@ -142,14 +151,14 @@ private extension LitePersonParamsFactoryProtocol {
         for username: Username,
         attester: AccountId,
         signedAt: UInt64,
-        signingContexts: AccountSigningContexts
+        signingRuntime: LitePersonSigningRuntime
     ) throws -> RegisterUsernameParameters {
         let params = try deriveRegistrationParams(
             for: username.partialUsername,
             attester: attester,
             signedAt: signedAt,
             reservedUsername: username.partialUsername,
-            signingContexts: signingContexts
+            signingRuntime: signingRuntime
         )
 
         return try RegisterUsernameParameters(

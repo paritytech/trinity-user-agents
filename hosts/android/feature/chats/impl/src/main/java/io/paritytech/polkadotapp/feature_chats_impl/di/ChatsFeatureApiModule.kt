@@ -16,6 +16,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactChatSessionManager
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactDirectory
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactDisplayProvider
+import io.paritytech.polkadotapp.feature_chats_api.domain.PeerLeftChatRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.ReadOnlyChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.chatRequest.ChatRequestServiceCoordinator
 import io.paritytech.polkadotapp.feature_chats_api.domain.devices.BroadcastDeviceLifecycleUseCase
@@ -23,11 +24,16 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.devices.OurDevicesProv
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.AddContactUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplySyncedChatStateUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ChatStateSyncUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.GetLocalAttachmentFileUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.MissingAttachmentFilesUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.RemoveContactUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.notifications.IncomingChatPushDecoder
 import io.paritytech.polkadotapp.feature_chats_api.domain.sessions.ContactChatSessionRefCounter
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.GetContactsUseCase
+import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.UnsettledIncomingPaymentsUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.username.FallbackUsernameGenerator
 import io.paritytech.polkadotapp.feature_chats_api.presentation.TextMessageDrawer
 import io.paritytech.polkadotapp.feature_chats_api.presentation.address.ContactsAddressConverterFactory
@@ -54,6 +60,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRequestRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSearchRecentsRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSeenRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CompactionExpansionRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactDevicesRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
@@ -67,6 +74,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealChatMess
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealChatRequestRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealChatSearchRecentsRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealChatSeenRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealCompactionExpansionRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealContactDevicesRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.RealContactDirectory
@@ -99,6 +107,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.RealIncom
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.RealIncomingChatRequestVerifier
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.RealOutgoingChatRequestService
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.acceptance.ChatAcceptanceDeliveryService
+import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.cancel.OutgoingChatRequestCanceller
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.delivery.ChatRequestDeliveryService
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.transport.ChatRequestTransport
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.transport.RealChatRequestTransport
@@ -110,8 +119,13 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.devices.RealOurDevice
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatRequestsListInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealAddContactUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealApplyRemoteChatMessageUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealApplySyncedChatStateUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealChatRequestsListInteractor
+import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealChatStateSyncUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealGetLocalAttachmentFileUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealMissingAttachmentFilesUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealRemoveContactUseCase
+import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.RealUnsettledIncomingPaymentsUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.CompoundExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_impl.domain.notifications.ChatPushNotificationsSender
 import io.paritytech.polkadotapp.feature_chats_impl.domain.notifications.RealChatPushNotificationsSender
@@ -130,6 +144,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.initialization.
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.initialization.ContactSessionLifecycleBinder
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.initialization.RealContactChatSessionManagerInitializer
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.transfer.MultimediaMessageStateHolder
+import io.paritytech.polkadotapp.feature_device_sync_api.di.ActiveInstallationOnly
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.ContactDeviceProvider
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushNotificationHandler
 import javax.inject.Singleton
@@ -144,6 +159,9 @@ internal interface ChatsFeatureApiModule {
     fun bindBlockedContactsRepository(impl: RealContactsRepository): BlockedContactsRepository
 
     @Binds
+    fun bindPeerLeftChatRepository(impl: RealContactsRepository): PeerLeftChatRepository
+
+    @Binds
     fun bindContactDirectory(impl: RealContactDirectory): ContactDirectory
 
     @Binds
@@ -156,6 +174,21 @@ internal interface ChatsFeatureApiModule {
     fun bindApplyRemoteChatMessageUseCase(impl: RealApplyRemoteChatMessageUseCase): ApplyRemoteChatMessageUseCase
 
     @Binds
+    fun bindGetLocalAttachmentFileUseCase(impl: RealGetLocalAttachmentFileUseCase): GetLocalAttachmentFileUseCase
+
+    @Binds
+    fun bindMissingAttachmentFilesUseCase(impl: RealMissingAttachmentFilesUseCase): MissingAttachmentFilesUseCase
+
+    @Binds
+    fun bindChatStateSyncUseCase(impl: RealChatStateSyncUseCase): ChatStateSyncUseCase
+
+    @Binds
+    fun bindApplySyncedChatStateUseCase(impl: RealApplySyncedChatStateUseCase): ApplySyncedChatStateUseCase
+
+    @Binds
+    fun bindUnsettledIncomingPaymentsUseCase(impl: RealUnsettledIncomingPaymentsUseCase): UnsettledIncomingPaymentsUseCase
+
+    @Binds
     fun bindContactDevicesRepository(impl: RealContactDevicesRepository): ContactDevicesRepository
 
     @Binds
@@ -166,18 +199,27 @@ internal interface ChatsFeatureApiModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindContactDeviceFanOutService(impl: ContactDeviceFanOutService): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindChatRequestDeliveryService(impl: ChatRequestDeliveryService): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
+    fun bindOutgoingChatRequestCanceller(impl: OutgoingChatRequestCanceller): AppInitializer
+
+    @Binds
+    @IntoSet
+    @ActiveInstallationOnly
     fun bindChatAcceptanceDeliveryService(impl: ChatAcceptanceDeliveryService): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindInactiveChatSlotReleaser(impl: InactiveChatSlotReleaser): AppInitializer
 
     @Binds
@@ -273,6 +315,9 @@ internal interface ChatsFeatureApiModule {
     fun bindIdentitySigningConsentRepository(impl: RealIdentitySigningConsentRepository): IdentitySigningConsentRepository
 
     @Binds
+    fun bindChatSeenRepository(impl: RealChatSeenRepository): ChatSeenRepository
+
+    @Binds
     fun bindChatRequestCrypto(impl: RealChatRequestCrypto): ChatRequestCrypto
 
     @Binds
@@ -354,10 +399,12 @@ internal interface ChatsFeatureApiModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindContactSessionChainBridge(impl: ContactSessionChainBridge): AppInitializer
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindContactSessionLifecycleBinder(impl: ContactSessionLifecycleBinder): AppInitializer
 
     @Binds
@@ -366,6 +413,7 @@ internal interface ChatsFeatureApiModule {
 
     @Binds
     @IntoSet
+    @ActiveInstallationOnly
     fun bindHopTransferResumeInitializer(impl: HopTransferResumeInitializer): AppInitializer
 
     @Binds

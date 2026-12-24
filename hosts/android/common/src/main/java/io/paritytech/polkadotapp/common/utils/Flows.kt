@@ -16,7 +16,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.produce
 import kotlinx.coroutines.delay
@@ -37,7 +36,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
@@ -213,29 +211,6 @@ inline fun <T> flowOfAll(crossinline producer: suspend () -> Flow<T>): Flow<T> =
         emitAll(producer())
     }
 
-fun <T : Identifiable, R> Flow<List<T>>.transformLatestDiffed(transform: suspend FlowCollector<R>.(value: T) -> Unit): Flow<R> =
-    channelFlow {
-        val parentScope = CoroutineScope(coroutineContext)
-        val itemScopes = mutableMapOf<String, CoroutineScope>()
-
-        diffed().onEach { diff ->
-            diff.removed.forEach { removedItem ->
-                itemScopes.removeAndCancel(removedItem.identifier)
-            }
-
-            diff.newOrUpdated.forEach { newOrUpdatedItem ->
-                itemScopes.removeAndCancel(newOrUpdatedItem.identifier)
-
-                val chainScope = parentScope.childScope(supervised = false)
-                itemScopes[newOrUpdatedItem.identifier] = chainScope
-
-                chainScope.launch {
-                    transform(SendingCollector(this@channelFlow), newOrUpdatedItem)
-                }
-            }
-        }.launchIn(parentScope)
-    }
-
 @Suppress("UNCHECKED_CAST")
 @OptIn(ExperimentalTypeInference::class)
 inline fun <reified T, reified R> Flow<Result<T>>.transformResult(
@@ -260,16 +235,6 @@ inline fun <reified T, reified R> Flow<Result<T>>.transformResult(
             }
         }
     }
-}
-
-private fun <K> MutableMap<K, CoroutineScope>.removeAndCancel(key: K) {
-    remove(key)?.also(CoroutineScope::cancel)
-}
-
-private class SendingCollector<T>(
-    private val channel: SendChannel<T>
-) : FlowCollector<T> {
-    override suspend fun emit(value: T): Unit = channel.send(value)
 }
 
 @Suppress("FunctionName")
@@ -380,6 +345,31 @@ fun <T> List<Flow<T>>.mergeIfMultiple(): Flow<T> = when (size) {
 fun <T> Flow<T>.wrapIntoResult(): Flow<Result<T>> {
     return map(Result.Companion::success)
         .catch { emit(Result.failure(it)) }
+}
+
+/**
+ * Resubscribes after a failed element, waiting [retryDelay] for each consecutive failure.
+ *
+ * [wrapIntoResult] completes the flow on the first error, so a wrapped subscription stays failed until
+ * something subscribes to it again.
+ */
+fun <T> Flow<Result<T>>.resubscribingOnFailure(retryDelay: RetryDelayStrategy): Flow<Result<T>> {
+    val results = this
+
+    return flow {
+        var failures = 0
+        while (true) {
+            var lastFailed = false
+            emitAll(
+                results.onEach { result ->
+                    lastFailed = result.isFailure
+                    if (result.isSuccess) failures = 0
+                }
+            )
+            if (!lastFailed) break
+            delay(retryDelay.delayFor(++failures))
+        }
+    }
 }
 
 fun Flow<*>.mapToUnit(): Flow<Unit> = map {}

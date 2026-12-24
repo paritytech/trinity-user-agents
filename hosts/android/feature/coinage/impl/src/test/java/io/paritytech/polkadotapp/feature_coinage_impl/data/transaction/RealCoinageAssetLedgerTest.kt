@@ -6,6 +6,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.slot
+import io.paritytech.polkadotapp.common.data.storage.DatabaseWriteLock
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.database.dao.CoinageAssetStateProjection
 import io.paritytech.polkadotapp.database.dao.CoinageEntryDao
@@ -44,7 +45,13 @@ class RealCoinageAssetLedgerTest {
         coEvery { it.getOrCreateCurrent() } returns TEST_INSTALLATION
     }
 
-    private val ledger = RealCoinageAssetLedger(dao, installationRepository)
+    private val ledger = RealCoinageAssetLedger(
+        dao,
+        installationRepository,
+        object : DatabaseWriteLock {
+            override suspend fun <T> withWriteLock(block: suspend () -> T): T = block()
+        },
+    )
 
     @Test
     fun `an asset of a previous installation with no minter entry counts as minted`() = runTest {

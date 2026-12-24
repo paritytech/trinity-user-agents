@@ -10,13 +10,18 @@ import io.novasama.substrate_sdk_android.wsrpc.request.DeliveryType
 import io.novasama.substrate_sdk_android.wsrpc.subscription.response.SubscriptionChange
 import io.novasama.substrate_sdk_android.wsrpc.subscriptionFlow
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
+import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.getSocket
+import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_statement_store_api.data.Statement
 import io.paritytech.polkadotapp.feature_statement_store_api.data.StatementStoreService
+import io.paritytech.polkadotapp.feature_statement_store_api.data.StatementSubmitError
 import io.paritytech.polkadotapp.feature_statement_store_api.data.StatementsPage
 import io.paritytech.polkadotapp.feature_statement_store_api.data.TopicFilter
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.models.requests.SubmitStatementRequest
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.models.requests.SubscribeStatementRequest
+import io.paritytech.polkadotapp.feature_statement_store_impl.data.models.response.RejectionReason
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.models.response.StatementSubscriptionResponse
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.models.response.SubmitStatementOutcome
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.models.response.SubmitStatementResult
@@ -41,7 +46,7 @@ private const val MAX_RETRIES = 10
 
 class RealStatementStoreService @Inject constructor(
     private val chainRegistry: ChainRegistry,
-    private val peer: RealStatementStorePeer,
+    private val knownChains: KnownChains,
     private val gson: Gson
 ) : StatementStoreService {
     override suspend fun submitStatement(statement: Statement): Result<Unit> = runCatching {
@@ -70,13 +75,20 @@ class RealStatementStoreService @Inject constructor(
         error("Statement submit failed after $MAX_RETRIES attempts! Last result: $lastResult")
     }
 
-    override suspend fun submitStatementOnce(statement: Statement): Result<Unit> = runCatching {
-        val submitResult = attemptSubmit(statement.toRequest())
+    override suspend fun submitStatementOnce(statement: Statement): Result<Unit> {
+        return runCancellableCatching { attemptSubmit(statement.toRequest()) }
+            .flatMap { submitResult -> submitResult.toSingleAttemptResult() }
+    }
 
-        when (submitResult.determineOutcome()) {
-            SubmitStatementOutcome.ACCEPTED -> Unit
-            else -> error("Single-attempt statement submit failed: $submitResult")
+    private fun SubmitStatementResult.toSingleAttemptResult(): Result<Unit> {
+        if (determineOutcome() == SubmitStatementOutcome.ACCEPTED) return Result.success(Unit)
+
+        val error = when ((this as? SubmitStatementResult.Rejected)?.reason) {
+            RejectionReason.NoAllowance -> StatementSubmitError.NoAllowance()
+            is RejectionReason.ChannelPriorityTooLow -> StatementSubmitError.ChannelPriorityTooLow()
+            else -> StatementSubmitError.Rejected(toString())
         }
+        return Result.failure(error)
     }
 
     private fun Statement.toRequest(): SubmitStatementRequest {
@@ -113,24 +125,22 @@ class RealStatementStoreService @Inject constructor(
         allStatements
     }
 
-    override fun subscribeStatements(filter: TopicFilter): Flow<Result<StatementsPage>> = peer.track(
-        flow {
-            val socketService = getSocketService()
+    override fun subscribeStatements(filter: TopicFilter): Flow<Result<StatementsPage>> = flow {
+        val socketService = getSocketService()
 
-            emitAll(
-                socketService.subscriptionFlow(
-                    request = SubscribeStatementRequest(filter),
-                    unsubscribeMethod = "statement_unsubscribeStatement"
-                ).map { change ->
-                    runCatching {
-                        val response = parseSubscriptionChange(change)
-                        val statements = response.data.statements.map { parseStatement(it) }
-                        StatementsPage(statements = statements, isComplete = response.data.remaining == 0)
-                    }
+        emitAll(
+            socketService.subscriptionFlow(
+                request = SubscribeStatementRequest(filter),
+                unsubscribeMethod = "statement_unsubscribeStatement"
+            ).map { change ->
+                runCatching {
+                    val response = parseSubscriptionChange(change)
+                    val statements = response.data.statements.map { parseStatement(it) }
+                    StatementsPage(statements = statements, isComplete = response.data.remaining == 0)
                 }
-            )
-        }
-    )
+            }
+        )
+    }
 
     private fun parseSubscriptionChange(change: SubscriptionChange): StatementSubscriptionResponse {
         val tree = gson.toJsonTree(change.params.result)
@@ -143,6 +153,6 @@ class RealStatementStoreService @Inject constructor(
     }
 
     private suspend fun getSocketService(): SocketService {
-        return chainRegistry.getSocket(peer.chainId)
+        return chainRegistry.getSocket(knownChains.people)
     }
 }

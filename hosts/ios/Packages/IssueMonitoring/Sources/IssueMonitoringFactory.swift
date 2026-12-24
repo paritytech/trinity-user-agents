@@ -1,4 +1,7 @@
 import Foundation
+#if SENTRY_ENABLED
+    import Sentry
+#endif
 
 public enum IssueMonitoringFactory {
     /// Returns the reporting service the current build can support. Callers stay
@@ -25,6 +28,7 @@ public enum IssueMonitoringFactory {
     }
 
     /// Log sink for the service `createService(dsn:)` starts, or nil when that service is a no-op.
+    /// The sink writes to the logger of whichever SDK is running when it logs.
     public static func createLogSink(dsn: String) -> HostLogSink? {
         #if SENTRY_ENABLED
             dsn.isEmpty ? nil : SentryHostLogSink()
@@ -55,6 +59,24 @@ public enum IssueMonitoringFactory {
             NoopHostEventRecorder()
         #endif
     }
+
+    /// Records exported markers on the trail an issue carries; builds without
+    /// reporting support receive a recorder that records none.
+    ///
+    /// Every caller receives the one recorder, because a repeat collapses
+    /// against the marker before it and the core and the host routes have to
+    /// agree on which that was.
+    public static func createHostBreadcrumbRecorder() -> HostBreadcrumbRecording {
+        hostBreadcrumbRecorder
+    }
+
+    private static let hostBreadcrumbRecorder: HostBreadcrumbRecording = {
+        #if SENTRY_ENABLED
+            CollapsingHostBreadcrumbRecorder(wrapping: SentryHostBreadcrumbRecorder())
+        #else
+            NoopHostBreadcrumbRecorder()
+        #endif
+    }()
 
     /// Writes a line of device readings to the given log once a minute in the foreground, and sends them
     /// as gauges. Builds without reporting support receive a monitor that takes no readings.

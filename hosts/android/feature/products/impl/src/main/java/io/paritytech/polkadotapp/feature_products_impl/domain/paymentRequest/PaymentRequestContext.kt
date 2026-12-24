@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest
 import io.paritytech.polkadotapp.chains.network.binding.Balance
 import kotlinx.coroutines.CompletableDeferred
 import uniffi.truapi.ProductId
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,7 +16,7 @@ sealed interface PaymentRequestStep {
 class PaymentRequestContext(
     val productId: ProductId,
     val amount: Balance,
-    val steps: List<PaymentRequestStep>,
+    val step: PaymentRequestStep,
 ) {
     sealed interface Decision {
         data object Approved : Decision
@@ -37,15 +38,15 @@ class PaymentRequestContext(
 
 @Singleton
 class PaymentRequestContextHolder @Inject constructor() {
-    private var context: PaymentRequestContext? = null
+    private val context = AtomicReference<PaymentRequestContext?>(null)
 
     fun set(context: PaymentRequestContext) {
-        this.context = context
+        this.context.set(context)
     }
 
-    fun get(): PaymentRequestContext? = context
+    fun get(): PaymentRequestContext? = context.get()
 
-    fun clear() {
-        context = null
+    fun clear(context: PaymentRequestContext) {
+        this.context.compareAndSet(context, null)
     }
 }

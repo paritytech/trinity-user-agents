@@ -16,12 +16,6 @@ use crate::{
 	error::ProviderError,
 };
 
-/// Lock a mutex, recovering the guard if a previous holder panicked.
-#[cfg(feature = "smoldot")]
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-	mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Builder collecting genesis-hash to [`ChainSource`] registrations.
 #[derive(Default)]
 pub struct EmbeddedChainProviderBuilder {
@@ -113,10 +107,6 @@ impl EmbeddedChainProviderBuilder {
 	/// [`save_database`](EmbeddedChainProvider::save_database) have somewhere to read from
 	/// and write to. A blob registered with [`database`](Self::database) still
 	/// wins over a stored one.
-	///
-	/// A provider built with a [`stack`](Self::stack) as well refuses to read
-	/// or write the store, which keys a blob by genesis hash alone: a fork
-	/// shares its source's, and would start from the source's blob.
 	#[cfg(feature = "smoldot")]
 	pub fn storage(mut self, store: std::sync::Arc<dyn crate::storage::StorageClient>) -> Self {
 		self.storage = Some(store);
@@ -175,6 +165,8 @@ impl EmbeddedChainProviderBuilder {
 			#[cfg(feature = "smoldot")]
 			stored_quality: Mutex::new(HashMap::new()),
 			#[cfg(feature = "smoldot")]
+			saving_stopped: core::sync::atomic::AtomicBool::new(false),
+			#[cfg(feature = "smoldot")]
 			light: crate::light::LightState::new(self.connection_types, self.keep_chains_running),
 			#[cfg(feature = "networks")]
 			catalog: self.catalog,
@@ -220,6 +212,9 @@ pub struct EmbeddedChainProvider {
 	/// assuming nothing else writes the same key.
 	#[cfg(feature = "smoldot")]
 	stored_quality: Mutex<HashMap<[u8; 32], bool>>,
+	/// Set by [`stop_saving`](Self::stop_saving).
+	#[cfg(feature = "smoldot")]
+	saving_stopped: core::sync::atomic::AtomicBool,
 	#[cfg(feature = "smoldot")]
 	light: crate::light::LightState,
 	#[cfg(feature = "networks")]
@@ -315,14 +310,19 @@ impl EmbeddedChainProvider {
 	/// `genesis_hash` and the source is a light client with no explicit blob.
 	#[cfg(feature = "smoldot")]
 	fn with_seeded_database(&self, genesis_hash: [u8; 32], mut source: ChainSource) -> ChainSource {
-		// Taken, not cloned: a chain consumes a blob only on its first add, so
-		// keeping it would retain megabytes for the life of the provider and
-		// make every later connect re-clone a string smoldot then discards.
+		// Taken, not cloned: a chain consumes a blob only when it is added, and
+		// an add after the chain stops reads a fresh one from storage, so keeping
+		// it would retain megabytes for the life of the provider and make every
+		// connect to the running chain re-clone a string smoldot then discards.
 		// Irrefutable only in the native-bindings build, where ChainSource
 		// has no ws variant.
 		if let ChainSource::LightClient { database_content, .. } = &mut source &&
 			database_content.is_none() &&
-			let Some(blob) = lock(&self.seeded_databases).remove(&genesis_hash)
+			let Some(blob) = self
+				.seeded_databases
+				.lock()
+				.expect("seeded databases mutex poisoned")
+				.remove(&genesis_hash)
 		{
 			*database_content = Some(blob);
 		}
@@ -352,6 +352,12 @@ fn relay_source(
 	}
 }
 
+/// The header of the databases `stack`'s provider stores.
+#[cfg(feature = "smoldot")]
+fn database_header(stack: &crate::stack::LightStack) -> crate::storage::Header<'_> {
+	crate::storage::Header { stack: stack.id(), generation: stack.generation() }
+}
+
 /// Max size for a [`snapshot`](EmbeddedChainProvider::snapshot) database blob.
 #[cfg(feature = "smoldot")]
 const SNAPSHOT_MAX_BYTES: usize = 8_000_000;
@@ -361,24 +367,37 @@ const SNAPSHOT_MAX_BYTES: usize = 8_000_000;
 /// over, and the response stream stays open either way, so the call has to end
 /// on its own rather than wait on a stream that never yields.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(60);
+const SNAPSHOT_TIMEOUT: core::time::Duration = core::time::Duration::from_mins(1);
+
+/// How long storage gets to answer before a connect gives up on it and the
+/// chain syncs from the chain-spec checkpoint. A host-supplied store may never
+/// answer, and a stored blob must not be able to wedge a connection that would
+/// otherwise work.
+#[cfg(feature = "smoldot")]
+const STORAGE_DEADLINE: core::time::Duration = core::time::Duration::from_secs(5);
 
 #[cfg(feature = "smoldot")]
 impl EmbeddedChainProvider {
-	/// Whether this provider keeps blobs: built with a store, and without a
-	/// stack, whose provider refuses one.
+	/// Whether this provider was built with somewhere to keep blobs.
 	pub fn has_storage(&self) -> bool {
-		self.storage().is_ok()
+		self.storage.is_some()
+	}
+
+	/// Store nothing from now on, including a snapshot already taken but not
+	/// yet handed to the store. A save the store has already been called with
+	/// still completes.
+	///
+	/// A host that replaces this provider, as when its stack's `generation`
+	/// changes, calls it so a late save cannot replace what the next provider
+	/// stored under the same stack and genesis hash.
+	pub fn stop_saving(&self) {
+		self.saving_stopped.store(true, core::sync::atomic::Ordering::Relaxed);
 	}
 
 	/// The store this provider keeps blobs in, or an error naming what is
 	/// missing. Warm start is never skipped quietly: a host that meant to have
-	/// it and did not configure one is told so, and so is one that built a
-	/// stack's provider with a store.
+	/// it and did not configure one is told so.
 	fn storage(&self) -> Result<std::sync::Arc<dyn crate::storage::StorageClient>, ProviderError> {
-		if self.stack.is_some() && self.storage.is_some() {
-			return Err(ProviderError::StackStorage);
-		}
 		self.storage.clone().ok_or(ProviderError::NoStorage)
 	}
 
@@ -411,6 +430,27 @@ impl EmbeddedChainProvider {
 		})
 		.fuse()
 		.boxed())
+	}
+
+	/// Read the counters and gauges the embedded light client keeps for
+	/// `genesis_hash`. A host that follows them reads on a timer of its own.
+	///
+	/// Reading does not keep the chain running. Each read is a JSON-RPC
+	/// request on the chain, so reads count in `jsonrpcRequestsTotal`.
+	///
+	/// Fails with [`ProviderError::NotRunning`] when the client is not running
+	/// the chain, so connect first, or stops running it before it answers.
+	pub async fn read_metrics(
+		&self,
+		genesis_hash: [u8; 32],
+	) -> Result<crate::ChainMetrics, ProviderError> {
+		// A chain the provider cannot resolve was never connected, so the client
+		// is not running it.
+		let resolved = self
+			.resolve(genesis_hash)
+			.map_err(|_| ProviderError::NotRunning { genesis: genesis_hash })?;
+		let relay = resolved.relay.map(|(relay, _)| relay);
+		self.light.read_metrics(genesis_hash, &resolved.source, relay).await
 	}
 
 	/// The relay a connect to `genesis_hash` brings up, from where the chain
@@ -453,40 +493,64 @@ impl EmbeddedChainProvider {
 	/// Where the host fetches each light spec of the provider's stack; see
 	/// [`LightStack::light_specs`](crate::LightStack::light_specs).
 	pub fn light_specs(&self) -> Vec<crate::LightSpecSource> {
-		self.stack.as_ref().map(|stack| stack.light_specs()).unwrap_or_default()
+		self.stack.as_ref().map_or_default(|stack| stack.light_specs())
+	}
+
+	/// Read what this provider stored for `genesis_hash`. What another stack
+	/// or generation stored reads as nothing, and so does what any stack
+	/// stored on a provider without one.
+	async fn load_stored(
+		&self,
+		store: &dyn crate::storage::StorageClient,
+		genesis_hash: [u8; 32],
+	) -> Result<Option<String>, ProviderError> {
+		let Some(stack) = &self.stack else {
+			let stored = store.load(genesis_hash, None).await?;
+			return Ok(stored.filter(|stored| !crate::storage::carries_header(stored)));
+		};
+		let stored = store.load(genesis_hash, Some(stack.id().to_owned())).await?;
+		Ok(stored.and_then(|stored| database_header(stack).unseal(stored)))
 	}
 
 	/// Put a seed back after a connect that never reached `add_chain`.
 	///
 	/// The blob is taken out of the map before connecting, so without this a
-	/// transport failure would drop it and the retry would sync cold. The web
-	/// path reloads before every connect and would recover anyway; a native
-	/// host calls `load_database` once.
+	/// transport failure would drop it and the retry would sync cold. The
+	/// bindings reload from storage before every connect, but a blob registered
+	/// through [`EmbeddedChainProviderBuilder::database`] has no stored copy,
+	/// and the core `connect` reads nothing.
 	#[cfg(feature = "smoldot")]
 	fn return_seed(&self, genesis_hash: [u8; 32], source: ChainSource) {
 		if let ChainSource::LightClient { database_content: Some(blob), .. } = source {
-			lock(&self.seeded_databases).entry(genesis_hash).or_insert(blob);
+			self.seeded_databases
+				.lock()
+				.expect("seeded databases mutex poisoned")
+				.entry(genesis_hash)
+				.or_insert(blob);
 		}
 	}
 
 	/// Whether a blob is already in hand for `genesis_hash`.
 	fn has_database(&self, genesis_hash: [u8; 32]) -> bool {
-		lock(&self.seeded_databases).contains_key(&genesis_hash)
+		self.seeded_databases
+			.lock()
+			.expect("seeded databases mutex poisoned")
+			.contains_key(&genesis_hash)
 	}
 
 	/// Read the stored blob for `genesis_hash` into this provider, so the next
 	/// connect to that chain resumes from it instead of warp syncing from the
 	/// chain-spec checkpoint. Returns whether a blob is now in hand.
 	///
-	/// The store is read at most once per chain. smoldot keys a chain by its
-	/// genesis hash, so only the first add of a chain consumes a blob and a
-	/// later read could not take effect. A blob registered through
-	/// [`EmbeddedChainProviderBuilder::database`] wins and is not overwritten.
+	/// smoldot consumes a blob only when it adds a chain, and stops the chain
+	/// when its last connection closes, so a read takes effect whenever the
+	/// chain is not running, including after it stopped. A blob registered
+	/// through [`EmbeddedChainProviderBuilder::database`] wins and is not
+	/// overwritten.
 	///
-	/// Call this before [`connect`](crate::platform::ChainProvider::connect),
-	/// not from inside a connection callback: on the native bindings `connect`
-	/// blocks the calling thread, and a store that needs the main thread would
-	/// deadlock underneath it.
+	/// Never call this from inside a connection callback: on the native
+	/// bindings `connect` blocks the calling thread, and a store that needs the
+	/// main thread would deadlock underneath it.
 	///
 	/// Fails when a read is needed and the provider was built without storage.
 	/// A chain that silently never resumes is indistinguishable from one that
@@ -503,13 +567,17 @@ impl EmbeddedChainProvider {
 			!self.is_connected(relay) &&
 			!self.has_database(relay) &&
 			let Ok(store) = self.storage() &&
-			let Some(blob) = store.load(relay).await?
+			let Some(blob) = self.load_stored(&*store, relay).await?
 		{
-			lock(&self.seeded_databases).entry(relay).or_insert(blob);
+			self.seeded_databases
+				.lock()
+				.expect("seeded databases mutex poisoned")
+				.entry(relay)
+				.or_insert(blob);
 		}
 		if self.is_connected(genesis_hash) {
 			// smoldot keys a chain by its genesis hash and discards the blob on
-			// every add after the first, so a seed arriving now cannot take
+			// an add while the chain runs, so a seed arriving now cannot take
 			// effect and the chain would silently stay cold.
 			tracing::warn!(
 				genesis = %hex::encode(genesis_hash),
@@ -521,11 +589,61 @@ impl EmbeddedChainProvider {
 			return Ok(true);
 		}
 		let store = self.storage()?;
-		let Some(blob) = store.load(genesis_hash).await? else {
+		let Some(blob) = self.load_stored(&*store, genesis_hash).await? else {
 			return Ok(false);
 		};
-		lock(&self.seeded_databases).entry(genesis_hash).or_insert(blob);
+		self.seeded_databases
+			.lock()
+			.expect("seeded databases mutex poisoned")
+			.entry(genesis_hash)
+			.or_insert(blob);
 		Ok(true)
+	}
+
+	/// [`load_database`](Self::load_database) for a connect about to happen:
+	/// the bindings call it before every connect, so a chain that stopped when
+	/// its last connection closed resumes from stored state when it comes back.
+	///
+	/// Stored state is an optimisation. A provider without storage, or a chain
+	/// the client is already running, reads nothing, and a store that fails or
+	/// does not answer within 5 s leaves the chain to sync from the checkpoint.
+	/// Fails only for a chain this provider cannot connect to, as `connect`
+	/// would.
+	pub async fn load_database_for_connect(
+		&self,
+		genesis_hash: [u8; 32],
+	) -> Result<(), ProviderError> {
+		use futures::future::{Either, select};
+
+		if !self.has_storage() || self.is_connected(genesis_hash) {
+			return Ok(());
+		}
+		let deadline = futures_timer::Delay::new(STORAGE_DEADLINE);
+		futures::pin_mut!(deadline);
+		match select(core::pin::pin!(self.load_database(genesis_hash)), deadline).await {
+			Either::Left((
+				Err(
+					error @ (ProviderError::UnknownGenesis { .. } |
+					ProviderError::UnknownRelay { .. }),
+				),
+				_,
+			)) => Err(error),
+			Either::Left((Err(error), _)) => {
+				tracing::warn!(
+					reason = %error,
+					"storage unavailable, syncing from the chain-spec checkpoint"
+				);
+				Ok(())
+			},
+			Either::Left((Ok(_), _)) => Ok(()),
+			Either::Right(((), _)) => {
+				tracing::warn!(
+					"storage did not answer in {}s, syncing from the chain-spec checkpoint",
+					STORAGE_DEADLINE.as_secs()
+				);
+				Ok(())
+			},
+		}
 	}
 
 	/// Snapshot the finalized state for `genesis_hash` and hand it to storage.
@@ -583,12 +701,16 @@ impl EmbeddedChainProvider {
 			None
 		} else {
 			// Bound before the await so the lock guard is not held across it.
-			let known = lock(&self.stored_quality).get(&genesis_hash).copied();
+			let known = self
+				.stored_quality
+				.lock()
+				.expect("stored quality mutex poisoned")
+				.get(&genesis_hash)
+				.copied();
 			match known {
 				Some(known) => Some(known),
 				None => Some(
-					store
-						.load(genesis_hash)
+					self.load_stored(&*store, genesis_hash)
 						.await?
 						.is_some_and(|stored| crate::storage::carries_runtime_code(&stored)),
 				),
@@ -601,11 +723,29 @@ impl EmbeddedChainProvider {
 			);
 			return Ok(false);
 		}
-		// The blob is not kept in `seeded_databases`: a chain only consumes one
-		// on its first add, and this chain is live, so nothing could read it
-		// back before the process ends.
-		store.save(genesis_hash, blob).await?;
-		lock(&self.stored_quality).insert(genesis_hash, has_code);
+		// Checked last, after every await, so a snapshot taken before the
+		// provider was let go is still not handed to the store.
+		if self.saving_stopped.load(core::sync::atomic::Ordering::Relaxed) {
+			tracing::debug!(
+				genesis = %hex::encode(genesis_hash),
+				"not stored: this provider has stopped saving"
+			);
+			return Ok(false);
+		}
+		// The blob is not kept in `seeded_databases`: a chain consumes one only
+		// when it is added, and this chain is live. If it stops and is added
+		// again, that connect reads the blob back from the store.
+		match &self.stack {
+			Some(stack) => {
+				let sealed = database_header(stack).seal(&blob);
+				store.save(genesis_hash, sealed, Some(stack.id().to_owned())).await?;
+			},
+			None => store.save(genesis_hash, blob, None).await?,
+		}
+		self.stored_quality
+			.lock()
+			.expect("stored quality mutex poisoned")
+			.insert(genesis_hash, has_code);
 		Ok(true)
 	}
 

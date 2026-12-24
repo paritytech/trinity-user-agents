@@ -5,14 +5,16 @@ use std::sync::Weak;
 
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::Keypair;
+use subxt::utils::AccountId32;
 use zeroize::Zeroizing;
 
 use super::purse::PurseId;
 use crate::{
 	gap_scan::KeyRange,
 	host_internal::extrinsic::Sr25519Signer,
-	host_logic::product_account::{
-		ProductAccountError, derive_hard_path_from_keypair, derive_root_keypair_from_entropy,
+	host_logic::{
+		product_account::{ProductAccountError, derive_hard_path_from_keypair},
+		root_entropy::RootEntropy,
 	},
 	installation::InstallationId,
 	runtime::AuthorityError,
@@ -23,12 +25,23 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 pub struct ItemIndex(pub u32);
 
+uniffi::custom_type!(ItemIndex, u32, {
+	lower: |index| index.0,
+	try_lift: |index| Ok(ItemIndex(index)),
+});
+
 /// Public key of one item. Its secret is derived again when it is needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Encode, Decode)]
 pub struct ItemKey(pub [u8; 32]);
 
+impl From<ItemKey> for AccountId32 {
+	fn from(key: ItemKey) -> Self {
+		Self(key.0)
+	}
+}
+
 /// Where an item key sits in the derivation tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct ItemSlot {
 	/// Purse the key belongs to.
 	pub purse: PurseId,
@@ -204,61 +217,46 @@ impl<Exporter: ItemSecrets> ItemSecrets for Weak<Exporter> {
 	}
 }
 
-/// The public key at each of `slots`, derived from the root of `entropy`.
-pub fn item_keys_from_entropy(
-	entropy: &[u8],
-	slots: &[ItemSlot],
-) -> Result<Vec<ItemKey>, ProductAccountError> {
-	let root = derive_root_keypair_from_entropy(entropy)?;
-	let item_key = |slot: &ItemSlot| {
-		let keypair = item_keypair_for_slot(root.clone(), slot)?;
-		Ok(ItemKey(keypair.public.to_bytes()))
-	};
-	slots.iter().map(item_key).collect()
-}
+impl RootEntropy {
+	/// The public key at each of `slots`.
+	pub fn item_keys(&self, slots: &[ItemSlot]) -> Result<Vec<ItemKey>, ProductAccountError> {
+		let root = self.derive_root_keypair()?;
+		let item_key = |slot: &ItemSlot| {
+			let keypair = item_keypair_for_slot(root.clone(), slot)?;
+			Ok(ItemKey(keypair.public.to_bytes()))
+		};
+		slots.iter().map(item_key).collect()
+	}
 
-/// The public keys of `purse` allocated by `installation` at each of
-/// `indices`, derived from `root` with the shared prefix derived once.
-pub fn item_key_range_from_root(
-	root: Keypair,
-	purse: PurseId,
-	installation: InstallationId,
-	indices: Range<u32>,
-) -> Result<Vec<ItemKey>, ProductAccountError> {
-	let prefix = item_key_prefix(purse, installation);
-	let prefix = prefix.each_ref().map(String::as_str);
-	let prefix_keypair = derive_hard_path_from_keypair(root, &prefix)?;
-	indices.map(|index| item_key_for_index(prefix_keypair.clone(), index)).collect()
-}
+	/// The public keys of `purse` allocated by `installation` at each of
+	/// `indices`, with the shared prefix derived once.
+	pub fn item_key_range(
+		&self,
+		purse: PurseId,
+		installation: InstallationId,
+		indices: Range<u32>,
+	) -> Result<Vec<ItemKey>, ProductAccountError> {
+		let prefix = item_key_prefix(purse, installation);
+		let prefix = prefix.each_ref().map(String::as_str);
+		let prefix_keypair = self.derive_sr25519_hard_path(&prefix)?;
+		indices.map(|index| item_key_for_index(prefix_keypair.clone(), index)).collect()
+	}
 
-/// The public key at `prefix_keypair//index`, a hard junction.
-fn item_key_for_index(prefix_keypair: Keypair, index: u32) -> Result<ItemKey, ProductAccountError> {
-	let junction = index.to_string();
-	let keypair = derive_hard_path_from_keypair(prefix_keypair, &[junction.as_str()])?;
-	Ok(ItemKey(keypair.public.to_bytes()))
-}
+	/// A signer for the key at `slot`.
+	pub fn item_signer(&self, slot: ItemSlot) -> Result<Sr25519Signer, ProductAccountError> {
+		let keypair = item_keypair_for_slot(self.derive_root_keypair()?, &slot)?;
+		Ok(Sr25519Signer::from_keypair(&keypair))
+	}
 
-/// A signer for the key at `slot`, derived from the root of `entropy`.
-pub fn item_signer_from_entropy(
-	entropy: &[u8],
-	slot: ItemSlot,
-) -> Result<Sr25519Signer, ProductAccountError> {
-	let root = derive_root_keypair_from_entropy(entropy)?;
-	let keypair = item_keypair_for_slot(root, &slot)?;
-	Ok(Sr25519Signer::from_keypair(&keypair))
-}
-
-/// The secret at each of `slots`, derived from the root of `entropy`.
-pub fn item_secrets_from_entropy(
-	entropy: &[u8],
-	slots: &[ItemSlot],
-) -> Result<Vec<ItemSecret>, ProductAccountError> {
-	let root = derive_root_keypair_from_entropy(entropy)?;
-	let item_secret = |slot: &ItemSlot| {
-		let keypair = item_keypair_for_slot(root.clone(), slot)?;
-		Ok(ItemSecret(Zeroizing::new(keypair.secret.to_bytes())))
-	};
-	slots.iter().map(item_secret).collect()
+	/// The secret at each of `slots`.
+	pub fn item_secrets(&self, slots: &[ItemSlot]) -> Result<Vec<ItemSecret>, ProductAccountError> {
+		let root = self.derive_root_keypair()?;
+		let item_secret = |slot: &ItemSlot| {
+			let keypair = item_keypair_for_slot(root.clone(), slot)?;
+			Ok(ItemSecret(Zeroizing::new(keypair.secret.to_bytes())))
+		};
+		slots.iter().map(item_secret).collect()
+	}
 }
 
 /// The keypair at `slot` under `root`.
@@ -266,6 +264,13 @@ fn item_keypair_for_slot(root: Keypair, slot: &ItemSlot) -> Result<Keypair, Prod
 	let junctions = slot.junctions();
 	let junctions = junctions.each_ref().map(String::as_str);
 	derive_hard_path_from_keypair(root, &junctions)
+}
+
+/// The public key at `prefix_keypair//index`, a hard junction.
+fn item_key_for_index(prefix_keypair: Keypair, index: u32) -> Result<ItemKey, ProductAccountError> {
+	let junction = index.to_string();
+	let keypair = derive_hard_path_from_keypair(prefix_keypair, &[junction.as_str()])?;
+	Ok(ItemKey(keypair.public.to_bytes()))
 }
 
 #[cfg(test)]

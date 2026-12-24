@@ -1,0 +1,42 @@
+# Peer side: accepts the invitation from ACCOUNT that carries MESSAGE and replies with REPLY.
+# A restored peer finds every invitation the account has sent it, so the one opened must hold
+# this run's MESSAGE.
+appId: ${APP_ID}
+name: Chat accept
+---
+- runFlow: ../flows/launch.yaml
+# The app finds invitations on the statement store, which can take a few minutes after a restore.
+- extendedWaitUntil:
+    visible:
+      id: chats_new_requests_item
+    timeout: 300000
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow: ../flows/dismiss-banner.yaml
+      - tapOn:
+          id: chats_new_requests_item
+      - assertVisible:
+          id: chats_request_row
+- tapOn:
+    id: chats_request_row
+    text: ${ACCOUNT}
+- extendedWaitUntil:
+    visible: ${MESSAGE}
+    timeout: 60000
+- tapOn:
+    id: chat_accept_request_button
+- extendedWaitUntil:
+    visible:
+      id: chat_message_input
+    timeout: 60000
+- tapOn:
+    id: chat_message_input
+- inputText: ${REPLY}
+- tapOn:
+    id: chat_send_button
+# A freshly restored peer sends only once the app has reserved its statement store allowance.
+- extendedWaitUntil:
+    visible:
+      id: messageDelivered
+    timeout: 600000

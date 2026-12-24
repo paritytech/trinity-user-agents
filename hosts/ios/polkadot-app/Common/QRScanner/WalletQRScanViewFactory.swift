@@ -29,7 +29,6 @@ enum WalletQRScanViewFactory {
             wireframe: wireframe,
             errorDisplayFactory: QRScannerErrorDisplayFactory(),
             delegate: delegate,
-            dsfinvkParser: W3sDsfinvkReceiptParser(),
             // Allowlist confines the scanner to our own deeplinks; rejects tel:/sms:/etc.
             isAcceptedScheme: AppConfig.DeepLink.isKnownScheme,
             qrScanService: qrService,

@@ -10,6 +10,7 @@ use crate::{
 	platform::{CoreStorage, CoreStorageKey, ProductId},
 	runtime::{
 		authority::{AccountHolder, AuthorityError, AuthoritySession},
+		personhood::PersonhoodProofError,
 		statement_allowance::StatementAllowanceError,
 		statement_store_rpc::StatementStoreRpcClientError,
 	},
@@ -27,7 +28,7 @@ use super::{PersonhoodCollection, WalletKeys};
 use crate::runtime::{
 	allowances::current_unix_secs,
 	statement_allowance::{
-		self, fetch_metadata, find_including_rings,
+		self, fetch_metadata,
 		renewal::{
 			RenewalChainContext, ResolvedRenewalTarget, StatementRenewalReport, renew_targets,
 		},
@@ -36,20 +37,24 @@ use crate::runtime::{
 use truapi::latest::GenericError;
 
 /// Failure reading renewal targets or preparing a statement-store renewal pass.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, derive_more::From)]
 pub enum StatementRenewalError {
 	/// The wallet that began the operation is no longer the active one.
 	#[error(transparent)]
-	Authority(#[from] AuthorityError),
+	#[from(AuthorityError)]
+	Authority(AuthorityError),
 	/// A tracked account could not be derived.
 	#[error(transparent)]
-	ProductAccount(#[from] ProductAccountError),
+	#[from(ProductAccountError)]
+	ProductAccount(ProductAccountError),
 	/// The chain could not be opened for a renewal pass.
 	#[error(transparent)]
-	RpcClient(#[from] StatementStoreRpcClientError),
+	#[from(StatementStoreRpcClientError)]
+	RpcClient(StatementStoreRpcClientError),
 	/// Chain state or allowance preparation failed.
 	#[error(transparent)]
-	Allowance(#[from] StatementAllowanceError),
+	#[from(StatementAllowanceError, PersonhoodProofError)]
+	Allowance(StatementAllowanceError),
 	/// The persisted targets could not be read.
 	#[error("renewal ledger read failed: {0}")]
 	ReadLedger(#[source] GenericError),
@@ -58,7 +63,8 @@ pub enum StatementRenewalError {
 	WriteLedger(#[source] GenericError),
 	/// Persisted targets are not valid SCALE values.
 	#[error("invalid persisted renewal targets: {0}")]
-	DecodeLedger(#[from] parity_scale_codec::Error),
+	#[from(parity_scale_codec::Error)]
+	DecodeLedger(#[source] parity_scale_codec::Error),
 	/// Bytes after a complete target list make the ledger invalid.
 	#[error("invalid persisted renewal targets: trailing bytes")]
 	TrailingLedgerBytes,
@@ -342,7 +348,7 @@ impl WalletAccountHolder {
 			});
 		}
 
-		let signer = self.personhood_signer(&session).await?;
+		let personhood = self.personhood_prover(&session).await?;
 		// The pooled client, so the extrinsic's birth block and its submission
 		// reach the same node.
 		let client = self
@@ -352,12 +358,8 @@ impl WalletAccountHolder {
 			.await?;
 		let rpc = client.rpc();
 		let metadata = fetch_metadata(rpc).await?;
-		let network_suffix = statement_allowance::slot::read_network_suffix(rpc).await?;
-		// Every ring back to index 0, because a membership that stopped being
-		// re-included still proves against the ring that holds it.
-		let memberships =
-			find_including_rings(rpc, &metadata, &signer, &PersonhoodCollection::ALL, u32::MAX)
-				.await?;
+		let network_suffix = self.services.people_network_suffix(&client).await?;
+		let memberships = personhood.memberships(&PersonhoodCollection::ALL).await?;
 		if memberships.is_empty() {
 			return Err(StatementRenewalError::MissingPersonhoodMembership);
 		}
@@ -366,7 +368,7 @@ impl WalletAccountHolder {
 			metadata: &metadata,
 			target_chain: client.extrinsic_target(&self.services.extrinsics),
 			network_suffix: &network_suffix,
-			signer: &signer,
+			personhood: &personhood,
 			collections: &PersonhoodCollection::ALL,
 			memberships: &memberships,
 		};
@@ -428,6 +430,10 @@ impl WalletAccountHolder {
 }
 
 /// Skip unusable entries so they cannot prevent renewal of other targets.
+///
+/// An entry for a product this stack does not serve belongs to another network
+/// the host may switch back to, so it is skipped without a warning and stays in
+/// the ledger.
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_targets(
 	keys: &WalletKeys,
@@ -435,6 +441,12 @@ fn resolve_targets(
 ) -> Vec<ResolvedRenewalTarget> {
 	targets
 		.iter()
+		.filter(|target| match target {
+			StatementRenewalTarget::ProductStatementAllowance { product_id } => {
+				keys.stack.serves(product_id)
+			},
+			StatementRenewalTarget::WalletSso | StatementRenewalTarget::Account { .. } => true,
+		})
 		.filter_map(|target| match resolve_target(keys, target) {
 			Ok(resolved) => Some(resolved),
 			Err(reason) => {

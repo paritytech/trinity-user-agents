@@ -1,6 +1,6 @@
 use core::time::Duration;
 
-use futures::{FutureExt, executor::block_on, future};
+use futures::{FutureExt, executor::block_on};
 use truapi::{CallContext, CancellationReason, CancellationToken};
 
 use super::{
@@ -19,15 +19,15 @@ fn a_subtree_request_is_joined_only_while_pending_with_callers() {
 	// A caller must not take a request that has already failed, nor one being
 	// cancelled because every caller left it.
 	let (pending, _pending_caller) =
-		InFlightProductSubtree::start(future::pending().boxed(), CancellationToken::default());
+		InFlightProductSubtree::start(core::future::pending().boxed(), CancellationToken::default());
 	let (settled, settled_caller) = InFlightProductSubtree::start(
-		future::ready(Ok([7; 32])).boxed(),
+		core::future::ready(Ok([7; 32])).boxed(),
 		CancellationToken::default(),
 	);
 	let _still_holding = settled.join().expect("a pending request is joinable");
 	block_on(settled_caller.answer(&CallContext::default())).expect("the ready request settles");
 	let (abandoned, abandoned_caller) =
-		InFlightProductSubtree::start(future::pending().boxed(), CancellationToken::default());
+		InFlightProductSubtree::start(core::future::pending().boxed(), CancellationToken::default());
 	drop(abandoned_caller);
 
 	assert_eq!(

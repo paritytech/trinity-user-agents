@@ -13,6 +13,7 @@ final class MockGameReminderScheduler: ProductGameReminderScheduling {
     }
 
     private(set) var scheduled: [Call] = []
+    private(set) var cancelled: [ProductId] = []
 
     func schedule(
         productId: ProductId,
@@ -25,5 +26,7 @@ final class MockGameReminderScheduler: ProductGameReminderScheduling {
         )
     }
 
-    func cancel(productId _: ProductId) {}
+    func cancel(productId: ProductId) {
+        cancelled.append(productId)
+    }
 }

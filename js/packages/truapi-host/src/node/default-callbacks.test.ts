@@ -29,6 +29,9 @@ const hostCallbacks = {
     },
     async write() {},
     async clear() {},
+    async keys() {
+      return [];
+    },
     async clearProduct() {},
     subscribeStorage(): AsyncIterable<never> {
       return {

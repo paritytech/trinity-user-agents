@@ -45,8 +45,9 @@ Run the same checks CI runs locally:
 # Tests for the project's own detekt rules
 ./gradlew :config:detekt:rules:test
 
-# Unit tests
-./gradlew testGpDebugUnitTest testGpReleaseUnitTest testDebugUnitTest testReleaseUnitTest
+# Unit tests (release has no default build config, so the release tests name Parity's)
+./gradlew testGpDebugUnitTest testGpReleaseUnitTest testDebugUnitTest testReleaseUnitTest \
+    -Ptruapi.stackBuildConfig.release=stacks/release.build.json
 ```
 
 We recommend installing the pre-commit hook so Detekt runs automatically on each

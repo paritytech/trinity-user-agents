@@ -15,6 +15,7 @@ expects.
 | `paseo-next-v2-metadata-v16.scale` | Paseo Next v2 | V16 | 3000000 | 2026-09-03 | `AsResources`, four-field allowance info; `Resources` slot budgets as view functions |
 | `paseo-next-asset-hub-metadata.scale` | Paseo Asset Hub Next | V16 | 3000000 | 2026-09-03 | `AsPgas`, `Pgas`, `MembersSubscriber` incl. `CurrentGeneration` |
 | `paseo-next-asset-hub-3004000-metadata.scale` | Paseo Asset Hub Next | V16 | 3004000 | 2026-10-22 | `Scarcity`, whose `Nft` has `moves`; extension pipeline version 1 with `VerifyMultiSignature` and `AsScarcity` |
+| `paseo-next-asset-hub-3007000-metadata.scale` | Paseo Asset Hub Next | V16 | 3007000 | 2026-12-17 | `Scarcity`, whose `Instances` value is a `Location` (`Purse` or `Contract`) and which has `ContractNfts` |
 | `bulletin_paseo_metadata.scale` | Polkadot Bulletin (Paseo) | V14 | 1000020 | | preimage and storage calls |
 
 The two paseo-next-v2 fixtures deliberately disagree about arity: V14 predates the
@@ -40,10 +41,23 @@ and replace both together. Re-capturing metadata alone will fail
 |---|---|---|---|---|---|
 | `paseo-next-asset-hub-ring-5-roots.scale` | `MembersSubscriber.RingRoots[(generation, LitePeople, 5)]` | Paseo Asset Hub Next | 0 | `0xf25d4e330ade1ce230695976f019df50cdaf97c96b6996838af93b68550654f3` | 2026-08-17 |
 | `paseo-next-asset-hub-nfts-by-owner.scale` | `Scarcity.NftsByOwner[0xfa7c…5644]` | Paseo Asset Hub Next | | `0xc333a433635dd26b1008b079ddabe464852812ff7d79bf11fe3e14144454024c` | 2026-10-21 |
+| `paseo-next-asset-hub-instances-66853.scale` | `Scarcity.Instances[66853]` | Paseo Asset Hub Next | | `0x620b88ff4b5008d13a4604fa97813445c2102bbb079f8d88a292fd028333e23b` | 2026-12-17 |
+| `paseo-next-asset-hub-nfts-by-owner-66853.scale` | `Scarcity.NftsByOwner[0x789f…201d]` | Paseo Asset Hub Next | | `0x620b88ff4b5008d13a4604fa97813445c2102bbb079f8d88a292fd028333e23b` | 2026-12-17 |
 
-The `NftsByOwner` value pairs with the 3004000 metadata, and holds instance 330 of item 13 in
-collection 27. The tracker tests feed it through the real key encoding and value decoding,
-so a pallet change that renames or retypes a field fails them.
+The tests decode every storage value here against the 3007000 metadata, which
+`ASSET_HUB_METADATA_BYTES` names. The first `NftsByOwner` value was captured at 3004000 and
+holds instance 330 of item 13 in collection 27. It still pairs with the 3007000 metadata,
+because `Nft` has the same layout in both runtimes. Replace it once that layout changes.
+The tracker tests feed it through the real key encoding and value decoding, so a pallet
+change that renames or retypes a field fails them.
+
+The 3004000 metadata stays for the extrinsic, EVM contract and product transaction tests,
+which load it directly.
+
+The `Instances` value is a `Location::Purse` naming the key `0x789f…201d`, and the second
+`NftsByOwner` value is what that key holds: instance 66853 of item 6 in collection 27. The
+`Scarcity` chain tests read the instance through both, so a change to the type of the
+`Instances` value fails them.
 
 Ring 5 holds `[105, 106, 108]`. The skipped 107 is the case that distinguishes testing the
 newest held root from testing the oldest, and freezing it makes that case permanent

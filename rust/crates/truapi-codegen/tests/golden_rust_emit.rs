@@ -14,7 +14,7 @@ use std::{
 	fs,
 	path::{Path, PathBuf},
 	process::Command,
-	sync::{Mutex, OnceLock},
+	sync::{LazyLock, Mutex},
 };
 
 /// The dated nightly CI runs, unless `TRUAPI_NIGHTLY_TOOLCHAIN` names another.
@@ -69,8 +69,8 @@ fn produce_rustdoc_json_for_package(
 	package: &str,
 	cargo_args: &[&str],
 ) -> PathBuf {
-	static BUILT: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-	let built = BUILT.get_or_init(|| Mutex::new(HashMap::new()));
+	static BUILT: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Default::default);
+	let built = &BUILT;
 	// Held across the build so two tests asking for the same package queue
 	// instead of racing into one target directory.
 	let mut built = built.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

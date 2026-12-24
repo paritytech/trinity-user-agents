@@ -1,45 +1,56 @@
 import Foundation
 import IssueMonitoring
+import TrUAPIHost
 
-/// Records the troubleshooting trail for product notifications through the shared host-event path.
+/// Reports the two product notification signals the core's marker table names.
+///
+/// A booking that was refused or that failed goes out as the table spells it. The steps of a
+/// booking that went normally stay on the device, since a signal with no severity can never be
+/// named in the table.
 struct ProductNotificationDiagnostics: Sendable {
-    private let recorder: any HostEventRecording
-    private let origin: HostEventOrigin
-    private let monotonicMilliseconds: @Sendable () -> Int
+    /// Which step of a booking failed.
+    enum Reason: String {
+        case sweepFailed = "sweep_failed"
+        case readFailed = "read_failed"
+        case addFailed = "add_failed"
+        case storeFailed = "store_failed"
+    }
+
+    private let markers: HostMarkerReporter
 
     init(
         recorder: any HostEventRecording = NoopHostEventRecorder(),
-        origin: HostEventOrigin = .current,
-        monotonicMilliseconds: @escaping @Sendable () -> Int = { HostEventClock.monotonicMilliseconds() }
+        breadcrumbs: any HostBreadcrumbRecording,
+        origin: HostEventOrigin = .current
     ) {
-        self.recorder = recorder
-        self.origin = origin
-        self.monotonicMilliseconds = monotonicMilliseconds
+        markers = HostMarkerReporter(recorder: recorder, breadcrumbs: breadcrumbs, origin: origin)
     }
 
-    func shown(identifier: String, userInfo: [AnyHashable: Any], deliveredAt: Date) {
-        record(.shown, identifier: identifier, userInfo: userInfo, deliveredAt: deliveredAt)
+    /// The host booked nothing because its own store was already full, holding `booked` of them.
+    func refused(productId: ProductId, booked: UInt64) {
+        markers.report(.productNotificationLimitReached, attributes: [
+            CoreAttribute(key: "product", value: .text(value: productId.rawValue)),
+            CoreAttribute(key: "booked", value: .count(value: booked))
+        ])
     }
 
-    func tapped(identifier: String, userInfo: [AnyHashable: Any], deliveredAt: Date) {
-        record(.tapped, identifier: identifier, userInfo: userInfo, deliveredAt: deliveredAt)
-    }
-}
-
-private extension ProductNotificationDiagnostics {
-    /// Only a notification a product scheduled produces an event.
-    func record(
-        _ step: ProductNotificationEvent.Step,
-        identifier: String,
-        userInfo: [AnyHashable: Any],
-        deliveredAt: Date
+    /// The booking did not reach the system and the store together.
+    func notScheduled(
+        productId: ProductId,
+        notificationId: UInt32?,
+        reason: Reason,
+        error: Error
     ) {
-        guard let event = ProductNotificationEvent(identifier: identifier, userInfo: userInfo, deliveredAt: deliveredAt)
-        else {
-            return
+        var attributes = [
+            CoreAttribute(key: "product", value: .text(value: productId.rawValue)),
+            CoreAttribute(key: "reason", value: .text(value: reason.rawValue)),
+            CoreAttribute(key: "error_type", value: .text(value: String(reflecting: type(of: error))))
+        ]
+
+        if let notificationId {
+            attributes.append(CoreAttribute(key: "notification_id", value: .count(value: UInt64(notificationId))))
         }
-        recorder.record(
-            event.hostEvent(step: step, origin: origin, monotonicMilliseconds: monotonicMilliseconds())
-        )
+
+        markers.report(.productNotificationNotScheduled, attributes: attributes)
     }
 }

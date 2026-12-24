@@ -43,7 +43,7 @@ extension NotificationParametersProvider: NotificationParametersProviding {
 
     public func maxStatementSize() async throws -> Int {
         guard let allowance = try await statementStorageParameters.notificationAllowance() else {
-            logger.info("NotificationAllowance is not set on \(chainId); using the runtime default")
+            logger.info("NotificationAllowance is not readable on \(chainId); using the built-in default")
 
             return Int(ResourcesPallet.StatementAllowance.notificationDefault.maxSize)
         }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -24,7 +25,7 @@ import kotlinx.collections.immutable.ImmutableList
 private const val ColumnsCount = 3
 
 @Composable
-internal fun MnemonicHolder(
+fun MnemonicHolder(
     modifier: Modifier = Modifier,
     mnemonic: ImmutableList<Word>,
     onWordClickAction: ((Word) -> Unit)? = null
@@ -87,7 +88,8 @@ fun MnemonicWord(
     index: Int? = null,
     word: String,
     onClick: (() -> Unit)? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    indexColor: Color = PolkadotTheme.colors.fg.tertiary
 ) {
     PolkadotSurface(
         modifier = modifier,
@@ -101,7 +103,7 @@ fun MnemonicWord(
             text = buildAnnotatedString {
                 if (index != null) {
                     withStyle(
-                        style = SpanStyle(color = PolkadotTheme.colors.fg.tertiary)
+                        style = SpanStyle(color = indexColor)
                     ) {
                         append(index.toString())
                     }

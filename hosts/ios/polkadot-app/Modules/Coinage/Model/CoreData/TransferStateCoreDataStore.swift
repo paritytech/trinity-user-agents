@@ -35,6 +35,41 @@ final class TransferStateCoreDataStore: TransferStateStoring, @unchecked Sendabl
     }
 
     func updateIncoming(messageId: Chat.MessageId, state: IncomingTransferState) async throws {
+        try await writeIncoming(messageId: messageId, state: state, marksModified: true)
+    }
+
+    func applySyncedIncoming(messageId: Chat.MessageId, state: IncomingTransferState) async throws {
+        try await writeIncoming(messageId: messageId, state: state, marksModified: false)
+    }
+
+    func updateOutgoing(messageId: Chat.MessageId, state: OutgoingTransferState) async throws {
+        try await writeOutgoing(messageId: messageId, state: state, marksModified: true)
+    }
+
+    func applySyncedOutgoing(messageId: Chat.MessageId, state: OutgoingTransferState) async throws {
+        try await writeOutgoing(messageId: messageId, state: state, marksModified: false)
+    }
+}
+
+private extension TransferStateCoreDataStore {
+    func writeOutgoing(messageId: Chat.MessageId, state: OutgoingTransferState, marksModified: Bool) async throws {
+        let now = await dateProvider.read()
+
+        try await databaseService.performWrite { context in
+            let message = try Self.message(messageId, in: context)
+            let row = try message.outgoingTransferState ?? Self.insertOutgoingRow(for: message, in: context)
+
+            guard !TransferStateRows.isUnchanged(row, comparedTo: state) else { return }
+
+            TransferStateRows.apply(state, to: row)
+            if marksModified {
+                row.modifiedAt = now
+            }
+            Self.touch(message, key: #keyPath(CDChatMessage.outgoingTransferState))
+        }
+    }
+
+    func writeIncoming(messageId: Chat.MessageId, state: IncomingTransferState, marksModified: Bool) async throws {
         let now = await dateProvider.read()
 
         try await databaseService.performWrite { context in
@@ -45,24 +80,13 @@ final class TransferStateCoreDataStore: TransferStateStoring, @unchecked Sendabl
             guard !TransferStateRows.isUnchanged(row, comparedTo: state) else { return }
 
             TransferStateRows.apply(state, to: row)
+            if marksModified {
+                row.modifiedAt = now
+            }
             Self.touch(message, key: #keyPath(CDChatMessage.incomingTransferState))
         }
     }
 
-    func updateOutgoing(messageId: Chat.MessageId, state: OutgoingTransferState) async throws {
-        try await databaseService.performWrite { context in
-            let message = try Self.message(messageId, in: context)
-            let row = try message.outgoingTransferState ?? Self.insertOutgoingRow(for: message, in: context)
-
-            guard !TransferStateRows.isUnchanged(row, comparedTo: state) else { return }
-
-            TransferStateRows.apply(state, to: row)
-            Self.touch(message, key: #keyPath(CDChatMessage.outgoingTransferState))
-        }
-    }
-}
-
-private extension TransferStateCoreDataStore {
     static func message(_ messageId: Chat.MessageId, in context: NSManagedObjectContext) throws -> CDChatMessage {
         let predicate = NSPredicate(format: "%K == %@", #keyPath(CDChatMessage.messageId), messageId)
         guard let message: CDChatMessage = try context.first(for: predicate) else {

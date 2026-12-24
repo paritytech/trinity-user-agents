@@ -2,10 +2,6 @@ import struct TrUAPIHost.ProductId
 import Foundation
 import SDKLogger
 
-public enum ProductUpdateFetchError: Error, Equatable {
-    case tldUnavailable
-}
-
 public protocol ProductUpdateFetching: Sendable {
     func fetchManifest(_ productId: ProductId) async throws -> ProductManifest
     func stage(
@@ -44,15 +40,7 @@ public actor ProductUpdateFetcher {
 
 extension ProductUpdateFetcher: ProductUpdateFetching {
     public func fetchManifest(_ productId: ProductId) async throws -> ProductManifest {
-        do {
-            _ = try await hostProvider.resolveHost(rawString: productId.rawValue)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw ProductUpdateFetchError.tldUnavailable
-        }
-
-        return try await resolverFactory.makeResolver(
+        try await resolverFactory.makeResolver(
             metadataRepository: ProductMetadataRepository(contractApi: contractApi),
             hostProvider: hostProvider
         ).resolveProductManifest(productId)

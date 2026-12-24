@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.paritytech.polkadotapp.common.presentation.calls.ringingCallTitleRes
 import io.paritytech.polkadotapp.design.components.avatar.PolkadotAvatar
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -60,7 +61,7 @@ fun CallStatusText(state: CallUiState) {
 @Composable
 private fun callStatusText(state: CallUiState): String = when (state) {
     is CallUiState.Initializing -> stringResource(RCommon.string.call_initializing)
-    is CallUiState.Incoming -> stringResource(RCommon.string.call_incoming)
+    is CallUiState.Incoming -> stringResource(ringingCallTitleRes(isOutgoing = false, isVideo = state.initiatedWithVideo))
     is CallUiState.Outgoing -> when (state.status) {
         CallUiState.Outgoing.Status.Requesting -> stringResource(RCommon.string.call_requesting)
         CallUiState.Outgoing.Status.Ringing -> stringResource(RCommon.string.call_ringing)

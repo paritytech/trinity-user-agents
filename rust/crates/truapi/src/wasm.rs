@@ -9,7 +9,7 @@
 //! single-threaded.
 
 use core::{
-	cell::Cell,
+	cell::RefCell,
 	future::Future,
 	pin::Pin,
 	task::{Context, Poll},
@@ -26,16 +26,15 @@ use std::{
 use crate::platform::SigningHostConfig;
 use crate::platform::{
 	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
-	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
-	RuntimeConfigValidationError, Stack, StackRefresh,
+	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProductStorageKey,
+	ProductStorageScope, ProviderError, RuntimeConfigValidationError, Stack, StackRefresh,
 };
 use futures::{
 	channel::mpsc,
-	future::{AbortHandle, Abortable},
 	stream::{self, BoxStream, Stream, StreamExt},
 };
 use js_sys::{Array, Function, Reflect, Uint8Array};
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::Decode;
 use send_wrapper::SendWrapper;
 use truapi::{
 	latest::{GenericError, HostPlatform},
@@ -48,11 +47,12 @@ use crate::SigningHost;
 use crate::{
 	ChannelId, DebugEvent, DebugSink, FrameSink, HostRuntime, PairingHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, ProductRuntime, Spawner,
-	host_logic::worker::WorkerTransition, runtime::HostRole,
+	host_logic::root_entropy::RootEntropy, runtime::HostRole,
 };
 
 mod generated_bridge;
 mod stack;
+mod workers;
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};
@@ -140,11 +140,7 @@ impl WasmPlatform {
 		self.bridge.has_contacts().then(|| self.clone() as Arc<dyn ContactsPlatform>)
 	}
 
-	fn install_on<Role>(
-		self: &Arc<Self>,
-		runtime: &HostRuntime<Role>,
-		callbacks: &JsValue,
-	) -> Result<(), JsValue> {
+	fn install_on<Role>(self: &Arc<Self>, runtime: &HostRuntime<Role>) {
 		if self.bridge.has_permission_status() {
 			runtime.set_permission_status_host(self.clone());
 		}
@@ -157,7 +153,6 @@ impl WasmPlatform {
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
 		}
-		install_worker_controller(runtime.worker_ledger(), callbacks)
 	}
 }
 
@@ -452,6 +447,26 @@ fn invoke_optional_bytes_return(
 	})
 }
 
+fn invoke_string_list_return(
+	fn_: &Function,
+	args: Vec<JsValue>,
+) -> impl Future<Output = Result<Vec<String>, String>> + Send {
+	let fn_ = fn_.clone();
+	SendWrapper::new(async move {
+		let returned = call_js_function(&fn_, &args)?;
+		let resolved = await_optional_promise(returned).await?;
+		let list = resolved
+			.dyn_into::<Array>()
+			.map_err(|_| "callback must resolve to an array of strings".to_string())?;
+		list.iter()
+			.map(|item| {
+				item.as_string()
+					.ok_or_else(|| "callback must resolve to an array of strings".to_string())
+			})
+			.collect()
+	})
+}
+
 fn decode_bytes<T: Decode>(bytes: Vec<u8>, message: &str) -> Result<T, String> {
 	T::decode(&mut bytes.as_slice()).map_err(|_| message.to_string())
 }
@@ -525,7 +540,7 @@ fn runtime_config_from_js(
 	stack: Stack,
 ) -> Result<(PairingHostConfig, ProductContext), JsValue> {
 	let host_config = pairing_host_config_from_js(value, stack)?;
-	let product = product_context_from_js(value)?;
+	let product = product_context_from_js(value, &host_config.stack)?;
 	Ok((host_config, product))
 }
 
@@ -541,37 +556,38 @@ fn pairing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<PairingHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
 	let pairing = get_required_object(value, "pairing", "runtimeConfig.pairing")?;
-
 	PairingHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
+		host_info_from_js(value)?,
+		platform_info_from_js(value)?,
 		stack,
 		get_required_string_at(&pairing, "deeplinkScheme", "runtimeConfig.pairing.deeplinkScheme")?,
 	)
 	.map_err(runtime_config_validation_to_js)
+}
+
+fn host_info_from_js(value: &JsValue) -> Result<HostInfo, JsValue> {
+	let host = get_required_object(value, "host", "runtimeConfig.host")?;
+	Ok(HostInfo {
+		name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
+		icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
+		version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
+		platform: host_platform_from_js(get_optional_string_at(
+			&host,
+			"platform",
+			"runtimeConfig.host.platform",
+		)?)?,
+	})
+}
+
+fn platform_info_from_js(value: &JsValue) -> Result<PlatformInfo, JsValue> {
+	let Some(platform) = get_optional_object(value, "platform", "runtimeConfig.platform")? else {
+		return Ok(PlatformInfo::default());
+	};
+	Ok(PlatformInfo {
+		kind: get_optional_string_at(&platform, "type", "runtimeConfig.platform.type")?,
+		version: get_optional_string_at(&platform, "version", "runtimeConfig.platform.version")?,
+	})
 }
 
 /// Parse the optional `runtimeConfig.host.platform` category. Hosts that do
@@ -596,37 +612,11 @@ fn signing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<SigningHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
-	SigningHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
-		stack,
-	)
-	.map_err(runtime_config_validation_to_js)
+	SigningHostConfig::new(host_info_from_js(value)?, platform_info_from_js(value)?, stack)
+		.map_err(runtime_config_validation_to_js)
 }
 
-fn product_context_from_js(value: &JsValue) -> Result<ProductContext, JsValue> {
+fn product_context_from_js(value: &JsValue, stack: &Stack) -> Result<ProductContext, JsValue> {
 	if value.is_null() || value.is_undefined() {
 		return Err(JsValue::from_str("product is required"));
 	}
@@ -637,17 +627,20 @@ fn product_context_from_js(value: &JsValue) -> Result<ProductContext, JsValue> {
 		{
 			None | Some("App") => ExecutableKind::App,
 			Some("Widget") => ExecutableKind::Widget,
-			Some("Worker") => ExecutableKind::Worker,
+			Some("Worker") => {
+				return Err(JsValue::from_str("open a worker connection on its issuing host"));
+			},
 			Some(other) => {
 				return Err(JsValue::from_str(&format!(
-					"runtimeConfig.executionKind must be App, Widget or Worker, got {other:?}"
+					"runtimeConfig.executionKind must be App or Widget, got {other:?}"
 				)));
 			},
 		};
-	let product_id = raw_product_id
+	raw_product_id
 		.parse::<ProductId>()
-		.map_err(|error| runtime_config_validation_to_js(error.into()))?;
-	Ok(ProductContext::new_with_execution(product_id, execution_kind))
+		.map_err(RuntimeConfigValidationError::from)
+		.and_then(|product_id| ProductContext::served_by(stack, product_id, execution_kind))
+		.map_err(runtime_config_validation_to_js)
 }
 
 fn runtime_config_field_to_js(field: &str) -> &str {
@@ -678,7 +671,8 @@ fn runtime_config_validation_to_js(err: RuntimeConfigValidationError) -> JsValue
 		},
 		RuntimeConfigValidationError::InvalidProductId(ProductIdError::Invalid { input }) => {
 			JsValue::from_str(&format!(
-				"runtimeConfig.productId must be a dotNS or localhost product identifier, got {input:?}"
+				"runtimeConfig.productId must be a name of DNS labels ending in a TLD, or a \
+				 localhost identifier, got {input:?}"
 			))
 		},
 		// By length, never by value: an id that trips this is unbounded in
@@ -689,18 +683,21 @@ fn runtime_config_validation_to_js(err: RuntimeConfigValidationError) -> JsValue
 		}) => JsValue::from_str(&format!(
 			"runtimeConfig.productId must be at most {limit} bytes, got {actual}"
 		)),
+		RuntimeConfigValidationError::UnservedProduct(unserved) => {
+			JsValue::from_str(&format!("runtimeConfig.productId: {unserved}"))
+		},
 	}
 }
 
-fn get_required_object(value: &JsValue, name: &str, path: &str) -> Result<JsValue, JsValue> {
+/// The property `name` of `value`, or `None` when it is null or undefined.
+fn get_optional_property(value: &JsValue, name: &str) -> Result<Option<JsValue>, JsValue> {
 	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Err(JsValue::from_str(&format!("{path} is required")));
-	}
-	if !property.is_object() {
-		return Err(JsValue::from_str(&format!("{path} must be an object")));
-	}
-	Ok(property)
+	Ok((!property.is_null() && !property.is_undefined()).then_some(property))
+}
+
+fn get_required_object(value: &JsValue, name: &str, path: &str) -> Result<JsValue, JsValue> {
+	get_optional_object(value, name, path)?
+		.ok_or_else(|| JsValue::from_str(&format!("{path} is required")))
 }
 
 fn get_optional_object(
@@ -708,14 +705,11 @@ fn get_optional_object(
 	name: &str,
 	path: &str,
 ) -> Result<Option<JsValue>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
-	}
-	if !property.is_object() {
+	let property = get_optional_property(value, name)?;
+	if property.as_ref().is_some_and(|property| !property.is_object()) {
 		return Err(JsValue::from_str(&format!("{path} must be an object")));
 	}
-	Ok(Some(property))
+	Ok(property)
 }
 
 fn get_optional_string_at(
@@ -723,25 +717,48 @@ fn get_optional_string_at(
 	name: &str,
 	path: &str,
 ) -> Result<Option<String>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
-	}
-	property
+	get_optional_property(value, name)?
+		.map(|property| string_from_js(property, path))
+		.transpose()
+}
+
+fn string_from_js(value: JsValue, path: &str) -> Result<String, JsValue> {
+	value
 		.as_string()
-		.map(Some)
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a string")))
 }
 
+#[cfg(feature = "test-host")]
 fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Option<bool>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
+	get_optional_property(value, name)?
+		.map(|property| {
+			property
+				.as_bool()
+				.ok_or_else(|| JsValue::from_str(&format!("{path} must be a boolean")))
+		})
+		.transpose()
+}
+
+/// Each entry of an optional array property, read with `entry` at the entry's
+/// own path. Empty when the property is absent.
+#[cfg(feature = "test-host")]
+fn get_optional_array_at<T>(
+	value: &JsValue,
+	name: &str,
+	path: &str,
+	entry: impl Fn(JsValue, &str) -> Result<T, JsValue>,
+) -> Result<Vec<T>, JsValue> {
+	let Some(property) = get_optional_property(value, name)? else {
+		return Ok(Vec::new());
+	};
+	if !Array::is_array(&property) {
+		return Err(JsValue::from_str(&format!("{path} must be an array")));
 	}
-	property
-		.as_bool()
-		.map(Some)
-		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a boolean")))
+	Array::from(&property)
+		.iter()
+		.enumerate()
+		.map(|(index, item)| entry(item, &format!("{path}[{index}]")))
+		.collect()
 }
 
 fn get_required_string_at(value: &JsValue, name: &str, path: &str) -> Result<String, JsValue> {
@@ -755,20 +772,22 @@ fn get_optional_bytes32_at(
 	name: &str,
 	path: &str,
 ) -> Result<Option<[u8; 32]>, JsValue> {
-	let property = Reflect::get(value, &JsValue::from_str(name))?;
-	if property.is_null() || property.is_undefined() {
-		return Ok(None);
+	get_optional_property(value, name)?
+		.map(|property| bytes32_from_js(property, path))
+		.transpose()
+}
+
+/// A 32-byte value given as a hex string or a `Uint8Array`.
+#[cfg(feature = "test-host")]
+fn bytes32_from_js(value: JsValue, path: &str) -> Result<[u8; 32], JsValue> {
+	if let Some(hex) = value.as_string() {
+		return parse_hex32(&hex).map_err(|reason| JsValue::from_str(&format!("{path}: {reason}")));
 	}
-	if let Some(hex) = property.as_string() {
-		return parse_hex32(&hex)
-			.map(Some)
-			.map_err(|reason| JsValue::from_str(&format!("{path}: {reason}")));
-	}
-	let array = property
+	let array = value
 		.dyn_into::<Uint8Array>()
 		.map_err(|_| JsValue::from_str(&format!("{path} must be hex or Uint8Array")))?;
 	let bytes = array.to_vec();
-	bytes.try_into().map(Some).map_err(|bytes: Vec<u8>| {
+	bytes.try_into().map_err(|bytes: Vec<u8>| {
 		JsValue::from_str(&format!("{path} must be exactly 32 bytes, got {}", bytes.len()))
 	})
 }
@@ -891,98 +910,67 @@ pub fn parse_product_id_for_wasm(value: &str) -> Result<String, JsValue> {
 	product_id_from_js(value).map(Into::into)
 }
 
+/// The id `stack` serves the product `name` names under, as a runtime's
+/// `parseProductId` answers it.
+fn served_product_id(stack: &Stack, name: &str) -> Result<String, JsValue> {
+	stack
+		.served_id(&product_id_from_js(name)?)
+		.map(Into::into)
+		.map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+enum CoreOwner {
+	Host,
+	Standalone(WasmPairingHostRuntime),
+	Worker(std::sync::Weak<crate::WorkerExecution>),
+}
+
 struct WasmCoreInner {
+	owner: CoreOwner,
 	core: ProductRuntime,
-	dispose_fn: SendWrapper<Function>,
-	disposed: Cell<bool>,
-	disposing: Cell<bool>,
+	dispose_fn: RefCell<Option<SendWrapper<Function>>>,
 }
 
-/// Forwards every worker transition request to the host's
-/// `requestWorkerTransition(productId, transition)` callback, and a worker
-/// that keeps crashing to its optional `workerCrashing(productId, crashes)`.
-struct WasmWorkerController {
-	request: SendWrapper<Function>,
-	crashing: Option<SendWrapper<Function>>,
-}
-
-impl crate::host_logic::worker::WorkerController for WasmWorkerController {
-	fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-		let name = match transition {
-			WorkerTransition::Start => "Start",
-			WorkerTransition::Stop => "Stop",
-		};
-		let _ = self.request.call2(
-			&JsValue::NULL,
-			&JsValue::from_str(product_id.as_str()),
-			&JsValue::from_str(name),
-		);
-	}
-
-	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
-		if let Some(crashing) = &self.crashing {
-			let _ = crashing.call2(
-				&JsValue::NULL,
-				&JsValue::from_str(product_id.as_str()),
-				&JsValue::from(crashes),
-			);
+impl WasmCoreInner {
+	fn close(&self) -> Result<(), JsValue> {
+		let Some(dispose) = self.dispose_fn.take() else { return Ok(()) };
+		self.core.dispose();
+		if let CoreOwner::Standalone(host) = &self.owner {
+			host.runtime.workers().shutdown();
 		}
+		dispose.call0(&JsValue::NULL).map(|_| ())
 	}
 }
 
-/// Install the host's `requestWorkerTransition` callback as `ledger`'s controller.
-/// Required: a host that omits it would never learn that a worker is wanted.
-fn install_worker_controller(
-	ledger: &crate::host_logic::worker::WorkerLedger,
-	callbacks: &JsValue,
-) -> Result<(), JsValue> {
-	let request = get_function(callbacks, "requestWorkerTransition")?;
-	let crashing = get_optional_function(callbacks, "workerCrashing")?;
-	assert!(
-		ledger.install_worker_controller(Arc::new(WasmWorkerController {
-			request: SendWrapper::new(request),
-			crashing: crashing.map(SendWrapper::new),
-		})),
-		"a freshly built runtime installs its worker controller once"
-	);
-	Ok(())
-}
-
-fn acquire_worker<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
-	if let Some(product_id) = worker_reference_id(product_id) {
-		runtime.worker_ledger().acquire(&product_id);
-	}
-}
-
-fn release_worker<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
-	if let Some(product_id) = worker_reference_id(product_id) {
-		runtime.worker_ledger().release(&product_id);
-	}
-}
-
-fn worker_reference_id(product_id: &str) -> Option<ProductId> {
-	product_id
+fn claim_worker<Role>(runtime: &HostRuntime<Role>, raw_id: &str) -> Option<crate::WorkerHold> {
+	let product = raw_id
 		.parse()
 		.inspect_err(
 			|error| tracing::warn!(%error, "worker reference for an id that is not a product id"),
 		)
-		.ok()
+		.ok()?;
+	runtime.hold_worker(&product)
 }
 
-fn worker_exited<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
-	match product_id.parse::<ProductId>() {
-		Ok(product_id) => runtime.worker_exited(&product_id),
-		Err(error) => tracing::warn!(%error, "worker exit for an id that is not a product id"),
-	}
+/// A worker observation that ends when its handle is freed.
+#[wasm_bindgen]
+pub struct WasmWorkerObservation {
+	_task: crate::BackgroundTask,
 }
 
 /// JS-callable handle to a long-lived pairing-host runtime shared by product
 /// cores.
 #[wasm_bindgen]
 pub struct WasmPairingHostRuntime {
-	runtime: HostRuntime<PairingHost>,
+	runtime: Arc<HostRuntime<PairingHost>>,
 	/// The refresh of the stack's descriptor, or `None` for a test stack.
 	stack_refresh: Option<StackRefresh>,
+}
+
+impl Drop for WasmPairingHostRuntime {
+	fn drop(&mut self) {
+		self.runtime.workers().shutdown();
+	}
 }
 
 #[wasm_bindgen]
@@ -1011,17 +999,19 @@ impl WasmPairingHostRuntime {
 		crate::logging::init();
 		require_host_config(&host_config)?;
 		let platform = WasmPlatform::from_callbacks(&callbacks)?;
+		let worker_callbacks = workers::WorkerCallbacks::from_js(&callbacks)?;
 		let spawner = Spawner::default();
 		let (stack, stack_refresh) = stack_from_js(&host_config, platform.clone()).await?;
 		let host_config = pairing_host_config_from_js(&host_config, stack)?;
-		let runtime = HostRuntime::<PairingHost>::with_platforms(
+		let runtime = Arc::new(HostRuntime::<PairingHost>::with_platforms(
 			platform.clone(),
 			host_config,
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
-		);
-		platform.install_on(&runtime, &callbacks)?;
+		));
+		platform.install_on(&runtime);
+		worker_callbacks.install(&runtime);
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
@@ -1030,8 +1020,8 @@ impl WasmPairingHostRuntime {
 	}
 
 	/// The stack the runtime runs: `{ descriptor, generation, stale, expired,
-	/// restartRequired, lastRefresh? }`, the value the `stackChanged`
-	/// callback receives. `undefined` for a test stack.
+	/// restartRequired, lastRefresh?, mismatches }`, the value the
+	/// `stackChanged` callback receives. `undefined` for a test stack.
 	#[wasm_bindgen(js_name = stackStatus)]
 	pub fn stack_status(&self) -> JsValue {
 		stack_status_to_js(self.stack_refresh.as_ref())
@@ -1055,7 +1045,7 @@ impl WasmPairingHostRuntime {
 		product: JsValue,
 		core_callbacks: JsValue,
 	) -> Result<WasmProductRuntime, JsValue> {
-		let product = product_context_from_js(&product)?;
+		let product = product_context_from_js(&product, self.runtime.stack())?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let debug_emit = get_optional_function(&core_callbacks, "debugEmit")?;
 		let channel_id = product.product_id.to_string();
@@ -1067,7 +1057,7 @@ impl WasmPairingHostRuntime {
 				Arc::new(WasmDebugSink { emit: SendWrapper::new(debug_emit) }),
 			);
 		}
-		Ok(WasmProductRuntime::from_parts(runtime, channel.dispose))
+		Ok(WasmProductRuntime::from_parts(runtime, channel.dispose, CoreOwner::Host))
 	}
 
 	/// Disconnect the shared account-authority session.
@@ -1105,7 +1095,9 @@ impl WasmPairingHostRuntime {
 
 	/// Resolve a product's hard-subtree public key from the cache, the
 	/// persisted slot, or the Account Holder. `timeoutMs` bounds that wait and
-	/// exceeding it rejects. `undefined` when no session is active.
+	/// exceeding it rejects. `undefined` when no session is active, answered
+	/// before any other check. Rejects for a product the stack does not serve,
+	/// whatever subtree was kept for it.
 	#[wasm_bindgen(js_name = productSubtreePublicKey)]
 	pub async fn product_subtree_public_key(
 		&self,
@@ -1138,13 +1130,6 @@ impl WasmPairingHostRuntime {
 	#[wasm_bindgen(js_name = notifySessionStoreChanged)]
 	pub fn notify_session_store_changed(&self) {
 		self.runtime.notify_session_store_changed();
-	}
-
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
 	}
 
 	/// Read a permission authorization status for a product.
@@ -1200,45 +1185,64 @@ impl WasmPairingHostRuntime {
 		self.runtime.reset_session_state().await;
 	}
 
-	/// Take one reference on the product's worker for a modality holder. The
-	/// first one reports `"Start"` to the host's `requestWorkerTransition`
-	/// callback. Pair every call with one `releaseWorker`. An id that is not a
-	/// product id is logged and dropped.
-	#[wasm_bindgen(js_name = acquireWorker)]
-	pub fn acquire_worker(&self, raw_product_id: String) {
-		acquire_worker(&self.runtime, &raw_product_id);
+	/// The id this host's stack serves the product `name` names under.
+	///
+	/// `name` is a product name as a person or a configuration writes it. It
+	/// is normalized, and on a stack whose TLD is not `dot` a name under `dot`
+	/// comes back under the stack's TLD. The host passes the answer wherever
+	/// the runtime takes a product id, so the two never hold different ids
+	/// for one product. Throws for a name the stack does not serve.
+	#[wasm_bindgen(js_name = parseProductId)]
+	pub fn parse_product_id(&self, name: &str) -> Result<String, JsValue> {
+		served_product_id(self.runtime.stack(), name)
 	}
 
-	/// Report that the product's worker stopped running without being asked
-	/// to. While references remain, `"Start"` is reported again to the
-	/// host's `requestWorkerTransition` callback. An id that is not a product
-	/// id is logged and dropped.
-	#[wasm_bindgen(js_name = workerExited)]
-	pub fn worker_exited(&self, product_id: String) {
-		worker_exited(&self.runtime, &product_id);
+	/// Claim one reference until the returned handle is freed.
+	///
+	/// An invalid product id, one the stack does not serve, or a claim after
+	/// the host shut its workers down is logged and returns no handle.
+	#[wasm_bindgen(js_name = claimWorker)]
+	pub fn claim_worker(&self, raw_product_id: String) -> Option<crate::WorkerHold> {
+		claim_worker(&self.runtime, &raw_product_id)
 	}
 
-	/// Release one reference. The last one reports `"Stop"`, after which the
-	/// host may stop the worker; releasing with none held is a no-op, and so
-	/// is an id that is not a product id.
-	#[wasm_bindgen(js_name = releaseWorker)]
-	pub fn release_worker(&self, raw_product_id: String) {
-		release_worker(&self.runtime, &raw_product_id);
+	/// Replace this product's worker while its claims remain held.
+	#[wasm_bindgen(js_name = reloadWorker)]
+	pub fn reload_worker(&self, product: &str) -> Result<(), JsValue> {
+		self.runtime.workers().reload(&product_id_from_js(product)?);
+		Ok(())
+	}
+
+	/// Observe the shared manager's current state and subsequent changes.
+	#[wasm_bindgen(js_name = observeWorker)]
+	pub fn observe_worker(
+		&self,
+		product: &str,
+		listener: Function,
+	) -> Result<WasmWorkerObservation, JsValue> {
+		workers::observe(self.runtime.workers(), product, listener)
+	}
+
+	/// Whether the host grants `productId` every `RemotePermission` without
+	/// prompting, under an id this host's stack serves: a privileged product,
+	/// or a funding provider the host lists, while it lists it.
+	///
+	/// Trusted products bypass recorded remote permissions and their prompts.
+	/// Hosts mediating product network access can use this check before
+	/// storage. An id that does not normalize is never trusted.
+	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
+	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
+		has_trusted_remote_permissions(&self.runtime, &raw_product_id)
 	}
 }
 
-/// Whether `productId` is a first-party product the host grants every
-/// `RemotePermission` without prompting.
-///
-/// Trusted products bypass recorded permissions and permission prompts. Device
-/// permissions still need the OS grant. Hosts mediating product network access
-/// can use this check before storage.
-///
-/// Normalizes before matching, and answers `false` for an id that does not
+/// Whether `runtime` gives the product `raw_product_id` names every
+/// `RemotePermission` without a prompt, and `false` for an id that does not
 /// normalize, so an unknown spelling is never read as trusted.
-#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
-pub fn has_trusted_remote_permissions_for_wasm(raw_product_id: String) -> bool {
-	crate::platform::ProductId::normalizes_to_trusted_remote_permissions(&raw_product_id)
+fn has_trusted_remote_permissions<Role>(runtime: &HostRuntime<Role>, raw_product_id: &str) -> bool {
+	raw_product_id
+		.parse::<ProductId>()
+		.is_ok_and(|product_id| runtime.has_trusted_remote_permissions(&product_id))
 }
 
 /// Strictly decode a SCALE-encoded core-storage key for host storage policy.
@@ -1264,9 +1268,16 @@ pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, J
 /// JS-callable handle to a wallet-local signing-host runtime.
 #[wasm_bindgen]
 pub struct WasmSigningHostRuntime {
-	runtime: HostRuntime<SigningHost>,
+	runtime: Arc<HostRuntime<SigningHost>>,
 	/// The refresh of the stack's descriptor, or `None` for a test stack.
 	stack_refresh: Option<StackRefresh>,
+}
+
+#[cfg(feature = "wasm-signing-host")]
+impl Drop for WasmSigningHostRuntime {
+	fn drop(&mut self) {
+		self.runtime.workers().shutdown();
+	}
 }
 
 #[cfg(feature = "wasm-signing-host")]
@@ -1290,7 +1301,8 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// The product's hard-subtree public key, derived from the active session
-	/// root, or `undefined` while no session is active.
+	/// root, or `undefined` while no session is active, answered before any
+	/// other check. Throws for a product the stack does not serve.
 	///
 	/// Paired with `deriveProductAccountPublicKey` and `productAccountAddress`
 	/// this gives a host the product's address without asking the product.
@@ -1341,17 +1353,19 @@ impl WasmSigningHostRuntime {
 		crate::logging::init();
 		require_host_config(&host_config)?;
 		let platform = WasmPlatform::from_callbacks(&callbacks)?;
+		let worker_callbacks = workers::WorkerCallbacks::from_js(&callbacks)?;
 		let spawner = Spawner::default();
 		let (stack, stack_refresh) = stack_from_js(&host_config, platform.clone()).await?;
 		let host_config = signing_host_config_from_js(&host_config, stack)?;
-		let runtime = HostRuntime::<SigningHost>::with_platforms(
+		let runtime = Arc::new(HostRuntime::<SigningHost>::with_platforms(
 			platform.clone(),
 			host_config,
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
-		);
-		platform.install_on(&runtime, &callbacks)?;
+		));
+		platform.install_on(&runtime);
+		worker_callbacks.install(&runtime);
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
@@ -1360,8 +1374,8 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// The stack the runtime runs: `{ descriptor, generation, stale, expired,
-	/// restartRequired, lastRefresh? }`, the value the `stackChanged`
-	/// callback receives. `undefined` for a test stack.
+	/// restartRequired, lastRefresh?, mismatches }`, the value the
+	/// `stackChanged` callback receives. `undefined` for a test stack.
 	#[wasm_bindgen(js_name = stackStatus)]
 	pub fn stack_status(&self) -> JsValue {
 		stack_status_to_js(self.stack_refresh.as_ref())
@@ -1385,11 +1399,11 @@ impl WasmSigningHostRuntime {
 		product: JsValue,
 		core_callbacks: JsValue,
 	) -> Result<WasmProductRuntime, JsValue> {
-		let product = product_context_from_js(&product)?;
+		let product = product_context_from_js(&product, self.runtime.stack())?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
 		let runtime = self.runtime.product_runtime(product, sink);
-		Ok(WasmProductRuntime::from_parts(runtime, channel.dispose))
+		Ok(WasmProductRuntime::from_parts(runtime, channel.dispose, CoreOwner::Host))
 	}
 
 	/// Disconnect the active wallet-local session.
@@ -1401,7 +1415,7 @@ impl WasmSigningHostRuntime {
 	/// Activate a wallet-local session from raw BIP-39 entropy.
 	#[wasm_bindgen(js_name = activateLocalSession)]
 	pub async fn activate_local_session(&self, secret: Vec<u8>) -> Result<(), JsValue> {
-		self.runtime.activate_local_session(secret).await?;
+		self.runtime.activate_local_session(RootEntropy::new(secret)).await?;
 		Ok(())
 	}
 
@@ -1412,15 +1426,10 @@ impl WasmSigningHostRuntime {
 		secret: Vec<u8>,
 		lite_username: Option<String>,
 	) -> Result<(), JsValue> {
-		self.runtime.activate_local_session_with_identity(secret, lite_username).await?;
+		self.runtime
+			.activate_local_session_with_identity(RootEntropy::new(secret), lite_username)
+			.await?;
 		Ok(())
-	}
-
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
 	}
 
 	/// Revoke one product's grants from the current local activation and
@@ -1470,30 +1479,54 @@ impl WasmSigningHostRuntime {
 		set_permission_authorization_status(&self.runtime, &raw_product_id, &payload, &status).await
 	}
 
-	/// Take one reference on the product's worker for a modality holder. The
-	/// first one reports `"Start"` to the host's `requestWorkerTransition`
-	/// callback. Pair every call with one `releaseWorker`. An id that is not a
-	/// product id is logged and dropped.
-	#[wasm_bindgen(js_name = acquireWorker)]
-	pub fn acquire_worker(&self, raw_product_id: String) {
-		acquire_worker(&self.runtime, &raw_product_id);
+	/// The id this host's stack serves the product `name` names under.
+	///
+	/// `name` is a product name as a person or a configuration writes it. It
+	/// is normalized, and on a stack whose TLD is not `dot` a name under `dot`
+	/// comes back under the stack's TLD. The host passes the answer wherever
+	/// the runtime takes a product id, so the two never hold different ids
+	/// for one product. Throws for a name the stack does not serve.
+	#[wasm_bindgen(js_name = parseProductId)]
+	pub fn parse_product_id(&self, name: &str) -> Result<String, JsValue> {
+		served_product_id(self.runtime.stack(), name)
 	}
 
-	/// Report that the product's worker stopped running without being asked
-	/// to. While references remain, `"Start"` is reported again to the
-	/// host's `requestWorkerTransition` callback. An id that is not a product
-	/// id is logged and dropped.
-	#[wasm_bindgen(js_name = workerExited)]
-	pub fn worker_exited(&self, product_id: String) {
-		worker_exited(&self.runtime, &product_id);
+	/// Claim one reference until the returned handle is freed.
+	///
+	/// An invalid product id, one the stack does not serve, or a claim after
+	/// the host shut its workers down is logged and returns no handle.
+	#[wasm_bindgen(js_name = claimWorker)]
+	pub fn claim_worker(&self, raw_product_id: String) -> Option<crate::WorkerHold> {
+		claim_worker(&self.runtime, &raw_product_id)
 	}
 
-	/// Release one reference. The last one reports `"Stop"`, after which the
-	/// host may stop the worker; releasing with none held is a no-op, and so
-	/// is an id that is not a product id.
-	#[wasm_bindgen(js_name = releaseWorker)]
-	pub fn release_worker(&self, raw_product_id: String) {
-		release_worker(&self.runtime, &raw_product_id);
+	/// Replace this product's worker while its claims remain held.
+	#[wasm_bindgen(js_name = reloadWorker)]
+	pub fn reload_worker(&self, product: &str) -> Result<(), JsValue> {
+		self.runtime.workers().reload(&product_id_from_js(product)?);
+		Ok(())
+	}
+
+	/// Observe the shared manager's current state and subsequent changes.
+	#[wasm_bindgen(js_name = observeWorker)]
+	pub fn observe_worker(
+		&self,
+		product: &str,
+		listener: Function,
+	) -> Result<WasmWorkerObservation, JsValue> {
+		workers::observe(self.runtime.workers(), product, listener)
+	}
+
+	/// Whether the host grants `productId` every `RemotePermission` without
+	/// prompting, under an id this host's stack serves: a privileged product,
+	/// or a funding provider the host lists, while it lists it.
+	///
+	/// Trusted products bypass recorded remote permissions and their prompts.
+	/// Hosts mediating product network access can use this check before
+	/// storage. An id that does not normalize is never trusted.
+	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
+	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
+		has_trusted_remote_permissions(&self.runtime, &raw_product_id)
 	}
 }
 
@@ -1507,12 +1540,11 @@ pub fn derive_product_subtree_public_key(
 	root_entropy: Vec<u8>,
 	raw_product_id: String,
 ) -> Result<Vec<u8>, JsValue> {
-	let root = crate::host_logic::product_account::derive_root_keypair_from_entropy(&root_entropy)
-		.map_err(|err| JsValue::from_str(&err.to_string()))?;
 	let product_id = raw_product_id
 		.parse::<crate::platform::ProductId>()
 		.map_err(|err| JsValue::from_str(&err.to_string()))?;
-	crate::host_logic::product_account::derive_product_subtree_keypair(&root, &product_id)
+	RootEntropy::new(root_entropy)
+		.derive_product_subtree_keypair(&product_id)
 		.map(|keypair| keypair.public.to_bytes().to_vec())
 		.map_err(|err| JsValue::from_str(&err.to_string()))
 }
@@ -1549,16 +1581,50 @@ pub fn product_account_address(public_key: Vec<u8>) -> Result<String, JsValue> {
 	Ok(crate::host_logic::product_account::product_public_key_to_address(public_key))
 }
 
-/// The key the host stores `product_id`'s storage entry `key` under.
+/// The key the host stores `product_id`'s storage entry `key` under while
+/// the wallet whose root entropy is `root_entropy` is signed in, or while
+/// nobody is when it is `undefined`.
 ///
 /// Pure, so a test host can seed an entry where the core will read it without
-/// rebuilding the core's namespacing or its product id normalization.
+/// rebuilding the core's namespacing, its product id normalization or the
+/// wallet's root key. The entropy is the same bytes `activateLocalSession`
+/// takes.
 #[wasm_bindgen(js_name = productStorageKey)]
-pub fn product_storage_key(product_id: String, key: String) -> Result<String, JsValue> {
+pub fn product_storage_key(
+	product_id: String,
+	key: String,
+	root_entropy: Option<Vec<u8>>,
+) -> Result<String, JsValue> {
 	let product_id = product_id
 		.parse::<ProductId>()
 		.map_err(|err| JsValue::from_str(&err.to_string()))?;
-	Ok(crate::platform::ProductStorageKey::new(product_id, key).encode())
+	let scope = match root_entropy {
+		Some(entropy) => ProductStorageScope::Account(
+			RootEntropy::new(entropy)
+				.derive_root_keypair()
+				.map_err(|err| JsValue::from_str(&err.to_string()))?
+				.public
+				.to_bytes(),
+		),
+		None => ProductStorageScope::Anonymous,
+	};
+	Ok(ProductStorageKey::new(product_id, scope, key).encode())
+}
+
+/// The id `testStack` serves the product `productId` names under.
+///
+/// For test hosts: a harness that seeds what the core will read, or works out
+/// an address before a host runs, names the product to something other than a
+/// runtime, so it has to read the name as the core will. On a test stack
+/// whose TLD is not `dot`, `tx-demo.dot` is `tx-demo.<tld>`. Throws for a
+/// stack the core would refuse and for a product the stack does not serve.
+#[cfg(feature = "test-host")]
+#[wasm_bindgen(js_name = testStackServedProductId)]
+pub fn test_stack_served_product_id(
+	test_stack: JsValue,
+	product_id: &str,
+) -> Result<String, JsValue> {
+	stack::test_stack_served_id(&test_stack, product_id)
 }
 
 /// The ring-VRF member for `entropy`, derived through the module this core
@@ -1592,13 +1658,12 @@ pub struct WasmProductRuntime {
 }
 
 impl WasmProductRuntime {
-	fn from_parts(core: ProductRuntime, dispose_fn: Function) -> Self {
+	fn from_parts(core: ProductRuntime, dispose_fn: Function, owner: CoreOwner) -> Self {
 		Self {
 			inner: Rc::new(WasmCoreInner {
+				owner,
 				core,
-				dispose_fn: SendWrapper::new(dispose_fn),
-				disposed: Cell::new(false),
-				disposing: Cell::new(false),
+				dispose_fn: RefCell::new(Some(SendWrapper::new(dispose_fn))),
 			}),
 		}
 	}
@@ -1626,29 +1691,25 @@ impl WasmProductRuntime {
 		crate::logging::init();
 		require_host_config(&runtime_config)?;
 		let platform = WasmPlatform::from_callbacks(&callbacks)?;
+		let worker_callbacks = workers::WorkerCallbacks::from_js(&callbacks)?;
 		let channel = CoreChannel::from_js(&callbacks)?;
 		let frame_sink =
 			Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
 		let spawner = Spawner::default();
 		let (stack, _no_refresh) = stack_from_js(&runtime_config, platform.clone()).await?;
 		let (host_config, product) = runtime_config_from_js(&runtime_config, stack)?;
-		let pairing = HostRuntime::<PairingHost>::with_platforms(
+		let pairing = Arc::new(HostRuntime::<PairingHost>::with_platforms(
 			platform.clone(),
 			host_config,
 			spawner,
 			platform.chat(),
 			platform.contacts(),
-		);
-		platform.install_on(&pairing, &callbacks)?;
+		));
+		platform.install_on(&pairing);
+		worker_callbacks.install(&pairing);
 		let core = pairing.product_runtime(product, frame_sink);
-		Ok(Self::from_parts(core, channel.dispose))
-	}
-
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution asks the host.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.inner.core.notify_contacts_changed();
+		let host = WasmPairingHostRuntime { runtime: pairing, stack_refresh: None };
+		Ok(Self::from_parts(core, channel.dispose, CoreOwner::Standalone(host)))
 	}
 
 	/// Push a SCALE-encoded protocol frame into the dispatcher. Responses
@@ -1720,20 +1781,12 @@ impl WasmProductRuntime {
 	/// Tear down the bridge. Invokes the JS-side `dispose` callback so the
 	/// host can drop its end of the wiring.
 	pub fn dispose(&self) -> Result<(), JsValue> {
-		if self.inner.disposed.get() {
-			return Ok(());
+		if let CoreOwner::Worker(execution) = &self.inner.owner &&
+			let Some(execution) = execution.upgrade()
+		{
+			crate::runtime::worker_manager::report_transport_closed(&execution);
 		}
-		if self.inner.disposing.replace(true) {
-			return Ok(());
-		}
-
-		self.inner.core.dispose();
-
-		let result = self.inner.dispose_fn.call0(&JsValue::NULL).map(|_| ());
-
-		self.inner.disposed.set(true);
-		self.inner.disposing.set(false);
-		result
+		self.inner.close()
 	}
 
 	/// Core-owned logout/disconnect. Best-effort notifies the SSO peer when
@@ -1744,100 +1797,19 @@ impl WasmProductRuntime {
 		self.inner.core.disconnect_session().await;
 		Ok(())
 	}
-
-	/// Start the host-initiated render subscription for one body. `request` is
-	/// a SCALE-encoded `ProductRendererRenderRequest`. `onUpdate` receives each
-	/// replacement tree as a SCALE-encoded `RendererNode`. Exactly one terminal
-	/// follows: `onComplete` when the stream ended with the last tree standing,
-	/// or `onError` when the product could not serve the render and the last
-	/// tree is partial. Rejects when this connection may not render.
-	#[wasm_bindgen(js_name = render)]
-	pub fn render(
-		&self,
-		request: Vec<u8>,
-		on_update: Function,
-		on_complete: Function,
-		on_error: Function,
-	) -> Result<WasmRendererSubscription, JsValue> {
-		let request = truapi::latest::ProductRendererRenderRequest::decode(&mut request.as_slice())
-			.map_err(|err| JsValue::from_str(&format!("render request did not decode: {err}")))?;
-		let mut stream = self
-			.inner
-			.core
-			.control()
-			.render(request)
-			.map_err(|err| JsValue::from_str(&err.to_string()))?;
-		let on_update = SendWrapper::new(on_update);
-		let on_complete = SendWrapper::new(on_complete);
-		let on_error = SendWrapper::new(on_error);
-		let (abort, registration) = AbortHandle::new_pair();
-		wasm_bindgen_futures::spawn_local(async move {
-			let _ = Abortable::new(
-				async move {
-					while let Some(item) = stream.next().await {
-						match item {
-							Ok(node) => {
-								let bytes = Uint8Array::from(node.encode().as_slice());
-								let _ = on_update.call1(&JsValue::NULL, &bytes);
-							},
-							Err(error) => {
-								let reason = crate::interrupt::interrupt_reason(error);
-								let _ = on_error.call1(&JsValue::NULL, &JsValue::from_str(&reason));
-								return;
-							},
-						}
-					}
-					let _ = on_complete.call0(&JsValue::NULL);
-				},
-				registration,
-			)
-			.await;
-		});
-		Ok(WasmRendererSubscription { abort: Some(abort) })
-	}
-
-	/// Publish one host-authored Chat action into this connection's action
-	/// stream, buffered until the product subscribes. Takes a SCALE-encoded
-	/// `HostChatActionSubscribeItem`.
-	#[wasm_bindgen(js_name = publishChatAction)]
-	pub fn publish_chat_action(&self, action: Vec<u8>) -> Result<(), JsValue> {
-		let action = v01::HostChatActionSubscribeItem::decode(&mut action.as_slice())
-			.map_err(|err| JsValue::from_str(&format!("chat action did not decode: {err}")))?;
-		self.inner
-			.core
-			.control()
-			.publish_chat_action(action)
-			.map_err(|err| JsValue::from_str(&err.to_string()))
-	}
-
-	/// Publish one action triggered inside a product-rendered body, buffered
-	/// until the product subscribes. Takes a SCALE-encoded
-	/// `HostRendererActionSubscribeItem`.
-	#[wasm_bindgen(js_name = publishRendererAction)]
-	pub fn publish_renderer_action(&self, item: Vec<u8>) -> Result<(), JsValue> {
-		let item = truapi::latest::HostRendererActionSubscribeItem::decode(&mut item.as_slice())
-			.map_err(|err| JsValue::from_str(&format!("renderer action did not decode: {err}")))?;
-		self.inner
-			.core
-			.control()
-			.publish_renderer_action(item)
-			.map_err(|err| JsValue::from_str(&err.to_string()))
-	}
 }
 
-/// Cancellable observation of one render instance. Dropping the handle on the
-/// JS side does not stop the stream; call `cancel`.
+/// Cancellable observation of one render instance. Delivery stops when `cancel`
+/// is called or the handle is freed.
 #[wasm_bindgen]
 pub struct WasmRendererSubscription {
-	abort: Option<AbortHandle>,
+	task: Option<crate::BackgroundTask>,
 }
 
 #[wasm_bindgen]
 impl WasmRendererSubscription {
 	/// Stop delivering renderer updates. Idempotent.
 	pub fn cancel(&mut self) {
-		if let Some(abort) = self.abort.take() {
-			abort.abort();
-		}
+		self.task.take();
 	}
 }

@@ -1,10 +1,13 @@
 //! The recovery pass: one evaluation of every live transaction no submission
 //! watch owns.
 
+use core::{pin::pin, time::Duration};
 use std::{
 	collections::{BTreeSet, HashMap},
 	sync::Arc,
 };
+
+use futures::future::{Either, select};
 
 use itertools::Itertools;
 use subxt::utils::H256;
@@ -23,6 +26,10 @@ use crate::{
 	store::DbError,
 };
 
+/// How long a pass waits for a chain's heads before it skips that chain, so
+/// one unresponsive node doesn't stop the passes of the other chains.
+pub const HEADS_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Why a domain was left undecided for a pass.
 #[derive(Debug, thiserror::Error)]
 enum DecideError {
@@ -39,10 +46,12 @@ struct LiveDomain<'a> {
 }
 
 impl DurableTxEngine {
-	/// Decides what it can of every live transaction. At most one pass runs
-	/// at a time; a call made while one runs returns at once. The ladder runs
-	/// outside any write, and each verdict is a compare-and-set against the
-	/// status it was derived from.
+	/// Decides what it can of every live transaction, then fails every
+	/// unfinished transaction whose dependency marked
+	/// [`Cascade`](crate::durable::OnDependencyFailure::Cascade) failed. At
+	/// most one pass runs at a time; a call made while one runs returns at
+	/// once. The ladder runs outside any write, and each verdict is a
+	/// compare-and-set against the status it was derived from.
 	pub async fn run_pass(&self) {
 		let Some(_running) = self.pass_lock.try_lock() else {
 			return;
@@ -56,6 +65,22 @@ impl DurableTxEngine {
 			.into_iter()
 			.map(|(genesis, domains)| self.decide_chain(genesis, domains));
 		futures::future::join_all(chains).await;
+		self.abandon_cascaded_dependents().await;
+	}
+
+	/// Fails every unfinished row whose `Cascade` dependency failed, and the
+	/// rows that cascade from those. Passes run on every head, so it reads
+	/// first and writes only when there is something to fail.
+	async fn abandon_cascaded_dependents(&self) {
+		match self.db.read(dao::cascading_failures).await {
+			Ok(found) if found.is_empty() => return,
+			Ok(_) => {},
+			Err(error) => return warn!(%error, "durable cascade could not read the ledger"),
+		}
+		match self.db.write(dao::abandon_cascading).await {
+			Ok(applied) => applied.iter().for_each(log_cascaded_failure),
+			Err(error) => warn!(%error, "durable cascade could not be written"),
+		}
 	}
 
 	/// Groups `domains` by the chain they live on, so each chain's heads
@@ -79,12 +104,19 @@ impl DurableTxEngine {
 		Some((chain, LiveDomain { domain, oracle }))
 	}
 
-	/// Pins the chain with `genesis` and decides each of its domains.
+	/// Pins the chain with `genesis` and decides each of its domains. A
+	/// chain whose heads don't arrive within [`HEADS_READ_TIMEOUT`] is
+	/// skipped for this pass.
 	async fn decide_chain(&self, genesis: H256, domains: Vec<LiveDomain<'_>>) {
-		let view = match PinnedChain::pin(&*self.heads, &*self.blocks, genesis).await {
-			Ok(view) => view,
-			Err(error) => {
+		let deadline = self.timer.sleep(HEADS_READ_TIMEOUT);
+		let heads_view = pin!(PinnedChain::pin(&*self.heads, &*self.blocks, genesis));
+		let view = match select(heads_view, deadline).await {
+			Either::Left((Ok(view), _)) => view,
+			Either::Left((Err(error), _)) => {
 				return warn!(?genesis, %error, "durable recovery pass could not read heads");
+			},
+			Either::Right(_) => {
+				return warn!(?genesis, "durable recovery pass skips a chain whose heads time out");
 			},
 		};
 		for LiveDomain { domain, oracle } in domains {
@@ -138,8 +170,7 @@ impl DurableTxEngine {
 
 	/// The domain's transactions that await a verdict and no watch owns.
 	async fn decidable(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
-		let domain = domain.clone();
-		let entries = self.db.read(move |conn| dao::undecided_entries(conn, &domain)).await?;
+		let entries = self.read_undecided(domain).await?;
 		Ok(entries.into_iter().filter(|entry| !self.ownership.is_owned(entry.id)).collect())
 	}
 
@@ -203,5 +234,12 @@ impl DurableTxEngine {
 	}
 }
 
+fn log_cascaded_failure(failure: &dao::CascadingFailure) {
+	warn!(
+		id = failure.dependent.0,
+		dependency = failure.dependency.0,
+		"durable transaction abandoned: a dependency it cascades from failed"
+	);
+}
 #[cfg(test)]
 mod tests;

@@ -56,7 +56,7 @@ class EncryptedTrUAPIStorageTest {
     /** The core addresses a granted foreign read with the owner's key. */
     @Test
     fun `a foreign read reaches the owner's storage`() = runTest {
-        val key = "truapi:product-storage:v1:13:counter.paseo:count"
+        val key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
         EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow()).write(key, byteArrayOf(7))
 
         assertArrayEquals(byteArrayOf(7), EncryptedHostStorage(prefs, ProductId.parse("oracle.paseo").getOrThrow()).read(key))
@@ -65,7 +65,7 @@ class EncryptedTrUAPIStorageTest {
     /** Only reads follow the owner in the key, so another product's store can never be written or cleared. */
     @Test
     fun `writes and clears stay in the caller's namespace`() = runTest {
-        val key = "truapi:product-storage:v1:13:counter.paseo:count"
+        val key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
         val owner = EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow())
         val other = EncryptedHostStorage(prefs, ProductId.parse("oracle.paseo").getOrThrow())
         owner.write(key, byteArrayOf(1))
@@ -78,24 +78,25 @@ class EncryptedTrUAPIStorageTest {
 
     @Test
     fun `own keys keep their physical key`() = runTest {
-        val key = "truapi:product-storage:v1:13:counter.paseo:count"
+        val key = "truapi:product-storage:v2:13:counter.paseo:anonymous:count"
         EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow()).write(key, byteArrayOf(1))
 
         assertNotNull(prefs.getDecryptedString("truapi/product/counter.paseo/$key"))
     }
 
+    /**
+     * The core lists a product's unscoped keys to move or clear their values, so a listing holds only the
+     * caller's own keys.
+     */
     @Test
-    fun `the owner is read from the core key format`() {
-        assertEquals(ProductId.parse("counter.paseo").getOrThrow(), productStorageKeyOwner("truapi:product-storage:v1:13:counter.paseo:a:b"))
-        listOf(
-            "truapi:product-storage:v1:7:caf\u00e9.p:k",
-            "truapi:product-storage:v1:13:counter.paseo",
-            "truapi:product-storage:v1:12:counter.paseo:k",
-            "truapi:product-storage:v1:99:counter.paseo:k",
-            "truapi:product-storage:v1:x:counter.paseo:k",
-            "truapi:product-storage:v1:4:caf\u00e9.p:k",
-            "k",
-        ).forEach { assertNull(it, productStorageKeyOwner(it)) }
+    fun `keys list only the caller's keys under the prefix`() = runTest {
+        val prefix = "truapi:product-storage:v1:13:counter.paseo:"
+        val storage = EncryptedHostStorage(prefs, ProductId.parse("counter.paseo").getOrThrow())
+        storage.write("${prefix}count", byteArrayOf(1))
+        storage.write("truapi:product-storage:v2:13:counter.paseo:anonymous:count", byteArrayOf(2))
+        EncryptedHostStorage(prefs, ProductId.parse("oracle.paseo").getOrThrow()).write("${prefix}total", byteArrayOf(3))
+
+        assertEquals(listOf("${prefix}count"), storage.keys(prefix))
     }
 
     @Test
@@ -181,6 +182,8 @@ private class FakeEncryptedPreferences(
     override fun getDecryptedString(field: String): String? = values[field]
 
     override fun hasKey(field: String): Boolean = values.containsKey(field)
+
+    override fun keysStartingWith(prefix: String): List<String> = values.keys.filter { it.startsWith(prefix) }
 
     override fun removeKey(field: String) {
         values.remove(field)

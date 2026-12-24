@@ -71,5 +71,3 @@ fun BandersnatchEntropy.sign(
 fun BandersnatchEntropy.aliasInContext(context: BandersnatchContext): BandersnatchAlias {
     return BandersnatchAlias(BandersnatchCrypto.alias_in_context(value, context.value))
 }
-
-data class ContextualAlias(val context: BandersnatchContext, val alias: BandersnatchAlias)

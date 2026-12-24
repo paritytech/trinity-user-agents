@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessRepor
 import io.paritytech.polkadotapp.common.utils.progressStallReport.markRegion
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
+import io.paritytech.polkadotapp.feature_chats_api.domain.PeerLeftChatRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_coinage_api.domain.debug.CoinageDebugSettings
@@ -24,12 +25,14 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.Exte
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentPlanner
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.awaitTransferOutcome
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoinsClaimWindow
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.TransferMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.deriveKeypair
 import io.paritytech.polkadotapp.feature_coinage_api.domain.submitter.CoinsSubmitter
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentState
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatus
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatusUseCase
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PaymentAuthenticationUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PrepareCoinageTransferUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PreparedTransferMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
@@ -37,12 +40,8 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.prepareMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.prepareScheduledMemo
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
-import io.paritytech.polkadotapp.feature_transactions.api.data.origins.FreeTransactionOrigins
-import io.paritytech.polkadotapp.feature_transactions.api.domain.model.Fee
 import io.paritytech.polkadotapp.feature_transfers_api.data.repository.SendRecipientRepository
-import io.paritytech.polkadotapp.feature_transfers_api.data.type.TokenTransfersTypeRegistry
 import io.paritytech.polkadotapp.feature_transfers_api.domain.model.SendRecipient
-import io.paritytech.polkadotapp.feature_transfers_api.domain.model.TransferArguments
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.AvailableToSendAmount
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.SendPlan
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.TransferMethod
@@ -50,6 +49,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.transformWhile
@@ -60,9 +60,9 @@ import java.math.BigDecimal
 import java.util.UUID
 import java.util.concurrent.TimeoutException
 import javax.inject.Inject
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import io.paritytech.polkadotapp.common.R as RCommon
+import kotlinx.coroutines.flow.flowOf as flowOfValue
 
 interface SendEnterAmountInteractor {
     val sendValidation: Validation<SendValidationPayload>
@@ -71,7 +71,7 @@ interface SendEnterAmountInteractor {
 
     suspend fun asset(): Chain.Asset
 
-    suspend fun estimateFee(recipient: AccountId, value: BigDecimal): Result<Fee>
+    suspend fun authenticateIfRequired(value: BigDecimal): Result<Unit>
 
     /**
      * Reports its progress into [diagnostics]; callers with no UI attached pass
@@ -83,14 +83,15 @@ interface SendEnterAmountInteractor {
     suspend fun plan(value: BigDecimal, transferMethod: TransferMethod): SendPlan?
 
     fun observeDebugWidgetsEnabled(): Flow<Boolean>
+
+    fun observeRecipientLeftChat(transferMethod: TransferMethod): Flow<Boolean>
 }
 
 class RealSendEnterAmountInteractor @Inject constructor(
     @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider,
-    private val transfersTypeRegistry: TokenTransfersTypeRegistry,
     private val sendRecipientRepository: SendRecipientRepository,
-    private val freeTransactionOrigins: FreeTransactionOrigins,
     private val chatMessageSender: ChatMessageSender,
+    private val peerLeftChatRepository: PeerLeftChatRepository,
     private val prepareCoinageTransferUseCase: PrepareCoinageTransferUseCase,
     private val totalBalanceUseCase: TotalBalanceUseCase,
     private val externalPaymentService: ExternalPaymentService,
@@ -100,6 +101,7 @@ class RealSendEnterAmountInteractor @Inject constructor(
     private val coinageDebugSettings: CoinageDebugSettings,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val timeProvider: TimeProvider,
+    private val paymentAuthenticationUseCase: PaymentAuthenticationUseCase,
     override val sendValidation: SendValidation
 ) : SendEnterAmountInteractor {
     companion object {
@@ -113,10 +115,13 @@ class RealSendEnterAmountInteractor @Inject constructor(
          * How long a chat payment's transactions keep being rebuilt while their inputs are gone from the chain.
          * The same window the recipient's claim gets, so neither side gives up while the other still tries.
          */
-        private val CHAT_PAYMENT_RETRY_WINDOW = 6.hours
+        private val CHAT_PAYMENT_RETRY_WINDOW = HandedOffCoinsClaimWindow.duration
     }
 
     override suspend fun asset(): Chain.Asset = chainAssetProvider.asset()
+
+    override suspend fun authenticateIfRequired(value: BigDecimal): Result<Unit> =
+        paymentAuthenticationUseCase.authenticateIfRequired(asset().planksFromAmount(value))
 
     override fun tokenBalance(): Flow<AvailableToSendAmount> {
         return totalBalanceUseCase.subscribeTotalBalance()
@@ -131,23 +136,11 @@ class RealSendEnterAmountInteractor @Inject constructor(
             .filterResultSuccessNotNull()
     }
 
-    override suspend fun estimateFee(recipient: AccountId, value: BigDecimal): Result<Fee> {
-        val asset = asset()
-
-        return transfersTypeRegistry.typeFor(asset)
-            .calculateFee(
-                TransferArguments(
-                    recipient = recipient,
-                    amount = value.planksFromAmount(asset.precision),
-                    origin = freeTransactionOrigins.freeTxFromWalletOrSigned(asset.chainId)
-                )
-            )
-    }
-
     context(diagnostics: StalenessReportCollector)
     override fun send(value: BigDecimal, transferMethod: TransferMethod): Flow<SendState> = when (transferMethod) {
         is TransferMethod.CoinsViaChat -> flowOf {
-            sendCoinage(transferMethod.recipient, value)
+            checkRecipientInChat(transferMethod.recipient)
+                .flatMap { sendCoinage(transferMethod.recipient, value) }
                 .onSuccess { rememberRecipient(transferMethod.recipient) }
                 .toTerminalState()
         }
@@ -175,6 +168,19 @@ class RealSendEnterAmountInteractor @Inject constructor(
     }
 
     override fun observeDebugWidgetsEnabled(): Flow<Boolean> = coinageDebugSettings.widgetsEnabledFlow()
+
+    override fun observeRecipientLeftChat(transferMethod: TransferMethod): Flow<Boolean> = when (transferMethod) {
+        is TransferMethod.CoinsViaChat -> peerLeftChatRepository.subscribeIsPeerLeft(transferMethod.recipient)
+
+        is TransferMethod.UnloadIntoExternal,
+        is TransferMethod.CoinsViaSubmitter -> flowOfValue(false)
+    }
+
+    private suspend fun checkRecipientInChat(recipient: AccountId): Result<Unit> {
+        val recipientLeftChat = peerLeftChatRepository.subscribeIsPeerLeft(recipient).first()
+
+        return if (recipientLeftChat) Result.failure(SendError.RecipientLeftChat) else Result.success(Unit)
+    }
 
     context(diagnostics: StalenessReportCollector)
     private suspend fun sendCoinage(recipient: AccountId, value: BigDecimal): Result<Unit> =

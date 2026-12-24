@@ -15,62 +15,47 @@ import uniffi.truapi.ProductId
 
 class RealVideoGameReminderSchedulerTest {
     private val alarms: GameReminderAlarms = mock(GameReminderAlarms::class.java)
-    private val telemetry: GameReminderTelemetry = mock(GameReminderTelemetry::class.java)
 
-    private val scheduler = RealVideoGameReminderScheduler(alarms, FakeTimeProvider { NOW }, telemetry)
+    private val scheduler = RealVideoGameReminderScheduler(alarms, FakeTimeProvider { NOW })
 
     private val game = ProductId.parse("game.dot").getOrThrow()
 
     @Test
-    fun `an exact alarm is reported as scheduled for alarm delivery`() {
+    fun `an exact alarm is set when the OS allows one`() {
         withExactAlarms(allowed = true)
 
         scheduler.scheduleProductGameStart(game, START)
 
         verify(alarms).set(game, START, exact = true)
-        verifyReported(GameReminderEvent.Scheduled(game, START, GameReminderDelivery.ALARM))
     }
 
     @Test
-    fun `without exact alarms the reminder is reported as scheduled for notification delivery`() {
+    fun `without exact alarms the reminder is set inexactly`() {
         withExactAlarms(allowed = false)
 
         scheduler.scheduleProductGameStart(game, START)
 
         verify(alarms).set(game, START, exact = false)
-        verifyReported(GameReminderEvent.Scheduled(game, START, GameReminderDelivery.NOTIFICATION))
     }
 
     @Test
-    fun `a start already past cancels the alarm and is reported as not scheduled`() {
+    fun `a start already past cancels the alarm and sets none`() {
         scheduler.scheduleProductGameStart(game, NOW)
 
         verify(alarms).cancel(game)
         verify(alarms, never()).set(any(), anyLong(), anyBoolean())
-        verifyReported(GameReminderEvent.NotScheduled(game, NOW, GameReminderSkipReason.START_IN_PAST))
     }
 
     @Test
-    fun `an alarm the OS refuses is reported as failed and still thrown`() {
+    fun `an alarm the OS refuses is thrown`() {
         withExactAlarms(allowed = true)
         doThrow(SecurityException("revoked")).`when`(alarms).set(game, START, exact = true)
 
         assertThrows(SecurityException::class.java) { scheduler.scheduleProductGameStart(game, START) }
-
-        verifyReported(GameReminderEvent.NotScheduled(game, START, GameReminderSkipReason.FAILED))
-        verifyNotReported(GameReminderEvent.Scheduled(game, START, GameReminderDelivery.ALARM))
     }
 
     private fun withExactAlarms(allowed: Boolean) {
         whenever(alarms.canRingExactly()).thenReturn(allowed)
-    }
-
-    private fun verifyReported(event: GameReminderEvent) {
-        verify(telemetry).report(event)
-    }
-
-    private fun verifyNotReported(event: GameReminderEvent) {
-        verify(telemetry, never()).report(event)
     }
 
     private companion object {

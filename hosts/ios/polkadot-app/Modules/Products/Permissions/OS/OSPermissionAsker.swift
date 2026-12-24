@@ -1,5 +1,6 @@
 import AlarmKit
 import AVFoundation
+import EventKit
 import Foundation
 import Products
 
@@ -45,7 +46,7 @@ extension OSPermissionAsker: OSPermissionAsking {
     func requestPermission(for capability: DeviceCapabilityType) async -> Bool {
         switch capability {
         case .notifications:
-            await askNotifications()
+            await requestNotificationsAuthorization()
         case .camera:
             await askCaptureDevice(.video)
         case .microphone:
@@ -68,12 +69,22 @@ extension OSPermissionAsker: OSPermissionAsking {
 }
 
 extension OSPermissionAsker: ReminderPermissionAsking {
-    func askNotifications() async -> Bool {
-        await withCheckedContinuation { continuation in
-            notificationService.requestNotificationsAuthorization { granted in
-                continuation.resume(returning: granted)
-            }
+    func alarmIsAvailable() -> Bool {
+        guard #available(iOS 26.1, *) else {
+            return false
         }
+        return true
+    }
+
+    func askNotifications() async -> Bool {
+        guard await requestNotificationsAuthorization() else {
+            return false
+        }
+        return await notificationService.notificationsCanAlertOrSound()
+    }
+
+    func askCalendar() async -> Bool {
+        await (try? EKEventStore().requestWriteOnlyAccessToEvents()) ?? false
     }
 
     func askAlarm() async -> Bool {
@@ -92,6 +103,14 @@ extension OSPermissionAsker: ReminderPermissionAsking {
 }
 
 private extension OSPermissionAsker {
+    func requestNotificationsAuthorization() async -> Bool {
+        await withCheckedContinuation { continuation in
+            notificationService.requestNotificationsAuthorization { granted in
+                continuation.resume(returning: granted)
+            }
+        }
+    }
+
     func checkNotificationStatus() async -> OSPermissionStatus {
         let notificationStatus = await notificationService.notificationAccessStatus()
         return OSPermissionStatus(notificationStatus: notificationStatus)

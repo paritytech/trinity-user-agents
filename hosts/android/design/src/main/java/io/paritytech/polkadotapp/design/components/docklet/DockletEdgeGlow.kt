@@ -12,12 +12,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -35,7 +36,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -58,23 +60,24 @@ private const val ShimmerCycleMillis = 1400
 private const val ShimmerOpacity = 0.95f
 private const val MaxAlpha = 255
 private const val PixelCenter = 0.5f
+private const val DrawWidthShare = 2f
 
 @Composable
 fun DockletEdgeGlow(
     state: DockletHideState,
-    grabZone: DockletFrame,
+    glowFrame: DockletFrame,
+    catchStrip: DockletFrame,
     masks: DockletGlowMasks,
     label: String,
+    onCatchStripBounds: (Rect?) -> Unit,
 ) {
-    var held by remember { mutableStateOf(false) }
     val fade = remember { Animatable(0f) }
     val boost = remember { Animatable(0f) }
     val scale = remember { Animatable(1f) }
     val shimmer = remember { Animatable(0f) }
     val phase = remember { Animatable(0f) }
     val hidden = state.countsAsHidden
-    val boosted = held || state.isHeld
-    val glowWidthPx = with(LocalDensity.current) { GlowWidth.toPx() }
+    val boosted = state.isHeld
 
     var fadeWidth by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(hidden) {
@@ -98,24 +101,23 @@ fun DockletEdgeGlow(
         }
     }
 
+    val currentOnCatchStripBounds by rememberUpdatedState(onCatchStripBounds)
+    DisposableEffect(hidden) {
+        if (!hidden) currentOnCatchStripBounds(null)
+        onDispose { currentOnCatchStripBounds(null) }
+    }
+
     if (composed) {
         val color = PolkadotTheme.colors.bg.surface.containerInverted
+        val drawWidth = glowFrame.width * DrawWidthShare
         Box(
             modifier = Modifier
-                .offset(grabZone.left, grabZone.top)
-                .size(grabZone.width, grabZone.height)
-                .then(
-                    if (hidden) {
-                        Modifier.systemGestureExclusion { Rect(it.size.width - glowWidthPx, 0f, it.size.width.toFloat(), it.size.height.toFloat()) }
-                    } else {
-                        Modifier
-                    },
-                )
+                .offset(glowFrame.right - drawWidth, glowFrame.top)
+                .size(drawWidth, glowFrame.height)
                 .semantics {
                     contentDescription = label
                     onClick(label) { state.restore(); true }
                 }
-                .then(rememberDockletRestoreDrag(state) { held = it })
                 .graphicsLayer {
                     alpha = glowProgress()
                     compositingStrategy = CompositingStrategy.Offscreen
@@ -152,6 +154,20 @@ fun DockletEdgeGlow(
                         }
                     }
                 },
+        )
+        Box(
+            modifier = Modifier
+                .offset(catchStrip.left, catchStrip.top)
+                .size(catchStrip.width, catchStrip.height)
+                .then(
+                    if (hidden) {
+                        Modifier
+                            .systemGestureExclusion()
+                            .onGloballyPositioned { currentOnCatchStripBounds(it.boundsInWindow()) }
+                    } else {
+                        Modifier
+                    },
+                )
         )
     }
 }

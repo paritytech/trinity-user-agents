@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.app.root.presentation.root
 
 import androidx.compose.ui.unit.Dp
 import io.paritytech.polkadotapp.common.presentation.tabs.BottomTab
+import io.paritytech.polkadotapp.feature_app_update_api.domain.model.AppUpdatePrompt
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatOverlay
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthIndicatorsModel
 import kotlinx.coroutines.flow.Flow
@@ -17,6 +18,7 @@ interface RootContract {
     val isNetworkStatusTooltipVisible: StateFlow<Boolean>
     val isPaymentsSetupNoticeVisible: StateFlow<Boolean>
     val currentTab: StateFlow<BottomTab>
+    val appUpdatePrompt: StateFlow<AppUpdatePrompt>
 
     fun onDevResetStartOverClick()
 
@@ -25,4 +27,6 @@ interface RootContract {
     fun dismissNetworkStatusTooltip()
 
     fun dismissPaymentsSetupNotice()
+
+    fun onAppUpdateLaterClick()
 }

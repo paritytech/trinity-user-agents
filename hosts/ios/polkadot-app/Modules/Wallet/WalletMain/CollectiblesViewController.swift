@@ -3,7 +3,6 @@ import PolkadotUI
 import Products
 import SnapKit
 import UIKit
-import UIKitExt
 import WebKit
 
 /// The Collectibles screen pushed over the Wallet, with the stash product filling it.
@@ -14,7 +13,7 @@ final class CollectiblesViewController: UIViewController {
     private let product: SPAViewProtocol
     private weak var origin: PocketOrigin?
 
-    private let pageView = UIView()
+    private let pageView = CollectiblesPageView()
     private let skeleton = CollectiblesSkeletonView(frame: .zero)
     private let book = CollectiblesBookView(frame: .zero)
 
@@ -27,6 +26,10 @@ final class CollectiblesViewController: UIViewController {
     private var loadTimeout: Task<Void, Never>?
     private var pageTopBelowBars: Constraint?
     private var pageTopAtScreenTop: Constraint?
+    /// The page's shrink while a back swipe scrubs it. Nil when the swipe has only a resting page to fade.
+    private var pageScrub: UIViewPropertyAnimator?
+    /// Whether a back swipe has already drawn the expanded page where it rests, so the close does not shrink it.
+    private var isPageShrunkBySwipe = false
 
     init(product: SPAViewProtocol, origin: PocketOrigin? = nil) {
         self.product = product
@@ -62,18 +65,6 @@ final class CollectiblesViewController: UIViewController {
         }
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-
-        navigationController?.setSystemBackSwipesEnabled(false)
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-
-        navigationController?.setSystemBackSwipesEnabled(true)
-    }
-
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
@@ -102,11 +93,27 @@ final class CollectiblesViewController: UIViewController {
             origin.setOpenItem(nil)
         }
     }
+
+    override func contentScrollView(for edge: NSDirectionalRectEdge) -> UIScrollView? {
+        product.controller.contentScrollView(for: edge) ?? super.contentScrollView(for: edge)
+    }
 }
 
 extension CollectiblesViewController: PocketItemScreen {
     var pocketItem: PocketItem {
         .collectibles
+    }
+
+    var statusStripTitle: String {
+        String(localized: .Products.collectibles)
+    }
+}
+
+// MARK: - NavigationBarHiding
+
+extension CollectiblesViewController: NavigationBarHiding {
+    var hidesNavigationBar: Bool {
+        true
     }
 }
 
@@ -122,6 +129,10 @@ extension CollectiblesViewController: NavigationTransitionAnimating {
         default:
             nil
         }
+    }
+
+    var allowsBackSwipe: Bool {
+        hasStartedOpening && !isBookAnimating && pendingClose == nil
     }
 }
 
@@ -154,6 +165,57 @@ extension CollectiblesViewController {
         }
         closeFromCurrentState(then: completion)
     }
+
+    /// Readies the first stage of the close for a back swipe to scrub: an expanded page shrinks to its resting
+    /// inset with the finger, and a resting page fades.
+    func beginScrub() {
+        guard pageExpanded else { return }
+
+        maskFullPage()
+        let shrink = UIViewPropertyAnimator(
+            duration: CollectiblesBookTiming.pageExpandDuration,
+            curve: .easeIn
+        ) { [self] in
+            pageView.transform = shrinkTransform()
+            shapePageAsBook()
+        }
+        pageScrub = shrink
+        shrink.pauseAnimation()
+    }
+
+    /// Draws the first stage of the close at `progress`, from 0, the page as it was, to 1.
+    func scrub(to progress: CGFloat) {
+        if let pageScrub {
+            pageScrub.fractionComplete = progress
+        } else {
+            pageView.alpha = 1 - progress
+        }
+    }
+
+    /// Runs the first stage to its end, or back to where it started, then calls `completion`.
+    func endScrub(finishing: Bool, then completion: @escaping () -> Void) {
+        guard let shrink = pageScrub else {
+            if finishing {
+                completion()
+            } else {
+                restorePageAlpha(then: completion)
+            }
+            return
+        }
+
+        let remaining = finishing ? 1 - shrink.fractionComplete : shrink.fractionComplete
+        if remaining > 0 {
+            shrink.isReversed = !finishing
+            shrink.addCompletion { [self] _ in
+                finishPageScrub(finishing: finishing, then: completion)
+            }
+            shrink.continueAnimation(withTimingParameters: nil, durationFactor: remaining)
+        } else {
+            shrink.stopAnimation(false)
+            shrink.finishAnimation(at: finishing ? .end : .start)
+            finishPageScrub(finishing: finishing, then: completion)
+        }
+    }
 }
 
 // MARK: - Private
@@ -169,7 +231,6 @@ private extension CollectiblesViewController {
         pageTopAtScreenTop?.deactivate()
         pageView.alpha = 0
         pageView.clipsToBounds = true
-        pageView.layer.cornerCurve = .continuous
 
         addChild(product.controller)
         pageView.addSubview(product.controller.view)
@@ -222,7 +283,7 @@ private extension CollectiblesViewController {
         setPageReachesScreenTop(true)
         book.isHidden = true
         pageView.transform = .identity
-        pageView.layer.cornerRadius = 0
+        pageView.removeCrop()
         pageView.alpha = 1
         skeleton.startSweep()
         coverDidOpen()
@@ -289,10 +350,11 @@ private extension CollectiblesViewController {
         ) { [self] in
             pageView.transform = .identity
             setPageReachesScreenTop(true)
-            pageView.layer.cornerRadius = 0
+            pageView.cropToFullPage()
             skeleton.alpha = 0
         }
         expand.addCompletion { [self] _ in
+            pageView.removeCrop()
             skeleton.stopSweep()
             skeleton.removeFromSuperview()
             apply(.pageExpanded)
@@ -323,35 +385,111 @@ private extension CollectiblesViewController {
         book.center = CGPoint(x: view.bounds.midX, y: view.safeAreaInsets.top + inset + size.height / 2)
     }
 
-    /// Shrinks the page to the book's inset, scaling from its top centre, so the page sits under the book.
+    /// Shrinks the page to the book's inset, scaling from its top centre, and crops it to the book's height, so the
+    /// page sits under the book at its size.
     func layoutRestingPage() {
-        let width = view.bounds.width
-        let scale = (width - 2 * CollectiblesBookTiming.pageInset) / width
-        pageView.transform = CGAffineTransform(translationX: -width / 2, y: 0)
-            .scaledBy(x: scale, y: scale)
-            .translatedBy(x: width / 2, y: CollectiblesBookTiming.pageInset)
-        pageView.layer.cornerRadius = CollectiblesBookTiming.pageCornerRadius / scale
+        pageView.transform = restingPageTransform()
+        shapePageAsBook()
     }
 
-    /// Shrinks an expanded page back to its resting inset, then calls `completion`.
+    /// Crops the page, in its own unscaled coordinates, to the book's frame once the resting scale applies.
+    func shapePageAsBook() {
+        pageView.cropToBook(bookHeight: book.bounds.height, scale: restingPageScale)
+    }
+
+    /// Puts the crop on a full-screen page without cropping anything, so a shrink can animate it to the book.
+    func maskFullPage() {
+        UIView.performWithoutAnimation { pageView.cropToFullPage() }
+    }
+
+    /// The scale that fits an expanded page inside the book's inset on each side.
+    var restingPageScale: CGFloat {
+        let width = view.bounds.width
+        return (width - 2 * CollectiblesBookTiming.pageInset) / width
+    }
+
+    /// A view's transform applies about its centre, so the page's top edge is moved to the centre, scaled, and put
+    /// back one inset lower, where the book's top sits.
+    func restingPageTransform() -> CGAffineTransform {
+        let halfHeight = (view.bounds.height - view.safeAreaInsets.top) / 2
+        return CGAffineTransform(translationX: 0, y: CollectiblesBookTiming.pageInset - halfHeight)
+            .scaledBy(x: restingPageScale, y: restingPageScale)
+            .translatedBy(x: 0, y: halfHeight)
+    }
+
+    /// The transform that draws an expanded page where it rests, without laying its content out again.
+    func shrinkTransform() -> CGAffineTransform {
+        let bounds = view.bounds
+        let top = view.safeAreaInsets.top
+        let restingFrame = CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)
+        let restingDrawn = restingFrame
+            .offsetBy(dx: -restingFrame.midX, dy: -restingFrame.midY)
+            .applying(restingPageTransform())
+            .offsetBy(dx: restingFrame.midX, dy: restingFrame.midY)
+        let scale = restingPageScale
+        return CGAffineTransform(
+            a: scale,
+            b: 0,
+            c: 0,
+            d: scale,
+            tx: restingDrawn.minX - (1 - scale) * bounds.width / 2,
+            ty: restingDrawn.minY - (1 - scale) * bounds.height / 2
+        )
+    }
+
+    /// Shrinks an expanded page back to its resting inset, unless a back swipe already drew it there, then calls
+    /// `completion`.
     func collapsePage(then completion: @escaping () -> Void) {
-        guard pageExpanded else {
+        guard pageExpanded, !isPageShrunkBySwipe else {
             completion()
             return
         }
 
         pageExpanded = false
-        let collapse = UIViewPropertyAnimator(
+        let collapse = makeCollapseAnimator()
+        collapse.addCompletion { _ in
+            completion()
+        }
+        collapse.startAnimation()
+    }
+
+    /// The shrink of an expanded page to its resting inset, which the timed close runs.
+    func makeCollapseAnimator() -> UIViewPropertyAnimator {
+        maskFullPage()
+        return UIViewPropertyAnimator(
             duration: CollectiblesBookTiming.pageExpandDuration,
             curve: .easeIn
         ) { [self] in
             setPageReachesScreenTop(false)
             layoutRestingPage()
         }
-        collapse.addCompletion { _ in
+    }
+
+    /// Brings a resting page back to full opacity after a back swipe that did not commit, then calls `completion`.
+    func restorePageAlpha(then completion: @escaping () -> Void) {
+        let restore = UIViewPropertyAnimator(
+            duration: CollectiblesBookTiming.coverDuration,
+            curve: .linear
+        ) { [self] in
+            pageView.alpha = 1
+        }
+        restore.addCompletion { _ in
             completion()
         }
-        collapse.startAnimation()
+        restore.startAnimation()
+    }
+
+    /// Clears the page's shrink once the close has ended. A finished close leaves the page shrunk for the close to
+    /// skip, and a cancelled one lets it rest at full size.
+    func finishPageScrub(finishing: Bool, then completion: @escaping () -> Void) {
+        pageScrub = nil
+        if finishing {
+            isPageShrunkBySwipe = true
+        } else {
+            pageView.transform = .identity
+            pageView.removeCrop()
+        }
+        completion()
     }
 
     func stopWatchingLoad() {

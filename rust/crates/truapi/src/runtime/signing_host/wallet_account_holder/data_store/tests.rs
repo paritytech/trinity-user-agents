@@ -1,4 +1,5 @@
 use super::*;
+use crate::host_logic::root_entropy::RootEntropy;
 
 /// The secret the apps' record cipher tests pin their vectors to.
 fn pinned_secret() -> [u8; 64] {
@@ -38,21 +39,21 @@ fn only_records_encrypted_under_the_seed_decrypt_and_each_installation_comes_bac
 	assert_eq!(decrypt_installation_records(&key, &records), HashSet::from([PINNED_INSTALLATION]));
 }
 
-/// The apps' own vectors, pinned against polkadot-js: the seed's `//datastore`
-/// account and the key its records are encrypted under. A drift would make
-/// the core read another account's list, or decrypt nothing, without any
-/// error.
+/// The seed's `//datastore` account and the key its records are encrypted
+/// under, as `DataStoreKeyParityTest` pins them in both apps. With another
+/// account or key, recovery would find no earlier installation and miss its
+/// NFTs.
 #[test]
 fn the_data_store_account_and_record_key_match_the_apps() {
 	let mnemonic = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
 	let entropy = bip39::Mnemonic::parse(mnemonic).unwrap().to_entropy();
-	let keys = WalletKeys::new(entropy, String::new());
+	let keys = WalletKeys::new(RootEntropy::new(entropy), crate::test_support::dot_test_stack());
 	let public_key: [u8; 32] =
 		bytes("0x82fde43d07766255566803c486f9427cfb7026328a3d87cddd34b362acbdb54d")
 			.try_into()
 			.unwrap();
 	let app_key = AeadKey::from_bytes(Zeroizing::new(
-		bytes("0xa217d0089ea2bc908772a8df8ab8f4aeb122eb1f41bbd26b6aff9c9386143f2a")
+		bytes("0xf7453a63782c0b1469c928ed8579a3c0dc32c9a9cc3449fe4ce85ed79b2777b6")
 			.try_into()
 			.unwrap(),
 	));

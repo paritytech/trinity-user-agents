@@ -4,6 +4,7 @@ import ChainRegistry
 import KeyDerivation
 import Products
 import SubstrateSdk
+import TrUAPIHost
 
 // Immutable references to managers that guard their own state.
 struct AllowanceManagerFacade: @unchecked Sendable {
@@ -40,13 +41,13 @@ extension AllowanceManagerFacade {
     private static func makeCleanupService(
         sssManager: any AllowanceManaging,
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+        stack: Stack = TrUAPIBundledStack.stack
     ) -> AllowanceCleanupServicing {
         let chatFilter = ChatAllowanceFilter(
             contactsStorageService: ContactsLocalStorageService(),
             signerManager: ChatSignerManager(
                 entropyManager: entropyManager,
-                tldProvider: tldProvider
+                stack: stack
             )
         )
 

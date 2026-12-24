@@ -13,6 +13,8 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.hop.transfer.TransferQu
 import io.paritytech.polkadotapp.feature_chats_impl.data.hop.transfer.enqueueDelayedTransfer
 import io.paritytech.polkadotapp.feature_chats_impl.data.hop.transfer.enqueueExpeditedTransfer
 import io.paritytech.polkadotapp.feature_chats_impl.data.hop.transfer.hopTransferForegroundInfo
+import io.paritytech.polkadotapp.feature_device_sync_api.data.worker.runWorkOnThisInstallation
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import timber.log.Timber
 import io.paritytech.polkadotapp.common.R as RCommon
 
@@ -21,11 +23,19 @@ class FileDownloadWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted parameters: WorkerParameters,
     private val transferQueueProcessor: TransferQueueProcessor,
-    private val transferQueue: FileDownloadTransferQueue
+    private val transferQueue: FileDownloadTransferQueue,
+    private val activeInstallationStateProvider: ActiveInstallationStateProvider,
 ) : CoroutineWorker(appContext, parameters) {
-    override suspend fun doWork(): Result {
-        runCancellableCatching { setForeground(getForegroundInfo()) }
-            .onFailure { Timber.d(it, "Failed to promote download worker to foreground; continuing as background work") }
+    override suspend fun doWork(): Result = activeInstallationStateProvider.runWorkOnThisInstallation {
+        // Every launch enqueues this worker; an unreadable queue counts as work so a download is never left behind.
+        val hasDueWork = runCancellableCatching { transferQueue.nextPending() != null }.getOrDefault(true)
+
+        if (hasDueWork) {
+            runCancellableCatching { setForeground(getForegroundInfo()) }
+                .onFailure {
+                    Timber.d(it, "Failed to promote download worker to foreground; continuing as background work")
+                }
+        }
 
         val processed = runCancellableCatching { transferQueueProcessor.processPending(transferQueue) }
 
@@ -33,7 +43,7 @@ class FileDownloadWorker @AssistedInject constructor(
             enqueueDelayedTransfer<FileDownloadWorker>(applicationContext, WORK_ID, soonest)
         }
 
-        return processed.toWorkerResult(retryOnFailure = true)
+        processed.toWorkerResult(retryOnFailure = true)
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo = hopTransferForegroundInfo(

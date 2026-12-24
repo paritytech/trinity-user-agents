@@ -17,16 +17,41 @@ struct CoinageBackupRecoveryServiceTests {
     private let service: CoinageBackupRecoveryService
 
     init() {
-        service = CoinageBackupRecoveryService(
-            currentInstallationStore: StubCurrentInstallationStore(current: .test),
-            installationRepository: installations,
-            configProvider: StubDataStoreConfig(),
-            dataStoreRepository: dataStore,
+        service = Self.makeService(
+            installations: installations,
+            dataStore: dataStore,
             scanner: scanner,
             assetStore: assetStore,
-            discoveryRetryDelay: .milliseconds(1),
-            logger: nil
+            discoveryRetryDelay: .milliseconds(1)
         )
+    }
+
+    @Test("stop cancels the launch pass without a verdict; the next start runs it again")
+    func stopThenStartRunsAgain() async throws {
+        // A long retry delay parks the pass at a cancellation point until stop() arrives.
+        let service = Self.makeService(
+            installations: installations,
+            dataStore: dataStore,
+            scanner: scanner,
+            assetStore: assetStore,
+            discoveryRetryDelay: .seconds(60)
+        )
+        dataStore.listed([Self.previous])
+        dataStore.failingTransiently(times: 1)
+
+        await service.start()
+        await service.stop()
+
+        #expect(scanner.scannedInstallations.isEmpty)
+        for try await progress in service.subscribeProgress() {
+            #expect(progress == .unknown)
+            break
+        }
+
+        await service.start()
+        await service.awaitLaunchPass()
+
+        #expect(scanner.scannedInstallations == [Self.previous])
     }
 
     @Test("start runs the launch pass once and ignores later calls")
@@ -116,6 +141,21 @@ struct CoinageBackupRecoveryServiceTests {
         await service.runLaunchPass()
 
         #expect(scanner.scannedInstallations.isEmpty)
+    }
+
+    @Test("a reset installation is scanned again from index 0 and finds what the first scan missed")
+    func resetInstallationIsRescanned() async throws {
+        dataStore.listed([Self.previous])
+        await service.runLaunchPass()
+        scanner.clearScanned()
+        scanner.coinsOnChain = [CoinageKeyIndex(installation: Self.previous, item: 6)]
+
+        try await installations.resetScans()
+        await service.runLaunchPass()
+
+        #expect(scanner.scannedInstallations == [Self.previous])
+        #expect(assetStore.savedCoins.map(\.derivationIndex) == [CoinageKeyIndex(installation: Self.previous, item: 6)])
+        #expect(installations.previous(Self.previous)?.awaitsUserConfirmation == true)
     }
 
     @Test("an installation registered after the last launch is scanned on this one")
@@ -303,6 +343,27 @@ private extension CoinageBackupRecoveryServiceTests {
 }
 
 // MARK: - Fakes
+
+private extension CoinageBackupRecoveryServiceTests {
+    static func makeService(
+        installations: InMemoryInstallations,
+        dataStore: StubDataStoreRepository,
+        scanner: StubScanner,
+        assetStore: RecordingAssetStore,
+        discoveryRetryDelay: Duration
+    ) -> CoinageBackupRecoveryService {
+        CoinageBackupRecoveryService(
+            currentInstallationStore: StubCurrentInstallationStore(current: .test),
+            installationRepository: installations,
+            configProvider: StubDataStoreConfig(),
+            dataStoreRepository: dataStore,
+            scanner: scanner,
+            assetStore: assetStore,
+            discoveryRetryDelay: discoveryRetryDelay,
+            logger: nil
+        )
+    }
+}
 
 private final class StubScanner: InstallationAssetScanning, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock<(

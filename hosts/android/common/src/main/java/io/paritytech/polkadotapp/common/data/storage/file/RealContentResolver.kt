@@ -32,6 +32,10 @@ internal class RealContentResolver @Inject constructor(
         }
     }
 
+    override fun queryMimeType(uri: Uri): String? {
+        return runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    }
+
     override fun querySize(uri: Uri): InformationSize? {
         return runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }
             .getOrNull()

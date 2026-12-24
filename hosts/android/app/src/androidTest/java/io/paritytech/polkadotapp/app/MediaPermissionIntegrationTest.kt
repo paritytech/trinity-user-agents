@@ -32,11 +32,11 @@ import org.junit.runner.RunWith
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.InstallationStatus
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import java.lang.reflect.Proxy
@@ -68,19 +68,20 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         }
         val config = HostRuntimeConfig(
             hostName = "Media permission test",
-            stack = TrUAPIStack.PREVIEWNET.bundled(context),
+            stack = TrUAPIStack.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
+            installationStatus = InstallationStatus.Active,
         )
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("media.paseo").getOrThrow(), ExecutableKind.APP)).use { execution ->
+        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
+            runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
                 instrumentation.runOnMainSync {
                     webView = WebView(context)
                     webView.settings.javaScriptEnabled = true
                     webView.webChromeClient = ProductWebChromeClient(
-                        unused(), DeviceCapabilityPermissionHandler(unused(), unused(), permissionAsker),
-                        unused(), unused(), "Media test", FixedProductId(ProductId.parse("media.paseo").getOrThrow()), scope, null,
+                        unused(), DeviceCapabilityPermissionHandler(unused(), unused(), permissionAsker), unused(),
+                        unused(), unused(), "Media test", FixedProductId(ProductId.parse("media.testnet").getOrThrow()), scope, null,
                     )
                     webView.addJavascriptInterface(reports, "mediaReport")
                     webView.webViewClient = object : WebViewClient() {

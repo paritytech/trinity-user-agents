@@ -22,7 +22,7 @@ struct PresentedPageDismissalTests {
         let presenter = MockPresenter()
         var didNavigate = false
 
-        PresentedPageDismissal.dismissingPresented(on: presenter) { didNavigate = true }
+        presenter.dismissPresented { didNavigate = true }
 
         #expect(didNavigate)
         #expect(presenter.dismissals.isEmpty)
@@ -34,7 +34,7 @@ struct PresentedPageDismissalTests {
         presenter.presentedViewController = UIViewController()
         var events: [String] = []
 
-        PresentedPageDismissal.dismissingPresented(on: presenter) {
+        presenter.dismissPresented {
             events.append("navigated")
             #expect(presenter.presentedViewController == nil)
         }
@@ -50,8 +50,7 @@ struct PresentedPageDismissalTests {
         presenter.presentedViewController = pinned
         var didNavigate = false
 
-        PresentedPageDismissal.dismissingPresented(
-            on: presenter,
+        presenter.dismissPresented(
             unless: { $0 === pinned },
             then: { didNavigate = true }
         )
@@ -59,14 +58,5 @@ struct PresentedPageDismissalTests {
         #expect(didNavigate)
         #expect(presenter.dismissals.isEmpty)
         #expect(presenter.presentedViewController === pinned)
-    }
-
-    @Test("navigates when there is no presenter")
-    func noPresenter() {
-        var didNavigate = false
-
-        PresentedPageDismissal.dismissingPresented(on: nil) { didNavigate = true }
-
-        #expect(didNavigate)
     }
 }

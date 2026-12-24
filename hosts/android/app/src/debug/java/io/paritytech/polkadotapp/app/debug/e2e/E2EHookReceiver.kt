@@ -7,6 +7,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import io.novasama.substrate_sdk_android.encrypt.mnemonic.MnemonicCreator
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_backup_impl.ManualMnemonicInteractor
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
@@ -96,7 +97,9 @@ class E2EHookReceiver : BroadcastReceiver() {
     private suspend fun seedIdentity(hooks: Hooks, username: String) {
         runCatching {
             if (!hooks.accountRepository().areAccountsInitialized()) {
-                hooks.manualMnemonicInteractor().createAccounts(E2E_ENTROPY).getOrThrow()
+                hooks.manualMnemonicInteractor()
+                    .restoreAccountWithEnteredMnemonic(MnemonicCreator.fromEntropy(E2E_ENTROPY).words)
+                    .getOrThrow()
             }
             hooks.localUsernameStorage().saveValue(Username.fromFullValue(username))
         }.fold(

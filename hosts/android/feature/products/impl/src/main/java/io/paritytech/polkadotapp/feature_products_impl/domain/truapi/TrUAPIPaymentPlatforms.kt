@@ -25,7 +25,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.transformWhile
-import timber.log.Timber
 import uniffi.truapi.HostPaymentException
 import uniffi.truapi.HostPaymentRequest
 import uniffi.truapi.HostPaymentStatusSubscribeException
@@ -62,6 +61,7 @@ class TrUAPIPaymentPlatforms @Inject constructor(
     private val topUpService: TopUpService,
     private val requestPaymentUseCase: RequestPaymentUseCase,
     private val totalBalanceUseCase: TotalBalanceUseCase,
+    private val telemetry: ProductPaymentTelemetry,
 ) : TopUpHostBridge, PaymentHostBridge, BalanceHostBridge {
     @Volatile
     private var sink: TrUAPIPaymentSink? = null
@@ -102,7 +102,10 @@ class TrUAPIPaymentPlatforms @Inject constructor(
             .getOrElse { return Result.failure(HostPaymentTopUpException.InvalidSource()) }
 
         return topUpService.start(product, id, amount, source)
-            .fold(onSuccess = { Result.success(id) }, onFailure = { Result.failure(it.asTopUpException()) })
+            .fold(
+                onSuccess = { Result.success(id) },
+                onFailure = { Result.failure(it.asTopUpException(product, telemetry)) },
+            )
     }
 
     override suspend fun followTopUp(productId: ProductId, id: ByteArray) {
@@ -117,7 +120,7 @@ class TrUAPIPaymentPlatforms @Inject constructor(
                 if (error is TopUpError.NotFound) {
                     HostPaymentTopUpStatusSubscribeException.TopUpNotFound()
                 } else {
-                    Timber.tag(PAYMENTS_LOG_TAG).w(error, "Top-up status stream failed for $productId")
+                    telemetry.streamFailed(PaymentStream.TOP_UP, error, productId)
                     HostPaymentTopUpStatusSubscribeException.Unknown(STATUS_UNAVAILABLE)
                 }
             },
@@ -141,7 +144,10 @@ class TrUAPIPaymentPlatforms @Inject constructor(
             amount = amount,
             destination = request.destination.intoAccountId(),
             shortfallDisclosure = ShortfallDisclosure.MASKED_BY_CORE,
-        ).fold(onSuccess = { Result.success(id) }, onFailure = { Result.failure(it.asPaymentException()) })
+        ).fold(
+            onSuccess = { Result.success(id) },
+            onFailure = { Result.failure(it.asPaymentException(product, telemetry)) },
+        )
     }
 
     override suspend fun followPayment(productId: ProductId, id: ByteArray) {
@@ -152,14 +158,14 @@ class TrUAPIPaymentPlatforms @Inject constructor(
             statuses = requestPaymentUseCase.subscribeStatus(productId, paymentId),
             isTerminal = { it !is PaymentStatus.Processing },
             push = { status ->
-                if (status is PaymentStatus.Failed) Timber.tag(PAYMENTS_LOG_TAG).w("Payment failed: %s", status.reason)
+                if (status is PaymentStatus.Failed) telemetry.failed(productId, status.reason)
                 sink?.paymentStatus(productId, id, status.toNative())
             },
             failure = { error ->
                 if (error is PaymentRequestError.NotFound) {
                     HostPaymentStatusSubscribeException.PaymentNotFound()
                 } else {
-                    Timber.tag(PAYMENTS_LOG_TAG).w(error, "Payment status stream failed for $productId")
+                    telemetry.streamFailed(PaymentStream.PAYMENT, error, productId)
                     HostPaymentStatusSubscribeException.Unknown(STATUS_UNAVAILABLE)
                 }
             },
@@ -172,7 +178,7 @@ class TrUAPIPaymentPlatforms @Inject constructor(
             isTerminal = { false },
             push = { sink?.balance(it) },
             failure = { error ->
-                Timber.tag(PAYMENTS_LOG_TAG).w(error, "Balance stream failed")
+                telemetry.streamFailed(PaymentStream.BALANCE, error)
                 HostRejection.Rejected(BALANCE_UNAVAILABLE)
             },
         )
@@ -211,8 +217,6 @@ class TrUAPIPaymentPlatforms @Inject constructor(
 /** The amount as planks, or `null` when it is not a positive whole number. */
 private fun String.toPlanksOrNull(): Balance? = toBigIntegerOrNull()?.takeIf { it.signum() > 0 }?.intoBalance()
 
-private const val PAYMENTS_LOG_TAG = "truapi.payments"
-
 // Products see these fixed reasons. The engine's own text, which can name internals or a short balance the
 // core would otherwise mask, only reaches the log.
 private const val TOP_UP_FAILED = "top-up could not be registered"
@@ -242,22 +246,28 @@ private fun PaymentStatus.toNative(): HostPaymentStatusSubscribeItem = when (thi
     is PaymentStatus.Failed -> HostPaymentStatusSubscribeItem.Failed(reason = PAYMENT_DID_NOT_COMPLETE)
 }
 
-private fun Throwable.asTopUpException(): HostPaymentTopUpException = when (this) {
+private fun Throwable.asTopUpException(
+    product: ProductId,
+    telemetry: ProductPaymentTelemetry,
+): HostPaymentTopUpException = when (this) {
     is TopUpError.InvalidSource -> HostPaymentTopUpException.InvalidSource()
     is TopUpError.AlreadyExists -> HostPaymentTopUpException.AlreadyExists()
     is TopUpError.SourceBusy -> HostPaymentTopUpException.SourceBusy()
     else -> {
-        Timber.tag(PAYMENTS_LOG_TAG).w(this, "Top-up could not be registered")
+        telemetry.requestFailed(product, PaymentRequestKind.TOP_UP, this)
         HostPaymentTopUpException.Unknown(TOP_UP_FAILED)
     }
 }
 
-private fun Throwable.asPaymentException(): HostPaymentException = when (this) {
+private fun Throwable.asPaymentException(
+    product: ProductId,
+    telemetry: ProductPaymentTelemetry,
+): HostPaymentException = when (this) {
     is PaymentRequestError.AlreadyExists -> HostPaymentException.AlreadyExists()
     is PaymentRequestError.Rejected -> HostPaymentException.Rejected()
     is PaymentRequestError.InsufficientBalance -> HostPaymentException.InsufficientBalance()
     else -> {
-        Timber.tag(PAYMENTS_LOG_TAG).w(this, "Payment could not be started")
+        telemetry.requestFailed(product, PaymentRequestKind.PAYMENT, this)
         HostPaymentException.Unknown(PAYMENT_FAILED)
     }
 }

@@ -334,7 +334,9 @@ export function createLoopbackStatements(): LoopbackStatements {
           const encoded = String((frame.params ?? [])[0] ?? "");
           retained.push({ encoded, fromProduct: true, timestamp: Date.now() });
           // The core accepts only `new`/`known`, and reads `.status` off an
-          // object; a bare string is rejected as "not accepted".
+          // object; a bare string is rejected as "not accepted". The loopback
+          // retains the statement and serves it to subscriptions, so it
+          // answers as a store does and the core reports `Stored`.
           reply({ status: "new" });
           deliver(encoded);
           return true;

@@ -18,6 +18,7 @@ let package = Package(
         .package(path: "../FoundationExt"),
         .package(path: "../UIKitExt"),
         .package(path: "../ExternalAccessibility"),
+        .package(path: "../Materials"),
         .package(
             url: "https://github.com/paritytech/polkadot-app-design-system-ios",
             from: "0.0.18"
@@ -35,6 +36,7 @@ let package = Package(
                 "FoundationExt",
                 "UIKitExt",
                 "ExternalAccessibility",
+                .product(name: "GPURendering", package: "Materials"),
                 .product(name: "DesignSystem", package: "polkadot-app-design-system-ios"),
                 .product(name: "Foundation-iOS", package: "Foundation-iOS")
             ],

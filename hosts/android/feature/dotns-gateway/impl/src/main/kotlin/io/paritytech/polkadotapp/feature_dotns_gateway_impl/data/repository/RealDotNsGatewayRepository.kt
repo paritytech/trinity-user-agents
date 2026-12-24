@@ -1,27 +1,31 @@
 package io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.repository
 
 import io.paritytech.polkadotapp.chains.di.LocalSourceQualifier
+import io.paritytech.polkadotapp.chains.di.RemoteSourceQualifier
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.storage.source.StorageDataSource
 import io.paritytech.polkadotapp.chains.storage.source.query.metadata
+import io.paritytech.polkadotapp.chains.storage.source.queryCatching
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.EncodedPublicKey
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.coerceToUnit
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
-import io.paritytech.polkadotapp.feature_dotns_gateway_api.data.api.accountAlias
-import io.paritytech.polkadotapp.feature_dotns_gateway_api.data.api.dotNsGateway
 import io.paritytech.polkadotapp.feature_dotns_gateway_api.data.repository.DotNsGatewayRepository
+import io.paritytech.polkadotapp.feature_dotns_gateway_api.domain.model.DotNsAccountNames
 import io.paritytech.polkadotapp.feature_dotns_gateway_api.domain.model.DotNsBaseNameAvailability
 import io.paritytech.polkadotapp.feature_dotns_gateway_api.domain.model.DotNsLink
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.DotNsReservationMessage
+import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.api.accountNames
+import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.api.dotNsGateway
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.api.dotNsGatewayCalls
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.api.registerName
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.config.DotNsGatewayConfig
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.config.DotNsGatewayConfigProvider
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.contract.PopContractCoder
+import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.model.toDomain
 import io.paritytech.polkadotapp.feature_dotns_gateway_impl.data.signer.origins.DotNsGatewayOrigins
 import io.paritytech.polkadotapp.feature_revive_api.NameHash
 import io.paritytech.polkadotapp.feature_revive_api.ReviveContractApi
@@ -34,6 +38,7 @@ import javax.inject.Inject
 
 class RealDotNsGatewayRepository @Inject constructor(
     @param:LocalSourceQualifier private val localStorageSource: StorageDataSource,
+    @param:RemoteSourceQualifier private val remoteStorageSource: StorageDataSource,
     private val reviveContractApi: ReviveContractApi,
     private val configProvider: DotNsGatewayConfigProvider,
     private val tldProvider: DotNsTldProvider,
@@ -42,10 +47,31 @@ class RealDotNsGatewayRepository @Inject constructor(
     private val chainRegistry: ChainRegistry,
     private val knownChains: KnownChains
 ) : DotNsGatewayRepository {
-    override fun observeHasFullUsername(accountId: AccountId): Flow<Boolean> {
-        return localStorageSource.subscribe(knownChains.assetHub) {
-            metadata.dotNsGateway.accountAlias.observe(accountId)
-                .map { alias -> alias != null }
+    override fun observeCachedAccountNames(accountId: AccountId): Flow<DotNsAccountNames?> {
+        return localStorageSource.observeAccountNames(accountId)
+    }
+
+    override fun observeAccountNames(accountId: AccountId): Flow<DotNsAccountNames?> {
+        return remoteStorageSource.observeAccountNames(accountId)
+    }
+
+    override suspend fun getAccountName(accountId: AccountId): Result<DotNsAccountNames?> {
+        return remoteStorageSource.queryCatching(knownChains.assetHub) {
+            metadata.dotNsGateway.accountNames.query(accountId)?.toDomain()
+        }
+    }
+
+    override suspend fun getAccountNames(accountIds: Collection<AccountId>): Result<Map<AccountId, DotNsAccountNames>> {
+        return remoteStorageSource.queryCatching(knownChains.assetHub) {
+            metadata.dotNsGateway.accountNames.entries(accountIds)
+                .mapValues { (_, record) -> record.toDomain() }
+        }
+    }
+
+    private fun StorageDataSource.observeAccountNames(accountId: AccountId): Flow<DotNsAccountNames?> {
+        return subscribe(knownChains.assetHub) {
+            metadata.dotNsGateway.accountNames.observe(accountId)
+                .map { record -> record?.toDomain() }
         }
     }
 

@@ -283,11 +283,11 @@ private struct NetworkTestProduct {
         do {
             let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: HostRuntimeConfig(
                 hostName: "network-tests", stack: previewnetStack(),
-                databaseDirectory: temporaryDatabaseDirectory()
-            ))
-            let execution = try runtime.openProductExecution(
+                databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
+            ), workerEngine: NoWorkers())
+            let execution = try runtime.openAppExecution(
                 bridge: bridge,
-                configuration: ProductExecutionConfig(productId: ProductId("network.paseo"), executionKind: .app)
+                productId: ProductId("network.testnet")
             )
             let ready = ProductPageReady()
             let configuration = WKWebViewConfiguration()

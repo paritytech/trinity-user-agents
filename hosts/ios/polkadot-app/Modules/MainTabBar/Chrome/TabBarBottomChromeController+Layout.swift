@@ -28,8 +28,7 @@ extension TabBarBottomChromeController {
         }
     }
 
-    /// Sits above the chrome surface, so a tucked bar's glow is not moved by the bar's transform. It takes no touches,
-    /// and the grab zone on the passthrough root does the restoring.
+    /// Sits above the chrome surface, so a tucked bar's glow is not moved by the bar's transform. It takes no touches.
     func installEdgeGlow() {
         edgeGlowView.alpha = 0
         edgeGlowView.accessibilityLabel = String(localized: .Common.tabBarShowAccessibilityLabel)
@@ -38,13 +37,6 @@ extension TabBarBottomChromeController {
             self?.foldController.setUserOverride(.shown)
         }
         view.addSubview(edgeGlowView)
-        let passthrough = view as? TabBarChromePassthroughView
-        passthrough?.onGrabZoneTouchBegan = { [weak self] in
-            self?.edgeGlowView.setHeld(true, animated: true)
-        }
-        passthrough?.onGrabZoneTouchEnded = { [weak self] in
-            self?.edgeGlowView.setHeld(false, animated: true)
-        }
     }
 
     func installOutsideTapRecognizer() {
@@ -53,14 +45,21 @@ extension TabBarBottomChromeController {
         view.addGestureRecognizer(recognizer)
     }
 
-    /// Any direction drags a tucked bar out from its Grab zone. The pan shares the fold pan's handler, which
-    /// starts a grab because this pan sits on the root.
+    /// Any direction drags a tucked bar out from its Grab zone. The pan shares the fold pan's handler.
     func installGrabRecognizer() {
-        let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handleFoldPan(_:)))
-        recognizer.delegate = self
-        // Lets the grab touch reach the root, so the Edge glow stays held while the drag runs.
-        recognizer.cancelsTouchesInView = false
-        view.addGestureRecognizer(recognizer)
+        grabPanRecognizer.addTarget(self, action: #selector(handleFoldPan(_:)))
+        grabPanRecognizer.delegate = self
+    }
+
+    /// Keeps the grab pan on the tab container's view, an ancestor of the content. A touch in the Grab zone hit-tests
+    /// to the content, and the pan takes it over once the finger moves.
+    func attachGrabRecognizer() {
+        let container = view.superview
+        guard grabPanRecognizer.view !== container else {
+            return
+        }
+        grabPanRecognizer.view?.removeGestureRecognizer(grabPanRecognizer)
+        container?.addGestureRecognizer(grabPanRecognizer)
     }
 
     func installKeyboardObserver() {
@@ -123,6 +122,37 @@ extension TabBarBottomChromeController {
     /// Re-derives the lift on the centre ease, so a panel commit moves the bar with the centre control.
     func refreshKeyboardLift() {
         applyKeyboardLift(animation: UIAccessibility.isReduceMotionEnabled ? nil : DSTabBarStyle.centerEaseOut)
+    }
+
+    /// The bar's host is a fixed size, so this sets the region of it that accepts touches: the bar row plus
+    /// the taller of the resting centre button's stand and the open panel's rise. The open panel is one value,
+    /// so the centre panel and the shelf never both contribute a rise.
+    func applyBarLiveHeight() {
+        let rise: CGFloat =
+            switch panelController.open {
+            case .content(.scan):
+                DSTabBarStyle.centerPanelRise(contentHeight: barModel.centerContentHeight)
+            case .shelf:
+                min(barModel.shelfContentHeight, barModel.availablePanelHeight)
+            case nil,
+                 .content:
+                0
+            }
+        chromeSurface
+            .setBarLiveHeight(
+                DSTabBarStyle.height + max(DSTabBarStyle.centerButtonRestingRise, rise) + barModel.keyboardLift
+            )
+    }
+
+    /// The room above the bar row down to the top safe area, which the chrome's own layout already measures,
+    /// less whatever the keyboard lifts the bar by. It caps both the shelf's growth and the centre panel's height.
+    func refreshAvailablePanelHeight() {
+        let availableHeight = max(0, chromeSurface.restingPanelHeight - barModel.keyboardLift)
+        guard availableHeight != barModel.availablePanelHeight else {
+            return
+        }
+        barModel.availablePanelHeight = availableHeight
+        applyBarLiveHeight()
     }
 
     func installBar() {
@@ -242,6 +272,8 @@ private extension TabBarBottomChromeController {
             tipController.dockletTuckEnded()
             let location = recognizer.location(in: view)
             if isGrabPan(recognizer) {
+                cancelContentGestures(under: recognizer)
+                edgeGlowView.setHeld(true, animated: true)
                 foldController.grabPanBegan(location: location)
             } else {
                 foldController.foldPanBegan(location: location)
@@ -254,6 +286,9 @@ private extension TabBarBottomChromeController {
             )
         case .ended,
              .cancelled:
+            if isGrabPan(recognizer) {
+                edgeGlowView.setHeld(false, animated: true)
+            }
             foldController.foldPanEnded()
         default:
             break
@@ -272,19 +307,35 @@ private extension TabBarBottomChromeController {
         }
     }
 
-    /// A fold drag may start anywhere on the bar, centre button and centre hole included.
-    func canStartFoldDrag(at touch: UITouch) -> Bool {
-        touch.view?.isDescendant(of: barHost.view) ?? false
+    /// The pan that drags a tucked bar out of its Grab zone. The other pan sits on the bar.
+    func isGrabPan(_ recognizer: UIGestureRecognizer) -> Bool {
+        recognizer === grabPanRecognizer
     }
 
-    /// The pan on the root view, which drags a tucked bar out of its Grab zone. The other pan sits on the bar.
-    func isGrabPan(_ recognizer: UIGestureRecognizer) -> Bool {
-        recognizer.view === view
+    /// A web view feeds touches to its page through recognizers of its own, which a failure requirement on pans does
+    /// not stop. Disabling a recognizer cancels it, so the content under the drag gets a cancel when the drag begins.
+    func cancelContentGestures(under recognizer: UIPanGestureRecognizer) {
+        guard let container = recognizer.view else {
+            return
+        }
+
+        let translation = recognizer.translation(in: container)
+        let location = recognizer.location(in: container)
+        let start = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+        var current = container.hitTest(start, with: nil)
+
+        while let view = current, view !== container {
+            for contentRecognizer in view.gestureRecognizers ?? [] where contentRecognizer.isEnabled {
+                contentRecognizer.isEnabled = false
+                contentRecognizer.isEnabled = true
+            }
+            current = view.superview
+        }
     }
 
     /// The tucked bar's Grab zone, which the fold controller publishes while tucked or settling toward tucked.
     func isInGrabZone(_ location: CGPoint) -> Bool {
-        (view as? TabBarChromePassthroughView)?.foldGrabZone.contains(location) ?? false
+        grabZone.contains(location)
     }
 
     /// A touch on the Docklet restarts its idle countdown and cancels a pending outside-touch tuck.
@@ -292,11 +343,10 @@ private extension TabBarBottomChromeController {
         foldController.recordTouch(isOnDocklet: isOnDocklet(touch))
     }
 
-    /// A touch that hit-tests into the bar's host, which holds the open panel, or lands in the Grab zone counts as
-    /// the Docklet. The host's empty area passes touches through, so it does not count.
+    /// A touch that hit-tests into the bar's host, which holds the open panel, counts as the Docklet. The host's empty
+    /// area passes touches through, so it does not count.
     func isOnDocklet(_ touch: UITouch) -> Bool {
-        let isOnBar = touch.view?.isDescendant(of: barHost.view) ?? false
-        return isOnBar || isInGrabZone(touch.location(in: view))
+        touch.view?.isDescendant(of: barHost.view) ?? false
     }
 }
 
@@ -311,19 +361,31 @@ extension TabBarBottomChromeController: UIGestureRecognizerDelegate {
         if isGrabPan(recognizer) {
             return touchIsInGrabZone
         }
-        return canStartFoldDrag(at: touch) && !touchIsInGrabZone
+        return isOnDocklet(touch) && !touchIsInGrabZone
     }
 
-    /// Only a drag that leads sideways folds the bar, so a vertical scroll past it is left alone. A hidden bar
-    /// and an open panel take no drag.
+    /// Only a drag that leads sideways folds the bar, so a vertical scroll past it is left alone. A hidden bar,
+    /// an open panel and an Always shown bar take no drag.
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = recognizer as? UIPanGestureRecognizer, !isGrabPan(pan) else {
+        guard let pan = recognizer as? UIPanGestureRecognizer else {
             return true
+        }
+        guard !isGrabPan(pan) else {
+            return foldController.acceptsGrabPan
         }
         guard foldController.state != .hidden, panelController.open == nil else {
             return false
         }
         let translation = pan.translation(in: view)
         return foldController.acceptsPan(translation: CGVector(dx: translation.x, dy: translation.y))
+    }
+
+    /// Inside the Grab zone the drag wins, so scrolling and the back swipe wait for the grab pan to fail. A
+    /// screen-edge pan is left out, because the Wallet stack's back swipe already makes every pan wait for it.
+    func gestureRecognizer(
+        _ recognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy other: UIGestureRecognizer
+    ) -> Bool {
+        isGrabPan(recognizer) && other is UIPanGestureRecognizer && !(other is UIScreenEdgePanGestureRecognizer)
     }
 }

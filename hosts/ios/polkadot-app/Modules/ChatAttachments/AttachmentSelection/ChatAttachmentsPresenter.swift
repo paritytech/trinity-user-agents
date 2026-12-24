@@ -13,6 +13,7 @@ final class ChatAttachmentsPresenter {
     let onComplete: (ProcessedAttachmentResult) -> Void
 
     private var processedAttachments: [ProcessedAttachment]?
+    private var hasCompleted = false
 
     init(
         interactor: ChatAttachmentsInteractorInputProtocol,
@@ -66,6 +67,7 @@ extension ChatAttachmentsPresenter: ChatAttachmentsPresenterProtocol {
             attachments: processedAttachments
         )
 
+        hasCompleted = true
         interactor.complete(rejectingAttachments: [])
 
         wireframe.dismiss(from: view) { [onComplete] in
@@ -74,8 +76,18 @@ extension ChatAttachmentsPresenter: ChatAttachmentsPresenterProtocol {
     }
 
     func cancel() {
+        hasCompleted = true
         interactor.complete(rejectingAttachments: processedAttachments ?? [])
         wireframe.dismiss(from: view, completion: {})
+    }
+
+    func didDismissExternally() {
+        guard !hasCompleted else {
+            return
+        }
+
+        hasCompleted = true
+        interactor.complete(rejectingAttachments: processedAttachments ?? [])
     }
 }
 

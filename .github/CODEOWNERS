@@ -36,9 +36,12 @@
 # Documents and proposals.
 /docs/                  @paritytech/host-sdk-team @paritytech/hosts-team
 
-# The weekly chain spec and stack descriptor refresh, which update-chain-specs.yml
-# opens. Its files can also be approved on their own, so the refresh does not wait
-# on either team.
+# The chain spec and stack descriptor refreshes, which update-chain-specs.yml and
+# update-stacks.yml open. The refresh approver can sign these files off without either
+# team. Only the testnets' stack copies are listed: the core pins a stack allowed reserved
+# values to the copy its build bundles, so every other file in stacks/, the host build
+# configs included, needs one of the teams.
 /rust/crates/truapi-provider/networks/*.json  @paritytech/host-sdk-team @paritytech/hosts-team @mordamax
-/stacks/*.json                                @paritytech/host-sdk-team @paritytech/hosts-team @mordamax
+/stacks/paseo-next-v2.json                    @paritytech/host-sdk-team @paritytech/hosts-team @mordamax
+/stacks/previewnet.json                       @paritytech/host-sdk-team @paritytech/hosts-team @mordamax
 /.changeset/bundled-refresh-*.md              @paritytech/host-sdk-team @paritytech/hosts-team @mordamax

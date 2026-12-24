@@ -44,6 +44,6 @@ fun createSessionIdParams(accountA: SessionAccount, accountB: SessionAccount): S
     return createSessionIdParams(accountA.toSessionAccountParams(), accountB.toSessionAccountParams())
 }
 
-private fun SessionAccount.toSessionAccountParams(): SessionAccountParams {
+fun SessionAccount.toSessionAccountParams(): SessionAccountParams {
     return SessionAccountParams(accountId, pin)
 }

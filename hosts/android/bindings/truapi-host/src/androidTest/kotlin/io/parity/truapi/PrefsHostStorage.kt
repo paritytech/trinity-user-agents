@@ -24,6 +24,7 @@ class PrefsHostStorage(private val prefs: SharedPreferences) : HostStorage {
             throw storageFailure("failed to clear product storage key")
         }
     }
+    override suspend fun keys(prefix: String): List<String> = prefs.all.keys.filter { it.startsWith(prefix) }
 }
 
 /**

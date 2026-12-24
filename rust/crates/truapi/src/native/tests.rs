@@ -1,4 +1,5 @@
 use super::*;
+use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
@@ -7,9 +8,9 @@ use std::{
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest,
-	StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost, UserConfirmation,
-	UserConfirmationReview,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
+	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -19,9 +20,11 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
-	host_logic::worker::WorkerTransition,
+	installation::{InstallationStatus},
+	reported_value::ReportedValue,
 	markers::{
-		MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION, Severity, TRACING_ERROR, TRACING_WARN,
+		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
+		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
 };
 
@@ -99,19 +102,100 @@ pub fn text_chat_action(text: &str) -> v01::HostChatActionSubscribeItem {
 	}
 }
 
+/// Claim a product's worker and take the attempt its engine was asked to start.
+pub fn claimed_attempt(
+	config: HostRuntimeConfig,
+	product: &str,
+) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<WorkerAttempt>) {
+	let (starts, attempts) = mpsc::channel();
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		config,
+		Arc::new(starts),
+	)
+	.unwrap();
+	let claim = host.claim_worker(ProductId::for_test(product)).unwrap();
+	(host, claim, attempts.try_recv().unwrap())
+}
+
+/// Open a worker through the attempt for its claim, with the product's own callbacks.
+pub fn claimed_worker(
+	config: HostRuntimeConfig,
+	product: &str,
+	callbacks: Arc<EventCallbacks>,
+	chat: Option<Arc<dyn NativeChatCallbacks>>,
+) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
+	let (host, claim, attempt) = claimed_attempt(config, product);
+	let worker = attempt
+		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None })
+		.unwrap();
+	(host, claim, worker)
+}
+
+/// The handle observers call an opened attempt's worker through.
+pub fn worker_calls(attempt: &WorkerAttempt) -> Arc<crate::WorkerExecution> {
+	attempt.reserved_execution().expect("an opened attempt has its execution")
+}
+
+/// A product handshake that names `codec_version` as the codec the product speaks.
+pub fn handshake_frame(codec_version: u8) -> tokio_tungstenite::tungstenite::Message {
+	use crate::frame::{MESSAGE_TYPE_REQUEST, Payload, ProtocolMessage, request_ids};
+
+	let ids = request_ids("system_handshake").expect("known request method");
+	let request = truapi::versioned::system::HostHandshakeRequest::V1(v01::HostHandshakeRequest {
+		codec_version,
+	});
+	let frame = ProtocolMessage {
+		request_id: "handshake".into(),
+		payload: Payload {
+			trait_id: ids.trait_id,
+			method_id: ids.method_id,
+			message_type: MESSAGE_TYPE_REQUEST,
+			value: request.encode(),
+		},
+	};
+	tokio_tungstenite::tungstenite::Message::Binary(frame.encode())
+}
+
+/// A worker engine that drops every attempt it is asked to start, for a test that needs no
+/// worker.
+pub fn no_workers() -> Arc<dyn WorkerEngine> {
+	Arc::new(mpsc::channel().0)
+}
+
+impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		let _ = self.send(attempt);
+		Arc::new(|| {})
+	}
+}
+
 pub struct EventCallbacks {
 	pub logs: Mutex<Vec<(String, String)>>,
 	pub events: Mutex<Vec<(String, Vec<crate::logging::CoreAttribute>)>>,
-	pub face_requests: Mutex<Vec<bool>>,
-	pub back_requests: Mutex<Vec<bool>>,
-	pub chat_room_status: Mutex<v01::ChatRoomRegistrationStatus>,
-	pub chat_created_rooms: Mutex<Vec<(String, String, String)>>,
+	pub cover_requests: Mutex<Vec<bool>>,
+	pub turn_requests: Mutex<Vec<truapi::latest::PocketCardSide>>,
+	pub chat_room_status: Mutex<truapi::latest::ChatRoomRegistrationStatus>,
+	/// The refusal of `create_room`, if any.
+	pub chat_room_refusal: Mutex<Option<truapi::latest::HostChatCreateRoomError>>,
+	pub chat_created_rooms: Mutex<Vec<(String, String, Option<truapi::latest::ImageSource>)>>,
 	pub chat_bot_status: Mutex<v01::ChatBotRegistrationStatus>,
 	pub chat_registered_bots: Mutex<Vec<(String, String, String)>>,
 	pub chat_bot_rejection: Mutex<Option<String>>,
 	pub chat_post_rejection: Mutex<Option<String>>,
 	pub chat_posted: Mutex<Vec<(String, v01::ChatMessageContent, Option<String>)>>,
 	pub chat_room_footers: Mutex<Vec<(String, truapi::latest::ChatRoomFooter)>>,
+	/// The rejection reason of `list_rooms`, and so of `room`, if any.
+	pub chat_list_rejection: Mutex<Option<String>>,
+	/// Chat declarations the core handed over, as `"<callback> <room>"`.
+	pub chat_declared: Mutex<Vec<String>>,
+	pub chat_room_configs: Mutex<HashMap<String, truapi::latest::ChatRoomConfig>>,
+	pub chat_feed: Mutex<Vec<(String, truapi::latest::ChatFeedUpdate, bool)>>,
+	/// The answer of `update_feed`.
+	pub chat_feed_answer: Mutex<Result<crate::platform::ChatFeedOutcome, HostRejection>>,
+	/// The host serves no metadata change, preview, delete or feed update, as
+	/// a host that keeps the defaults of its bridge.
+	pub chat_unserved: Mutex<bool>,
 	pub theme: Mutex<v01::HostThemeSubscribeItem>,
 	pub locale: Mutex<v01::HostLocaleSubscribeItem>,
 	pub preimages: Mutex<PreimageFixtureEntries>,
@@ -125,8 +209,6 @@ pub struct EventCallbacks {
 	pub chain_sends: Mutex<Vec<(u32, String)>>,
 	pub chain_send_rejection: Mutex<Option<String>>,
 	pub chain_closes: Mutex<Vec<u32>>,
-	/// Worker demand transitions, in arrival order.
-	pub worker_demand: Mutex<Vec<(ProductId, WorkerTransition)>>,
 	/// Devices reported as paired, in arrival order.
 	pub paired_devices: Mutex<Vec<PairedSsoPeer>>,
 	/// Every `durable_work_changed` report, in order.
@@ -154,17 +236,37 @@ impl EventCallbacks {
 		Self { os_refused: Some(capability), ..Self::new() }
 	}
 
+	/// Record that the core handed `callback` a declaration for `room_id`.
+	fn declare(&self, callback: &str, room_id: &str) {
+		self.chat_declared
+			.lock()
+			.expect("declared mutex poisoned")
+			.push(format!("{callback} {room_id}"));
+	}
+
+	/// Whether the host serves the room changes, or answers `Unsupported`.
+	fn serves_room_changes(&self) -> bool {
+		!*self.chat_unserved.lock().expect("unserved mutex poisoned")
+	}
+
 	pub fn new() -> Self {
 		Self {
 			logs: Mutex::new(Vec::new()),
 			events: Mutex::new(Vec::new()),
-			chat_room_status: Mutex::new(v01::ChatRoomRegistrationStatus::New),
+			chat_room_status: Mutex::new(truapi::latest::ChatRoomRegistrationStatus::New),
+			chat_room_refusal: Mutex::new(None),
 			chat_created_rooms: Mutex::new(Vec::new()),
 			chat_bot_status: Mutex::new(v01::ChatBotRegistrationStatus::New),
 			chat_registered_bots: Mutex::new(Vec::new()),
 			chat_bot_rejection: Mutex::new(None),
 			chat_post_rejection: Mutex::new(None),
 			chat_room_footers: Mutex::new(Vec::new()),
+			chat_list_rejection: Mutex::new(None),
+			chat_declared: Mutex::new(Vec::new()),
+			chat_room_configs: Mutex::new(HashMap::new()),
+			chat_feed: Mutex::new(Vec::new()),
+			chat_feed_answer: Mutex::new(Ok(crate::platform::ChatFeedOutcome::Applied)),
+			chat_unserved: Mutex::new(false),
 			chat_posted: Mutex::new(Vec::new()),
 			theme: Mutex::new(v01::HostThemeSubscribeItem {
 				name: v01::ThemeName::Default,
@@ -181,7 +283,6 @@ impl EventCallbacks {
 			chain_sends: Mutex::new(Vec::new()),
 			chain_send_rejection: Mutex::new(None),
 			chain_closes: Mutex::new(Vec::new()),
-			worker_demand: Mutex::new(Vec::new()),
 			paired_devices: Mutex::new(Vec::new()),
 			durable_work: Mutex::new(Vec::new()),
 			os_refused: None,
@@ -192,19 +293,19 @@ impl EventCallbacks {
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			remote_permission_products: Mutex::new(Vec::new()),
-			face_requests: Mutex::new(Vec::new()),
-			back_requests: Mutex::new(Vec::new()),
+			cover_requests: Mutex::new(Vec::new()),
+			turn_requests: Mutex::new(Vec::new()),
 		}
 	}
 
-	/// The face visibilities this execution's card was asked for, in order.
-	pub fn face_requests(&self) -> Vec<bool> {
-		self.face_requests.lock().expect("face requests mutex poisoned").clone()
+	/// Whether this execution's card was asked to be covered, in order.
+	pub fn cover_requests(&self) -> Vec<bool> {
+		self.cover_requests.lock().expect("cover requests mutex poisoned").clone()
 	}
 
 	/// The sides this execution's card was asked to turn to, in order.
-	pub fn back_requests(&self) -> Vec<bool> {
-		self.back_requests.lock().expect("back requests mutex poisoned").clone()
+	pub fn turn_requests(&self) -> Vec<truapi::latest::PocketCardSide> {
+		self.turn_requests.lock().expect("turn requests mutex poisoned").clone()
 	}
 }
 
@@ -217,13 +318,6 @@ impl HostCallbacks for EventCallbacks {
 	fn on_core_event(&self, marker: String, attributes: Vec<crate::logging::CoreAttribute>) {
 		self.events.lock().expect("events mutex poisoned").push((marker, attributes));
 	}
-	fn request_worker_transition(&self, product_id: ProductId, transition: WorkerTransition) {
-		self.worker_demand
-			.lock()
-			.expect("worker demand mutex poisoned")
-			.push((product_id, transition));
-	}
-
 	fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 
 	fn device_paired(&self, device: PairedSsoPeer) {
@@ -258,7 +352,7 @@ impl HostCallbacks for EventCallbacks {
 	}
 	async fn push_notification(
 		&self,
-		_request: v01::HostPushNotificationRequest,
+		_request: truapi::latest::HostPushNotificationRequest,
 	) -> Result<u32, HostRejection> {
 		Ok(0)
 	}
@@ -283,18 +377,18 @@ impl HostCallbacks for EventCallbacks {
 			DevicePermissionStatus::NotApplicable
 		})
 	}
-	async fn set_expanded_card_face_shown(
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<crate::platform::ExpandedCardFaceOutcome, HostRejection> {
-		self.face_requests.lock().expect("face requests mutex poisoned").push(shown);
-		Ok(crate::platform::ExpandedCardFaceOutcome::Applied)
+		covered: bool,
+	) -> Result<crate::platform::ExpandedCardCoverOutcome, HostRejection> {
+		self.cover_requests.lock().expect("cover requests mutex poisoned").push(covered);
+		Ok(crate::platform::ExpandedCardCoverOutcome::Applied)
 	}
-	async fn set_expanded_card_back_shown(
+	async fn turn_expanded_card(
 		&self,
-		shown: bool,
+		side: truapi::latest::PocketCardSide,
 	) -> Result<crate::platform::ExpandedCardTurnOutcome, HostRejection> {
-		self.back_requests.lock().expect("back requests mutex poisoned").push(shown);
+		self.turn_requests.lock().expect("turn requests mutex poisoned").push(side);
 		Ok(crate::platform::ExpandedCardTurnOutcome::Applied)
 	}
 	async fn remote_permission(
@@ -422,20 +516,16 @@ impl HostCallbacks for EventCallbacks {
 	) -> Result<(), v01::HostLocalStorageReadError> {
 		Ok(())
 	}
+	async fn local_storage_keys(
+		&self,
+		_prefix: String,
+	) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		Ok(Vec::new())
+	}
 	async fn clear_product_storage(
 		&self,
 		_product_id: ProductId,
 	) -> Result<(), v01::HostLocalStorageReadError> {
-		Ok(())
-	}
-	async fn begin_operation(
-		&self,
-		_product_id: ProductId,
-		_label: String,
-	) -> Result<u32, HostRejection> {
-		Ok(1)
-	}
-	async fn end_operation(&self, _product_id: ProductId, _id: u32) -> Result<(), HostRejection> {
 		Ok(())
 	}
 }
@@ -446,8 +536,19 @@ impl NativeChatCallbacks for EventCallbacks {
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
-	) -> Result<v01::ChatRoomRegistrationStatus, HostRejection> {
+		icon: Option<truapi::latest::ImageSource>,
+		config: truapi::latest::ChatRoomConfig,
+	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
+	{
+		if let Some(refusal) =
+			self.chat_room_refusal.lock().expect("room refusal mutex poisoned").clone()
+		{
+			return Err(refusal);
+		}
+		self.chat_room_configs
+			.lock()
+			.expect("room configs mutex poisoned")
+			.insert(room_id.clone(), config);
 		self.chat_created_rooms
 			.lock()
 			.expect("created rooms mutex poisoned")
@@ -504,6 +605,11 @@ impl NativeChatCallbacks for EventCallbacks {
 	}
 
 	async fn list_rooms(&self) -> Result<Vec<v01::ChatRoom>, HostRejection> {
+		if let Some(reason) =
+			self.chat_list_rejection.lock().expect("list rejection mutex poisoned").clone()
+		{
+			return Err(HostRejection::Rejected { reason });
+		}
 		let mut room_ids: Vec<String> = self
 			.chat_created_rooms
 			.lock()
@@ -521,6 +627,88 @@ impl NativeChatCallbacks for EventCallbacks {
 			})
 			.collect())
 	}
+
+	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection> {
+		let rooms = self.list_rooms().await?;
+		let Some(room) = rooms.into_iter().find(|room| room.room_id == room_id) else {
+			return Ok(crate::platform::ChatRoomState::Unknown);
+		};
+		Ok(match room.participating_as {
+			v01::ChatRoomParticipation::Bot => crate::platform::ChatRoomState::Bot,
+			v01::ChatRoomParticipation::RoomHost => crate::platform::ChatRoomState::Hosted {
+				config: self
+					.chat_room_configs
+					.lock()
+					.expect("room configs mutex poisoned")
+					.get(&room_id)
+					.cloned()
+					.unwrap_or_default(),
+			},
+		})
+	}
+
+	async fn set_room_metadata(
+		&self,
+		room_id: String,
+		_metadata: truapi::latest::ChatRoomMetadata,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatRoomChangeOutcome::Unsupported);
+		}
+		self.declare("metadata", &room_id);
+		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn set_room_preview(
+		&self,
+		room_id: String,
+		_preview: truapi::latest::ChatRoomPreview,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatRoomChangeOutcome::Unsupported);
+		}
+		self.declare("preview", &room_id);
+		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn delete_room(
+		&self,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatRoomChangeOutcome::Unsupported);
+		}
+		self.declare("delete", &room_id);
+		self.chat_created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.retain(|(created, _, _)| *created != room_id);
+		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn update_feed(
+		&self,
+		room_id: String,
+		update: truapi::latest::ChatFeedUpdate,
+		persist: bool,
+	) -> Result<crate::platform::ChatFeedOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatFeedOutcome::Unsupported);
+		}
+		let answer = self.chat_feed_answer.lock().expect("feed answer mutex poisoned").clone();
+		if matches!(answer, Ok(crate::platform::ChatFeedOutcome::Applied)) {
+			self.chat_feed
+				.lock()
+				.expect("feed mutex poisoned")
+				.push((room_id, update, persist));
+		}
+		answer
+	}
+}
+
+/// The status of a phone that is the user's active installation.
+fn active_installation() -> Arc<ReportedValue<InstallationStatus>> {
+	Arc::new(ReportedValue::new(InstallationStatus::Active))
 }
 
 pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPlatform) {
@@ -530,6 +718,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 		callbacks: callbacks.clone(),
 		events: events.clone(),
 		storage_events: events.clone(),
+		installation_status: active_installation(),
 	};
 	(callbacks, events, platform)
 }
@@ -564,10 +753,10 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	let (_callbacks, _events, platform) = event_platform();
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
-	let mut own =
-		platform.subscribe_storage(ProductStorageKey::new(cleared.clone(), "progress").encode());
-	let mut others =
-		platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
+	let progress =
+		|product_id| ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "progress");
+	let mut own = platform.subscribe_storage(progress(cleared.clone()).encode());
+	let mut others = platform.subscribe_storage(progress(other).encode());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -589,31 +778,73 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		host_version: None,
 		platform_type: None,
 		platform_version: None,
-		stack: native_bundled_stack(&crate::test_support::test_descriptor(
-			"paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32],
-		)),
+		// On `dot`, the TLD the tests' products are under, in a build that
+		// allows it.
+		stack: native_bundled_stack(
+			&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+			serde_json::json!({ "allowed": true }),
+		),
 		// Every runtime opens its own database; the directory is left for the
 		// OS to clean so the fixture can stay a plain value.
 		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
-		pinned_pocket_cards: Vec::new(),
+		installation_status: InstallationStatus::Active,
 		materials_enabled: false,
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
+		launch_services: None,
 	}
 }
 
-/// `descriptor` signed, as a native host bundles it.
-fn native_bundled_stack(descriptor: &serde_json::Value) -> crate::native::BundledStack {
-	let (pointer, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	crate::native::BundledStack { pointer, descriptor, allows_reserved_values: false }
+/// The bundled copy [`crate::test_support::published_test_descriptor`] is a
+/// later publication of: the same chains on `paseo`.
+fn native_bundled_paseo_stack() -> crate::native::BundledStack {
+	native_bundled_stack(
+		&crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+		serde_json::json!({ "allowed": false }),
+	)
 }
 
-pub fn native_execution_config(
+/// `descriptor` signed, with a build config whose policy is
+/// `reserved_values`, as a native host bundles them.
+pub fn native_bundled_stack(
+	descriptor: &serde_json::Value,
+	reserved_values: serde_json::Value,
+) -> crate::native::BundledStack {
+	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
+	let config = crate::test_support::test_build_config(&link, reserved_values);
+	crate::native::BundledStack { config, descriptor }
+}
+
+/// A host runtime on `config` that reports to `callbacks` and starts no worker.
+pub fn native_host_runtime(
+	callbacks: Arc<dyn HostCallbacks>,
+	config: HostRuntimeConfig,
+) -> Arc<NativeTrUApiHostRuntime> {
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config, no_workers())
+		.expect("host runtime config should be valid")
+}
+
+/// An App execution of `product_id` on `host`, with no Chat or game adapter.
+pub fn open_app(
+	host: &NativeTrUApiHostRuntime,
+	callbacks: Arc<dyn HostCallbacks>,
 	product_id: &str,
-	execution_kind: ExecutableKind,
-) -> ProductExecutionConfig {
-	ProductExecutionConfig { product_id: ProductId::for_test(product_id), execution_kind }
+) -> Arc<NativeProductExecution> {
+	let callbacks = ExecutionCallbacks { host: callbacks, chat: None, game: None };
+	host.open_app_execution(ProductId::for_test(product_id), callbacks)
+		.expect("open app execution")
+}
+
+/// A Widget execution of `product_id` on `host`, with no Chat or game adapter.
+pub fn open_widget(
+	host: &NativeTrUApiHostRuntime,
+	callbacks: Arc<dyn HostCallbacks>,
+	product_id: &str,
+) -> Arc<NativeProductExecution> {
+	let callbacks = ExecutionCallbacks { host: callbacks, chat: None, game: None };
+	host.open_widget_execution(ProductId::for_test(product_id), callbacks)
+		.expect("open widget execution")
 }
 
 pub fn native_product_execution(
@@ -623,15 +854,8 @@ pub fn native_product_execution(
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
-		.expect("host runtime config should be valid");
-	host.open_product_execution(
-		callbacks,
-		None,
-		None,
-		native_execution_config(product_id, ExecutableKind::App),
-	)
-	.expect("product execution config should be valid")
+	let host = native_host_runtime(callbacks.clone(), config);
+	open_app(&host, callbacks, product_id)
 }
 
 /// A deeplink that is not hex at all, and one that is hex but not a
@@ -736,8 +960,8 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 		.expect("an undecodable deeplink cannot be announced");
 
 		for failure in [answered, announced] {
-			assert!(
-				matches!(failure, NativePairingError::UndecodableDeeplink { .. }),
+			std::assert_matches!(
+				failure, NativePairingError::UndecodableDeeplink { .. },
 				"{deeplink} was not reported as undecodable: {failure:?}"
 			);
 			let reason = pairing_rejection(failure);
@@ -768,8 +992,8 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 		.expect("no session means no notice to sign");
 
 	for failure in [answered, announced] {
-		assert!(
-			matches!(failure, NativePairingError::Rejected { .. }),
+		std::assert_matches!(
+			failure, NativePairingError::Rejected { .. },
 			"a decodable deeplink was reported as undecodable: {failure:?}"
 		);
 		let reason = pairing_rejection(failure);
@@ -821,37 +1045,26 @@ fn a_paired_device_reaches_the_host_callbacks() {
 	);
 }
 
-#[test]
-fn process_runtime_counts_worker_references_per_product() {
-	let callbacks = Arc::new(EventCallbacks::new());
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let product = || ProductId::for_test("shared.dot");
-
-	host.acquire_worker(product());
-	host.acquire_worker(product());
-	host.release_worker(product());
-	host.release_worker(product());
-
-	assert_eq!(
-		*callbacks.worker_demand.lock().expect("worker demand mutex poisoned"),
-		vec![(product(), WorkerTransition::Start), (product(), WorkerTransition::Stop),]
-	);
-}
-
 #[derive(Default)]
 struct RecordingGameCallbacks {
 	calls: Mutex<Vec<Option<u64>>>,
 }
 
+const NOTIFIED_AND_ON_CALENDAR: truapi::latest::HostRemindNextGameResponse =
+	truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::NotAsked,
+		notifications: truapi::latest::GameReminderPermission::Granted,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+
 #[async_trait::async_trait]
 impl NativeGameCallbacks for RecordingGameCallbacks {
-	async fn schedule_reminder(&self, starts_at: u64) -> Result<(), HostRejection> {
+	async fn schedule_reminder(
+		&self,
+		starts_at: u64,
+	) -> Result<truapi::latest::HostRemindNextGameResponse, HostRejection> {
 		self.calls.lock().expect("game calls mutex poisoned").push(Some(starts_at));
-		Ok(())
+		Ok(NOTIFIED_AND_ON_CALENDAR)
 	}
 
 	async fn cancel_reminder(&self) -> Result<(), HostRejection> {
@@ -860,22 +1073,28 @@ impl NativeGameCallbacks for RecordingGameCallbacks {
 	}
 }
 
+/// The answer of the host is what the product reads about its prompts, so the
+/// platform passes it on untouched.
 #[test]
 fn game_callbacks_receive_the_start_time_and_the_cancel() {
 	let callbacks = Arc::new(RecordingGameCallbacks::default());
 	let platform = GameCallbackPlatform { game: callbacks.clone() };
 	let product = ProductContext::new(ProductId::for_test("dim2.dot"));
 
-	futures::executor::block_on(async {
-		crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
+	let reply = futures::executor::block_on(async {
+		let reply = crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
 			.await
 			.expect("schedule succeeds");
 		crate::platform::GamePlatform::cancel_game_reminder(&platform, &product)
 			.await
 			.expect("cancel succeeds");
+		reply
 	});
 
-	assert_eq!(*callbacks.calls.lock().expect("game calls mutex poisoned"), vec![Some(42), None]);
+	assert_eq!(
+		(reply, callbacks.calls.lock().expect("game calls mutex poisoned").clone()),
+		(NOTIFIED_AND_ON_CALENDAR, vec![Some(42), None])
+	);
 }
 
 /// A host hands over the device key it announced to contacts before the core
@@ -886,16 +1105,17 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let config =
 		HostRuntimeConfig { device_encryption_key: Some([9; 32]), ..native_host_runtime_config() };
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
-		.expect("host runtime config should be valid");
+	let host = native_host_runtime(callbacks.clone(), config);
 
-	let first_connected_key =
-		callbacks.auth_states.lock().expect("auth state mutex poisoned").iter().find_map(
-			|state| match state {
-				AuthState::Connected(info) => Some(info.device_enc_public_key),
-				_ => None,
-			},
-		);
+	let first_connected_key = callbacks
+		.auth_states
+		.lock()
+		.expect("auth state mutex poisoned")
+		.iter()
+		.find_map(|state| match state {
+			AuthState::Connected(info) => Some(info.device_enc_public_key),
+			_ => None,
+		});
 	let handed_over_public_key =
 		crate::host_logic::x25519_seal::X25519PrivateKey::from([9; 32]).public_key().0;
 	assert_eq!(
@@ -905,24 +1125,55 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 }
 
 #[test]
-fn native_chat_entrypoint_is_unsupported_without_an_adapter() {
+fn publishing_chat_actions_requires_a_chat_adapter() {
+	let (_host, _claim, attempt) =
+		claimed_attempt(native_host_runtime_config(), "chat-product.dot");
+	let _owner = attempt
+		.open_execution(ExecutionCallbacks {
+			host: Arc::new(EventCallbacks::new()),
+			chat: None,
+			game: None,
+		})
+		.expect("open worker execution");
+	std::assert_matches!(
+		worker_calls(&attempt).publish_chat_action(text_chat_action("worker")),
+		Err(crate::ProductRuntimeError::Unsupported)
+	);
+}
+
+#[test]
+fn the_runtime_pins_humanity_on_the_network_of_the_stack_it_runs() {
+	struct Recorder(Mutex<Vec<(String, String, bool)>>);
+	impl super::NativePocketObserver for Recorder {
+		fn on_cards(&self, cards: Vec<crate::pocket_cards::PocketEntry>) {
+			*self.0.lock().unwrap() = cards
+				.into_iter()
+				.map(|card| (card.product_id.to_string(), card.card_id, card.privileged))
+				.collect();
+		}
+
+		fn on_error(&self, reason: String) {
+			panic!("the Pocket must read: {reason}");
+		}
+	}
 	let mut config = native_host_runtime_config();
-	config.local_session_secret = Some(vec![7; 32]);
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("chat-product.dot", ExecutableKind::Worker),
-		)
-		.expect("Chat execution should open");
+	config.stack = native_bundled_stack(
+		&crate::test_support::test_descriptor("testnet", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+		serde_json::json!({ "allowed": false }),
+	);
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
+	let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
 
-	let result = execution.publish_chat_action(text_chat_action("hello"));
+	let _subscription = host.observe_pocket_cards(recorder.clone());
 
-	assert!(matches!(result, Err(crate::ProductRuntimeError::Unsupported)));
+	crate::test_support::wait_until(
+		|| !recorder.0.lock().unwrap().is_empty(),
+		"the Pocket must list its pinned cards",
+	);
+	assert_eq!(
+		*recorder.0.lock().unwrap(),
+		vec![("peopl.testnet".to_string(), "humanity".to_string(), true)]
+	);
 }
 
 #[test]
@@ -1360,6 +1611,8 @@ fn a_key_that_is_not_32_bytes_is_a_miss_without_asking_the_host() {
 
 #[test]
 fn native_chat_room_subscription_emits_current_then_notified_replacement() {
+	use crate::runtime::worker_manager::WorkerChatRooms;
+
 	let (callbacks, events, _platform) = event_platform();
 	let platform = ChatCallbackPlatform { chat: callbacks, events: events.clone() };
 	let product =
@@ -1367,7 +1620,7 @@ fn native_chat_room_subscription_emits_current_then_notified_replacement() {
 	let mut stream = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
 
 	let first = ready_rooms(stream.as_mut(), "initial room list");
-	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
+	events.notify_rooms_changed(vec![v01::ChatRoom {
 		room_id: "support".to_string(),
 		participating_as: v01::ChatRoomParticipation::Bot,
 	}]);
@@ -1395,7 +1648,7 @@ pub fn ready_rooms(
 	mut rooms: core::pin::Pin<&mut (dyn futures::Stream<Item = RoomListItem> + Send)>,
 	what: &str,
 ) -> v01::HostChatListSubscribeItem {
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	match rooms.as_mut().poll_next(&mut cx) {
 		core::task::Poll::Ready(Some(Ok(item))) => item,
 		other => panic!("{what} must be ready, got {other:?}"),
@@ -1533,28 +1786,23 @@ fn a_posted_action_set_round_trips_to_the_product_that_posted_it() {
 	))
 	.expect("an action set must reach the host");
 
-	let mut actions = connection.subscribe::<truapi::latest::GenericError>();
+	let mut actions = connection.subscribe::<truapi::latest::GenericError>(1);
 	connection
-		.publish(truapi::versioned::chat::HostChatActionSubscribeItem::V1(
-			v01::HostChatActionSubscribeItem {
-				room_id: "support".to_string(),
-				peer: "alice".to_string(),
-				payload: v01::ChatActionPayload::ActionTriggered(v01::ActionTrigger {
-					message_id: posted.message_id.clone(),
-					action_id: "approve".to_string(),
-					payload: None,
-				}),
-			},
-		))
+		.publish(v01::HostChatActionSubscribeItem {
+			room_id: "support".to_string(),
+			peer: "alice".to_string(),
+			payload: v01::ChatActionPayload::ActionTriggered(v01::ActionTrigger {
+				message_id: posted.message_id.clone(),
+				action_id: "approve".to_string(),
+				payload: None,
+			}),
+		})
 		.expect("a trigger on a live subscription must be delivered");
 
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
-		core::task::Poll::Ready(Some(item)) => item,
+		core::task::Poll::Ready(Some(Ok(item))) => item,
 		other => panic!("a published trigger must be ready, got {other:?}"),
-	};
-	let Ok(truapi::versioned::chat::HostChatActionSubscribeItem::V1(delivered)) = delivered else {
-		panic!("expected a chat action item")
 	};
 	let v01::ChatActionPayload::ActionTriggered(trigger) = delivered.payload else {
 		panic!("expected an ActionTriggered payload, got {:?}", delivered.payload);
@@ -1646,6 +1894,8 @@ fn native_chat_adapter_surfaces_a_bot_registration_rejection() {
 
 #[test]
 fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
+	use crate::runtime::worker_manager::WorkerChatRooms;
+
 	let callbacks = Arc::new(EventCallbacks::new());
 	let events = Arc::new(NativeEventBus::default());
 	let platform = ChatCallbackPlatform { chat: callbacks.clone(), events: events.clone() };
@@ -1690,11 +1940,11 @@ fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
 
 	// Registering a bot is not a room change. Polled without blocking so an
 	// unexpected replacement fails instead of parking on a live sender.
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
-	assert!(matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending));
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+	std::assert_matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending);
 
 	// Still live for genuine room changes.
-	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
+	events.notify_rooms_changed(vec![v01::ChatRoom {
 		room_id: "support".to_string(),
 		participating_as: v01::ChatRoomParticipation::Bot,
 	}]);
@@ -1710,10 +1960,11 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 	};
 	let product =
 		ProductContext::new_with_execution(ProductId::for_test("chat.dot"), ExecutableKind::Worker);
-	let request = v01::HostChatCreateRoomRequest {
-		room_id: "support".to_string(),
+	let request = truapi::latest::HostChatCreateRoomRequest {
+		room_id_source: "support".to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
+		config: Default::default(),
 	};
 	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
 	assert!(ready_rooms(rooms.as_mut(), "initial room list").rooms.is_empty());
@@ -1721,14 +1972,18 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 	let created = futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
 		&platform,
 		&product,
+		"support".to_string(),
 		request.clone(),
 	))
 	.unwrap();
 	let updated_rooms = ready_rooms(rooms.as_mut(), "the created room replacement");
 	*callbacks.chat_room_status.lock().expect("room status mutex poisoned") =
-		v01::ChatRoomRegistrationStatus::Exists;
+		truapi::latest::ChatRoomRegistrationStatus::Exists;
 	let existing = futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
-		&platform, &product, request,
+		&platform,
+		&product,
+		"support".to_string(),
+		request,
 	))
 	.unwrap();
 	let posted = futures::executor::block_on(crate::platform::ChatPlatform::post_chat_message(
@@ -1742,10 +1997,10 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 	))
 	.unwrap();
 
-	assert_eq!(created.status, v01::ChatRoomRegistrationStatus::New);
+	assert_eq!(created, truapi::latest::ChatRoomRegistrationStatus::New);
 	assert_eq!(updated_rooms.rooms.len(), 1);
 	assert_eq!(updated_rooms.rooms[0].room_id, "support");
-	assert_eq!(existing.status, v01::ChatRoomRegistrationStatus::Exists);
+	assert_eq!(existing, truapi::latest::ChatRoomRegistrationStatus::Exists);
 	assert_eq!(posted.message_id, "message-1");
 	assert_eq!(
 		callbacks
@@ -1754,8 +2009,8 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 			.expect("created rooms mutex poisoned")
 			.as_slice(),
 		&[
-			("support".to_string(), "Support".to_string(), String::new()),
-			("support".to_string(), "Support".to_string(), String::new()),
+			("support".to_string(), "Support".to_string(), None),
+			("support".to_string(), "Support".to_string(), None),
 		]
 	);
 	assert_eq!(
@@ -1765,6 +2020,340 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 			v01::ChatMessageContent::Text { text: "Echo: hello".to_string() },
 			None,
 		)]
+	);
+}
+
+fn chat_adapter() -> (Arc<EventCallbacks>, ChatCallbackPlatform, ProductContext) {
+	let callbacks = Arc::new(EventCallbacks::new());
+	let platform = ChatCallbackPlatform {
+		chat: callbacks.clone(),
+		events: Arc::new(NativeEventBus::default()),
+	};
+	let product = ProductContext::new_with_execution(
+		ProductId::for_test("chat.dot"),
+		crate::platform::ExecutableKind::Worker,
+	);
+	(callbacks, platform, product)
+}
+
+fn room_request(room_id_source: &str) -> truapi::latest::HostChatCreateRoomRequest {
+	truapi::latest::HostChatCreateRoomRequest {
+		room_id_source: room_id_source.to_string(),
+		name: "Support".to_string(),
+		icon: None,
+		config: Default::default(),
+	}
+}
+
+fn room_metadata() -> truapi::latest::ChatRoomMetadata {
+	truapi::latest::ChatRoomMetadata {
+		name: "Support".to_string(),
+		description: None,
+		icon: truapi::latest::ChatIconChange::Keep,
+		placeholder: None,
+	}
+}
+
+fn room_config() -> truapi::latest::ChatRoomConfig {
+	truapi::latest::ChatRoomConfig { product_source: true, ..Default::default() }
+}
+
+fn room_preview() -> truapi::latest::ChatRoomPreview {
+	truapi::latest::ChatRoomPreview {
+		timestamp: Some(5),
+		badge: None,
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: false,
+		activity: None,
+	}
+}
+
+// The core reads a room before it deletes the room. If the host cannot read
+// it, the core must get an error, not a room that does not exist.
+#[test]
+fn native_chat_adapter_surfaces_a_room_rejection() {
+	let (callbacks, platform, product) = chat_adapter();
+	*callbacks.chat_list_rejection.lock().expect("list rejection mutex poisoned") =
+		Some("store locked".to_string());
+
+	assert_eq!(
+		futures::executor::block_on(crate::platform::ChatPlatform::chat_room(
+			&platform,
+			&product,
+			"support".to_string(),
+		)),
+		Err(truapi::latest::GenericError { reason: "store locked".to_string() })
+	);
+}
+
+// `create_room` hands the host the configuration in the same call, for a new
+// room and for a room that exists, so the room never has a configuration that
+// the product did not declare.
+#[test]
+fn native_chat_adapter_creates_a_room_with_its_configuration() {
+	let (callbacks, platform, product) = chat_adapter();
+	let create = |config: truapi::latest::ChatRoomConfig| {
+		futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+			&platform,
+			&product,
+			"support".to_string(),
+			truapi::latest::HostChatCreateRoomRequest { config, ..room_request("support") },
+		))
+	};
+	let read = || {
+		futures::executor::block_on(crate::platform::ChatPlatform::chat_room(
+			&platform,
+			&product,
+			"support".to_string(),
+		))
+	};
+	let hosted = |config: truapi::latest::ChatRoomConfig| {
+		Ok(crate::platform::ChatRoomState::Hosted { config })
+	};
+
+	assert_eq!(read(), Ok(crate::platform::ChatRoomState::Unknown));
+	create(room_config()).unwrap();
+	assert_eq!(read(), hosted(room_config()));
+	*callbacks.chat_room_status.lock().expect("room status mutex poisoned") =
+		truapi::latest::ChatRoomRegistrationStatus::Exists;
+	create(truapi::latest::ChatRoomConfig::default()).unwrap();
+	assert_eq!(read(), hosted(truapi::latest::ChatRoomConfig::default()));
+	assert!(
+		callbacks.chat_declared.lock().expect("declared mutex poisoned").is_empty(),
+		"the configuration reaches the host with `create_room`, in no call of its own"
+	);
+}
+
+// The host's own refusal of a configuration reaches the product by its name,
+// and no room is left behind.
+#[test]
+fn native_chat_adapter_reports_a_refused_configuration_by_name() {
+	let (callbacks, platform, product) = chat_adapter();
+	*callbacks.chat_room_refusal.lock().expect("room refusal mutex poisoned") =
+		Some(truapi::latest::HostChatCreateRoomError::UnsupportedConfig);
+
+	let created = futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+		&platform,
+		&product,
+		"support".to_string(),
+		truapi::latest::HostChatCreateRoomRequest {
+			config: room_config(),
+			..room_request("support")
+		},
+	));
+
+	assert_eq!(created, Err(truapi::latest::HostChatCreateRoomError::UnsupportedConfig));
+	assert!(
+		callbacks
+			.chat_created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.is_empty(),
+		"a room left behind would have a behaviour that the product did not ask for"
+	);
+}
+
+// A host text reaches the product, so a refusal that `create_room` does not
+// declare keeps only the bounded text, as every other host error does.
+#[test]
+fn native_chat_adapter_bounds_an_undeclared_room_refusal() {
+	let thrown = format!("SQLiteFullException\n\tat Foo.bar{}", "e".repeat(400));
+	let refusal = <truapi::latest::HostChatCreateRoomError as uniffi::ConvertError<
+		crate::UniFfiTag,
+	>>::try_convert_unexpected_callback_error(
+		uniffi::UnexpectedUniFFICallbackError::new(&thrown)
+	)
+	.expect("an unexpected foreign error must convert");
+
+	assert_eq!(
+		refusal,
+		truapi::latest::HostChatCreateRoomError::Unknown {
+			reason: crate::logging::bound_host_text(&thrown)
+		}
+	);
+}
+
+#[test]
+fn native_chat_adapter_forwards_every_declaration() {
+	let (callbacks, platform, product) = chat_adapter();
+	let room = || "support".to_string();
+	futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+		&platform,
+		&product,
+		"support".to_string(),
+		room_request("support"),
+	))
+	.unwrap();
+	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
+	assert_eq!(ready_rooms(rooms.as_mut(), "the room list").rooms.len(), 1);
+
+	use crate::platform::ChatPlatform as _;
+	let outcomes = futures::executor::block_on(async {
+		let metadata = platform
+			.set_chat_room_metadata(
+				&product,
+				truapi::latest::HostChatSetRoomMetadataRequest {
+					room_id: room(),
+					metadata: room_metadata(),
+				},
+			)
+			.await?;
+		let preview = platform
+			.set_chat_room_preview(
+				&product,
+				truapi::latest::HostChatSetRoomPreviewRequest {
+					room_id: room(),
+					preview: room_preview(),
+				},
+			)
+			.await?;
+		let deleted = platform
+			.delete_chat_room(
+				&product,
+				truapi::latest::HostChatDeleteRoomRequest { room_id: room() },
+			)
+			.await?;
+		Ok::<_, truapi::latest::GenericError>([metadata, preview, deleted])
+	})
+	.expect("every declaration reaches the host");
+	let applied = || crate::platform::ChatRoomChangeOutcome::Applied;
+	assert_eq!(outcomes, [applied(), applied(), applied()]);
+
+	assert_eq!(
+		*callbacks.chat_declared.lock().expect("declared mutex poisoned"),
+		["metadata support", "preview support", "delete support"]
+	);
+	// A deletion publishes the room list again, without the room.
+	assert!(
+		ready_rooms(rooms.as_mut(), "the list after the delete").rooms.is_empty(),
+		"a subscriber would keep showing the deleted room"
+	);
+}
+
+// A host that does not serve a room change answers `Unsupported`, and the
+// product must receive it to tell it from a failure. A delete that the host
+// did not apply changes no room, so no room list follows it.
+#[test]
+fn native_chat_adapter_passes_an_unsupported_change_on() {
+	let (callbacks, platform, product) = chat_adapter();
+	let room = || "support".to_string();
+	futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+		&platform,
+		&product,
+		room(),
+		room_request("support"),
+	))
+	.unwrap();
+	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
+	assert_eq!(ready_rooms(rooms.as_mut(), "the room list").rooms.len(), 1);
+	*callbacks.chat_unserved.lock().expect("unserved mutex poisoned") = true;
+
+	use crate::platform::ChatPlatform as _;
+	let outcomes = futures::executor::block_on(async {
+		let metadata = platform
+			.set_chat_room_metadata(
+				&product,
+				truapi::latest::HostChatSetRoomMetadataRequest {
+					room_id: room(),
+					metadata: room_metadata(),
+				},
+			)
+			.await?;
+		let preview = platform
+			.set_chat_room_preview(
+				&product,
+				truapi::latest::HostChatSetRoomPreviewRequest {
+					room_id: room(),
+					preview: room_preview(),
+				},
+			)
+			.await?;
+		let deleted = platform
+			.delete_chat_room(
+				&product,
+				truapi::latest::HostChatDeleteRoomRequest { room_id: room() },
+			)
+			.await?;
+		let fed = platform
+			.update_chat_feed(
+				&product,
+				truapi::latest::HostChatUpdateFeedRequest {
+					room_id: room(),
+					update: truapi::latest::ChatFeedUpdate::Deleted {
+						message_id: "m1".to_string(),
+					},
+				},
+				true,
+			)
+			.await?;
+		Ok::<_, truapi::latest::GenericError>(([metadata, preview, deleted], fed))
+	})
+	.expect("an unsupported change is an answer of the host, not a failure");
+	let unsupported = || crate::platform::ChatRoomChangeOutcome::Unsupported;
+	assert_eq!(
+		outcomes,
+		(
+			[unsupported(), unsupported(), unsupported()],
+			crate::platform::ChatFeedOutcome::Unsupported
+		)
+	);
+
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert!(
+		matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending),
+		"the room still exists, so a new list would tell a subscriber of a change that did not happen"
+	);
+}
+
+#[test]
+fn native_chat_adapter_reports_feed_outcomes_by_kind() {
+	let (callbacks, platform, product) = chat_adapter();
+	let update = || truapi::latest::HostChatUpdateFeedRequest {
+		room_id: "support".to_string(),
+		update: truapi::latest::ChatFeedUpdate::StatusChanged {
+			message_id: "m1".to_string(),
+			status: truapi::latest::ChatMessageStatus::Read,
+		},
+	};
+
+	let apply = |persist: bool| {
+		futures::executor::block_on(crate::platform::ChatPlatform::update_chat_feed(
+			&platform,
+			&product,
+			update(),
+			persist,
+		))
+	};
+	assert_eq!(apply(false), Ok(crate::platform::ChatFeedOutcome::Applied));
+	assert_eq!(apply(true), Ok(crate::platform::ChatFeedOutcome::Applied));
+	// The host stores the update only when the core says so, so the flag
+	// reaches it as the core set it.
+	assert_eq!(
+		*callbacks.chat_feed.lock().expect("feed mutex poisoned"),
+		[
+			("support".to_string(), update().update, false),
+			("support".to_string(), update().update, true)
+		]
+	);
+
+	let answered = |answer| {
+		*callbacks.chat_feed_answer.lock().expect("feed answer mutex poisoned") = answer;
+		apply(true)
+	};
+	for outcome in [
+		crate::platform::ChatFeedOutcome::Refused {
+			error: truapi::latest::HostChatUpdateFeedError::UnknownMessage,
+		},
+		crate::platform::ChatFeedOutcome::Unsupported,
+	] {
+		assert_eq!(answered(Ok(outcome.clone())), Ok(outcome));
+	}
+	// A thrown error names no outcome: it is a failure of the host.
+	assert_eq!(
+		answered(Err(HostRejection::Rejected { reason: "store locked".to_string() })),
+		Err(truapi::latest::GenericError { reason: "store locked".to_string() })
 	);
 }
 
@@ -1892,7 +2481,8 @@ fn native_chain_provider_forwards_send_response_and_close() {
 fn native_chain_provider_closes_when_the_host_refuses_a_send() {
 	let (callbacks, _events, platform) = event_platform();
 	*callbacks.chain_id.lock().unwrap() = Some(42);
-	let connection = futures::executor::block_on(ChainProvider::connect(&platform, [9; 32])).unwrap();
+	let connection =
+		futures::executor::block_on(ChainProvider::connect(&platform, [9; 32])).unwrap();
 	let mut responses = connection.responses();
 	*callbacks.chain_send_rejection.lock().unwrap() = Some("socket gone".to_string());
 
@@ -1922,8 +2512,13 @@ impl NativeStackCallbacks for PublishedStack {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
-	) -> Result<StackFetchResponse, HostRejection> {
-		Ok(StackFetchResponse::Document { bytes: self.document.clone(), etag: None })
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Ok(StackFetchAnswer {
+			status: 200,
+			etag: None,
+			location: None,
+			body: self.document.clone(),
+		})
 	}
 
 	fn stack_changed(&self, status: StackStatus) {
@@ -1937,6 +2532,7 @@ impl NativeStackCallbacks for PublishedStack {
 #[test]
 fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let config = HostRuntimeConfig {
+		stack: native_bundled_paseo_stack(),
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -1962,11 +2558,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 			.clone()
 	};
 
-	let first = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		config.clone(),
-	)
-	.expect("host runtime config should be valid");
+	let first = native_host_runtime(Arc::new(EventCallbacks::new()), config.clone());
 	assert!(
 		first.set_stack_callbacks(Arc::new(published)),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
@@ -1974,9 +2566,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let at_start = next_status();
 	let after_fetch = next_status();
 	drop(first);
-	let rebuilt =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let rebuilt = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 
 	let rebuilt_status = rebuilt.stack_status();
 	assert_eq!(
@@ -1991,12 +2581,122 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
+/// The app's own features start before its runtime and must use the stack it
+/// will run. After a wipe the runtime starts from the stored copy, so the app
+/// must too, or it would call the old DUB while the core runs the new chains.
+/// Gaps still come from the bundled copy, and a database that does not open
+/// or a host without a database directory gets the bundled services so the
+/// app can start. A second runtime in the same process that starts from a copy
+/// with other services asks for a restart.
+#[test]
+fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut bundled =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	bundled["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.bundled.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.bundled.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.bundled.invalid/ipfs/"] },
+	]);
+	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
+	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let config = HostRuntimeConfig {
+		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let mut wiped = crate::test_support::published_test_descriptor(
+		2,
+		"second",
+		crate::test_support::TEST_STACK_WIPED_PEOPLE,
+	);
+	wiped["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.wiped.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.wiped.invalid/"] },
+	]);
+	let (told, statuses) = mpsc::channel();
+	let published = PublishedStack {
+		document: crate::test_support::sign_test_descriptor(&wiped).1,
+		statuses: told,
+	};
+	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let launch_services = |directory: Option<&str>| {
+		config
+			.stack
+			.launch_services(directory.map(str::to_owned))
+			.expect("the bundled stack opens")
+	};
+	let before_any_runtime = launch_services(Some(&config.database_directory));
+	let first = build_runtime(config.clone()).expect("host runtime config should be valid");
+	assert!(
+		first.set_stack_callbacks(Arc::new(published)),
+		"a fresh runtime has no stack callbacks yet, so this install is the first"
+	);
+	std::iter::repeat_with(|| {
+		statuses
+			.recv_timeout(std::time::Duration::from_secs(10))
+			.expect("the host is told the stack's status")
+	})
+	.find(|status| status.restart_required)
+	.expect("the fetched copy waits for the next start");
+	drop(first);
+
+	let after_the_fetch = launch_services(Some(&config.database_directory));
+	let without_a_database = launch_services(Some(&not_a_directory.path().to_string_lossy()));
+	let without_a_directory = launch_services(None);
+	let next_runtime_keeping = |launch_services: &StackServices| {
+		let runtime = build_runtime(HostRuntimeConfig {
+			launch_services: Some(launch_services.clone()),
+			..config.clone()
+		})
+		.expect("host runtime config should be valid");
+		let status = runtime.stack_status();
+		(status.generation, status.restart_required)
+	};
+	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
+	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
+
+	let bundled_services = StackServices {
+		dub: "https://dub.bundled.invalid/".to_owned(),
+		turn: "https://turn.bundled.invalid/".to_owned(),
+		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
+		dotns_content_resolver: [0xb2; 20],
+		dotns_registry: None,
+		account_data_store: None,
+		coinage_instance: 3,
+	};
+	assert_eq!(
+		(
+			before_any_runtime,
+			after_the_fetch,
+			without_a_database,
+			without_a_directory,
+			keeping_the_services_from_before,
+			keeping_the_services_read_again,
+		),
+		(
+			bundled_services.clone(),
+			StackServices {
+				dub: "https://dub.wiped.invalid/".to_owned(),
+				turn: "https://turn.wiped.invalid/".to_owned(),
+				..bundled_services.clone()
+			},
+			bundled_services.clone(),
+			bundled_services,
+			("second".to_owned(), true),
+			("second".to_owned(), false),
+		)
+	);
+}
+
 /// A record the database refuses must not send the host into a restart: the
 /// next runtime would read the old copy and be told to restart again. The
 /// status says why the copy waits instead.
 #[test]
 fn a_record_the_database_refuses_asks_for_no_restart() {
-	let config = native_host_runtime_config();
+	let config =
+		HostRuntimeConfig { stack: native_bundled_paseo_stack(), ..native_host_runtime_config() };
 	let wiped = crate::test_support::published_test_descriptor(
 		2,
 		"second",
@@ -2057,35 +2757,62 @@ fn build_runtime(
 			local_session_lite_username: None,
 			..config
 		},
+		no_workers(),
 	)
 }
 
 #[test]
-fn runtime_config_refuses_a_stack_pointer_without_a_key() {
-	// A copy the host fetches later is checked against the pointer's key, so
-	// only a signed stack may start.
-	let mut stack = native_host_runtime_config().stack;
-	stack.pointer = crate::test_support::test_stack_link(None);
-	let err = build_runtime(HostRuntimeConfig { stack, ..native_host_runtime_config() }).err();
+fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
+	// A testnet or dev build may ship an unsigned stack, such as a local
+	// previewnet-engine network. A build allowed reserved values pins its stack
+	// to copies signed with the key in the config's link, so it needs one.
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let unsigned = |reserved_values| {
+		build_runtime(HostRuntimeConfig {
+			stack: crate::native::BundledStack {
+				config: crate::test_support::test_build_config(
+					&crate::test_support::test_stack_link(None),
+					reserved_values,
+				),
+				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+			},
+			..native_host_runtime_config()
+		})
+	};
+	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
+		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)
+			.expect("the status carries descriptor JSON")["tld"]
+			.clone()
+	};
 
 	assert_eq!(
-		err,
-		Some(NativeRuntimeConfigError::Invalid {
-			reason: crate::platform::StackError::Unsigned.to_string()
-		})
+		(
+			unsigned(serde_json::json!({ "allowed": false })).map(tld).ok(),
+			unsigned(serde_json::json!({ "allowed": true })).err(),
+		),
+		(
+			Some("paseo".into()),
+			Some(NativeRuntimeConfigError::Invalid {
+				reason: crate::platform::StackError::Unsigned.to_string()
+			}),
+		),
 	);
 }
 
 #[test]
-fn runtime_config_passes_the_reserved_values_flag_through() {
+fn runtime_config_passes_the_reserved_values_through() {
 	// A testnet build must not run a stack on `dot`; a Polkadot build may.
-	let mut stack = native_bundled_stack(&crate::test_support::test_descriptor(
-		"dot", [0xa1; 32], [0xb2; 32], [0xc3; 32],
-	));
-	let refused =
-		build_runtime(HostRuntimeConfig { stack: stack.clone(), ..native_host_runtime_config() });
-	stack.allows_reserved_values = true;
-	let allowed = build_runtime(HostRuntimeConfig { stack, ..native_host_runtime_config() });
+	let on_dot = |reserved_values| {
+		let descriptor =
+			crate::test_support::test_descriptor("dot", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		build_runtime(HostRuntimeConfig {
+			stack: native_bundled_stack(&descriptor, reserved_values),
+			..native_host_runtime_config()
+		})
+	};
+	let refused = on_dot(serde_json::json!({ "allowed": false }));
+	let allowed = on_dot(serde_json::json!({ "allowed": true }));
 	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
 		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)
 			.expect("the status carries descriptor JSON")["tld"]
@@ -2096,11 +2823,44 @@ fn runtime_config_passes_the_reserved_values_flag_through() {
 		(refused.err(), allowed.map(tld).ok()),
 		(
 			Some(NativeRuntimeConfigError::Invalid {
-				reason: "stack uses Polkadot's reserved tld dot, which this build does not allow"
+				reason: "stack uses the reserved tld dot, which this build does not allow"
 					.to_string(),
 			}),
 			Some("dot".into()),
 		),
+	);
+}
+
+#[test]
+fn runtime_config_holds_the_stack_to_the_builds_extra_reserved_values() {
+	// A build that reserves a TLD or a genesis hash must not start a stack on it.
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let reserving = |reserved_values| {
+		build_runtime(HostRuntimeConfig {
+			stack: native_bundled_stack(&descriptor, reserved_values),
+			..native_host_runtime_config()
+		})
+		.err()
+	};
+	let refused = |reason: &str| {
+		Some(NativeRuntimeConfigError::Invalid {
+			reason: format!("{reason}, which this build does not allow"),
+		})
+	};
+
+	assert_eq!(
+		[
+			reserving(serde_json::json!({ "allowed": false, "extraTlds": ["paseo"] })),
+			reserving(serde_json::json!({
+				"allowed": false,
+				"extraGenesisHashes": [format!("0x{}", "c3".repeat(32))],
+			})),
+		],
+		[
+			refused("stack uses the reserved tld paseo"),
+			refused(&format!("stack uses the reserved genesis hash 0x{}", "c3".repeat(32))),
+		],
 	);
 }
 
@@ -2169,15 +2929,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 
 		fn on_core_log(&self, _marker: String, _detail: String) {}
 
-		fn on_core_event(
-			&self,
-			_marker: String,
-			_attributes: Vec<crate::logging::CoreAttribute>,
-		) {
-		}
-		fn request_worker_transition(&self, _product_id: ProductId, _transition: WorkerTransition) {
-		}
-
+		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
 		fn device_paired(&self, _device: PairedSsoPeer) {}
@@ -2206,7 +2958,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 		}
 		async fn push_notification(
 			&self,
-			_request: v01::HostPushNotificationRequest,
+			_request: truapi::latest::HostPushNotificationRequest,
 		) -> Result<u32, HostRejection> {
 			Ok(0)
 		}
@@ -2226,15 +2978,15 @@ fn start_ws_bridge_twice_returns_already_running() {
 		) -> Result<DevicePermissionStatus, HostRejection> {
 			Ok(DevicePermissionStatus::NotApplicable)
 		}
-		async fn set_expanded_card_face_shown(
+		async fn set_expanded_card_covered(
 			&self,
-			_shown: bool,
-		) -> Result<crate::platform::ExpandedCardFaceOutcome, HostRejection> {
-			Ok(crate::platform::ExpandedCardFaceOutcome::Unsupported)
+			_covered: bool,
+		) -> Result<crate::platform::ExpandedCardCoverOutcome, HostRejection> {
+			Ok(crate::platform::ExpandedCardCoverOutcome::Unsupported)
 		}
-		async fn set_expanded_card_back_shown(
+		async fn turn_expanded_card(
 			&self,
-			_shown: bool,
+			_side: truapi::latest::PocketCardSide,
 		) -> Result<crate::platform::ExpandedCardTurnOutcome, HostRejection> {
 			Ok(crate::platform::ExpandedCardTurnOutcome::Unsupported)
 		}
@@ -2317,24 +3069,16 @@ fn start_ws_bridge_twice_returns_already_running() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
 		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-		async fn begin_operation(
-			&self,
-			_product_id: ProductId,
-			_label: String,
-		) -> Result<u32, HostRejection> {
-			Ok(1)
-		}
-		async fn end_operation(
-			&self,
-			_product_id: ProductId,
-			_id: u32,
-		) -> Result<(), HostRejection> {
 			Ok(())
 		}
 	}
@@ -2342,7 +3086,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 	let execution = native_product_execution(Arc::new(Noop), "dotli.dot");
 	let _first = execution.start_ws_bridge(0).expect("first start must succeed");
 	let err = execution.start_ws_bridge(0).expect_err("second start must error");
-	assert!(matches!(err, WsBridgeStartError::AlreadyRunning));
+	std::assert_matches!(err, WsBridgeStartError::AlreadyRunning);
 	execution.stop_ws_bridge();
 }
 
@@ -2377,15 +3121,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 
 		fn on_core_log(&self, _marker: String, _detail: String) {}
 
-		fn on_core_event(
-			&self,
-			_marker: String,
-			_attributes: Vec<crate::logging::CoreAttribute>,
-		) {
-		}
-		fn request_worker_transition(&self, _product_id: ProductId, _transition: WorkerTransition) {
-		}
-
+		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
 		fn device_paired(&self, _device: PairedSsoPeer) {}
@@ -2414,7 +3150,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		}
 		async fn push_notification(
 			&self,
-			_request: v01::HostPushNotificationRequest,
+			_request: truapi::latest::HostPushNotificationRequest,
 		) -> Result<u32, HostRejection> {
 			Ok(0)
 		}
@@ -2436,15 +3172,15 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		) -> Result<DevicePermissionStatus, HostRejection> {
 			Ok(DevicePermissionStatus::NotApplicable)
 		}
-		async fn set_expanded_card_face_shown(
+		async fn set_expanded_card_covered(
 			&self,
-			_shown: bool,
-		) -> Result<crate::platform::ExpandedCardFaceOutcome, HostRejection> {
-			Ok(crate::platform::ExpandedCardFaceOutcome::Unsupported)
+			_covered: bool,
+		) -> Result<crate::platform::ExpandedCardCoverOutcome, HostRejection> {
+			Ok(crate::platform::ExpandedCardCoverOutcome::Unsupported)
 		}
-		async fn set_expanded_card_back_shown(
+		async fn turn_expanded_card(
 			&self,
-			_shown: bool,
+			_side: truapi::latest::PocketCardSide,
 		) -> Result<crate::platform::ExpandedCardTurnOutcome, HostRejection> {
 			Ok(crate::platform::ExpandedCardTurnOutcome::Unsupported)
 		}
@@ -2527,24 +3263,16 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
 		) -> Result<(), v01::HostLocalStorageReadError> {
-			Ok(())
-		}
-		async fn begin_operation(
-			&self,
-			_product_id: ProductId,
-			_label: String,
-		) -> Result<u32, HostRejection> {
-			Ok(1)
-		}
-		async fn end_operation(
-			&self,
-			_product_id: ProductId,
-			_id: u32,
-		) -> Result<(), HostRejection> {
 			Ok(())
 		}
 	}
@@ -2673,14 +3401,7 @@ fn closing_an_execution_releases_its_callbacks_while_the_host_lives() {
 	let host = native_host_runtime_no_session();
 	let callbacks = Arc::new(EventCallbacks::new());
 	let weak_callbacks = Arc::downgrade(&callbacks);
-	let execution = host
-		.open_product_execution(
-			callbacks,
-			None,
-			None,
-			native_execution_config("first.dot", ExecutableKind::App),
-		)
-		.expect("open execution");
+	let execution = open_app(&host, callbacks, "first.dot");
 	execution.start_ws_bridge(0).expect("start bridge");
 
 	execution.shutdown();
@@ -2707,11 +3428,7 @@ fn starting_a_host_proves_the_core_log_channel_reaches_it() {
 	let mut last = Vec::new();
 	for _ in 0..8 {
 		let callbacks = Arc::new(EventCallbacks::new());
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.expect("create host");
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 		let seen = callbacks.logs.lock().expect("logs mutex poisoned").clone();
 		drop(host);
 		if seen.iter().any(|(marker, _)| marker == "truapi.core.started") {
@@ -2729,11 +3446,7 @@ fn starting_a_host_proves_the_core_log_channel_reaches_it() {
 fn the_core_log_sink_does_not_retain_a_dropped_host() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let weak = Arc::downgrade(&callbacks);
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
+	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	drop(host);
 	drop(callbacks);
@@ -2752,16 +3465,15 @@ fn the_core_log_sink_does_not_retain_a_dropped_host() {
 #[test]
 fn a_failed_host_start_leaves_the_running_host_logging() {
 	let callbacks = Arc::new(EventCallbacks::new());
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
+	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	let mut doomed = native_host_runtime_config();
 	doomed.database_directory = "/truapi-probe-that-cannot-be-opened".to_string();
-	let failed =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), doomed);
+	let failed = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		doomed,
+		no_workers(),
+	);
 	assert!(failed.is_err(), "the probe config was supposed to fail");
 
 	assert!(
@@ -2781,20 +3493,9 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 		Arc::new(EventCallbacks::new()),
 		Arc::new(EventCallbacks::new()),
 	];
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks[0].clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
-	let executions = [(1, "first.dot"), (2, "second.dot")].map(|(index, product_id)| {
-		host.open_product_execution(
-			callbacks[index].clone(),
-			None,
-			None,
-			native_execution_config(product_id, ExecutableKind::App),
-		)
-		.expect("open execution")
-	});
+	let host = native_host_runtime(callbacks[0].clone(), native_host_runtime_config());
+	let executions = [(1, "first.dot"), (2, "second.dot")]
+		.map(|(index, product_id)| open_app(&host, callbacks[index].clone(), product_id));
 	executions[0].start_ws_bridge(0).expect("start first");
 	let endpoint = executions[1].start_ws_bridge(0).expect("start second");
 	let client = tokio::runtime::Builder::new_current_thread()
@@ -2815,27 +3516,27 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 		|| {
 			callbacks.iter().any(|callbacks| {
 				callbacks
-					.logs
+					.events
 					.lock()
-					.expect("logs mutex poisoned")
+					.expect("events mutex poisoned")
 					.iter()
 					.any(|(marker, _)| marker == "truapi.ws_bridge.text_frame_ignored")
 			})
 		},
 		"connection did not process the text frame",
 	);
-	let logs = callbacks.map(|callbacks| {
+	let raised = callbacks.map(|callbacks| {
 		callbacks
-			.logs
+			.events
 			.lock()
-			.expect("logs mutex poisoned")
+			.expect("events mutex poisoned")
 			.iter()
 			.map(|(marker, _)| marker.clone())
 			.filter(|marker| marker.starts_with("truapi.ws_bridge."))
 			.collect::<Vec<_>>()
 	});
 	assert_eq!(
-		logs,
+		raised,
 		[
 			vec!["truapi.ws_bridge.started"],
 			vec![],
@@ -2854,29 +3555,14 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 
 	use crate::frame::{Payload, ProtocolMessage, request_ids};
 
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let app = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("shared.dot", ExecutableKind::App),
-		)
-		.expect("App execution should open");
 	let chat_host = Arc::new(EventCallbacks::new());
-	let chat = host
-		.open_product_execution(
-			chat_host.clone(),
-			Some(chat_host),
-			None,
-			native_execution_config("shared.dot", ExecutableKind::Worker),
-		)
-		.expect("Chat execution should open");
-
+	let (host, _claim, chat) = claimed_worker(
+		native_host_runtime_config(),
+		"shared.dot",
+		chat_host.clone(),
+		Some(chat_host),
+	);
+	let app = open_app(&host, Arc::new(EventCallbacks::new()), "shared.dot");
 	let app_endpoint = app.start_ws_bridge(0).expect("start app bridge");
 	let chat_endpoint = chat.start_ws_bridge(0).expect("start chat bridge");
 	assert_eq!(
@@ -2968,8 +3654,7 @@ pub fn native_host_runtime_no_session() -> Arc<NativeTrUApiHostRuntime> {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-		.expect("host runtime config should be valid")
+	native_host_runtime(Arc::new(EventCallbacks::new()), config)
 }
 
 #[test]
@@ -2978,27 +3663,22 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 		host_internal::sso_messages::{
 			ProductSubtreeRequest, RemoteMessage, RemoteMessageData, Response, v1,
 		},
-		host_logic::{
-			product_account::{derive_identity_keypair, derive_product_subtree_keypair},
-			sso::pairing::derive_x25519_keypair_from_entropy,
-		},
+		host_logic::root_entropy::RootEntropy,
 	};
 	use parity_scale_codec::Encode;
 
 	let entropy = [7; 32];
-	let statement = derive_identity_keypair(&entropy, "paseo").unwrap().public.to_bytes();
-	let (_, encryption) = derive_x25519_keypair_from_entropy(&entropy, b"sso");
+	let root_entropy = RootEntropy::new(entropy);
+	let statement = root_entropy.derive_identity_keypair("dot").unwrap().public.to_bytes();
+	let (_, encryption) = root_entropy.derive_x25519_keypair(b"sso");
 	assert!(
 		native_host_runtime_no_session()
 			.open_sso_service(statement, encryption)
 			.is_err()
 	);
 	for replacement in [vec![8; 32], entropy.to_vec()] {
-		let runtime = NativeTrUApiHostRuntime::with_runtime_config(
-			Arc::new(EventCallbacks::new()),
-			native_host_runtime_config(),
-		)
-		.unwrap();
+		let runtime =
+			native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 		assert_eq!(
 			(
 				runtime.open_sso_service([0; 32], encryption).is_err(),
@@ -3022,14 +3702,11 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 			}
 			.encode(),
 		};
-		let public_key = derive_product_subtree_keypair(
-			&crate::host_logic::product_account::derive_root_keypair_from_entropy(&entropy)
-				.unwrap(),
-			&ProductId::for_test("browse.dot"),
-		)
-		.unwrap()
-		.public
-		.to_bytes();
+		let public_key = root_entropy
+			.derive_product_subtree_keypair(&ProductId::for_test("browse.dot"))
+			.unwrap()
+			.public
+			.to_bytes();
 		assert_eq!(
 			futures::executor::block_on(service.handle_sso_request(request.clone())).unwrap(),
 			response(Ok(public_key))
@@ -3093,7 +3770,7 @@ fn prepare_disconnect_request_round_trips_with_fresh_ids() {
 	let bytes = runtime.prepare_disconnect_request();
 	let message = RemoteMessage::decode(&mut bytes.as_slice()).expect("valid encoding");
 	assert_eq!(message.message_id.len(), 8, "opaque nanoid message id");
-	assert!(matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected)));
+	std::assert_matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected));
 	let second = RemoteMessage::decode(&mut runtime.prepare_disconnect_request().as_slice())
 		.expect("valid encoding");
 	assert_ne!(message.message_id, second.message_id, "each disconnect message carries its own id");
@@ -3143,21 +3820,10 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 		(Ok(PermissionDecision::Deny), false),
 		(Err(HostRejection::Rejected { reason: "permission UI unavailable".to_string() }), false),
 	] {
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			Arc::new(EventCallbacks::new()),
-			native_host_runtime_config(),
-		)
-		.unwrap();
 		let callbacks =
 			Arc::new(EventCallbacks { remote_permission_result: answer, ..EventCallbacks::new() });
-		let execution = host
-			.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config("fetch.dot", ExecutableKind::Worker),
-			)
-			.unwrap();
+		let (_host, _claim, execution) =
+			claimed_worker(native_host_runtime_config(), "fetch.dot", callbacks.clone(), None);
 		let request = truapi::latest::RemotePermissionRequest {
 			permission: truapi::latest::RemotePermission::Remote {
 				domains: vec!["api.example.com".to_string()],
@@ -3187,6 +3853,7 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 				}),
 				events: Arc::default(),
 				storage_events: Arc::default(),
+				installation_status: active_installation(),
 			};
 			let review = UserConfirmationReview::IdentityDisclosure(
 				crate::platform::IdentityDisclosureReview {
@@ -3213,20 +3880,8 @@ fn native_remote_authorization_reuses_stored_product_decisions() {
 			remote_permission_result: Ok(decision),
 			..EventCallbacks::new()
 		});
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.unwrap();
-		let open = |product_id| {
-			host.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config(product_id, ExecutableKind::App),
-			)
-			.unwrap()
-		};
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
+		let open = |product_id| open_app(&host, callbacks.clone(), product_id);
 		let first_execution = open("fetch.dot");
 		let next_execution = open("fetch.dot");
 		let other_product = open("other.dot");
@@ -3262,19 +3917,8 @@ fn native_remote_authorization_rejects_closed_and_closing_executions() {
 			remote_permission_reply: Mutex::new(Some(response)),
 			..EventCallbacks::new()
 		});
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.unwrap();
-		let execution = host
-			.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config("fetch.dot", ExecutableKind::App),
-			)
-			.unwrap();
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
+		let execution = open_app(&host, callbacks.clone(), "fetch.dot");
 		futures::executor::block_on(async {
 			let request =
 				execution.authorize_remote_permission(truapi::latest::RemotePermissionRequest {
@@ -3306,19 +3950,12 @@ fn native_remote_authorization_rejects_closed_and_closing_executions() {
 /// would silently answer from the wrong object.
 #[test]
 fn a_native_status_read_follows_the_os_gate() {
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::refusing(v01::HostDevicePermissionRequest::Camera)),
-			None,
-			None,
-			native_execution_config("gated.dot", ExecutableKind::App),
-		)
-		.expect("execution should open");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
+	let execution = open_app(
+		&host,
+		Arc::new(EventCallbacks::refusing(latest::HostDevicePermissionRequest::Camera)),
+		"gated.dot",
+	);
 
 	let camera = futures::executor::block_on(execution.permission_authorization_status(
 		PermissionAuthorizationRequest::Device(v01::HostDevicePermissionRequest::Camera),
@@ -3351,7 +3988,7 @@ fn reads_the_card_faces_the_hosts_conform_to() {
 
 	let node = parse_renderer_node_json(json).expect("devicehood must read as a renderer tree");
 
-	assert!(matches!(node, latest::RendererNode::Column { .. }));
+	std::assert_matches!(node, latest::RendererNode::Column { .. });
 }
 
 /// Face files spell an inline image's bytes as the generated client does, a
@@ -3391,7 +4028,10 @@ fn a_face_file_reads_with_refused_inline_image_bytes_emptied() {
 		parse_renderer_node_json(json).expect("the face reads"),
 		latest::RendererNode::Image {
 			modifiers: Vec::new(),
-			props: latest::ImageProps { source: latest::ImageSource::Inline(Vec::new()), fit: None },
+			props: latest::ImageProps {
+				source: latest::ImageSource::Inline(Vec::new()),
+				fit: None
+			},
 		}
 	);
 }
@@ -3403,8 +4043,12 @@ fn expanded_card_calls_log_registered_markers() {
 	let (callbacks, _events, platform) = event_platform();
 
 	futures::executor::block_on(async {
-		let _ = crate::platform::ExpandedCardHost::set_expanded_card_face_shown(&platform, true).await;
-		let _ = crate::platform::ExpandedCardHost::set_expanded_card_back_shown(&platform, true).await;
+		let _ = crate::platform::ExpandedCardHost::set_expanded_card_covered(&platform, true).await;
+		let _ = crate::platform::ExpandedCardHost::turn_expanded_card(
+			&platform,
+			truapi::latest::PocketCardSide::Back,
+		)
+		.await;
 	});
 
 	let classes: Vec<_> = callbacks
@@ -3412,9 +4056,9 @@ fn expanded_card_calls_log_registered_markers() {
 		.lock()
 		.expect("logs mutex poisoned")
 		.iter()
-		.map(|(target, _)| crate::markers::class_of(target))
+		.map(|(target, _)| markers::class_of(target))
 		.collect();
-	assert_eq!(classes, vec![Some(crate::markers::MarkerClass::Local); 2]);
+	assert_eq!(classes, vec![Some(markers::MarkerClass::Local); 2]);
 }
 
 /// `depth` boxes around an empty node, three brackets per box.
@@ -3435,10 +4079,10 @@ fn nested_boxes(depth: usize) -> String {
 #[test]
 fn refuses_a_face_deeper_than_the_core_carries() {
 	assert!(parse_renderer_node_json(nested_boxes(MAX_FACE_DEPTH as usize)).is_ok());
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(nested_boxes(MAX_FACE_DEPTH as usize + 1)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// `children` wrapped in a `Materials` node with one layer, in the shape the
@@ -3478,7 +4122,7 @@ fn reads_a_materials_node_as_the_client_writes_it() {
 fn refuses_a_material_id_that_is_not_32_bytes() {
 	let json = materials_around(&"07".repeat(31), r#"{"tag":"Nil"}"#);
 
-	assert!(matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. })));
+	std::assert_matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. }));
 }
 
 /// A `Materials` node holds children like any container, so it cannot hide a
@@ -3487,10 +4131,10 @@ fn refuses_a_material_id_that_is_not_32_bytes() {
 fn counts_depth_through_a_materials_node() {
 	let one_too_deep = nested_boxes(MAX_FACE_DEPTH as usize);
 
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(materials_around(&"07".repeat(32), &one_too_deep)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// `boxes` boxes around a `Materials` node with one layer.
@@ -3523,15 +4167,15 @@ fn the_deepest_face_with_materials_reads_back_once_kept() {
 		futures::executor::block_on(cards.face(
 			product,
 			"stamps".into(),
-			crate::pocket_cards::PocketCardSide::Front,
+			truapi::latest::PocketCardSide::Front,
 		))
 		.unwrap(),
 		Some(deepest)
 	);
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(materials_under_boxes(MAX_FACE_DEPTH as usize - layer_levels + 1)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// A product chooses how deep its preview nests, and a host reads it before
@@ -3550,7 +4194,7 @@ fn a_face_at_the_nesting_bound_is_refused_on_a_small_host_stack() {
 		.join()
 		.expect("host thread survives the read");
 
-	assert!(matches!(read, Err(NativeRendererError::TooDeep { .. })));
+	std::assert_matches!(read, Err(NativeRendererError::TooDeep { .. }));
 }
 
 /// A host that cannot start the reader's thread, short of memory or of
@@ -3561,10 +4205,10 @@ fn a_face_at_the_nesting_bound_is_refused_on_a_small_host_stack() {
 fn a_face_reader_that_cannot_start_is_an_error_not_a_crash() {
 	let no_thread_has_this_much_stack = 1 << 47;
 
-	assert!(matches!(
+	std::assert_matches!(
 		read_face_on_stack(nested_boxes(1), no_thread_has_this_much_stack),
 		Err(NativeRendererError::ReaderUnavailable { .. })
-	));
+	);
 }
 
 /// A title is drawn and an id is addressed, so they cannot share one rule:
@@ -3664,9 +4308,7 @@ fn the_host_reads_back_what_the_core_says_changed() {
 	use super::funding_feed::FundingChangeKind;
 	let config = native_host_runtime_config();
 	let database_directory = config.database_directory.clone();
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(funding.host.set(Arc::downgrade(&host)).is_ok());
 	assert!(host.set_funding_callbacks(funding.clone()));
@@ -3720,11 +4362,7 @@ fn the_host_reads_back_what_the_core_says_changed() {
 #[test]
 fn providers_change_is_announced_only_when_the_list_changes() {
 	use super::funding_feed::FundingChangeKind;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(host.set_funding_callbacks(funding.clone()));
 	let configure = |names: &[&str]| {
@@ -3747,38 +4385,53 @@ fn providers_change_is_announced_only_when_the_list_changes() {
 	);
 }
 
-/// The bridge hands its markers to a host without passing through the tracing
-/// layer, so the table check and the detail cap are applied on that path too.
+/// The bridge hands its markers to a host without passing through the global
+/// sink, so the table check is applied on that path too.
 mod bridge_lines {
 	use super::*;
-	use crate::{logging::HOST_SINK_DETAIL_MAX_CHARS, native::runtime::forward_bridge_line};
+	use crate::{
+		logging::{CORE_EVENT_TEXT_MAX_CHARS, CoreAttributeValue, CoreEvent},
+		markers,
+		native::runtime::forward_bridge_event,
+	};
 
-	fn recorded(marker: &str, detail: &str) -> Vec<(String, String)> {
+	fn recorded(event: CoreEvent) -> Vec<(String, Vec<crate::logging::CoreAttribute>)> {
 		let callbacks = EventCallbacks::new();
-		forward_bridge_line(&callbacks, marker, detail);
-		callbacks.logs.lock().expect("logs mutex poisoned").clone()
+		forward_bridge_event(&callbacks, event);
+		callbacks.events.lock().expect("events mutex poisoned").clone()
 	}
 
 	#[test]
 	fn a_listed_marker_reaches_the_host() {
-		let logs = recorded("truapi.ws_bridge.started", "port=1 runtime_id=2");
-		assert_eq!(
-			logs,
-			vec![("truapi.ws_bridge.started".to_string(), "port=1 runtime_id=2".to_string())]
+		let events = recorded(
+			CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1),
 		);
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0].0, "truapi.ws_bridge.relistened");
+		assert_eq!(events[0].1[0].key, "port");
 	}
 
 	#[test]
 	fn an_unlisted_marker_is_dropped() {
-		assert!(recorded("truapi.ws_bridge.invented", "anything").is_empty());
+		let invented = markers::Marker {
+			target: "truapi.ws_bridge.invented",
+			class: markers::MarkerClass::Local,
+			carries: &[],
+		};
+		assert!(recorded(CoreEvent::new(invented)).is_empty());
 	}
 
 	#[test]
-	fn a_long_detail_is_capped_on_this_path_too() {
-		let detail = "x".repeat(HOST_SINK_DETAIL_MAX_CHARS * 3);
-		let logs = recorded("truapi.ws_bridge.read_error", &detail);
-		assert_eq!(logs.len(), 1);
-		assert_eq!(logs[0].1.chars().count(), HOST_SINK_DETAIL_MAX_CHARS);
+	fn a_long_attribute_is_capped_on_this_path_too() {
+		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
+		let events = recorded(
+			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
+		);
+		assert_eq!(events.len(), 1);
+		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
+			panic!("the chain did not arrive as text");
+		};
+		assert_eq!(value.chars().count(), CORE_EVENT_TEXT_MAX_CHARS);
 	}
 }
 
@@ -3800,12 +4453,713 @@ fn the_exported_map_holds_every_entry_and_nothing_else() {
 fn the_exported_map_keeps_severity_the_hosts_cannot_see_today() {
 	let exported = core_markers();
 	assert_eq!(
-		exported.get(TRACING_ERROR.target),
+		exported.get(WIRE_UNKNOWN_DISCRIMINANT.target),
 		Some(&MarkerClass::Export { severity: Severity::Error })
 	);
 	assert_eq!(
-		exported.get(TRACING_WARN.target),
+		exported.get(CHAIN_FOLLOW_BUDGET_REACHED.target),
 		Some(&MarkerClass::Export { severity: Severity::Warn })
 	);
 	assert_eq!(exported.get(NATIVE_PUSH_NOTIFICATION.target), Some(&MarkerClass::Local));
+}
+
+struct WorkerBridge {
+	_host: Arc<NativeTrUApiHostRuntime>,
+	_claim: Arc<crate::WorkerHold>,
+	callbacks: Arc<EventCallbacks>,
+	execution: Arc<NativeProductExecution>,
+	worker: Arc<crate::WorkerExecution>,
+	url: String,
+}
+
+fn worker_bridge() -> WorkerBridge {
+	let callbacks = Arc::new(EventCallbacks::new());
+	let config = HostRuntimeConfig {
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let (host, claim, attempt) = claimed_attempt(config, "draw.dot");
+	let execution = attempt
+		.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
+		.expect("open worker execution");
+	let worker = worker_calls(&attempt);
+	let endpoint = execution.start_ws_bridge(0).expect("start bridge");
+	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+	WorkerBridge { _host: host, _claim: claim, callbacks, execution, worker, url }
+}
+
+struct IgnoredRender;
+
+impl crate::RendererObserver for IgnoredRender {
+	fn on_update(&self, _node: truapi::latest::ProductRendererRenderItem) {}
+
+	fn on_complete(&self) {}
+
+	fn on_error(&self, _reason: String) {}
+}
+
+fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductRuntimeError> {
+	let request = truapi::latest::ProductRendererRenderRequest {
+		context: truapi::latest::RenderContext::ChatMessage {
+			room_id: "room".into(),
+			message_id: "message".into(),
+			message_type: "card".into(),
+		},
+		payload: Vec::new(),
+	};
+	worker.render(request, Arc::new(IgnoredRender)).map(drop)
+}
+
+pub fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
+	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
+		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+			attributes.iter().any(|attribute| {
+				attribute.key == "open" &&
+					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
+			})
+	})
+}
+
+fn dial_until_rendering(
+	client: &tokio::runtime::Runtime,
+	url: &str,
+	worker: &crate::WorkerExecution,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+	use futures::SinkExt;
+
+	let (mut ws, _) = client.block_on(tokio_tungstenite::connect_async(url)).expect("dial");
+	client
+		.block_on(ws.send(handshake_frame(truapi::WIRE_CODEC_VERSION)))
+		.expect("handshake");
+	crate::test_support::wait_until(
+		|| render_outcome(worker).is_ok(),
+		"the dialled connection never served a render",
+	);
+	ws
+}
+
+/// Cards draw on an early connection after a later one hangs up.
+///
+/// A worker that reconnects can open several connections and keep an early one.
+#[test]
+fn render_uses_an_open_connection_when_the_newest_hung_up() {
+	let bridge = worker_bridge();
+	let client = bridge_test_runtime();
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
+
+	client.block_on(async {
+		let (mut second, _) =
+			tokio_tungstenite::connect_async(&bridge.url).await.expect("dial second");
+		second.close(None).await.expect("close second");
+	});
+	crate::test_support::wait_until(
+		|| bridge_closed_leaving(&bridge.callbacks, 1),
+		"the second connection never closed",
+	);
+
+	let outcome = render_outcome(&bridge.worker);
+	assert!(outcome.is_ok(), "a connection is still open, got {outcome:?}");
+}
+
+/// A product that hung up reads as not connected until it dials back in.
+///
+/// Hosts wait out `NotConnected` and give up on `Closed`.
+#[test]
+fn a_product_that_hung_up_reads_as_not_connected_until_one_dials_in() {
+	let bridge = worker_bridge();
+	let client = bridge_test_runtime();
+	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
+
+	client.block_on(first.close(None)).expect("close first");
+	drop(first);
+	crate::test_support::wait_until(
+		|| matches!(render_outcome(&bridge.worker), Err(crate::ProductRuntimeError::NotConnected)),
+		"a hung up product did not read as not connected",
+	);
+
+	let _again = dial_until_rendering(&client, &bridge.url, &bridge.worker);
+}
+
+/// A stopped bridge and a closed execution give different answers.
+///
+/// A stopped bridge waits for a new one, while a closed execution never renders
+/// again, so the hosts must keep telling them apart.
+#[test]
+fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
+	let bridge = worker_bridge();
+	let client = bridge_test_runtime();
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
+
+	bridge.execution.stop_ws_bridge();
+	let stopped = render_outcome(&bridge.worker);
+	std::assert_matches!(
+		stopped, Err(crate::ProductRuntimeError::NotConnected),
+		"a stopped bridge answered {stopped:?}"
+	);
+
+	bridge.execution.shutdown();
+	let closed = render_outcome(&bridge.worker);
+	std::assert_matches!(
+		closed, Err(crate::ProductRuntimeError::Closed),
+		"a closed execution answered {closed:?}"
+	);
+}
+
+/// Whether the next frame the product reads on `ws` within `wait` starts a render.
+async fn next_frame_starts_a_render<S>(ws: &mut S, wait: std::time::Duration) -> bool
+where
+	S: futures::Stream<
+			Item = Result<
+				tokio_tungstenite::tungstenite::Message,
+				tokio_tungstenite::tungstenite::Error,
+			>,
+		> + Unpin,
+{
+	use parity_scale_codec::Decode;
+	use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+	use crate::frame::{MESSAGE_TYPE_START, ProtocolMessage, subscription_ids};
+
+	let render = subscription_ids("renderer_render").expect("known subscription");
+	match tokio::time::timeout(wait, ws.next()).await {
+		Ok(Some(Ok(WsMessage::Binary(bytes)))) => {
+			let frame = ProtocolMessage::decode(&mut &bytes[..]).expect("decode frame");
+			frame.payload.trait_id == render.trait_id &&
+				frame.payload.method_id == render.method_id &&
+				frame.payload.message_type == MESSAGE_TYPE_START
+		},
+		Ok(Some(Ok(_))) | Err(_) => false,
+		Ok(Some(Err(error))) => panic!("bridge error: {error}"),
+		Ok(None) => panic!("bridge closed"),
+	}
+}
+
+/// Cards draw on the newest connection that is still open.
+///
+/// A reconnecting worker dials a new connection while an older one may linger,
+/// and only the newest belongs to the worker that is running now.
+#[test]
+fn render_uses_the_newest_open_connection() {
+	let bridge = worker_bridge();
+	let client = bridge_test_runtime();
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
+
+	let (mut second, _) = client
+		.block_on(tokio_tungstenite::connect_async(&bridge.url))
+		.expect("dial second");
+	client
+		.block_on(futures::SinkExt::send(&mut second, handshake_frame(truapi::WIRE_CODEC_VERSION)))
+		.expect("handshake");
+	let reached_second = (0..40).any(|_| {
+		let outcome = render_outcome(&bridge.worker);
+		assert!(outcome.is_ok(), "both connections are open, got {outcome:?}");
+		client
+			.block_on(next_frame_starts_a_render(&mut second, std::time::Duration::from_millis(50)))
+	});
+	assert!(reached_second, "no render reached the newest connection");
+}
+
+/// A `renderer_action_subscribe` Start a product sends as `request_id`.
+fn start_renderer_actions(request_id: &str) -> tokio_tungstenite::tungstenite::Message {
+	use crate::frame::{MESSAGE_TYPE_START, Payload, ProtocolMessage, subscription_ids};
+
+	let ids = subscription_ids("renderer_action_subscribe").expect("known subscription");
+	let frame = ProtocolMessage {
+		request_id: request_id.into(),
+		payload: Payload {
+			trait_id: ids.trait_id,
+			method_id: ids.method_id,
+			message_type: MESSAGE_TYPE_START,
+			value: truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1.encode(),
+		},
+	};
+	tokio_tungstenite::tungstenite::Message::Binary(frame.encode())
+}
+
+fn card_press(action_id: &str) -> truapi::latest::HostRendererActionSubscribeItem {
+	truapi::latest::HostRendererActionSubscribeItem {
+		context: truapi::latest::RenderContext::ChatMessage {
+			room_id: "room".into(),
+			message_id: "message".into(),
+			message_type: "card".into(),
+		},
+		action_id: action_id.into(),
+		payload: Vec::new(),
+	}
+}
+
+/// The action id of the next press subscription `request_id` hears on `ws`,
+/// or `None` if none arrives within `wait`.
+///
+/// Panics when the subscription ends instead.
+async fn next_press<S>(ws: &mut S, request_id: &str, wait: std::time::Duration) -> Option<String>
+where
+	S: futures::Stream<
+			Item = Result<
+				tokio_tungstenite::tungstenite::Message,
+				tokio_tungstenite::tungstenite::Error,
+			>,
+		> + Unpin,
+{
+	use parity_scale_codec::Decode;
+	use tokio_tungstenite::tungstenite::Message as WsMessage;
+	use truapi::versioned::{IntoLatest, renderer::HostRendererActionSubscribeItem};
+
+	use crate::frame::{MESSAGE_TYPE_RECEIVE, ProtocolMessage};
+
+	let press = async {
+		loop {
+			match ws.next().await {
+				Some(Ok(WsMessage::Binary(bytes))) => {
+					let frame = ProtocolMessage::decode(&mut &bytes[..]).expect("decode frame");
+					if frame.request_id != request_id {
+						continue;
+					}
+					assert_eq!(
+						frame.payload.message_type, MESSAGE_TYPE_RECEIVE,
+						"the press subscription ended"
+					);
+					let item =
+						HostRendererActionSubscribeItem::decode(&mut &frame.payload.value[..])
+							.expect("decode press");
+					return item.into_latest().action_id;
+				},
+				Some(Ok(_)) => {},
+				Some(Err(error)) => panic!("bridge error: {error}"),
+				None => panic!("bridge closed"),
+			}
+		}
+	};
+	tokio::time::timeout(wait, press).await.ok()
+}
+
+/// Presses reach a connection that stays open after another one closes.
+///
+/// The connections of one execution share its action streams, and a worker
+/// opens its press stream once, so a stream another connection's end cut off
+/// would leave its cards drawn but deaf to taps.
+#[test]
+fn presses_reach_an_open_connection_after_another_one_closes() {
+	use futures::SinkExt;
+
+	let bridge = worker_bridge();
+	let client = bridge_test_runtime();
+	let wait = std::time::Duration::from_secs(5);
+	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
+	client
+		.block_on(first.send(start_renderer_actions("presses")))
+		.expect("subscribe");
+	bridge
+		.worker
+		.publish_renderer_action(card_press("subscribed"))
+		.expect("publish");
+	assert_eq!(
+		client.block_on(next_press(&mut first, "presses", wait)),
+		Some("subscribed".to_string())
+	);
+
+	client.block_on(async {
+		let (mut second, _) =
+			tokio_tungstenite::connect_async(&bridge.url).await.expect("dial second");
+		second.close(None).await.expect("close second");
+	});
+	crate::test_support::wait_until(
+		|| bridge_closed_leaving(&bridge.callbacks, 1),
+		"the second connection never closed",
+	);
+
+	bridge.worker.publish_renderer_action(card_press("after")).expect("publish");
+	assert_eq!(client.block_on(next_press(&mut first, "presses", wait)), Some("after".to_string()));
+}
+
+/// A share host names a product by the id the stack serves it under, so a
+/// `dot.li` link opens the stack's own product.
+#[test]
+fn share_hosts_require_a_tld_the_stack_accepts() {
+	let stack = crate::test_support::test_stack("testnet", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	for (input, expected) in [
+		("BROWSE.TESTNET.LI", Some("browse.testnet")),
+		("browse.dot.li", Some("browse.testnet")),
+		("browse.paseo.li", None),
+		("browse.test.li", None),
+		("browse.dot", None),
+		("https://browse.dot.li", None),
+		("localhost.li", None),
+	] {
+		assert_eq!(
+			stack.parse_product_share_host(input.to_string()),
+			expected.map(ProductId::for_test),
+			"{input}"
+		);
+	}
+}
+
+/// A host opens the stack its build bundles before the runtime starts and
+/// takes its network suffix, share hosts and trusted products from it, so it
+/// never supplies a TLD of its own. A copy the build does not allow is refused
+/// the same way the runtime refuses it.
+#[test]
+fn a_host_reads_links_and_trust_from_the_bundled_stack() {
+	let open = |tld: &str| {
+		let descriptor =
+			crate::test_support::test_descriptor(tld, [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		Stack::open_bundled(native_bundled_stack(
+			&descriptor,
+			serde_json::json!({ "allowed": false }),
+		))
+	};
+
+	let fork = open("fork").expect("a fork's stack opens");
+	assert_eq!(
+		(
+			fork.network_suffix(),
+			fork.product_share_hosts(),
+			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.fork")),
+			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.paseo")),
+		),
+		(b"fork".to_vec(), vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
+	);
+	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
+}
+
+/// A host hands the core a key and a value and is told what to send, so the
+/// helpers below build that pair the way a host does.
+fn host_text(key: &str, value: &str) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Text { value: value.to_string() },
+	}
+}
+
+fn host_count(key: &str, value: u64) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Count { value },
+	}
+}
+
+fn host_flag(key: &str, value: bool) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Flag { value },
+	}
+}
+
+fn exported_keys(record: &HostEventRecord) -> Vec<&str> {
+	record.attributes.iter().map(|attribute| attribute.key.as_str()).collect()
+}
+
+/// The names and the table come from one list, so a name cannot stand for an
+/// entry the table does not hold. A host spells no target, which is what makes
+/// an unlisted one unwritable rather than silently unreported.
+#[test]
+fn every_name_the_table_offers_stands_for_the_entry_it_lists() {
+	for name in markers::CoreMarker::ALL {
+		let listed = name.marker();
+		assert_eq!(
+			markers::marker_of(listed.target),
+			Some(listed),
+			"{name:?} names {} and the table answers otherwise",
+			listed.target
+		);
+	}
+
+	assert_eq!(
+		markers::CoreMarker::ALL.len(),
+		markers::MARKERS.len(),
+		"a name and an entry stopped being one list"
+	);
+}
+
+#[test]
+fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
+	assert!(
+		export_host_event(markers::CoreMarker::CoreStarted, vec![]).is_none(),
+		"a local marker was handed back for a host to send"
+	);
+}
+
+/// The severity a host reports at is the table's, which is what stops one
+/// signal landing at one level on one platform and another elsewhere.
+#[test]
+fn the_severity_is_the_tables_rather_than_the_callers() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_count("seen", 3)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(record.marker, "truapi.chain.call_failed");
+	assert_eq!(record.severity, markers::Severity::Warn);
+	assert_eq!(exported_keys(&record), ["seen"]);
+
+	// A second marker at the other severity. One alone cannot tell a table
+	// lookup from a constant, and the constant passes every other test here.
+	let louder = export_host_event(
+		markers::CoreMarker::WireUndecodableFrame,
+		vec![host_count("frame_len", 12)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(louder.severity, markers::Severity::Error);
+}
+
+/// A field a host added before the table names it costs that field and not the
+/// signal, which is how the core's own builder treats one too.
+#[test]
+fn an_attribute_the_table_does_not_declare_is_dropped_and_the_rest_kept() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_count("seen", 1), host_text("invented", "whatever"), host_text("chain", "ab")],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["seen", "chain"]);
+}
+
+/// A label is written in the core's own source, and everything arriving here
+/// was handed to the core, so a host cannot fill one however it spells it.
+#[test]
+fn a_key_declared_as_a_label_cannot_be_filled_by_a_host() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_text("kind", "unavailable"), host_text("method", "get_head_header")],
+	)
+	.expect("an exported marker is handed back");
+
+	assert!(
+		record.attributes.is_empty(),
+		"a host filled a label by handing the core a string: {:?}",
+		exported_keys(&record)
+	);
+}
+
+/// The kind is read from the value's own shape, so a host cannot satisfy a
+/// count by spelling a number into text.
+#[test]
+fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_text("seen", "3"), host_count("chain", 7)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert!(
+		record.attributes.is_empty(),
+		"a value of the wrong shape was taken: {:?}",
+		exported_keys(&record)
+	);
+}
+
+/// A host's text is escaped as well as bounded, because it travels on to a
+/// reporter where a newline or an override reshapes what sits beside it.
+///
+/// The value is multibyte on purpose: a bound that counted bytes would split a
+/// character here and abort, and a host calls this across a boundary an abort
+/// takes the process down from.
+#[test]
+fn host_text_is_escaped_and_bounded() {
+	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_text("chain", &unruly)],
+	)
+	.expect("an exported marker is handed back");
+
+	let crate::logging::CoreAttributeValue::Text { value } = &record.attributes[0].value else {
+		panic!("text came back as another kind");
+	};
+	assert!(!value.contains('\n'), "a newline reached a value the host sends: {value:?}");
+	assert!(
+		!value.contains('\u{202e}'),
+		"a bidirectional override reached a value the host sends: {value:?}"
+	);
+	assert!(
+		value.chars().count() < unruly.chars().count(),
+		"a value past the bound came back whole"
+	);
+}
+
+/// Every marker a host raises, so each is held to the same checks. A marker
+/// added to the table joins this list for them to reach it.
+const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
+	(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		markers::PRODUCT_NOTIFICATION_NOT_SCHEDULED,
+	),
+	(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		markers::PRODUCT_NOTIFICATION_LIMIT_REACHED,
+	),
+	(markers::CoreMarker::ProductPaymentFailed, markers::PRODUCT_PAYMENT_FAILED),
+	(markers::CoreMarker::ProductPaymentRequestFailed, markers::PRODUCT_PAYMENT_REQUEST_FAILED),
+	(markers::CoreMarker::ProductPaymentStreamFailed, markers::PRODUCT_PAYMENT_STREAM_FAILED),
+];
+
+/// A value of the shape `kind` admits, or `None` for a kind a host cannot
+/// fill at all.
+fn host_value_of(key: &str, kind: markers::AttributeKind) -> Option<crate::logging::CoreAttribute> {
+	match kind {
+		markers::AttributeKind::Text => Some(host_text(key, "a")),
+		markers::AttributeKind::Count => Some(host_count(key, 1)),
+		markers::AttributeKind::Flag => Some(host_flag(key, true)),
+		markers::AttributeKind::Label => None,
+	}
+}
+
+/// Every key a host marker declares is one a host can fill, entry and group
+/// alike. A label is written in the core's own source, so a key declared as
+/// one is dropped from everything crossing this boundary and the field is
+/// absent rather than wrong.
+#[test]
+fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
+	for (name, listed) in HOST_RAISED {
+		let declared: Vec<&str> =
+			listed.carries.iter().flat_map(|group| group.iter()).map(|a| a.key).collect();
+		let offered: Vec<_> = listed
+			.carries
+			.iter()
+			.flat_map(|group| group.iter())
+			.map(|a| {
+				host_value_of(a.key, a.kind)
+					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+			})
+			.collect();
+
+		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
+		assert_eq!(
+			exported_keys(&record),
+			declared,
+			"{} dropped a key it declares",
+			listed.target
+		);
+	}
+}
+
+/// Every marker a host raises names the shared group, so one host signal
+/// carries the same fields a query groups by as the next. Read against the
+/// group rather than against the entry, because an entry that stopped naming
+/// it would otherwise agree with itself.
+#[test]
+fn every_host_marker_names_the_shared_group() {
+	for (_, listed) in HOST_RAISED {
+		for attribute in markers::HOST_ORIGIN {
+			assert!(
+				listed.declares(attribute.key, attribute.kind),
+				"{} does not carry {}, which a query groups by",
+				listed.target,
+				attribute.key
+			);
+		}
+	}
+}
+
+/// A marker keeps the group's fields only where it names the group, which is
+/// what stops one becoming a field only some signals carry.
+#[test]
+fn a_marker_that_names_no_group_keeps_none_of_its_fields() {
+	let offered = markers::HOST_ORIGIN
+		.iter()
+		.map(|a| host_value_of(a.key, a.kind).expect("the group is fillable"))
+		.collect();
+
+	let elsewhere = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
+		.expect("an exported marker is handed back");
+	assert!(
+		exported_keys(&elsewhere).is_empty(),
+		"a marker naming no group kept {:?}",
+		exported_keys(&elsewhere)
+	);
+}
+
+/// A refusal and a failure are separate entries, so each carries its own
+/// severity and neither can be raised at the other's.
+#[test]
+fn a_refusal_and_a_failure_carry_their_own_severity() {
+	let refused = export_host_event(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(refused.severity, markers::Severity::Warn);
+
+	let failed = export_host_event(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(failed.severity, markers::Severity::Error);
+}
+
+/// The cap counts what the table admitted rather than what the host offered,
+/// so a host sending a cap's worth of keys nobody declared still reports the
+/// one key its marker is grouped by.
+#[test]
+fn attributes_the_table_refuses_do_not_crowd_out_one_it_declares() {
+	let mut offered: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES)
+		.map(|index| host_text(&format!("invented_{index}"), "whatever"))
+		.collect();
+	offered.push(host_count("seen", 9));
+
+	let record = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
+		.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["seen"]);
+}
+
+/// A flag is a kind a host can fill, so it crosses like a count does.
+#[test]
+fn a_flag_the_table_declares_is_carried() {
+	let record = export_host_event(
+		markers::CoreMarker::FundingEndedUnexpectedly,
+		vec![host_flag("money_moved", true), host_flag("invented", false)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["money_moved"]);
+}
+
+/// The table says what a marker carries, not which side raises it, so a host
+/// naming one the core raises is answered like any other caller.
+///
+/// Nothing names one today. This pins the answer so that giving the table an
+/// owner is a change a test reports rather than a silent one.
+#[test]
+fn the_table_does_not_say_which_side_raises_a_marker() {
+	let record = export_host_event(
+		markers::CoreMarker::WireUndecodableFrame,
+		vec![host_count("frame_len", 4)],
+	)
+	.expect("a marker only the core raises was handed back to a host");
+
+	assert_eq!(record.severity, markers::Severity::Error);
+}
+
+/// The record is capped as a core event is, so a host repeating a declared key
+/// cannot cost its marker whatever a reporter can group by.
+#[test]
+fn a_record_carries_no_more_than_the_attribute_cap() {
+	let repeated: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES * 2)
+		.map(|seen| host_count("seen", seen as u64))
+		.collect();
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
+			.expect("an exported marker is handed back");
+
+	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
+}
+
+/// A host reads the privileged products and the personhood id from the stack
+/// it runs, so both name products under the stack's own TLD.
+#[test]
+fn privileged_products_are_named_under_the_stack_tld() {
+	let stack = crate::test_support::test_stack("testnet", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let product_ids: Vec<String> = stack
+		.privileged_products()
+		.into_iter()
+		.map(|entry| entry.product_id.to_string())
+		.collect();
+	assert_eq!(product_ids, ["peopl.testnet", "dim2.testnet", "stash.testnet"]);
+	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
 }

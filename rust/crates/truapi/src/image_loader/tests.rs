@@ -175,14 +175,14 @@ async fn cancelling_a_load_drops_its_in_flight_read() {
 	let cancelled = Mutex::new(Some(cancelled));
 	let read = || async {
 		let _cancelled = cancelled.lock().unwrap().take().unwrap();
-		futures::future::pending::<Result<Option<Vec<u8>>, BitswapError>>().await
+		core::future::pending::<Result<Option<Vec<u8>>, BitswapError>>().await
 	};
 	let mut load = Box::pin(loader.read_verified(&cid, read));
 
 	assert_eq!(futures::poll!(&mut load), Poll::Pending);
 	drop(load);
 	let cancellation = futures::poll!(&mut cancellation);
-	assert!(matches!(cancellation, Poll::Ready(Err(_))), "{cancellation:?}");
+	std::assert_matches!(cancellation, Poll::Ready(Err(_)), "{cancellation:?}");
 }
 
 #[tokio::test]

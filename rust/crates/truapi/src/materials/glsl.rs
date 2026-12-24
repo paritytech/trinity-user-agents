@@ -48,7 +48,7 @@ pub fn located_tokens(source: &str) -> Option<Vec<(usize, Token<'_>)>> {
 	while let Some(next) = rest.chars().next() {
 		let at = source.len() - rest.len();
 		if let Some(comment) = rest.strip_prefix("//") {
-			rest = comment.find('\n').map_or("", |end| &comment[end..]);
+			rest = comment.find('\n').map_or_default(|end| &comment[end..]);
 		} else if let Some(comment) = rest.strip_prefix("/*") {
 			rest = &comment[comment.find("*/")? + 2..];
 		} else if next == '#' {

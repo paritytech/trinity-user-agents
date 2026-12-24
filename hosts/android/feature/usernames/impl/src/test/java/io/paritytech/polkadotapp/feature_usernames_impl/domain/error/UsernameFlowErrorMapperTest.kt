@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_usernames_impl.domain.error
 
-import io.paritytech.polkadotapp.feature_backup_api.domain.error.ImportFromBackupError
 import io.paritytech.polkadotapp.tools_integrity_api.domain.error.IntegrityError
 import io.paritytech.polkadotapp.tools_jwt_auth_api.domain.error.AuthError
 import io.paritytech.polkadotapp.tools_jwt_auth_api.domain.error.BackendRequestError
@@ -67,16 +66,6 @@ class UsernameFlowErrorMapperTest {
     }
 
     @Test
-    fun `a foreign cancellation becomes the flow-level variant`() {
-        // The interactor must only ever fail with UsernameFlowError - callers should not have to
-        // recall that a backup type can surface here.
-        assertEquals(
-            UsernameFlowError.Cancelled,
-            ImportFromBackupError.Cancelled.toUsernameFlowError()
-        )
-    }
-
-    @Test
     fun `unrecognised throwable is unknown`() {
         assertEquals(UsernameFlowError.Unknown, IllegalStateException("boom").toUsernameFlowError())
     }
@@ -84,7 +73,6 @@ class UsernameFlowErrorMapperTest {
     @Test
     fun `asUsernameFlowError is total`() {
         assertEquals(UsernameFlowError.Unknown, CancellationException("x").asUsernameFlowError())
-        assertEquals(UsernameFlowError.Cancelled, ImportFromBackupError.Cancelled.asUsernameFlowError())
         assertEquals(
             UsernameFlowError.NoConnection,
             BackendRequestError.NoConnection.asUsernameFlowError()

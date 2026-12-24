@@ -8,6 +8,10 @@ import SDKLogger
 
 typealias LoggerProtocol = SDKLoggerProtocol
 
+protocol LogFlushing: Sendable {
+    func flush()
+}
+
 final class Logger: Sendable {
     static let shared = Logger()
 
@@ -69,6 +73,12 @@ extension Logger: LoggerProtocol {
             function: function,
             line: line
         )
+    }
+}
+
+extension Logger: LogFlushing {
+    func flush() {
+        _ = log.flush(secondTimeout: 1)
     }
 }
 

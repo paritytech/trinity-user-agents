@@ -23,7 +23,7 @@ extension ChatMessageBubbleAction {
 
         actions.append(.copy)
 
-        if status.isOutgoing {
+        if status.isOutgoing, input.isInputField {
             actions.append(.edit)
         }
 

@@ -1,19 +1,22 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.models
 
+import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.database.model.ChatRequestLocal
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 
 fun ChatRequestLocal.toDomain(): ChatRequest {
     return ChatRequest(
         welcomeMessageId = id,
+        peer = peerAccountId?.toDataByteArray(),
         timestamp = timestamp,
         direction = direction.toDomain(),
         status = status.toDomain(),
         delivery = toDeliveryDomain(),
+        encodedContent = encodedContent?.toDataByteArray(),
     )
 }
 
-fun ChatRequest.toLocal(): ChatRequestLocal {
+fun ChatRequest.toLocal(statusChangedAt: Long?): ChatRequestLocal {
     return ChatRequestLocal(
         id = id,
         timestamp = timestamp,
@@ -22,6 +25,9 @@ fun ChatRequest.toLocal(): ChatRequestLocal {
         deliveryStatus = delivery.toLocalStatus(),
         deliveredVia = delivery.toLocalVia(),
         lastDeliveredPeriod = delivery.toLocalPeriod(),
+        peerAccountId = peer?.value,
+        statusChangedAt = statusChangedAt,
+        encodedContent = encodedContent?.value,
     )
 }
 
@@ -44,6 +50,7 @@ private fun ChatRequestLocal.Status.toDomain(): ChatRequest.Status {
         ChatRequestLocal.Status.PENDING -> ChatRequest.Status.PENDING
         ChatRequestLocal.Status.ACCEPTED -> ChatRequest.Status.ACCEPTED
         ChatRequestLocal.Status.DECLINED -> ChatRequest.Status.DECLINED
+        ChatRequestLocal.Status.CANCELLED -> ChatRequest.Status.CANCELLED
     }
 }
 
@@ -52,6 +59,7 @@ private fun ChatRequest.Status.toLocal(): ChatRequestLocal.Status {
         ChatRequest.Status.PENDING -> ChatRequestLocal.Status.PENDING
         ChatRequest.Status.ACCEPTED -> ChatRequestLocal.Status.ACCEPTED
         ChatRequest.Status.DECLINED -> ChatRequestLocal.Status.DECLINED
+        ChatRequest.Status.CANCELLED -> ChatRequestLocal.Status.CANCELLED
     }
 }
 

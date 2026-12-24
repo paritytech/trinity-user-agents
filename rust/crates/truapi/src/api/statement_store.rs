@@ -145,6 +145,16 @@ pub trait StatementStore: Send + Sync {
 	/// [`SignedStatement`](crate::v01::SignedStatement) directly (no wrapping
 	/// struct), matching upstream `triangle-js-sdks`.
 	///
+	/// The answer says how far the statement got. `Stored` means a Statement
+	/// Store node accepted it. `Broadcast` means the host, on a light client,
+	/// handed it to the network and no store confirmed holding it: a store can
+	/// still drop it, for instance when the signer's account is full, and the
+	/// product is not told.
+	///
+	/// With either answer the product's own subscriptions show the statement
+	/// before a store serves it, until the statement expires. Another product
+	/// receives it only from a store.
+	///
 	/// ```ts
 	/// const bytes = crypto.getRandomValues(new Uint8Array(32));
 	/// const topic: `0x${string}` = `0x${bytes.toHex()}`;
@@ -159,7 +169,7 @@ pub trait StatementStore: Send + Sync {
 	///   proof: proofResult.value.proof,
 	/// });
 	/// assert(result.isOk(), "submit failed:", result);
-	/// console.log("statement submitted");
+	/// console.log("statement submitted:", result.value);
 	/// ```
 	#[wire(id = 2)]
 	async fn submit(

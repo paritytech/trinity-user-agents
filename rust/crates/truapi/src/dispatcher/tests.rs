@@ -188,8 +188,9 @@ fn a_request_newer_than_the_handler_decodes_is_refused_with_its_newest_version()
 	assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
 	assert_eq!(
 		*dispatcher.reported_violations.lock().expect("violation set"),
-		HashSet::from([(7, 200)]),
-		"a refusal is logged for its method, like any wire disagreement"
+		HashSet::from([(7, 200, crate::markers::WIRE_VERSION_REFUSED.target)]),
+		"a refusal is logged for its method and its own way of breaking, like any \
+		 wire disagreement"
 	);
 }
 

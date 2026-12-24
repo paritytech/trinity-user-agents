@@ -344,6 +344,7 @@ extension MessageExchangeChatCoordinator {
             inboxService.handleIncomingMessages(
                 messages: messages,
                 from: contact,
+                placement: .latest,
                 completion: completion
             )
         }

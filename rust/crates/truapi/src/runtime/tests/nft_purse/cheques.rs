@@ -13,11 +13,12 @@ use truapi::versioned::nft_purse::{
 };
 
 use super::{
-	operations::{Purses, product_purses, product_purses_over},
+	operations::{Purses, product_purses, product_purses_over, purses_with_installation},
 	*,
 };
 use crate::{
 	host_logic::x25519_seal::X25519PrivateKey,
+	nft::{ItemKey, TEST_MAXIMUM_MOVES, holding_after_moves},
 	platform::{NftPurseDrainDestination, NftPurseDrainReview},
 	store::DbError,
 };
@@ -174,7 +175,7 @@ fn a_cheque_from_an_own_purse_needs_no_confirmation_and_spends_its_items() {
 	let mut sorted = items;
 	sorted.sort_by_key(|key| key.0);
 	let expected = v01::NftPurseCheque {
-		version: 0,
+		version: 1,
 		id: cheque.id,
 		recipient: v01::NftPurseChequeRecipient::Ephemeral(receive_key),
 		items: sorted,
@@ -206,6 +207,31 @@ fn a_cheque_from_roots_purse_asks_the_user_and_a_refusal_is_denied() {
 		destination: NftPurseDrainDestination::Cheque,
 	};
 	assert_eq!(drain_reviews(&platform), vec![review]);
+}
+
+/// The recipient deposits a cheque with one fee-less move per item, so a
+/// cheque over exhausted items is refused, naming every one, before the user
+/// is asked to confirm a drain that could not happen.
+#[test]
+fn a_cheque_over_exhausted_items_names_them_all_without_asking() {
+	let platform = Arc::new(StubPlatform::default());
+	let purses = product_purses(platform.clone());
+	let root = purses.root_purse();
+	let items = purses.held_items(root, 3);
+	let mut exhausted = vec![items[0], items[2]];
+	exhausted.sort_by_key(|key| key.0);
+	let holdings = exhausted
+		.iter()
+		.map(|key| (ItemKey(key.0), Some(holding_after_moves(7, TEST_MAXIMUM_MOVES))))
+		.collect();
+	block_on(purses.ledger.record_holdings(holdings)).unwrap();
+	let receive_key = v01::NftPurseReceiveKey(public_key_of([3; 32]));
+
+	let refused = create_cheque(&purses.host, root.0, to_receive_key(receive_key), items);
+
+	let expected = v01::NftPurseCreateChequeError::ItemsMovesExhausted(exhausted);
+	assert_eq!(refused, Err(cheque_refusal(expected)));
+	assert_eq!(drain_reviews(&platform), vec![]);
 }
 
 /// A second cheque under the same id would hand the same transfer out twice,
@@ -391,7 +417,7 @@ fn a_cheque_is_listed_to_its_creator_only_and_stays_listed_after_a_revoke() {
 
 	let listed = list_cheques_as_product(&purses.host).unwrap();
 
-	let created_at = listed.first().map(|record| record.created_at).unwrap_or_default();
+	let created_at = listed.first().map_or_default(|record| record.created_at);
 	assert!((before..=after).contains(&created_at), "{created_at} not in {before}..={after}");
 	let expected = v01::NftPurseChequeRecord {
 		cheque,
@@ -401,4 +427,30 @@ fn a_cheque_is_listed_to_its_creator_only_and_stays_listed_after_a_revoke() {
 	};
 	assert_eq!(listed, vec![expected]);
 	assert_eq!(list_cheques_as_product(&purses.other_product()), Ok(vec![]));
+}
+
+/// Revoking a cheque needs the handoff, the item's slot and the item's revision.
+/// It works on the new phone only if the transfer carried all three.
+#[test]
+fn the_new_phone_revokes_a_cheque_made_on_the_old_one() {
+	let old_installation = Arc::new(TestInstallation::active(TEST_INSTALLATION));
+	let old = purses_with_installation(old_installation.clone());
+	create(&old.host, "Tickets").unwrap();
+	let items = old.held_items(PurseId(TICKETS), 1);
+	let receive_key = v01::NftPurseReceiveKey(public_key_of([3; 32]));
+	let cheque =
+		create_cheque(&old.host, TICKETS, to_receive_key(receive_key), items.clone()).unwrap();
+	old_installation.report(InstallationStatus::HandingOver);
+	let batch = block_on(old.services.nft_purses().unwrap().read_device_transfer_batch()).unwrap();
+	let new_id = crate::installation::InstallationId([0x02; 32]);
+	let new_installation = Arc::new(TestInstallation::active(new_id));
+	new_installation.report(InstallationStatus::Inactive { active: None });
+	let new = purses_with_installation(new_installation.clone());
+	block_on(new.services.nft_purses().unwrap().apply_device_transfer_batch(batch)).unwrap();
+	new_installation.report(InstallationStatus::Active);
+
+	let revoked = revoke(&new.host, cheque.id);
+
+	assert_eq!(revoked, Ok(HostNftPurseRevokeChequeResponse::V1));
+	assert_eq!(block_on(new.ledger.count_moves_in_flight()).unwrap(), 1);
 }

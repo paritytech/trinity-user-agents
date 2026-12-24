@@ -4,23 +4,33 @@ use std::sync::{
 };
 
 use futures::{
-	channel::mpsc,
+	FutureExt,
+	channel::{mpsc, oneshot},
+	future::BoxFuture,
 	stream::{BoxStream, StreamExt},
 };
 use serde_json::json;
 
 use futures::executor::{block_on, block_on_stream};
 
-use super::{LIVE_WAIT, LivePeopleStatements, StatementStoreRpc, StatementSubmitError};
+use super::{
+	LIVE_WAIT, LivePeopleStatements, StatementStoreRpc, StatementStoreRpcClientError,
+	StatementSubmitError,
+};
 use crate::{
 	Spawner,
-	chain_runtime::{ChainRuntime, RuntimeChainProvider, RuntimeFailure, RuntimeFailureKind},
+	chain_runtime::{
+		ChainRuntime, GenesisHashes, RuntimeChainProvider, RuntimeFailure, RuntimeFailureKind,
+	},
 	host_logic::statement_store::{
 		MAX_MATCH_ALL_TOPICS, NewStatements, SUBMIT_STATEMENT_METHOD, StatementStoreApi,
 		StatementWatchError, TopicFilter, hex_topic,
 	},
 	platform::JsonRpcConnection,
-	test_support::{StubPlatform, statement_page_frame, subscribe_ack_frame},
+	test_support::{
+		ANSWER_WAIT, HeardAnswers, StubPlatform, finish, statement_page_frame, subscribe_ack_frame,
+		wait_until,
+	},
 };
 
 const PEOPLE_GENESIS: [u8; 32] = [0x11; 32];
@@ -34,6 +44,13 @@ enum Upstream {
 	Answers(&'static str),
 	/// Answers every submission with a JSON-RPC error carrying this message.
 	Fails(&'static str),
+	/// The light provider could not establish verified capacity.
+	UnknownAllowance,
+	/// The light provider handed the statement to its peers.
+	Broadcasts,
+	/// The light provider could not establish verified capacity for the
+	/// chain's first submission, and handed every later one to its peers.
+	BroadcastsOnceCapacityIsRead,
 }
 
 /// Chain whose n-th connection behaves as the n-th scripted [`Upstream`],
@@ -85,10 +102,17 @@ struct PeopleChainConnection {
 
 impl JsonRpcConnection for PeopleChainConnection {
 	fn send(&self, request: String) {
-		self.requests.fetch_add(1, Ordering::SeqCst);
+		let earlier_requests = self.requests.fetch_add(1, Ordering::SeqCst);
 		let mut sender = self.sender.lock().unwrap();
 		let request: serde_json::Value = serde_json::from_str(&request).unwrap();
-		let response = match self.upstream {
+		let upstream = match self.upstream {
+			Upstream::BroadcastsOnceCapacityIsRead if earlier_requests == 0 => {
+				Upstream::UnknownAllowance
+			},
+			Upstream::BroadcastsOnceCapacityIsRead => Upstream::Broadcasts,
+			upstream => upstream,
+		};
+		let response = match upstream {
 			Upstream::Drops => {
 				sender.take();
 				return;
@@ -103,6 +127,19 @@ impl JsonRpcConnection for PeopleChainConnection {
 				"id": request["id"],
 				"error": { "code": -32602, "message": message },
 			}),
+			Upstream::UnknownAllowance => json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"result": { "status": "unknown", "reason": "allowanceUnavailable" },
+			}),
+			Upstream::Broadcasts => json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"result": { "status": "new", "retention": "unverified" },
+			}),
+			Upstream::BroadcastsOnceCapacityIsRead => {
+				unreachable!("resolved to one of the two answers above")
+			},
 		};
 		if let Some(sender) = sender.as_ref() {
 			let _ = sender.unbounded_send(response.to_string());
@@ -169,6 +206,77 @@ fn a_rejected_submit_is_not_resent() {
 }
 
 #[test]
+fn an_unverified_allowance_is_not_success_or_an_allocation_request() {
+	let chain = PeopleChain::new(vec![Upstream::UnknownAllowance]);
+	let store = statement_store(&chain);
+	let result = block_on(store.submit_sso(&[1], "submit"));
+	assert_eq!(
+		(result, chain.requests()),
+		(
+			Err(StatementSubmitError::Rejected(json!({
+				"status": "unknown", "reason": "allowanceUnavailable"
+			}))),
+			1
+		)
+	);
+}
+
+/// A node answers for its own store. The light provider only hands the
+/// statement to its peers, so its acceptance is no store's verdict.
+#[test]
+fn a_submit_reports_whether_a_store_or_only_the_network_took_the_statement() {
+	use truapi::latest::RemoteStatementStoreSubmitResponse as Verdict;
+
+	for (upstream, verdict) in [
+		(Upstream::Answers("new"), Verdict::Stored),
+		(Upstream::Answers("known"), Verdict::Stored),
+		(Upstream::Broadcasts, Verdict::Broadcast),
+	] {
+		let chain = PeopleChain::new(vec![upstream]);
+		let store = statement_store(&chain);
+		let result = block_on(store.submit_reporting(&[1], "submit"));
+		assert_eq!((result, chain.requests()), (Ok(verdict), 1));
+	}
+}
+
+/// A statement nobody waits on still has its answer read: a light client that
+/// could not read the signer's allowance broadcast nothing, so the statement
+/// is sent again.
+#[test]
+fn a_statement_nobody_waits_on_is_sent_again_while_it_reached_nobody() {
+	let chain = PeopleChain::new(vec![Upstream::BroadcastsOnceCapacityIsRead]);
+	let store = statement_store(&chain);
+
+	let result = block_on(store.submit_until_sent(&[1], "submit"));
+
+	assert_eq!((result, chain.requests()), (Ok(()), 2));
+}
+
+/// A rejection is final, so the statement is not sent again.
+#[test]
+fn a_statement_nobody_waits_on_is_not_sent_again_once_rejected() {
+	let chain = PeopleChain::new(vec![Upstream::Answers("rejected")]);
+	let store = statement_store(&chain);
+
+	let result = block_on(store.submit_until_sent(&[1], "submit"));
+
+	assert_eq!((result.is_err_and(|error| error.is_no_allowance()), chain.requests()), (true, 1));
+}
+
+#[test]
+fn remote_node_acceptance_and_rejection_need_no_additional_rpc() {
+	for status in ["new", "known", "rejected"] {
+		let chain = PeopleChain::new(vec![Upstream::Answers(status)]);
+		let store = statement_store(&chain);
+		let result = block_on(store.submit(&[1], "submit"));
+		assert_eq!((result.is_ok(), chain.requests()), (status != "rejected", 1));
+		if status == "rejected" {
+			assert!(result.unwrap_err().is_no_allowance());
+		}
+	}
+}
+
+#[test]
 fn an_sso_submit_reports_a_dropped_connection() {
 	let chain = PeopleChain::new(vec![Upstream::Drops, Upstream::Answers("new")]);
 	let statement_store = statement_store(&chain);
@@ -189,11 +297,11 @@ fn a_node_error_is_not_reported_as_unreachable() {
 
 	let result = futures::executor::block_on(statement_store.submit_sso(&[1], "sso"));
 
-	assert!(matches!(
+	std::assert_matches!(
 		result,
 		Err(StatementSubmitError::Chain(failure))
 			if failure.kind() == RuntimeFailureKind::HostFailure
-	));
+	);
 }
 
 /// A light client reports a statement that reached no peer as a node error.
@@ -236,9 +344,22 @@ fn only_a_statement_that_reached_no_peer_is_unsent() {
 		StatementSubmitError::Rejected(json!({ "status": "rejected", "reason": "badProof" })),
 	];
 
-	let unsent: Vec<bool> = failures.iter().map(StatementSubmitError::reached_no_peer).collect();
+	let unsent: Vec<bool> = failures.iter().map(StatementSubmitError::was_not_broadcast).collect();
 
 	assert_eq!(unsent, vec![true, true, false]);
+}
+
+#[test]
+fn only_unverified_capacity_is_classified_as_unsent() {
+	for (status, reason, unsent) in [
+		("unknown", "allowanceUnavailable", true),
+		("rejected", "allowanceUnavailable", false),
+		("unknown", "noAllowance", false),
+		("unknown", "other", false),
+	] {
+		let error = StatementSubmitError::Rejected(json!({"status": status, "reason": reason}));
+		assert_eq!((error.was_not_broadcast(), error.is_unreachable()), (unsent, unsent));
+	}
 }
 
 /// A statement store whose subscription connection answers with `frames`.
@@ -294,7 +415,7 @@ fn a_malformed_page_ends_the_statement_watch_with_an_error() {
 	let batches = block_on(statement_store.start_statement_watch(filter)).unwrap();
 	let mut batches = block_on_stream(batches);
 
-	assert!(matches!(batches.next(), Some(Err(StatementWatchError::MalformedPage(_)))));
+	std::assert_matches!(batches.next(), Some(Err(StatementWatchError::MalformedPage(_))));
 	assert!(batches.next().is_none());
 	let sent = platform.sent_rpc.lock().unwrap();
 	let request: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
@@ -387,4 +508,140 @@ fn errors_pass_on_before_and_after_the_backlog() {
 
 	let expected = vec![Err(failure.clone()), Ok(vec![vec![1], vec![2]]), Err(failure)];
 	assert_eq!(batches_of(pages), expected);
+}
+
+/// A statement store that opens its subscription connections with the genesis
+/// check on, and what a test reads of it.
+struct CheckedStore {
+	statement_store: StatementStoreRpc,
+	/// The People node the store's own connections reach.
+	node: Arc<StubPlatform>,
+	heard: Arc<HeardAnswers>,
+	/// The chain behind the pooled connection.
+	pooled: Arc<PeopleChain>,
+}
+
+/// A [`CheckedStore`] over a People node whose chain has `genesis`.
+fn checked_statement_store(genesis: [u8; 32]) -> CheckedStore {
+	let node = Arc::new(StubPlatform {
+		rpc_responder: Some(Arc::new(move |request| {
+			let request: serde_json::Value = serde_json::from_str(request).unwrap();
+			let genesis = format!("0x{}", hex::encode(genesis));
+			vec![json!({"jsonrpc": "2.0", "id": request["id"], "result": genesis}).to_string()]
+		})),
+		..Default::default()
+	});
+	let heard = Arc::<HeardAnswers>::default();
+	let pooled = PeopleChain::new(vec![Upstream::Drops]);
+	let statement_store = StatementStoreRpc::new(
+		node.clone(),
+		ChainRuntime::new(pooled.clone(), Spawner::for_test()).checking_genesis(heard.clone()),
+		PEOPLE_GENESIS,
+		Spawner::for_test(),
+	);
+	CheckedStore { statement_store, node, heard, pooled }
+}
+
+/// The check adds one request to every subscription connection. When People
+/// gives the hash it was opened for, the store has to work as it does without
+/// the check.
+#[test]
+fn a_subscription_connection_to_the_people_chain_is_handed_out() {
+	let CheckedStore { statement_store, heard, .. } = checked_statement_store(PEOPLE_GENESIS);
+
+	let client = finish(ANSWER_WAIT, statement_store.client("test"));
+
+	assert!(client.is_ok(), "{:?}", client.err());
+	assert_eq!(
+		heard.heard(),
+		vec![GenesisHashes { named: PEOPLE_GENESIS, answered: PEOPLE_GENESIS }]
+	);
+}
+
+/// Statement subscriptions run on connections the store opens itself, apart
+/// from the pooled one. A host that only listens, such as a paired one
+/// waiting for a request, has nothing else on People, so a wiped People
+/// chain has to be caught on these connections too.
+#[test]
+fn a_subscription_connection_to_a_wiped_people_chain_is_refused() {
+	const WIPED_PEOPLE: [u8; 32] = [0x19; 32];
+	let CheckedStore { statement_store, node: wiped_node, heard, pooled } =
+		checked_statement_store(WIPED_PEOPLE);
+
+	let refused = finish(ANSWER_WAIT, statement_store.client("test"))
+		.expect_err("the wiped People chain is refused");
+
+	let kind = match refused {
+		StatementStoreRpcClientError::Chain(failure) => Some(failure.kind()),
+		StatementStoreRpcClientError::Connect { .. } => None,
+	};
+	let asked: Vec<serde_json::Value> = wiped_node
+		.sent_rpc
+		.lock()
+		.unwrap()
+		.iter()
+		.map(|request| serde_json::from_str::<serde_json::Value>(request).unwrap()["method"].take())
+		.collect();
+	assert_eq!(
+		(kind, heard.heard(), asked, pooled.connects()),
+		(
+			Some(RuntimeFailureKind::HostFailure),
+			vec![GenesisHashes { named: PEOPLE_GENESIS, answered: WIPED_PEOPLE }],
+			vec![json!("chainSpec_v1_genesisHash")],
+			0,
+		)
+	);
+}
+
+/// A browser host's `chainConnect` can settle after the caller that dialled
+/// gave up, as a withdrawn SSO request does. The connection it hands over then
+/// has nobody to close it, so the dial closes it itself.
+#[test]
+fn a_subscription_connection_handed_over_after_its_caller_went_is_closed() {
+	let (hand_over, handover) = oneshot::channel();
+	let node = Arc::new(StubPlatform {
+		chain_connect_handover: Some(handover.shared()),
+		..Default::default()
+	});
+	let statement_store = StatementStoreRpc::new(
+		node.clone(),
+		ChainRuntime::new(PeopleChain::new(vec![Upstream::Drops]), Spawner::for_test()),
+		PEOPLE_GENESIS,
+		Spawner::for_test(),
+	);
+
+	let mut client = Box::pin(statement_store.client("test"));
+	let dialling = || {
+		let handed_out = client.as_mut().now_or_never();
+		assert!(handed_out.is_none(), "the connection is not handed out before the host hands it");
+		node.chain_connects.lock().unwrap().len() == 1
+	};
+	wait_until(dialling, "the host dials");
+	drop(client);
+	let _ = hand_over.send(());
+	let closed = || node.chain_closes.load(Ordering::SeqCst) == 1;
+
+	wait_until(closed, "the connection handed over late is closed");
+}
+
+/// A caller withdrawn before the dial's task starts leaves nothing to dial
+/// for, so the host is not asked for a People socket only to have it closed.
+#[test]
+fn a_dial_whose_caller_went_before_it_started_is_not_made() {
+	let queued = Arc::new(Mutex::new(Vec::<BoxFuture<'static, ()>>::new()));
+	let queue = queued.clone();
+	let spawner = Spawner::with_test_scheduler(move |task| queue.lock().unwrap().push(task));
+	let node = Arc::new(StubPlatform::default());
+	let statement_store = StatementStoreRpc::new(
+		node.clone(),
+		ChainRuntime::new(PeopleChain::new(vec![Upstream::Drops]), Spawner::for_test()),
+		PEOPLE_GENESIS,
+		spawner,
+	);
+
+	let given_up = statement_store.client("test").now_or_never();
+	let dial = queued.lock().unwrap().pop().expect("the dial waits for its task");
+	block_on(dial);
+
+	assert_eq!((given_up.is_none(), node.chain_connects.lock().unwrap().len()), (true, 0));
 }

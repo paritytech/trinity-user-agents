@@ -1,5 +1,4 @@
 import Foundation
-import IssueMonitoring
 import Products
 import Testing
 import TrUAPIHost
@@ -68,7 +67,7 @@ private final class RecordingRuntimeFactory: ExpandedPocketCardRuntimeMaking {
         self.loader = loader
     }
 
-    func makeRuntime(face _: any ExpandedCardFaceShowing) throws -> SPARuntimeProtocol {
+    func makeRuntime(card _: any ExpandedCardCovering) throws -> SPARuntimeProtocol {
         SPARustRuntime(
             executionModel: makeExecutionModel(),
             configuration: configuration,
@@ -78,8 +77,7 @@ private final class RecordingRuntimeFactory: ExpandedPocketCardRuntimeMaking {
                 resolver: StubProductResolver()
             ),
             schemeHandlerProxy: SchemeHandlerProxy(),
-            logger: Logger.shared,
-            hostEventRecorder: NoopHostEventRecorder()
+            logger: Logger.shared
         )
     }
 }
@@ -117,7 +115,7 @@ private final class RecordingOutput: ExpandedPocketCardInteractorOutputProtocol 
 
     func didFail(error _: Error) {}
 
-    func didRequestFaceShown(_: Bool) -> ExpandedCardFaceOutcome {
+    func didRequestCardCovered(_: Bool) -> ExpandedCardCoverOutcome {
         .applied
     }
 
@@ -131,7 +129,7 @@ private final class RecordingOutput: ExpandedPocketCardInteractorOutputProtocol 
 }
 
 private func makeConfiguration() throws -> SPAConfiguration {
-    let hosts = ProductHostFactory(tldProvider: StubDotNsTldProvider(tld: "dot"))
+    let hosts = try ProductHostFactory(stack: TestStacks.polkadot())
     let host = try #require(hosts.host(rawString: "test.dot"))
 
     return SPAConfiguration(title: nil, isRootScreen: false, showMoreButton: false, page: ProductPage(host: host))

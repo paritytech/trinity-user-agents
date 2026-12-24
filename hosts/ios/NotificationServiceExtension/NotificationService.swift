@@ -25,7 +25,8 @@ class NotificationService: UNNotificationServiceExtension {
 
             handler = PushNotificationHandlerFactory(
                 messageDecoder: messageDecoder,
-                storage: UserDataStorageFacade.shared
+                storage: UserDataStorageFacade.shared,
+                installationStatusStore: InstallationStatusStore(logger: Logger.shared)
             )
             .createHandler(message: message)
 
@@ -34,8 +35,8 @@ class NotificationService: UNNotificationServiceExtension {
                 contentHandler(notificationContent)
             }
         } catch {
-            let unsupported = NotificationContentResult.createUnsupportedResult()
-            let notificationContent = unsupported.toUserNotificationContent(with: request.content)
+            let newMessage = NotificationContentResult.createNewMessageResult()
+            let notificationContent = newMessage.toUserNotificationContent(with: request.content)
             contentHandler(notificationContent)
         }
     }

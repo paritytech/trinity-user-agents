@@ -53,6 +53,17 @@ interface ProtocolRegistry {
 	function get(bytes32 key) external view returns (address);
 	/// Returns the network's TLD suffix, including the leading dot (e.g. `.dot`).
 	function tld() external view returns (string);
+	/// Returns the dotNS release the deployment declares (`2.0.1`), or the empty
+	/// string when it declares none.
+	function protocolVersion() external view returns (string);
+}
+
+/// Governance whitelist that grants names to accounts.
+///
+/// [`DotnsNameWhitelist.sol`](https://github.com/paritytech/dotns/blob/v2.0.1/contracts/whitelist/DotnsNameWhitelist.sol)
+interface NameWhitelist {
+	/// Returns the account holding a live grant on the name at `node`, or zero.
+	function granteeOfNode(bytes32 node) external view returns (address);
 }
 
 /// Factory for the two per-user dotNS store types, sharing one factory

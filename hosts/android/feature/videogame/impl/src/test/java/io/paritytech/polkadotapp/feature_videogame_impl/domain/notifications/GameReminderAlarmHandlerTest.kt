@@ -16,47 +16,37 @@ class GameReminderAlarmHandlerTest {
     private val publisher: VideoGameNotificationPublisher = mock(VideoGameNotificationPublisher::class.java)
     private val lifecycle: AppLifecycleObserver = mock(AppLifecycleObserver::class.java)
     private val reminder: RealProductGameReminder = mock(RealProductGameReminder::class.java)
-    private val telemetry: GameReminderTelemetry = mock(GameReminderTelemetry::class.java)
 
-    private val handler = GameReminderAlarmHandler(publisher, lifecycle, reminder, telemetry)
+    private val handler = GameReminderAlarmHandler(publisher, lifecycle, reminder)
 
     private val game = ProductId.parse("game.dot").getOrThrow()
 
     @Test
-    fun `a background alarm for a held game is reported as fired and posts the notification`() {
+    fun `a background alarm for a held game posts the notification`() {
         withAppIn(AppLifecycleState.BACKGROUND)
         withScheduledGame()
 
         handler.onAlarm(game, ringAlarm = true)
 
-        verifyReported(
-            GameReminderEvent.Fired(game, START, foreground = false, stillScheduled = true, delivery = GameReminderDelivery.ALARM)
-        )
         verify(publisher).publishProductGameStartsSoonNotification(game, ringAlarm = true)
     }
 
     @Test
-    fun `a foreground alarm is reported as fired and posts nothing`() {
+    fun `a foreground alarm posts nothing`() {
         withAppIn(AppLifecycleState.FOREGROUND)
         withScheduledGame()
 
         handler.onAlarm(game, ringAlarm = false)
 
-        verifyReported(
-            GameReminderEvent.Fired(game, START, foreground = true, stillScheduled = true, delivery = GameReminderDelivery.NOTIFICATION)
-        )
         verifyNothingPosted()
     }
 
     @Test
-    fun `an alarm for a game no longer held has no start and posts nothing`() {
+    fun `an alarm for a game no longer held posts nothing`() {
         withAppIn(AppLifecycleState.BACKGROUND)
 
         handler.onAlarm(game, ringAlarm = true)
 
-        verifyReported(
-            GameReminderEvent.Fired(game, null, foreground = false, stillScheduled = false, delivery = GameReminderDelivery.ALARM)
-        )
         verifyNothingPosted()
     }
 
@@ -66,10 +56,6 @@ class GameReminderAlarmHandlerTest {
 
     private fun withScheduledGame() {
         whenever(reminder.scheduledFor(game)).thenReturn(ScheduledProductGame(game, START))
-    }
-
-    private fun verifyReported(event: GameReminderEvent) {
-        verify(telemetry).report(event)
     }
 
     private fun verifyNothingPosted() {

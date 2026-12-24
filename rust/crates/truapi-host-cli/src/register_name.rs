@@ -11,6 +11,7 @@
 //! `Included` in a People ring already propagated to Asset Hub.
 
 use std::time::Duration;
+use truapi::personhood::{CollectionCandidate, PersonhoodCollection, PersonhoodMembership};
 
 use anyhow::{Context, Result, bail};
 use subxt::{tx::Signer, utils::H256};
@@ -20,18 +21,14 @@ use truapi::{
 	chain::EvmContractCaller,
 	host_logic::{
 		dotns_gateway::{
-			AsDotnsGatewayExtension, ClaimBlocker, DOTNS_GATEWAY_CONTEXT, Link, MAX_BASE_LABEL_LEN,
-			MIN_PERSON_LABEL_LEN, RegisterNameCallArgs, account_to_h160,
-			build_register_proof_message, expire_reservation_call, is_dotted_lite_username,
-			is_registrable_full_label,
+			AsDotnsGatewayExtension, ClaimBlocker, Link, MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN,
+			RegisterNameCallArgs, account_to_h160, build_register_proof_message,
+			expire_reservation_call, is_dotted_lite_username, is_registrable_full_label,
+			register_proof_context,
 		},
-		product_account::{derive_full_person_ring_vrf_entropy, derive_identity_keypair},
+		root_entropy::RootEntropy,
 	},
-	statement_allowance::{
-		self as alloc, CollectionCandidate, ExtrinsicTarget, FixedPersonhoodSigner,
-		PersonhoodSigner, collection::PersonhoodCollection, extension::Metadata, ring,
-		rpc::RpcClient,
-	},
+	statement_allowance::{self as alloc, ExtrinsicTarget, extension::Metadata, rpc::RpcClient},
 };
 
 use crate::{
@@ -44,7 +41,7 @@ pub struct RegisterNameConfig {
 	/// Network preset providing the People and Asset Hub endpoints.
 	pub network: Stack,
 	/// BIP-39 entropy of the signing host's root account.
-	pub entropy: Vec<u8>,
+	pub entropy: RootEntropy,
 	/// Base label to register: lowercase ASCII letters only (`is_person_label`
 	/// in the gateway pallet), at most 32 bytes.
 	pub label: String,
@@ -72,14 +69,19 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	{
 		bail!("--link-lite {lite:?} is not a dotted lite username (`name.NN`)");
 	}
-	let who = derive_identity_keypair(&config.entropy, config.network.tld())
+	let who = config
+		.entropy
+		.derive_identity_keypair(config.network.tld())
 		.map_err(IdentityDerivationError::from)?;
 	let who_public = who.public.to_bytes();
 
 	let mut reader = AssetHubReader::connect(&config.network).await?;
-	// Registered names (any flow) fail only at submission otherwise.
+	// Registered and granted names fail only at submission otherwise.
 	if !reader.label_available(label).await? {
-		bail!("label {label:?} is already registered on dotNS and cannot be registered again");
+		bail!(
+			"label {label:?} is already registered on dotNS or held by a governance grant, so the \
+             gateway cannot issue it"
+		);
 	}
 	// A claim the reservation queue refuses reverts in the gateway call, and the
 	// alias wait below would only time out, so a name another account holds
@@ -92,7 +94,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	}
 	let link = resolve_link(config, &mut reader, &who_public).await?;
 	if let Link::LiteUsername(lite) = &link {
-		let lite = core::str::from_utf8(lite).unwrap_or_default();
+		let lite = str::from_utf8(lite).unwrap_or_default();
 		match reader.lite_label_owner(lite).await? {
 			Some(owner) if owner == who_public => {},
 			Some(_) => {
@@ -110,58 +112,26 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 		}
 	}
 
-	// Reading the full-person member key's ring and its members from the People
-	// chain, pinned to one finalized block.
-	let chains = CliChainProvider::new(&config.network);
-	let people_location = chains.location(config.network.genesis().people);
-	let people_rpc = RpcClient::new(
-		chains
-			.rpc_client(config.network.genesis().people)
-			.await
-			.with_context(|| format!("connect to People ({people_location})"))?,
-	);
-	let people_metadata = alloc::fetch_metadata(&people_rpc).await?;
-	let at = people_rpc.finalized_head().await?;
-	let full_entropy = derive_full_person_ring_vrf_entropy(&config.entropy, config.network.tld());
-	let candidates =
-		[CollectionCandidate { collection: PersonhoodCollection::People, entropy: full_entropy }];
-	let signer = FixedPersonhoodSigner::new(&candidates).await?;
-	let member = signer.member(PersonhoodCollection::People)?;
-	let ring_index = ring::read_member_ring_index_at(
-		&people_rpc,
-		&people_metadata,
-		PersonhoodCollection::People,
-		&member,
-		&at,
-	)
-	.await
-	.context("resolve full-person ring membership (is the account a recognized person?)")?;
-	let members =
-		ring::read_ring_members_at(&people_rpc, PersonhoodCollection::People, ring_index, &at)
-			.await?;
-	// `Members.Members` reports a ring index as soon as the key is onboarded;
-	// the members read above is sliced to the keys already built into the
-	// ring's root, so a fresh member can be missing from it for a few blocks.
-	if !members.contains(&member) {
+	// The ring whose root holds the full-person member key, read at People's
+	// best head with its revision.
+	let full_entropy = config.entropy.derive_full_person_ring_vrf_entropy(config.network.tld());
+	let candidates = vec![CollectionCandidate {
+		collection: PersonhoodCollection::People,
+		entropy: full_entropy,
+	}];
+	let personhood = crate::accounts::personhood_prover(&config.network, candidates).await?;
+	let memberships = personhood.memberships(&[PersonhoodCollection::People]).await?;
+	let Some(membership) = memberships.first() else {
 		bail!(
-			"the account's full-person key is onboarded into People ring {ring_index} but \
-             not yet built into its root; retry once the next root revision is built"
+			"the account's full-person key is in no People ring root; check that the account \
+			 is a recognized person, and retry once its ring's next root revision is built"
 		);
-	}
-	// The revision of the root the proof is built against, at the same pinned
-	// block as the members read, so the two cannot disagree.
-	let revision = ring::read_ring_revision(
-		&people_rpc,
-		&people_metadata,
-		PersonhoodCollection::People,
-		ring_index,
-		&at,
-	)
-	.await?;
-	debug!(ring_index, revision, members = members.len(), "full-person ring resolved");
+	};
+	let (ring_index, revision) = (membership.ring().ring_index, membership.ring().revision);
+	let members = membership.ring().members.len();
+	debug!(ring_index, revision, members, "full-person ring resolved");
 
-	// Reading Asset Hub metadata and the exponent the subscriber verifies
-	// proofs against.
+	let chains = CliChainProvider::new(&config.network);
 	let asset_hub_location = chains.location(config.network.genesis().asset_hub);
 	let ah_rpc = RpcClient::new(
 		chains
@@ -170,21 +140,14 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 			.with_context(|| format!("connect to Asset Hub ({asset_hub_location})"))?,
 	);
 	let ah_metadata = alloc::fetch_metadata(&ah_rpc).await?;
-	let exponent =
-		ring::read_subscriber_ring_exponent(&ah_rpc, &ah_metadata, PersonhoodCollection::People)
-			.await?;
 
 	// Building the ring-VRF membership proof. It is bound to the gateway context
 	// and the registration intent, not to the extrinsic, so it is built once.
 	let proof_message = build_register_proof_message(&who_public, config.label.as_bytes(), &link);
-	let ring_params = ring::RingParams {
-		collection: PersonhoodCollection::People,
-		members,
-		exponent,
-		ring_index,
-		block_hash: at,
-	};
-	let ring_proof = signer.prove(&ring_params, &DOTNS_GATEWAY_CONTEXT, &proof_message)?;
+	let network_suffix = alloc::slot::read_network_suffix(&ah_rpc).await?;
+	let context = register_proof_context(&network_suffix)
+		.context("Asset Hub's network suffix is not a dotNS TLD")?;
+	let ring_proof = membership.create_proof(&context, &proof_message)?;
 
 	// Asset Hub only verifies proofs against root revisions it has imported
 	// from People; wait for this one before building, so the extrinsic is born
@@ -217,11 +180,9 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 			contracts: &crate::asset_hub_contracts(&config.network),
 			asset_hub_rpc: &ah_rpc,
 			asset_hub_metadata: &ah_metadata,
+			network_suffix: &network_suffix,
 			asset_hub,
-			people_rpc: &people_rpc,
-			people_metadata: &people_metadata,
-			signer: &signer,
-			ring: &ring_params,
+			membership,
 		})
 		.await?;
 	}
@@ -234,8 +195,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let extrinsic = extrinsics
 		.build_mortal_extrinsic(H256(config.network.genesis().asset_hub))
 		.with_call_args("DotnsGateway", "register_name", call)
-		.with_extension(authorizer)
-		.with_restrict_origins(true)
+		.with_origin(&authorizer)
 		.build()
 		.await?;
 
@@ -265,12 +225,11 @@ struct QueueClear<'a> {
 	contracts: &'a EvmContractCaller,
 	asset_hub_rpc: &'a RpcClient,
 	asset_hub_metadata: &'a Metadata,
+	/// Asset Hub's suffix for product-scoped proof contexts.
+	network_suffix: &'a [u8],
 	asset_hub: ExtrinsicTarget<'a>,
-	people_rpc: &'a RpcClient,
-	people_metadata: &'a Metadata,
-	signer: &'a dyn PersonhoodSigner,
-	/// The account's People ring, which a PGAS claim proves membership of.
-	ring: &'a ring::RingParams,
+	/// The account's People membership, which a PGAS claim proves.
+	membership: &'a PersonhoodMembership<'a>,
 }
 
 /// Clears the expired and emptied reservations in front of the claim with a
@@ -289,11 +248,9 @@ async fn clear_reservation_queue(clear: QueueClear<'_>) -> Result<()> {
 		contracts,
 		asset_hub_rpc,
 		asset_hub_metadata,
+		network_suffix,
 		asset_hub,
-		people_rpc,
-		people_metadata,
-		signer,
-		ring,
+		membership,
 	} = clear;
 	let who_public = who.account_id().0;
 	let controller = reader.pop_controller();
@@ -313,17 +270,13 @@ async fn clear_reservation_queue(clear: QueueClear<'_>) -> Result<()> {
 		Err(error) => bail!("{call_name} fails in a dry-run: {error}"),
 	};
 	let prepared = if needs_pgas {
-		let network_suffix = alloc::slot::read_network_suffix(asset_hub_rpc).await?;
 		let claimed = alloc::pgas::claim_pgas(alloc::pgas::PgasClaim {
 			asset_hub_rpc,
 			asset_hub_metadata,
 			asset_hub_target: asset_hub,
-			people_rpc,
-			people_metadata,
-			signer,
-			network_suffix: &network_suffix,
+			network_suffix,
 			target: &who_public,
-			ring,
+			membership,
 		})
 		.await
 		.context("claim PGAS for the reservation queue clearing")?;

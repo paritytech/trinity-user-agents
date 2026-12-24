@@ -278,7 +278,7 @@ fn a_query_reading_no_table_is_unobservable_and_ends() {
 	let db = open(&dir);
 	let mut stream = db.observe("SELECT 1", |q| q.query_row([], |row| row.get::<_, i64>(0)));
 
-	assert!(matches!(next(&mut stream), Some(Err(DbError::Unobservable("SELECT 1")))));
+	std::assert_matches!(next(&mut stream), Some(Err(DbError::Unobservable("SELECT 1"))));
 	assert!(next(&mut stream).is_none());
 }
 
@@ -289,7 +289,7 @@ fn invalid_sql_ends_the_stream() {
 	let mut stream =
 		db.observe("SELECT note FROM missing", |q| q.query_map([], |row| row.get::<_, String>(0)));
 
-	assert!(matches!(next(&mut stream), Some(Err(DbError::Sqlite(_)))));
+	std::assert_matches!(next(&mut stream), Some(Err(DbError::Sqlite(_))));
 	assert!(next(&mut stream).is_none());
 }
 
@@ -302,7 +302,7 @@ fn a_failed_requery_yields_err_and_keeps_observing() {
 
 	fail.store(true, Ordering::SeqCst);
 	exec(&db, "INSERT INTO ledger (note) VALUES ('a')");
-	assert!(matches!(next(&mut stream), Some(Err(DbError::Connection(_)))));
+	std::assert_matches!(next(&mut stream), Some(Err(DbError::Connection(_))));
 
 	fail.store(false, Ordering::SeqCst);
 	exec(&db, "INSERT INTO ledger (note) VALUES ('b')");
@@ -339,10 +339,10 @@ fn query_optional_and_query_row_read_the_first_row() {
 		db.observe(NOTES_SQL, |q| q.query_optional([], |row| row.get::<_, String>(0)));
 	let mut row = db.observe(NOTES_SQL, |q| q.query_row([], |row| row.get::<_, String>(0)));
 	assert_eq!(next(&mut optional).unwrap().unwrap(), None);
-	assert!(matches!(
+	std::assert_matches!(
 		next(&mut row),
 		Some(Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows)))
-	));
+	);
 
 	exec(&db, "INSERT INTO ledger (note) VALUES ('a'), ('b')");
 
@@ -373,7 +373,7 @@ fn a_closed_database_ends_the_stream() {
 
 	block_on(db.close()).unwrap();
 
-	assert!(matches!(next(&mut stream), Some(Err(DbError::Closed))));
+	std::assert_matches!(next(&mut stream), Some(Err(DbError::Closed)));
 	assert!(next(&mut stream).is_none());
 }
 

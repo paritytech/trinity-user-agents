@@ -52,9 +52,9 @@ struct DSTabBarCenterMaterial: View {
     private var isDark: Bool { colorScheme == .dark }
 }
 
-/// The tab bar's Liquid Glass on iOS 26 and later: frost under Liquid Glass tinted with the theme's main
-/// surface, dimmed by `DSTabBarStyle.glassDimming`. The bar and the centre control both draw it, each in its
-/// own shape, so they read as one surface.
+/// The tab bar's Liquid Glass on iOS 26 and later: frost under clear Liquid Glass, filled with the theme's main
+/// surface at `DSTabBarStyle.glassFillOpacity`. The bar and the centre control both draw it, each in its own
+/// shape, so they read as one surface.
 @available(iOS 26, *)
 private struct DSTabBarLiquidGlass<GlassShape: Shape>: View {
     let shape: GlassShape
@@ -67,11 +67,8 @@ private struct DSTabBarLiquidGlass<GlassShape: Shape>: View {
                     ? DSTabBarStyle.glassFrostIntensity
                     : DSTabBarStyle.glassFrostIntensityLight
             )
-            Color.clear.glassEffect(
-                .regular.tint(Color.bgSurfaceMain.opacity(DSTabBarStyle.glassTintOpacity)),
-                in: shape
-            )
-            Color.black.opacity(DSTabBarStyle.glassDimming)
+            Color.clear.glassEffect(.clear, in: shape)
+            shape.fill(Color.bgSurfaceMain.opacity(DSTabBarStyle.glassFillOpacity))
         }
     }
 }

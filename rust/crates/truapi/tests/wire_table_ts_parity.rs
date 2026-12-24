@@ -148,32 +148,26 @@ fn rust_and_ts_wire_tables_agree() {
 
 	let require_ts = std::env::var("TRUAPI_REQUIRE_GENERATED_TS").as_deref() == Ok("1");
 
-	let ts_path = match ts_path {
-		Ok(p) => p,
-		Err(_) => {
-			assert!(
-				!require_ts,
-				"TRUAPI_REQUIRE_GENERATED_TS=1 but wire-table.ts is missing; run scripts/codegen.sh"
-			);
-			eprintln!(
-				"skipping wire-table parity check: TS wire-table.ts is not present \
+	let Ok(ts_path) = ts_path else {
+		assert!(
+			!require_ts,
+			"TRUAPI_REQUIRE_GENERATED_TS=1 but wire-table.ts is missing; run scripts/codegen.sh"
+		);
+		eprintln!(
+			"skipping wire-table parity check: TS wire-table.ts is not present \
                  (run scripts/codegen.sh to generate it)"
-			);
-			return;
-		},
+		);
+		return;
 	};
 
-	let ts_src = match std::fs::read_to_string(&ts_path) {
-		Ok(s) => s,
-		Err(_) => {
-			assert!(
-				!require_ts,
-				"TRUAPI_REQUIRE_GENERATED_TS=1 but {} is unreadable",
-				ts_path.display()
-			);
-			eprintln!("skipping wire-table parity check: could not read {}", ts_path.display());
-			return;
-		},
+	let Ok(ts_src) = std::fs::read_to_string(&ts_path) else {
+		assert!(
+			!require_ts,
+			"TRUAPI_REQUIRE_GENERATED_TS=1 but {} is unreadable",
+			ts_path.display()
+		);
+		eprintln!("skipping wire-table parity check: could not read {}", ts_path.display());
+		return;
 	};
 
 	let rust_rows = parse_rust(RUST_TABLE);

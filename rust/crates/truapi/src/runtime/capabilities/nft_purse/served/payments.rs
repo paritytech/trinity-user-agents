@@ -4,7 +4,7 @@
 use futures::{StreamExt, stream};
 use truapi::{CallError, Subscription, latest};
 
-use super::host_failure;
+use super::read_failure;
 use crate::{
 	nft_purse::{PaymentListen, PaymentListenError},
 	runtime::{AccountHolder, ProductRuntimeHost},
@@ -111,8 +111,9 @@ fn channel_then_arrivals<T: Send + 'static, I: Send + 'static, E: Send + 'static
 	Subscription::new(items)
 }
 
-/// An unknown or foreign receive key is the product's error, a database
-/// failure the host's, and anything else ends the listen with `Other`.
+/// An unknown or foreign receive key is the product's error, a session that
+/// ended is denied, a database failure is the host's, and anything else ends
+/// the listen with `Other`.
 fn one_time_payment_failure(
 	error: PaymentListenError,
 ) -> CallError<latest::HostNftPurseListenOneTimePaymentError> {
@@ -120,20 +121,20 @@ fn one_time_payment_failure(
 		PaymentListenError::UnknownReceiveKey(_) => {
 			CallError::Domain(latest::HostNftPurseListenOneTimePaymentError::ReceiveKeyNotFound)
 		},
-		PaymentListenError::Db(error) => host_failure(error),
+		PaymentListenError::Read(error) => read_failure(error),
 		error => {
 			other_refusal(error.to_string(), latest::HostNftPurseListenOneTimePaymentError::Other)
 		},
 	}
 }
 
-/// A database failure is the host's, and anything else ends the listen with
-/// `Other`.
+/// A session that ended is denied, a database failure is the host's, and
+/// anything else ends the listen with `Other`.
 fn payment_inbox_failure(
 	error: PaymentListenError,
 ) -> CallError<latest::HostNftPurseListenPaymentInboxError> {
 	match error {
-		PaymentListenError::Db(error) => host_failure(error),
+		PaymentListenError::Read(error) => read_failure(error),
 		error => {
 			other_refusal(error.to_string(), latest::HostNftPurseListenPaymentInboxError::Other)
 		},

@@ -35,8 +35,11 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessagePlacement
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessageSaveConflictStrategy
 import io.paritytech.polkadotapp.feature_chats_impl.utils.ChatMessageMappingHelper
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationState
+import io.paritytech.polkadotapp.feature_device_sync_api.domain.activeInstallation.ActiveInstallationStateProvider
 import io.paritytech.polkadotapp.feature_statement_store_api.data.StatementRequestDecoder
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.TokenAmountFormatter
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Test
@@ -60,6 +63,8 @@ class ChatPushNotificationHandlerTest {
     private val chainRegistry: ChainRegistry = mockk()
     private val knownChains: KnownChains = mockk()
 
+    private val installationState = MutableStateFlow(ActiveInstallationState.THIS_INSTALLATION)
+
     private val handler = ChatPushNotificationHandler(
         incomingChatPushDecoder = incomingChatPushDecoder,
         chatMessageRepository = chatMessageRepository,
@@ -78,6 +83,9 @@ class ChatPushNotificationHandlerTest {
         chainRegistry = chainRegistry,
         knownChains = knownChains,
         compactionExpansionStarter = mockk(),
+        activeInstallationStateProvider = object : ActiveInstallationStateProvider {
+            override fun observeState() = installationState
+        },
         appContext = appContext,
     )
 
@@ -88,7 +96,7 @@ class ChatPushNotificationHandlerTest {
     fun setUp() {
         every { appLifecycleObserver.getCurrentState() } returns AppLifecycleState.BACKGROUND
         every { chatActiveTracker.getActive() } returns null
-        coEvery { chatEngine.saveMessage(any(), any(), any(), any()) } returns true
+        coEvery { chatEngine.saveMessage(any(), any(), any(), any(), any()) } returns true
     }
 
     @Test
@@ -99,6 +107,17 @@ class ChatPushNotificationHandlerTest {
 
         verifyMessageSaved()
         verifyNotificationPublished("hi")
+    }
+
+    @Test
+    fun `push on a replaced phone is neither saved nor notified`() = runBlocking<Unit> {
+        installationState.value = ActiveInstallationState.NOT_THIS_INSTALLATION
+        withDecodedPush(ChatPushContent.Full(message(ChatMessage.Content.Text("hi"))))
+
+        handler.handle(LEGACY_PUSH)
+
+        verifyNothingSaved()
+        verifyNoNotificationPublished()
     }
 
     @Test
@@ -152,8 +171,8 @@ class ChatPushNotificationHandlerTest {
         handler.handle(NEW_SPEC_PUSH)
 
         coVerifyOrder {
-            chatEngine.saveMessage(match { it.id == OLDER_ID }, ChatMessageSaveConflictStrategy.IGNORE, ChatMessagePlacement.Latest, any())
-            chatEngine.saveMessage(match { it.id == NEWER_ID }, ChatMessageSaveConflictStrategy.IGNORE, ChatMessagePlacement.Latest, any())
+            chatEngine.saveMessage(match { it.id == OLDER_ID }, ChatMessageSaveConflictStrategy.IGNORE, ChatMessagePlacement.Latest, any(), any())
+            chatEngine.saveMessage(match { it.id == NEWER_ID }, ChatMessageSaveConflictStrategy.IGNORE, ChatMessagePlacement.Latest, any(), any())
         }
     }
 
@@ -181,6 +200,7 @@ class ChatPushNotificationHandlerTest {
         origin = ChatMessageOrigin.Contact(contactAccountId),
         content = ChatMessage.Content.Text(id),
         status = ChatMessage.Status.NEW,
+        sortOrder = null,
     )
 
     private fun withDecodedPush(content: ChatPushContent) {
@@ -204,11 +224,15 @@ class ChatPushNotificationHandlerTest {
     }
 
     private fun verifyMessageSaved() {
-        coVerify(exactly = 1) { chatEngine.saveMessage(match { it.id == MESSAGE_ID }, any(), any(), any()) }
+        coVerify(exactly = 1) { chatEngine.saveMessage(match { it.id == MESSAGE_ID }, any(), any(), any(), any()) }
     }
 
     private fun verifyNothingSaved() {
-        coVerify(exactly = 0) { chatEngine.saveMessage(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { chatEngine.saveMessage(any(), any(), any(), any(), any()) }
+    }
+
+    private fun verifyNoNotificationPublished() {
+        verify(exactly = 0) { chatNotificationPublisher.publishNewMessageReceived(any(), any(), any()) }
     }
 
     private fun verifyNotificationPublished(text: String) {
@@ -228,6 +252,7 @@ class ChatPushNotificationHandlerTest {
         origin = ChatMessageOrigin.Contact(contactAccountId),
         content = content,
         status = ChatMessage.Status.NEW,
+        sortOrder = null,
     )
 
     private companion object {

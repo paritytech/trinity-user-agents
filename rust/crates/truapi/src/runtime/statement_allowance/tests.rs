@@ -1,6 +1,7 @@
 use subxt_rpcs::RpcClient as HostRpcClient;
 
-use super::{rpc::testing::ScriptedRpc, slot::testing::lite_people, *};
+use super::{rpc::testing::ScriptedRpc, *};
+use crate::runtime::personhood::{CollectionCandidate, fixed_prover, lone_membership};
 
 /// Fixture metadata captured from paseo-next-v2 (raw `RuntimeMetadataPrefixed`).
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/paseo-next-v2-metadata.scale");
@@ -75,7 +76,7 @@ fn wait_for_extension(
 		&[0x22; 32],
 		Some(allowance(16, 1, 100)),
 		size,
-		Duration::from_secs(60),
+		Duration::from_mins(1),
 	))
 }
 
@@ -98,16 +99,82 @@ fn an_extension_that_holds_the_payload_is_returned() {
 fn an_extension_too_small_for_the_payload_fails_at_once() {
 	let result = wait_for_extension(64, 128);
 
-	assert!(
-		matches!(
-			result,
-			Err(StatementAllowanceError::BulletinAuthorizationTooSmall {
-				size: 128,
-				remained_size: 64,
-			})
-		),
+	std::assert_matches!(
+		result,
+		Err(StatementAllowanceError::BulletinAuthorizationTooSmall {
+			size: 128,
+			remained_size: 64,
+		}),
 		"{result:?}"
 	);
+}
+
+/// `sp_statement_store::statement_allowance_key([0x22; 32])`.
+const ALLOWANCE_KEY_0X22: &str = concat!(
+	"0x3a73746174656d656e745f616c6c6f77616e63653a",
+	"2222222222222222222222222222222222222222222222222222222222222222",
+);
+
+/// The node checks a statement against its best block, so a registration in a
+/// block the node has not made best is not usable yet, and the wait continues
+/// until a best block has the allowance.
+#[test]
+fn wait_returns_first_best_block_with_allowance() {
+	let scripted = ScriptedRpc::new([r#""0xa1""#, "null", r#""0xb2""#, r#""0x0200000000d00700""#]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
+
+	let best = futures::executor::block_on(wait_statement_allowance_at_best(
+		&rpc,
+		&[0x22; 32],
+		Duration::from_secs(60),
+		Duration::from_millis(1),
+	))
+	.unwrap();
+
+	assert_eq!(best, "0xb2");
+	let read_at = |block: &str| {
+		("state_getStorage".to_string(), format!(r#"["{ALLOWANCE_KEY_0X22}","{block}"]"#))
+	};
+	let best_head = ("chain_getBlockHash".to_string(), "[]".to_string());
+	assert_eq!(scripted.calls(), [best_head.clone(), read_at("0xa1"), best_head, read_at("0xb2")]);
+}
+
+/// The store rejects statements while `max_count` or `max_size` is 0, so a
+/// depleted allowance at best keeps the wait going.
+#[test]
+fn wait_continues_past_depleted_allowance() {
+	let scripted = ScriptedRpc::new([
+		r#""0xa1""#,
+		r#""0x0000000000d00700""#,
+		r#""0xb2""#,
+		r#""0x0200000000d00700""#,
+	]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted));
+
+	let best = futures::executor::block_on(wait_statement_allowance_at_best(
+		&rpc,
+		&[0x22; 32],
+		Duration::from_secs(60),
+		Duration::from_millis(1),
+	))
+	.unwrap();
+
+	assert_eq!(best, "0xb2");
+}
+
+#[test]
+fn statement_allowance_missing_at_best_times_out() {
+	let scripted = ScriptedRpc::new([r#""0xa1""#, "null"]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted));
+
+	let result = futures::executor::block_on(wait_statement_allowance_at_best(
+		&rpc,
+		&[0x22; 32],
+		Duration::ZERO,
+		Duration::from_millis(1),
+	));
+
+	assert!(matches!(result.unwrap_err(), StatementAllowanceError::StatementAllowanceTimeout));
 }
 
 #[test]
@@ -239,7 +306,7 @@ impl subxt_rpcs::client::RpcClientT for CountingRpc {
 		Box::pin(async move {
 			// Yield so a concurrently polled caller reaches the same point.
 			let mut yielded = false;
-			futures::future::poll_fn(move |cx| {
+			core::future::poll_fn(move |cx| {
 				if yielded {
 					core::task::Poll::Ready(())
 				} else {
@@ -379,20 +446,10 @@ fn scripted_registration_with(
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let entropy = [0x11; 32];
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let ring = RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	};
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
-	// The ring-revision read comes first (absent => revision 0), then the
-	// slot scan, then the post-submit verification read.
-	let mut responses = vec!["null"; free_slots + 1];
+	// The slot scan, then the post-submit verification read.
+	let mut responses = vec!["null"; free_slots];
 	responses.push(verified_entry);
 	let scripted = ScriptedRpc::new(responses);
 	scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
@@ -402,12 +459,11 @@ fn scripted_registration_with(
 		&rpc,
 		metadata,
 		target_chain,
-		&signer,
 		RegistrationParams {
 			target: &[0x22; 32],
 			period: 7,
 			network_suffix: b"paseo",
-			ring: &ring,
+			membership: &membership,
 			reuse_existing: true,
 			preselected,
 			protected: &[],
@@ -417,20 +473,8 @@ fn scripted_registration_with(
 }
 
 /// Both collections, People first, with a distinct entropy each.
-fn pooled_memberships() -> [RingParams; 2] {
-	PersonhoodCollection::ALL.map(|collection| {
-		let entropy = match collection {
-			PersonhoodCollection::People => [0x31; 32],
-			PersonhoodCollection::LitePeople => [0x11; 32],
-		};
-		RingParams {
-			collection,
-			members: vec![proof::member_key_now(entropy)],
-			exponent: 9,
-			ring_index: 0,
-			block_hash: "0xfinal".to_string(),
-		}
-	})
+fn pooled_memberships() -> [PersonhoodMembership<'static>; 2] {
+	pooled_candidates().map(|candidate| lone_membership(candidate.collection, candidate.entropy))
 }
 
 /// One occupied slot entry.
@@ -461,8 +505,7 @@ fn scripted_pooled(
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
 	let memberships = pooled_memberships();
-	let candidates = pooled_candidates();
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let personhood = fixed_prover(&pooled_candidates());
 	let scripted = ScriptedRpc::new(responses.iter().map(String::as_str).collect::<Vec<_>>());
 	scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
@@ -471,7 +514,7 @@ fn scripted_pooled(
 		let scans = scan_collections(
 			&rpc,
 			metadata,
-			&signer,
+			&personhood,
 			&PersonhoodCollection::ALL,
 			CollectionScanParams {
 				network_suffix: b"paseo",
@@ -485,7 +528,6 @@ fn scripted_pooled(
 			&rpc,
 			metadata,
 			target_chain,
-			&signer,
 			&scans,
 			&memberships,
 			PooledRegistrationParams {
@@ -512,8 +554,7 @@ fn scripted_pooled_with_submit_error(
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
 	let memberships = pooled_memberships();
-	let candidates = pooled_candidates();
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let personhood = fixed_prover(&pooled_candidates());
 	let scripted = ScriptedRpc::new(responses.iter().map(String::as_str).collect::<Vec<_>>());
 	scripted.script_subscription_errors(submit_error, 1);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted));
@@ -522,7 +563,7 @@ fn scripted_pooled_with_submit_error(
 		let scans = scan_collections(
 			&rpc,
 			metadata,
-			&signer,
+			&personhood,
 			&PersonhoodCollection::ALL,
 			CollectionScanParams {
 				network_suffix: b"paseo",
@@ -536,7 +577,6 @@ fn scripted_pooled_with_submit_error(
 			&rpc,
 			metadata,
 			target_chain,
-			&signer,
 			&scans,
 			&memberships,
 			PooledRegistrationParams {
@@ -571,10 +611,9 @@ fn a_full_people_table_falls_back_to_a_free_lite_people_slot() {
 	let target = [0x22; 32];
 	let mut responses = tables(
 		(0..20).map(|seq| Some(occupied([0x99; 32], 1_000 + seq))).collect(),
-		(0..10).map(|_| None).collect(),
+		std::iter::repeat_n(None, 10).collect(),
 	);
-	// Ring revision, then the post-submit verification read.
-	responses.push("null".to_string());
+	// The post-submit verification read.
 	responses.push(occupied(target, 5_000));
 
 	let (outcome, _) = scripted_pooled(responses, target, &[], true);
@@ -593,8 +632,8 @@ fn a_full_people_table_falls_back_to_a_free_lite_people_slot() {
 #[test]
 fn a_free_people_slot_is_preferred_to_a_free_lite_people_slot() {
 	let target = [0x22; 32];
-	let mut responses = tables((0..20).map(|_| None).collect(), (0..10).map(|_| None).collect());
-	responses.push("null".to_string());
+	let mut responses =
+		tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
 	responses.push(occupied(target, 5_000));
 
 	let (outcome, _) = scripted_pooled(responses, target, &[], true);
@@ -613,20 +652,18 @@ fn a_free_people_slot_is_preferred_to_a_free_lite_people_slot() {
 fn an_allocation_in_lite_people_blocks_a_second_one_in_people() {
 	let target = [0x22; 32];
 	let responses = tables(
-		(0..20).map(|_| None).collect(),
+		std::iter::repeat_n(None, 20).collect(),
 		(0..10).map(|seq| (seq == 3).then(|| occupied(target, 4_000))).collect(),
 	);
 
 	let (outcome, scripted) = scripted_pooled(responses, target, &[], true);
 
-	assert!(
-		matches!(
-			outcome,
-			Ok(RegistrationOutcome::AlreadyAllocated {
-				seq: 3,
-				collection: PersonhoodCollection::LitePeople
-			})
-		),
+	std::assert_matches!(
+		outcome,
+		Ok(RegistrationOutcome::AlreadyAllocated {
+			seq: 3,
+			collection: PersonhoodCollection::LitePeople
+		}),
 		"expected the existing LitePeople slot to be reported: {outcome:?}"
 	);
 	assert!(
@@ -649,7 +686,6 @@ fn eviction_takes_the_globally_oldest_slot_across_collections() {
 		(0..10).map(|seq| Some(occupied([0x98; 32], 1_000 + seq))).collect(),
 	);
 	responses.push(chain_clock(10_000_000));
-	responses.push("null".to_string());
 	responses.push(occupied(target, 10_000_000));
 
 	let (outcome, _) = scripted_pooled(responses, target, &[], true);
@@ -675,7 +711,6 @@ fn protection_does_not_leak_across_collections() {
 		(0..10).map(|seq| Some(occupied([0x98; 32], 9_000 + seq))).collect(),
 	);
 	responses.push(chain_clock(10_000_000));
-	responses.push("null".to_string());
 	responses.push(occupied(target, 10_000_000));
 
 	let (outcome, _) =
@@ -706,14 +741,9 @@ fn exhaustion_names_the_summed_budget() {
 	let (outcome, _) = scripted_pooled(responses, target, &[], true);
 
 	let err = outcome.expect_err("a full pool cannot register");
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"expected the pooled budget of 20 + 10: {err:?}"
 	);
 }
@@ -731,7 +761,6 @@ fn a_refused_takeover_is_named_on_the_pooled_path() {
 		(0..10).map(|seq| Some(occupied([0x98; 32], 5_000 + seq))).collect(),
 	);
 	responses.push(chain_clock(10_000_000));
-	responses.push("null".to_string());
 
 	let err = scripted_pooled_with_submit_error(
 		responses,
@@ -757,7 +786,6 @@ fn a_pooled_takeover_does_not_evict_a_second_slot_on_retry() {
 		(0..10).map(|seq| Some(occupied([0x98; 32], 5_000 + seq))).collect(),
 	);
 	responses.push(chain_clock(10_000_000));
-	responses.push("null".to_string());
 	// The retry rescans this collection and finds it still full.
 	responses.extend((0..20).map(|seq| occupied([0x99; 32], 1_000 + seq)));
 
@@ -766,91 +794,11 @@ fn a_pooled_takeover_does_not_evict_a_second_slot_on_retry() {
 		scripted_pooled_with_submit_error(responses, target, "Priority is too low").unwrap_err();
 
 	// Exhaustion, not a second eviction, and it names the pooled budget.
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"a retry after a takeover should give up rather than evict again: {err:?}"
 	);
-}
-
-/// A real `Members.Collections[LitePeople]` value from the live People chain.
-/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
-/// a wrong guess would make the test pass for the wrong reason.
-const LIVE_LITE_COLLECTION: &str = r#""0x000001043e000900""#;
-
-/// The regression this guards: a device that can only prove light personhood
-/// must still get its allowance when the full-personhood storage is broken.
-/// Resolving every collection in one fallible pass made any People-side
-/// failure abort the whole allowance path, including for lite-only devices
-/// that never needed People at all.
-#[test]
-fn a_broken_people_collection_does_not_discard_a_lite_people_membership() {
-	let metadata = test_fixtures::people();
-	let candidates = pooled_candidates();
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let lite_entropy = candidates[1].entropy;
-	let page = format!(r#""0x04{}""#, hex::encode(proof::member_key_now(lite_entropy)));
-
-	let responses = [
-		// People: a finalized head, then an undecodable Collections value.
-		r#""0xfinal""#.to_string(),
-		r#""0x00""#.to_string(),
-		// LitePeople: resolves normally.
-		r#""0xfinal""#.to_string(),
-		LIVE_LITE_COLLECTION.to_string(),
-		r#""0x00000000""#.to_string(),
-		page,
-		"null".to_string(),
-		"null".to_string(),
-	];
-	let scripted = ScriptedRpc::new(responses.iter().map(String::as_str).collect::<Vec<_>>());
-	let rpc = RpcClient::new(HostRpcClient::new(scripted));
-
-	let memberships = futures::executor::block_on(find_including_rings(
-		&rpc,
-		metadata,
-		&signer,
-		&PersonhoodCollection::ALL,
-		u32::MAX,
-	))
-	.expect("a broken People collection must not fail the whole resolution");
-
-	assert_eq!(memberships.len(), 1, "LitePeople should still resolve");
-	assert_eq!(memberships[0].collection, PersonhoodCollection::LitePeople);
-	assert_eq!(memberships[0].members, vec![proof::member_key_now(lite_entropy)]);
-}
-
-/// Every candidate failing is an outage, not an answer. Reporting it as "no
-/// membership" would let a caller conclude the person has no personhood.
-#[test]
-fn every_collection_failing_is_reported_as_an_error() {
-	let metadata = test_fixtures::people();
-	let candidates = pooled_candidates();
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-
-	let responses = [
-		r#""0xfinal""#.to_string(),
-		r#""0x00""#.to_string(),
-		r#""0xfinal""#.to_string(),
-		r#""0x00""#.to_string(),
-	];
-	let scripted = ScriptedRpc::new(responses.iter().map(String::as_str).collect::<Vec<_>>());
-	let rpc = RpcClient::new(HostRpcClient::new(scripted));
-
-	let err = futures::executor::block_on(find_including_rings(
-		&rpc,
-		metadata,
-		&signer,
-		&PersonhoodCollection::ALL,
-		u32::MAX,
-	))
-	.expect_err("no collection resolved, so this is a failure not an empty answer");
-	assert!(matches!(err, StatementAllowanceError::Ring(_)), "unexpected error: {err:?}");
 }
 
 /// Exhaustion raised by the inner rescan has to name the device's budget on
@@ -860,24 +808,19 @@ fn every_collection_failing_is_reported_as_an_error() {
 fn a_retry_from_a_free_slot_still_names_the_summed_budget() {
 	let target = [0x22; 32];
 	// Both tables free, so the first choice is a free People slot.
-	let mut responses = tables((0..20).map(|_| None).collect(), (0..10).map(|_| None).collect());
-	// Ring revision, then the rescan the duplicate-submit retry performs:
-	// People is now full and every slot is inside its cooldown.
-	responses.push("null".to_string());
+	let mut responses =
+		tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
+	// The rescan the duplicate-submit retry performs: People is now full
+	// and every slot is inside its cooldown.
 	responses.extend((0..20).map(|_| occupied([0x99; 32], 9_999_999)));
 	responses.push(chain_clock(10_000_000));
 
 	let err =
 		scripted_pooled_with_submit_error(responses, target, "Priority is too low").unwrap_err();
 
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"expected the pooled budget of 20 + 10, not one branch's share: {err:?}"
 	);
 }
@@ -896,14 +839,9 @@ fn on_demand_allocation_reports_exhaustion_rather_than_evicting() {
 	let (outcome, scripted) = scripted_pooled(responses, target, &[], false);
 
 	let err = outcome.expect_err("a full pool cannot allocate without evicting");
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot { period: 7, max: 30 }),
 		"unexpected error: {err:?}"
 	);
 	assert!(
@@ -921,8 +859,7 @@ fn on_demand_allocation_reports_exhaustion_rather_than_evicting() {
 #[test]
 fn a_failed_people_scan_still_finds_the_lite_people_allocation() {
 	let metadata = test_fixtures::people();
-	let candidates = pooled_candidates();
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+	let personhood = fixed_prover(&pooled_candidates());
 	let target = [0x22; 32];
 
 	let null = || "null".to_string();
@@ -938,7 +875,7 @@ fn a_failed_people_scan_still_finds_the_lite_people_allocation() {
 	let scans = futures::executor::block_on(scan_collections(
 		&rpc,
 		metadata,
-		&signer,
+		&personhood,
 		&PersonhoodCollection::ALL,
 		CollectionScanParams {
 			network_suffix: b"paseo",
@@ -975,20 +912,11 @@ fn a_full_table_replaces_the_oldest_replaceable_slot() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let entropy = [0x11; 32];
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let ring = RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	};
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
-	// Revision read, then ten occupied slots where seq 3 is the oldest, then
-	// the post-submit verification read.
-	let mut owned = vec!["null".to_string()];
+	// Ten occupied slots where seq 3 is the oldest, the chain clock, then the
+	// post-submit verification read.
+	let mut owned = Vec::new();
 	owned.extend((0..10u64).map(|seq| {
 		let since = if seq == 3 { 1_000 } else { NOW - 1_000 };
 		slot_entry_since([0x99; 32], since)
@@ -1004,20 +932,20 @@ fn a_full_table_replaces_the_oldest_replaceable_slot() {
 		&rpc,
 		metadata,
 		target_chain,
-		&signer,
 		RegistrationParams {
 			target: &[0x22; 32],
 			period: 7,
 			network_suffix: b"paseo",
-			ring: &ring,
+			membership: &membership,
 			reuse_existing: true,
 			preselected: None,
 			protected: &[],
 		},
 	));
 
-	assert!(
-		matches!(outcome.unwrap(), RegistrationOutcome::Registered { seq: 3, .. }),
+	std::assert_matches!(
+		outcome.unwrap(),
+		RegistrationOutcome::Registered { seq: 3, .. },
 		"the oldest occupied slot should have been replaced",
 	);
 }
@@ -1029,24 +957,15 @@ fn a_duplicate_submit_retry_does_not_take_over_a_second_slot() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let entropy = [0x11; 32];
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let ring = RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	};
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
-	// Revision, ten occupied slots of differing age, the chain clock. The
-	// submission then fails as a duplicate, and the rescan would otherwise
-	// pick a second victim.
-	let mut owned = vec!["null".to_string()];
+	// Ten occupied slots of differing age, the chain clock. The submission
+	// then fails as a duplicate, and the rescan would otherwise pick a second
+	// victim.
+	let mut owned = Vec::new();
 	owned.extend((0..10u64).map(|seq| slot_entry_since([0x99; 32], 1_000 + seq)));
 	owned.push(chain_clock(NOW));
-	// Second pass through the loop: revision is cached, so scan then clock.
+	// Second pass through the loop: scan then clock.
 	owned.extend((0..10u64).map(|seq| slot_entry_since([0x99; 32], 1_000 + seq)));
 	owned.push(chain_clock(NOW));
 	let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -1058,12 +977,11 @@ fn a_duplicate_submit_retry_does_not_take_over_a_second_slot() {
 		&rpc,
 		metadata,
 		target_chain,
-		&signer,
 		RegistrationParams {
 			target: &[0x22; 32],
 			period: 7,
 			network_suffix: b"paseo",
-			ring: &ring,
+			membership: &membership,
 			reuse_existing: true,
 			preselected: None,
 			protected: &[],
@@ -1084,19 +1002,10 @@ fn a_refused_takeover_is_named() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let entropy = [0x11; 32];
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let ring = RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	};
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
-	let mut owned = vec!["null".to_string()];
-	owned.extend((0..10u64).map(|seq| slot_entry_since([0x99; 32], 1_000 + seq)));
+	let mut owned: Vec<String> =
+		(0..10u64).map(|seq| slot_entry_since([0x99; 32], 1_000 + seq)).collect();
 	owned.push(chain_clock(NOW));
 	let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
 	let scripted = ScriptedRpc::new(responses);
@@ -1107,12 +1016,11 @@ fn a_refused_takeover_is_named() {
 		&rpc,
 		metadata,
 		target_chain,
-		&signer,
 		RegistrationParams {
 			target: &[0x22; 32],
 			period: 7,
 			network_suffix: b"paseo",
-			ring: &ring,
+			membership: &membership,
 			reuse_existing: true,
 			preselected: None,
 			protected: &[],
@@ -1129,19 +1037,9 @@ fn a_full_table_within_the_cooldown_still_fails() {
 	let metadata = test_fixtures::people();
 	let extrinsics = test_fixtures::people_extrinsics();
 	let target_chain = test_fixtures::people_target(&extrinsics);
-	let entropy = [0x11; 32];
-	let candidates = lite_people(entropy);
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let ring = RingParams {
-		collection: PersonhoodCollection::LitePeople,
-		members: vec![proof::member_key_now(entropy)],
-		exponent: 9,
-		ring_index: 0,
-		block_hash: "0xfinal".to_string(),
-	};
+	let membership = lone_membership(PersonhoodCollection::LitePeople, [0x11; 32]);
 
-	let mut owned = vec!["null".to_string()];
-	owned.extend((0..10).map(|_| slot_entry_since([0x99; 32], NOW - 10)));
+	let mut owned: Vec<String> = (0..10).map(|_| slot_entry_since([0x99; 32], NOW - 10)).collect();
 	owned.push(chain_clock(NOW));
 	let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
 	let scripted = ScriptedRpc::new(responses);
@@ -1151,12 +1049,11 @@ fn a_full_table_within_the_cooldown_still_fails() {
 		&rpc,
 		metadata,
 		target_chain,
-		&signer,
 		RegistrationParams {
 			target: &[0x22; 32],
 			period: 7,
 			network_suffix: b"paseo",
-			ring: &ring,
+			membership: &membership,
 			reuse_existing: true,
 			preselected: None,
 			protected: &[],
@@ -1171,7 +1068,7 @@ fn a_full_table_within_the_cooldown_still_fails() {
 fn registration_is_verified_at_the_included_block() {
 	let (outcome, scripted) = scripted_registration(&slot_entry([0x22; 32]));
 
-	assert!(matches!(
+	std::assert_matches!(
 		outcome.unwrap(),
 		RegistrationOutcome::Registered {
 			block_hash,
@@ -1180,7 +1077,7 @@ fn registration_is_verified_at_the_included_block() {
 			collection: PersonhoodCollection::LitePeople,
 		}
 			if block_hash == "0xb10c"
-	));
+	);
 	let (method, params) = scripted.calls().last().cloned().unwrap();
 	assert_eq!(method, "state_getStorage");
 	assert!(
@@ -1196,10 +1093,9 @@ fn a_preselected_slot_is_not_rescanned() {
 	let (outcome, scripted) =
 		scripted_registration_with(&slot_entry([0x22; 32]), Some(Preselected::Free(0)), 0);
 
-	assert!(matches!(outcome.unwrap(), RegistrationOutcome::Registered { seq: 0, .. }));
-	// The ring revision and the verification read at the included block,
-	// and nothing else.
-	assert_eq!(storage_reads(&scripted), 2);
+	std::assert_matches!(outcome.unwrap(), RegistrationOutcome::Registered { seq: 0, .. });
+	// The verification read at the included block, and nothing else.
+	assert_eq!(storage_reads(&scripted), 1);
 }
 
 #[test]
@@ -1207,8 +1103,8 @@ fn a_scan_without_a_preselection_reads_every_slot() {
 	let (outcome, scripted) = scripted_registration(&slot_entry([0x22; 32]));
 
 	assert!(outcome.is_ok());
-	// The ring revision, ten slots scanned, and the verification read.
-	assert_eq!(storage_reads(&scripted), 12);
+	// Ten slots scanned, and the verification read.
+	assert_eq!(storage_reads(&scripted), 11);
 }
 
 #[test]

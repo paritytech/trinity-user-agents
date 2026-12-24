@@ -197,10 +197,10 @@ fn a_worker_needs_an_entrypoint_a_version_and_a_surface() {
 	for (json, expected) in cases {
 		assert_eq!(parse(json), expected, "{json}");
 	}
-	assert!(matches!(
+	std::assert_matches!(
 		parse(r#"{"$v":1,"kind":"worker","entrypoint":"w.js","includes":{"chat":true}}"#),
 		Err(ExecutableManifestError::Json { .. })
-	));
+	);
 }
 
 // An App manifest is checked against its own kind.

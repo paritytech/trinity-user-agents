@@ -30,7 +30,7 @@ class RealOneShotSessionRequestPublisher @Inject constructor(
         messages: List<EncodedMessage>,
         prover: StatementStoreMessageProver,
     ): Result<Unit> = runCancellableCatching {
-        val outgoingTopic = deriveCommunicationTopic(localAccount, remoteAccount, encryption)
+        val outgoingTopic = SessionTopics.forEcdhSession(localAccount, remoteAccount, encryption).outgoing
         val request = StatementTransportEvent.Request(
             requestId = requestId,
             expiry = StatementExpiry.createForCurrentTimestamp(),
@@ -47,7 +47,7 @@ class RealOneShotSessionRequestPublisher @Inject constructor(
         encryption: CommunicationEncryption,
         signer: AccountId,
     ): Result<Boolean> {
-        val outgoingTopic = deriveCommunicationTopic(localAccount, remoteAccount, encryption)
+        val outgoingTopic = SessionTopics.forEcdhSession(localAccount, remoteAccount, encryption).outgoing
         val requestChannel = channelCreator.requestChannel(outgoingTopic)
 
         return statementStoreService.fetchStatements(TopicFilter.MatchAll(listOf(outgoingTopic))).map { statements ->

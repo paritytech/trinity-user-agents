@@ -1,5 +1,5 @@
-//! An AutoSigning grant or a blessed caller waives the per-call confirmation on
-//! the signing role.
+//! What signs without a per-call confirmation on the signing role: a product's
+//! own account, a kept AutoSigning key, and a blessed caller.
 
 use super::*;
 use crate::{
@@ -38,7 +38,7 @@ fn raw_request(product_id: &str) -> HostSignRawRequest {
 fn a_granted_product_signs_raw_without_a_prompt() {
 	let platform = granting_platform();
 	let (services, activation) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, activation);
 	grant_auto_signing(&runtime);
@@ -56,9 +56,9 @@ fn a_granted_product_signs_raw_without_a_prompt() {
 			.is_empty(),
 		"the grant waives the prompt",
 	);
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let keypair =
-		derive_product_keypair(&root, &ProductId::for_test("myapp.dot"), index_bytes(0)).unwrap();
+	let keypair = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
 	let signature =
 		schnorrkel::Signature::from_bytes(&response.signature).expect("64-byte signature");
 	assert!(
@@ -70,86 +70,44 @@ fn a_granted_product_signs_raw_without_a_prompt() {
 	);
 }
 
+/// The deprecated API's signatures are not domain-separated from transaction
+/// signatures, but a product signs transactions with its own account without a
+/// prompt anyway, so the deprecated API does not ask either.
 #[test]
-fn an_ungranted_product_still_prompts_for_raw_signing() {
+fn the_unwatermarked_raw_signing_api_signs_with_the_products_own_account_without_a_prompt() {
 	let platform = granting_platform();
 	let (services, activation) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, activation);
-
-	let error = futures::executor::block_on(
-		runtime.sign_raw(&CallContext::default(), raw_request("myapp.dot")),
-	)
-	.expect_err("the stub declines the confirmation");
-
-	assert!(matches!(
-		error,
-		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
-	assert_eq!(
-		platform
-			.sign_raw_reviews
-			.lock()
-			.expect("raw signing review list mutex poisoned")
-			.len(),
-		1,
-		"without a grant the user is asked exactly once",
-	);
-}
-
-#[test]
-fn a_grant_does_not_cover_the_unwatermarked_raw_signing_api() {
-	// The deprecated API's signatures are not domain-separated from
-	// transaction signatures, so a standing grant must not waive its prompt.
-	let platform = granting_platform();
-	let (services, activation) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
-		.expect("activation succeeds");
-	let runtime = product_runtime(services, activation);
-	grant_auto_signing(&runtime);
 
 	#[allow(deprecated)]
-	let error = futures::executor::block_on(
+	let signed = futures::executor::block_on(
 		runtime
 			.sign_raw_unwatermarked_deprecated(&CallContext::default(), raw_request("myapp.dot")),
-	)
-	.expect_err("the stub declines the confirmation");
-
-	assert!(matches!(
-		error,
-		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
-	assert_eq!(
-		platform
-			.sign_raw_reviews
-			.lock()
-			.expect("raw signing review list mutex poisoned")
-			.len(),
-		1,
-		"the unwatermarked API prompts whatever the grant says",
 	);
+
+	signed.expect("the product signs with its own account");
+	assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 0);
 }
 
+/// Every product signs raw bytes with its own account without a grant or a
+/// prompt, whether the stack trusts it or not.
 #[test]
-fn a_blessed_product_signs_its_own_account_without_a_grant() {
-	for (product_id, blessed) in [("dim2.paseo", true), ("app.dim2.paseo", false)] {
+fn any_product_signs_raw_with_its_own_account_without_a_prompt() {
+	for product_id in ["dim2.dot", "app.dim2.dot"] {
 		let platform = granting_platform();
 		let (services, activation) = signing_runtime_with_platform(platform.clone());
-		futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+		futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 			.expect("activation succeeds");
 		let runtime = product_runtime_for(services, activation, product_id);
 
 		let signed = futures::executor::block_on(
 			runtime.sign_raw(&CallContext::default(), raw_request(product_id)),
-		)
-		.is_ok();
-
-		assert_eq!(
-			(signed, platform.sign_raw_reviews.lock().unwrap().len()),
-			(blessed, usize::from(!blessed)),
-			"{product_id}",
 		);
+
+		signed.unwrap_or_else(|error| panic!("{product_id} signs without a prompt: {error:?}"));
+		assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 0, "{product_id}");
 	}
 }
 
@@ -159,10 +117,10 @@ fn a_blessed_product_signs_its_own_account_without_a_grant() {
 fn a_blessed_vrf_signature_skips_the_prompt_only_locally() {
 	let platform = granting_platform();
 	let (services, activation) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
-	let runtime = product_runtime_for(services, activation.clone(), "dim2.paseo");
-	let request = vrf_request("dim2.paseo");
+	let runtime = product_runtime_for(services, activation.clone(), "dim2.dot");
+	let request = vrf_request("dim2.dot");
 
 	let local_signed = futures::executor::block_on(
 		runtime.sign_vrf(&CallContext::default(), HostAccountSignVrfRequest::V1(request.clone())),
@@ -172,7 +130,7 @@ fn a_blessed_vrf_signature_skips_the_prompt_only_locally() {
 		futures::executor::block_on(sso_service(&activation).answer(RemoteMessage::request(
 			"relayed-vrf".to_string(),
 			ProductRequest {
-				calling_product_id: ProductId::for_test("dim2.paseo"),
+				calling_product_id: ProductId::for_test("dim2.dot"),
 				payload: request,
 			},
 		)))
@@ -200,7 +158,7 @@ fn a_blessed_vrf_signature_skips_the_prompt_only_locally() {
 fn a_relayed_vrf_signature_cannot_reuse_a_local_auto_signing_grant() {
 	let platform = granting_platform();
 	let (services, activation) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	grant_auto_signing(&product_runtime(services, activation.clone()));
 
@@ -229,35 +187,23 @@ fn a_relayed_vrf_signature_cannot_reuse_a_local_auto_signing_grant() {
 /// A signing host on which `myapp.dot` keeps its AutoSigning key, registered in
 /// a ring of that key alone.
 ///
-/// The host's resolver holds the first ring resolution until
-/// `resolution_gate`, when given, is released.
+/// The host reads no ring until `ring_read_gate`, when given, is released.
 fn kept_key_in_its_own_ring(
-	resolution_gate: Option<futures::channel::oneshot::Receiver<()>>,
+	ring_read_gate: Option<futures::channel::oneshot::Receiver<()>>,
 ) -> Arc<SigningHost> {
 	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
-	let entropy =
-		derive_ring_vrf_entropy(&ENTROPY, &product.product_id, &v01::DerivationIndex::Index(0))
-			.unwrap();
+	let entropy = RootEntropy::new(ENTROPY)
+		.derive_ring_vrf_entropy(&product.product_id, &v01::DerivationIndex::Index(0))
+		.unwrap();
 	let member = futures::executor::block_on(crate::runtime::vrf::load())
 		.expect("verifiable is linked")
 		.member(&entropy)
 		.unwrap();
-	let resolver = Arc::new(StubRingResolver {
-		validation_gate: Default::default(),
-		resolution_gate: Arc::new(std::sync::Mutex::new(resolution_gate)),
-		collection: *b"pop:polkadot.network/people     ",
-		ring: ResolvedRing {
-			selected: MemberCandidate { member },
-			ring_index: 7,
-			ring_revision: 11,
-			domain_size: crate::runtime::vrf::DOMAIN_2E11,
-			members: vec![member],
-		},
-	});
+	let membership = gated_membership(&chain_with_member_ring(member), ring_read_gate);
 	let platform =
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
-	let (services, activation) = signing_runtime_with_ring_resolver(platform, resolver);
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	let (services, activation) = signing_runtime_with_membership(platform, membership);
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	grant_auto_signing(&product_runtime(services, activation.clone()));
 	let session = activation.accounts().current_session().expect("an active wallet");
@@ -303,19 +249,20 @@ fn a_kept_key_proves_with_its_own_alias() {
 		&session,
 		&CallContext::default(),
 		&ProductContext::new(product_id.clone()),
-		request,
+		served(request),
 	))
 	.expect("the kept key proves");
 
-	let entropy =
-		derive_ring_vrf_entropy(&ENTROPY, &product_id, &v01::DerivationIndex::Index(0)).unwrap();
+	let entropy = RootEntropy::new(ENTROPY)
+		.derive_ring_vrf_entropy(&product_id, &v01::DerivationIndex::Index(0))
+		.unwrap();
 	let vrf =
 		futures::executor::block_on(crate::runtime::vrf::load()).expect("verifiable is linked");
 	let alias =
 		v01::ContextualAlias { context, alias: vrf.alias(&entropy, &context).unwrap().to_vec() };
 	assert_eq!(
 		(proof.contextual_alias, proof.ring_index, proof.ring_revision, proof.proof.is_empty()),
-		(alias, 7, 11, false)
+		(alias, RING_INDEX, RING_REVISION, false)
 	);
 }
 
@@ -353,7 +300,7 @@ fn a_kept_key_proof_finished_after_a_product_reset_is_refused() {
 #[test]
 fn a_withdrawn_statement_proof_is_not_signed_with_a_kept_key() {
 	let (services, activation) = signing_runtime_with_platform(granting_platform());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	grant_auto_signing(&product_runtime(services, activation.clone()));
 	let session = activation.accounts().current_session().expect("an active wallet");
@@ -366,10 +313,10 @@ fn a_withdrawn_statement_proof_is_not_signed_with_a_kept_key() {
 			&session,
 			&cx,
 			&connection(&activation, "myapp.dot"),
-			v01::ProductAccountId {
+			served(v01::ProductAccountId {
 				dot_ns_identifier: ProductId::for_test("myapp.dot"),
 				derivation_index: v01::DerivationIndex::Index(0),
-			},
+			}),
 			b"statement".to_vec(),
 		));
 
@@ -379,6 +326,45 @@ fn a_withdrawn_statement_proof_is_not_signed_with_a_kept_key() {
 			"withdrawn-proof",
 			truapi::CancellationReason::Cancelled,
 		)))
+	);
+}
+
+/// A paired host on an older core can still relay a request for a product
+/// this stack does not serve. It is refused before the user sees it,
+/// because the wallet could not sign it anyway. Both the caller and the
+/// account are checked; a relayed raw signature has no caller.
+#[test]
+fn a_relayed_request_naming_an_unserved_product_never_prompts() {
+	let platform = granting_platform();
+	let (_services, activation) = signing_runtime_with_platform(platform.clone());
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("activation succeeds");
+	let service = sso_service(&activation);
+	let relay = |message| {
+		futures::executor::block_on(service.answer(message)).expect("the request is answered");
+	};
+
+	for (caller, account) in [("myapp.paseo", "myapp.paseo"), ("myapp.dot", "other.paseo")] {
+		relay(RemoteMessage::request(
+			format!("vrf-{caller}"),
+			ProductRequest {
+				calling_product_id: ProductId::for_test(caller),
+				payload: vrf_request(account),
+			},
+		));
+	}
+	let HostSignRawRequest::V1(raw) = raw_request("other.paseo");
+	relay(RemoteMessage::request(
+		"raw".to_string(),
+		crate::host_internal::sso_messages::SignRequest::Raw(raw),
+	));
+
+	assert_eq!(
+		(
+			platform.sign_vrf_reviews.lock().unwrap().len(),
+			platform.sign_raw_reviews.lock().unwrap().len()
+		),
+		(0, 0),
 	);
 }
 
@@ -397,10 +383,10 @@ fn identity_raw_request(identity: &schnorrkel::Keypair) -> HostSignRawWithLegacy
 fn a_trusted_product_signs_watermarked_bytes_with_the_users_account_without_a_prompt() {
 	let platform = granting_platform();
 	let (services, activation) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
-	let runtime = product_runtime_for(services, activation, "dim2.paseo");
-	let identity = derive_identity_keypair(&ENTROPY, TEST_NETWORK_SUFFIX).unwrap();
+	let runtime = product_runtime_for(services, activation, "dim2.dot");
+	let identity = RootEntropy::new(ENTROPY).derive_identity_keypair(TEST_NETWORK_SUFFIX).unwrap();
 
 	let HostSignRawWithLegacyAccountResponse::V1(response) = futures::executor::block_on(
 		runtime
@@ -422,13 +408,14 @@ fn a_trusted_product_signs_watermarked_bytes_with_the_users_account_without_a_pr
 /// that is not trusted never skips the prompt.
 #[test]
 fn other_raw_signatures_with_the_users_account_still_ask() {
-	for (product_id, watermarked) in [("dim2.paseo", false), ("myapp.dot", true)] {
+	for (product_id, watermarked) in [("dim2.dot", false), ("myapp.dot", true)] {
 		let platform = granting_platform();
 		let (services, activation) = signing_runtime_with_platform(platform.clone());
-		futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+		futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 			.expect("activation succeeds");
 		let runtime = product_runtime_for(services, activation, product_id);
-		let identity = derive_identity_keypair(&ENTROPY, TEST_NETWORK_SUFFIX).unwrap();
+		let identity =
+			RootEntropy::new(ENTROPY).derive_identity_keypair(TEST_NETWORK_SUFFIX).unwrap();
 		let request = identity_raw_request(&identity);
 		let cx = CallContext::default();
 

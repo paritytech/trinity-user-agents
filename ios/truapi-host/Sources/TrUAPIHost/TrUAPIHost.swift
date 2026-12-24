@@ -31,10 +31,17 @@ public enum LocalhostBridgeBootstrap {
 }
 
 /// Product-scoped key-value storage provided by the embedding host.
+///
+/// Every key names the product that owns the value; a backend that keeps one
+/// store per product finds that owner with ``productStorageKeyOwner(key:)``.
 public protocol HostStorageBackend: AnyObject, Sendable {
     func read(key: String) throws -> Data?
     func write(key: String, value: Data) throws
     func clear(key: String) throws
+    /// Every stored key that starts with `prefix`, in any order. `prefix`
+    /// names one product, so a backend that keeps one store per product lists
+    /// that product's store.
+    func keys(prefix: String) throws -> [String]
 }
 
 /// Core-owned host-private storage backend. Keys are SCALE-encoded
@@ -75,17 +82,15 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Open a URL in the system browser, suspending for any approval on the main actor.
     func navigateTo(url: String) async throws
 
-    /// Uncover (`true`) or cover (`false`) the face under this execution's page. Answers
+    /// Cover (`true`) or uncover (`false`) the card under this execution's page. Answers
     /// `.notPresented` when the product is not under its card and `.userMoving` while the user
     /// moves the card. Defaults to `.unsupported`, so an app without cards says so.
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome
 
-    /// Turn this execution's expanded card so its back (`true`) or its front
-    /// (`false`) is up. Answers `.noBack` when the card has no back to show,
-    /// and the face call's outcomes otherwise, without waiting for the
-    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards
-    /// says so.
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome
+    /// Turn this execution's expanded card so `side` is up. Answers `.noBack` when the card
+    /// has no back to show, and the cover call's outcomes otherwise, without waiting for the
+    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards says so.
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome
 
     /// Deliver a push notification (`HostPushNotificationRequest`)
     /// and return the host-assigned notification id. Run any UI work on the main actor.
@@ -170,35 +175,12 @@ public protocol HostBridge: AnyObject, Sendable {
     /// core builds its own extrinsics the same way. Defaults to none.
     func transactionExtensionVersions() async throws -> ExtensionVersionMap
 
-    /// Request a product worker transition. `.start` means run the worker now;
-    /// `.stop` means it is no longer needed and may stop. Every
-    /// transition arrives here in ledger order, the ones the app asks for by
-    /// taking a reference of its own included.
-    ///
-    /// Demand is runtime-wide, so the core invokes this only on the bridge
-    /// ``TrUAPIHostRuntime/init(bridge:runtimeConfig:)`` was given, never on
-    /// the per-execution bridge passed to
-    /// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``.
-    /// Can arrive on any thread, including synchronously on the calling
-    /// thread during `acquireWorker`/`releaseWorker`, often the main thread
-    /// and re-entrantly: hand the transition off rather than blocking on
-    /// another thread from inside it. Defaults to a no-op for a host that
-    /// runs no workers.
-    func requestWorkerTransition(productId: ProductId, transition: WorkerTransition)
-
     /// The product's worker crashed `crashes` times in a row while it was
     /// needed: tell the user that product is not working. The core keeps
     /// starting it again, waiting longer each time, so this needs no answer.
     /// Can arrive on any thread. Defaults to a no-op.
     func workerCrashing(productId: ProductId, crashes: UInt32)
 
-    /// Begin a pending operation, whose id keeps the product's worker alive
-    /// until it ends. `label` is a log/UI hint, empty when the product gave none.
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32
-
-    /// End a pending operation. Idempotent: an unknown or already-ended id
-    /// succeeds, so a retry after an ambiguous failure is safe.
-    func endOperation(productId: ProductId, id: UInt32) async throws
 
     /// A device finished pairing with this signing host.
     ///
@@ -216,8 +198,8 @@ public protocol HostBridge: AnyObject, Sendable {
     /// While `pending` is true, keep a background task running that awaits
     /// ``TrUAPIHostRuntime/runDurableRecovery()``; false means nothing needs
     /// it. Reported on change, starting with the state the runtime finds at
-    /// launch. Runtime-wide, like `requestWorkerTransition`, and arrives on a
-    /// core thread: hand it off rather than blocking. Defaults to a no-op
+    /// launch. The runtime delivers it on a core thread. Hand it off without
+    /// blocking that thread. Defaults to a no-op
     /// for a host that runs no durable work.
     func durableWorkChanged(pending: Bool)
 
@@ -248,13 +230,16 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Remove every value `productId` keeps in product storage. Idempotent.
     /// Runtime-wide, like `durableWorkChanged`: the core calls it from
     /// `TrUAPIHostRuntime.clearProductState`, when the product may have no
-    /// execution and so no bridge of its own. Every key the product owns
-    /// starts with
-    /// `truapi:product-storage:v1:<UTF-8 byte length of the id>:<id>:`, so a
+    /// execution and so no bridge of its own. Every key the product owns for
+    /// a wallet or the signed-out state starts with
+    /// `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`, so a
     /// shared store removes keys with that prefix and a store kept per
-    /// product drops that product's store. Defaults to a rejection, so
-    /// clearing the product's state fails on a host that has not implemented
-    /// it.
+    /// product drops that product's store. The core removes the product's
+    /// unscoped `truapi:product-storage:v1:` keys through this bridge's
+    /// `storage`, so a host whose runtime-wide `storage` holds no product
+    /// values removes those keys here as well.
+    /// Defaults to a rejection, so clearing the product's state fails on a
+    /// host that has not implemented it.
     func clearProductStorage(productId: ProductId) throws
 
     /// Scoped key-value storage for the Rust core.
@@ -267,7 +252,7 @@ public protocol HostBridge: AnyObject, Sendable {
 }
 
 /// Native Chat storage and UI surface. Implement and pass to
-/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``
+/// ``WorkerAttempt/openExecution(bridge:chat:game:)``
 /// when the host supports the Chat modality; hosts without it pass nothing.
 /// Native Chat storage and UI surface, called from the process-wide dispatch
 /// pool shared by every product execution: implementations must be safe to
@@ -277,10 +262,47 @@ public protocol HostBridge: AnyObject, Sendable {
 /// decline a call. A plain `Error` reaches the product as its type name alone,
 /// because a value's stored properties would otherwise cross to it.
 public protocol ChatHostBridge: AnyObject, Sendable {
-    /// Create or resolve a native product Chat room. The core has bounded and
+    /// Create or resolve a native product Chat room. `roomId` is the id that
+    /// the core resolved for the room, and every later call names the room with
+    /// it: the id that the core derived, or, for a product built against the
+    /// earlier client, the id that the product gave. The core has bounded and
     /// normalized these arguments and screened the icon scheme; escaping them
     /// for the surface that renders them is still the host's job.
+    ///
+    /// A room id is unique only among the rooms of one product, so the host
+    /// keeps each room under the product and the id. A product built against
+    /// the earlier client chooses its room ids freely. The host never changes a
+    /// room that the product does not host: a room of another product with the
+    /// same id, or a room that the product takes part in as a bot.
+    ///
+    /// The icon is the text form of the room icon: empty for no icon, a
+    /// `data:` URL with a Base64 PNG, JPEG or WebP payload, or the CID of a
+    /// Bulletin preimage. ``chatRoomIconText(icon:)`` makes it from the
+    /// ``ImageSource`` of ``createRoom(roomId:name:icon:config:)``; an archive
+    /// icon has no text form, so it is empty here.
+    ///
+    /// The default ``createRoom(roomId:name:icon:config:)`` calls it for a
+    /// room with ``ChatRoomConfig/hostDefault``, so a host that keeps only the
+    /// default configuration implements this one. A host that implements
+    /// ``createRoom(roomId:name:icon:config:)`` needs nothing here. The default
+    /// refuses the room.
     func createRoom(roomId: String, name: String, icon: String) async throws
+        -> ChatRoomRegistrationStatus
+
+    /// Create or resolve a room as ``createRoom(roomId:name:icon:)`` does, and
+    /// keep `config` for it in the same step, across restarts, for a new room
+    /// and for a room that exists. A change of `productSource` discards the
+    /// stored messages or the cached pages of the room, and its preview.
+    ///
+    /// `icon` is an image that the core accepted, or `nil` for no icon. The
+    /// icon of a product built against the earlier client is an inline PNG,
+    /// JPEG or WebP image or `nil`.
+    ///
+    /// Throw ``HostChatCreateRoomError/UnsupportedConfig`` for a configuration
+    /// the host cannot keep, before it creates or changes anything. The
+    /// default keeps only ``ChatRoomConfig/hostDefault``. A host that keeps
+    /// other configurations also overrides ``room(roomId:)`` to answer them.
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) async throws
         -> ChatRoomRegistrationStatus
 
     /// Register or resolve a native product Chat bot. The core has bounded and
@@ -306,34 +328,146 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     func postMessage(roomId: String, content: ChatMessageContent, alt: String?) async throws -> String
 
     /// Set what a product's native Chat room shows below its messages, and
-    /// keep it until the product sets another.
+    /// keep it until the product sets another. A room without a footer shows
+    /// the text input.
     func setRoomFooter(roomId: String, footer: ChatRoomFooter) async throws
 
-    /// Return the current product-scoped native Chat rooms.
+    /// Return the current product-scoped native Chat rooms. The default
+    /// ``room(roomId:)`` reads the room of each change to a room from this
+    /// list, so a host that cannot read its rooms throws: an empty list makes
+    /// the core answer `UnknownRoom` for a room that exists.
     func listRooms() async throws -> [ChatRoom]
+
+    /// Return how the product takes part in one room: ``ChatRoomState/unknown``
+    /// for a room that the product never created, ``ChatRoomState/bot`` for a
+    /// room that it takes part in as a bot, or ``ChatRoomState/hosted(config:)``
+    /// with the configuration of the last `createRoom` of a room that it hosts.
+    /// The core reads it once before each change to a room. The host looks the
+    /// room up among the rooms of the product only, and throws when it cannot
+    /// read its rooms. The default finds the room in ``listRooms()`` and pairs
+    /// a room that the product hosts with ``ChatRoomConfig/hostDefault``. A
+    /// host that serves a Chat Extension v2 request implements `room` with a
+    /// read of one room, because the default reads the whole room list for
+    /// each change to a room.
+    func room(roomId: String) async throws -> ChatRoomState
+
+    /// Replace the name, description, icon and empty-room text of a room, and
+    /// answer ``ChatRoomChangeOutcome/applied``. The icon change keeps,
+    /// removes or replaces the icon. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome
+
+    /// Replace how a room shows in the chat list, and answer
+    /// ``ChatRoomChangeOutcome/applied``. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome
+
+    /// Delete a room with its messages, cache and declarations, close its
+    /// screen, and answer ``ChatRoomChangeOutcome/applied``. A room that does
+    /// not exist is not an error. The core has not checked that the product
+    /// created the room, so the host deletes only a room that the product
+    /// hosts, and does nothing for any other id. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome
+
+    /// Apply one change to the messages of a room. With `persist` the host
+    /// stores the change. Without it the host applies the change only to an
+    /// open room screen and to the chat list preview.
+    ///
+    /// Return ``ChatFeedOutcome/applied``, or ``ChatFeedOutcome/refused(error:)``
+    /// with the error that names why the host did not apply the change. The
+    /// product receives that error as its own. Throw only for a failure of the
+    /// host, which the product
+    /// receives as `HostFailure`. The default answers
+    /// ``ChatFeedOutcome/unsupported``.
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome
+}
+
+/// Defaults for a host that does not serve the Chat Extension v2 requests yet.
+/// The product receives `Unsupported` for each request, with one exception:
+/// the host creates a room with the configuration that keeps the behaviour
+/// that it serves, and refuses any other before it creates anything. The
+/// three-argument `createRoom` refuses the room, so a host implements it or
+/// the four-argument one.
+public extension ChatHostBridge {
+    func createRoom(roomId _: String, name _: String, icon _: String) async throws -> ChatRoomRegistrationStatus {
+        throw HostRejection.Rejected(reason: "this host does not create chat rooms")
+    }
+
+    func createRoom(
+        roomId: String,
+        name: String,
+        icon: ImageSource?,
+        config: ChatRoomConfig
+    ) async throws -> ChatRoomRegistrationStatus {
+        guard config == .hostDefault else { throw HostChatCreateRoomError.UnsupportedConfig }
+        return try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
+    }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else {
+            return .unknown
+        }
+        switch room.participatingAs {
+        case .roomHost:
+            return .hosted(config: .hostDefault)
+        case .bot:
+            return .bot
+        }
+    }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatFeedOutcome {
+        .unsupported
+    }
+}
+
+public extension ChatRoomConfig {
+    /// The configuration of a room that declares nothing: the host stores the
+    /// messages and serves every part of the room itself.
+    static var hostDefault: ChatRoomConfig {
+        ChatRoomConfig(productSource: false, reactionDetails: false)
+    }
 }
 
 /// Native game-reminder surface. Implement and pass to
-/// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``
+/// ``TrUAPIHostRuntime/openAppExecution(bridge:productId:chat:game:)``
 /// when the host can hold reminders; hosts without one pass nothing. Both
 /// calls are async, so an implementation may hop to the main actor to answer;
 /// implementations must be safe to enter concurrently.
 ///
 /// The host holds one reminder per product: a schedule replaces the reminder
-/// the same product already holds. The core asks for no per-product consent;
-/// the host asks the OS for what it needs, rings an alarm where the OS allows
-/// one and delivers a notification otherwise, may add the game to the
-/// calendar, keeps the reminder across app kill and reboot, and drops it once
-/// the game starts.
+/// the same product already holds. The core asks for no per-product consent.
+/// On every schedule the host asks the OS for the permission that delivers
+/// the reminder on that device and then for the calendar, adds the game to
+/// the calendar whatever the lead time, keeps the reminder across app kill
+/// and reboot, and drops it once the game starts.
 ///
 /// Both calls throw ``HostRejection`` (or an error conforming to
 /// `LocalizedError`) to decline. A failed schedule reaches the product as a
 /// host failure carrying its reason, a failed cancel as its generic error.
 public protocol GameHostBridge: AnyObject, Sendable {
     /// Hold `startsAt` (Unix milliseconds, UTC) as this product's reminder,
-    /// replacing any it holds. Throw when the OS allows neither alarms nor
-    /// notifications.
-    func scheduleReminder(startsAt: UInt64) async throws
+    /// replacing any it holds, and return what the OS said about each
+    /// permission the host consulted. When the OS refuses the calendar or the
+    /// permission that delivers the reminder, drop the reminder this product
+    /// held and throw.
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse
 
     /// Drop this product's reminder. Dropping none succeeds.
     func cancelReminder() async throws
@@ -347,18 +481,11 @@ public protocol GameHostBridge: AnyObject, Sendable {
 /// and not to any one product. A runtime without one answers `contacts.pick`
 /// with `Unsupported`.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only through
-/// ``contactUsernames(productId:)``, for the game product. Omit the
-/// contacts the user has blocked, from all three.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through
+/// ``contactUsernames(productId:)``, for the game product. Omit the contacts
+/// the user has blocked, from both.
 public protocol ContactsHostBridge: AnyObject, Sendable {
-    /// Resolve `lookup.handles` to contacts: one entry per handle, in order,
-    /// `nil` where none matches. A contact's handle is BLAKE2b-256 keyed with
-    /// `lookup.handleKey` over its 32-byte account. Called inline, so answer
-    /// from what is already in hand.
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches
-
     /// Present the picker on behalf of `productId` and report what the user
     /// did. With no contacts, answer `.noContacts` instead of drawing an empty
     /// overlay.
@@ -375,6 +502,76 @@ public extension ContactsHostBridge {
     func contactUsernames(productId _: ProductId) throws -> HostContactUsernames {
         .unsupported
     }
+}
+
+/// Host-implemented funding overlay: the native screen a funding session is
+/// started from, and the frame a provider's own screens are shown in.
+///
+/// Installed once on the runtime with ``TrUAPIHostRuntime/setFunding(_:)``,
+/// because a session can be opened by any product or by the host's own
+/// Balance card, and every one reaches the same overlay. A runtime without one
+/// answers Funding calls with `Unsupported`.
+///
+/// The core owns the sessions. While `presentFunding` is waiting, the session
+/// is live: quote it with ``TrUAPIHostRuntime/getFundingQuote(intent:amount:)``
+/// and hand it to a provider with
+/// ``TrUAPIHostRuntime/selectFundingProvider(intent:providerId:quoteId:)``
+/// before answering `.started`.
+public protocol FundingHostBridge: AnyObject, Sendable {
+    /// Show the overlay for session `intent`, opened by `productId` or by the
+    /// host itself when `nil`, on the screen `direction` names, and report
+    /// whether the user started or dismissed it. `amount` is a decimal string
+    /// of CASH units, `nil` when the opener named none.
+    func presentFunding(
+        productId: ProductId?,
+        intent: String,
+        direction: FundingDirection,
+        amount: U128?
+    ) async throws -> FundingPresentOutcome
+
+    /// Provider `providerId` asks to show a screen for session `intent`. The
+    /// core holds it until the host calls
+    /// ``TrUAPIHostRuntime/openProviderFrame(intent:)``: at once while the
+    /// user looks at the session, otherwise once the user taps a notice that
+    /// the provider wants to show something. Called inline.
+    func providerFrameRequested(providerId: ProductId, intent: String)
+
+    /// Show `target` for provider `providerId`'s session `intent` in a frame
+    /// the host owns, and report how it closed. Called only once the host
+    /// opened the request ``providerFrameRequested(providerId:intent:)``
+    /// announced. A page is a checked https URL: show its origin, and answer
+    /// `.returned` when it reaches its return URL. The core closes the frame
+    /// itself, through
+    /// ``closeProviderFrame(providerId:intent:)``, once the payment moved.
+    func presentProviderFrame(
+        providerId: ProductId,
+        intent: String,
+        target: FundingFrameTarget
+    ) async throws -> FundingFrameOutcome
+
+    /// Close the frame
+    /// ``presentProviderFrame(providerId:intent:target:)`` shows for
+    /// provider `providerId`'s session `intent`, answering that call
+    /// `.closed`, and show the session sheet in its place. Does nothing when
+    /// no frame is open for it. Called inline.
+    func closeProviderFrame(providerId: ProductId, intent: String)
+
+    /// What the core holds about session `intent` changed: `kind` says
+    /// which, and the host reads it back from the runtime, as
+    /// ``TrUAPIHostRuntime/fundingSession(intent:)``,
+    /// ``TrUAPIHostRuntime/fundingOptions(intent:)`` or
+    /// ``TrUAPIHostRuntime/fundingQuotes(intent:)``, or
+    /// ``TrUAPIHostRuntime/fundingAvailable()`` for `.providers`, whose
+    /// `intent` is `nil`. Every session in flight,
+    /// and every ended one not yet acknowledged, comes through again when
+    /// funding resumes. Called inline, so hand it off rather than drawing
+    /// here.
+    func fundingChanged(intent: String?, kind: FundingChangeKind)
+
+    /// The country the user is likely in, as an ISO 3166-1 alpha-2 code:
+    /// coarse location when already permitted, then the SIM or network
+    /// country, then the locale's region. Never asks for a permission.
+    func detectedCountry() async -> String?
 }
 
 /// Host-implemented top-up engine: claims a source's funds into the user's
@@ -474,7 +671,6 @@ public extension HostBridge {
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         ExtensionVersionMap(chains: [])
     }
-    func requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {}
     func workerCrashing(productId: ProductId, crashes: UInt32) {}
     func devicePaired(device: PairedSsoPeer) {}
     func durableWorkChanged(pending: Bool) {}
@@ -496,42 +692,14 @@ public extension HostBridge {
     }
     func devicePermissionStatus(request: HostDevicePermissionRequest) async throws
         -> DevicePermissionStatus { .notApplicable }
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         .unsupported
     }
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         .unsupported
     }
-    /// Defaults opt out of worker keep-alive; override to run background work
-    /// past the product's surface. The id is still distinct per call, because
-    /// an `OperationId` names one operation: a host overriding only
-    /// `endOperation`, and the core's own demand accounting, both end the
-    /// wrong ones when every operation shares an id.
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32 {
-        defaultOperationIds.take()
-    }
 
-    func endOperation(productId: ProductId, id: UInt32) async throws {}
 }
-
-/// Ids handed out by the default `beginOperation`, distinct for the life of
-/// the process.
-private final class DefaultOperationIds: @unchecked Sendable {
-    private let lock = NSLock()
-    private var nextId: UInt32 = 1
-
-    func take() -> UInt32 {
-        lock.lock()
-        defer { lock.unlock() }
-        let id = nextId
-        // Never zero, and never traps: an id is only ever compared, so wrapping
-        // back to one costs nothing.
-        nextId = nextId == UInt32.max ? 1 : nextId + 1
-        return id
-    }
-}
-
-private let defaultOperationIds = DefaultOperationIds()
 
 /// Adapter that bridges the public `ChatHostBridge` to the generated UniFFI
 /// `NativeChatCallbacks` protocol.
@@ -545,10 +713,11 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func createRoom(
         roomId: String,
         name: String,
-        icon: String
+        icon: ImageSource?,
+        config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
-        try await withHostRejection {
-            try await bridge.createRoom(roomId: roomId, name: name, icon: icon)
+        try await withRoomRejection {
+            try await bridge.createRoom(roomId: roomId, name: name, icon: icon, config: config)
         }
     }
 
@@ -577,6 +746,47 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func listRooms() async throws -> [ChatRoom] {
         try await withHostRejection { try await bridge.listRooms() }
     }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        try await withHostRejection { try await bridge.room(roomId: roomId) }
+    }
+
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomMetadata(roomId: roomId, metadata: metadata)
+        }
+    }
+
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomPreview(roomId: roomId, preview: preview)
+        }
+    }
+
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection { try await bridge.deleteRoom(roomId: roomId) }
+    }
+
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome {
+        try await withHostRejection {
+            try await bridge.updateFeed(roomId: roomId, update: update, persist: persist)
+        }
+    }
+
+    /// Pass a ``HostChatCreateRoomError`` to the product as it is, and any
+    /// other error as ``HostChatCreateRoomError/Unknown(reason:)``. A
+    /// ``HostRejection`` keeps the reason that the host wrote.
+    private func withRoomRejection<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch let refusal as HostChatCreateRoomError {
+            throw refusal
+        } catch HostRejection.Rejected(let reason) {
+            throw HostChatCreateRoomError.Unknown(reason: reason)
+        } catch {
+            throw HostChatCreateRoomError.Unknown(reason: error.hostRejectionReason)
+        }
+    }
 }
 
 /// Adapter that bridges the public `GameHostBridge` to the generated UniFFI
@@ -588,7 +798,7 @@ private final class GameCallbackAdapter: NativeGameCallbacks, @unchecked Sendabl
         self.bridge = bridge
     }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await withHostRejection { try await bridge.scheduleReminder(startsAt: startsAt) }
     }
 
@@ -604,10 +814,6 @@ private final class ContactsCallbackAdapter: NativeContactsCallbacks, @unchecked
 
     init(bridge: ContactsHostBridge) {
         self.bridge = bridge
-    }
-
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
-        try withHostRejection { try bridge.contacts(lookup: lookup) }
     }
 
     func pickContact(productId: ProductId) async throws -> HostContactPick {
@@ -639,6 +845,62 @@ private final class ScannerCallbackAdapter: NativeScannerCallbacks, @unchecked S
     }
 }
 
+/// Adapter that bridges the public `FundingHostBridge` to the generated
+/// UniFFI `NativeFundingCallbacks` protocol.
+private final class FundingCallbackAdapter: NativeFundingCallbacks, @unchecked Sendable {
+    private let bridge: FundingHostBridge
+
+    init(bridge: FundingHostBridge) {
+        self.bridge = bridge
+    }
+
+    func presentFunding(
+        productId: ProductId?,
+        intent: String,
+        direction: FundingDirection,
+        amount: U128?
+    ) async throws -> FundingPresentOutcome {
+        try await withHostRejection {
+            try await bridge.presentFunding(
+                productId: productId,
+                intent: intent,
+                direction: direction,
+                amount: amount
+            )
+        }
+    }
+
+    func providerFrameRequested(providerId: ProductId, intent: String) {
+        bridge.providerFrameRequested(providerId: providerId, intent: intent)
+    }
+
+    func presentProviderFrame(
+        providerId: ProductId,
+        intent: String,
+        target: FundingFrameTarget
+    ) async throws -> FundingFrameOutcome {
+        try await withHostRejection {
+            try await bridge.presentProviderFrame(
+                providerId: providerId,
+                intent: intent,
+                target: target
+            )
+        }
+    }
+
+    func closeProviderFrame(providerId: ProductId, intent: String) {
+        bridge.closeProviderFrame(providerId: providerId, intent: intent)
+    }
+
+    func fundingChanged(intent: String?, kind: FundingChangeKind) {
+        bridge.fundingChanged(intent: intent, kind: kind)
+    }
+
+    func detectedCountry() async -> String? {
+        await bridge.detectedCountry()
+    }
+}
+
 /// Adapter that bridges the public `TopUpHostBridge` to the generated UniFFI
 /// `NativeTopUpCallbacks` protocol.
 private final class TopUpCallbackAdapter: NativeTopUpCallbacks, @unchecked Sendable {
@@ -654,7 +916,7 @@ private final class TopUpCallbackAdapter: NativeTopUpCallbacks, @unchecked Senda
         } catch let error as HostPaymentTopUpError {
             throw error
         } catch {
-            throw HostPaymentTopUpError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentTopUpError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -664,7 +926,7 @@ private final class TopUpCallbackAdapter: NativeTopUpCallbacks, @unchecked Senda
         } catch let error as HostPaymentTopUpStatusSubscribeError {
             throw error
         } catch {
-            throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -684,7 +946,7 @@ private final class PaymentCallbackAdapter: NativePaymentCallbacks, @unchecked S
         } catch let error as HostPaymentError {
             throw error
         } catch {
-            throw HostPaymentError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -694,7 +956,7 @@ private final class PaymentCallbackAdapter: NativePaymentCallbacks, @unchecked S
         } catch let error as HostPaymentStatusSubscribeError {
             throw error
         } catch {
-            throw HostPaymentStatusSubscribeError.Unknown(reason: hostRejectionReason(error))
+            throw HostPaymentStatusSubscribeError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -714,7 +976,7 @@ private final class BalanceCallbackAdapter: NativeBalanceCallbacks, @unchecked S
         } catch let error as HostRejection {
             throw error
         } catch {
-            throw HostRejection.Rejected(reason: hostRejectionReason(error))
+            throw HostRejection.Rejected(reason: error.hostRejectionReason)
         }
     }
 }
@@ -735,10 +997,6 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
     func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
         bridge.onCoreEvent(marker: marker, attributes: attributes)
-    }
-
-    func requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-        bridge.requestWorkerTransition(productId: productId, transition: transition)
     }
 
     func workerCrashing(productId: ProductId, crashes: UInt32) {
@@ -815,15 +1073,15 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardFaceShown(shown: shown)
+            try await bridge.setExpandedCardCovered(covered: covered)
         }
     }
 
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardBackShown(shown: shown)
+            try await bridge.turnExpandedCard(side: side)
         }
     }
 
@@ -939,21 +1197,15 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
+    func localStorageKeys(prefix: String) throws -> [String] {
+        try withStorageError {
+            try bridge.storage.keys(prefix: prefix)
+        }
+    }
+
     func clearProductStorage(productId: ProductId) throws {
         try withStorageError {
             try bridge.clearProductStorage(productId: productId)
-        }
-    }
-
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32 {
-        try await withHostRejection {
-            try await bridge.beginOperation(productId: productId, label: label)
-        }
-    }
-
-    func endOperation(productId: ProductId, id: UInt32) async throws {
-        try await withHostRejection {
-            try await bridge.endOperation(productId: productId, id: id)
         }
     }
 
@@ -963,7 +1215,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostNavigateToError {
             throw error
         } catch {
-            throw HostNavigateToError.Unknown(reason: hostRejectionReason(error))
+            throw HostNavigateToError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -973,7 +1225,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostNavigateToError {
             throw error
         } catch {
-            throw HostNavigateToError.Unknown(reason: hostRejectionReason(error))
+            throw HostNavigateToError.Unknown(reason: error.hostRejectionReason)
         }
     }
 
@@ -983,7 +1235,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         } catch let error as HostLocalStorageReadError {
             throw error
         } catch {
-            throw HostLocalStorageReadError.Unknown(reason: hostRejectionReason(error))
+            throw HostLocalStorageReadError.Unknown(reason: error.hostRejectionReason)
         }
     }
 }
@@ -996,25 +1248,32 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     private let notificationCenter: NotificationCenter
     private let foregroundObserver: NSObjectProtocol
     private var contactsRetainer: NativeContactsCallbacks?
+    private var fundingRetainer: NativeFundingCallbacks?
     private var topUpRetainer: NativeTopUpCallbacks?
     private var paymentsRetainer: NativePaymentCallbacks?
     private var balanceRetainer: NativeBalanceCallbacks?
     private var scannerRetainer: NativeScannerCallbacks?
 
-    public convenience init(bridge: HostBridge, runtimeConfig: HostRuntimeConfig) throws {
-        try self.init(bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default)
+    public convenience init(
+        bridge: HostBridge,
+        runtimeConfig: HostRuntimeConfig,
+        workerEngine: WorkerEngine
+    ) throws {
+        try self.init(
+            bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default, workerEngine: workerEngine
+        )
     }
 
     init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
-        notificationCenter: NotificationCenter
+        notificationCenter: NotificationCenter,
+        workerEngine: WorkerEngine
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
         let inner = try NativeTrUApiHostRuntime.withRuntimeConfig(
-            callbacks: adapter,
-            runtimeConfig: runtimeConfig
+            callbacks: adapter, runtimeConfig: runtimeConfig, workerEngine: workerEngine
         )
         self.inner = inner
         self.notificationCenter = notificationCenter
@@ -1025,6 +1284,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { _ in
+            inner.refreshStack()
             DispatchQueue.global().async(flags: .noQoS) {
                 inner.relistenWsBridge()
             }
@@ -1057,11 +1317,195 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         return inner.setScannerCallbacks(callbacks: adapter)
     }
 
-    /// Tell the core the host's contacts changed. Call it whenever a contact
-    /// is removed or blocked, so a contact handle the core cached stops
-    /// resolving.
-    public func notifyContactsChanged() {
-        inner.notifyContactsChanged()
+    /// Follow the stack's published descriptor, fetched on the core's schedule
+    /// and when the app returns to the foreground.
+    ///
+    /// Only the first call installs; returns whether this one did. The runtime
+    /// keeps `stack` alive, so `stack` must hold the runtime weakly.
+    @discardableResult
+    public func setStack(_ stack: StackHostBridge) -> Bool {
+        inner.setStackCallbacks(callbacks: StackCallbackAdapter(bridge: stack))
+    }
+
+    /// The current status of the stack the runtime runs.
+    public func stackStatus() -> StackStatus {
+        inner.stackStatus()
+    }
+
+    /// Fetch the descriptor now without waiting. Does nothing before
+    /// ``setStack(_:)``.
+    public func refreshStack() {
+        inner.refreshStack()
+    }
+
+    /// Install the host's funding overlay, which every funding session is
+    /// started from, whoever opened it.
+    ///
+    /// Set-once. Answers whether this call installed it. Call it before
+    /// opening any product execution.
+    @discardableResult
+    public func setFunding(_ funding: FundingHostBridge) -> Bool {
+        let adapter = FundingCallbackAdapter(bridge: funding)
+        guard inner.setFundingCallbacks(callbacks: adapter) else { return false }
+        fundingRetainer = adapter
+        return true
+    }
+
+    /// Open a funding session on the host's own behalf, as the Balance card
+    /// does, and show the overlay. `amount` is a decimal string of CASH units.
+    /// Answers the session id, or `nil` when the user dismissed it.
+    public func openFunding(direction: FundingDirection, amount: U128? = nil) async throws -> String? {
+        try await inner.openFunding(direction: direction, amount: amount)
+    }
+
+    /// Cancel session `intent` at the user's request. Before money moved the
+    /// provider is asked to stop, and asking again ends the session; after,
+    /// the provider answers with an offer the user confirms, or a refusal.
+    @discardableResult
+    public func cancelFunding(intent: String) async throws -> CancelOutcome {
+        try await inner.cancelFunding(intent: intent)
+    }
+
+    /// Answer the provider's cancel offer on session `intent`: the terms the
+    /// user accepted, as they were shown, or `nil` to decline. Terms other
+    /// than the offer's accept nothing and answer `.noOffer`.
+    @discardableResult
+    public func confirmFundingCancel(intent: String, terms: CancelTerms?) async throws -> CancelConfirmation {
+        try await inner.confirmFundingCancel(intent: intent, terms: terms)
+    }
+
+    /// Every ended funding session, as summaries newest first. Read it
+    /// whenever history is shown.
+    public func fundingHistory() -> [FundingSessionSummary] {
+        inner.fundingHistory()
+    }
+
+    /// Ended session `intent`'s summary, as ``fundingHistory()`` lists it.
+    public func fundingSummary(intent: String) -> FundingSessionSummary? {
+        inner.fundingSummary(intent: intent)
+    }
+
+    /// Whether session `intent` is still open, so its overlay can be shown
+    /// again.
+    public func fundingSessionOpen(intent: String) -> Bool {
+        inner.fundingSessionOpen(intent: intent)
+    }
+
+    /// Record that the host told the user how ended session `intent` went.
+    /// Until then the core hands it over again on each resume.
+    @discardableResult
+    public func acknowledgeFundingSession(intent: String) async throws -> Bool {
+        try await inner.acknowledgeFundingSession(intent: intent)
+    }
+
+    /// Session `intent` as the core holds it, `nil` once only its summary
+    /// is kept. Read it on ``FundingHostBridge/fundingChanged(intent:kind:)``.
+    public func fundingSession(intent: String) -> FundingSession? {
+        inner.fundingSession(intent: intent)
+    }
+
+    /// Show the screen session `intent`'s provider asked for through
+    /// ``FundingHostBridge/providerFrameRequested(providerId:intent:)``.
+    /// Answers whether one was waiting.
+    @discardableResult
+    public func openProviderFrame(intent: String) -> Bool {
+        inner.openProviderFrame(intent: intent)
+    }
+
+    /// Whether session `intent`'s provider waits for its screen to be opened,
+    /// so the notice can be shown again after redrawing.
+    public func fundingFrameWaiting(intent: String) -> Bool {
+        inner.fundingFrameWaiting(intent: intent)
+    }
+
+    /// The progress the host draws for session `intent`.
+    public func fundingProgress(intent: String) -> FundingProgress? {
+        inner.fundingProgress(intent: intent)
+    }
+
+    /// What session `intent`'s overlay offers for the selection last
+    /// reported, `nil` once the overlay closed.
+    public func fundingOptions(intent: String) -> FundingOptions? {
+        inner.fundingOptions(intent: intent)
+    }
+
+    /// The latest quote list for session `intent`.
+    public func fundingQuotes(intent: String) -> FundingQuoteList? {
+        inner.fundingQuotes(intent: intent)
+    }
+
+    /// Every session the core announced, with its progress, newest first.
+    public func fundingEntries() -> [FundingBookEntry] {
+        inner.fundingEntries()
+    }
+
+    /// Offer the providers the remote configuration names, in order, each
+    /// without a TLD (`fundtest-provider`): the core reads it on the network
+    /// it is connected to, and skips a name that carries one. Call it on
+    /// every remote config refresh: a call listing what the last one did
+    /// changes nothing.
+    public func setFundingProviderConfig(publishedNames: [String]) {
+        inner.setFundingProviderConfig(publishedNames: publishedNames)
+    }
+
+    /// Ask every provider routing the selected rail to price `amount` for
+    /// session `intent`, on the rail, asset, network and country last
+    /// reported with ``selectFundingOptions(intent:selection:)``. The list is
+    /// read with ``fundingQuotes(intent:)`` on
+    /// ``FundingHostBridge/fundingChanged(intent:kind:)``
+    /// and is asked for again every minute until the session is handed to a
+    /// provider, ends or leaves the overlay, or another ask replaces it; an
+    /// unchanged ask keeps the running request. Returns the request id every
+    /// list of this request carries, `nil` while the selection names no asset
+    /// or `amount` is zero.
+    @discardableResult
+    public func getFundingQuote(intent: String, amount: U128) -> UInt64? {
+        inner.getFundingQuote(intent: intent, amount: amount)
+    }
+
+    /// Hand session `intent` to the best quote of request `requestId` as soon
+    /// as every provider has answered. Going back, a new ask or another
+    /// selection cancels it, as ``cancelFundingAutoStart(intent:)`` does.
+    public func startFundingWhenQuoted(intent: String, requestId: UInt64) {
+        inner.startFundingWhenQuoted(intent: intent, requestId: requestId)
+    }
+
+    /// Stop session `intent` from starting on its best quote.
+    public func cancelFundingAutoStart(intent: String) {
+        inner.cancelFundingAutoStart(intent: intent)
+    }
+
+    /// What is wrong with `amount` for session `intent`'s selection, given
+    /// the `spendable` balance on a withdrawal; `nil` when nothing is.
+    public func fundingAmountIssue(intent: String, amount: U128, spendable: U128?) -> FundingAmountIssue? {
+        inner.fundingAmountIssue(intent: intent, amount: amount, spendable: spendable)
+    }
+
+    /// Whether any funding provider is offered, so the entry points show.
+    /// Read again on ``FundingHostBridge/fundingChanged(intent:kind:)`` with
+    /// `.providers`.
+    public func fundingAvailable() -> Bool {
+        inner.fundingAvailable()
+    }
+
+    /// Report the rail, asset, network and country the user has picked in
+    /// session `intent`'s overlay, whenever one changes. The countries and
+    /// amount range for it are read with ``fundingOptions(intent:)`` on
+    /// ``FundingHostBridge/fundingChanged(intent:kind:)``. Ignored
+    /// once the overlay has closed.
+    public func selectFundingOptions(intent: String, selection: FundingSelection) {
+        inner.selectFundingOptions(intent: intent, selection: selection)
+    }
+
+    /// Hand open session `intent` to the provider the user chose, on the
+    /// quote it was chosen by.
+    @discardableResult
+    public func selectFundingProvider(
+        intent: String,
+        providerId: ProductId,
+        quoteId: String
+    ) async throws -> Bool {
+        try await inner.selectFundingProvider(intent: intent, providerId: providerId, quoteId: quoteId)
     }
 
     /// Install the host's top-up engine. Set-once; answers whether this call
@@ -1112,50 +1556,67 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         inner.notifyBalance(available: available)
     }
 
-    /// Open one executable connection with a host-assigned immutable context.
+    /// Open one App connection for a product.
     /// Pass `chat` to install the host's Chat adapter; hosts without the Chat
     /// modality omit it. Pass `game` to hold game reminders, and omit it
-    /// where the host cannot.
-    public func openProductExecution(
+    /// where the host cannot. A worker opens its execution through its `WorkerAttempt`.
+    /// Throws if the stack does not serve `productId`.
+    public func openAppExecution(
         bridge: HostBridge,
-        configuration: ProductExecutionConfig,
+        productId: ProductId,
         chat: ChatHostBridge? = nil,
         game: GameHostBridge? = nil
     ) throws -> TrUAPIProductExecution {
-        let adapter = HostCallbackAdapter(bridge: bridge)
-        let chatAdapter = chat.map { ChatCallbackAdapter(bridge: $0) }
-        let gameAdapter = game.map { GameCallbackAdapter(bridge: $0) }
-        let execution = try inner.openProductExecution(
-            callbacks: adapter,
-            chatCallbacks: chatAdapter,
-            gameCallbacks: gameAdapter,
-            executionConfig: configuration
-        )
-        return TrUAPIProductExecution(
-            inner: execution,
-            callbackRetainer: adapter,
-            chatRetainer: chatAdapter,
-            gameRetainer: gameAdapter
-        )
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try inner.openAppExecution(productId: productId, callbacks: callbacks)
+        }
+    }
+
+    /// Open one Widget connection for a product, with the same adapters as
+    /// ``openAppExecution(bridge:productId:chat:game:)``.
+    public func openWidgetExecution(
+        bridge: HostBridge,
+        productId: ProductId,
+        chat: ChatHostBridge? = nil,
+        game: GameHostBridge? = nil
+    ) throws -> TrUAPIProductExecution {
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try inner.openWidgetExecution(productId: productId, callbacks: callbacks)
+        }
     }
 
     public func disconnect() {
         inner.disconnect()
     }
 
-    /// Take one reference on the product's worker for a modality holder that
-    /// is on screen or in flight. The first one reports `.start` to
-    /// ``HostBridge/requestWorkerTransition(productId:transition:)``, which is
-    /// where the host starts the worker. Pair every call with one
-    /// ``releaseWorker(productId:)``.
-    public func acquireWorker(productId: ProductId) {
-        inner.acquireWorker(productId: productId)
+    /// Keep the worker running until this consumer releases its claim.
+    /// Returns nil for a product this stack cannot serve, and for any product
+    /// after ``shutdownProductWorkers()``.
+    public func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
+        inner.claimWorker(productId: productId)
     }
 
-    /// Release one reference. The last one reports `.stop`, after which the
-    /// host may stop the worker. Releasing with none held is a no-op.
-    public func releaseWorker(productId: ProductId) {
-        inner.releaseWorker(productId: productId)
+    /// Observe the current startup and its replacements without holding the worker open.
+    public func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
+        WorkerStateObserver.stream { observer in
+            inner.observeWorkerExecution(productId: productId, observer: observer)
+        }
+    }
+
+    /// Deliver a press inside a body the product's worker drew. Throws
+    /// `ProductRuntimeError.NotConnected` while the worker is not running.
+    public func publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) throws {
+        try inner.publishWorkerRendererAction(productId: productId, action: action)
+    }
+
+    /// Restart a worker in use after its entry changes.
+    public func reloadWorker(productId: ProductId) {
+        inner.reloadWorker(productId: productId)
+    }
+
+    /// Revoke this session's workers and finish their observations.
+    public func shutdownProductWorkers() {
+        inner.shutdownProductWorkers()
     }
 
     /// Forget one product: revoke its grants and Allow once answers, then
@@ -1239,6 +1700,30 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.disconnectPairedHost(peer: peer)
     }
 
+    /// Reads the core data that `key` names, for the phone that replaces this
+    /// one. Throws unless this phone reported `.handingOver`.
+    ///
+    /// The app may split the batch into several messages. Each purse must
+    /// arrive before or together with its cheques.
+    public func exportDeviceTransferData(
+        key: CoreDeviceTransferEntityKey
+    ) async throws -> CoreDeviceTransferBatch {
+        try await inner.exportDeviceTransferData(key: key)
+    }
+
+    /// Stores core data that the phone this one replaces sent, and returns once
+    /// it is saved. Storing the same batch again changes nothing. Throws while
+    /// this phone is `.active` or `.handingOver`, and when no user is signed in.
+    public func applyDeviceTransferData(batch: CoreDeviceTransferBatch) async throws {
+        try await inner.applyDeviceTransferData(batch: batch)
+    }
+
+    /// How many NFT moves are not final yet, including those not sent yet. A
+    /// device transfer does not carry them, so warn the user before it starts.
+    public func nftMovesInFlight() async throws -> UInt32 {
+        try await inner.nftMovesInFlight()
+    }
+
     /// Reports the core database's SQLite version, schema version and file
     /// path.
     public func coreDatabaseStatus() async throws -> DbStatus {
@@ -1271,6 +1756,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         }
     }
 
+    /// Keeps `text` on the device as a material and returns its 32-byte ID, for
+    /// resolutions started afterwards to draw without Bulletin. Keep it before
+    /// anything resolves the material: a resolution already waiting on Bulletin
+    /// for it does not get the kept text. Throws `NativeKeepMaterialError`.
+    public func keepMaterial(text: Data) async throws -> Bytes32 {
+        try await inner.keepMaterial(text: text)
+    }
+
     /// The materials of `tree`, a saved face or a preview, in `context`: for each
     /// `Materials` node, whether it loads, draws its layers or draws plain.
     /// Unless `floatFilterable`, the shaders filter 32-bit float images
@@ -1279,6 +1772,17 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public func resolveMaterials(tree: RendererNode, context: RenderContext, floatFilterable: Bool) -> MaterialsResolution {
         MaterialsResolution { observer in
             inner.resolveMaterials(tree: tree, context: context, floatFilterable: floatFilterable, observer: observer)
+        }
+    }
+
+    /// Resolve a live worker's tree and report material fallbacks to the execution that drew it.
+    public func resolveMaterials(
+        for execution: WorkerExecution, tree: RendererNode, context: RenderContext, floatFilterable: Bool
+    ) throws -> MaterialsResolution {
+        try MaterialsResolution { observer in
+            try inner.resolveWorkerMaterials(
+                execution: execution, tree: tree, context: context, floatFilterable: floatFilterable, observer: observer
+            )
         }
     }
 
@@ -1314,6 +1818,16 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.runDurableRecovery()
     }
 
+    /// Reports whether this phone is the user's active installation. Call it
+    /// each time the status differs from the last one reported, starting from
+    /// `HostRuntimeConfig.installationStatus`.
+    ///
+    /// NFT purses work only while this phone is active. When it becomes active
+    /// again, the core scans the user's other installations again.
+    public func notifyInstallationStatusChanged(status: InstallationStatus) {
+        inner.notifyInstallationStatusChanged(status: status)
+    }
+
     public func activateLocalSession(secret: Data, liteUsername: String? = nil) throws {
         try inner.activateLocalSession(secret: secret, liteUsername: liteUsername)
     }
@@ -1322,6 +1836,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// `SessionUiInfo.deviceEncPublicKey`.
     public func deviceEncryptionKey() throws -> Data {
         try inner.deviceEncryptionKey()
+    }
+
+    public func replaceDeviceEncryptionKey(secret: Data) throws {
+        try inner.replaceDeviceEncryptionKey(secret: secret)
     }
 
     /// Bind one peer to the wallet matching the transport's public keys.
@@ -1433,9 +1951,6 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func startWsBridge(bindPort: UInt16) throws -> WsBridgeEndpoint
     func stopWsBridge()
     func close()
-    func publishChatAction(_ action: HostChatActionSubscribeItem) throws
-    func render(_ request: ProductRendererRenderRequest) throws -> AsyncThrowingStream<RendererNode, Error>
-    func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws
     func permissionAuthorizationStatus(
         request: PermissionAuthorizationRequest
     ) async throws -> PermissionAuthorizationStatus
@@ -1450,7 +1965,6 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func notifyPreimageChanged(key: Data, value: Data?)
     func notifyChainResponse(connectionId: UInt32, json: String)
     func notifyChainClosed(connectionId: UInt32)
-    func notifyChatRoomsChanged(rooms: [ChatRoom])
     func sessionChatIdentityKey() throws -> Data?
 }
 
@@ -1462,15 +1976,15 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     private let gameRetainer: NativeGameCallbacks?
 
     fileprivate init(
-        inner: NativeProductExecution,
-        callbackRetainer: HostCallbacks,
-        chatRetainer: NativeChatCallbacks?,
-        gameRetainer: NativeGameCallbacks?
-    ) {
-        self.inner = inner
-        self.callbackRetainer = callbackRetainer
-        self.chatRetainer = chatRetainer
-        self.gameRetainer = gameRetainer
+        bridge: HostBridge,
+        chat: ChatHostBridge?,
+        game: GameHostBridge?,
+        open: (ExecutionCallbacks) throws -> NativeProductExecution
+    ) rethrows {
+        callbackRetainer = HostCallbackAdapter(bridge: bridge)
+        chatRetainer = chat.map { ChatCallbackAdapter(bridge: $0) }
+        gameRetainer = game.map { GameCallbackAdapter(bridge: $0) }
+        inner = try open(ExecutionCallbacks(host: callbackRetainer, chat: chatRetainer, game: gameRetainer))
     }
 
     deinit {
@@ -1487,22 +2001,6 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
 
     public func close() {
         inner.shutdown()
-    }
-
-    public func publishChatAction(_ action: HostChatActionSubscribeItem) throws {
-        try inner.publishChatAction(action: action)
-    }
-
-    public func render(
-        _ request: ProductRendererRenderRequest
-    ) throws -> AsyncThrowingStream<RendererNode, Error> {
-        try observedStream(RendererStreamObserver.init(continuation:)) { observer in
-            try inner.render(request: request, observer: observer)
-        }
-    }
-
-    public func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws {
-        try inner.publishRendererAction(item: item)
     }
 
     /// The materials of `tree`, a body this execution's product rendered in
@@ -1567,9 +2065,26 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     public func sessionChatIdentityKey() throws -> Data? {
         try inner.sessionChatIdentityKey()
     }
+}
 
-    public func notifyChatRoomsChanged(rooms: [ChatRoom]) {
-        inner.notifyChatRoomsChanged(rooms: rooms)
+extension WorkerAttempt {
+    /// Open the execution belonging to this startup, with the product and kind fixed by Rust.
+    public func openExecution(
+        bridge: HostBridge,
+        chat: ChatHostBridge? = nil,
+        game: GameHostBridge? = nil
+    ) throws -> TrUAPIProductExecution {
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try openExecution(callbacks: callbacks)
+        }
+    }
+}
+
+extension WorkerExecution {
+    public func render(_ request: ProductRendererRenderRequest) throws -> AsyncThrowingStream<RendererNode, Error> {
+        try observedStream(RendererStreamObserver.init(continuation:)) { observer in
+            try render(request: request, observer: observer)
+        }
     }
 }
 
@@ -1579,7 +2094,7 @@ private func withHostRejection<T>(_ operation: () throws -> T) throws -> T {
     } catch let error as HostRejection {
         throw error
     } catch {
-        throw HostRejection.Rejected(reason: hostRejectionReason(error))
+        throw HostRejection.Rejected(reason: error.hostRejectionReason)
     }
 }
 
@@ -1589,31 +2104,33 @@ private func withHostRejection<T>(_ operation: () async throws -> T) async throw
     } catch let error as HostRejection {
         throw error
     } catch {
-        throw HostRejection.Rejected(reason: hostRejectionReason(error))
+        throw HostRejection.Rejected(reason: error.hostRejectionReason)
     }
 }
 
-/// Reason text for an error a host threw from a callback.
-///
-/// A value that is not a `LocalizedError` has no author-written description,
-/// and `localizedDescription` renders it as "The operation couldn't be
-/// completed. (Module.Type error 1.)" — which names the host's module and says
-/// nothing about the failure. That string reaches the product, so prefer what
-/// the host actually wrote.
-private func hostRejectionReason(_ error: Error) -> String {
-    let reason: String
-    if let described = (error as? LocalizedError)?.errorDescription {
-        reason = described
-    } else if type(of: error) is NSError.Type {
-        // Foundation writes these, and the text describes the failure rather
-        // than the host's internals.
-        reason = error.localizedDescription
-    } else {
-        // A plain value's `String(describing:)` prints its stored properties,
-        // so only the type name crosses to the product.
-        reason = String(describing: type(of: error))
+extension Error {
+    /// Reason text for an error a host threw from a callback.
+    ///
+    /// A value that is not a `LocalizedError` has no author-written description,
+    /// and `localizedDescription` renders it as "The operation couldn't be
+    /// completed. (Module.Type error 1.)" — which names the host's module and says
+    /// nothing about the failure. That string reaches the product, so prefer what
+    /// the host actually wrote.
+    var hostRejectionReason: String {
+        let reason: String
+        if let described = (self as? LocalizedError)?.errorDescription {
+            reason = described
+        } else if type(of: self) is NSError.Type {
+            // Foundation writes these, and the text describes the failure rather
+            // than the host's internals.
+            reason = localizedDescription
+        } else {
+            // A plain value's `String(describing:)` prints its stored properties,
+            // so only the type name crosses to the product.
+            reason = String(describing: type(of: self))
+        }
+        return String(reason.prefix(hostRejectionReasonMaxCharacters))
     }
-    return String(reason.prefix(hostRejectionReasonMaxCharacters))
 }
 
 /// Bounded: the reason reaches the product, and a host message can carry a
@@ -1653,7 +2170,7 @@ private final class PublicProfileStreamObserver: NativePublicProfileObserver {
     }
 }
 
-private final class RendererStreamObserver: NativeRendererObserver, @unchecked Sendable {
+private final class RendererStreamObserver: RendererObserver, @unchecked Sendable {
     private let continuation: AsyncThrowingStream<RendererNode, Error>.Continuation
 
     init(continuation: AsyncThrowingStream<RendererNode, Error>.Continuation) {
@@ -1684,12 +2201,12 @@ public final class MaterialsResolution: @unchecked Sendable {
     private let handle: NativeMaterialsResolution
     private let continuation: AsyncStream<ResolvedMaterials>.Continuation
 
-    fileprivate init(_ subscribe: (NativeMaterialsObserver) -> NativeMaterialsResolution) {
+    fileprivate init(_ subscribe: (NativeMaterialsObserver) throws -> NativeMaterialsResolution) rethrows {
         let (resolved, continuation) = AsyncStream.makeStream(
             of: ResolvedMaterials.self,
             bufferingPolicy: .bufferingNewest(1)
         )
-        let handle = subscribe(MaterialsStreamObserver(continuation: continuation))
+        let handle = try subscribe(MaterialsStreamObserver(continuation: continuation))
         continuation.onTermination = { @Sendable _ in
             handle.cancel()
         }

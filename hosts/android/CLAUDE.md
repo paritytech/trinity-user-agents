@@ -44,6 +44,8 @@ These are the cross-cutting rules that apply to **all** code writing, regardless
 13. **No default values** in data-carrying constructors (requests, payloads, domain models).
 14. **Imports**, never fully-qualified types inline.
 15. **Comments** — minimal is **mandatory**. Default to none. Write one ONLY where the code is genuinely specific and a reader could misread the logic without it (non-obvious **why**: invariant, workaround, platform quirk). Never restate what the code does. KDoc on `api/` public methods only.
+16. **A new feature gets its own module.** Create a `feature/<name>/api` and `impl` pair with `developer-tools/create_module.kts` and list it in `.github/CODEOWNERS`. `app` only wires features in; never put a feature's code there.
+17. **Reuse before writing.** Look in `common` and the `api` modules for an existing helper before adding one, for example the `Urls` object in `common` for URL checks.
 
 When a more specific rule conflicts with one above (rare), the docs win — they have the rationale.
 

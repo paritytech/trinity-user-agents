@@ -8,19 +8,18 @@ use futures::{StreamExt, stream::BoxStream};
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::blake2_256;
 use truapi::latest::{
-	NftPurseChequeId, NftPurseClearedItem, NftPurseClearingReference, NftPurseIdempotencyKey,
-	NftPurseItemKey, NftPurseOwner, NftPurseStatus,
+	NftPurseChequeId, NftPurseClearedItem, NftPurseClearingReference, NftPurseFailedItem,
+	NftPurseFailureReason, NftPurseIdempotencyKey, NftPurseItemKey, NftPurseOwner, NftPurseStatus,
 };
 
 use super::NftPurses;
 use crate::{
 	durable::RegistrationError,
 	nft::{
-		ItemKey, NftLedger, OperationKey, PurseId, StartOperationError, TransferProgress,
-		TransferRequest, TransferState, TransferType,
+		ItemKey, LedgerReadError, NftLedger, OperationKey, PurseId, StartOperationError,
+		TransferFailure, TransferProgress, TransferRequest, TransferState, TransferType,
 	},
 	platform::ProductId,
-	store::DbError,
 	stream_extensions::StreamExtensions,
 };
 
@@ -84,7 +83,10 @@ impl NftPurses {
 	}
 
 	/// The purse `item` belongs to, if it is one of ours.
-	pub async fn purse_of(&self, item: NftPurseItemKey) -> Result<Option<PurseId>, DbError> {
+	pub async fn purse_of(
+		&self,
+		item: NftPurseItemKey,
+	) -> Result<Option<PurseId>, LedgerReadError> {
 		self.ledger.purse_of(ItemKey(item.0)).await
 	}
 
@@ -95,7 +97,7 @@ impl NftPurses {
 		&self,
 		caller: &ProductId,
 		idempotency_key: NftPurseIdempotencyKey,
-	) -> BoxStream<'static, Result<Option<NftPurseStatus>, DbError>> {
+	) -> BoxStream<'static, Result<Option<NftPurseStatus>, LedgerReadError>> {
 		let operation = operation_key(caller, idempotency_key);
 		self.ledger
 			.observe_operation(&operation)
@@ -146,15 +148,32 @@ fn fold_status(transfers: &[TransferProgress]) -> NftPurseStatus {
 	}
 }
 
-/// The source keys of the transfers that failed.
-fn failed_items(transfers: &[TransferProgress]) -> Vec<NftPurseItemKey> {
-	let failed = transfers.iter().filter(|progress| progress.state == TransferState::Failed);
-	failed.map(|progress| NftPurseItemKey(progress.consumed.0)).collect()
+/// The source key of each transfer that failed, with why.
+fn failed_items(transfers: &[TransferProgress]) -> Vec<NftPurseFailedItem> {
+	let failed_item = |progress: &TransferProgress| {
+		let TransferState::Failed(failure) = progress.state else { return None };
+		let key = NftPurseItemKey(progress.consumed.0);
+		Some(NftPurseFailedItem { key, reason: failure.into() })
+	};
+	transfers.iter().filter_map(failed_item).collect()
+}
+
+/// A transfer's failure as the product reads it.
+impl From<TransferFailure> for NftPurseFailureReason {
+	fn from(failure: TransferFailure) -> Self {
+		match failure {
+			TransferFailure::MovedByOtherParty => NftPurseFailureReason::MovedByOtherParty,
+			TransferFailure::TimedOut => NftPurseFailureReason::TimedOut,
+			TransferFailure::Unfunded => NftPurseFailureReason::Unfunded,
+			TransferFailure::MovesExhausted => NftPurseFailureReason::MovesExhausted,
+			TransferFailure::Other => NftPurseFailureReason::Other,
+		}
+	}
 }
 
 /// Whether nothing will change `progress` again: it is finalized or failed.
 fn is_settled(progress: &TransferProgress) -> bool {
-	matches!(progress.state, TransferState::Landed { finalized: true } | TransferState::Failed)
+	matches!(progress.state, TransferState::Landed { finalized: true } | TransferState::Failed(_))
 }
 
 /// `progress` as a cleared item, when its transfer landed.

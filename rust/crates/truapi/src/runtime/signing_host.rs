@@ -6,7 +6,7 @@ mod local_activation;
 pub mod ring_vrf;
 mod wallet_account_holder;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub use local_activation::LocalActivation;
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,8 +25,12 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::statement_allowance;
-use crate::{host_logic::session::SessionState, runtime::auth_state::AuthStateMachine};
-use ring_vrf::{ChainRingResolver, RingResolver};
+use crate::{
+	BackgroundTask,
+	chain::WatchedStorage,
+	host_logic::session::SessionState,
+	runtime::{auth_state::AuthStateMachine, membership::MembershipProver},
+};
 
 /// The network suffix the unit tests configure their signing host for. `dot`
 /// keeps the `peopl.dot` handles the RFC examples use meaningful; the
@@ -36,7 +40,7 @@ const TEST_NETWORK_SUFFIX: &str = "dot";
 
 /// Fallback renewal tick delay when the system clock is unusable.
 #[cfg(not(target_arch = "wasm32"))]
-const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_secs(3_600);
+const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_hours(1);
 
 #[cfg(test)]
 use crate::platform::Platform;
@@ -54,6 +58,11 @@ pub struct SigningHost {
 	/// Product account policy and the grants kept for this wallet activation.
 	accounts: Arc<HostAccounts<WalletAccountHolder>>,
 	sso_responder: SsoResponderService,
+	/// Storage the username lookup watches for gateway registrations.
+	chain_storage: Arc<dyn WatchedStorage>,
+	/// The username lookup of the local session last activated. Activating
+	/// another, or clearing the session, stops it.
+	username_lookup: Mutex<Option<BackgroundTask>>,
 	#[cfg(not(target_arch = "wasm32"))]
 	renewal_loop_started: std::sync::atomic::AtomicBool,
 }
@@ -73,32 +82,35 @@ impl HostRole for SigningHost {
 impl SigningHost {
 	/// Build a locked signing host for the stack `services` runs.
 	pub fn new(services: Arc<RuntimeServices>) -> Arc<Self> {
-		let ring_resolver = ChainRingResolver::new(services.chain.clone());
-		Self::with_ring_resolver(services, ring_resolver)
+		let membership = MembershipProver::over_chain(&services.chain);
+		let chain_storage = Arc::new(services.chain.clone());
+		Self::with_chain_readers(services, membership, chain_storage)
 	}
 
-	fn with_ring_resolver(
+	fn with_chain_readers(
 		services: Arc<RuntimeServices>,
-		ring_resolver: Arc<dyn RingResolver>,
+		membership: MembershipProver,
+		chain_storage: Arc<dyn WatchedStorage>,
 	) -> Arc<Self> {
 		let platform = services.platform.clone();
-		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone());
-		let consent = Arc::new(ProductConsent::new(platform.clone()));
-		let wallet = Arc::new(WalletAccountHolder::new(
+		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone(), services.stack());
+		let consent = Arc::new(ProductConsent::new(platform.clone(), services.stack().clone()));
+		let wallet = WalletAccountHolder::new(
 			services.clone(),
 			consent.clone(),
-			ring_resolver.clone(),
+			membership.clone(),
 			ring_vrf_registry.clone(),
-		));
+		);
 		let accounts = Arc::new(HostAccounts::new(
 			services.clone(),
 			wallet.clone(),
 			Arc::new(HostGrantStore::new(
 				platform.clone(),
+				services.stack().run(),
 				WalletAccountHolder::GRANT_KEEPING,
 				wallet.session_state(),
 			)),
-			ring_resolver,
+			membership,
 			ring_vrf_registry,
 			consent.clone(),
 			#[cfg(feature = "test-host")]
@@ -110,6 +122,8 @@ impl SigningHost {
 			auth_state: AuthStateMachine::new(platform),
 			accounts,
 			wallet,
+			chain_storage,
+			username_lookup: Mutex::new(None),
 			#[cfg(not(target_arch = "wasm32"))]
 			renewal_loop_started: std::sync::atomic::AtomicBool::new(false),
 		})
@@ -127,10 +141,21 @@ impl SigningHost {
 		self.wallet.resource_controls().set_withheld_resources(tags);
 	}
 
+	/// A host over `services` whose ring proofs go through `membership`.
 	#[cfg(test)]
-	fn new_with_ring_resolver(
+	pub fn with_services_and_membership(
+		services: Arc<RuntimeServices>,
+		membership: MembershipProver,
+	) -> Arc<Self> {
+		let chain_storage = Arc::new(services.chain.clone());
+		Self::with_chain_readers(services, membership, chain_storage)
+	}
+
+	/// A host on the test stack whose ring proofs go through `membership`.
+	#[cfg(test)]
+	fn on_test_stack_with_membership(
 		platform: Arc<dyn Platform>,
-		ring_resolver: Arc<dyn RingResolver>,
+		membership: MembershipProver,
 	) -> Arc<Self> {
 		let services = RuntimeServices::new(
 			platform,
@@ -143,7 +168,7 @@ impl SigningHost {
 			crate::test_support::test_stack(TEST_NETWORK_SUFFIX, [0; 32], [0xbb; 32], [0xcc; 32]),
 			crate::Spawner::for_test(),
 		);
-		Self::with_ring_resolver(services, ring_resolver)
+		Self::with_services_and_membership(services, membership)
 	}
 
 	/// Incoming SSO for this host's wallet, answered by its runtime.
@@ -172,6 +197,25 @@ impl SigningHost {
 		self.wallet.adopt_encryption_secret(secret).await
 	}
 
+	/// Make `secret` this install's X25519 encryption secret while a wallet
+	/// session may be active, for an install that takes over the device key of
+	/// the install it replaces in a device transfer.
+	///
+	/// An active session's `AuthState::Connected` is announced again with the
+	/// new public key. Hosts that paired with this install before keep the
+	/// public key their pairing answer named. Fails when the host storage write
+	/// fails, and the previous key then stays in effect.
+	pub async fn replace_device_encryption_secret(&self, secret: [u8; 32]) -> Result<(), String> {
+		self.wallet.adopt_encryption_secret(secret).await?;
+		if let Some(session) = self.wallet.session_state().current() {
+			self.auth_state.connected(&connected_session_ui_info(
+				&session,
+				Some(device_enc_public_key(secret)),
+			));
+		}
+		Ok(())
+	}
+
 	/// Clear one product's grants and Allow once answers.
 	///
 	/// The wallet session and other products' grants are kept.
@@ -189,6 +233,9 @@ impl SigningHost {
 	}
 
 	fn clear_local_session(&self) {
+		let mut username_lookup =
+			self.username_lookup.lock().expect("username lookup mutex poisoned");
+		username_lookup.take();
 		self.accounts.change_activation(|| self.wallet.clear());
 	}
 }
@@ -233,6 +280,17 @@ impl SigningHost {
 		&self,
 	) -> Result<Vec<TrackedStatementRenewalTarget>, StatementRenewalError> {
 		self.wallet.statement_renewal_targets().await
+	}
+
+	/// A signer for the identity account of the active session.
+	///
+	/// For the writes a host makes itself as the identity, so it keeps no
+	/// entropy once the session is active. Fails with `Disconnected` without
+	/// an active session.
+	pub fn identity_signer(
+		&self,
+	) -> Result<crate::host_internal::extrinsic::Sr25519Signer, AuthorityError> {
+		self.wallet.identity_signer()
 	}
 
 	/// Root public key the active wallet records its ledger entries under.
@@ -347,12 +405,34 @@ impl crate::nft::ItemSigner for SigningHost {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl crate::product_transactions::ProductSigner for SigningHost {
+	fn product_signer(
+		&self,
+		origin: &truapi::latest::ProductAccountId,
+	) -> Result<crate::host_internal::extrinsic::Sr25519Signer, AuthorityError> {
+		self.wallet.product_signer(origin)
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl crate::nft::ItemSecrets for SigningHost {
 	fn derive_item_secrets(
 		&self,
 		slots: &[crate::nft::ItemSlot],
 	) -> Result<Vec<crate::nft::ItemSecret>, AuthorityError> {
 		self.wallet.item_secrets(slots)
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait::async_trait]
+impl crate::pgas_claims::PgasClaimBuilder for SigningHost {
+	async fn build_claim(
+		&self,
+		target: subxt::utils::AccountId32,
+		excluded: &std::collections::BTreeSet<crate::pgas_claims::ClaimSlot>,
+	) -> Result<crate::pgas_claims::BuiltClaim, crate::pgas_claims::ClaimBuildError> {
+		Ok(self.wallet.build_pgas_claim(&target.0, excluded).await?)
 	}
 }
 

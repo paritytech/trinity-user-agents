@@ -17,6 +17,7 @@ extension ReplaceIncomingChatRequestMapper: CoreDataMapperProtocol {
     enum MappingError: Error {
         case existingRequest
         case noContact
+        case notReplaceable
     }
 
     func transform(entity _: CoreDataEntity) throws -> DataProviderModel {
@@ -38,17 +39,16 @@ extension ReplaceIncomingChatRequestMapper: CoreDataMapperProtocol {
             throw MappingError.noContact
         }
 
-        try ChatRequestMapper().populate(
-            entity: entity,
-            from: .init(
-                requestId: model.remoteRequest.requestId,
-                contactAccountId: model.remoteRequest.peerAccountId,
-                timestamp: model.remoteRequest.message.timestamp,
-                status: .incoming(.new),
-                message: nil
-            ),
-            using: context
-        )
+        let storedRequest = try pendingRequest(of: contact)
+
+        guard model.remoteRequest.message.timestamp > UInt64(bitPattern: storedRequest.timestamp) else {
+            // Stored as cancelled so a later replay of the same statement is ignored instead of auto-accepted.
+            try populateRequest(entity, from: model.remoteRequest, status: .incoming(.cancelled), using: context)
+            return
+        }
+
+        retire(storedRequest, using: context)
+        try populateRequest(entity, from: model.remoteRequest, status: .incoming(.new), using: context)
 
         let versionedContent = model.remoteRequest.message.content
         let pushToken = versionedContent.ensureV1().pushToken
@@ -65,6 +65,49 @@ extension ReplaceIncomingChatRequestMapper: CoreDataMapperProtocol {
         entity.message = message
         try context.setupIncomingRequestPeerDeviceState(model: model.remoteRequest)
         entity.touchParent()
+    }
+}
+
+private extension ReplaceIncomingChatRequestMapper {
+    func pendingRequest(of contact: CDChatContact) throws -> CDChatRequest {
+        guard
+            !contact.isBlocked,
+            let request = contact.chatRequest,
+            request.status == Chat.RequestStatus.incoming(.new).rawValue
+        else {
+            throw MappingError.notReplaceable
+        }
+
+        return request
+    }
+
+    func populateRequest(
+        _ entity: CoreDataEntity,
+        from remoteRequest: ChatRequest.ValidatedRemoteModel,
+        status: Chat.RequestStatus,
+        using context: NSManagedObjectContext
+    ) throws {
+        try ChatRequestMapper().populate(
+            entity: entity,
+            from: .init(
+                requestId: remoteRequest.requestId,
+                contactAccountId: remoteRequest.peerAccountId,
+                timestamp: remoteRequest.message.timestamp,
+                status: status,
+                message: nil
+            ),
+            using: context
+        )
+    }
+
+    /// A pending request left behind would still read as new: its invite stays unread, and a cancel
+    /// for it would delete the contact that now holds the newer request.
+    func retire(_ request: CDChatRequest, using context: NSManagedObjectContext) {
+        request.status = Chat.RequestStatus.incoming(.cancelled).rawValue
+
+        if let message = request.message {
+            context.delete(message)
+        }
     }
 }
 

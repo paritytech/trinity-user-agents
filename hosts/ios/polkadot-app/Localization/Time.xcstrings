@@ -55,7 +55,7 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "everyday"
+                  "value": "every day"
                 }
               },
               "other": {
@@ -75,7 +75,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "everyday"
+            "value": "every day"
           }
         }
       }

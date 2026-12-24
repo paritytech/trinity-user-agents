@@ -67,6 +67,9 @@ class StalenessReport(
 
     private var revealTimer: Job? = null
 
+    override val isStalled: Boolean
+        get() = revealed
+
     // Fan-outs open their root regions from several threads at once, so arming the timer is a check-then-act that
     // has to be serialised - otherwise each of them sees an empty list and leaves a timer nothing can cancel
     @Synchronized
@@ -78,7 +81,7 @@ class StalenessReport(
 
     @Composable
     override fun DisplayReport(modifier: Modifier, background: Color) {
-        if (revealed) {
+        if (isStalled) {
             RefreshElapsedTimes()
 
             StallReportContent(

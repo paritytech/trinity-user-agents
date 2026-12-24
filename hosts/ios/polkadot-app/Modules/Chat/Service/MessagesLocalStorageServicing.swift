@@ -32,12 +32,18 @@ protocol MessagesLocalStorageServicing {
         compactedRemoteMessage: Chat.RemoteMessage,
         originalMessageIds: [String]
     ) -> BaseOperation<Void>
+
+    func insertExpanded(
+        from compacted: Chat.LocalMessage,
+        messages: [Chat.LocalMessage]
+    ) -> BaseOperation<Void>
 }
 
 final class MessagesLocalStorageService: MessagesLocalStorageServicing {
     private let repositoryFactory: ChatMessageRepositoryMaking
     private let statusUpdateRepositoryFactory: ChatMessageStatusUpdateRepositoryMaking
     private let compactionCommitRepository: AnyDataProviderRepository<CompactionCommitMapper.Model>
+    private let expansionRepository: AnyDataProviderRepository<CompactedExpansionMessageMapper.Model>
     private let logger: LoggerProtocol
     private let operationQueue: OperationQueue
 
@@ -56,6 +62,11 @@ final class MessagesLocalStorageService: MessagesLocalStorageServicing {
 
         compactionCommitRepository = storageFacade.createRepository(
             mapper: CompactionCommitMapper().eraseType()
+        )
+        .eraseType()
+
+        expansionRepository = storageFacade.createRepository(
+            mapper: CompactedExpansionMessageMapper().eraseType()
         )
         .eraseType()
     }
@@ -107,6 +118,18 @@ final class MessagesLocalStorageService: MessagesLocalStorageServicing {
         )
 
         return compactionCommitRepository.saveOperation({ [commitModel] }, { [] })
+    }
+
+    func insertExpanded(
+        from compacted: Chat.LocalMessage,
+        messages: [Chat.LocalMessage]
+    ) -> BaseOperation<Void> {
+        let expansionModel = CompactedExpansionMessageMapper.Model(
+            compactedMessage: compacted,
+            expandedMessages: messages
+        )
+
+        return expansionRepository.saveOperation({ [expansionModel] }, { [] })
     }
 
     func markSentAsNewIfMissingIn(

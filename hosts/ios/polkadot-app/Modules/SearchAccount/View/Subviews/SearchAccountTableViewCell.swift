@@ -14,6 +14,12 @@ final class SearchAccountTableViewCell: PlainBaseTableViewCell<SearchAccountCont
 
     func bind(cellType: SearchAccountViewController.Cell) {
         contentDisplayView.bind(cellType: cellType)
+
+        if cellType.isPeerLeft {
+            accessibilityTraits.insert(.notEnabled)
+        } else {
+            accessibilityTraits.remove(.notEnabled)
+        }
     }
 }
 
@@ -26,6 +32,16 @@ final class SearchAccountContentView: UIView {
         $0.font = .semibold16
         $0.textColor = .fgPrimary
         $0.lineBreakMode = .byTruncatingMiddle
+    }
+
+    private let subtitleLabel: PolkadotUI.Label = .create {
+        $0.typography = .bodyMedium
+        $0.textColor = .fgSecondary
+        $0.text = String(localized: .searchAccountPeerLeftSubtitle)
+    }
+
+    private let labelsStack: UIStackView = .create {
+        $0.axis = .vertical
     }
 
     // MARK: Initial methods
@@ -45,6 +61,9 @@ final class SearchAccountContentView: UIView {
     // MARK: Public methods
 
     fileprivate func bind(cellType: SearchAccountViewController.Cell) {
+        subtitleLabel.isHidden = !cellType.isPeerLeft
+        alpha = cellType.isPeerLeft ? 0.5 : 1
+
         guard let accountType = cellType.accountType else { return }
 
         titleLabel.text = accountType.title
@@ -54,8 +73,10 @@ final class SearchAccountContentView: UIView {
     // MARK: Private methods
 
     private func configureConstraints() {
+        labelsStack.addArrangedSubview(titleLabel)
+        labelsStack.addArrangedSubview(subtitleLabel)
         addSubview(avatar)
-        addSubview(titleLabel)
+        addSubview(labelsStack)
 
         avatar.snp.makeConstraints {
             $0.centerY.equalToSuperview()
@@ -64,7 +85,7 @@ final class SearchAccountContentView: UIView {
             $0.height.width.equalTo(avatar.proposedDimension)
         }
 
-        titleLabel.snp.makeConstraints {
+        labelsStack.snp.makeConstraints {
             $0.leading.equalTo(avatar.snp.trailing).offset(12)
             $0.top.equalTo(avatar.snp.top).inset(12).priority(.medium)
             $0.bottom.equalTo(avatar.snp.bottom).inset(12).priority(.medium)
