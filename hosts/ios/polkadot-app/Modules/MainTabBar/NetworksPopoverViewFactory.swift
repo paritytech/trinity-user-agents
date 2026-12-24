@@ -12,9 +12,15 @@ enum NetworksPopoverViewFactory {
     }
 }
 
+/// A popover that looks like the system menus of the Top bar: under its button with no arrow, and light or dark with
+/// the bar.
 private final class NetworksPopoverController: UIHostingController<NetworksPopoverContentView>,
     UIPopoverPresentationControllerDelegate {
     private weak var statusButton: TopBarStatusButton?
+
+    override var preferredContentSize: CGSize {
+        didSet { placeUnderButton() }
+    }
 
     init(viewModel: ConnectionStatusSheetViewModel, statusButton: TopBarStatusButton) {
         self.statusButton = statusButton
@@ -22,9 +28,16 @@ private final class NetworksPopoverController: UIHostingController<NetworksPopov
 
         sizingOptions = .preferredContentSize
         modalPresentationStyle = .popover
-        popoverPresentationController?.sourceItem = statusButton
-        popoverPresentationController?.permittedArrowDirections = .up
+        popoverPresentationController?.sourceView = statusButton
+        popoverPresentationController?.permittedArrowDirections = []
+        popoverPresentationController?.popoverLayoutMargins = .zero
         popoverPresentationController?.delegate = self
+
+        let barStyle = statusButton.traitCollection.userInterfaceStyle
+        overrideUserInterfaceStyle = barStyle
+        popoverPresentationController?.traitOverrides.userInterfaceStyle = barStyle
+
+        preferredContentSize = Self.contentSize(for: viewModel)
     }
 
     @available(*, unavailable)
@@ -56,6 +69,40 @@ private final class NetworksPopoverController: UIHostingController<NetworksPopov
         traitCollection _: UITraitCollection
     ) -> UIModalPresentationStyle {
         .none
+    }
+}
+
+private extension NetworksPopoverController {
+    /// `sizingOptions` gives a size only after the first layout. Until then UIKit would stretch the popover over the
+    /// screen, so it needs a size before it is presented.
+    static func contentSize(for viewModel: ConnectionStatusSheetViewModel) -> CGSize {
+        let content = UIHostingController(rootView: NetworksPopoverView(summary: NetworksSummary(rows: viewModel.rows)))
+        return content.sizeThatFits(in: UIView.layoutFittingExpandedSize)
+    }
+
+    /// Puts the popover 6 pt under the bar, which ends 2 pt below its button. Before iOS 26 UIKit draws the popover
+    /// higher than its source rect asks, so the gap makes up for it.
+    static var buttonGap: CGFloat {
+        if #available(iOS 26.0, *) {
+            return 8
+        }
+
+        return 14
+    }
+
+    /// Without an arrow the popover is centred on its source rect, so the rect's centre moves with the size.
+    func placeUnderButton() {
+        guard let statusButton, preferredContentSize != .zero else {
+            return
+        }
+
+        let bounds = statusButton.bounds
+        let center = CGPoint(
+            x: bounds.maxX - preferredContentSize.width / 2,
+            y: bounds.maxY + Self.buttonGap + preferredContentSize.height / 2
+        )
+        popoverPresentationController?.sourceRect = CGRect(origin: center, size: CGSize(width: 1, height: 1))
+        popoverPresentationController?.containerView?.setNeedsLayout()
     }
 }
 

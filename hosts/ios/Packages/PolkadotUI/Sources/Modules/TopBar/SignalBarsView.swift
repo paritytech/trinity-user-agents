@@ -54,7 +54,7 @@ private extension SignalBarsView {
     }
 
     var litColor: Color {
-        let color = condition.color(fine: .fgSecondary)
+        let color = condition.color(fine: .monochrome(.fgSecondary))
         return condition == .offline ? color.opacity(0.5) : color
     }
 
@@ -62,7 +62,7 @@ private extension SignalBarsView {
         HStack(alignment: .bottom, spacing: barSpacing) {
             ForEach(0 ..< Self.barCount, id: \.self) { index in
                 RoundedRectangle(cornerRadius: barWidth / 3)
-                    .fill(index < litCount ? litColor : Color.fgPrimary.opacity(0.2))
+                    .fill(index < litCount ? litColor : Color.monochrome(.fgPrimary).opacity(0.2))
                     .frame(width: barWidth, height: barHeight(at: index))
             }
         }

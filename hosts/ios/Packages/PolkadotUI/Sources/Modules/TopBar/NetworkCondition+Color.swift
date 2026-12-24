@@ -8,11 +8,11 @@ extension NetworkCondition {
         case .fine:
             fine
         case .slow:
-            .bgStatusWarning
+            .monochrome(.bgStatusWarning)
         case .connecting:
-            .fgTertiary
+            .monochrome(.fgTertiary)
         case .offline:
-            .bgStatusError
+            .monochrome(.bgStatusError)
         }
     }
 }

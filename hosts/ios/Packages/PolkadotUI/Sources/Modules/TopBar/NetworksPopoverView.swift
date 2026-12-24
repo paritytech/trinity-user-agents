@@ -1,6 +1,7 @@
 import SwiftUI
 import DesignSystem
 
+/// Uses `monochrome` colours, like the other menus of the Top bar.
 public struct NetworksPopoverView: View {
     private let summary: NetworksSummary
 
@@ -14,7 +15,7 @@ public struct NetworksPopoverView: View {
         VStack(alignment: .leading, spacing: DSSpacings.extraTiny) {
             Text(.Common.networksTitle)
                 .typography(.titleTiny)
-                .foregroundStyle(.fgSecondary)
+                .foregroundStyle(Color.monochrome(.fgSecondary))
                 .accessibilityAddTraits(.isHeader)
 
             VStack(spacing: DSSpacings.zero) {
@@ -60,7 +61,7 @@ private extension NetworkRowView {
         Image(network.icon.imageResource)
             .resizable()
             .scaledToFit()
-            .foregroundStyle(network.condition.color(fine: .fgSecondary))
+            .foregroundStyle(network.condition.color(fine: .monochrome(.fgSecondary)))
             .frame(width: 16, height: 16)
             .frame(height: Self.nameLineHeight)
     }
@@ -93,21 +94,22 @@ private extension NetworkCondition {
         switch self {
         case .fine,
              .connecting:
-            .fgPrimary
+            .monochrome(.fgPrimary)
         case .slow:
-            readableColor(fallback: .fgWarning)
+            Self.readable(.bgStatusWarning)
         case .offline:
-            readableColor(fallback: .fgError)
+            Self.readable(.bgStatusError)
         }
     }
 
-    /// The status colours are too weak for small text, so they are mixed toward the primary colour.
-    func readableColor(fallback: Color) -> Color {
-        guard #available(iOS 18.0, *) else {
-            return fallback
-        }
-
-        return color(fine: .fgPrimary).mix(with: .fgPrimary, by: 0.5)
+    /// The status colours are too weak for small text. Mixed half with the primary colour they keep a contrast of
+    /// 4.5:1 on the popover, light or dark.
+    static func readable(_ statusColor: ThemeColor) -> Color {
+        Color(uiColor: UIColor { traits in
+            let status = UIColor.monochrome(statusColor).resolvedColor(with: traits)
+            let primary = UIColor.monochrome(.fgPrimary).resolvedColor(with: traits)
+            return status.blended(to: primary, progress: 0.5)
+        })
     }
 }
 
