@@ -9,7 +9,7 @@
 use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	classification::{Selectability, classify},
-	ledger::{CoinRead, EntryOnChain, EntryRead, Read, Subject},
+	ledger::AssetRecord,
 };
 
 /// A purse's holdings, partitioned.
@@ -67,8 +67,9 @@ pub struct Holding {
 	/// of a batch, with an age of one.
 	pub batch_unloaded: bool,
 	/// How much of a ring's anonymity the row hides in, in percent: for an
-	/// entry, its ring's; for a coin this layer unloaded, the ring it left.
-	/// None when that ring, or its unloaded count, is unknown.
+	/// entry, its ring's; for a coin, the ring of the unload of this layer that
+	/// it comes from, also through splits, transfers and reclaims. None when
+	/// that ring, or its unloaded count, is unknown.
 	pub fungibility: Option<u8>,
 }
 
@@ -78,42 +79,50 @@ pub fn holdings(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams)
 		.assets(purse)
 		.filter_map(|record| {
 			let selectability = classify(&record.asset, view, now, params).selectability;
-			if selectability == Selectability::Never {
-				return None;
-			}
-			let observed = view.observation(&Subject::Asset(record.asset)).and_then(|observation| observation.value.as_ref());
-			let age = match observed {
-				Some(Read::Coin(CoinRead::Present(coin))) => Some(coin.age),
-				_ => None,
-			};
-			let source = unloaded_from(view, &record.asset);
-			let ring = match (record.asset, observed) {
-				(Asset::Entry { .. }, Some(Read::Entry(EntryRead::Included(entry)))) => Some(*entry),
-				(Asset::Coin { .. }, _) => source,
-				_ => None,
-			};
-			Some(Holding {
-				asset: record.asset,
-				exponent: record.exponent,
-				ready: selectability == Selectability::Now,
-				age,
-				batch_unloaded: source.is_some() && age == Some(1),
-				fungibility: ring.and_then(|ring| Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))),
-			})
+			(selectability != Selectability::Never)
+				.then(|| holding(record, selectability == Selectability::Now, view, params))
 		})
 		.collect();
 	Holdings { balance: balance(view, purse, now, params), rows }
 }
 
-/// The ring a coin left, as its unload's first input entry was last
-/// observed in it, when the coin's creator is an unload.
-fn unloaded_from(view: &Snapshot, coin: &Asset) -> Option<EntryOnChain> {
-	let creator = view.registrations().creator(coin)?;
-	let entry = creator.rows.inputs.iter().find(|input| matches!(input, Asset::Entry { .. }))?;
-	match view.observation(&Subject::Asset(*entry))?.value.as_ref()? {
-		Read::Entry(EntryRead::Included(entry)) => Some(*entry),
-		_ => None,
+fn holding(record: &AssetRecord, ready: bool, view: &Snapshot, params: &ChainParams) -> Holding {
+	let AssetRecord { asset, exponent } = *record;
+	let age = view.coin_on_chain(&asset).map(|coin| coin.age);
+	let quality_ring = find_source_entry(view, &asset).and_then(|entry| view.entry_in_ring(&entry));
+	Holding {
+		asset,
+		exponent,
+		ready,
+		age,
+		batch_unloaded: is_created_by_unload(view, &asset) && age == Some(1),
+		fungibility: quality_ring.and_then(|ring| {
+			Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))
+		}),
 	}
+}
+
+/// The entry whose ring gives `asset` its quality: an entry itself, or for a
+/// coin the first input of the unload it comes from.
+///
+/// The way back goes through splits, transfers and reclaims, so the change of a
+/// payment keeps the quality of the coin that paid. None for a coin that comes
+/// from no unload of this layer.
+fn find_source_entry(view: &Snapshot, asset: &Asset) -> Option<Asset> {
+	let mut sources =
+		core::iter::successors(Some(*asset), |asset| first_input_of_creator(view, asset));
+	sources.find(|source| matches!(source, Asset::Entry { .. }))
+}
+
+/// The first input of the transaction that creates `asset`.
+fn first_input_of_creator(view: &Snapshot, asset: &Asset) -> Option<Asset> {
+	view.registrations().creator(asset)?.rows.inputs.first().copied()
+}
+
+/// Whether `asset` is a coin that an unload of this layer creates.
+fn is_created_by_unload(view: &Snapshot, asset: &Asset) -> bool {
+	let is_coin = matches!(asset, Asset::Coin { .. });
+	is_coin && matches!(first_input_of_creator(view, asset), Some(Asset::Entry { .. }))
 }
 
 /// `round(100 · (I² − U²) / (I · L))`, as both shipped wallets compute it,
