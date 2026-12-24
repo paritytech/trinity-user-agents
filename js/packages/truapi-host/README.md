@@ -45,21 +45,21 @@ core storage, which answers asynchronously.
   seconds. A link to the build's own stack runs the bundled stack. A link to any other stack is refused unless the
   config sets `imports`.
 
-Before an imported stack's first run, the host imports it:
+A host imports a stack before its first run:
 
-1. A host that ships several stacks first checks whether the link names one of them, by comparing
-   `stackId(decodeLink(link))` of `@parity/trinity-stack`. If it does, the host opens that stack without an import.
-   `importStack` cannot check this, because it knows only the build config it is given.
-2. The host initialises `@parity/truapi-host/wasm/web` and calls its `importStack(callbacks, stack)`, with the link in
-   `stack.imported`. `callbacks` are the raw ones a runtime of that module takes, and they use the imported stack's own
-   storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in core storage.
-3. `{ kind: "bundled" }` means there is no link, or it names the build's own stack. Nothing was saved. The host drops
-   the link and runs the bundled stack on that stack's usual storage. On any other storage the person would look signed
-   out.
-4. `{ kind: "imported", prompt }` means the stack is saved. The host shows `prompt` and asks the person to confirm.
-5. If they confirm, the host creates the runtime with the same `stack`. It also remembers the answer, because importing
-   the stack again gives the same prompt. If they decline, the host deletes the stack's storage, unless they confirmed
-   the stack before. In that case the storage holds what they did on it.
+1. If the host ships several stacks, check first whether the link names one of them, by comparing
+   `stackId(decodeLink(link))` of `@parity/trinity-stack`. Open a stack the host ships without importing it.
+   `importStack` knows only the build config it is given, so it cannot check this.
+2. Initialise `@parity/truapi-host/wasm/web` and call its `importStack(callbacks, stack)`, with the link in
+   `stack.imported`. `callbacks` are the raw ones a runtime of that module takes, and they read and write the imported
+   stack's own storage. The core fetches the descriptor through `fetchStackDescriptor`, checks it and saves it in core
+   storage.
+3. On `{ kind: "bundled" }`, there is no link or it names the build's own stack, and nothing was saved. Drop the link
+   and run the bundled stack on its usual storage. On any other storage the person would look signed out.
+4. On `{ kind: "imported", prompt }`, the stack is saved. Show `prompt` and ask the person to confirm.
+5. If they confirm, create the runtime with the same `stack`. Remember that they did, because importing the stack again
+   gives the same prompt. If they decline, delete the stack's storage. Keep it if they had confirmed the stack before,
+   because it holds what they did there.
 
 A host on the `/web` or `/node` entry cannot import a stack yet, because neither exposes `importStack` or the raw
 callbacks it takes.
@@ -71,8 +71,8 @@ callbacks it takes.
 - `unsigned`: true when the link carries no key, so whoever serves the descriptor decides what it says.
 - `localUnencrypted`: true when the link or a URL in the descriptor does not use TLS, so someone on the same network can
   change what it serves.
-- `sharesBundledTld`: true when the stack has the same TLD as the bundled stack. Accounts derive from the seed and the
-  TLD, so both stacks then see the same accounts. It does not cover other stacks the host ships.
+- `sharesBundledTld`: true when the stack has the bundled stack's TLD. Accounts derive from the seed and the TLD, so the
+  person then has the same accounts on both. Other stacks the host ships are not compared.
 
 A refused import saves nothing. `importStack` rejects with a `StackImportError`, an `Error` whose `kind` says why:
 
