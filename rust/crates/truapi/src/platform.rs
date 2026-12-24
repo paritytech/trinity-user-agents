@@ -30,7 +30,6 @@ pub use bulletin_cid::{BulletinCid, BulletinCidError};
 pub use image_reference::{ImageFormat, ImageReference};
 pub use product_brand::ProductBrand;
 
-/// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
 pub mod mock;
 
