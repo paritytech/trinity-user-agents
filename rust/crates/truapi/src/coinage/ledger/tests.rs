@@ -7,6 +7,7 @@ use crate::{
 };
 
 const INSTALLATION: InstallationId = InstallationId([9; 32]);
+const PAGE_SIZE: u32 = 255;
 
 fn exponent(raw: u8) -> Exponent {
 	Exponent::new(raw).unwrap()
@@ -14,6 +15,12 @@ fn exponent(raw: u8) -> Exponent {
 
 fn block(number: u32) -> BlockRef {
 	BlockRef { number, hash: [number as u8; 32] }
+}
+
+/// A read that shows a coin of denomination `raw`.
+fn coin_read(raw: u8) -> Read {
+	let coin = CoinOnChain { exponent: exponent(raw), age: 1, locked_until: None };
+	Read::Coin { now: Some(coin), emptied_by: None }
 }
 
 fn balanced() -> PrivacyPolicy {
@@ -37,6 +44,20 @@ fn ledger() -> Db {
 
 fn view(db: &Db) -> Snapshot {
 	block_on(db.read(snapshot)).unwrap()
+}
+
+/// A fresh coin of denomination `raw` in the main purse.
+fn allocate_coin(db: &Db, raw: u8) -> Asset {
+	let allocated =
+		db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &[exponent(raw)]));
+	block_on(allocated).unwrap()[0]
+}
+
+/// Stores `read` as made at `at`, and returns the observation it leaves.
+fn report(db: &Db, at: BlockRef, subject: Subject, read: Read) -> Observation {
+	let facts = Facts { at, reads: vec![(subject, read)] };
+	block_on(db.write(move |tx| observe(tx, &facts, 100, PAGE_SIZE))).unwrap();
+	view(db).observation(&subject).cloned().unwrap()
 }
 
 #[test]
@@ -74,7 +95,8 @@ fn product_purses_count_up_and_skip_identifiers_already_known() {
 		asset: Asset::Coin { purse: PurseId(7), installation: InstallationId([1; 32]), index: 0 },
 		exponent: exponent(0),
 	};
-	block_on(db.write(move |tx| adopt(tx, &[found]))).unwrap();
+	block_on(db.write(move |tx| adopt(tx, block(1), &[(found, coin_read(0))], 0, PAGE_SIZE)))
+		.unwrap();
 	let third = block_on(db.write(|tx| create_purse(tx, "c".into(), Vec::new(), 12))).unwrap();
 	assert_eq!(third, PurseId(8));
 	let record = view(&db).purse(PurseId(1)).cloned().unwrap();
@@ -100,6 +122,29 @@ fn a_purse_state_only_moves_forward_and_resolves_to_an_open_purse() {
 	assert_eq!(snapshot.purse(a).map(|purse| purse.state), Some(PurseState::Closed { drained_into: b }));
 	assert_eq!(snapshot.resolve_purse(a), PurseId::MAIN);
 	assert_eq!(snapshot.resolve_purse(PurseId::MAIN), PurseId::MAIN);
+}
+
+/// A found asset counts at once, so the balance does not miss it until the
+/// next block. The scan reads an older block than observation does, so it must
+/// not replace what observation stored for an asset the ledger already holds.
+#[test]
+fn a_found_asset_is_stored_with_the_value_the_scan_read() {
+	let db = ledger();
+	let known = allocate_coin(&db, 2);
+	report(&db, block(20), Subject::Asset(known), coin_read(2));
+	let new = Asset::Coin { purse: PurseId::MAIN, installation: InstallationId([1; 32]), index: 4 };
+	let found = [
+		(AssetRecord { asset: known, exponent: exponent(3) }, coin_read(3)),
+		(AssetRecord { asset: new, exponent: exponent(5) }, coin_read(5)),
+	];
+	block_on(db.write(move |tx| adopt(tx, block(10), &found, 0, PAGE_SIZE))).unwrap();
+	let stored = view(&db);
+	let observed = |asset| stored.observation(&Subject::Asset(asset)).cloned().unwrap();
+	assert_eq!(observed(new).observed, Observed::At(block(10)));
+	assert_eq!(observed(new).value, Some(coin_read(5)));
+	assert_eq!(observed(known).observed, Observed::At(block(20)));
+	assert_eq!(observed(known).value, Some(coin_read(2)));
+	assert_eq!(stored.asset(&known).map(|record| record.exponent), Some(exponent(2)));
 }
 
 #[test]
@@ -188,7 +233,7 @@ fn earlier_installations_count_toward_the_main_purse() {
 	};
 	block_on(db.write(move |tx| {
 		add_installations(tx, &[earlier])?;
-		adopt(tx, &[found])
+		adopt(tx, block(1), &[(found, Read::Entry(None))], 0, PAGE_SIZE)
 	}))
 	.unwrap();
 	let current = block_on(db.write(|tx| allocate(tx, PurseId(3), AssetKind::Coin, &[exponent(0)])))

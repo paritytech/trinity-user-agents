@@ -13,7 +13,6 @@ use rusqlite::{Connection, OptionalExtension, Transaction, named_params, types::
 
 use super::{
 	Exponent, HeldBackSpend, PrivacyPolicy, PurseId, ReadyRule, RecycleAge,
-	handover::{HandOverProgress, Handover},
 	operation::{self, OpKey, OperationRecord},
 	registration::{self, Registrations},
 };
@@ -178,6 +177,13 @@ pub enum Read {
 	UnloadAllowance(u32),
 }
 
+impl Read {
+	/// Whether this is an entry whose key its ring's root includes.
+	fn shows_included_key(&self, page_size: u32) -> bool {
+		matches!(self, Self::Entry(Some(entry)) if entry.key_included(page_size))
+	}
+}
+
 /// The transaction that emptied an exported coin's account, as F1 found it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Emptied {
@@ -257,6 +263,41 @@ pub struct Observation {
 	pub included_at: Option<u64>,
 }
 
+impl Observation {
+	/// The observation of a subject the chain has not reported on.
+	fn unobserved() -> Self {
+		Self { observed: Observed::Never, value: None, included_at: None }
+	}
+
+	/// This observation after `read` was made at `block`.
+	fn with_read(self, read: &Read, block: BlockRef, now: u64, page_size: u32) -> Self {
+		if *read == Read::Failed {
+			return self.with_failed_read();
+		}
+		Self {
+			observed: Observed::At(block),
+			value: Some(read.clone()),
+			included_at: self.included_at.or(read.shows_included_key(page_size).then_some(now)),
+		}
+	}
+
+	/// This observation after a read failed: the stored value stays.
+	fn with_failed_read(self) -> Self {
+		let observed = match self.observed {
+			Observed::Never => Observed::Never,
+			Observed::At(block) | Observed::FailedSince(block) => Observed::FailedSince(block),
+		};
+		Self { observed, ..self }
+	}
+
+	fn is_newer_than(&self, block: BlockRef) -> bool {
+		match self.observed {
+			Observed::Never => false,
+			Observed::At(stored) | Observed::FailedSince(stored) => block.number < stored.number,
+		}
+	}
+}
+
 /// A disclosure mark's phase (invariant 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -297,7 +338,6 @@ pub enum LedgerError {
 const POLICY: &str = "policy";
 const OWN_OPERATIONS: &str = "own_operations";
 const MINTED_AT: &str = "minted_at";
-const HAND_OVER: &str = "hand_over";
 
 /// One committed state of the ledger, read in one read transaction. Every
 /// read here comes from that state, so no two reads fall on both sides of a
@@ -312,7 +352,6 @@ pub struct Snapshot {
 	installations: Vec<(InstallationId, ScanProgress)>,
 	current_installation: Option<InstallationId>,
 	minted_at: Option<u64>,
-	handed_over: Option<Vec<InstallationId>>,
 	operations: BTreeMap<OpKey, OperationRecord>,
 	registrations: Registrations,
 }
@@ -413,14 +452,6 @@ impl Snapshot {
 		})
 	}
 
-	/// How far the scan of a wallet a shipped app handed over has come.
-	pub fn hand_over_progress(&self) -> HandOverProgress {
-		let Some(handed_over) = &self.handed_over else { return HandOverProgress::None };
-		let scanned =
-			|id: &InstallationId| self.installations.iter().any(|(known, progress)| known == id && progress.first_scan_done);
-		if handed_over.iter().all(scanned) { HandOverProgress::Done } else { HandOverProgress::Scanning }
-	}
-
 	/// Every installation known, in the order learned, with its scan
 	/// progress.
 	pub fn installations(&self) -> &[(InstallationId, ScanProgress)] {
@@ -491,8 +522,6 @@ fn load(read: &Connection) -> Result<Snapshot, DbError> {
 		)
 		.optional()?;
 	let minted_at = minted_at.map(|bytes| decode_bytes::<u64>(&bytes, 0)).transpose()?;
-	let handed_over = hand_over::<Handover>(read)?
-		.map(|handed| handed.installations.iter().map(|installation| installation.id).collect());
 	let operations = operation::all(read)?.into_iter().map(|record| (record.key.clone(), record)).collect();
 	let registrations = registration::load(read)?;
 	Ok(Snapshot {
@@ -504,7 +533,6 @@ fn load(read: &Connection) -> Result<Snapshot, DbError> {
 		installations: installations.into_iter().map(|(id, progress, _)| (id, progress)).collect(),
 		current_installation,
 		minted_at,
-		handed_over,
 		operations,
 		registrations,
 	})
@@ -612,14 +640,24 @@ pub fn allocate(
 	Ok(allocated)
 }
 
-/// Records assets a reconstruction found under their own installations,
-/// without advancing any counter.
-pub fn adopt(tx: &Transaction<'_>, found: &[AssetRecord]) -> Result<(), DbError> {
-	for record in found {
-		tx.execute(
-			"INSERT OR IGNORE INTO coinage_asset (asset, record) VALUES (:asset, :record)",
-			named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
-		)?;
+/// Records assets a scan or an import found, under their own installations and
+/// with the value it read for each at `block`, so that they count before the
+/// next block is observed.
+///
+/// An asset the ledger already holds keeps what is stored for it. No counter
+/// advances.
+pub fn adopt(
+	tx: &Transaction<'_>,
+	block: BlockRef,
+	found: &[(AssetRecord, Read)],
+	now: u64,
+	page_size: u32,
+) -> Result<(), DbError> {
+	for (record, read) in found {
+		if insert_if_unknown(tx, record)? {
+			let observation = Observation::unobserved().with_read(read, block, now, page_size);
+			write_observation(tx, &Subject::Asset(record.asset), &observation)?;
+		}
 	}
 	Ok(())
 }
@@ -632,36 +670,12 @@ pub fn adopt(tx: &Transaction<'_>, found: &[AssetRecord]) -> Result<(), DbError>
 pub fn observe(tx: &Transaction<'_>, facts: &Facts, now: u64, page_size: u32) -> Result<(), DbError> {
 	for (subject, read) in &facts.reads {
 		let stored = read_observation(tx, subject)?;
-		let stored_block = match stored.observed {
-			Observed::Never => None,
-			Observed::At(block) | Observed::FailedSince(block) => Some(block),
-		};
-		let stale = stored_block.is_some_and(|block| facts.at.number < block.number);
-		let observation = if *read == Read::Failed || stale {
-			Observation {
-				observed: stored_block.map_or(Observed::Never, Observed::FailedSince),
-				..stored
-			}
+		let observation = if stored.is_newer_than(facts.at) {
+			stored.with_failed_read()
 		} else {
-			let included_now = matches!(read, Read::Entry(Some(entry)) if entry.key_included(page_size));
-			Observation {
-				observed: Observed::At(facts.at),
-				value: Some(read.clone()),
-				included_at: stored.included_at.or(included_now.then_some(now)),
-			}
+			stored.with_read(read, facts.at, now, page_size)
 		};
-		tx.execute(
-			"INSERT INTO coinage_observation (subject, observed, value, included_at)
-			 VALUES (:subject, :observed, :value, :included_at)
-			 ON CONFLICT (subject) DO UPDATE SET
-			 observed = excluded.observed, value = excluded.value, included_at = excluded.included_at",
-			named_params! {
-				":subject": subject.encode(),
-				":observed": observation.observed.encode(),
-				":value": observation.value.as_ref().map(Encode::encode),
-				":included_at": observation.included_at.map(|at| at as i64),
-			},
-		)?;
+		write_observation(tx, subject, &observation)?;
 	}
 	Ok(())
 }
@@ -790,23 +804,6 @@ pub fn mint_installation(
 		}
 	}
 	Ok(Ok(()))
-}
-
-/// Stores the record of a wallet handed over from a shipped app, encoded by
-/// its owner (B2 `record_hand_over`).
-pub fn write_hand_over(tx: &Transaction<'_>, record: &[u8]) -> Result<(), DbError> {
-	write_setting(tx, HAND_OVER, record)
-}
-
-/// The stored hand-over record, decoded; none when no hand-over was
-/// recorded.
-pub fn hand_over<T: Decode>(conn: &Connection) -> Result<Option<T>, DbError> {
-	let stored: Option<Vec<u8>> = conn
-		.query_row("SELECT value FROM coinage_setting WHERE name = :name", named_params! { ":name": HAND_OVER }, |row| {
-			row.get(0)
-		})
-		.optional()?;
-	Ok(stored.map(|bytes| decode_bytes(&bytes, 0)).transpose()?)
 }
 
 /// Records earlier installations a reconstruction learned. A known
@@ -1015,6 +1012,16 @@ fn write_asset(tx: &Transaction<'_>, record: &AssetRecord) -> Result<(), DbError
 	Ok(())
 }
 
+/// Records `record` if the ledger does not hold its asset yet, and returns
+/// whether it recorded it.
+fn insert_if_unknown(tx: &Transaction<'_>, record: &AssetRecord) -> Result<bool, DbError> {
+	let inserted = tx.execute(
+		"INSERT OR IGNORE INTO coinage_asset (asset, record) VALUES (:asset, :record)",
+		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
+	)?;
+	Ok(inserted > 0)
+}
+
 /// The asset's disclosure mark, as committed now.
 pub fn mark(conn: &Connection, asset: &Asset) -> Result<Option<Mark>, DbError> {
 	let committed: Option<bool> = conn
@@ -1035,7 +1042,27 @@ fn read_observation(conn: &Connection, subject: &Subject) -> Result<Observation,
 			|row| observation_columns(row, 0),
 		)
 		.optional()?;
-	Ok(stored.unwrap_or(Observation { observed: Observed::Never, value: None, included_at: None }))
+	Ok(stored.unwrap_or_else(Observation::unobserved))
+}
+
+fn write_observation(
+	tx: &Transaction<'_>,
+	subject: &Subject,
+	observation: &Observation,
+) -> Result<(), DbError> {
+	tx.execute(
+		"INSERT INTO coinage_observation (subject, observed, value, included_at)
+		 VALUES (:subject, :observed, :value, :included_at)
+		 ON CONFLICT (subject) DO UPDATE SET
+		 observed = excluded.observed, value = excluded.value, included_at = excluded.included_at",
+		named_params! {
+			":subject": subject.encode(),
+			":observed": observation.observed.encode(),
+			":value": observation.value.as_ref().map(Encode::encode),
+			":included_at": observation.included_at.map(|at| at as i64),
+		},
+	)?;
+	Ok(())
 }
 
 /// The observation in the columns `observed, value, included_at` of `row`,
