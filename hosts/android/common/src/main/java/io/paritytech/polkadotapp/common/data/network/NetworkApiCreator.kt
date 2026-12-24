@@ -27,7 +27,7 @@ internal class RealNetworkApiCreator(
 
     override fun createRetrofit(baseUrl: String?, customOkHttpClient: OkHttpClient?): Retrofit {
         // When no explicit baseUrl is given the call targets the identity backend; its real host is
-        // resolved per-request from remote config by IdentityBackendUrlInterceptor.
+        // resolved per-request from the Trinity stack by OverrideBaseUrlInterceptor.
         return Retrofit.Builder()
             .client(customOkHttpClient ?: okHttpClient)
             .baseUrl(baseUrl ?: IDENTITY_BACKEND_SENTINEL_URL)

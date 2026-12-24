@@ -11,7 +11,10 @@ dependencies {
     api(project(":tools:ipfs:api"))
 
     implementation(project(":common"))
-    implementation(project(":tools:remoteconfig:api"))
+    implementation(project(":bindings:truapi-host"))
 
     implementation(libs.bundles.squareup.okhttp3)
+
+    testImplementation(project(":test-shared"))
+    testImplementation(libs.mockk)
 }

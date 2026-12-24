@@ -91,8 +91,8 @@ If a new feature crosses any of these, name the alignment in the architect plan.
 | Submission policy (build / rebuild a coinage transaction) + its params codec | `feature/coinage/impl/.../domain/transaction/submission/` |
 | Extrinsic construction shared by policies | `feature/coinage/impl/.../domain/planner/strategies/builders/` |
 | DB changes (CoinLocal, VoucherLocal) | follow `code/database-and-scale.md` |
-| Instance id config | `CoinageInstanceIdProvider` (remote config `coinage_instance_id`) |
+| Instance id config | `CoinageInstanceIdProvider` (the Trinity stack's Coinage instance, through `StackServicesProvider`) |
 | Installation subtree / previous installations | `feature/coinage/impl/.../data/installation/` (`CoinageInstallationRepository`, Room `coinage_installations`) |
-| AccountDataStore contract access | `feature/coinage/impl/.../data/dataStore/` (remote config `account_data_store_config`) |
+| AccountDataStore contract access | `feature/coinage/impl/.../data/dataStore/` (the Trinity stack's AccountDataStore contract, through `StackServicesProvider`) |
 | Installation registration (engine domain, oracle, registrar) | `feature/coinage/impl/.../domain/installation/` |
 | Instance asset unit | `CoinageInstanceUpdater` syncs `Coinage.Instances` into the storage cache; `CoinageInstanceRepository` reads it from the local source |

@@ -23,7 +23,7 @@ internal class RealIpfsContentLookup @Inject constructor(
 
     override suspend fun getIpfsLinkFor(cid: String): Result<String> {
         return gatewayUrlProvider.getGatewayUrl()
-            .map { gatewayUrl -> "$gatewayUrl/$cid" }
+            .map { gatewayUrl -> "$gatewayUrl$cid" }
     }
 
     override suspend fun lookupRawHash(hash: ByteArray): Result<ByteArray> {
