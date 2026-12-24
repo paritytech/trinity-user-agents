@@ -3,39 +3,41 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy,
-		ledger::{BlockRef, Facts, mint_installation, observe, snapshot},
-		operation::OpKey,
+		Exponent, PrivacyPolicy, PurseId,
+		ledger::{AssetKind, allocate, observe, snapshot},
+		operation::{OpKey, Retry},
+		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, Rows},
-		testing::{chain_params, observe_allowance, register_rows, set_status, unbuilt_engine},
+		testing::{
+			chain_params, facts_at_block_one, observe_allowance, register_records,
+			register_with_status, set_status,
+			started_store, unbuilt_engine,
+		},
 	},
-	installation::InstallationId,
-	store::{Db, open_memory_core_db},
+	runtime::personhood::PersonhoodCollection,
+	store::Db,
 };
 
 /// A time in period 3 of the fixture's one-day periods.
 const NOW: u64 = 3 * 86_400 + 100;
 
 fn ledger() -> Db {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, InstallationId([9; 32]), &PrivacyPolicy::fastest(), None, 0)?.unwrap();
-		observe_allowance(tx, 20)?;
-		Ok(())
-	}))
-	.unwrap();
+	let db = started_store(PrivacyPolicy::fastest());
+	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
 	db
 }
 
 fn token(slot: u32) -> TokenId {
-	TokenId { period: 3, slot }
+	TokenId { collection: PersonhoodCollection::People, period: 3, slot }
 }
 
 fn present(db: &Db, id: u8, slot: u32) -> crate::durable::DurableTxId {
 	let engine = unbuilt_engine(db.clone());
 	let operation = OpKey { scope: b"p".to_vec(), id: [id; 32] };
-	let rows = Rows { tokens: vec![token(slot)], ..Rows::default() };
-	register_rows(&engine, &operation, Admission::Ordinary, vec![rows]).unwrap()[0]
+	let picked = UnloadToken::Picked(token(slot));
+	let unload = RecordParams { call: Call::UnloadToCoins, retry: Retry::Never, token: picked };
+	let records = vec![(Rows::default(), unload.to_params())];
+	register_records(&engine, &operation, Admission::Ordinary, records).unwrap()[0]
 }
 
 fn view(db: &Db) -> Snapshot {
@@ -51,7 +53,7 @@ fn a_token_state_follows_the_records_that_present_it() {
 		set_status(&db, record, status, failure);
 		token_state(token(0), &view(&db))
 	};
-	assert_eq!(state("PENDING_SUBMISSION", None), TokenState::Unknown);
+	assert_eq!(state("PENDING_SUBMISSION", None), TokenState::NotApplied);
 	assert_eq!(state("PENDING", None), TokenState::Unknown);
 	assert_eq!(state("FAILURE", Some("EXPIRED")), TokenState::NotApplied);
 	assert_eq!(state("FAILURE", Some("REJECTED")), TokenState::NotApplied);
@@ -63,28 +65,64 @@ fn a_token_state_follows_the_records_that_present_it() {
 #[test]
 fn a_token_the_chain_shows_consumed_is_applied() {
 	let db = ledger();
-	let facts = Facts {
-		at: BlockRef { number: 1, hash: [1; 32] },
-		reads: vec![(Subject::Token(token(2)), Read::Token { consumed: true })],
-	};
-	block_on(db.write(move |tx| observe(tx, &facts, NOW, 255))).unwrap();
+	observe_token(&db, token(2), true);
 	assert_eq!(token_state(token(2), &view(&db)), TokenState::Applied);
 }
 
+fn free_for_new_send(db: &Db) -> u32 {
+	free_for_new(NOW, &view(db), &chain_params())
+}
+
+/// The first send was accepted because a token was free for it. Until its
+/// unload is built, no record names that token, so only the count protects it
+/// from a second send.
 #[test]
-fn resolution_takes_free_slots_lowest_first_and_refuses_a_short_plan() {
+fn a_waiting_unload_holds_a_token() {
 	let db = ledger();
-	let held = present(&db, 1, 0);
-	let applied = present(&db, 2, 2);
-	set_status(&db, applied, "FINALIZED_SUCCESS", None);
+	let outputs = [Exponent::new(4).unwrap()];
+	let voucher =
+		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &outputs)))
+			.unwrap()[0];
+	let unload = Rows { inputs: vec![voucher], ..Rows::default() };
+	assert_eq!(free_for_new_send(&db), 20);
+
+	let record = register_with_status(&db, 1, unload, "PENDING_SUBMISSION", None);
+	assert_eq!(free_for_new_send(&db), 19);
+
+	set_status(&db, record, "FAILURE", Some("ABANDONED"));
+	assert_eq!(free_for_new_send(&db), 20);
+}
+
+/// Each collection has its own tokens. When the new collection's token of the
+/// same slot reads as unused, that says nothing about the old one, and an
+/// unload that presented the old one again would be refused on chain.
+#[test]
+fn a_token_stays_used_after_the_upgrade_to_people() {
+	let db = ledger();
+	let as_lite_person = TokenId { collection: PersonhoodCollection::LitePeople, ..token(0) };
+	observe_token(&db, as_lite_person, true);
+	observe_token(&db, token(0), false);
+	assert_eq!(token_state(as_lite_person, &view(&db)), TokenState::Applied);
+	assert_eq!(token_state(token(0), &view(&db)), TokenState::NotApplied);
+	assert_eq!(free_for_new_send(&db), 20);
+}
+
+fn observe_token(db: &Db, token: TokenId, consumed: bool) {
+	let facts = facts_at_block_one(vec![(Subject::Token(token), Read::Token { consumed })]);
+	block_on(db.write(move |tx| observe(tx, &facts, NOW, 255))).unwrap();
+}
+
+#[test]
+fn the_supply_counts_the_slots_no_attempt_took() {
+	let db = ledger();
+	let submitted = present(&db, 1, 0);
+	set_status(&db, submitted, "PENDING", None);
+	let used = present(&db, 2, 2);
+	set_status(&db, used, "FINALIZED_SUCCESS", None);
 	let supply = supply(NOW, &view(&db), &chain_params());
-	assert_eq!((supply.period, supply.allowance, supply.reserve), (3, Some(20), 4));
-	assert_eq!(resolve(3, &supply), Some(vec![token(1), token(3), token(4)]));
-	assert_eq!(resolve(0, &supply), Some(Vec::new()));
-	assert_eq!(resolve(19, &supply), None, "only 18 of 20 slots are free");
-	set_status(&db, held, "FAILURE", Some("REJECTED"));
-	let freed = super::supply(NOW, &view(&db), &chain_params());
-	assert_eq!(resolve(1, &freed), Some(vec![token(0)]));
+	assert_eq!(supply.period, 3);
+	assert_eq!(supply.reserve, 4);
+	assert_eq!(supply.free_count(), 18);
 }
 
 #[test]
@@ -106,12 +144,9 @@ fn the_supply_runs_low_at_the_reserve() {
 /// so recycling is not held back for it.
 #[test]
 fn an_allowance_not_yet_read_gives_no_token_and_is_not_running_low() {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, InstallationId([9; 32]), &PrivacyPolicy::fastest(), None, 0)?.unwrap();
-		Ok(())
-	}))
-	.unwrap();
+	let db = started_store(PrivacyPolicy::fastest());
 	let unknown = supply(NOW, &view(&db), &chain_params());
-	assert_eq!((unknown.allowance, resolve(1, &unknown), running_low(&unknown)), (None, None, false));
+	assert_eq!(unknown.allowance, None);
+	assert_eq!(free_for_new_send(&db), 0);
+	assert!(!running_low(&unknown));
 }

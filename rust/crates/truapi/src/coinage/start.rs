@@ -1,6 +1,6 @@
 //! E3 · Operation start: an operation from request to registration.
 //!
-//! Selection, token resolution and planning run in the plan callback, inside
+//! Selection, the token count and planning run in the plan callback, inside
 //! the registration's store transaction, so selection reads exactly the
 //! state the registration commits against (invariant 1). The registration
 //! callback then writes C1's rows with the records' identities. Nothing is
@@ -8,52 +8,26 @@
 
 use std::sync::{Arc, Mutex};
 
-use parity_scale_codec::{Decode, Encode};
 use rusqlite::Transaction;
 
 use super::{
 	Asset, ChainParams, CoinSecret, Exponent, HeldBackSpend, Initiator,
-	ledger::{self, TokenId},
+	ledger,
 	namespace::coin_key,
 	operation::{self, Begun, OpKey, OpKind, Retry},
-	planning::{Call, Destination, Plan, PlanInput, Planned, account_of, plan, tokens_needed},
+	planning::{Destination, Plan, PlanInput, Planned, account_of, plan, tokens_needed},
 	policy::effective,
+	record_params::RecordParams,
 	registration::{Admission, RegisterError, Rows, coinage_domain, register, registry_domain},
 	selection::{Forms, SelectError, SelectRequest, Want, select},
-	tokens::{resolve, supply},
+	tokens::free_for_new,
 };
 use crate::{
 	durable::{
-		DeferredSubmission, DurableRequest, DurableTxEngine, DurableTxId, PolicyParams, RegistrationError,
+		DeferredSubmission, DurableRequest, DurableTxEngine, DurableTxId, RegistrationError,
 	},
 	store::DbError,
 };
-
-/// The version of the policy-parameter layout this release writes.
-pub const PARAMS_VERSION: u8 = 1;
-
-/// A record's policy parameters: its call and its retry policy, after the
-/// layout's version byte.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct RecordParams {
-	/// The call the record makes.
-	pub call: Call,
-	/// When a failed attempt is built again.
-	pub retry: Retry,
-}
-
-impl RecordParams {
-	/// The SCALE encoding, after the version byte.
-	pub fn to_params(self) -> PolicyParams {
-		PolicyParams((PARAMS_VERSION, self).encode())
-	}
-
-	/// The parameters `params` holds, or none when they do not decode.
-	pub fn from_params(params: &PolicyParams) -> Option<Self> {
-		let (version, decoded) = <(u8, Self)>::decode(&mut params.0.as_slice()).ok()?;
-		(version == PARAMS_VERSION).then_some(decoded)
-	}
-}
 
 /// What to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,9 +184,9 @@ async fn launch(
 				Err(_) => return Err(Refusal::KeyReused),
 			}
 		}
-		let ready = prepare(tx, &plan_request, now, &plan_params)?;
+		let ready = prepare(tx, &begun_key, &plan_request, now, &plan_params)?;
 		let submission = |planned: &Planned| {
-			DeferredSubmission::independent(RecordParams { call: planned.call, retry }.to_params())
+			DeferredSubmission::independent(RecordParams::unbuilt(planned.call, retry).to_params())
 		};
 		let records = ready.plan.transactions.iter().map(submission).collect();
 		*planned_into.lock().expect("the plan cell is not poisoned") = Some(ready);
@@ -257,7 +231,7 @@ pub fn needs_confirmation(view: &ledger::Snapshot, request: &Request, now: u64, 
 	if policy.held_back_for(*initiator) != HeldBackSpend::AfterConfirmation {
 		return false;
 	}
-	let base = select_request(*from, *amount, *initiator);
+	let base = select_request(*from, *amount, Some(*initiator));
 	let without = select(view, base, now, params);
 	let with = select(view, SelectRequest { held_back: true, ..base }, now, params);
 	matches!(without, Err(SelectError::InsufficientFunds { .. })) && with.is_ok()
@@ -302,10 +276,11 @@ impl From<Refusal> for StartError {
 	}
 }
 
-/// Step 1: select, resolve tokens, plan, allocate the outputs, keep an
+/// Step 1: select, count the tokens, plan, allocate the outputs, keep an
 /// import's secrets and mark an export's coins.
 fn prepare(
 	tx: &Transaction<'_>,
+	operation: &OpKey,
 	request: &Request,
 	now: u64,
 	params: &ChainParams,
@@ -314,8 +289,7 @@ fn prepare(
 	let input = match request {
 		Request::Given(input) => input.clone(),
 		Request::Select { from, amount, to, initiator, confirmed } => {
-			let base = select_request(*from, *amount, initiator.unwrap_or(Initiator::User));
-			let base = SelectRequest { entries_first: *initiator == Some(Initiator::Product), ..base };
+			let base = select_request(*from, *amount, *initiator);
 			let selection = match select(&view, base, now, params) {
 				Err(SelectError::InsufficientFunds { .. }) if held_back_allowed(&view, *initiator, *confirmed, params) => {
 					select(&view, SelectRequest { held_back: true, ..base }, now, params)?
@@ -325,9 +299,10 @@ fn prepare(
 			PlanInput::Spend { selection, to: *to }
 		},
 	};
-	let needed = tokens_needed(&input, &view, params);
-	let tokens: Vec<TokenId> = resolve(needed, &supply(now, &view, params)).ok_or(Refusal::NoUnloadToken)?;
-	let plan = plan(&input, &tokens, &view, params);
+	if tokens_needed(&input, &view, params) > free_for_new(now, &view, params) {
+		return Err(Refusal::NoUnloadToken);
+	}
+	let plan = plan(&input, &view, params);
 	if plan.transactions.is_empty() && plan.handed_out.is_empty() {
 		return Err(Refusal::Nothing);
 	}
@@ -340,13 +315,12 @@ fn prepare(
 			let delivered = planned.outputs.iter().zip(&outputs).filter(|(output, _)| output.delivered);
 			exported.extend(delivered.map(|(output, asset)| (*asset, output.exponent)));
 		}
-		let tokens = planned.token.into_iter().collect();
-		rows.push(Rows { inputs: planned.inputs.clone(), outputs, tokens });
+		rows.push(Rows { inputs: planned.inputs.clone(), outputs });
 	}
 	if let PlanInput::Import { coins, .. } = &input {
 		let secrets: Vec<([u8; 32], CoinSecret)> =
 			coins.iter().filter_map(|secret| Some((account_of(secret)?, secret.clone()))).collect();
-		ledger::keep_secrets(tx, &secrets)?;
+		ledger::keep_secrets(tx, operation, &secrets)?;
 	}
 	if !exported.is_empty() {
 		let coins: Vec<Asset> = exported.iter().map(|(coin, _)| *coin).collect();
@@ -360,12 +334,12 @@ fn prepare(
 	Ok(Prepared { plan, rows, admission, exported })
 }
 
-fn select_request(from: super::PurseId, amount: u64, initiator: Initiator) -> SelectRequest {
+fn select_request(from: super::PurseId, amount: u64, initiator: Option<Initiator>) -> SelectRequest {
 	SelectRequest {
 		purse: from,
 		want: Want::Amount(amount),
 		forms: Forms::Any,
-		entries_first: initiator == Initiator::Product,
+		initiator,
 		held_back: false,
 	}
 }

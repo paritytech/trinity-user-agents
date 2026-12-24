@@ -1,0 +1,123 @@
+//! The marks on assets whose secret an export handed out or reserved (B2
+//! invariant 2).
+
+use std::collections::HashMap;
+
+use parity_scale_codec::Encode;
+use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
+
+use super::{
+	Asset,
+	queries::{decode, rows},
+};
+use crate::{coinage::registration, store::DbError};
+
+/// A disclosure mark's phase (invariant 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+	/// Written when an export reserved the asset; deleted at start.
+	Uncommitted,
+	/// Written once the secret is durable; never deleted.
+	Committed,
+}
+
+impl Mark {
+	/// The phase that the stored `committed` flag stands for.
+	fn from_committed(committed: bool) -> Self {
+		if committed { Self::Committed } else { Self::Uncommitted }
+	}
+}
+
+/// What is stored for an asset whose secret an export handed out or reserved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disclosure {
+	/// The mark's phase.
+	pub mark: Mark,
+	/// When the payee's claim of the coin became final, in Unix seconds.
+	pub claimed_at: Option<u64>,
+}
+
+/// Every stored disclosure mark, by asset.
+pub fn all_disclosures(conn: &Connection) -> Result<HashMap<Asset, Disclosure>, DbError> {
+	let stored = rows(conn, "SELECT asset, committed, claimed_at FROM coinage_mark", |row| {
+		let claimed_at = row.get::<_, Option<i64>>(2)?.map(|at| at as u64);
+		Ok((
+			decode::<Asset>(row, 0)?,
+			Disclosure { mark: Mark::from_committed(row.get(1)?), claimed_at },
+		))
+	})?;
+	Ok(stored.into_iter().collect())
+}
+
+/// Writes uncommitted disclosure marks, or returns the first asset that is
+/// already marked or held as an input (C1); nothing is written then. For a
+/// coin an export hands out as it is, which no registration holds, this is
+/// what keeps another operation from selecting it (invariant 2).
+pub fn mark_disclosed(
+	tx: &Transaction<'_>,
+	assets: &[Asset],
+) -> Result<Result<(), Asset>, DbError> {
+	for asset in assets {
+		if mark(tx, asset)?.is_some() || registration::held(tx, asset)? {
+			return Ok(Err(*asset));
+		}
+	}
+	for asset in assets {
+		tx.execute(
+			"INSERT INTO coinage_mark (asset, committed) VALUES (:asset, 0)",
+			named_params! { ":asset": asset.encode() },
+		)?;
+	}
+	Ok(Ok(()))
+}
+
+/// Makes disclosure marks committed.
+pub fn commit_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
+	for asset in assets {
+		tx.execute(
+			"UPDATE coinage_mark SET committed = 1 WHERE asset = :asset",
+			named_params! { ":asset": asset.encode() },
+		)?;
+	}
+	Ok(())
+}
+
+/// Deletes uncommitted disclosure marks; committed ones stay.
+pub fn release_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
+	for asset in assets {
+		tx.execute(
+			"DELETE FROM coinage_mark WHERE asset = :asset AND committed = 0",
+			named_params! { ":asset": asset.encode() },
+		)?;
+	}
+	Ok(())
+}
+
+/// Records that the claim of each of `coins`, which were handed out, became
+/// final at `now`. The time of a claim that is final already stays.
+pub fn record_final_claims(tx: &Transaction<'_>, coins: &[Asset], now: u64) -> Result<(), DbError> {
+	for coin in coins {
+		tx.execute(
+			"UPDATE coinage_mark SET claimed_at = :now WHERE asset = :asset AND claimed_at IS NULL",
+			named_params! { ":asset": coin.encode(), ":now": now as i64 },
+		)?;
+	}
+	Ok(())
+}
+
+/// Every asset with an uncommitted disclosure mark.
+pub fn uncommitted(conn: &Connection) -> Result<Vec<Asset>, DbError> {
+	rows(conn, "SELECT asset FROM coinage_mark WHERE committed = 0", |row| decode::<Asset>(row, 0))
+}
+
+/// The asset's disclosure mark, as committed now.
+pub fn mark(conn: &Connection, asset: &Asset) -> Result<Option<Mark>, DbError> {
+	let committed: Option<bool> = conn
+		.query_row(
+			"SELECT committed FROM coinage_mark WHERE asset = :asset",
+			named_params! { ":asset": asset.encode() },
+			|row| row.get(0),
+		)
+		.optional()?;
+	Ok(committed.map(Mark::from_committed))
+}

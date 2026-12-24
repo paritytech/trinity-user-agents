@@ -3,16 +3,13 @@
 //!
 //! Every holding is in exactly one bucket. *Held back* is value the user
 //! could have now by choosing a different policy; *arriving* is value no
-//! choice makes available sooner. An entry is *spendable* only while this
-//! period's free tokens can unload it, at one token per unload transaction.
-
-use std::collections::BTreeMap;
+//! choice makes available sooner. The free unload tokens play no part here: an
+//! operation that finds too few of them is refused when it starts (D1).
 
 use super::{
 	Asset, ChainParams, Exponent, PurseId, Snapshot,
 	classification::{Selectability, classify},
-	ledger::{EntryOnChain, Read, Subject},
-	tokens::supply,
+	ledger::AssetRecord,
 };
 
 /// A purse's holdings, partitioned.
@@ -28,52 +25,18 @@ pub struct Balance {
 }
 
 /// The balance of `purse` at `now`.
-///
-/// The period's free tokens go to unload groups in one fixed order: the main
-/// purse first, then purses by identifier; within a purse, the groups of
-/// larger value first. A group is one ring at one revision, at most the
-/// per-unload cap of entries, and needs one token.
 pub fn balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Balance {
-	let mut tokens = supply(now, view, params).free().count();
-	let mut order: Vec<PurseId> = view.purses().map(|record| record.id).filter(|id| *id != PurseId::MAIN).collect();
-	order.sort();
-	order.insert(0, PurseId::MAIN);
-	for current in order {
-		let (balance, used) = purse_balance(view, current, now, params, tokens);
-		if current == purse {
-			return balance;
-		}
-		tokens -= used;
-	}
-	purse_balance(view, purse, now, params, tokens).0
-}
-
-/// The balance of one purse given `tokens` free tokens, and how many it uses.
-fn purse_balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams, tokens: usize) -> (Balance, usize) {
 	let mut balance = Balance::default();
-	let mut groups: BTreeMap<(Exponent, u32, u32), Vec<u64>> = BTreeMap::new();
 	for record in view.assets(purse) {
 		let value = record.exponent.value();
 		match classify(&record.asset, view, now, params).selectability {
-			Selectability::Never => {},
+			Selectability::Now => balance.spendable += value,
 			Selectability::HeldBack(_) => balance.held_back += value,
 			Selectability::Arriving(_) => balance.arriving += value,
-			Selectability::Now => match (record.asset, ring_of(view, &record.asset)) {
-				(Asset::Entry { .. }, Some((ring, revision))) => {
-					groups.entry((record.exponent, ring, revision)).or_default().push(value)
-				},
-				_ => balance.spendable += value,
-			},
+			Selectability::Never => {},
 		}
 	}
-	let cap = params.max_unload_entries().max(1) as usize;
-	let mut chunks: Vec<u64> =
-		groups.values().flat_map(|values| values.chunks(cap).map(|chunk| chunk.iter().sum())).collect();
-	chunks.sort_by(|a, b| b.cmp(a));
-	let used = chunks.len().min(tokens);
-	balance.spendable += chunks[..used].iter().sum::<u64>();
-	balance.arriving += chunks[used..].iter().sum::<u64>();
-	(balance, used)
+	balance
 }
 
 /// A purse's balance and the rows behind it, from one snapshot, so a screen
@@ -104,8 +67,9 @@ pub struct Holding {
 	/// of a batch, with an age of one.
 	pub batch_unloaded: bool,
 	/// How much of a ring's anonymity the row hides in, in percent: for an
-	/// entry, its ring's; for a coin this layer unloaded, the ring it left.
-	/// None when that ring, or its unloaded count, is unknown.
+	/// entry, its ring's; for a coin, the ring of the unload of this layer that
+	/// it comes from, also through splits, transfers and reclaims. None when
+	/// that ring, or its unloaded count, is unknown.
 	pub fungibility: Option<u8>,
 }
 
@@ -115,42 +79,49 @@ pub fn holdings(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams)
 		.assets(purse)
 		.filter_map(|record| {
 			let selectability = classify(&record.asset, view, now, params).selectability;
-			if selectability == Selectability::Never {
-				return None;
-			}
-			let observed = view.observation(&Subject::Asset(record.asset)).and_then(|observation| observation.value.as_ref());
-			let age = match observed {
-				Some(Read::Coin { now: Some(coin), .. }) => Some(coin.age),
-				_ => None,
-			};
-			let source = unloaded_from(view, &record.asset);
-			let ring = match (record.asset, observed) {
-				(Asset::Entry { .. }, Some(Read::Entry(Some(entry)))) => Some(*entry),
-				(Asset::Coin { .. }, _) => source,
-				_ => None,
-			};
-			Some(Holding {
-				asset: record.asset,
-				exponent: record.exponent,
-				ready: selectability == Selectability::Now,
-				age,
-				batch_unloaded: source.is_some() && age == Some(1),
-				fungibility: ring.and_then(|ring| Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))),
-			})
+			(selectability != Selectability::Never)
+				.then(|| holding(record, selectability == Selectability::Now, view, params))
 		})
 		.collect();
 	Holdings { balance: balance(view, purse, now, params), rows }
 }
 
-/// The ring a coin left, as its unload's first input entry was last
-/// observed in it, when the coin's creator is an unload.
-fn unloaded_from(view: &Snapshot, coin: &Asset) -> Option<EntryOnChain> {
-	let creator = view.registrations().creator(coin)?;
-	let entry = creator.rows.inputs.iter().find(|input| matches!(input, Asset::Entry { .. }))?;
-	match view.observation(&Subject::Asset(*entry))?.value.as_ref()? {
-		Read::Entry(Some(entry)) => Some(*entry),
-		_ => None,
+fn holding(record: &AssetRecord, ready: bool, view: &Snapshot, params: &ChainParams) -> Holding {
+	let AssetRecord { asset, exponent } = *record;
+	let age = view.coin_on_chain(&asset).map(|coin| coin.age);
+	let quality_ring = find_source_entry(view, &asset).and_then(|entry| view.entry_in_ring(&entry));
+	Holding {
+		asset,
+		exponent,
+		ready,
+		age,
+		batch_unloaded: is_created_by_unload(view, &asset) && age == Some(1),
+		fungibility: quality_ring.and_then(|ring| {
+			Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))
+		}),
 	}
+}
+
+/// The entry whose ring gives `asset` its quality: an entry itself, or for a
+/// coin the first input of the unload it comes from.
+///
+/// The way back goes through splits, transfers and reclaims, so the change of a
+/// payment keeps the quality of the coin that paid. None for a coin that comes
+/// from no unload of this layer.
+fn find_source_entry(view: &Snapshot, asset: &Asset) -> Option<Asset> {
+	let mut sources =
+		core::iter::successors(Some(*asset), |asset| first_input_of_creator(view, asset));
+	sources.find(Asset::is_entry)
+}
+
+/// The first input of the transaction that creates `asset`.
+fn first_input_of_creator(view: &Snapshot, asset: &Asset) -> Option<Asset> {
+	view.registrations().creator(asset)?.rows.inputs.first().copied()
+}
+
+/// Whether `asset` is a coin that an unload of this layer creates.
+fn is_created_by_unload(view: &Snapshot, asset: &Asset) -> bool {
+	!asset.is_entry() && first_input_of_creator(view, asset).is_some_and(|input| input.is_entry())
 }
 
 /// `round(100 · (I² − U²) / (I · L))`, as both shipped wallets compute it,
@@ -164,14 +135,6 @@ fn fungibility(capacity: u32, included: u32, unloaded: u32) -> u8 {
 	let denominator = included * capacity;
 	let rounded = (2 * numerator + denominator) / (2 * denominator);
 	u8::try_from(rounded.min(100)).unwrap_or(100)
-}
-
-/// The ring and revision an entry was last observed in.
-fn ring_of(view: &Snapshot, asset: &Asset) -> Option<(u32, u32)> {
-	match view.observation(&Subject::Asset(*asset))?.value.as_ref()? {
-		Read::Entry(Some(entry)) => Some((entry.ring, entry.revision)),
-		_ => None,
-	}
 }
 
 #[cfg(test)]

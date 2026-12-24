@@ -2,6 +2,10 @@
 //! whether it is the user's active one, and the trait the host provides both
 //! through.
 
+mod storage;
+
+pub use storage::{load_or_create_installation_id, stored_installation_id};
+
 use futures::stream::BoxStream;
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::GenericError;

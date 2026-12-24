@@ -3,9 +3,12 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy, PurseId,
-		classification::{CoinClass, Class, classify},
-		ledger::Mark,
+		PrivacyPolicy, PrivacyPreset, PrivacyThresholds, RecycleAge,
+		classification::{Class, CoinClass, classify},
+		ledger::{self, Mark},
+		planning::account_of,
+		record_params::{Call, RecordParams},
+		registration::RegisterError,
 		testing::{NOW, TestWallet, chain_params, unbuilt_engine},
 	},
 	durable::DurableTxStatus,
@@ -38,8 +41,7 @@ fn a_spend_registers_its_transactions_holding_their_inputs() {
 	let record = view.registrations().record(registered.records[0]).unwrap();
 	assert_eq!(record.rows.inputs, [coin]);
 	assert_eq!(record.state.status, DurableTxStatus::PendingSubmission);
-	let params = RecordParams::from_params(&record.state.plan.clone().unwrap().params).unwrap();
-	assert_eq!(params, RecordParams { call: Call::Split, retry: Retry::ExpiryOnly });
+	assert_eq!(record.params(), Some(RecordParams::unbuilt(Call::Split, Retry::ExpiryOnly)));
 	assert!(matches!(classify(&coin, &view, NOW, &chain_params()).class, Class::Coin(CoinClass::InUse(_))));
 	let delivered: u64 = record.rows.outputs.iter().filter(|output| output.purse() == Some(PurseId(4))).map(|output| view.asset(output).unwrap().exponent.value()).sum();
 	assert_eq!(delivered, 27);
@@ -58,7 +60,7 @@ fn an_export_hands_out_its_coins_with_their_secrets_and_marks_them() {
 	let view = wallet.view();
 	assert_eq!((view.mark(&four), view.mark(&two)), (Some(Mark::Uncommitted), Some(Mark::Uncommitted)));
 	for coin in &registered.exported {
-		let secret = schnorrkel::SecretKey::from_bytes(&coin.secret.0).unwrap();
+		let secret = schnorrkel::SecretKey::from_bytes(coin.secret.as_bytes()).unwrap();
 		assert_eq!(secret.to_public().to_bytes(), coin.account);
 	}
 }
@@ -83,7 +85,11 @@ fn an_input_a_caller_chose_is_refused_once_another_registration_took_it() {
 
 #[test]
 fn held_back_value_needs_the_users_confirmation_under_balanced() {
-	let policy = PrivacyPolicy { recycle_at: crate::coinage::RecycleAge::Age(0), max_unavailable_share: 100, ..PrivacyPolicy::balanced() };
+	let policy = PrivacyPolicy {
+		recycle_at: RecycleAge::Age(0),
+		max_unavailable_share: 100,
+		..PrivacyPreset::Balanced.policy(&PrivacyThresholds::default())
+	};
 	let wallet = TestWallet::new(policy);
 	wallet.coin(3);
 	let view = wallet.view();
@@ -94,12 +100,24 @@ fn held_back_value_needs_the_users_confirmation_under_balanced() {
 	assert!(started(&wallet, &key(1), confirmed).is_ok(), "confirmed, it spends the held-back coin");
 }
 
+/// The key of an import's coin is needed when its claim is built, which can be
+/// days later. Two claims of one coin each keep their own.
 #[test]
-fn record_params_carry_their_layout_version() {
-	let params = RecordParams { call: Call::Transfer, retry: Retry::Until(9) }.to_params();
-	assert_eq!(params.0[0], PARAMS_VERSION);
-	assert_eq!(RecordParams::from_params(&params), Some(RecordParams { call: Call::Transfer, retry: Retry::Until(9) }));
-	let mut unknown = params.clone();
-	unknown.0[0] = PARAMS_VERSION + 1;
-	assert_eq!(RecordParams::from_params(&unknown), None);
+fn an_import_keeps_the_keys_of_its_coins_under_its_operation() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	let secret = peer_coin_secret();
+	let account = account_of(&secret).unwrap();
+	let import = PlanInput::Import { coins: vec![secret.clone()], into: PurseId::MAIN };
+	started(&wallet, &key(1), Request::Given(import)).unwrap();
+	let stored = |operation: u8| {
+		block_on(wallet.db.read(move |conn| ledger::secret(conn, &key(operation), &account)))
+	};
+	assert_eq!(stored(1).unwrap(), Some(secret));
+	assert_eq!(stored(2).unwrap(), None);
+}
+
+fn peer_coin_secret() -> CoinSecret {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[8; 32]).unwrap();
+	let secret = seed.expand(schnorrkel::ExpansionMode::Ed25519);
+	CoinSecret::from(secret.to_bytes())
 }

@@ -1,11 +1,9 @@
 //! E1 · Transaction planning: what an operation is asked to do, as an
-//! ordered set of transactions, each with its call, its inputs, the outputs
-//! it creates and where, the token it presents, and the records it depends
-//! on.
+//! ordered set of transactions, each with its call, its inputs, and the
+//! outputs it creates and where.
 //!
 //! Planning is deterministic (invariant 5): outputs are listed in a fixed
-//! order, over-cap unload groups are cut at a fixed size, and tokens are
-//! assigned to unload transactions lowest slot first.
+//! order, and over-cap unload groups are cut at a fixed size.
 
 use std::collections::BTreeMap;
 
@@ -14,10 +12,11 @@ use parity_scale_codec::{Decode, Encode};
 use super::{
 	Asset, ChainParams, CoinSecret, Exponent, PurseId, Snapshot,
 	denominations::denominations,
-	ledger::{AssetKind, Read, Subject, TokenId},
+	ledger::{AssetKind, EntryOnChain},
+	record_params::Call,
 	selection::Selection,
 };
-use crate::{durable::DurableTxId, installation::InstallationId};
+use crate::installation::InstallationId;
 
 /// Where an operation delivers its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -74,25 +73,6 @@ pub enum PlanInput {
 	RegisterInstallation(InstallationId),
 }
 
-/// The call a planned transaction makes (section 1, the chain).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum Call {
-	/// Split a coin.
-	Split,
-	/// Transfer a coin.
-	Transfer,
-	/// Recycle a coin into an entry.
-	Recycle,
-	/// Unload entries into coins.
-	UnloadToCoins,
-	/// Unload entries into the external asset, at this account.
-	UnloadToExternal([u8; 32]),
-	/// Load entries from the external asset, paid by this account.
-	Load([u8; 32]),
-	/// Append the installation's record to the registry.
-	AppendRegistryRecord(InstallationId),
-}
-
 /// One output of a planned transaction: an asset the caller binds to a fresh
 /// index (E3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -116,10 +96,6 @@ pub struct Planned {
 	pub inputs: Vec<Asset>,
 	/// What it creates.
 	pub outputs: Vec<Output>,
-	/// The unload token it presents.
-	pub token: Option<TokenId>,
-	/// The records that mint one of its inputs.
-	pub depends_on: Vec<DurableTxId>,
 }
 
 /// An operation's transactions, and for an export the coins handed out as
@@ -141,25 +117,24 @@ pub fn tokens_needed(input: &PlanInput, view: &Snapshot, params: &ChainParams) -
 	}
 }
 
-/// The transactions that carry out `input`, presenting `tokens` in order on
-/// its unload transactions.
-pub fn plan(input: &PlanInput, tokens: &[TokenId], view: &Snapshot, params: &ChainParams) -> Plan {
+/// The transactions that carry out `input`.
+pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 	match input {
-		PlanInput::Spend { selection, to } => spend(selection, *to, tokens, view, params),
+		PlanInput::Spend { selection, to } => spend(selection, *to, view, params),
 		PlanInput::Import { coins, into } => {
 			let transactions = coins
 				.iter()
 				.filter_map(|secret| {
 					let coin = Asset::PeerCoin(account_of(secret)?);
-					let exponent = observed_exponent(view, &coin).or(Exponent::new(0))?;
-					Some(transfer(coin, *into, exponent, view))
+					let exponent = view.coin_on_chain(&coin).map(|coin| coin.exponent).or(Exponent::new(0))?;
+					Some(transfer(coin, *into, exponent))
 				})
 				.collect();
 			Plan { transactions, handed_out: Vec::new() }
 		},
 		PlanInput::Reclaim { coins, into } => {
 			let transactions =
-				coins.iter().filter_map(|coin| Some(transfer(*coin, *into, view.asset(coin)?.exponent, view))).collect();
+				coins.iter().filter_map(|coin| Some(transfer(*coin, *into, view.asset(coin)?.exponent))).collect();
 			Plan { transactions, handed_out: Vec::new() }
 		},
 		PlanInput::Load { from, amount, into } => {
@@ -171,8 +146,6 @@ pub fn plan(input: &PlanInput, tokens: &[TokenId], view: &Snapshot, params: &Cha
 					call: Call::Load(*from),
 					inputs: Vec::new(),
 					outputs: chunk.iter().map(|exponent| output(AssetKind::Entry, *into, *exponent, true)).collect(),
-					token: None,
-					depends_on: Vec::new(),
 				})
 				.collect();
 			Plan { transactions, handed_out: Vec::new() }
@@ -186,8 +159,6 @@ pub fn plan(input: &PlanInput, tokens: &[TokenId], view: &Snapshot, params: &Cha
 						call: Call::Recycle,
 						inputs: vec![*coin],
 						outputs: vec![output(AssetKind::Entry, *into, exponent, true)],
-						token: None,
-						depends_on: minters(&[*coin], view),
 					})
 				})
 				.collect();
@@ -198,8 +169,6 @@ pub fn plan(input: &PlanInput, tokens: &[TokenId], view: &Snapshot, params: &Cha
 				call: Call::AppendRegistryRecord(*installation),
 				inputs: Vec::new(),
 				outputs: Vec::new(),
-				token: None,
-				depends_on: Vec::new(),
 			}],
 			handed_out: Vec::new(),
 		},
@@ -208,7 +177,7 @@ pub fn plan(input: &PlanInput, tokens: &[TokenId], view: &Snapshot, params: &Cha
 
 /// A spend's transactions: its splits, transfers of coins already in shape
 /// and one unload per unload group (invariants 1 to 4).
-fn spend(selection: &Selection, to: Destination, tokens: &[TokenId], view: &Snapshot, params: &ChainParams) -> Plan {
+fn spend(selection: &Selection, to: Destination, view: &Snapshot, params: &ChainParams) -> Plan {
 	let source = selection.purse;
 	let recycle_move =
 		matches!(to, Destination::Purse(purse) if purse != source) && view.policy().move_through_recycler;
@@ -216,7 +185,7 @@ fn spend(selection: &Selection, to: Destination, tokens: &[TokenId], view: &Snap
 		Destination::Purse(purse) | Destination::Export(purse) => purse,
 		Destination::External(_) => source,
 	};
-	let split_coins: Vec<Asset> = selection.splits.iter().map(|(coin, _)| *coin).collect();
+	let split_coins: Vec<Asset> = selection.splits.iter().map(|split| split.coin).collect();
 	let whole: Vec<Asset> = selection
 		.inputs
 		.iter()
@@ -239,8 +208,9 @@ fn spend(selection: &Selection, to: Destination, tokens: &[TokenId], view: &Snap
 	}
 
 	let mut plan = Plan::default();
-	for (coin, produce) in &selection.splits {
-		let outputs = produce
+	for split in &selection.splits {
+		let outputs = split
+			.produce
 			.iter()
 			.map(|exponent| {
 				let delivered = wanted.get_mut(exponent).is_some_and(|count| {
@@ -254,10 +224,8 @@ fn spend(selection: &Selection, to: Destination, tokens: &[TokenId], view: &Snap
 			.collect();
 		plan.transactions.push(Planned {
 			call: Call::Split,
-			inputs: vec![*coin],
+			inputs: vec![split.coin],
 			outputs,
-			token: None,
-			depends_on: minters(&[*coin], view),
 		});
 	}
 	for coin in &whole {
@@ -268,10 +236,8 @@ fn spend(selection: &Selection, to: Destination, tokens: &[TokenId], view: &Snap
 				call: Call::Recycle,
 				inputs: vec![*coin],
 				outputs: vec![output(AssetKind::Entry, target, exponent, true)],
-				token: None,
-				depends_on: minters(&[*coin], view),
 			}),
-			Destination::Purse(_) | Destination::External(_) => plan.transactions.push(transfer(*coin, target, exponent, view)),
+			Destination::Purse(_) | Destination::External(_) => plan.transactions.push(transfer(*coin, target, exponent)),
 		}
 	}
 
@@ -287,7 +253,6 @@ fn spend(selection: &Selection, to: Destination, tokens: &[TokenId], view: &Snap
 		.map(|output| output.exponent.value())
 		.sum();
 	let mut owed = total_delivered.saturating_sub(whole_delivered + split_delivered);
-	let mut tokens = tokens.iter();
 	for group in unload_groups(&entries, view, params) {
 		let value: u64 = group.iter().filter_map(|entry| view.asset(entry)).map(|record| record.exponent.value()).sum();
 		let delivered = value.min(owed);
@@ -307,8 +272,6 @@ fn spend(selection: &Selection, to: Destination, tokens: &[TokenId], view: &Snap
 			call,
 			inputs: group,
 			outputs,
-			token: tokens.next().copied(),
-			depends_on: Vec::new(),
 		});
 	}
 	plan
@@ -320,7 +283,7 @@ fn unload_groups(entries: &[Asset], view: &Snapshot, params: &ChainParams) -> Ve
 	let mut rings: BTreeMap<RingKey, Vec<Asset>> = BTreeMap::new();
 	for entry in entries.iter().filter(|asset| matches!(asset, Asset::Entry { .. })) {
 		let Some(record) = view.asset(entry) else { continue };
-		let key = RingKey { exponent: record.exponent, ring: ring_of(view, entry) };
+		let key = RingKey { exponent: record.exponent, ring: view.entry_in_ring(entry).map(EntryOnChain::ring_revision) };
 		rings.entry(key).or_default().push(*entry);
 	}
 	let cap = params.max_unload_entries().max(1) as usize;
@@ -341,27 +304,11 @@ struct RingKey {
 	ring: Option<(u32, u32)>,
 }
 
-fn ring_of(view: &Snapshot, asset: &Asset) -> Option<(u32, u32)> {
-	match view.observation(&Subject::Asset(*asset))?.value.as_ref()? {
-		Read::Entry(Some(entry)) => Some((entry.ring, entry.revision)),
-		_ => None,
-	}
-}
-
-fn observed_exponent(view: &Snapshot, coin: &Asset) -> Option<Exponent> {
-	match view.observation(&Subject::Asset(*coin))?.value.as_ref()? {
-		Read::Coin { now: Some(coin), .. } => Some(coin.exponent),
-		_ => None,
-	}
-}
-
-fn transfer(coin: Asset, into: PurseId, exponent: Exponent, view: &Snapshot) -> Planned {
+fn transfer(coin: Asset, into: PurseId, exponent: Exponent) -> Planned {
 	Planned {
 		call: Call::Transfer,
 		inputs: vec![coin],
 		outputs: vec![output(AssetKind::Coin, into, exponent, true)],
-		token: None,
-		depends_on: minters(&[coin], view),
 	}
 }
 
@@ -369,20 +316,10 @@ fn output(kind: AssetKind, purse: PurseId, exponent: Exponent, delivered: bool) 
 	Output { kind, purse, exponent, delivered }
 }
 
-/// The records still minting one of `inputs` (C1 invariant 5).
-fn minters(inputs: &[Asset], view: &Snapshot) -> Vec<DurableTxId> {
-	inputs
-		.iter()
-		.filter_map(|input| view.registrations().creator(input))
-		.filter(|facts| !matches!(facts.state.status, crate::durable::DurableTxStatus::FinalizedSuccess { .. }))
-		.map(|facts| facts.record)
-		.collect()
-}
-
 /// The account a coin secret controls; none for a secret that is not a
 /// canonical sr25519 key, which G1 refuses before planning.
 pub fn account_of(secret: &CoinSecret) -> Option<[u8; 32]> {
-	schnorrkel::SecretKey::from_bytes(&secret.0).ok().map(|key| key.to_public().to_bytes())
+	schnorrkel::SecretKey::from_bytes(secret.as_bytes()).ok().map(|key| key.to_public().to_bytes())
 }
 
 #[cfg(test)]
