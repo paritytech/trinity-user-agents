@@ -9,9 +9,9 @@ status: draft
 ## Summary
 
 A person adds a stack to a host at runtime by scanning a QR code or opening a link that carries a pointer from
-[Trinity stack descriptor](trinity-stack-descriptor.md). The stack runs as an **Imported** stack: trusted less than the
-stacks the build ships, never allowed reserved values, and only in builds that accept imports. This lets a tester reach
-a stack that did not exist when their app was built, such as a two-hour fork from the Product Preview Network (PPN).
+[Trinity stack descriptor](trinity-stack-descriptor.md). The imported stack runs like the stacks the build ships, in
+builds that accept imports. This lets a tester reach a stack that did not exist when their app was built, such as a
+two-hour fork from the Product Preview Network (PPN).
 
 [Hosts load stacks from descriptors](trinity-stack-hosts.md) keeps one stack per build. Once a host can hold more than
 one, two things follow, and this RFC covers both: each stack's data must live apart, and paired hosts must agree on
@@ -34,8 +34,7 @@ two different People chains, so a session on two stacks cannot work.
 
 1. **Runtime.** A host reaches a stack that did not exist when the host was built. PPN brings up a fork for two hours
    under a generated domain, and a tester scans its QR code with the Polkadot app they already have installed.
-2. **Contained.** A QR code cannot make a host treat someone's chains as Polkadot, and nothing granted or stored on an
-   imported stack is visible on another.
+2. **Contained.** Nothing granted or stored on an imported stack is visible on another.
 3. **No data loss.** Adding or switching stacks, pairing and unpairing never overwrite what a person keeps on another
    stack.
 4. **Shared.** Paired hosts run the same stack for the whole session.
@@ -58,20 +57,19 @@ two different People chains, so a session on two stacks cannot work.
 A link or QR code carries one pointer, in the format [Trinity stack descriptor](trinity-stack-descriptor.md) defines.
 The `stack` route joins `pair` in the host specification's URL schemes.
 
-### The Imported tier
+### Imported stacks
 
-- A build chooses, in its [build config](../design/trinity-stack-build-config.md), whether it accepts Imported stacks.
+- A build chooses, in its [build config](../design/trinity-stack-build-config.md), whether it accepts imported stacks.
   PCF's production build does not; Parity's testnet builds do, in dev mode.
-- An Imported stack may never use reserved values. A fork of Polkadot runs only where a build ships it.
-- An Imported stack may be unsigned, as a Built-in stack that may not use reserved values may.
-- A host activates an Imported stack only after the person confirms it. The prompt shows the stack's name and that it is
-  imported, because the name is whatever the descriptor calls itself. It also says when the stack is unsigned, when it
-  is local and unencrypted, or when it uses the same TLD as a stack the build ships and so shares its accounts.
-- A host marks an Imported stack as imported wherever it asks the person to approve something.
-- A pointer that identifies a stack the host already holds, by its key or, for an unsigned stack, by its URL, takes that
-  stack's tier, so a link to a Built-in stack opens it with no import prompt.
-- An Imported stack has no stored copy, so the host fetches it before first use. The checks and refresh rules of
-  [Hosts load stacks from descriptors](trinity-stack-hosts.md) apply to it as to any stack.
+- An imported stack runs like a Built-in stack. Only a stack its build marks as allowed may use reserved values, as
+  [Hosts load stacks from descriptors](trinity-stack-hosts.md) requires, so an imported stack never uses them and may be
+  unsigned.
+- A host switches to an imported stack only after the person confirms it.
+- While an imported stack is active, the host shows it, for example with an icon at the top, and its network status
+  shows the stack's name.
+- A pointer to a stack the host already holds, by its key or, for an unsigned stack, by its URL, opens that stack with
+  no prompt.
+- An imported stack has no stored or bundled copy, so the host fetches it before first use.
 - After `expiresAt`, a host stops offering the stack. If it is the active stack, the host tells the person and lets them
   finish or switch rather than cutting them off. The host may then delete what it kept for that stack, telling the
   person first if any of it is not on chain. The device clock is enough, because expiry grants no trust.
@@ -104,19 +102,19 @@ requires. Neither takes a descriptor's contents on the other's word. How hosts s
 ## Drawbacks
 
 - Mobile hosts need per-stack storage before they can offer imports.
-- On mobile, an Imported stack reaches the whole app only once the app's own features read the active stack, as
+- On mobile, an imported stack reaches the whole app only once the app's own features read the active stack, as
   [Hosts load stacks from descriptors](trinity-stack-hosts.md) requires
   ([#1903](https://github.com/paritytech/trinity-user-agents/issues/1903),
   [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904)). Until then only the core moves to it.
-- Hosts gain an import prompt, a stack picker and an imported badge on approval prompts.
+- Hosts gain an import prompt, a stack picker and a marker that an imported stack is active.
 - Pairing needs a change to the host specification's pairing messages, which every host implements.
 
 ## Security
 
-- **What an Imported stack sees.** Whoever makes an import link chooses the stack's services, so anything a host sends
+- **What an imported stack sees.** Whoever makes an import link chooses the stack's services, so anything a host sends
   them, such as attestation requests to its DUB or addresses to its RPC nodes, reaches that person. The prompt and the
-  badge exist so the person knows which stack they are on.
-- **Shared accounts.** Accounts derive from the seed and the TLD, so an Imported stack that reuses a testnet's TLD sees
+  marker exist so the person knows which stack they are on.
+- **Shared accounts.** Accounts derive from the seed and the TLD, so an imported stack that reuses a testnet's TLD sees
   the same accounts as that testnet. A signature not bound to a genesis hash, such as a raw message or a statement, is
   valid on both, and the stack's operator can link the person's activity on it to their testnet account. The risk stays
   inside one build, because builds that accept imports should never hold a production seed.
@@ -128,4 +126,4 @@ requires. Neither takes a descriptor's contents on the other's word. How hosts s
 ## Future Directions
 
 - **A signed registry of testnets.** One build could offer many testnets in its stack picker without a release and
-  without a QR code for each. It would add a registry, a key to guard and a third tier between Built-in and Imported.
+  without a QR code for each. It would add a registry and a key to guard.
