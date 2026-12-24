@@ -47,8 +47,8 @@ In:
 
 Out:
 
-- Checks against live chains: genesis hashes, `NetworkSuffix`, the DUB attester. They need a chain connection, which the
-  core and each tool already have.
+- Checks against live chains: genesis hashes and `NetworkSuffix`. They need a chain connection, which the core and each
+  tool already have.
 - Anchoring a light client on a pinned checkpoint, which is the core's and truapi-provider's job.
 - Checking a full spec against `genesisHash`, which means computing a trie root over the whole genesis storage. A node
   that loads the spec does that anyway.
