@@ -134,7 +134,7 @@ class StackServicesStoreTest {
     fun `the chain facts are read from the core database on the IO dispatcher`() = runTest {
         val ioDispatcher = Executors.newSingleThreadExecutor { Thread(it, IO_THREAD) }.asCoroutineDispatcher()
         val reads = mutableListOf<Pair<String, String>>()
-        val facts = mapOf("people" to ChainFacts(paymentAsset = null))
+        val facts = mapOf("people" to ChainFacts(nativeToken = null, paymentAsset = null))
         val launched = mockk<StackServices> {
             every { chainFacts(any()) } answers {
                 reads += lastArg<String>() to Thread.currentThread().name

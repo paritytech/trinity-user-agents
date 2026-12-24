@@ -233,7 +233,11 @@ one's genesis hash, nodes, parent and, on Bulletin, HOP nodes from the stack. An
 the chain under its `chainId` looks, and the app ignores its `genesisHash`, `nodes`, `parentId`
 and `externalApi`. A stack chain without an entry, or with one the app cannot read, is named after
 its role and gets the native token `DOT` with address prefix 0 in `release` builds, or `PAS` with prefix 42 in the others.
-Give a chain an entry when it needs another prefix or token, or more assets.
+Give a chain an entry when it needs another prefix or more assets.
+
+The symbol and precision of a chain's native token, asset `0`, come from the chain once the core has
+read them, whether the chain has an entry or not. Until then the entry's values or the defaults apply.
+An entry that lists assets but no asset `0` gets no native token.
 
 The ids come from `chainIds` in the stack's build config: `preview-relay`, `preview-ah`,
 `preview-people` and `preview-bulletin` for previewnet (debug), the same with `nightly-` for

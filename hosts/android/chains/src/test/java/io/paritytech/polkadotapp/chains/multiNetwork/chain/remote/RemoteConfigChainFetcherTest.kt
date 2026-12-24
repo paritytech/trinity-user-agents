@@ -49,6 +49,7 @@ private val REMOTE_CONFIG_CHAINS = """
 """.trimIndent()
 
 private val PAYS_IN_DOTUSD = ChainFacts(
+    nativeToken = null,
     paymentAsset = HeldAsset(
         assetId = 65u,
         token = Token(symbol = "dotUSD", decimals = 6u),
@@ -119,6 +120,30 @@ class RemoteConfigChainFetcherTest {
             typeExtras = mapOf("assetId" to "0x01", "palletName" to "Assets"),
         )
         assertEquals(listOf(listOf(dotUsd), listOf(native("PAS"), dotUsd.copy(priceId = null, name = null))), assets)
+    }
+
+    // An entry can give the token of another network. With its decimals the app would show and send amounts that are off by
+    // powers of ten. A chain whose entry lists no native asset shows none, and reading its token must not add one.
+    @Test
+    fun `the native asset takes the token its chain names`() = runTest {
+        val listed = native("DOT").copy(priceId = "usd", name = "Polkadot")
+        val other = ChainAssetRemote(3, "USDC", 6, priceId = null, name = null, type = "statemine", typeExtras = null)
+        fun entry(vararg assets: ChainAssetRemote) = Result.success("""
+            [{ "chainId": "release-people", "name": "People", "addressPrefix": 7, "nodes": [], "assets": ${Gson().toJson(assets)} }]
+        """.trimIndent())
+        val facts = Result.success(
+            mapOf("release-people" to ChainFacts(nativeToken = Token(symbol = "PAS", decimals = 12u), paymentAsset = null)),
+        )
+
+        val assets = listOf(entry(listed, other), entry(other), Result.success("[]")).map { config ->
+            fetcher(remoteConfigChains = config, facts = facts).getChains().single().assets
+        }
+
+        val fromChain = native("PAS").copy(precision = 12)
+        assertEquals(
+            listOf(listOf(listed.copy(symbol = "PAS", precision = 12), other), listOf(other), listOf(fromChain)),
+            assets,
+        )
     }
 
     // Without the stack's chains, what the core read of them, or a list the app can read, the read fails rather than hand the sync chains it made

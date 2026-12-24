@@ -1290,7 +1290,7 @@ interface StackHostBridge {
 
     /**
      * Called when the result of `StackServices.chainFacts(databaseDirectory)` changes, as when the core first reads
-     * the payment asset from its chains. Take the facts again, even while a sync that took them earlier is still
+     * a chain's native token or the payment asset. Take the facts again, even while a sync that took them earlier is still
      * running. Called on a core thread, so return promptly. A host that uses no chain facts has nothing to take again.
      */
     fun chainFactsChanged() {}

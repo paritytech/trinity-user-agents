@@ -11,7 +11,7 @@ import io.paritytech.polkadotapp.common.utils.fromJson
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import timber.log.Timber
 import javax.inject.Inject
-import uniffi.truapi.HeldAsset
+import uniffi.truapi.ChainFacts
 import uniffi.truapi.HostChain
 
 interface ChainFetcher {
@@ -28,7 +28,8 @@ private const val GENERIC_ADDRESS_PREFIX = 42
 /**
  * The chains of the Trinity stack the app launched on, so the wallet reaches each one on the nodes the core uses. The
  * entry Remote Config has under a chain's id says how the chain looks, such as its name, address prefix and assets. A
- * chain without an entry gets this build's defaults. The payment asset is as the core read it from the chain itself.
+ * chain without an entry gets this build's defaults. The native token and the payment asset are as the core read them
+ * from the chain itself.
  * Entries for chains outside the stack are left out.
  */
 class RemoteConfigChainFetcher @Inject constructor(
@@ -54,7 +55,7 @@ class RemoteConfigChainFetcher @Inject constructor(
             val entry = entries[chain.chainId] ?: defaultEntry(chain)
             entry.copy(
                 genesisHash = chain.genesisHash.toHexString(),
-                assets = entry.assets.describing(facts[chain.chainId]?.paymentAsset),
+                assets = entry.assets.describedBy(facts[chain.chainId]),
                 nodes = chain.rpc.map { url -> ChainNodeRemote(url = url, name = url) },
                 // Each app starts at a random node, so the apps on a stack spread over them.
                 nodeSelectionStrategy = "uniform",
@@ -124,14 +125,23 @@ class RemoteConfigChainFetcher @Inject constructor(
     }
 }
 
-/** These assets, with [held] as its chain describes it, under the name and price the entry gives it. */
-private fun List<ChainAssetRemote>.describing(held: HeldAsset?): List<ChainAssetRemote> {
-    if (held == null) return this
-    val assetId = held.assetId.toInt()
-    val entry = find { it.assetId == assetId }
+/**
+ * These assets as the core read them from their chain, under the names and prices the entry gives them. The payment
+ * asset is added when it is missing. The native token is not, so a chain whose entry lists none still shows none.
+ */
+private fun List<ChainAssetRemote>.describedBy(facts: ChainFacts?): List<ChainAssetRemote> {
+    val assets = map { asset ->
+        facts?.nativeToken
+            ?.takeIf { asset.assetId == NATIVE_ASSET_ID }
+            ?.let { token -> asset.copy(symbol = token.symbol, precision = token.decimals.toInt()) }
+            ?: asset
+    }
+    val held = facts?.paymentAsset ?: return assets
+    val heldId = held.assetId.toInt()
+    val entry = find { it.assetId == heldId }
 
-    return filter { it.assetId != assetId } + ChainAssetRemote(
-        assetId = assetId,
+    return assets.filter { it.assetId != heldId } + ChainAssetRemote(
+        assetId = heldId,
         symbol = held.token.symbol,
         precision = held.token.decimals.toInt(),
         priceId = entry?.priceId,

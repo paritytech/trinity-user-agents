@@ -73,9 +73,10 @@ as `HostRuntimeConfig.launchServices`. Both are documented in
 [config.rs](../../rust/crates/truapi/src/native/config.rs).
 `StackServices.chains` lists the stack's chains, and
 `StackServices.chainFacts(databaseDirectory)` gives what the core read of them
-from the chains themselves, such as the payment asset. Pass the directory the
-runtime keeps its database in. When a read of the core changes those facts, the
-bridge's `chainFactsChanged()` asks the app to take them again.
+from the chains themselves, such as each chain's native token and the payment
+asset. Pass the directory the runtime keeps its database in. When a read of the
+core changes those facts, the bridge's `chainFactsChanged()` asks the app to
+take them again.
 
 `HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
 active phone can use NFT purses. Pass the status the app last saved, or `Unknown` if it saved none. Report each change with
