@@ -1,6 +1,18 @@
 //! Shared fixtures for the runtime test modules: a stub platform, a
 //! recording json-rpc connection, and SSO statement/frame builders.
 
+/// Standalone source snapshots carry the workspace inputs beside the crate.
+/// Never look for the original workspace in a downstream application's parents.
+pub(crate) fn source_workspace() -> std::path::PathBuf {
+	let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+	let bundled = manifest_dir.join("upstream");
+	if bundled.is_dir() {
+		return bundled;
+	}
+	assert!(manifest_dir.ends_with("rust/crates/truapi"), "missing upstream workspace fixtures");
+	manifest_dir.ancestors().nth(3).expect("source workspace").to_owned()
+}
+
 use std::{
 	collections::VecDeque,
 	sync::{

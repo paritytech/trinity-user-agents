@@ -928,11 +928,7 @@ fn outbound_frames_are_delivered_before_they_are_tapped() {
 /// `DebugSink::emit` needs revisiting.
 #[test]
 fn shipping_profiles_abort_on_panic() {
-	let workspace_manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-		.ancestors()
-		.nth(3)
-		.expect("crate lives at <workspace>/rust/crates/truapi")
-		.join("Cargo.toml");
+	let workspace_manifest = crate::test_support::source_workspace().join("Cargo.toml");
 	let manifest = std::fs::read_to_string(&workspace_manifest)
 		.expect("workspace manifest is readable from the crate directory");
 	let release = manifest

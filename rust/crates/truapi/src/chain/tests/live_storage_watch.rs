@@ -86,8 +86,10 @@ pub fn live_chains<'a>(chains: impl IntoIterator<Item = &'a Chain>) -> ChainRunt
 
 /// The descriptor of the `paseo-next-v2` stack the repository bundles.
 pub fn bundled_paseo_next_v2() -> Descriptor {
-	let bytes = include_bytes!("../../../../../../stacks/paseo-next-v2.json");
-	let document = Document::parse(bytes).expect("the bundled paseo-next-v2 stack parses");
+	let bytes =
+		std::fs::read(crate::test_support::source_workspace().join("stacks/paseo-next-v2.json"))
+			.expect("bundled paseo-next-v2 stack");
+	let document = Document::parse(&bytes).expect("the bundled paseo-next-v2 stack parses");
 	document.descriptor().clone()
 }
 
