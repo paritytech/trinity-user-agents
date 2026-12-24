@@ -758,8 +758,8 @@ A signed stack's link without its key is the exception. The signing host then
 names the stack by its URL, and a build that ships the stack names it by its
 key, so the link helps only on a build that accepts imports. It does not help on
 a CLI pairing host when the stack is one of the CLI's built-in networks, because
-the CLI reads their links with the key. In both cases the signing host has to
-open the stack by its link with the key.
+the CLI reads their links with the key. Where the link does not help, the
+signing host has to open the stack by its link with the key.
 
 A native host gets `PairingError::StackRefused` with the `PairingStackRefusal`.
 `Stack::check_pairing_deeplink` runs the same check before the host prompts.

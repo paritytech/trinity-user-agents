@@ -6,7 +6,7 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
-	host_logic::sso::pairing,
+	host_logic::sso::pairing::{self, PairingStackRefusal},
 	stack::{
 		AppIds, POLKADOT_PEOPLE_GENESIS, ReservedValuesPolicy, StackFetchAnswer, StackFetchRequest,
 	},
@@ -344,10 +344,7 @@ fn hosts_on_an_imported_stack_pair_by_the_link_it_was_imported_by() {
 
 	assert_eq!(imported.pointer(), Some(&pointer));
 	assert_eq!(refusal_on(&imported), None);
-	std::assert_matches!(
-		refusal_on(&bundled),
-		Some(pairing::PairingStackRefusal::OtherStack { .. })
-	);
+	std::assert_matches!(refusal_on(&bundled), Some(PairingStackRefusal::OtherStack { .. }));
 }
 
 /// A person picks a stack again after its publisher renewed it or added a
