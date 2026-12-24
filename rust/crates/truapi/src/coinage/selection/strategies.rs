@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::{
 	CoinSplit, Selection,
-	candidates::{Candidate, is_entry, total_value},
+	candidates::{Candidate, total_value},
 };
 use crate::coinage::{
 	Asset, ChainParams, Exponent, Initiator, PurseId,
@@ -84,7 +84,7 @@ impl<'a> Pool<'a> {
 	/// A pool of `candidates`, which are in selection's order.
 	pub fn new(candidates: Vec<Candidate>, free_tokens: usize, params: &'a ChainParams) -> Self {
 		let (entries, coins) =
-			candidates.into_iter().partition(|candidate| is_entry(&candidate.asset));
+			candidates.into_iter().partition(|candidate| candidate.asset.is_entry());
 		Self { coins, entries, free_tokens, params }
 	}
 

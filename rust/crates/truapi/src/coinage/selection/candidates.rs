@@ -6,7 +6,7 @@ use super::{Forms, SelectRequest};
 use crate::coinage::{
 	Asset, ChainParams, Exponent, Snapshot,
 	classification::{Arriving, Selectability, classify},
-	ledger::AssetRecord,
+	ledger::{AssetRecord, EntryOnChain},
 };
 
 /// One asset selection may take.
@@ -77,21 +77,21 @@ fn build_candidate(
 	Candidate {
 		asset,
 		exponent,
-		ring: view.entry_in_ring(&asset).map(|place| (place.ring, place.revision)),
+		ring: view.entry_in_ring(&asset).map(EntryOnChain::ring_revision),
 		age: view.coin_on_chain(&asset).map_or(0, |coin| coin.age),
-		gaining_privacy: is_entry(&asset) && is_held_back,
+		gaining_privacy: asset.is_entry() && is_held_back,
 	}
 }
 
 /// When `request` may spend `asset`; none when it may not take it.
 fn usable(asset: &Asset, selectability: Selectability, request: &SelectRequest) -> Option<Usable> {
-	if request.forms == Forms::EntriesOnly && !is_entry(asset) {
+	if request.forms == Forms::EntriesOnly && !asset.is_entry() {
 		return None;
 	}
 	match selectability {
 		Selectability::Now => Some(Usable::Now),
 		Selectability::HeldBack(_) => request.held_back.then_some(Usable::Now),
-		Selectability::Arriving(Arriving::Locked) if !is_entry(asset) => Some(Usable::Later),
+		Selectability::Arriving(Arriving::Locked) if !asset.is_entry() => Some(Usable::Later),
 		Selectability::Arriving(_) | Selectability::Never => None,
 	}
 }
@@ -104,11 +104,6 @@ fn compare_candidates(first: &Candidate, second: &Candidate) -> Ordering {
 		(gaining_privacy, Reverse(exponent), Reverse(age), asset)
 	};
 	order(first).cmp(&order(second))
-}
-
-/// Whether `asset` is a recycler entry.
-pub fn is_entry(asset: &Asset) -> bool {
-	matches!(asset, Asset::Entry { .. })
 }
 
 /// What `candidates` are worth together, in cents.

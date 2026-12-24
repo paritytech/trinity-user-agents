@@ -211,6 +211,19 @@ fn an_entry_near_expiry_is_left_to_the_rescue_and_an_expired_one_is_gone() {
 	assert_eq!(state.selectability, Selectability::Never);
 }
 
+/// The verdict on the creating transaction can come before the first read of the
+/// block that holds the coin. The coin is on its way then, and not gone.
+#[test]
+fn a_coin_that_no_block_has_shown_is_still_arriving() {
+	let mut wallet = Wallet::new(PrivacyPolicy::fastest());
+	let coin = wallet.allocate(AssetKind::Coin, 1);
+	wallet.register(mint(coin), "FINALIZED_SUCCESS", None);
+	wallet.observe(coin, Read::Coin(CoinRead::Absent), NOW);
+	let state = wallet.state(&coin);
+	assert_eq!(state.class, Class::Coin(CoinClass::Minting));
+	assert_eq!(state.selectability, Selectability::Arriving(Arriving::Minting));
+}
+
 /// Without the first sight, the voucher would stay in the arriving balance for
 /// good: its ring is cleaned up, but no block ever showed it included.
 #[test]

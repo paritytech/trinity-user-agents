@@ -75,6 +75,11 @@ pub enum Asset {
 }
 
 impl Asset {
+	/// Whether this is a recycler entry.
+	pub fn is_entry(&self) -> bool {
+		matches!(self, Self::Entry { .. })
+	}
+
 	/// The purse a coin or entry of this layer belongs to; none for a peer's
 	/// coin.
 	pub fn purse(&self) -> Option<PurseId> {

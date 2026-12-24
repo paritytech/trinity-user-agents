@@ -16,7 +16,7 @@ mod candidates;
 mod strategies;
 
 use self::{
-	candidates::{Candidate, find_candidates, is_entry, total_value},
+	candidates::{Candidate, find_candidates, total_value},
 	strategies::{Outcome, Pool},
 };
 use super::{
@@ -127,7 +127,7 @@ pub fn select(
 /// unloaded into the fewest coins of their value.
 fn drain(purse: PurseId, all: &[Candidate], params: &ChainParams) -> Selection {
 	let (entries, coins): (Vec<Candidate>, Vec<Candidate>) =
-		all.iter().copied().partition(|candidate| is_entry(&candidate.asset));
+		all.iter().copied().partition(|candidate| candidate.asset.is_entry());
 	let unloaded = denominations(total_value(&entries), params);
 	Selection {
 		purse,

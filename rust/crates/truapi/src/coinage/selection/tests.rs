@@ -48,10 +48,10 @@ fn present_coin(exponent: u8, age: u32, locked_until: Option<u64>) -> Read {
 }
 
 fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
-	hold(db, AssetKind::Entry, exponent, Read::Entry(EntryRead::Included(place_in(ring))))
+	hold(db, AssetKind::Entry, exponent, Read::Entry(EntryRead::Included(place_in_ring(ring))))
 }
 
-fn place_in(ring: u32) -> EntryOnChain {
+fn place_in_ring(ring: u32) -> EntryOnChain {
 	EntryOnChain {
 		ring,
 		revision: 1,
@@ -152,7 +152,7 @@ fn selection_fails_only_for_lack_of_value_or_tokens() {
 fn a_voucher_that_is_not_ready_is_taken_only_with_held_back_value() {
 	let db = started_store(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
 	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
-	let place = EntryOnChain { unloaded: Some(2), ..place_in(0) };
+	let place = EntryOnChain { unloaded: Some(2), ..place_in_ring(0) };
 	let waiting = hold(&db, AssetKind::Entry, 3, Read::Entry(EntryRead::Included(place)));
 
 	let unconfirmed = request(Want::Amount(8));
@@ -170,7 +170,7 @@ fn a_voucher_that_is_not_ready_is_taken_only_with_held_back_value() {
 fn a_coin_in_a_best_block_can_be_spent() {
 	let db = wallet();
 	let received = coin(&db, 3);
-	register_with_status(&db, 1, mint_of(received), "PENDING_SUCCESS", None);
+	register_with_status(&db, 1, minting_rows(received), "PENDING_SUCCESS", None);
 	let payment = select_on(&db, request(Want::Amount(8)), &chain_params()).unwrap();
 	assert_eq!(payment.inputs, [received]);
 }
@@ -182,7 +182,7 @@ fn a_coin_in_a_best_block_can_be_spent() {
 fn a_coin_still_being_minted_is_not_spent() {
 	let db = wallet();
 	let change = hold(&db, AssetKind::Coin, 3, Read::Coin(CoinRead::Absent));
-	let split = register_with_status(&db, 1, mint_of(change), "PENDING", None);
+	let split = register_with_status(&db, 1, minting_rows(change), "PENDING", None);
 	let refused = Err(SelectError::InsufficientFunds { available: 0 });
 	assert_eq!(select_on(&db, request(Want::Amount(8)), &chain_params()), refused);
 
@@ -190,7 +190,7 @@ fn a_coin_still_being_minted_is_not_spent() {
 	assert_eq!(select_on(&db, request(Want::Amount(8)), &chain_params()), refused);
 }
 
-fn mint_of(output: Asset) -> Rows {
+fn minting_rows(output: Asset) -> Rows {
 	Rows { outputs: vec![output], ..Rows::default() }
 }
 

@@ -8,7 +8,7 @@ use super::*;
 #[test]
 fn change_keeps_the_quality_of_its_coin() {
 	let db = wallet();
-	let half_unloaded = EntryOnChain { unloaded: Some(5), ..place_in(0) };
+	let half_unloaded = EntryOnChain { unloaded: Some(5), ..place_in_ring(0) };
 	let voucher = Read::Entry(EntryRead::Unloaded(half_unloaded));
 	let voucher = holding(&db, PurseId::MAIN, AssetKind::Entry, 5, voucher);
 	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Coin, 5, Read::Coin(CoinRead::Absent));

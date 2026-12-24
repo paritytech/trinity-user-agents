@@ -111,7 +111,7 @@ fn holding(record: &AssetRecord, ready: bool, view: &Snapshot, params: &ChainPar
 fn find_source_entry(view: &Snapshot, asset: &Asset) -> Option<Asset> {
 	let mut sources =
 		core::iter::successors(Some(*asset), |asset| first_input_of_creator(view, asset));
-	sources.find(|source| matches!(source, Asset::Entry { .. }))
+	sources.find(Asset::is_entry)
 }
 
 /// The first input of the transaction that creates `asset`.
@@ -121,8 +121,7 @@ fn first_input_of_creator(view: &Snapshot, asset: &Asset) -> Option<Asset> {
 
 /// Whether `asset` is a coin that an unload of this layer creates.
 fn is_created_by_unload(view: &Snapshot, asset: &Asset) -> bool {
-	let is_coin = matches!(asset, Asset::Coin { .. });
-	is_coin && matches!(first_input_of_creator(view, asset), Some(Asset::Entry { .. }))
+	!asset.is_entry() && first_input_of_creator(view, asset).is_some_and(|input| input.is_entry())
 }
 
 /// `round(100 · (I² − U²) / (I · L))`, as both shipped wallets compute it,

@@ -158,6 +158,12 @@ pub struct EntryOnChain {
 }
 
 impl EntryOnChain {
+	/// The ring and its revision. Entries of one denomination that share both
+	/// can be unloaded together, because their proofs verify against one root.
+	pub fn ring_revision(&self) -> (u32, u32) {
+		(self.ring, self.revision)
+	}
+
 	/// Whether the ring's root includes the entry's key: the included count
 	/// passes the key's place in the whole ring, not just in its page
 	/// (B1 invariant 4).

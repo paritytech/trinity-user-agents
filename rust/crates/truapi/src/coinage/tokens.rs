@@ -111,7 +111,7 @@ pub fn free_for_new(now: u64, view: &Snapshot, params: &ChainParams) -> u32 {
 
 /// Whether a record will unload entries once an attempt is built for it.
 fn is_waiting_unload(facts: &RecordFacts) -> bool {
-	let unloads = facts.rows.inputs.iter().any(|input| matches!(input, Asset::Entry { .. }));
+	let unloads = facts.rows.inputs.iter().any(Asset::is_entry);
 	unloads && facts.state.status == DurableTxStatus::PendingSubmission
 }
 

@@ -46,14 +46,14 @@ fn coin(exponent: u8, age: u32, locked_until: Option<u64>) -> Read {
 }
 
 fn entry(ring: u32) -> Read {
-	Read::Entry(EntryRead::Included(place_in(ring)))
+	Read::Entry(EntryRead::Included(place_in_ring(ring)))
 }
 
 fn unloaded_entry(ring: u32) -> Read {
-	Read::Entry(EntryRead::Unloaded(place_in(ring)))
+	Read::Entry(EntryRead::Unloaded(place_in_ring(ring)))
 }
 
-fn place_in(ring: u32) -> EntryOnChain {
+fn place_in_ring(ring: u32) -> EntryOnChain {
 	EntryOnChain {
 		ring,
 		revision: 1,
@@ -151,7 +151,7 @@ fn fungibility_is_the_share_of_a_ring_that_unloads_have_not_spent() {
 }
 
 fn entry_unloaded(ring: u32, unloaded: Option<u32>) -> Read {
-	Read::Entry(EntryRead::Included(EntryOnChain { unloaded, ..place_in(ring) }))
+	Read::Entry(EntryRead::Included(EntryOnChain { unloaded, ..place_in_ring(ring) }))
 }
 
 /// A wallet card draws a row per counted coin and entry next to the balance,
