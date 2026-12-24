@@ -115,7 +115,10 @@ final class ChainSyncService: BaseSyncService {
                 .filter { !remoteIds.contains($0.chainId) }
 
             // A failed drop keeps the local chains, which still match their caches.
-            let cacheRecord = try await dropStaleCaches(of: stackChains.map(\.hostChain))
+            let cacheRecord = try await dropStaleCaches(
+                of: stackChains.map(\.hostChain),
+                removed: chainsToRemove.map(\.chainId)
+            )
 
             return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove, cacheRecord: cacheRecord)
         } catch {
@@ -126,12 +129,13 @@ final class ChainSyncService: BaseSyncService {
         }
     }
 
-    /// Drops the runtime metadata of the chains `staleChainCaches` names, and returns the core's new record, if it
-    /// changed.
-    private func dropStaleCaches(of chains: [HostChain]) async throws -> String? {
+    /// Drops the runtime metadata of the `removed` chains and of those `staleChainCaches` names, and returns the core's
+    /// new record, if it changed.
+    private func dropStaleCaches(of chains: [HostChain], removed: [ChainModel.Id]) async throws -> String? {
         let stale = staleChainCaches(chains: chains, record: settings.string(for: .stackChainCacheKeys))
-        if !stale.roles.isEmpty {
-            try await runtimeSyncService.removeMetadata(for: stale.roles)
+        let staleIds = stale.roles + removed
+        if !staleIds.isEmpty {
+            try await runtimeSyncService.removeMetadata(for: staleIds)
         }
         return stale.record
     }

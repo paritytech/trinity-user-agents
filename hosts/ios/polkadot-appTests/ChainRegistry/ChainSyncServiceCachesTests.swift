@@ -40,6 +40,20 @@ struct ChainSyncServiceCachesTests {
         #expect(afterMove == ["AssetHub"])
     }
 
+    /// No later sync names a chain the stack does not have, so metadata left under its id would stay on the phone for
+    /// good.
+    @Test
+    func aRemovedChainLosesItsMetadata() async throws {
+        let caches = Fixture()
+        let removed = Self.chain(role: "Removed", cacheKey: "a")
+        await caches.sync([Self.people(cacheKey: "a"), removed])
+        try await caches.seed(metadataFor: ["People", "Removed"])
+
+        await caches.sync([Self.people(cacheKey: "a")])
+
+        #expect(try await caches.cachedMetadata() == ["People"])
+    }
+
     /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
     /// id. So a failed delete keeps the chains as they are and stores no key, and the next sync drops again.
     @Test

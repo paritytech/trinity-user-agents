@@ -156,8 +156,9 @@ release unit tests in CI set it to `stacks/release.build.json`.
 
 The config selects the core's stack, and the iOS app takes its chains from that stack. Two files in the apps still have
 to match the config. `SupportedAssets.swift` names the payment asset's id on People for each Xcode configuration, and
-`paymentAssetIds` has to give the same one, which `TrUAPIBundledStackTests` checks. `KnownChains.kt` picks Android's
-chains for each Gradle build type, so the config has to name the stack those chains belong to, and nothing checks that.
+`paymentAssetIds` has to give the same one. `TrUAPIBundledStackTests` checks that for the configuration it is built
+with, which in CI is DevCI. `KnownChains.kt` picks Android's chains for each Gradle build type, so the config has to
+name the stack those chains belong to, and nothing checks that.
 Taking Android's chains by role from the core removes that requirement and is a task in
 [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
 

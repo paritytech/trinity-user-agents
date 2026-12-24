@@ -34,8 +34,7 @@ final class CoinageDataStorePgasProvider: PGASBalanceProviding, @unchecked Senda
         return try await balanceService.queryBalance(
             for: accountId,
             chainAssetId: ChainAssetId(chainId: assetHubId, assetId: AssetModel.Id(assetId.wrappedValue)),
-            assetId: String(assetId.wrappedValue),
-            palletName: nil
+            assetId: String(assetId.wrappedValue)
         ).transferable
     }
 }

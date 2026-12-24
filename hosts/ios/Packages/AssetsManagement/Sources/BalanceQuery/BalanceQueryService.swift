@@ -6,8 +6,7 @@ public protocol BalanceQueryServicing {
     func queryBalance(
         for accountId: AccountId,
         chainAssetId: ChainAssetId,
-        assetId: String,
-        palletName: String?
+        assetId: String
     ) async throws -> AssetBalance
 }
 
@@ -28,8 +27,7 @@ extension BalanceQueryService: BalanceQueryServicing {
     public func queryBalance(
         for accountId: AccountId,
         chainAssetId: ChainAssetId,
-        assetId: String,
-        palletName: String?
+        assetId: String
     ) async throws -> AssetBalance {
         try await AssetsBalanceHandler(
             chainResource: chainResource,
@@ -37,8 +35,7 @@ extension BalanceQueryService: BalanceQueryServicing {
         ).queryBalance(
             for: accountId,
             chainAssetId: chainAssetId,
-            assetId: assetId,
-            palletName: palletName
+            assetId: assetId
         )
     }
 }

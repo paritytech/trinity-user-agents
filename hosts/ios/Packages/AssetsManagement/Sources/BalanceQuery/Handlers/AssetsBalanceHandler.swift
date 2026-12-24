@@ -12,8 +12,7 @@ struct AssetsBalanceHandler {
     func queryBalance(
         for accountId: AccountId,
         chainAssetId: ChainAssetId,
-        assetId: String,
-        palletName: String?
+        assetId: String
     ) async throws -> AssetBalance {
         let runtimeProvider = try chainResource.getRuntimeCodingServiceOrError(
             for: chainAssetId.chainId
@@ -25,14 +24,12 @@ struct AssetsBalanceHandler {
         async let account = queryAssetsAccount(
             for: accountId,
             assetId: assetId,
-            palletName: palletName,
             connection: connection,
             runtimeProvider: runtimeProvider
         )
 
         async let details = queryAssetsDetails(
             assetId: assetId,
-            palletName: palletName,
             connection: connection,
             runtimeProvider: runtimeProvider
         )
@@ -52,12 +49,11 @@ private extension AssetsBalanceHandler {
     func queryAssetsAccount(
         for accountId: AccountId,
         assetId: String,
-        palletName: String?,
         connection: JSONRPCEngine,
         runtimeProvider: RuntimeCodingServiceProtocol
     ) async throws -> AssetsPallet.Account? {
         let codingFactory = try await runtimeProvider.fetchCoderFactoryOperation().asyncExecute()
-        let path = AssetsPallet.accountPath(from: palletName)
+        let path = AssetsPallet.accountPath(from: nil)
 
         let encodingOperation = DoubleMapKeyEncodingOperation<String, BytesCodable>(
             path: path,
@@ -85,12 +81,11 @@ private extension AssetsBalanceHandler {
 
     func queryAssetsDetails(
         assetId: String,
-        palletName: String?,
         connection: JSONRPCEngine,
         runtimeProvider: RuntimeCodingServiceProtocol
     ) async throws -> AssetsPallet.Details? {
         let codingFactory = try await runtimeProvider.fetchCoderFactoryOperation().asyncExecute()
-        let path = AssetsPallet.detailsPath(from: palletName)
+        let path = AssetsPallet.detailsPath(from: nil)
 
         let encodingOperation = MapKeyEncodingOperation<String>(
             path: path,
