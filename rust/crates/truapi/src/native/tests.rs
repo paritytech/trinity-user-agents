@@ -22,12 +22,12 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
-	installation::InstallationStatus,
+	installation::{InstallationStatus},
+	reported_value::ReportedValue,
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	reported_value::ReportedValue,
 	test_support::{AssetMetadata, asset_metadata_key},
 };
 

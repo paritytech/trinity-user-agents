@@ -187,8 +187,9 @@ impl BundledStack {
 	/// person. [`BuildConfig::import`] says when it fetches the descriptor
 	/// through `fetcher` and when it refuses the stack.
 	/// [`BuildConfig::import_with_chain_facts`] says when it reads the chains,
-	/// which it dials itself, and how long it waits for them. A link to the build's own stack, or
-	/// no link, returns [`StackImport::Bundled`] and touches nothing.
+	/// which it dials itself, and how long it waits for them. A link to the
+	/// build's own stack, or no link, returns [`StackImport::Bundled`] and
+	/// touches nothing.
 	///
 	/// The host creates `database_directory` first, under the name
 	/// [`Self::storage_name`] gives. A failed import can leave a database there.

@@ -37,8 +37,8 @@ use crate::{
 /// Where `publish` writes the descriptor under its output directory.
 const WELL_KNOWN: &str = ".well-known/trinity-stack.json";
 
-/// How long `chain-facts` waits for the chains in each attempt to read them.
-const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `chain-facts` waits for the chains.
+const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Subcommand)]
 pub enum StackCommand {

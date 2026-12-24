@@ -35,8 +35,6 @@ mod payment_asset_reads;
 mod pinned;
 mod records;
 mod refresh;
-#[cfg(not(target_arch = "wasm32"))]
-mod rpc_nodes;
 mod services;
 mod source;
 mod storage_name;

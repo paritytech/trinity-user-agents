@@ -12,29 +12,26 @@ use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
 use subxt::utils::H256;
 
+use truapi_provider::{ChainSource, EmbeddedChainProvider};
+
 use super::{
-	StackServices,
+	HostChain, StackServices,
 	chain_facts::{ChainFacts, Token},
 	native_token::NativeToken,
 	payment_asset::PaymentAsset,
 	payment_asset_reads::{IssuedPaymentAsset, PaymentAssetFacts, PaymentAssetReadError},
-	rpc_nodes::RpcNodes,
 };
 use crate::{
 	Spawner,
-	chain_runtime::{
-		ChainRuntime, GenesisCheck, GenesisHashes, HostChainProvider, RuntimeChainProvider,
-		RuntimeFailure,
-	},
-	platform::ChainProvider,
+	chain_runtime::{ChainRuntime, GenesisCheck, GenesisHashes, HostChainProvider, RuntimeFailure},
 	ss58::AddressPrefix,
 	store::{Db, DbError},
 	time,
 };
 
-/// How often [`BundledChainFacts::read_from_nodes`] tries, each time from every
-/// chain's next node, since a node that connects may still not answer.
-const ATTEMPTS: usize = 3;
+/// How often [`BundledChainFacts::read_from_nodes`] tries a chain that lists
+/// fewer nodes.
+const MIN_ATTEMPTS: usize = 3;
 
 /// What a stack's chains say of themselves, as a host build ships it for its
 /// own stack and as an import stores it for the stack it imports.
@@ -91,15 +88,24 @@ pub enum ChainFactsReadError {
 		/// Why it could not be read.
 		failure: RuntimeFailure,
 	},
-	/// The chains did not all answer in time.
-	#[error("the chains did not answer within {}s", waited.as_secs())]
+	/// A chain could not be read in time.
+	#[error("the {role} chain could not be read within {}s", waited.as_secs())]
 	TimedOut {
-		/// How long the last attempt waited.
+		/// The chain's role in the stack.
+		role: String,
+		/// How long the read waited.
 		waited: Duration,
 	},
 	/// The payment asset could not be read from the chain that issues it.
-	#[error("the payment asset cannot be read")]
+	#[error("the payment asset cannot be read: {0}")]
 	PaymentAsset(#[from] Box<PaymentAssetReadError>),
+}
+
+impl ChainFactsReadError {
+	/// Whether reading again cannot help.
+	pub fn is_permanent(&self) -> bool {
+		matches!(self, Self::PaymentAsset(cause) if cause.is_permanent())
+	}
 }
 
 impl BundledChainFacts {
@@ -118,33 +124,28 @@ impl BundledChainFacts {
 	}
 
 	/// Reads the facts of every chain of `services`, those of the stack
-	/// `stack_id`, and of its payment asset, over `provider`.
-	///
-	/// Fails if a chain or the payment asset cannot be read, without trying
-	/// again. Leaves out a token the chain's spec does not name and an address
-	/// prefix its runtime does not declare.
-	pub async fn read(
-		stack_id: String,
-		services: &StackServices,
-		provider: Arc<dyn ChainProvider>,
-		spawner: Spawner,
-	) -> Result<Self, ChainFactsReadError> {
-		Self::read_over(stack_id, services, Arc::new(HostChainProvider::new(provider)), spawner)
-			.await
-	}
-
-	/// [`Self::read`] over the RPC nodes `services` lists, on `spawner`'s
-	/// runtime.
+	/// `stack_id`, and of its payment asset, over the RPC nodes `services`
+	/// lists, on `spawner`'s runtime.
 	///
 	/// Starts at a random node of each chain, so the hosts on a stack spread
-	/// over them, and moves on from one it cannot reach. Makes up to three
-	/// attempts, each from the next node and no longer than `attempt_timeout`,
-	/// and fails as the last one did.
-	/// Dropping the future stops the read.
+	/// over them. A chain whose node fails is read from its next one, while the
+	/// others keep what they have. It fails once each of its nodes was tried,
+	/// and three times when it lists fewer, or after `limit`. Dropping the
+	/// future stops the read.
+	///
+	/// Fails if a chain or the payment asset cannot be read. Leaves out a token
+	/// the chain's spec does not name and an address prefix its runtime does not
+	/// declare.
+	///
+	/// # Panics
+	///
+	/// If a chain of `services` lists no node or one whose URL does not parse,
+	/// which no descriptor does, or if `spawner`'s runtime shuts down before the
+	/// read ends.
 	pub async fn read_from_nodes(
 		stack_id: String,
 		services: StackServices,
-		attempt_timeout: Duration,
+		limit: Duration,
 		spawner: Spawner,
 	) -> Result<Self, ChainFactsReadError> {
 		let (answer, read) = oneshot::channel();
@@ -152,55 +153,40 @@ impl BundledChainFacts {
 		// Dialing needs a Tokio runtime, and a native host polls from outside one.
 		let _task = spawner.create_task(async move {
 			let first_node: usize = rand::random();
-			let mut attempt = 1;
-			let facts = loop {
-				let nodes =
-					RpcNodes::starting_at(first_node.wrapping_add(attempt), &services.chains);
-				let read =
-					Self::read(stack_id.clone(), &services, Arc::new(nodes), connections.clone());
-				let read = time::within(attempt_timeout, read)
-					.await
-					.unwrap_or(Err(ChainFactsReadError::TimedOut { waited: attempt_timeout }));
-				match read {
-					Err(error) if attempt < ATTEMPTS => {
-						tracing::warn!("reading the stack's chains again: {error}");
-						attempt += 1;
-					},
-					read => break read,
-				}
+			let connect = |chain: &HostChain, attempt| {
+				let node = &chain.rpc[first_node.wrapping_add(attempt) % chain.rpc.len()];
+				let node = node.parse().expect("a descriptor's URLs parse; qed");
+				let provider = EmbeddedChainProvider::builder()
+					.chain(chain.genesis_hash, ChainSource::rpc_node(node))
+					.build();
+				let provider = Arc::new(HostChainProvider::new(Arc::new(provider)));
+				ChainRuntime::new(provider, connections.clone())
 			};
 			// The caller may have stopped waiting.
-			let _ = answer.send(facts);
+			let _ = answer.send(Self::read(stack_id, &services, limit, connect).await);
 		});
-		read.await.expect("the task answers before it ends; qed")
+		read.await.expect("the runtime outlives the read; qed")
 	}
 
-	async fn read_over(
+	/// [`Self::read_from_nodes`] with `connect` giving the runtime a chain is
+	/// read over, from the chain and how often its read failed.
+	async fn read(
 		stack_id: String,
 		services: &StackServices,
-		provider: Arc<dyn RuntimeChainProvider>,
-		spawner: Spawner,
+		limit: Duration,
+		connect: impl Fn(&HostChain, usize) -> ChainRuntime,
 	) -> Result<Self, ChainFactsReadError> {
-		let chain = &ChainRuntime::new(provider, spawner).checking_genesis(Arc::new(NobodyToTell));
-		let chains = services.chains.iter().map(|host_chain| async move {
-			let read = BundledChain::read(&host_chain.genesis_hash, chain).await;
-			let role = host_chain.role.clone();
-			match read {
-				Ok(read) => Ok((role, read)),
-				Err(failure) => Err(ChainFactsReadError::Chain { role, failure }),
-			}
+		let (issued, connect) = (&IssuedPaymentAsset::of(services), &connect);
+		let reads = services.chains.iter().map(|chain| async move {
+			let read = read_with_retries(chain, issued.as_ref(), connect);
+			let timed_out =
+				|| ChainFactsReadError::TimedOut { role: chain.role.clone(), waited: limit };
+			let (read, asset) = time::within(limit, read).await.ok_or_else(timed_out)??;
+			Ok::<_, ChainFactsReadError>(((chain.role.clone(), read), asset))
 		});
-		let chains: BTreeMap<String, BundledChain> =
-			futures::future::try_join_all(chains).await?.into_iter().collect();
-		let payment_asset = match IssuedPaymentAsset::of(services) {
-			Some(issued) => {
-				let facts = issued.read(chain).await.map_err(Box::new)?;
-				let PaymentAsset { pallet, id, issuer_para_id, .. } = issued.asset().clone();
-				Some(BundledPaymentAsset { pallet, id, issuer_para_id, facts })
-			},
-			None => None,
-		};
-		Ok(Self { stack: stack_id, chains, payment_asset })
+		let (chains, assets): (_, Vec<_>) =
+			futures::future::try_join_all(reads).await?.into_iter().unzip();
+		Ok(Self { stack: stack_id, chains, payment_asset: assets.into_iter().flatten().next() })
 	}
 
 	/// The facts `db` keeps for the stack of `services`, which its import
@@ -239,6 +225,12 @@ impl BundledChainFacts {
 	pub fn describes(&self, services: &StackServices) -> bool {
 		let is_paid_in = |asset| self.payment_asset.as_ref().is_some_and(|own| own.is(asset));
 		self.is_of_stack(services) && services.payment_asset.as_ref().is_none_or(is_paid_in)
+	}
+
+	/// Whether these facts are all that a read of `services` gives.
+	pub fn cover(&self, services: &StackServices) -> bool {
+		let has_facts = |chain: &HostChain| self.chains.contains_key(&chain.role);
+		self.describes(services) && services.chains.iter().all(has_facts)
 	}
 
 	fn is_of_stack(&self, services: &StackServices) -> bool {
@@ -281,6 +273,41 @@ const STORE_FACTS: &str = r#"
 	SET facts = excluded.facts
 "#;
 
+/// What `chain` says of itself, and of the asset `issued` when it issues it.
+///
+/// Reads over what `connect` gives for each attempt, until one succeeds or
+/// trying again cannot help.
+async fn read_with_retries(
+	chain: &HostChain,
+	issued: Option<&IssuedPaymentAsset>,
+	connect: impl Fn(&HostChain, usize) -> ChainRuntime,
+) -> Result<(BundledChain, Option<BundledPaymentAsset>), ChainFactsReadError> {
+	let issued = issued.filter(|issued| issued.asset().issuer_chain_id == chain.chain_id);
+	let mut attempt = 0;
+	loop {
+		let runtime = connect(chain, attempt).checking_genesis(Arc::new(NobodyToTell));
+		let read = async {
+			let facts = BundledChain::read(&chain.genesis_hash, &runtime).await;
+			let facts = facts.map_err(|failure| ChainFactsReadError::Chain {
+				role: chain.role.clone(),
+				failure,
+			})?;
+			let asset = match issued {
+				Some(issued) => Some(BundledPaymentAsset::read(issued, &runtime).await?),
+				None => None,
+			};
+			Ok::<_, ChainFactsReadError>((facts, asset))
+		};
+		attempt += 1;
+		match read.await {
+			Err(error) if attempt < chain.rpc.len().max(MIN_ATTEMPTS) && !error.is_permanent() => {
+				tracing::warn!("reading a chain of the stack again: {error}");
+			},
+			read => return read,
+		}
+	}
+}
+
 /// Hears the genesis hash each chain gives. The read itself fails on a wrong
 /// one, so nothing else has to know.
 struct NobodyToTell;
@@ -312,6 +339,17 @@ impl BundledChain {
 }
 
 impl BundledPaymentAsset {
+	/// The asset `issued`, with what the chain that issues it says of it, read
+	/// over `chain`.
+	async fn read(
+		issued: &IssuedPaymentAsset,
+		chain: &ChainRuntime,
+	) -> Result<Self, ChainFactsReadError> {
+		let facts = issued.read(chain).await.map_err(Box::new)?;
+		let PaymentAsset { pallet, id, issuer_para_id, .. } = issued.asset().clone();
+		Ok(Self { pallet, id, issuer_para_id, facts })
+	}
+
 	/// Whether `asset` is the one these facts describe.
 	fn is(&self, asset: &PaymentAsset) -> bool {
 		(&self.pallet, self.id, self.issuer_para_id) ==

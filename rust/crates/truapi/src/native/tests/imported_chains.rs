@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The asset the importable stack's Asset Hub issues.
-pub const ISSUED_ASSET: u32 = 1984;
+const ISSUED_ASSET: u32 = 1984;
 
 /// The chains of the importable stack: each one's role and the byte its genesis
 /// hash repeats.
@@ -343,7 +343,8 @@ fn an_interrupted_import_leaves_no_stack_to_start() {
 /// A person can scan a stack's link again, also with its chains down, so an
 /// import that has the stack and its facts reads nothing. It reads the chains
 /// again when it fetched the descriptor, which can name new chains, and when the
-/// facts are missing or do not read.
+/// facts are missing, do not read, or lack the payment asset or a chain, as
+/// after a refresh that changed one.
 #[test]
 fn importing_again_reads_the_chains_only_when_it_has_to() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
@@ -360,7 +361,16 @@ fn importing_again_reads_the_chains_only_when_it_has_to() {
 		import_again_after("DELETE FROM stack_record"),
 		import_again_after("UPDATE imported_chain_facts SET facts = '{}'"),
 		import_again_after("DELETE FROM imported_chain_facts"),
+		import_again_after(
+			"UPDATE imported_chain_facts SET facts = replace(replace(facts, 'TST', 'OLD'), '1984', '7')",
+		),
+		import_again_after(
+			"UPDATE imported_chain_facts SET facts = replace(replace(facts, 'TST', 'OLD'), 'People', 'Web3Storage')",
+		),
 	];
 
-	assert_eq!(symbols, ["OLD", "TST", "TST", "TST"].map(|symbol| Some(symbol.to_owned())));
+	assert_eq!(
+		symbols,
+		["OLD", "TST", "TST", "TST", "TST", "TST"].map(|symbol| Some(symbol.to_owned()))
+	);
 }

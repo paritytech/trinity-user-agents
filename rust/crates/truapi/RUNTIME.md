@@ -373,24 +373,28 @@ them in the stack's core database, where `StackServices::chain_facts` finds them
 before a core has run. The browser import does not, because `chain_facts` is
 native only.
 
-The core dials the RPC nodes the descriptor lists itself, not through the host,
-since no runtime exists yet. This happens before the person confirms the prompt,
-so the stack's nodes see the device's address, as the descriptor's server does.
+No runtime exists yet, so the core dials the RPC nodes the descriptor lists
+itself. This happens before the person confirms the prompt. The stack's nodes
+see the device's address, as the descriptor's server does, and a descriptor can
+have the device dial `ws` nodes on private addresses.
 
-Each chain starts at a random node and moves on from one it cannot reach. The
-import makes up to three attempts of 15 seconds each. If a chain still cannot be
-read, the import fails with `Unreachable`, whose `reason` says what went wrong,
+Each chain starts at a random node. When a node fails, that chain is read from
+its next one, and the others keep what they have read. A node also fails when it
+sends nothing for 30 seconds. If a chain cannot be read from any of its nodes,
+or not within 60 seconds, the import fails with `Unreachable`, whose `reason` says what went wrong,
 and trying again later may work. If the chain that issues the payment asset
-does not have it, the import fails with `Refused`. It does not finish without the
+answers but does not have it, the import fails with `Refused`. It does not finish without the
 missing facts, because the app would then start without a wallet and nothing would
 say why.
 
-The facts are stored before the descriptor, so a stack that can start has them,
-even if an import failed or was interrupted.
+The facts are stored before the descriptor, so a first import that fails or is
+interrupted leaves no stack that starts without them.
 
 An import that fetched the descriptor reads the chains again. One that uses the
-stored copy reads them only if the database has no facts for the stack and its
-payment asset.
+stored copy reads them only if the database lacks the facts of a chain or of the
+payment asset. A descriptor refresh does not read them. If it brings another
+payment asset or a new chain, the app has no facts for it until a running core
+has read them, and no address prefix for a new chain until the next import.
 
 The stored facts are used as a build's file is. They stay valid when the stack
 restarts its chains, and what a running core reads replaces them. A running core

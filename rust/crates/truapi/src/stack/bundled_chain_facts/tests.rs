@@ -94,6 +94,24 @@ fn read(
 	people: Option<Value>,
 	people_genesis: [u8; 32],
 ) -> Result<BundledChainFacts, String> {
+	let provider = Arc::new(scripted(people, people_genesis));
+	read_over(services, |_, _| provider.clone())
+}
+
+/// Reads `services` over the provider `nodes` gives for a chain and an attempt.
+fn read_over(
+	services: &StackServices,
+	nodes: impl Fn(&HostChain, usize) -> Arc<ScriptedProvider>,
+) -> Result<BundledChainFacts, String> {
+	let connect =
+		|chain: &HostChain, attempt| ChainRuntime::new(nodes(chain, attempt), Spawner::for_test());
+	let limit = Duration::from_secs(60);
+	block_on(BundledChainFacts::read("0xkey".to_owned(), services, limit, connect))
+		.map_err(|error| error.to_string())
+}
+
+/// The nodes [`read`] describes.
+fn scripted(people: Option<Value>, people_genesis: [u8; 32]) -> ScriptedProvider {
 	let mut asset_hub = Node::new(3, 5);
 	asset_hub.metadata = ASSET_HUB_METADATA_BYTES;
 	asset_hub.spec_properties = json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
@@ -102,7 +120,7 @@ fn read(
 	let mut people_node = Node::new(3, 5);
 	people_node.metadata = PEOPLE_METADATA;
 	let (asset_hub, people_node) = (Mutex::new(asset_hub), Mutex::new(people_node));
-	let provider = ScriptedProvider::per_chain(move |genesis_hash, request| {
+	ScriptedProvider::per_chain(move |genesis_hash, request| {
 		let parsed: Value = serde_json::from_str(request).expect("a JSON-RPC request");
 		let is_people = genesis_hash == fixtures::PEOPLE;
 		let (key, answer) = match parsed["method"].as_str() {
@@ -120,14 +138,55 @@ fn read(
 			},
 		};
 		vec![json!({ "jsonrpc": "2.0", "id": parsed["id"], key: answer }).to_string()]
-	});
-	let read = BundledChainFacts::read_over(
-		"0xkey".to_owned(),
-		services,
-		Arc::new(provider),
-		Spawner::for_test(),
+	})
+}
+
+/// Which node of a chain is down differs by chain, and a phone on a slow link
+/// cannot read every chain twice in the time a person waits. So a chain moves
+/// on by itself, and one that was read is not read again.
+#[test]
+fn only_a_chain_whose_node_failed_is_read_again() {
+	let services = fixtures::nightly("0xkey:first");
+	let attempts = Mutex::new(Vec::new());
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
+
+	let read = read_over(&services, |chain, attempt| {
+		attempts.lock().unwrap().push((chain.role.clone(), attempt));
+		if attempt == 0 { people_down.clone() } else { up.clone() }
+	})
+	.expect("the People chain's second node answers");
+
+	let mut attempts = attempts.into_inner().unwrap();
+	attempts.sort();
+	assert_eq!(
+		attempts,
+		[("AssetHub", 0), ("People", 0), ("People", 1)]
+			.map(|(role, attempt)| (role.to_owned(), attempt))
 	);
-	block_on(read).map_err(|error| error.to_string())
+	assert_eq!(
+		serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"),
+		nightly_file()
+	);
+}
+
+/// Every node of the chain says the same of an asset the chain does not have,
+/// so asking the next one only keeps the person waiting.
+#[test]
+fn an_asset_its_chain_lacks_is_not_read_again() {
+	let mut services = fixtures::nightly("0xkey:first");
+	services.payment_asset.as_mut().expect("nightly pays in pUSD").id += 1;
+	let last_attempt = Mutex::new(0);
+	let provider = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+
+	let error = read_over(&services, |_, attempt| {
+		*last_attempt.lock().unwrap() = attempt;
+		provider.clone()
+	})
+	.expect_err("Asset Hub holds no such asset");
+
+	assert!(error.starts_with("the payment asset cannot be read: "), "{error}");
+	assert_eq!(last_attempt.into_inner().unwrap(), 0);
 }
 
 /// What the refresh job writes is what a build parses. The file names the
@@ -210,5 +269,5 @@ fn a_chain_that_never_answers_ends_the_read() {
 		Spawner::new(runtime.handle().clone()),
 	));
 
-	std::assert_matches!(read, Err(ChainFactsReadError::TimedOut { waited: limit }) if limit == waited);
+	std::assert_matches!(read, Err(ChainFactsReadError::TimedOut { waited: limit, .. }) if limit == waited);
 }

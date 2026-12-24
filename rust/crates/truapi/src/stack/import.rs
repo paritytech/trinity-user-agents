@@ -17,7 +17,7 @@ use super::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::{BundledChainFacts, ChainFactsReadError};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Spawner, store::Db};
+use crate::{Spawner, latest::GenericError, store::Db};
 use crate::{
 	display_text,
 	time::{RealTimer, SystemClock, Timer},
@@ -26,15 +26,15 @@ use crate::{
 /// Longest stack name a prompt shows; the rest is dropped.
 const MAX_PROMPT_NAME_CHARS: usize = 128;
 
-/// Longest reason a [`StackImportError`] takes from a [`StackError`]; the rest
-/// is dropped.
+/// Longest reason a [`StackImportError`] takes from the error that caused it;
+/// the rest is dropped.
 const MAX_REASON_CHARS: usize = 512;
 
-/// How long an import waits for the stack's chains in each of the three
-/// attempts to read them. A person waits on the import, so a chain that never
-/// answers has to end it.
+/// How long an import waits for the stack's chains. A person waits on it, so
+/// chains that never answer have to end it. At 780 kbps the metadata of Asset
+/// Hub, People and Bulletin alone takes 30 s.
 #[cfg(not(target_arch = "wasm32"))]
-const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What a host shows a person before it first runs a stack they imported.
 ///
@@ -118,8 +118,9 @@ pub enum StackImportError {
 	#[display("this build does not accept imported stacks")]
 	ImportsNotAccepted,
 	/// There is no stored copy the core can run, and the descriptor could not
-	/// be fetched. Or, on native, one of the stack's chains could not be read.
-	/// Trying again later may work.
+	/// be fetched. Or, on native, one of the stack's chains could not be read, or
+	/// the core could not start the runtime it reads them on. Trying again later
+	/// may work.
 	#[display("{reason}")]
 	Unreachable {
 		/// The host's error, which of the core's limits the answer broke, or
@@ -129,7 +130,7 @@ pub enum StackImportError {
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
 	/// does not verify under the link's key, names a reserved value or, on
 	/// native, lacks a service the host's own features need or names a payment
-	/// asset its chain does not have.
+	/// asset the core cannot read from its chain.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
@@ -141,9 +142,9 @@ pub enum StackImportError {
 	#[display("the stack's descriptor expired")]
 	Expired,
 	/// The fetched copy, or what the stack's chains say of themselves, could not
-	/// be stored, or was not stored within half a minute. If this was the stack's first import, a
-	/// later start may find no copy to open. If it was meant to renew a copy from an earlier
-	/// import, the older copy still opens.
+	/// be stored, or was not stored within half a minute. If this was the
+	/// stack's first import, a later start may find no copy to open. If it was
+	/// meant to renew a copy from an earlier import, the older copy still opens.
 	#[display("the stack could not be stored: {reason}")]
 	NotStored {
 		/// The store's error, or the wait that passed.
@@ -186,19 +187,8 @@ impl From<StackError> for StackImportError {
 #[cfg(not(target_arch = "wasm32"))]
 impl From<ChainFactsReadError> for StackImportError {
 	fn from(error: ChainFactsReadError) -> Self {
-		match error {
-			ChainFactsReadError::PaymentAsset(cause) => {
-				let reason = shown_reason(&format!("the payment asset cannot be read: {cause}"));
-				if cause.is_permanent() {
-					Self::Refused { reason }
-				} else {
-					Self::Unreachable { reason }
-				}
-			},
-			ChainFactsReadError::Chain { .. } | ChainFactsReadError::TimedOut { .. } => {
-				Self::Unreachable { reason: shown_reason(&error.to_string()) }
-			},
-		}
+		let reason = shown_reason(&error.to_string());
+		if error.is_permanent() { Self::Refused { reason } } else { Self::Unreachable { reason } }
 	}
 }
 
@@ -285,12 +275,12 @@ impl BuildConfig {
 	/// features need them before the core first runs it. The import reads them
 	/// on `spawner`'s runtime, over the RPC nodes the descriptor lists, and `db`
 	/// keeps them for `StackServices::chain_facts`. It reads them when it fetched
-	/// the descriptor, and when `db` has none for the stack and its payment
+	/// the descriptor, and when `db` lacks those of a chain or of the payment
 	/// asset.
 	///
 	/// Also fails if a chain or the payment asset cannot be read, which takes up
-	/// to 45 seconds to find out. The descriptor is stored last, so a stack with
-	/// a stored copy has its facts, even if the import was interrupted.
+	/// to 60 seconds to find out. The descriptor is stored last, so an import
+	/// that is interrupted does not leave a new stack without its facts.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn import_with_chain_facts(
 		&self,
@@ -306,12 +296,15 @@ impl BuildConfig {
 		let stored = BundledChainFacts::stored(db, &services)
 			.await
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
-		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.describes(&services)) {
+		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.cover(&services)) {
 			let stack_id = found.stack_id.clone();
 			let read =
 				BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner);
 			let facts = read.await?;
-			let write = async { facts.store(db).await.map_err(|error| error.to_string().into()) };
+			let write = async {
+				let stored = facts.store(db).await;
+				stored.map_err(|error| GenericError { reason: error.to_string() })
+			};
 			refresh::within_store_timeout(write, timer)
 				.await
 				.map_err(|reason| StackImportError::NotStored { reason })?;
