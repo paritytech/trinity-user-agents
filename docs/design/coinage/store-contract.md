@@ -28,7 +28,8 @@ Every fact has exactly one owner. Nothing derived from these facts is stored.
 | A transaction's inputs and outputs, the operation it belongs to | Layer 1, written in the durability layer's registration transaction |
 | What the chain showed for each coin and entry | Layer 1 |
 | Which coins' secrets were handed out, committed or not | Layer 1 |
-| Derivation counters, the counter for the layer's own operation ids, installations, the privacy policy, purse metadata, a shipped app's hand-over | Layer 1 |
+| Derivation counters, the counter for the layer's own operation ids, the earlier installations and their scans, the privacy policy, the last checked chain parameters, purse metadata, the mark that layer 1 has started, the record of a shipped app's imported wallet | Layer 1 |
+| The identifier of the current installation and its registration | The core's `installation` module |
 | Receivables, deposits, refunds, outgoing cheques, paid receivables, payment ids | Layer 2 |
 
 ## The contract
@@ -37,5 +38,5 @@ Every fact has exactly one owner. Nothing derived from these facts is stored.
 2. **A consistent read snapshot.** A reader outside the writer's control flow sees exactly one committed state. The durability layer's completion oracle reads layer 1's rows this way while layer 1 may be writing.
 3. **Never restored.** The host excludes the store from every backup and device-transfer mechanism, so after a wipe only the seed remains. Layer 1 cannot tell a restored store from one it has used without interruption, and with a restored store it would re-derive keys it already gave away. The one exception is layer 1's purse metadata, which layer 1 itself exports for backup.
 4. **Fails instead of resetting.** A store that cannot be read stops startup. Treating such a store as empty would discard the operations in flight and the marks on coins whose secrets were handed out.
-5. **Encrypted at rest, below its owners.** The store holds key handles, the links between a transaction's inputs and outputs, and imported coin secrets until their claims are final, including those of a hand-over's incoming payments. The storage layer underneath the store encrypts it. No owner encrypts its own rows, and no owner sees how the encryption is done.
+5. **Encrypted at rest, below its owners.** The store holds key handles, the links between a transaction's inputs and outputs, and imported coin secrets until their claims have ended. The storage layer underneath the store encrypts it. No owner encrypts its own rows, and no owner sees how the encryption is done.
 6. **Rows are kept.** Transactions and their inputs and outputs are never deleted, because whether an asset is spent is read from them.

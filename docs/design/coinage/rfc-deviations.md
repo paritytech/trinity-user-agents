@@ -38,14 +38,14 @@ entries   //coinage-ring-vrf//<purse>//<installation>//<item>  bandersnatch
 **This design:** product purses count up from zero, and an identifier can recur across reinstalls.
 
 - **Linear**, because counting up is the only assignment that a reconstruction can enumerate from the seed. Random identifiers that are stored nowhere cannot be found again.
-- **May recur**, because the product keeps the identifier and presents it again after a reinstall. The keys do not recur, because every derivation path has the installation below the purse.
+- **May recur**, because the product keeps the identifier and presents it again after a reinstall, and the purse keeps it when it is recovered. The keys do not recur, because every derivation path has the installation below the purse.
 - **Cost:** a product can infer how many purses were created before its own.
 
 Decided with Gav: identifiers are flat, so every asset can be recovered from the recovery phrase alone. The phrase cannot tell which product a purse belongs to. That ownership is restored on a best-effort basis from a backup of the purse metadata. If the restore fails, the user still has the assets.
 
 The metadata backup is a recovery system separate from the phrase, eventually Polkadot Cloud. Release R2 needs no such backup, because it has no third-party products. Release R3 gets a basic cloud backup.
 
-A purse holds only the coins and recycler entries under the current installation. Everything found under an earlier installation counts toward the main purse, whatever purse identifier it was found under. This also applies to a purse restored from the backup: it comes back with its owner, but empty. So when an identifier recurs after a reinstall, the product holding it never gets value from before the reinstall.
+A recovered purse keeps its identifier and its value. When the backup names the product that created it, the product gets the purse back with the coins found in it. Otherwise the purse belongs to the user agent itself, and the user can move its value. A new purse gets an identifier above every one that the recovery found. When a new purse already has the identifier of a purse that is found later, the found value goes to the main purse. So a product never gets value from before the reinstall that was not its own.
 
 **Amend:** drop "randomly assigned"; state that identifiers are assigned in order and remain meaningful across reinstalls.
 
@@ -77,9 +77,9 @@ The stream closes when nothing is minting or claimable.
 
 **RFC-17:** "Purses, receivables, pending cheques, deposit/refund operations, and clearing references must be durable across user-agent restart. Hosts must have a recovery path from user-agent-controlled secret material."
 
-**This design:** meets the first sentence: everything it lists survives a restart. The second sentence is about losing local state entirely. From the seed alone, the design recovers the funds (coins and recycler entries) into the main purse, and nothing else. It does not recover the purses themselves, which come back only from a metadata backup (gap 6), nor which product a purse belongs to, nor any receivable, operation or clearing reference. These exist only in local state, and nothing on chain allows deriving them again. Keeping them across a reset of the host would require storing the local state outside the app, which this design does not cover.
+**This design:** meets the first sentence: everything it lists survives a restart. The second sentence is about losing local state entirely. From the seed alone, the design recovers the funds (coins and recycler entries), each in the purse it was in, and nothing else. It does not recover a purse's name or which product it belongs to, which come back only from a metadata backup (gap 6), nor any receivable, operation or clearing reference. These exist only in local state, and nothing on chain allows deriving them again. Keeping them across a reset of the host would require storing the local state outside the app, which this design does not cover.
 
-**Amend:** scope the second sentence to funds, recovered into the main purse.
+**Amend:** scope the second sentence to funds, recovered into their purses.
 
 ### 10 · Channel topics are derived from receivables — RFC-17 `CoinPaymentTransmissionChannel`
 
@@ -166,12 +166,12 @@ When two implementations set different refund windows, nothing is lost. A refund
 
 RFC-17 grants the product that created a purse default access to it. Which product created a purse is recorded only in local state. After a reinstall, only the purse-metadata backup (deviation 2) can provide it.
 
-- **With a backup**, the purse comes back with its creator, and empty: its earlier coins count toward the main purse.
-- **Without a backup**, the earlier identifier names no purse of that product's. Its coins are in the main purse, and the product creates a new purse.
+- **With a backup**, the purse comes back with its creator and with its coins.
+- **Without a backup**, the purse comes back with its coins and belongs to the user agent itself. The product has no access to it by default, and creates a new purse.
 
-So no purse ever exists without a known creator, and there is never a purse without an owner to grant access to. Release R2 has no backup, but it has no third-party products either.
+So every purse has an owner that can grant access to it. Release R2 has no backup, but it has no third-party products either.
 
-**Amend:** state that after a reinstall a product's purse returns only from a backup, empty, and that its earlier value is in the main purse.
+**Amend:** state that after a reinstall a purse returns to its product only from a backup, and that otherwise it belongs to the user agent.
 
 ### 7 · A payer cannot cancel a cheque — RFC-17 has no payer-side counterpart to `refund`
 

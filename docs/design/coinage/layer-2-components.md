@@ -710,8 +710,8 @@ Layer 1's own properties are assumed here; layer 1's composition section argues 
 | A deposit clears only part of a payment, and the payee keeps a part nobody agreed to | K2 invariants 4–5: the deposit fails, and the value that cleared is refunded automatically |
 | A runtime upgrade fails layer 1's check while a cheque is in flight, so nothing can be built | Layer 1, G3 invariant 7: no record is given up because of the check, and each record's own deadline still applies. A minting that never ran frees its inputs, and once a runtime passes the check, K5's reclaim takes back whatever the payee did not claim |
 | Layer 2's records are lost, but layer 1's are not, so committed exports are never reclaimed | Section 1: layer 2's records are kept in layer 1's store, so they are lost only together with layer 1's records |
-| The payer's whole store is wiped while a cheque is in flight | Layer 1's reconstruction adopts the exported coins again and counts them toward the main purse, unless the payee claims them first (layer 1, P6). For a product purse that no backup lists, this happens only once its identifiers are walked (layer 1, P1 residual) |
-| The payee's store is wiped after depositing | Layer 1's reconstruction finds the coins and counts them toward the main purse, with the same limit for a product purse that no backup lists |
+| The payer's whole store is wiped while a cheque is in flight | Layer 1's reconstruction adopts the exported coins again, in the purse they came from, unless the payee claims them first (layer 1, P6, B2 invariant 5). A purse behind a longer run of empty ones is not found (layer 1, P1) |
+| The payee's store is wiped after depositing | Layer 1's reconstruction finds the coins in the purse they were deposited into, with the same limit |
 
 **One residual, inherited.** After a wipe on the payer's side, the payer's balance counts coins that the payee may still claim. This is layer 1's P6 residual. No value is lost in either case: whichever side moves a coin first has it, and if the payer spends it first, the payee's deposit fails.
 
@@ -769,9 +769,9 @@ Layer 1's own properties are assumed here; layer 1's composition section argues 
 | A product names another product's payment | N2 invariant 3: payment ids live in the product's own scope, so another product's id is answered as unknown (`PaymentNotFound`, `TopUpNotFound`) |
 | A product deposits a cheque meant for someone else's receivable, to learn how it went | N1 invariant 3 |
 | A product reaches a purse through a deleted purse's identifier | N1 invariant 5: access is checked on the purse the deleted purse resolves to (layer 1, B2 `resolve_purse`) |
-| A product presents a purse identifier from before a reinstall | Layer 1, B2 invariant 5, and J1 invariant 1: the purse comes back only from the backup, with its creator and with no value; without a backup, the identifier names no purse of that product (RFC deviations, gap 6) |
+| A product presents a purse identifier from before a reinstall | Layer 1, B2 invariant 5, and J1 invariant 1: with a backup, the purse comes back with its creator and the value found under it; without one, the purse belongs to the user agent itself, so the product has no access to it by default (RFC deviations, gap 6) |
 | A product lists purses to discover another product's purses | N1 invariant 4 |
-| A purse identifier reused after a reinstall hands a new product an old product's value | Layer 1, B2 invariant 5: a purse holds only the current installation's coins |
+| A purse identifier reused after a reinstall hands a new product an old product's value | Layer 1, G1 `create_purse` and B2 invariant 5: a new purse gets an identifier above every one found, and value found later under an identifier that a new purse has goes to the main purse |
 | A product reaches the main purse | J1 invariant 1: no product has access to it by default |
 | A product the user never approved creates or reaches a purse | J1 invariant 5: the `CoinPayment` permission comes first |
 | A product keeps using an access the user has revoked, through a stream it opened before | N1 invariant 5: when the user revokes a permission, every open stream that permission authorized is closed, on N1 and on N2 |
