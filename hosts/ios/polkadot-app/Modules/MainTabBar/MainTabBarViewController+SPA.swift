@@ -74,7 +74,7 @@ extension MainTabBarViewController {
             return
         }
         (controller as? StatusBarTitleProviding)?.onStatusBarTitleChanged = { [weak self] in
-            self?.refreshStatusBarTitle()
+            self?.refreshTopBar()
         }
         container.mountSPA(controller, for: tab.id)
         applyChrome(.spa(controller))

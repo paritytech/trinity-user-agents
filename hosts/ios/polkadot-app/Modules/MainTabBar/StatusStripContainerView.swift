@@ -6,6 +6,12 @@ import WebKit
 /// Holds the status strip and draws under it the top scroll edge effect of the bound scroll view on iOS 26 and
 /// later, or a wash in the host theme where the system effect does not follow the theme.
 final class StatusStripContainerView: UIView {
+    /// Whether a touch outside the strip's content reaches the screen below.
+    var passesEmptyAreaTouches = false
+
+    /// The part of the strip that takes the light or dark style of the page under it. Nil styles the whole strip.
+    weak var pageStyledView: UIView?
+
     private var scrollEdgeInteraction: UIInteraction?
     private let themeWash = StatusStripThemeWashView()
     private var pageSampler: StatusStripPageSampler?
@@ -31,6 +37,11 @@ final class StatusStripContainerView: UIView {
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hitView = super.hitTest(point, with: event)
+        return passesEmptyAreaTouches && hitView === self ? nil : hitView
     }
 
     func bindScrollEdge(toContentOf controller: UIViewController?) {
@@ -62,12 +73,12 @@ private extension StatusStripContainerView {
     static let lightPageLuminance: CGFloat = 0.6
 
     /// Follows the colour of the page under the strip. The web view takes it as its background, which iOS 27 tints the
-    /// edge effect with, and the strip's content takes its light or dark style.
+    /// edge effect with, and the page-styled view takes its light or dark style.
     func followPageColor(of webView: WKWebView?) {
         pageSampler?.stop()
         pageSampler = nil
         guard let webView else {
-            overrideUserInterfaceStyle = .unspecified
+            applyPageStyle(.unspecified)
             return
         }
 
@@ -89,14 +100,18 @@ private extension StatusStripContainerView {
 
         let luminance = pageColor.luminance
         if luminance < Self.darkPageLuminance {
-            overrideUserInterfaceStyle = .dark
+            applyPageStyle(.dark)
         } else if luminance > Self.lightPageLuminance {
-            overrideUserInterfaceStyle = .light
+            applyPageStyle(.light)
         }
     }
 
+    func applyPageStyle(_ style: UIUserInterfaceStyle) {
+        (pageStyledView ?? self).overrideUserInterfaceStyle = style
+    }
+
     /// Before iOS 26 there is no edge effect, so the wash is all the strip has. From iOS 26 the edge effect tints
-    /// the strip, and the strip's content follows the page colour under it.
+    /// the strip, and the page-styled view follows the page colour under it.
     static var needsThemeWash: Bool {
         if #available(iOS 26.0, *) {
             return false

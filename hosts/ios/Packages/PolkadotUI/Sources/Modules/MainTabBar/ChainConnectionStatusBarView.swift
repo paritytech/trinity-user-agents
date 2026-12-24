@@ -46,9 +46,7 @@ public struct ChainConnectionStatusBarView: View, Hashable {
     public var body: some View {
         HStack(spacing: Self.ringSpacing) {
             Spacer(minLength: 0)
-            ForEach(models) { viewModel in
-                ChainStatusRingView(viewModel: viewModel, palette: .monochrome, diameter: Self.ringDiameter)
-            }
+            ChainStatusRingsView(models: models)
         }
         .safeAreaPadding(.horizontal, Self.horizontalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
