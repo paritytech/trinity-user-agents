@@ -9,7 +9,8 @@ use subxt::{
 };
 
 use super::{
-	AliasState, ChainCoin, CoinageChain, FREE_TOKEN_INFO, FreeTokenLimits, PALLET,
+	AliasState, ChainCoin, CoinageChain, FreeTokenLimits,
+	free_token_limits::read_free_token_limits,
 	storage_entries::{
 		account_entry, alias_state_entry, asset_account_entry, coin_entry, coin_lock_entry,
 		consumed_token_entry, instance_entry, loaded_member_entry, unloaded_count_entry,
@@ -172,12 +173,10 @@ impl CoinageChain for CoinageStorage {
 		at: HashAndNumber,
 	) -> Result<FreeTokenLimits, StorageWatchError> {
 		let client = self.storage.client_at(self.genesis, at).await?;
-		let call = subxt::view_functions::dynamic::<(), (u32, u32)>(PALLET, FREE_TOKEN_INFO, ());
-		let limits = client.view_functions().call(call).await;
-		let (people, lite_people) = limits.map_err(|error| {
-			RuntimeFailure::host_failure("coinage_free_token_limits", error.to_string())
-		})?;
-		Ok(FreeTokenLimits { people, lite_people })
+		let limits = read_free_token_limits(&client).await;
+		Ok(limits.map_err(|reason| {
+			RuntimeFailure::host_failure("coinage_free_token_limits", reason.to_string())
+		})?)
 	}
 }
 
