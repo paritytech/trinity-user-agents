@@ -16,5 +16,11 @@ enum AppConfig {
         static var all: [ChainAssetId] {
             [mainAsset]
         }
+
+        #if UNSTABLE
+            static let dimAsset = SupportedAssets.dotUnstablePPL
+        #else
+            static let dimAsset = SupportedAssets.pasPPL
+        #endif
     }
 }

@@ -114,7 +114,7 @@ For reactive subscriptions, prefer `CallbackBatchStorageSubscription.asyncStream
 ## Chain Configuration
 
 - `AppConfig/AppConfig+Chains.swift` has the ids of the chat, People, Bulletin, Asset Hub and relay chains. A chain's id is its role in the stack
-- `AppConfig/AppConfig.swift` has the main asset, which is the payment asset on People. Its id is 1 in every build
+- `AppConfig/AppConfig.swift` has the main asset and the DIM asset. The main asset is the payment asset on People, and its id is 1 in every build. The DIM asset is People's native token
 
 ## Anti-Patterns from Reviews
 
