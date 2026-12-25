@@ -10,7 +10,7 @@ use super::{
 	disclosure_marks::{Disclosure, Mark, all_disclosures},
 	first_start::started_at,
 	installations::{ScanProgress, learned_installations},
-	observations::{Observation, Read, Subject, all_observations},
+	observations::{Observation, ReadOutcome, Subject, all_observations},
 	purses::{PurseRecord, PurseState, all_purses},
 	stored_policy::read_policy,
 };
@@ -96,7 +96,7 @@ impl Snapshot {
 	/// before the first read.
 	pub fn unload_allowance(&self) -> Option<u32> {
 		match self.observation(&Subject::UnloadAllowance)?.value {
-			Some(Read::UnloadAllowance(allowance)) => Some(allowance),
+			Some(ReadOutcome::UnloadAllowance(allowance)) => Some(allowance),
 			_ => None,
 		}
 	}

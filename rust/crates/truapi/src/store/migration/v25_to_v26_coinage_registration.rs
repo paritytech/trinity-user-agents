@@ -7,7 +7,8 @@ use rusqlite_migration::M;
 /// inputs, and its outputs. Rows are never deleted.
 pub fn create_coinage_registration() -> M<'static> {
 	M::up(
-		"CREATE TABLE coinage_record (
+		r#"
+		CREATE TABLE coinage_record (
 			record INTEGER PRIMARY KEY,
 			domain TEXT NOT NULL,
 			operation BLOB NOT NULL
@@ -21,6 +22,7 @@ pub fn create_coinage_registration() -> M<'static> {
 			asset BLOB PRIMARY KEY,
 			record INTEGER NOT NULL
 		) STRICT;
-		CREATE INDEX coinage_output_record ON coinage_output(record);",
+		CREATE INDEX coinage_output_record ON coinage_output(record);
+		"#,
 	)
 }

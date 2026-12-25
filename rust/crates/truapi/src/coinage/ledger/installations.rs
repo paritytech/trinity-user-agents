@@ -24,9 +24,12 @@ pub struct ScanProgress {
 pub fn learned_installations(
 	conn: &Connection,
 ) -> Result<Vec<(InstallationId, ScanProgress)>, DbError> {
-	rows(conn, "SELECT id, progress FROM coinage_installation ORDER BY learned", |row| {
-		Ok((decode(row, 0)?, decode(row, 1)?))
-	})
+	let query = r#"
+		SELECT id, progress
+		FROM coinage_installation
+		ORDER BY learned
+	"#;
+	rows(conn, query, |row| Ok((decode(row, 0)?, decode(row, 1)?)))
 }
 
 /// Records earlier installations a reconstruction learned. A known
@@ -34,8 +37,14 @@ pub fn learned_installations(
 pub fn add_installations(tx: &Transaction<'_>, ids: &[InstallationId]) -> Result<(), DbError> {
 	for id in ids {
 		tx.execute(
-			"INSERT OR IGNORE INTO coinage_installation (id, learned, progress)
-			 VALUES (:id, (SELECT COALESCE(MAX(learned), 0) + 1 FROM coinage_installation), :progress)",
+			r#"
+				INSERT OR IGNORE INTO coinage_installation (id, learned, progress)
+				VALUES (
+					:id,
+					(SELECT COALESCE(MAX(learned), 0) + 1 FROM coinage_installation),
+					:progress
+				)
+			"#,
 			named_params! { ":id": id.encode(), ":progress": ScanProgress::default().encode() },
 		)?;
 	}
@@ -49,7 +58,11 @@ pub fn record_scan(
 	progress: &ScanProgress,
 ) -> Result<(), DbError> {
 	tx.execute(
-		"UPDATE coinage_installation SET progress = :progress WHERE id = :id",
+		r#"
+			UPDATE coinage_installation
+			SET progress = :progress
+			WHERE id = :id
+		"#,
 		named_params! { ":id": installation.encode(), ":progress": progress.encode() },
 	)?;
 	Ok(())

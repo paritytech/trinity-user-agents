@@ -7,12 +7,14 @@
 //! records. An operation is a group of the durability layer's records,
 //! registered under [`OpKey::group`].
 
+use const_format::concatcp;
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 use sp_crypto_hashing::blake2_256;
 
 use super::{
-	Asset, Exponent, PurseId,
+	PurseId,
+	ledger::AssetRecord,
 	queries::{decode, decode_optional, rows},
 };
 use crate::{durable::GroupId, store::DbError};
@@ -100,6 +102,15 @@ pub enum OperationEnd {
 	Cancelled,
 }
 
+/// What a waiting offload waits for before its next plan runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum OffloadWait {
+	/// This time, in Unix seconds.
+	Until(u64),
+	/// The next `run_due`.
+	NextRun,
+}
+
 /// What [`begin`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Begun {
@@ -136,14 +147,13 @@ pub struct OperationRecord {
 	pub cancel_requested: bool,
 	/// For an export, whether it was released.
 	pub released: bool,
-	/// For a waiting offload, its stored wait: until a time in Unix seconds,
-	/// or, when none, until the next `run_due`.
-	pub offload_wait: Option<Option<u64>>,
+	/// For a waiting offload, what it waits for.
+	pub offload_wait: Option<OffloadWait>,
 	/// For an offload or a reconstruction, its stored end.
 	pub end: Option<OperationEnd>,
 	/// For an export, the coins it hands to its payee, with their
 	/// denominations, so a joined export returns the same coins.
-	pub exported: Vec<(Asset, Exponent)>,
+	pub exported: Vec<AssetRecord>,
 }
 
 /// What a delete is started with.
@@ -196,7 +206,10 @@ pub fn begin(
 		return Ok(if same { Ok(Begun::Existing) } else { Err(OperationError::KeyReused) });
 	}
 	tx.execute(
-		"INSERT INTO coinage_operation (scope, id, kind, arguments) VALUES (:scope, :id, :kind, :arguments)",
+		r#"
+			INSERT INTO coinage_operation (scope, id, kind, arguments)
+			VALUES (:scope, :id, :kind, :arguments)
+		"#,
 		named_params! {
 			":scope": key.scope,
 			":id": key.id.as_slice(),
@@ -225,10 +238,13 @@ pub fn record_release(tx: &Transaction<'_>, export: &OpKey) -> Result<(), DbErro
 	update(tx, export, "released = 1", None)
 }
 
-/// Stores the wait F3's plan decided: until `until`, or, when none, until the
-/// next `run_due`.
-pub fn record_offload_wait(tx: &Transaction<'_>, offload: &OpKey, until: Option<u64>) -> Result<(), DbError> {
-	update(tx, offload, "offload_wait = :value", Some(until.encode()))
+/// Stores the wait F3's plan decided.
+pub fn record_offload_wait(
+	tx: &Transaction<'_>,
+	offload: &OpKey,
+	wait: OffloadWait,
+) -> Result<(), DbError> {
+	update(tx, offload, "offload_wait = :value", Some(wait.encode()))
 }
 
 /// Clears an offload's stored wait, when its next plan runs.
@@ -243,23 +259,33 @@ pub fn record_end(tx: &Transaction<'_>, key: &OpKey, end: OperationEnd) -> Resul
 }
 
 /// Stores the coins an export hands to its payee.
-pub fn record_exported(tx: &Transaction<'_>, export: &OpKey, coins: &[(Asset, Exponent)]) -> Result<(), DbError> {
+pub fn record_exported(tx: &Transaction<'_>, export: &OpKey, coins: &[AssetRecord]) -> Result<(), DbError> {
 	update(tx, export, "exported = :value", Some(coins.encode()))
 }
 
 /// Every operation, for a snapshot.
 pub fn all(conn: &Connection) -> Result<Vec<OperationRecord>, DbError> {
-	rows(conn, &format!("{SELECT} FROM coinage_operation"), operation_record)
+	rows(conn, SELECT_OPERATIONS, operation_record)
 }
 
-const SELECT: &str =
-	"SELECT scope, id, kind, arguments, cancel_requested, released, offload_wait, ended, exported";
+const SELECT_OPERATIONS: &str = r#"
+	SELECT scope, id, kind, arguments, cancel_requested, released, offload_wait, ended, exported
+	FROM coinage_operation
+"#;
+
+const SELECT_OPERATION: &str = concatcp!(
+	SELECT_OPERATIONS,
+	r#"
+	WHERE scope = :scope
+		AND id = :id
+	"#
+);
 
 /// The operation `key` names, if one was begun.
 pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, DbError> {
 	let found = conn
 		.query_row(
-			&format!("{SELECT} FROM coinage_operation WHERE scope = :scope AND id = :id"),
+			SELECT_OPERATION,
 			named_params! { ":scope": key.scope, ":id": key.id.as_slice() },
 			operation_record,
 		)
@@ -268,7 +294,14 @@ pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, D
 }
 
 fn update(tx: &Transaction<'_>, key: &OpKey, assignment: &str, value: Option<Vec<u8>>) -> Result<(), DbError> {
-	let sql = format!("UPDATE coinage_operation SET {assignment} WHERE scope = :scope AND id = :id");
+	let sql = format!(
+		r#"
+			UPDATE coinage_operation
+			SET {assignment}
+			WHERE scope = :scope
+				AND id = :id
+		"#
+	);
 	match value {
 		Some(value) => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice(), ":value": value })?,
 		None => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice() })?,
@@ -276,7 +309,7 @@ fn update(tx: &Transaction<'_>, key: &OpKey, assignment: &str, value: Option<Vec
 	Ok(())
 }
 
-/// The operation in the columns of [`SELECT`].
+/// The operation in the columns of [`SELECT_OPERATIONS`].
 fn operation_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
 	Ok(OperationRecord {
 		key: OpKey { scope: row.get(0)?, id: row.get(1)? },

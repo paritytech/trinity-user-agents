@@ -7,11 +7,11 @@ use parity_scale_codec::Decode;
 use subxt::{Metadata, utils::H256};
 
 use super::{
-	ChainConfig, ChainParams, PrivacyPolicy,
-	ledger::record_first_start,
+	ChainConfig, ChainParams, CoinSecret, PeerCoin, PrivacyPolicy,
+	ledger::initialize_on_first_start,
 	operation::OpKey,
 	params::{InstanceRecord, validate},
-	registration::{Admission, RegisterError, Rows, coinage_domain, register, registry_domain},
+	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain},
 };
 use crate::{
 	durable::{
@@ -20,7 +20,9 @@ use crate::{
 		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
 	installation::{InstallationId, load_or_create_installation_id},
+	platform::StackRun,
 	store::{Db, open_memory_core_db},
+	test_support::test_run,
 };
 
 /// Metadata of the Paseo Next People chain, which runs the coinage pallet.
@@ -66,13 +68,25 @@ pub fn chain_params() -> ChainParams {
 /// The installation that [`started_store`] allocates under.
 pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
 
+/// The run of the stack that tests observe their chain in.
+pub fn stack_run() -> StackRun {
+	test_run([0xcc; 32])
+}
+
+/// A coin that a peer handed over, whose key comes from `seed`.
+pub fn peer_coin(seed: u8) -> PeerCoin {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[seed; 32]).expect("32 bytes are a seed");
+	let key = seed.expand(schnorrkel::ExpansionMode::Ed25519);
+	PeerCoin::try_from(CoinSecret::from(key.to_bytes())).expect("an expanded key is canonical")
+}
+
 /// A store that names [`INSTALLATION`] and on which the layer has started with
 /// `policy`, at time 0.
 pub fn started_store(policy: PrivacyPolicy) -> Db {
 	let db = open_memory_core_db();
 	let started = db.write(move |tx| {
 		load_or_create_installation_id(tx, INSTALLATION)?;
-		record_first_start(tx, &policy, None, 0)
+		initialize_on_first_start(tx, &policy, None, 0)
 	});
 	block_on(started)
 		.expect("the store is writable")
@@ -110,7 +124,7 @@ pub fn register_rows(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
 	admission: Admission,
-	rows: Vec<Rows>,
+	rows: Vec<RecordAssets>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
 	let count = rows.len();
 	let request = DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {

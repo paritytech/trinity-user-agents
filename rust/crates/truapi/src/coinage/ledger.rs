@@ -18,20 +18,21 @@ mod snapshot;
 mod stored_policy;
 
 pub use allocation::allocate;
-pub use assets::{Asset, AssetKind, AssetRecord, adopt, fix_import_output};
+pub use assets::{Asset, AssetKind, AssetRecord, record_found_assets, set_import_output_exponent};
 pub use disclosure_marks::{
-	Mark, commit_disclosed, mark, mark_disclosed, record_final_claims, release_disclosed,
+	Mark, commit_marks, delete_uncommitted_marks, mark_disclosed, read_mark, record_final_claims,
 	uncommitted_assets,
 };
-pub use first_start::{has_started, record_first_start};
+pub use first_start::{UndecodableBackup, has_started, initialize_on_first_start};
 pub use installations::{ScanProgress, add_installations, record_scan};
 pub use observations::{
-	BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, Facts, FirstSeen, Observation,
-	Observed, Read, Subject, TokenId, observe,
+	BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, FirstSeen, Observation,
+	Observed, ReadOutcome, Subject, TokenId, record_observations,
 };
-pub use peer_secrets::{forget_secrets, keep_secrets, secret};
+pub use peer_secrets::{delete_peer_secrets, read_peer_secret, store_peer_secrets};
 pub use purses::{
-	LedgerError, PurseRecord, PurseState, begin_delete, close_purse, create_purse, purse_backup,
+	PurseDeletionError, PurseRecord, PurseState, begin_delete, close_purse, create_purse,
+	purse_backup,
 };
 pub use snapshot::{Snapshot, snapshot};
 pub use stored_policy::set_policy;

@@ -8,7 +8,8 @@ use rusqlite_migration::M;
 /// operation.
 pub fn create_coinage_operations() -> M<'static> {
 	M::up(
-		"CREATE TABLE coinage_operation (
+		r#"
+		CREATE TABLE coinage_operation (
 			scope BLOB NOT NULL,
 			id BLOB NOT NULL,
 			kind BLOB NOT NULL,
@@ -19,6 +20,7 @@ pub fn create_coinage_operations() -> M<'static> {
 			ended BLOB,
 			exported BLOB,
 			PRIMARY KEY (scope, id)
-		) STRICT;",
+		) STRICT;
+		"#,
 	)
 }

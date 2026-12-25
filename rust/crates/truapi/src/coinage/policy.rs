@@ -7,6 +7,8 @@
 
 use core::time::Duration;
 
+use parity_scale_codec::{Decode, Encode};
+
 use super::ChainParams;
 
 /// The three privacy settings the shipped wallets offer the user.
@@ -76,7 +78,10 @@ impl Default for PrivacyThresholds {
 }
 
 /// The user's privacy choice, as the components read it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The core database stores its SCALE encoding, so the order of the fields and of
+/// the variants inside it must not change.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct PrivacyPolicy {
 	/// When an entry counts as ready: when any of these rules holds.
 	pub ready_when: Vec<ReadyRule>,
@@ -95,7 +100,7 @@ pub struct PrivacyPolicy {
 }
 
 /// One readiness rule for an entry whose key its ring's root includes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum ReadyRule {
 	/// Ready once the root includes this percentage of the ring size, rounded
 	/// up.
@@ -158,7 +163,7 @@ impl ReadyRule {
 }
 
 /// The coin age from which the recycling sweep takes a coin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum RecycleAge {
 	/// This age.
 	Age(u32),
@@ -168,7 +173,7 @@ pub enum RecycleAge {
 
 /// Whether a spend may take held-back value when the value that is not held
 /// back does not cover it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum HeldBackSpend {
 	/// It does not.
 	Never,
@@ -179,7 +184,7 @@ pub enum HeldBackSpend {
 }
 
 /// Who asked for a spend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, parity_scale_codec::Encode, parity_scale_codec::Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Initiator {
 	/// The user.
 	User,

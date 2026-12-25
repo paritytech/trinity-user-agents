@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
-use super::Asset;
+use super::assets::{Asset, all_assets};
 use crate::{
 	coinage::{
 		PurseId,
@@ -59,9 +59,10 @@ impl PurseRecord {
 	}
 }
 
-/// Why a purse deletion or the layer's first start was refused.
+/// Why a purse deletion was refused.
+#[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
-pub enum LedgerError {
+pub enum PurseDeletionError {
 	/// The main purse cannot be deleted.
 	#[display("the main purse cannot be deleted")]
 	MainPurse,
@@ -72,15 +73,15 @@ pub enum LedgerError {
 	/// same purse.
 	#[display("no such open purse")]
 	PurseNotFound,
-	/// The purse backup does not decode.
-	#[display("the purse backup does not decode")]
-	UndecodableStore,
 }
 
 /// Every purse ever created, closed ones included, by identifier.
 pub fn all_purses(conn: &Connection) -> Result<BTreeMap<PurseId, PurseRecord>, DbError> {
-	let stored =
-		rows(conn, "SELECT record FROM coinage_purse", |row| decode::<PurseRecord>(row, 0))?;
+	let query = r#"
+		SELECT record
+		FROM coinage_purse
+	"#;
+	let stored = rows(conn, query, |row| decode::<PurseRecord>(row, 0))?;
 	Ok(stored.into_iter().map(|purse| (purse.id, purse)).collect())
 }
 
@@ -102,12 +103,11 @@ pub fn create_purse(
 /// One past the largest product purse identifier among the stored purses and
 /// the purses of the stored assets.
 fn next_purse_id(conn: &Connection) -> Result<PurseId, DbError> {
-	let created = rows(conn, "SELECT id FROM coinage_purse", |row| {
-		Ok(PurseId(row.get::<_, i64>(0)? as u32))
-	})?;
-	let assets = rows(conn, "SELECT asset FROM coinage_asset", |row| decode::<Asset>(row, 0))?;
-	let found = assets.iter().filter_map(Asset::purse);
-	let product_purses = created.into_iter().chain(found).filter(|purse| *purse != PurseId::MAIN);
+	let created = all_purses(conn)?;
+	let assets = all_assets(conn)?;
+	let found = assets.keys().filter_map(Asset::purse);
+	let product_purses =
+		created.keys().copied().chain(found).filter(|purse| *purse != PurseId::MAIN);
 	let next = product_purses.map(|purse| purse.0 + 1).max().unwrap_or(0);
 	Ok(PurseId(next))
 }
@@ -118,7 +118,7 @@ pub fn begin_delete(
 	tx: &Transaction<'_>,
 	purse: PurseId,
 	drain_into: PurseId,
-) -> Result<Result<(), LedgerError>, DbError> {
+) -> Result<Result<(), PurseDeletionError>, DbError> {
 	let deletable = match find_deletable_purse(tx, purse, drain_into)? {
 		Ok(deletable) => deletable,
 		Err(refusal) => return Ok(Err(refusal)),
@@ -134,22 +134,22 @@ fn find_deletable_purse(
 	conn: &Connection,
 	purse: PurseId,
 	drain_into: PurseId,
-) -> Result<Result<PurseRecord, LedgerError>, DbError> {
+) -> Result<Result<PurseRecord, PurseDeletionError>, DbError> {
 	if purse == PurseId::MAIN {
-		return Ok(Err(LedgerError::MainPurse));
+		return Ok(Err(PurseDeletionError::MainPurse));
 	}
 	let Some(record) = read_purse(conn, purse)? else {
-		return Ok(Err(LedgerError::PurseNotFound));
+		return Ok(Err(PurseDeletionError::PurseNotFound));
 	};
 	match record.state {
-		PurseState::Deleting { .. } => return Ok(Err(LedgerError::DeletionOpen)),
-		PurseState::Closed { .. } => return Ok(Err(LedgerError::PurseNotFound)),
+		PurseState::Deleting { .. } => return Ok(Err(PurseDeletionError::DeletionOpen)),
+		PurseState::Closed { .. } => return Ok(Err(PurseDeletionError::PurseNotFound)),
 		PurseState::Open => {},
 	}
 	let target = read_purse(conn, drain_into)?;
 	let is_target_open = target.is_some_and(|target| target.state == PurseState::Open);
 	if drain_into == purse || !is_target_open {
-		return Ok(Err(LedgerError::PurseNotFound));
+		return Ok(Err(PurseDeletionError::PurseNotFound));
 	}
 	Ok(Ok(record))
 }
@@ -166,11 +166,9 @@ pub fn close_purse(tx: &Transaction<'_>, purse: PurseId) -> Result<(), DbError> 
 }
 
 /// `SCALE(Vec<PurseRecord>)` of every purse ever created, closed ones
-/// included.
+/// included, in the order of their identifiers.
 pub fn purse_backup(conn: &Connection) -> Result<Vec<u8>, DbError> {
-	let purses = rows(conn, "SELECT record FROM coinage_purse ORDER BY id", |row| {
-		decode::<PurseRecord>(row, 0)
-	})?;
+	let purses: Vec<PurseRecord> = all_purses(conn)?.into_values().collect();
 	Ok(purses.encode())
 }
 
@@ -178,7 +176,11 @@ pub fn purse_backup(conn: &Connection) -> Result<Vec<u8>, DbError> {
 pub fn read_purse(conn: &Connection, id: PurseId) -> Result<Option<PurseRecord>, DbError> {
 	let purse = conn
 		.query_row(
-			"SELECT record FROM coinage_purse WHERE id = :id",
+			r#"
+				SELECT record
+				FROM coinage_purse
+				WHERE id = :id
+			"#,
 			named_params! { ":id": id.0 },
 			|row| decode(row, 0),
 		)
@@ -189,8 +191,12 @@ pub fn read_purse(conn: &Connection, id: PurseId) -> Result<Option<PurseRecord>,
 /// Stores `purse` in place of any earlier record with its identifier.
 pub fn write_purse(tx: &Transaction<'_>, purse: &PurseRecord) -> Result<(), DbError> {
 	tx.execute(
-		"INSERT INTO coinage_purse (id, record) VALUES (:id, :record)
-		 ON CONFLICT (id) DO UPDATE SET record = excluded.record",
+		r#"
+			INSERT INTO coinage_purse (id, record)
+			VALUES (:id, :record)
+			ON CONFLICT (id) DO UPDATE
+			SET record = excluded.record
+		"#,
 		named_params! { ":id": purse.id.0, ":record": purse.encode() },
 	)?;
 	Ok(())

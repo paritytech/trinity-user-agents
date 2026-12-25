@@ -50,10 +50,10 @@ fn cancellation_is_refused_for_an_export_and_the_layers_own_operations() {
 fn an_offload_stores_its_wait_and_its_end() {
 	let db = open_memory_core_db();
 	begin_on(&db, key(1), OpKind::Offload, b"").unwrap();
-	block_on(db.write(|tx| record_offload_wait(tx, &key(1), Some(500)))).unwrap();
-	assert_eq!(stored(&db, &key(1)).offload_wait, Some(Some(500)));
-	block_on(db.write(|tx| record_offload_wait(tx, &key(1), None))).unwrap();
-	assert_eq!(stored(&db, &key(1)).offload_wait, Some(None));
+	block_on(db.write(|tx| record_offload_wait(tx, &key(1), OffloadWait::Until(500)))).unwrap();
+	assert_eq!(stored(&db, &key(1)).offload_wait, Some(OffloadWait::Until(500)));
+	block_on(db.write(|tx| record_offload_wait(tx, &key(1), OffloadWait::NextRun))).unwrap();
+	assert_eq!(stored(&db, &key(1)).offload_wait, Some(OffloadWait::NextRun));
 	block_on(db.write(|tx| clear_offload_wait(tx, &key(1)))).unwrap();
 	assert_eq!(stored(&db, &key(1)).offload_wait, None);
 	block_on(db.write(|tx| record_end(tx, &key(1), OperationEnd::Done))).unwrap();
