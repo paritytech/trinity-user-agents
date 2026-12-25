@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-use scale_info::{PortableRegistry, TypeDef};
+use scale_info::PortableRegistry;
 use subxt::{
 	Metadata,
 	ext::scale_decode::DecodeAsType,
@@ -10,6 +10,7 @@ use subxt::{
 };
 
 use super::UnsupportedRuntime;
+use crate::runtime::membership::RingExponent;
 
 /// The constants of one pallet, with the types they are encoded in.
 pub struct PalletConstants<'runtime> {
@@ -41,13 +42,11 @@ impl<'runtime> PalletConstants<'runtime> {
 		Ok(Duration::from_secs(seconds))
 	}
 
-	/// The exponent `x` of the ring size that the constant `name` holds. A ring
-	/// of that size has `2^x − 257` members.
-	pub fn ring_exponent(&self, name: &str) -> Result<u8, UnsupportedRuntime> {
+	/// The ring size that the constant `name` holds.
+	pub fn ring_exponent(&self, name: &str) -> Result<RingExponent, UnsupportedRuntime> {
 		let constant = self.constant(name)?;
-		self.variant_name(constant)
-			.and_then(ring_exponent_from_variant)
-			.ok_or_else(|| UnsupportedRuntime::new(format!("unknown {name}")))
+		RingExponent::decode_as_type(&mut constant.value(), constant.ty(), self.types)
+			.map_err(|error| UnsupportedRuntime::new(format!("constant {name}: {error}")))
 	}
 
 	fn constant(&self, name: &str) -> Result<&'runtime ConstantMetadata, UnsupportedRuntime> {
@@ -55,25 +54,8 @@ impl<'runtime> PalletConstants<'runtime> {
 			.constant_by_name(name)
 			.ok_or_else(|| UnsupportedRuntime::new(format!("no constant {name}")))
 	}
-
-	/// The name of the enum variant that `constant` holds.
-	fn variant_name(&self, constant: &ConstantMetadata) -> Option<&'runtime str> {
-		let index = *constant.value().first()?;
-		let TypeDef::Variant(definition) = &self.types.resolve(constant.ty())?.type_def else {
-			return None;
-		};
-		let variant = definition.variants.iter().find(|variant| variant.index == index)?;
-		Some(&variant.name)
-	}
 }
 
 fn out_of_range(name: &str) -> UnsupportedRuntime {
 	UnsupportedRuntime::new(format!("constant {name} is out of range"))
-}
-
-/// The ring exponent that a variant of the runtime's `RingExponent` stands for,
-/// such as 10 for `R2e10`.
-fn ring_exponent_from_variant(name: &str) -> Option<u8> {
-	let exponent: u8 = name.strip_prefix("R2e")?.parse().ok()?;
-	(9..=16).contains(&exponent).then_some(exponent)
 }

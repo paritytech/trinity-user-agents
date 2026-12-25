@@ -15,11 +15,14 @@ use subxt::{Metadata, metadata::PalletMetadata, utils::H256};
 
 use self::{
 	constants::PalletConstants,
-	limits::{PalletLimits, ring_size},
+	limits::PalletLimits,
 	origins::check_origins,
 };
 use super::{Exponent, chain};
-use crate::{durable::MAX_REBUILD_COOLDOWN, stack::POLKADOT_PEOPLE_GENESIS};
+use crate::{
+	durable::MAX_REBUILD_COOLDOWN, runtime::membership::RingExponent,
+	stack::POLKADOT_PEOPLE_GENESIS,
+};
 
 /// The configuration of one network, fixed when the layer is constructed. It
 /// names the coinage instance the layer serves and gives every limit the
@@ -137,12 +140,11 @@ impl ChainParams {
 
 	/// How many members a recycler ring of any exponent holds.
 	pub fn ring_size(&self) -> u32 {
-		ring_size(self.limits.ring_exponent)
+		self.limits.ring_exponent.ring_capacity()
 	}
 
-	/// The exponent `x` of a recycler ring's size class: `2^x − 257`
-	/// members, proved in a ring-VRF domain of size `2^(x + 2)`.
-	pub fn ring_exponent(&self) -> u8 {
+	/// The size class of a recycler ring, which is the same for every exponent.
+	pub fn ring_exponent(&self) -> RingExponent {
 		self.limits.ring_exponent
 	}
 

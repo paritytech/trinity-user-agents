@@ -3,7 +3,10 @@
 use core::time::Duration;
 
 use super::{PalletConstants, UnsupportedRuntime};
-use crate::coinage::{Exponent, chain};
+use crate::{
+	coinage::{Exponent, chain},
+	runtime::membership::RingExponent,
+};
 
 /// The pallet's limits, checked against each other.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,8 +19,8 @@ pub struct PalletLimits {
 	pub max_unload_entries: u32,
 	/// The most entries one load from the external asset may create.
 	pub max_load_entries: u32,
-	/// The exponent of a recycler ring's size.
-	pub ring_exponent: u8,
+	/// The size class of a recycler ring.
+	pub ring_exponent: RingExponent,
 	/// The length of one free-token period.
 	pub token_period: Duration,
 	/// The lock after a coin's first failed dispatch.
@@ -37,18 +40,13 @@ impl PalletLimits {
 		Ok(Self {
 			largest_exponent,
 			max_split_outputs,
-			max_unload_entries: max_consolidation.min(ring_size(ring_exponent)),
+			max_unload_entries: max_consolidation.min(ring_exponent.ring_capacity()),
 			max_load_entries: constants.count(chain::MAX_BATCH_UNPAID_LOAD)?,
 			ring_exponent,
 			token_period: constants.duration(chain::TOKEN_PERIOD)?,
 			lock_period: constants.duration(chain::COIN_FAILURE_LOCK_PERIOD)?,
 		})
 	}
-}
-
-/// How many members a full ring of `ring_exponent` holds.
-pub fn ring_size(ring_exponent: u8) -> u32 {
-	(1u32 << ring_exponent) - 257
 }
 
 fn read_largest_exponent(constants: &PalletConstants<'_>) -> Result<Exponent, UnsupportedRuntime> {
