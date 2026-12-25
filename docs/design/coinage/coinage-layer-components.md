@@ -915,7 +915,9 @@ struct CoinageDeps {
     store: Store,             // the shared store (§1)
     seed: Seed,               // derives every key the plug-ins sign with (A2)
     clock: Clock,
-    people: Chain,            // state reads and heads of the People chain, which runs the coinage pallet
+    people: Chain,            // reads of the coinage pallet, and heads of the People chain, which runs it
+    members: Members,         // reads of the members pallet on the same chain, which holds the recycler rings (§1 `membership`)
+    instance: u32,            // the coinage instance the layer serves (A3)
     people_genesis: [u8; 32],
     stack_run: StackRun,      // the run of the stack that the People chain belongs to (B2 invariant 6)
     extrinsics: Extrinsics,   // the core's extrinsic builder, which E2 signs through

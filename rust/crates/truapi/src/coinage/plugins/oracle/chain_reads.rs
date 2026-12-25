@@ -83,8 +83,7 @@ async fn read_unloaded(deps: &CoinageDeps, at: H256, keys: &ChainKeys) -> HashMa
 }
 
 /// Whether and where each of `entries` that is a member is in a ring, all of
-/// `exponent`. None when
-/// the read failed.
+/// `exponent`. None when the read failed.
 async fn read_inclusions<'a>(
 	deps: &CoinageDeps,
 	at: H256,
