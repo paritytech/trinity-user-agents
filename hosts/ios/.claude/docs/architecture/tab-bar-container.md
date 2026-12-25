@@ -410,7 +410,7 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 - A Pocket item shows Back and its title. Back pops the item with its own close animation, and does nothing while a transition runs. The title is text, as on a Tab.
 - The message requests list has the default item, so it shows Back and its title. `topBarBack` pops the screen, and does nothing while a transition runs or when the screen is not on top. It is nil for the first screen of a stack.
 - Send Payment shows Back, its title and the Scan button, which opens the scanner.
-- The amount screen shows Back and its title. While a payment is being sent it has no Back and both system back swipes are off. It turns them off again in `viewDidAppear`, because the stack turns them on when the user returns to the Tab. As the first screen of a presented stack it has Close in place of Back, and neither while a payment is being sent.
+- The amount screen shows Back and its title. As the first screen of a presented stack it has Close in place of Back. The screen is locked (`NavigationLocking`) from the start of a payment until it is submitted, not until it settles. While locked, it has no Back or Close, both system back swipes are off, a page sheet cannot be dragged down, and a re-tap does nothing. `CustomTransitionNavigationController` keeps the swipes off when the stack returns to the screen. The user can still switch Tabs, and a failed submission unlocks the screen.
 - An open chat shows Back, the avatar and name, then Video and Call when the chat supports them. `ChatViewController` builds the item from the view models its presenter gives it. A tap on the name opens the contact menu. A chat without a menu shows plain text. During the push only Back shows. The name and buttons fade in after the push ends and the chat's data loads.
 
 **Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. A name that appears where none was shown slides in from the left as it fades. With Reduce Motion they fade in place. Buttons fade in place. An avatar that loads under the same name replaces its letter without a fade of the pill.
@@ -451,7 +451,7 @@ The left-edge swipe works on these screens although the system navigation bar is
 
 A tap on the selected tab is a re-tap. `TabBarReselectionPolicy.action(for:)` checks these cases in order:
 
-1. A modal is presented from the target, or there is no target: ignore.
+1. A modal is presented from the target, the target is locked (`NavigationLocking`), or there is no target: ignore.
 2. The navigation stack is deeper than its root: pop to root.
 3. Otherwise: scroll to top.
 

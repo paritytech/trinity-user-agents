@@ -326,6 +326,8 @@ private extension TransferAmountPresenter {
             guard let self else { return }
             do {
                 try await interactor.confirmTransfer(validation: validation)
+                view?.didUnlockNavigation()
+
                 if !config.recipientIsPlaceholder {
                     interactor.saveRecentContact()
                 }
@@ -355,7 +357,7 @@ private extension TransferAmountPresenter {
                     if state.status == .failed {
                         failed = true
                     }
-                    self?.apply(transferState: state)
+                    self?.view?.didReceive(transferState: state)
                 }
             } catch {
                 failed = true
@@ -367,13 +369,6 @@ private extension TransferAmountPresenter {
                 return
             }
             self?.completeTransfer()
-        }
-    }
-
-    func apply(transferState: OutgoingTransferState) {
-        view?.didReceive(transferState: transferState)
-        if transferState.status == .sent {
-            view?.didUnlockNavigation()
         }
     }
 

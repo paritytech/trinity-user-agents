@@ -13,7 +13,7 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
     var keyboardHandler: KeyboardHandler?
     var onTopBarItemChanged: (() -> Void)?
     private var isAmountInputEnabled = true
-    private var isNavigationLocked = false
+    private(set) var isNavigationLocked = false
     private var paymentAssetViewModel: PaymentAssetViewModelProtocol?
 
     init(presenter: TransferAmountPresenterProtocol) {
@@ -57,11 +57,6 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
 
-        // The tab's stack turns the swipes back on when it returns to the screen, as after a Tab switch.
-        if isNavigationLocked {
-            navigationController?.setSystemBackSwipesEnabled(false)
-        }
-
         if isAmountInputEnabled {
             rootView.amountInputView.textField.becomeFirstResponder()
         }
@@ -87,6 +82,7 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
     func setNavigationLocked(_ isLocked: Bool) {
         isNavigationLocked = isLocked
         navigationController?.setSystemBackSwipesEnabled(!isLocked)
+        navigationController?.isModalInPresentation = isLocked
         onTopBarItemChanged?()
     }
 
@@ -261,6 +257,10 @@ extension TransferAmountViewController: TransferAmountViewProtocol {
         }
     #endif
 }
+
+// MARK: - NavigationLocking
+
+extension TransferAmountViewController: NavigationLocking {}
 
 // MARK: - TopBarItemProviding
 
