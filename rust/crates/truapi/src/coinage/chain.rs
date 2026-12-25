@@ -3,7 +3,9 @@
 //! `validate` checks, and [`CoinageChain`], which reads the pallet's storage
 //! and the members pallet's recycler rings at a block.
 
+pub mod constants;
 mod storage;
+mod storage_entries;
 mod stored_values;
 
 pub use storage::CoinageStorage;
@@ -68,23 +70,6 @@ pub const AS_UNPAID_SIGNED: &str = "InfallibleUnpaidSigned";
 
 /// Every origin the layer uses, as variants of the extension's value.
 pub const ORIGINS: [&str; 4] = [AS_COIN, AS_TOKEN_PEOPLE, AS_TOKEN_LITE_PEOPLE, AS_UNPAID_SIGNED];
-
-/// The smallest legal exponent, an `i8`.
-pub const MINIMUM_EXPONENT: &str = "MinimumExponent";
-/// The largest legal exponent, an `i8`.
-pub const MAXIMUM_EXPONENT: &str = "MaximumExponent";
-/// The most coins one split, or one unload's reload, may create.
-pub const MAX_SPLIT_OUTPUTS: &str = "MaxSplitOutputs";
-/// The most entries one unload may present.
-pub const MAX_CONSOLIDATION: &str = "MaxConsolidation";
-/// The most entries one unpaid load may create.
-pub const MAX_BATCH_UNPAID_LOAD: &str = "MaxBatchUnpaidLoad";
-/// The size of a recycler ring, as a `RingExponent`.
-pub const RECYCLER_RING_EXPONENT: &str = "RecyclerRingExponent";
-/// The length of one free-token period, in seconds.
-pub const TOKEN_PERIOD: &str = "UnloadTokenTimePeriodPeopleLitePeople";
-/// The base of a coin's lock after a failed dispatch, in seconds.
-pub const COIN_FAILURE_LOCK_PERIOD: &str = "CoinFailureLockPeriod";
 
 /// The identifier of the recycler ring collection for `exponent` of
 /// `instance`: `coinage/recycler`, the instance little-endian, the exponent

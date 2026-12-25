@@ -5,7 +5,6 @@
 //! No component takes a chain limit from anywhere but [`ChainParams`], so a
 //! runtime change can break only this module.
 
-mod constants;
 mod limits;
 mod origins;
 
@@ -13,11 +12,7 @@ use core::time::Duration;
 
 use subxt::{Metadata, metadata::PalletMetadata, utils::H256};
 
-use self::{
-	constants::PalletConstants,
-	limits::PalletLimits,
-	origins::check_origins,
-};
+use self::{limits::PalletLimits, origins::check_origins};
 use super::{Exponent, chain};
 use crate::{
 	durable::MAX_REBUILD_COOLDOWN, runtime::membership::RingExponent,
@@ -207,8 +202,7 @@ pub fn validate(
 	check_entry_points(&pallet)?;
 	let extension_version = require_extension_version(extension_version)?;
 	check_origins(runtime, extension_version)?;
-	let constants = PalletConstants::new(runtime, pallet);
-	let limits = PalletLimits::read(&constants)?;
+	let limits = PalletLimits::read(runtime)?;
 	let instance = instance
 		.cloned()
 		.ok_or_else(|| UnsupportedRuntime::new(format!("no instance {}", config.instance)))?;

@@ -2,9 +2,22 @@
 
 use core::time::Duration;
 
-use super::{PalletConstants, UnsupportedRuntime};
+use subxt::{
+	Metadata,
+	constants::Address,
+	ext::{frame_decode::constants::decode_constant, scale_decode::IntoVisitor},
+};
+
+use super::UnsupportedRuntime;
 use crate::{
-	coinage::{Exponent, chain},
+	coinage::{
+		Exponent,
+		chain::constants::{
+			coin_failure_lock_period_constant, max_batch_unpaid_load_constant,
+			max_consolidation_constant, max_split_outputs_constant, maximum_exponent_constant,
+			minimum_exponent_constant, recycler_ring_exponent_constant, token_period_constant,
+		},
+	},
 	runtime::membership::RingExponent,
 };
 
@@ -28,36 +41,49 @@ pub struct PalletLimits {
 }
 
 impl PalletLimits {
-	/// Reads the limits from `constants` and checks the relations between them
-	/// (invariant 3).
-	pub fn read(constants: &PalletConstants<'_>) -> Result<Self, UnsupportedRuntime> {
-		check_smallest_exponent(constants.number(chain::MINIMUM_EXPONENT)?)?;
-		let largest_exponent = read_largest_exponent(constants)?;
-		let max_split_outputs = constants.count(chain::MAX_SPLIT_OUTPUTS)?;
+	/// Reads the limits from the constants of `runtime` and checks the relations
+	/// between them (invariant 3).
+	pub fn read(runtime: &Metadata) -> Result<Self, UnsupportedRuntime> {
+		check_smallest_exponent(read_constant(runtime, minimum_exponent_constant())?)?;
+		let largest_exponent = read_largest_exponent(runtime)?;
+		let max_split_outputs = read_constant(runtime, max_split_outputs_constant())?;
 		check_split_outputs(max_split_outputs, largest_exponent)?;
-		let ring_exponent = constants.ring_exponent(chain::RECYCLER_RING_EXPONENT)?;
-		let max_consolidation = constants.count(chain::MAX_CONSOLIDATION)?;
+		let ring_exponent = read_constant(runtime, recycler_ring_exponent_constant())?;
+		let max_consolidation = read_constant(runtime, max_consolidation_constant())?;
+		let token_period = read_constant(runtime, token_period_constant())?;
+		let lock_period = read_constant(runtime, coin_failure_lock_period_constant())?;
 		Ok(Self {
 			largest_exponent,
 			max_split_outputs,
 			max_unload_entries: max_consolidation.min(ring_exponent.ring_capacity()),
-			max_load_entries: constants.count(chain::MAX_BATCH_UNPAID_LOAD)?,
+			max_load_entries: read_constant(runtime, max_batch_unpaid_load_constant())?,
 			ring_exponent,
-			token_period: constants.duration(chain::TOKEN_PERIOD)?,
-			lock_period: constants.duration(chain::COIN_FAILURE_LOCK_PERIOD)?,
+			token_period: Duration::from_secs(token_period),
+			lock_period: Duration::from_secs(lock_period),
 		})
 	}
 }
 
-fn read_largest_exponent(constants: &PalletConstants<'_>) -> Result<Exponent, UnsupportedRuntime> {
-	let largest = constants.number(chain::MAXIMUM_EXPONENT)?;
+/// The value of the constant at `address` in `runtime`.
+fn read_constant<Constant: Address>(
+	runtime: &Metadata,
+	address: Constant,
+) -> Result<Constant::Target, UnsupportedRuntime> {
+	let (pallet, name) = (address.pallet_name(), address.constant_name());
+	let visitor = Constant::Target::into_visitor();
+	decode_constant(pallet, name, runtime, runtime.types(), visitor)
+		.map_err(|error| UnsupportedRuntime::new(format!("constant {name}: {error}")))
+}
+
+fn read_largest_exponent(runtime: &Metadata) -> Result<Exponent, UnsupportedRuntime> {
+	let largest = read_constant(runtime, maximum_exponent_constant())?;
 	u8::try_from(largest).ok().and_then(Exponent::new).ok_or_else(|| {
 		UnsupportedRuntime::new(format!("the largest legal exponent is {largest}, not 0 to 63"))
 	})
 }
 
 /// Checks that a coin of one cent, which has exponent 0, is legal.
-fn check_smallest_exponent(smallest: i128) -> Result<(), UnsupportedRuntime> {
+fn check_smallest_exponent(smallest: i8) -> Result<(), UnsupportedRuntime> {
 	if smallest > 0 {
 		let check = format!("the smallest legal exponent is {smallest}, which is above 0");
 		return Err(UnsupportedRuntime::new(check));
