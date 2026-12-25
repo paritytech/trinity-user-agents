@@ -401,6 +401,24 @@ struct ChainSyncServiceTests {
         #expect(try await sut.fetchAll().map(\.name) == ["Next"])
     }
 
+    /// The stopped sync may have saved nothing, and the next applied config is all that would sync the chains again.
+    @Test("Syncs when the config is applied again after a stopped sync")
+    func syncsWhenTheConfigIsAppliedAfterAStoppedSync() async throws {
+        let chain = ChainMock.makeRemoteChain(name: "Polkadot")
+        let sut = try await makeSUT(remoteChains: [chain])
+        let ready = CurrentValueSubject<Bool, Never>(true)
+        sut.source.onRead = { [service = sut.service] in service.throttle() }
+        sut.service.observeConfig(ready)
+        await sut.service.waitForPendingWrites()
+        #expect(try await sut.fetchAll().isEmpty)
+        sut.source.onRead = {}
+
+        ready.send(true)
+
+        await sut.service.waitForPendingWrites()
+        #expect(try await sut.fetchAll().map(\.name) == [chain.name])
+    }
+
     // MARK: - Stack Chain Facts
 
     /// The core usually reads the payment asset after the launch sync ended, and nothing else syncs the chains again

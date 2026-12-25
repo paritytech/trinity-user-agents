@@ -91,7 +91,7 @@ final class ChainSyncService: BaseSyncService {
             guard let self else { return }
 
             do {
-                let syncModel = try await fetchSyncModel()
+                let syncModel = try await prepareSyncModel()
                 let removedIds = syncModel.removed.map(\.chainId)
                 try await repository.saveOperation({ syncModel.newOrUpdated }, { removedIds }).asyncExecute()
                 // Stored only once the chains are saved. If the save fails, the chains still in the database could fill
@@ -113,7 +113,7 @@ final class ChainSyncService: BaseSyncService {
     override func stopSyncUp() {
         syncTask?.cancel()
         syncTask = nil
-        // The stopped sync may have saved nothing.
+        // The stopped sync may have saved nothing, so the next applied config has to sync again.
         needsSync = true
     }
 
@@ -124,7 +124,8 @@ final class ChainSyncService: BaseSyncService {
         if shouldSync { syncUpChains() }
     }
 
-    private func fetchSyncModel() async throws -> SyncModel {
+    /// Reads the chains to save, and drops the runtime metadata that no longer matches them.
+    private func prepareSyncModel() async throws -> SyncModel {
         let localModels = try await repository.fetchAllOperation(with: .init()).asyncExecute()
         let stackChains: [StackChain]
         do {
