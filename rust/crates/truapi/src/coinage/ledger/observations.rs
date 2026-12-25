@@ -140,7 +140,7 @@ pub struct CoinOnChain {
 	pub locked_until: Option<u64>,
 }
 
-/// An entry's place in its ring, as the chain shows it.
+/// An entry in its ring, as the chain shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct EntryOnChain {
 	/// The ring's index.
@@ -168,11 +168,11 @@ pub struct EntryOnChain {
 
 impl EntryOnChain {
 	/// Whether the ring's root includes the entry's key: the included count
-	/// passes the key's place in the whole ring, not just in its page
+	/// passes the key's index in the whole ring, not just in its page
 	/// (B1 invariant 4).
 	pub fn key_included(&self, page_size: u32) -> bool {
-		let place = u64::from(self.page) * u64::from(page_size) + u64::from(self.position);
-		u64::from(self.included) > place
+		let index = u64::from(self.page) * u64::from(page_size) + u64::from(self.position);
+		u64::from(self.included) > index
 	}
 }
 
