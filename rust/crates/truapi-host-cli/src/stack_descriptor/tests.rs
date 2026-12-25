@@ -65,8 +65,8 @@ async fn test_fetch_http_status_error() {
 	);
 }
 
-/// A descriptor with every role, the `dub`, `turn`, `ipfs-gateway` and `hop` services and a
-/// `popController`, edited.
+/// A descriptor with every role, the `dub`, `turn`, `ipfs-gateway`, `hop` and `web-gateway`
+/// services and a `popController`, edited.
 fn stack_descriptor(edit: impl FnOnce(&mut serde_json::Value)) -> Descriptor {
 	let chain = |role: &str, byte: &str, para_id: Option<u32>| {
 		let mut chain = serde_json::json!({
@@ -87,6 +87,7 @@ fn stack_descriptor(edit: impl FnOnce(&mut serde_json::Value)) -> Descriptor {
 			{ "kind": "turn", "urls": ["http://127.0.0.1:8090/"] },
 			{ "kind": "ipfs-gateway", "urls": ["http://127.0.0.1:8100/ipfs/"] },
 			{ "kind": "hop", "urls": ["ws://127.0.0.1:8110/"] },
+			{ "kind": "web-gateway", "urls": ["https://paseo.example/"] },
 		],
 		"dotns": { "popController": format!("0x{}", "ab".repeat(20)) },
 		"chains": [
@@ -109,19 +110,18 @@ fn light_spec(byte: &str) -> serde_json::Value {
 /// An edit to a descriptor's JSON.
 type DescriptorEdit = Box<dyn FnOnce(&mut serde_json::Value)>;
 
-/// The runtime notice and `stack bundle --skip-same-projection` read one list
-/// of fields: a change to any of them is news, and a change elsewhere is not.
-/// The light specs are news only to the bundle, which ships them: a relay's
-/// rotates with every fresh checkpoint, and a notice on every command for it
-/// would tell the user nothing they need to act on.
+/// `stack bundle --skip-same-projection` replaces a bundled copy when any field
+/// the CLI or the core reads changes, since the host builds ship that copy, and
+/// when a light spec the binary ships does.
 #[test]
 fn test_reads_same_by_field() {
 	let base = stack_descriptor(|_| {});
 	let people = |edit: fn(&mut serde_json::Value)| {
 		move |descriptor: &mut serde_json::Value| edit(&mut descriptor["chains"][1])
 	};
-	let differs: [(&str, DescriptorEdit); 13] = [
+	let differs: [(&str, DescriptorEdit); 16] = [
 		("id", Box::new(|descriptor| descriptor["id"] = "other".into())),
+		("network", Box::new(|descriptor| descriptor["network"] = "other".into())),
 		("tld", Box::new(|descriptor| descriptor["tld"] = "testnet".into())),
 		("generation", Box::new(|descriptor| descriptor["generation"] = "g2".into())),
 		(
@@ -150,6 +150,12 @@ fn test_reads_same_by_field() {
 			}),
 		),
 		(
+			"web-gateway",
+			Box::new(|descriptor| {
+				descriptor["services"][4]["urls"] = serde_json::json!(["https://moved.example/"]);
+			}),
+		),
+		(
 			"popController",
 			Box::new(|descriptor| {
 				descriptor["dotns"]["popController"] = format!("0x{}", "cd".repeat(20)).into();
@@ -168,6 +174,7 @@ fn test_reads_same_by_field() {
 				chain["genesisHash"] = format!("0x{}", "05".repeat(32)).into()
 			})),
 		),
+		("role paraId", Box::new(people(|chain| chain["paraId"] = 1005.into()))),
 		(
 			"role rpc",
 			Box::new(people(|chain| {
@@ -208,15 +215,18 @@ fn test_reads_same_by_field() {
 		noticed(differs.into_iter().collect()),
 		[
 			("id", true, true),
+			("network", true, true),
 			("tld", true, true),
 			("generation", true, true),
 			("dub", true, true),
 			("turn", true, true),
 			("ipfs-gateway", true, true),
 			("hop", true, true),
+			("web-gateway", true, true),
 			("popController", true, true),
 			("contracts", true, true),
 			("role genesis", true, true),
+			("role paraId", true, true),
 			("role rpc", true, true),
 			("role first rpc", true, true),
 			("relay rpc", true, true),

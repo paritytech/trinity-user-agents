@@ -1816,11 +1816,12 @@ Every network comes from a Trinity stack descriptor
 The fields the CLI reads are these, `id` (the product namespace), `generation`,
 and the full `rpc` list of People, Asset Hub and Bulletin; the full list is
 compared because the Polkadot comparison below contacts the reference's nodes.
-The core of every host also reads `contracts`, which the host builds bundle from
-the same copies, so it counts as read too. A published copy that changes none of
-these makes no notice print (below), whatever its light specs: a relay's spec
-rotates with every fresh checkpoint, and the light client fetches the one the
-descriptor names itself.
+The core reads more from the same copies, which the host builds bundle:
+`network`, `contracts`, the `turn`, `ipfs-gateway`, `hop` and `web-gateway`
+services, and the genesis hash, `paraId` and `rpc` list of every chain. These
+count as read too when `stack bundle --skip-same-projection` compares two
+copies (§6.7), which also compares the fields the core pins, such as `assets`,
+`dotns` and `coinage`.
 
 A descriptor that lacks one of the three roles, gives two of them the same
 genesis hash (the host routes each role by its genesis), has a `tld` that is not a
