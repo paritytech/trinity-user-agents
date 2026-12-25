@@ -5,8 +5,7 @@
 
 Native hosts get the stack's chains along with their launch services. `StackServices` has `chains`, one `HostChain`
 for each chain of the copy a runtime starts from, and `hopNodes`, the stack's HOP nodes. A `HostChain` carries the
-chain's role, its genesis hash, its RPC endpoints and a cache key. A host keeps a chain's data under its role, which is
-the same in every stack.
+chain's role, its genesis hash, its RPC endpoints and a cache key. A host keeps a chain's data under its role.
 
 `staleChainCaches(chains, record)` names the chains whose cached data a host drops, because their cache key moved or
 the host has no key for them, and gives the record to store once it has.
