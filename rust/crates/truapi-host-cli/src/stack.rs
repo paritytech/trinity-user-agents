@@ -6,7 +6,6 @@ use std::{
 	fs,
 	io::{IsTerminal, Write},
 	path::{Path, PathBuf},
-	sync::Arc,
 	time::Duration,
 };
 
@@ -20,9 +19,8 @@ use trinity_stack::{
 };
 use truapi::{
 	Spawner,
-	platform::{BuildConfig, BundledChainFacts, StackServices},
+	platform::{BuildConfig, BundledChainFacts},
 };
-use truapi_provider::{ChainSource, EmbeddedChainProvider};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -38,6 +36,9 @@ use crate::{
 
 /// Where `publish` writes the descriptor under its output directory.
 const WELL_KNOWN: &str = ".well-known/trinity-stack.json";
+
+/// How long `chain-facts` waits for the chains.
+const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Subcommand)]
 pub enum StackCommand {
@@ -113,8 +114,9 @@ pub enum StackCommand {
 	/// Read what a stack's chains say of themselves, and write the file a host
 	/// build ships beside its copy of the stack.
 	///
-	/// An app takes each chain's address prefix only from this file. It uses
-	/// the native tokens and payment asset in it until it has read the chains.
+	/// An app takes the address prefixes of its build's stack only from this
+	/// file. It uses the native tokens and payment asset in it until it has read
+	/// the chains.
 	/// Leaves `--out` untouched when a chain cannot be read over its RPC nodes.
 	ChainFacts {
 		/// The host build config, with the descriptor copy it names in the same
@@ -274,41 +276,15 @@ async fn write_chain_facts(path: &Path, out: &Path) -> Result<()> {
 	let config = build_config::read(path)?;
 	let (_, copy) = read_copy(path, &config)?;
 	let services = build_config::launch_services(&config, &copy)?;
-	let facts = read_chain_facts(&config.pointer().stack_id(), &services)
+	let chains = services.chains.len();
+	let stack_id = config.pointer().stack_id();
+	let spawner = Spawner::new(Handle::current());
+	let facts = BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner)
 		.await
-		.map_err(|error| anyhow!("{error:#}, so {} is unchanged", out.display()))?;
+		.map_err(|error| anyhow!("{error}, so {} is unchanged", out.display()))?;
 	file_access::write_atomically(out, facts.to_file().as_bytes(), FileAccess::Shared)?;
-	println!("wrote {}, {} chains", out.display(), services.chains.len());
+	println!("wrote {}, {chains} chains", out.display());
 	Ok(())
-}
-
-/// What the chains of `services`, those of the stack `stack_id`, say of themselves, read over
-/// their RPC nodes.
-///
-/// Tries three times, each time over every chain's next node, since a public node can be down.
-async fn read_chain_facts(stack_id: &str, services: &StackServices) -> Result<BundledChainFacts> {
-	const ATTEMPTS: usize = 3;
-	const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
-
-	let mut failure: anyhow::Error = anyhow!("the chains were not read");
-	for attempt in 0..ATTEMPTS {
-		let mut provider = EmbeddedChainProvider::builder();
-		for chain in &services.chains {
-			let node = chain.rpc.iter().cycle().nth(attempt);
-			let node = node.with_context(|| format!("the {} chain has no RPC node", chain.role))?;
-			provider = provider.chain(chain.genesis_hash, ChainSource::rpc_node(node.parse()?));
-		}
-		let spawner = Spawner::new(Handle::current());
-		let provider = Arc::new(provider.build());
-		let read = BundledChainFacts::read(stack_id.to_owned(), services, provider, spawner);
-		failure = match tokio::time::timeout(ATTEMPT_TIMEOUT, read).await {
-			Ok(Ok(facts)) => return Ok(facts),
-			Ok(Err(error)) => error.into(),
-			Err(_) => anyhow!("the chains did not answer within {} s", ATTEMPT_TIMEOUT.as_secs()),
-		};
-		eprintln!("warning: attempt {} of {ATTEMPTS}: {failure:#}", attempt + 1);
-	}
-	Err(failure)
 }
 
 /// Prints the descriptor in `bytes`, read under `pointer` from `stack`, with whether it is

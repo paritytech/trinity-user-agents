@@ -6,7 +6,9 @@ use std::{
 
 use trinity_stack::Pointer;
 
-use super::{callbacks::NativeStackFetcher, platform::StackFetcherHost};
+use super::{
+	callbacks::NativeStackFetcher, executor::shared_native_executor, platform::StackFetcherHost,
+};
 use crate::{
 	installation::InstallationStatus,
 	platform::{
@@ -175,11 +177,15 @@ impl BundledStack {
 
 	/// Imports the stack [`Self::imported`] links to, before its first run.
 	///
-	/// Stores the descriptor in the core database in `database_directory` and
-	/// returns what the host shows the person. [`BuildConfig::import`] says when
-	/// it fetches the descriptor through `fetcher` and when it refuses the
-	/// stack. A link to the build's own stack, or no link, returns
-	/// [`StackImport::Bundled`] and touches nothing.
+	/// Stores the descriptor in the core database in `database_directory`, with
+	/// what the chains an app needs say of themselves for
+	/// [`StackServices::chain_facts`], and returns what the host shows the
+	/// person. [`BuildConfig::import`] says when it fetches the descriptor
+	/// through `fetcher` and when it refuses the stack.
+	/// [`BuildConfig::import_with_chain_facts`] says which chains it reads and
+	/// when, and how long it waits for them. The core dials them itself. A link
+	/// to the build's own stack, or no link, returns [`StackImport::Bundled`]
+	/// and touches nothing.
 	///
 	/// The host creates `database_directory` first, under the name
 	/// [`Self::storage_name`] gives. A failed import can leave a database there.
@@ -196,9 +202,13 @@ impl BundledStack {
 		let core_db = open_core_db_in(Path::new(&database_directory))
 			.await
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
-		let prompt = config
-			.import(&self.descriptor, pointer, &core_db, &StackFetcherHost { fetcher })
-			.await?;
+		let spawner = shared_native_executor()
+			.map_err(|error| StackImportError::Unreachable { reason: error.to_string() })?
+			.spawner();
+		let fetcher = StackFetcherHost { fetcher };
+		let import =
+			config.import_with_chain_facts(&self.descriptor, pointer, &core_db, &fetcher, spawner);
+		let prompt = import.await?;
 		Ok(StackImport::Imported { prompt })
 	}
 }
@@ -228,9 +238,12 @@ impl StackServices {
 	/// The core reads these facts from the chains and stores them in
 	/// `database_directory`. `bundled`, the file `truapi-host stack chain-facts`
 	/// wrote for this build's config, gives the address prefixes and whatever
-	/// the core has not stored. Facts from before a chain restarted from genesis
-	/// or its stack started a new generation count as not stored. A chain that
-	/// neither covers has no entry.
+	/// the core has not stored. An imported stack takes nothing from that file:
+	/// [`BundledStack::import_stack`] stored the same facts for the chains an
+	/// app needs, so any other chain has no address prefix. Facts the core read
+	/// from before a chain restarted from genesis or its stack started a new
+	/// generation count as not stored. A chain that none of these covers has no
+	/// entry.
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///

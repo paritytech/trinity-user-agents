@@ -1113,9 +1113,9 @@ under the config or one past `expiresAt`. It cannot check the link's URL.
 
 `truapi-host stack chain-facts --config stacks/nightly.build.json --out
 stacks/chain-facts/paseo-next-v2.json` reads each chain's native token and address
-prefix and the payment asset's details over the chains' RPC nodes. A build ships
-the file beside its copy of the stack. The app takes the address prefixes only from
-it, and the tokens until the core has read the chains.
+prefix and the payment asset's details over the chains' RPC nodes. A build can
+ship the file beside its copy of the stack. The app takes that stack's address
+prefixes only from it, and the tokens until the core has read the chains.
 
 ## Statement-store allowance
 

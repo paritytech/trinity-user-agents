@@ -340,7 +340,8 @@ A host imports a stack before its first run:
 
 1. Call `BundledStack::import_stack` on native, or `importStack` in the browser
    bundle. The core fetches the descriptor through the host, checks it and
-   stores it in that stack's own storage.
+   stores it in that stack's own storage. A native import also
+   [reads the chains the app needs](#reading-the-chains-during-a-native-import).
 2. Show the prompt the import returns and ask the person to confirm.
 3. If they confirm, remember that they did, because importing the stack again
    gives the same prompt.
@@ -367,12 +368,62 @@ A native or browser host reads a running stack's name from
 A host pairs on an imported stack under the link it was imported by, as
 [Inter-host SSO](#inter-host-sso) describes.
 
+##### Reading the chains during a native import
+
+An app needs its chains' tokens and address prefixes and the payment asset's
+details when it first starts on a stack. For its own stack a build can ship them
+in a file. For an imported stack the import reads them from the chains and stores
+them in the stack's core database, where `StackServices::chain_facts` finds them
+before a core has run. The browser import does not, because `chain_facts` is
+native only.
+
+The import reads only the chains an app cannot run without: Asset Hub, People,
+Bulletin, and the chains that issue and hold the payment asset. It does not
+contact the relay or a chain that serves tools, such as `Web3Storage`, so one
+that is down does not stop the import. The app gets the native token of such a
+chain once a running core has read it, and never its address prefix.
+
+No runtime exists yet, so the core dials the RPC nodes the descriptor lists
+itself. This happens before the person confirms the prompt. The stack's nodes
+see the device's address, as the descriptor's server does. A descriptor can
+have the device dial `ws` nodes on private addresses, and a node can redirect it
+to any address.
+
+Each chain starts at a random node. When a node fails, that chain is read from
+its next one, and the others keep what they have read. A node also fails when it
+sends nothing for 30 seconds. When all nodes of a chain failed, they are asked
+again after a second, up to three times in all. If none of them can be read by
+then, or within 60 seconds, the import fails with `Unreachable`, whose `reason`
+says what went wrong, and trying again later may work. If every node of the
+chain that issues the payment asset answers and none has one the core can use,
+the import fails with `Refused` without asking again. It does not finish without
+the missing facts: without the payment asset, for example, the app would start
+without a wallet and nothing would say why. A stack whose descriptor and build
+config give no payment asset, as [`PaymentAsset::of_stack`](src/stack/payment_asset.rs)
+says, is imported without one.
+
+The facts are stored before the descriptor, so a first import that fails or is
+interrupted leaves no stack that starts without them.
+
+An import that fetched the descriptor reads the chains again. One that uses the
+stored copy reads them only if the database lacks the facts of one of these
+chains or of the payment asset. A descriptor refresh does not read them. If it
+brings another payment asset, or one on another chain, the app has no facts for
+it until a running core has read them, and no address prefix for that chain until
+the next import.
+
+The stored facts are used as a build's file is. They stay valid when the stack
+restarts its chains, and a token or payment asset that a running core has read
+is used in their place. A running core does not read address prefixes, so those
+stay as the import read them.
+
 ##### Importing a stack again
 
 An import uses the stored copy without a fetch when the core can run it. If that
 copy expired or, on native, lacks a service the app needs, the core fetches the
-descriptor again. A newer copy without these problems replaces the stored one.
-Otherwise the stored copy stays and the import fails.
+descriptor again. A newer copy without these problems replaces the stored one,
+on native once the core has again read the chains the app needs. Otherwise the
+stored copy stays and the import fails.
 
 If the newer copy is also expired or lacks a service, the error is about that
 copy. If the core got no newer copy it accepts, the error is about the stored
@@ -485,12 +536,11 @@ those chains, each one's native token and the payment asset
 ([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). What it has not read
 comes from the file a build can ship beside its copy of the stack
 ([`src/stack/bundled_chain_facts.rs`](src/stack/bundled_chain_facts.rs)), which
-is also the only source of each chain's address prefix. An imported stack takes
-nothing from that file, so its facts have no address prefixes, and no tokens or
-payment asset until the core has read them. The core reads the tokens and the
+also gives each chain's address prefix. An imported stack takes nothing from
+that file, and its [import](#reading-the-chains-during-a-native-import) stored
+the same facts for the chains the app needs. The core reads the tokens and the
 payment asset once per runtime, after the host installs its stack callbacks, and
-calls `NativeStackCallbacks::chain_facts_changed` when a read changes those
-facts.
+calls `NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.
