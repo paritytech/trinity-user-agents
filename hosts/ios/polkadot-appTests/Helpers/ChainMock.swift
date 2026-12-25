@@ -1,12 +1,22 @@
 import Foundation
 import SubstrateSdk
 import ChainRegistry
+import TrUAPIHost
 
 @testable import polkadot_app
 
 enum ChainMock {
     static func randomChainId() -> String {
         Data.random(of: 32)!.toHex()
+    }
+
+    static func makeHostChain(role: String, cacheKey: String = "0x4d43:1:abab") -> HostChain {
+        HostChain(
+            role: role,
+            genesisHash: Data(repeating: 0xAB, count: 32),
+            rpc: ["wss://\(role).stack.example"],
+            cacheKey: cacheKey
+        )
     }
 
     static func makeRemoteChain(

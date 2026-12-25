@@ -65,7 +65,7 @@ fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 #[test]
 fn a_stored_token_outside_the_limits_counts_as_none() {
 	let db = open_memory_core_db();
-	let relay = fixtures::chain("Relay", "release-relay", [0x91; 32], "first");
+	let relay = fixtures::chain("Relay", [0x91; 32], "first");
 	block_on(NativeToken::store(&db, &relay, Some(token("DOT", 10)))).expect("the token is kept");
 	let stored = || block_on(NativeToken::stored(&db, std::slice::from_ref(&relay)));
 
@@ -77,7 +77,7 @@ fn a_stored_token_outside_the_limits_counts_as_none() {
 
 	assert_eq!(
 		(within, stored().expect("the token reads")),
-		(BTreeMap::from([("release-relay".to_owned(), token("DOT", 10))]), BTreeMap::new())
+		(BTreeMap::from([("Relay".to_owned(), token("DOT", 10))]), BTreeMap::new())
 	);
 }
 
@@ -91,9 +91,9 @@ fn a_stored_token_outside_the_limits_counts_as_none() {
 #[test]
 fn a_token_is_kept_for_the_chain_it_was_read_from() {
 	let db = open_memory_core_db();
-	let first = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "first");
-	let next_generation = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "second");
-	let restarted = fixtures::chain("AssetHub", "release-ah", [0x69; 32], "third");
+	let first = fixtures::chain("AssetHub", [0x68; 32], "first");
+	let next_generation = fixtures::chain("AssetHub", [0x68; 32], "second");
+	let restarted = fixtures::chain("AssetHub", [0x69; 32], "third");
 	let stored = |chain: &HostChain| {
 		block_on(NativeToken::stored(&db, std::slice::from_ref(chain))).expect("the tokens read")
 	};
@@ -109,7 +109,7 @@ fn a_token_is_kept_for_the_chain_it_was_read_from() {
 	];
 	let read = [stored(&first), stored(&next_generation), stored(&restarted)];
 	let dropped = store(&next_generation, None);
-	let kept = BTreeMap::from([("release-ah".to_owned(), token("DOT", 12))]);
+	let kept = BTreeMap::from([("AssetHub".to_owned(), token("DOT", 12))]);
 
 	assert_eq!(
 		(changes, read, dropped, stored(&next_generation)),

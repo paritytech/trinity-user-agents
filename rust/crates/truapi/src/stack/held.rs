@@ -21,7 +21,7 @@ pub struct HeldCopy {
 	/// The services this copy names, filled from the bundled copy when the
 	/// build ships one.
 	pub services: NamedServices,
-	/// The ids the build's apps keep its chains and payment asset under.
+	/// The ids the build's apps keep its payment asset under.
 	pub app_ids: AppIds,
 }
 
@@ -37,7 +37,7 @@ impl HeldCopy {
 
 	/// The chains of this copy as a host's own features keep them.
 	pub fn host_chains(&self) -> Vec<HostChain> {
-		HostChain::of_stack(self.stack.id(), &self.descriptor, &self.app_ids)
+		HostChain::of_stack(self.stack.id(), &self.descriptor)
 	}
 }
 
@@ -60,8 +60,7 @@ pub struct CopyRules {
 impl CopyRules {
 	/// The rules for `pointer`'s stack, pinned to `bundled`, the copy the
 	/// build ships, under `reserved_values`, the build's policy, already
-	/// checked. Each copy held keeps its chains and payment asset under
-	/// `app_ids`.
+	/// checked. Each copy held keeps its payment asset under `app_ids`.
 	///
 	/// Fails when `bundled` does not verify under the pointer or is not a
 	/// stack the core can run under `reserved_values`, even when a newer stored
@@ -84,7 +83,7 @@ impl CopyRules {
 	///
 	/// `first` is the copy of `pointer`'s stack the core held first, and
 	/// `reserved_values` a policy already checked. Each copy held keeps its
-	/// chains and payment asset under `app_ids`.
+	/// payment asset under `app_ids`.
 	///
 	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot run
 	/// it.

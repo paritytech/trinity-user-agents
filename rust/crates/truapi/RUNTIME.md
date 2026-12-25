@@ -451,10 +451,9 @@ start fails, the error tells the host what to do:
   or run the bundled stack.
 
 An imported stack may not name a reserved value, even in a build whose own stack
-may. The config's `chainIds` name the bundled stack's chains, so an imported
-stack's chains get ids of their own from `AppIds::chain_id` in
-[stack/build_config.rs](src/stack/build_config.rs). The payment asset keeps the
-`assetId` the config's `paymentAssetIds` gives it.
+may. Its payment asset keeps the `assetId` the config's `paymentAssetIds` gives.
+Its chains have the same roles as the bundled stack's, so a host that stores
+data by role keeps each stack's data apart under `BundledStack::storage_name`.
 
 #### Descriptor refresh
 
@@ -542,8 +541,7 @@ the same facts for the chains the app needs. The core reads the tokens and the
 payment asset once per runtime, after the host installs its stack callbacks, and
 calls `NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
-names the chains whose cached data the host drops, and `BundledStack::chain_id`
-gives the id of a role's chain before the host reads its launch services.
+names the chains whose cached data the host drops.
 
 #### After a wipe
 

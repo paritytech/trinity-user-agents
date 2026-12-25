@@ -100,7 +100,7 @@ an optional link:
 
 - `config` is the build config, a `*.build.json` file. It names the stack's
   link, the build's policy on reserved values and the ids the app keeps the
-  stack's chains under, and the core reads them from it. `BuildConfig` in
+  payment asset under, and the core reads them from it. `BuildConfig` in
   [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format, and `truapi-host stack verify --config` checks a config against its
   descriptor before a build ships them.
@@ -176,9 +176,8 @@ yet, or everything when its database does not open. An imported stack takes
 nothing from it, because the import saved the same facts for the chains the app
 needs. When the facts change, the bridge's `chainFactsChanged()` asks the app to
 take them again.
-`staleChainCaches(chains:record:)` names the chains whose cached data the app drops, and
-`BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
-[host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
+`staleChainCaches(chains:record:)` names the chains whose cached data the app drops, as
+[host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) describes.
 
 `CoreRemoteConfigStore.open(storage:)` creates an in-memory store before runtime
 startup. Pass the host's `HostCoreStorage` in builds with a debug menu.

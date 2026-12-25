@@ -118,13 +118,21 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if ! grep -q -- --config <<<"$(truapi-host stack verify --help)"; then
+        verify_help="$(truapi-host stack verify --help)"
+        if ! grep -q -- --config <<<"$verify_help"; then
           echo "::warning::$(truapi-host --version) cannot check a build config, so stacks/release.build.json was not checked"
           exit 0
         fi
+        chain_facts=()
+        if grep -q -- --chain-facts <<<"$verify_help"; then
+          chain_facts=(--chain-facts "$GITHUB_WORKSPACE/stacks/chain-facts/polkadot.json")
+        else
+          echo "::warning::$(truapi-host --version) cannot check chain facts, so stacks/chain-facts/polkadot.json was not checked"
+        fi
         report="$RUNNER_TEMP/release-stack.json"
         errors="$RUNNER_TEMP/release-stack-errors.txt"
-        if ! truapi-host stack verify --config "$GITHUB_WORKSPACE/stacks/release.build.json" >"$report" 2>"$errors"; then
+        if ! truapi-host stack verify --config "$GITHUB_WORKSPACE/stacks/release.build.json" \
+          ${chain_facts[@]+"${chain_facts[@]}"} >"$report" 2>"$errors"; then
           cat "$errors" >&2
           # The core's tests refuse a field the format does not define, so the installed release is older than the config.
           if grep -q 'build config is malformed: unknown field' "$errors"; then

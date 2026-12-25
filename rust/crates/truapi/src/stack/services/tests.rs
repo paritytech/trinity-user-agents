@@ -160,16 +160,16 @@ fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 		},
 		&bundled(),
 	);
-	stored.app_ids = AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
-		.expect("no chain ids to share");
+	stored.app_ids = AppIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
+		.expect("1 is not the native token's id");
 
 	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
 	assert_eq!(
 		services.payment_asset,
 		Some(PaymentAsset {
-			chain_id: format!("{TEST_STACK_ID}/People"),
+			chain: "People".to_owned(),
 			asset_id: 1,
-			issuer_chain_id: format!("{TEST_STACK_ID}/AssetHub"),
+			issuer_chain: "AssetHub".to_owned(),
 			issuer_para_id: 1000,
 			pallet: "Assets".to_owned(),
 			id: 7,
@@ -204,7 +204,7 @@ fn a_host_keeps_what_it_launched_with_until_part_of_it_stops_working() {
 				"a chain added",
 				after(|now| {
 					let mut added = now.chains[0].clone();
-					added.chain_id = "another".to_owned();
+					added.role = "Web3Storage".to_owned();
 					now.chains.insert(0, added);
 				}),
 			),

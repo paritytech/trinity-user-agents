@@ -51,7 +51,7 @@ struct BackgroundTaskBootstrapperTests {
 
 private extension BackgroundTaskBootstrapperTests {
     static let validConfig = RemoteAppConfig(
-        hasChains: true,
+        isFetched: true,
         paymentAsset: nil,
         appSharingUrl: nil,
         coinagePrivacyConfig: nil

@@ -16,6 +16,7 @@ extension RemoteConfigDelegate {
 }
 
 protocol FirebaseConfigSource {
+    var hasFetchedValues: Bool { get }
     func setCustomSignals(_ customSignals: [String: CustomSignalValue?]) async throws
     func fetchAndActivate() async throws -> RemoteConfigFetchAndActivateStatus
     func activate() async throws -> Bool
@@ -24,6 +25,8 @@ protocol FirebaseConfigSource {
 }
 
 extension FirebaseRemoteConfig.RemoteConfig: FirebaseConfigSource {
+    var hasFetchedValues: Bool { !allKeys(from: .remote).isEmpty }
+
     func stringValue(forKey key: String) -> String? {
         let value = self[key]
         return value.source == .static ? nil : value.stringValue
@@ -105,7 +108,7 @@ final class FirebaseApplicationService: RemoteConfigManaging {
 
     func syncedAppConfig() -> RemoteAppConfig {
         RemoteAppConfig(
-            hasChains: !coreRemoteConfig.text(.chainsV2).isEmpty,
+            isFetched: remoteConfig.hasFetchedValues,
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),

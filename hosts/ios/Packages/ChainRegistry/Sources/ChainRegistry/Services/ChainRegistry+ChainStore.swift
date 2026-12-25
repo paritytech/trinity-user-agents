@@ -11,10 +11,6 @@ public extension ChainRegistryProtocol {
         getRuntimeProvider(for: chainId)
     }
 
-    func getChainInterface(for chainId: ChainId) -> ChainProtocol? {
-        getChain(for: chainId)
-    }
-
     func getChainInterfaceByGenesis(_ genesisHash: ChainId) -> ChainProtocol? {
         getChainByGenesis(for: genesisHash)
     }

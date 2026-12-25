@@ -34,15 +34,15 @@ struct FirebaseLiveUpdateTests {
     @Test("Repairing an invalid configuration makes the app ready for chain sync")
     func repairInvalidConfig() async throws {
         let facade = makeFacade()
-        firebase.values.removeValue(forKey: "chains_v2")
+        firebase.values = [:]
         facade.fetchRemoteConfigValues()
         await #expect(throws: polkadot_app.RemoteConfigError.invalidConfig) {
             _ = try await facade.asyncWaitRemoteConfig()
         }
         #expect(!facade.hasAppliedConfig)
-        firebase.values["chains_v2"] = "[]"
+        firebase.values["app_update_minimum_build_ios"] = "120"
         await firebase.notify()
-        #expect(try await facade.asyncWaitRemoteConfig().hasChains)
+        #expect(try await facade.asyncWaitRemoteConfig().isFetched)
         #expect(facade.hasAppliedConfig)
     }
 
@@ -153,10 +153,7 @@ struct FirebaseLiveUpdateTests {
 }
 
 private final class TestFirebaseConfig: FirebaseConfigSource {
-    var values = [
-        "chains_v2": "[]",
-        "app_update_minimum_build_ios": "120"
-    ]
+    var values = ["app_update_minimum_build_ios": "120"]
     private var active: [String: String] = [:]
     var onActivate: (() async throws -> Void)?
     var onNotify: (() async -> Void)?
@@ -164,6 +161,8 @@ private final class TestFirebaseConfig: FirebaseConfigSource {
     private(set) var listenerCount = 0
     private(set) var fetchCount = 0
     private(set) var activationCount = 0
+
+    var hasFetchedValues: Bool { !active.isEmpty }
 
     func setCustomSignals(_: [String: CustomSignalValue?]) async throws {}
 

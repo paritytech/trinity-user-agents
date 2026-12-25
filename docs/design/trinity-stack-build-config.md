@@ -63,7 +63,7 @@ flowchart LR
 The design has five parts:
 
 - A config is a JSON file with the stack's name, its link, its reserved-values policy and, optionally, whether the
-  build accepts imported stacks and the ids the build's apps keep its chains under.
+  build accepts imported stacks and the ids the build's apps keep its payment asset under.
 - The refresh commits each descriptor copy, and an app build downloads nothing.
 - Each build system has one setting that holds the path to a config.
 - A host copies the config and its descriptor into the app and passes their bytes to the core, which reads the config.
@@ -83,12 +83,6 @@ The design has five parts:
     "extraTlds": []
   },
   "imports": true,
-  "chainIds": {
-    "Relay": "nightly-relay",
-    "AssetHub": "nightly-ah",
-    "People": "nightly-people",
-    "Bulletin": "nightly-bulletin"
-  },
   "paymentAssetIds": {
     "People": 1
   }
@@ -104,18 +98,12 @@ The design has five parts:
   refuses them together with `allowed: true`.
 - `imports` is optional and false when absent. It says whether the build can run a stack that a person imports from a
   link, as [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) describes. A link to the build's own
-  stack works in every build, whatever `imports` says. An imported stack may not name reserved values. Its chains get
-  their own ids, because `chainIds` names the build's chains.
+  stack works in every build, whatever `imports` says. An imported stack may not name reserved values.
   [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import rules.
-- `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
-  their stored data. A native host gets the chain under that id whichever copy of the descriptor the
-  core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`. The core refuses a
-  config that gives two roles the same id, since the apps would then keep two chains under one id.
-- `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment asset
-  under on that chain. The core gives a native host the asset only when the map lists the chain that runs Coinage, and
-  it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that gives it to the
-  payment asset. An imported stack's payment asset gets the same `assetId`. The two do not mix, because their chains
-  have different ids.
+- `paymentAssetIds` is optional and maps a chain's role in the descriptor to the `assetId` the build's apps keep the
+  stack's payment asset under on that chain. The core gives a native host the asset only when the map lists the chain
+  that runs Coinage, and it reads no other role. `assetId` 0 is the chain's native token, so the core refuses a map that
+  gives it to the payment asset. An imported stack's payment asset gets the same `assetId`.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -171,13 +159,16 @@ The setting and its default config in each build system:
 Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
 release unit tests in CI set it to `stacks/release.build.json`.
 
-On Android the config selects only the core's stack. Other parts of the app choose their chains per Gradle build type,
-in files such as `KnownChains.kt`, so a build's config has to name the same stack as those files, as the defaults do.
-Nothing checks this. The requirement goes away once those files take their chains by role from the stack the core runs,
-which is a task in [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
+The config selects the core's stack, and the iOS app takes its chains from it. Some files in the apps have to agree with
+the config:
 
-The iOS app takes its chains from the same stack as the core. `KnownChains.swift` still has the ids its assets are
-listed under for each Xcode configuration, and `TrUAPIBundledStackTests` checks them against the config's `chainIds`.
+- On iOS, `SupportedAssets.swift` gives the payment asset the id 1 on People in every build, and the config's
+  `paymentAssetIds` has to give the same id. The "Bundle Trinity stacks" build phase checks that.
+- On Android, `KnownChains.kt` picks the chains for each Gradle build type, and the config has to name the stack those
+  chains belong to. Nothing checks this. [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904) has a
+  task to take Android's chains by role from the core, and `KnownChains.kt` then no longer has to match.
+  `RealDigitalDollarChainAssetProvider.kt` looks the payment asset up in Firebase's chain list, which has it under 65
+  for Previewnet. Once Android takes the asset from the core, that id has to be the config's 1.
 
 PCF keeps its own `production.build.json` outside this repository, with `polkadot.json` next to it, and passes its path
 through the same setting. It refreshes `polkadot.json` in its own pipeline with `truapi-host stack bundle`. Whether that
@@ -191,10 +182,11 @@ with `BuildConfig` in `truapi` ([#2514](https://github.com/paritytech/trinity-us
 
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
-`stack.build.json` and its descriptor as `stack.json`, and the stack's `chain-facts/` file, if it has one, as
-`stack.chain-facts.json`. `TrUAPIBundledStack` passes their bytes to the core. If
-the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from
-the bundled stack.
+`stack.build.json` and its descriptor as `stack.json`. It copies the stack's `chain-facts/` file as
+`stack.chain-facts.json`, and fails when that file is missing or names no payment asset, or when the config's
+`paymentAssetIds` does not give the asset the id 1 on `People`. `TrUAPIBundledStack` passes the bytes of all three to
+the core. If the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it
+reads from the bundled stack.
 
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
@@ -244,21 +236,23 @@ next to it and checks them together, without using the network:
   `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
-- Each role in `chainIds` and `paymentAssetIds` names a chain of the descriptor. A `paymentAssetIds` that is set lists
-  the chain that runs Coinage, so the core has an asset to give the app.
+- Each role in `paymentAssetIds` names a chain of the descriptor. A `paymentAssetIds` that is set lists the chain that
+  runs Coinage, so the core has an asset to give the app.
 - The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
   dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
   launch with, and an app missing one of them stops at launch.
+- With `--chain-facts <file>`, the file the build ships describes every chain of the descriptor and its payment asset.
+  The refresh leaves the flag out, because it writes that file only after the descriptor passes.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core
-would refuse. In this repository that is the iOS Release pipeline, on `stacks/release.build.json`. The Android Release
-app, PCF's production build and dotli's deployments need the same step in their own pipelines. A copy past
-`validUntil` only gets a warning on the pipeline run. Such a copy still works in the app, and its publisher has nothing
-newer for us to bundle.
+would refuse. In this repository that is the iOS Release pipeline, on `stacks/release.build.json` and its chain facts.
+The Android Release app, PCF's production build and dotli's deployments need the same step in their own pipelines. A
+copy past `validUntil` only gets a warning on the pipeline run. Such a copy still works in the app, and its publisher
+has nothing newer for us to bundle.
 
-A test in `truapi-host-cli` runs the same checks, except the one on `expiresAt`, on every `stacks/*.build.json` in each
-pull request. It also checks each config's stack and link against `known-stacks.json`.
+Tests in `truapi-host-cli` run the same checks, except the one on `expiresAt`, on every `stacks/*.build.json` in each
+pull request. They also check each config's stack and link against `known-stacks.json`.
 
 After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
 that stack, if the config passed the same check with the committed copy before the refresh. If the new copy fails one,

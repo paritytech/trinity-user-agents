@@ -1,13 +1,14 @@
 //! Host build configs, for `stack verify --config` and `stack chain-facts`:
 //! [`read`] reads a `*.build.json` file with the core's reader,
-//! [`launch_services`] gives what an app built with it launches with, and
-//! [`check`] checks it against its descriptor copy.
+//! [`launch_services`] gives what an app built with it launches with,
+//! [`check`] checks it against its descriptor copy, and [`check_chain_facts`]
+//! checks the chain facts a build ships beside that copy.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use truapi::{
-	platform::{BuildConfig, Stack, StackRefresh, StackServices},
+	platform::{BuildConfig, BundledChainFacts, Stack, StackRefresh, StackServices},
 	time::{RealTimer, SystemClock},
 };
 
@@ -50,12 +51,10 @@ pub fn launch_services(config: &BuildConfig, copy: &[u8]) -> Result<StackService
 /// copy breaks a rule the core holds a bundled stack to. Also fails when the
 /// policy allows reserved values but the stack names none, which the core
 /// accepts: it pins a stack allowed them to its bundled copy, so a testnet
-/// allowed them would no longer follow a wipe. It also fails when `chainIds`
-/// or `paymentAssetIds` names a role the copy has no chain for. The core
-/// ignores such a role, so a misspelt one would leave the app's data under an
-/// id no chain has, or the app without a payment asset. It fails too when
-/// `paymentAssetIds` is set but leaves the core no payment asset to give the
-/// app, as when it lacks the chain that runs Coinage.
+/// allowed them would no longer follow a wipe. It also fails when
+/// `paymentAssetIds` names a role the copy has no chain for, which the core
+/// ignores, or is set but leaves the core no payment asset to give the app, as
+/// when it lacks the chain that runs Coinage.
 /// It fails when the copy lacks a service a native app launches with, such
 /// as the DUB or the Coinage instance, since a fresh install of that app
 /// would stop at launch.
@@ -75,20 +74,39 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 			 bundled copy"
 		);
 	}
-	let app_ids = config.app_ids();
-	let chain_roles = app_ids.chains().keys().map(|role| ("chainIds", role));
-	let asset_roles = app_ids.payment_asset().keys().map(|role| ("paymentAssetIds", role));
-	if let Some((field, role)) = chain_roles
-		.chain(asset_roles)
-		.find(|(_, role)| descriptor.chain(role).is_none())
-	{
-		bail!("{field} names the role {role}, but {copy_name} has no chain with it");
+	let payment_asset_ids = config.app_ids().payment_asset();
+	if let Some(role) = payment_asset_ids.keys().find(|role| descriptor.chain(role).is_none()) {
+		bail!("paymentAssetIds names the role {role}, but {copy_name} has no chain with it");
 	}
-	if !app_ids.payment_asset().is_empty() && services.payment_asset.is_none() {
+	if !payment_asset_ids.is_empty() && services.payment_asset.is_none() {
 		bail!(
 			"paymentAssetIds is set, but the core keeps no payment asset of {copy_name} under it; \
 			 that needs a payment asset issued on a chain with a para id other than the one \
 			 running Coinage, and an id for the chain running Coinage"
+		);
+	}
+	Ok(())
+}
+
+/// Checks that a build can ship `bundled` beside `copy`, the bytes of
+/// `config`'s descriptor copy.
+///
+/// Fails when the core refuses the config and copy together, or when the facts
+/// say nothing of one of the copy's chains or of the asset the stack pays in,
+/// as another stack's facts do. A new install would then lack a token or the
+/// payment asset until the core has read the chains, and never get that chain's
+/// address prefix.
+pub fn check_chain_facts(
+	config: &BuildConfig,
+	copy: &[u8],
+	bundled: &BundledChainFacts,
+) -> Result<()> {
+	let copy_name = config.descriptor_file_name();
+	let services = launch_services(config, copy)?;
+	if !bundled.cover(&services) {
+		bail!(
+			"the chain facts lack one of the chains of {copy_name} or the asset it pays in; write \
+			 them again with `stack chain-facts`"
 		);
 	}
 	Ok(())

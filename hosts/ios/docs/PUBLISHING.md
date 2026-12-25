@@ -22,12 +22,13 @@ Configuration comes from four places:
 - **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
 - **The Trinity stack** the build ships (§4), or a newer copy of it the core
-  has fetched: the chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS gateway, the
-  DotNS contracts, the `AccountDataStore` contract and the Coinage instance.
+  has fetched: the chains and their RPC nodes, the identity backend and its TURN
+  issuer, the IPFS gateway, the DotNS contracts, the `AccountDataStore` contract
+  and the Coinage instance.
 - **Runtime configuration**, fetched at launch from Firebase Remote Config (§3):
-  the chains' names and assets and the other settings listed there. Nothing in this group is
-  bundled with the app: without a Firebase project serving these keys the app
-  stays on its startup screen.
+  the settings listed there. Nothing in this group is bundled with the app, and a
+  new install stays on its startup screen until a Firebase project has served it
+  at least one of them.
 
 The build-time secrets are wired through three files:
 
@@ -56,7 +57,8 @@ This scaffolds `env-vars.sh` and the `GoogleService-Info` plists from their
 `*.template` files (without overwriting anything that already exists) and
 generates `Secrets.generated.swift`. The app then builds; features that need a
 real secret stay disabled until you provide one. Reaching the UI additionally
-needs the Remote Config parameters from §3.
+needs a Firebase project that serves at least one of the Remote Config
+parameters from §3.
 
 > **In CI:** set `RUN_IN_CI=true` (which skips the in-Xcode generation and the
 > Google-plist copy), export the variables directly into the job environment
@@ -151,15 +153,17 @@ with an inert Firebase configuration until you drop in real plists.
 
 ### Remote Config parameters
 
-At launch the app fetches Remote Config (`FirebaseApplicationService`) and waits
-for the chains below to come up before showing any UI. If the fetch fails or
-`chains_v2` is missing, it stays on the startup screen with a "Configuring
-application…" notice.
+At launch the app fetches Remote Config (`FirebaseApplicationService`). No
+parameter is required, but a new install waits for a first fetch that gives it at
+least one, so that its features start with their settings. Until then it stays on
+the startup screen, which says after three seconds that this takes longer than
+usual, and shows an error when the fetch fails. Later launches start with the
+values fetched last.
 
-The chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS
-gateway, the DotNS contracts, the `AccountDataStore` contract and the Coinage instance come from the Trinity
-stack the build ships (§4), or from a newer copy the core fetched and stored on an
-earlier run. The app reads them once per launch, from whichever copy the core
+The chains and their RPC nodes, the identity backend and its TURN issuer, the IPFS gateway, the
+DotNS contracts, the `AccountDataStore` contract and the Coinage instance come from
+the Trinity stack the build ships (§4), or from a newer copy the core fetched and
+stored on an earlier run. The app reads them once per launch, from whichever copy the core
 starts from. When a newer copy changes one of them, the change takes effect at
 the next launch, and the app asks the user to restart once the core has stored
 that copy.
@@ -173,13 +177,7 @@ The identity backend is
 [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community),
 which is open source.
 
-Required for the app to start:
-
-| Parameter | Type | Value |
-|-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id, except what the core gives. `addressPrefix` comes from the stack's file in `stacks/chain-facts/`, which the build ships. The `symbol` and `precision` of the native asset at index `0` and the payment asset, which "Chain ids per environment" below describes, come from the chains once the core has read them, and from that file until then. For a stack without such a file, `addressPrefix` stays the entry's, and so do the other values until the core has read the chains. For a stack chain with no entry, or with one the app cannot read, the app keeps what an earlier entry gave. If there was none, the chain has its role as its name, no assets, and address prefix 42 when there is no such file either. People and Asset Hub are the exceptions: the app does not list them until it has read an entry, so a new install stops at the setup error. |
-
-Optional — an absent key disables or degrades the feature it drives:
+An absent key disables or degrades the feature it drives:
 
 | Parameter | Type | Used for |
 |-----------|------|----------|
@@ -224,35 +222,24 @@ value keep it until they read it again. The debug screen also shows the Firebase
 installation ID and the environment signal the build sends,
 which Remote Config conditions match on.
 
-**Chain ids per environment.** The app finds the People, Asset Hub and
-Bulletin chains in `chains_v2` under the ids in its build config's `chainIds`.
-`SupportedAssets` names each asset it expects by chain id and `assetId` index,
-and takes those chain ids from `KnownChainId`
-(`polkadot-app/AppConfig/KnownChains.swift`), which hardcodes them for each
-environment compiler flag (§4 shows which configuration sets which flag). Your
-chain set must use the same identifiers:
+**Chains.** The app takes its chain list from its Trinity stack and names each
+chain by its role there. The nodes and the genesis hash also come from the
+stack. The core reads the native token and the payment asset from the chains.
+Until its first read, they come from `stacks/chain-facts/<name>.json`, which the
+build ships beside its copy of the stack. If the core downloads a newer copy of
+the stack with a different payment asset, that file doesn't describe the new
+asset. The app then keeps the old one until the core has read the new one from
+the chain. The address prefix always comes from the file, and is 42 when the file
+gives none.
 
-| Environment flag | People chain | Asset Hub | Bulletin |
-|------------------|--------------|-----------|----------|
-| `UNSTABLE` | `preview-people` | `preview-ah` | `preview-bulletin` |
-| `NIGHTLY` | `nightly-people` | `nightly-ah` | `nightly-bulletin` |
-| neither (release) | `release-people` | `release-ah` | `release-bulletin` |
+**Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
+`Relay`, the same in every environment. `AppConfig.Chains` (`polkadot-app/AppConfig/AppConfig+Chains.swift`)
+has the ones the app uses, and `SupportedAssets` names each asset it expects by chain id and
+`assetId`. A fork that ships its own stack gives the payment asset the same id in its config's
+`paymentAssetIds`, so `SupportedAssets` needs no change.
 
-The core takes these ids from the `chainIds` of the build config each environment ships:
-`stacks/preview.build.json` under `UNSTABLE`, `stacks/nightly.build.json` under `NIGHTLY` and Parity's
-`stacks/release.build.json` in release. The same configs name the relay chain `preview-relay`, `nightly-relay` and
-`release-relay`. A chain the config does not list gets its stack id and role joined by `/`, such as
-`<stack id>/People`. A fork that ships its own stack lists the same ids in its config's `chainIds` and
-`paymentAssetIds`, so `KnownChainId` and `SupportedAssets` need no change.
-
-Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
-`2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
-People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`). People's main asset is the stack's payment asset, and the
-core takes its id from the `paymentAssetIds` of the same build configs. The
-asset's symbol, decimals, pallet and id on People, which the core gives as the
-table above says, replace what the People entry says of it, and an entry without
-the asset gets it. Its name, icon and `priceId` stay the entry's.
+A chain's native token has `assetId` `0`. The payment asset, which the app pays in on People, has `assetId` `1` in
+every environment.
 
 ---
 
@@ -269,9 +256,18 @@ Each configuration also ships the Trinity stack its build config names, through 
 build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nightly.build.json` for Nightly and
 Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
-`truapi-host stack verify --config stacks/release.build.json` before it builds, so a copy that expired after the last
-refresh fails the run. When the installed `truapi-host` cannot check a build config, or is too old to know one of its
-fields, the pipeline warns and builds without the check. A fork's pipeline needs the same step with its own config.
+`truapi-host stack verify --config stacks/release.build.json --chain-facts stacks/chain-facts/polkadot.json` before it
+builds, so a copy that expired after the last refresh fails the run. When the installed `truapi-host` cannot check a
+build config or chain facts, or is too old to know one of the config's fields, the pipeline warns and builds without
+that check. A fork's pipeline needs the same step with its own two files.
+
+The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
+config. A fork writes that file for its own stack with
+`truapi-host stack chain-facts --config <config> --out <directory>/chain-facts/<name>.json`. The build fails when the
+file is missing or names no payment asset, or when the config's `paymentAssetIds` does not give that asset the id
+`1` on `People`. Chats, the Wallet and payments all need that asset when the app opens, and until the core has read the
+stack's chains, a new install knows it only from this file. To check that the file describes the config's stack, which
+the build does not do, run `truapi-host stack verify --config <config> --chain-facts <file>`.
 
 A build claims only the share domain the app reads links on, the host of the `web-gateway` of the stack it ships.
 Debug, DevCI, Nightly and Safetynet claim that host, so on a Paseo build a `dot.li` link opens in the browser. Build

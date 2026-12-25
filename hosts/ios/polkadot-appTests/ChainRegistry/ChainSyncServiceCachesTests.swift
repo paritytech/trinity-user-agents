@@ -16,7 +16,7 @@ struct ChainSyncServiceCachesTests {
     @Test
     func aChainWithNoKeyYetLosesWhatTheAppCachedUnderItsId() async throws {
         let caches = Fixture()
-        try await caches.seed(metadataFor: ["release-people", "hydration"])
+        try await caches.seed(metadataFor: ["People", "hydration"])
 
         await caches.sync([Self.people(cacheKey: "a")])
 
@@ -28,17 +28,31 @@ struct ChainSyncServiceCachesTests {
     @Test
     func onlyAMovedKeyDropsTheMetadata() async throws {
         let caches = Fixture()
-        let assetHub = Self.chain(role: "AssetHub", chainId: "release-ah", cacheKey: "a")
+        let assetHub = ChainMock.makeHostChain(role: "AssetHub", cacheKey: "a")
         await caches.sync([Self.people(cacheKey: "a"), assetHub])
-        try await caches.seed(metadataFor: ["release-people", "release-ah"])
+        try await caches.seed(metadataFor: ["People", "AssetHub"])
 
         await caches.sync([Self.people(cacheKey: "a"), assetHub])
         let afterRelaunch = try await caches.cachedMetadata()
         await caches.sync([Self.people(cacheKey: "b"), assetHub])
         let afterMove = try await caches.cachedMetadata()
 
-        #expect(afterRelaunch == ["release-ah", "release-people"])
-        #expect(afterMove == ["release-ah"])
+        #expect(afterRelaunch == ["AssetHub", "People"])
+        #expect(afterMove == ["AssetHub"])
+    }
+
+    /// No later sync names a chain the stack does not have, so metadata left under its id would stay on the phone for
+    /// good.
+    @Test
+    func aRemovedChainLosesItsMetadata() async throws {
+        let caches = Fixture()
+        let removed = ChainMock.makeHostChain(role: "Removed", cacheKey: "a")
+        await caches.sync([Self.people(cacheKey: "a"), removed])
+        try await caches.seed(metadataFor: ["People", "Removed"])
+
+        await caches.sync([Self.people(cacheKey: "a")])
+
+        #expect(try await caches.cachedMetadata() == ["People"])
     }
 
     /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
@@ -46,7 +60,7 @@ struct ChainSyncServiceCachesTests {
     @Test
     func aFailedDeleteKeepsTheChainsAndStoresNoKey() async throws {
         let caches = Fixture()
-        try await caches.seed(metadataFor: ["release-people"])
+        try await caches.seed(metadataFor: ["People"])
         caches.runtimeMetadata.failsSaves = true
 
         let event = await caches.sync([Self.people(cacheKey: "a")])
@@ -56,7 +70,7 @@ struct ChainSyncServiceCachesTests {
 
         #expect(event is ChainSyncDidFail)
         #expect(savedAfterFailure == [])
-        #expect(try await caches.savedChainIds() == ["release-people"])
+        #expect(try await caches.savedChainIds() == ["People"])
         #expect(try await caches.cachedMetadata() == [])
     }
 
@@ -68,7 +82,7 @@ struct ChainSyncServiceCachesTests {
         await caches.sync([Self.people(cacheKey: "a")])
         caches.chains.failsSaves = true
         await caches.sync([Self.people(cacheKey: "b")])
-        try await caches.seed(metadataFor: ["release-people"])
+        try await caches.seed(metadataFor: ["People"])
         caches.chains.failsSaves = false
 
         await caches.sync([Self.people(cacheKey: "b")])
@@ -80,12 +94,12 @@ struct ChainSyncServiceCachesTests {
     @Test
     func aFailedReadDropsNoCache() async throws {
         let caches = Fixture()
-        try await caches.seed(metadataFor: ["release-people"])
+        try await caches.seed(metadataFor: ["People"])
         caches.source.errorToThrow = StackChainsSourceError.noStackServices
 
         await caches.sync([Self.people(cacheKey: "a")])
 
-        #expect(try await caches.cachedMetadata() == ["release-people"])
+        #expect(try await caches.cachedMetadata() == ["People"])
     }
 }
 
@@ -101,14 +115,12 @@ private struct Fixture {
         source.chainsToReturn = stackChains.map { chain in
             StackChain(
                 hostChain: chain,
-                model: ChainMock.makeRemoteChain(id: chain.chainId, name: chain.role),
-                hasEntry: true
+                model: ChainMock.makeRemoteChain(id: chain.role, name: chain.role)
             )
         }
         let eventCenter = MockEventCenter()
         let service = ChainSyncService(
             chainsSource: source,
-            coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chains),
             runtimeSyncService: .storing(in: runtimeMetadata),
@@ -195,10 +207,6 @@ private final class FailingRepository<Model: Operation_iOS.Identifiable>: DataPr
 
 private extension ChainSyncServiceCachesTests {
     static func people(cacheKey: String) -> HostChain {
-        chain(role: "People", chainId: "release-people", cacheKey: cacheKey)
-    }
-
-    static func chain(role: String, chainId: String, cacheKey: String) -> HostChain {
-        HostChain(role: role, chainId: chainId, genesisHash: Data(count: 32), rpc: [], cacheKey: cacheKey)
+        ChainMock.makeHostChain(role: "People", cacheKey: cacheKey)
     }
 }

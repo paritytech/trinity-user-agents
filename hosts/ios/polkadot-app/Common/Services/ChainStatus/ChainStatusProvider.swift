@@ -25,7 +25,6 @@ actor ChainStatusProvider {
     private let anchorProvider: ChainLivenessAnchorProviding
     private let appStateStreamFactory: ApplicationStateStreamFactory
     private let statementStoreStatusProvider: StatementStoreStatusProviding
-    private let chainRegistry: ChainRegistryProtocol
     private let logger: LoggerProtocol
     private let clock: any Clock<Duration>
 
@@ -53,7 +52,6 @@ actor ChainStatusProvider {
         anchorProvider: ChainLivenessAnchorProviding,
         appStateStreamFactory: ApplicationStateStreamFactory,
         statementStoreStatusProvider: StatementStoreStatusProviding,
-        chainRegistry: ChainRegistryProtocol,
         logger: LoggerProtocol,
         clock: any Clock<Duration> = ContinuousClock()
     ) {
@@ -62,7 +60,6 @@ actor ChainStatusProvider {
         self.anchorProvider = anchorProvider
         self.appStateStreamFactory = appStateStreamFactory
         self.statementStoreStatusProvider = statementStoreStatusProvider
-        self.chainRegistry = chainRegistry
         self.logger = logger
         self.clock = clock
 
@@ -71,7 +68,7 @@ actor ChainStatusProvider {
 
         statuses = seededStatuses
         rowsSubject = AsyncCurrentValueSubject(
-            Self.makeRows(statuses: seededStatuses, statementStore: .connecting, liveness: [:])
+            Self.makeRows(statuses: seededStatuses, statementStore: .connecting)
         )
     }
 
@@ -137,7 +134,7 @@ extension ChainStatusProvider {
             // Without this a drop-and-reconnect keeps captioning the row with its pre-drop data.
             await blockProvider.clear(for: target)
         } else if previousStatus != .connected, status == .connected {
-            applyBlockTime(for: target)
+            liveness[target] = liveness[target] ?? ChainLiveness(blockPeriod: target.blockTime)
             startAnchor(for: target, at: date)
         }
 
@@ -182,8 +179,7 @@ extension ChainStatusProvider {
     func emitRows(at date: Date = Date()) {
         let rawRows = Self.makeRows(
             statuses: statuses,
-            statementStore: statementStoreStatus,
-            liveness: liveness
+            statementStore: statementStoreStatus
         )
         let indicatedRows = indicateRows(rawRows, at: date)
 
@@ -198,7 +194,7 @@ extension ChainStatusProvider {
         at date: Date
     ) -> [ChainConnectionStatusViewModel] {
         rows.map { row in
-            let owner = ChainConnectionTarget.allCases.first { $0.chainId == row.id }
+            let owner = ChainConnectionTarget(chainId: row.id)
             let targetLiveness = owner
                 .flatMap { liveness[$0]?.liveness(at: date) }
 
@@ -268,8 +264,7 @@ extension ChainStatusProvider {
 
     static func makeRows(
         statuses: [ChainConnectionTarget: NetworkStatus],
-        statementStore: StatementStoreStatus,
-        liveness: [ChainConnectionTarget: ChainLiveness]
+        statementStore: StatementStoreStatus
     ) -> [ChainConnectionStatusViewModel] {
         let targetRows = ChainConnectionTarget.allCases.map { target in
             let state = (statuses[target] ?? .connecting).connectionState
@@ -282,7 +277,7 @@ extension ChainStatusProvider {
                 icon: target.statusIcon,
                 indication: ChainStatusIndication.resolve(state: state, liveness: nil),
                 liveness: nil,
-                expectedBlockSeconds: (liveness[target]?.blockPeriod ?? target.fallbackBlockTime).timeInterval
+                expectedBlockSeconds: target.blockTime.timeInterval
             )
         }
 
@@ -303,17 +298,6 @@ extension ChainStatusProvider {
             expectedBlockSeconds: 0,
             showsChainMetrics: false
         )
-    }
-
-    /// Rebuilding the window is safe because the caller re-anchors right after.
-    private func applyBlockTime(for target: ChainConnectionTarget) {
-        let resolved = target.blockTime(from: chainRegistry.getChain(for: target.chainId))
-
-        guard resolved != liveness[target]?.blockPeriod else {
-            return
-        }
-
-        liveness[target] = ChainLiveness(blockPeriod: resolved)
     }
 
     private func startAnchor(for target: ChainConnectionTarget, at date: Date) {

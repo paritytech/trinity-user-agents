@@ -1,90 +1,48 @@
 import Foundation
 import ChainRegistry
+import SubstrateSdk
 import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    /// The stack's chains, with the looks `chainList` gives them. `chainList` is Remote Config's `chains_v2`. A chain
-    /// without an entry in it looks as it does in `installed`.
-    func chains(chainList: String, installed: [ChainModel]) throws -> [StackChain]
+    /// The stack's chains. A chain keeps the payment asset it has in `installed` until the core knows the new one.
+    func chains(installed: [ChainModel]) throws -> [StackChain]
 }
 
 /// A chain of the stack, as the core gives it and as the registry takes it.
 struct StackChain: Equatable {
     let hostChain: HostChain
     let model: RemoteChainModel
-    /// Whether Remote Config has an entry for the chain. If not, `model` has the installed chain's name, assets and
-    /// other looks, or placeholders when the chain is not installed.
-    let hasEntry: Bool
 }
 
-/// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
-/// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of the
-/// chain, its native token, its address prefix and the payment asset, replaces what the entry says of it.
+/// The stack's chains, each with the nodes the core uses for it. The core also gives each chain's native token and
+/// address prefix, and the payment asset.
 final class StackChainsSource: StackChainsSourceProtocol {
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
-    private let logger: LoggerProtocol
 
-    /// `chainFacts` gives what the stack's chains say of themselves, by chain id.
+    /// `chainFacts` gives what the stack's chains say of themselves, by the chain's role.
     init(
         launchServices: @escaping () -> StackServices?,
-        chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
-        logger: LoggerProtocol
+        chainFacts: @escaping (StackServices) throws -> [String: ChainFacts]
     ) {
         self.launchServices = launchServices
         self.chainFacts = chainFacts
-        self.logger = logger
     }
 
-    func chains(chainList: String, installed: [ChainModel]) throws -> [StackChain] {
+    func chains(installed: [ChainModel]) throws -> [StackChain] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
-        let entries = try readableEntries(of: chainList)
         let facts = try chainFacts(services)
-        return services.chains.map { chain in
-            let entry = entries.first { $0.chainId == chain.chainId }
-            warnIfEntryIsOfAnotherChain(entry, than: chain)
-            let installedChain = installed.first { $0.chainId == chain.chainId }
-            return StackChain(
-                hostChain: chain,
-                model: services.remoteChain(
-                    chain,
-                    lookingLike: entry ?? installedChain.map(RemoteChainModel.init(entryFieldsOf:)),
-                    describedBy: facts[chain.chainId]
-                ),
-                hasEntry: entry != nil
+        return try services.chains.map { chain in
+            let model = try services.remoteChain(
+                chain,
+                describedBy: facts[chain.role],
+                installed: installed.first { $0.chainId == chain.role }
             )
+            return StackChain(hostChain: chain, model: model)
         }
-    }
-}
-
-private extension StackChainsSource {
-    /// The entries of `chainList` the app can read. One it cannot read is skipped, so only its own
-    /// chain goes without.
-    func readableEntries(of chainList: String) throws -> [RemoteChainModel] {
-        let entries = try JSONDecoder().decode([ChainEntry].self, from: Data(chainList.utf8))
-        return entries.compactMap { entry in
-            switch entry.chain {
-            case let .success(chain):
-                return chain
-            case let .failure(error):
-                logger.warning("[ChainSync] Skipping an entry of Remote Config's chain list: \(error)")
-                return nil
-            }
-        }
-    }
-
-    /// Only a warning, because after a testnet wipe the entry still has the old genesis hash and its looks are right.
-    func warnIfEntryIsOfAnotherChain(_ entry: RemoteChainModel?, than chain: HostChain) {
-        let stackGenesis = chain.genesisHash.toHex()
-        guard let entryGenesis = entry?.genesisHash, entryGenesis != stackGenesis else {
-            return
-        }
-        logger.warning(
-            "[ChainSync] Remote Config's \(chain.chainId) has genesis \(entryGenesis), the stack's has \(stackGenesis)"
-        )
     }
 }
 
@@ -92,72 +50,89 @@ enum StackChainsSourceError: Error {
     case noStackServices
 }
 
-/// An entry of Remote Config's chain list, or why the app cannot read it.
-private struct ChainEntry: Decodable {
-    let chain: Result<RemoteChainModel, Error>
-
-    init(from decoder: Decoder) {
-        chain = Result { try RemoteChainModel(from: decoder) }
-    }
-}
-
 private extension StackServices {
-    /// `chain` as the registry takes it. A chain without an `entry` has its role as its name, and no assets but the one
-    /// in `facts`.
+    /// `chain` as the registry takes it, with the assets `facts` names. If `facts` has no payment asset, the one in
+    /// `installed` stays, because without one the app opens with no chats and no wallet.
     func remoteChain(
         _ chain: HostChain,
-        lookingLike entry: RemoteChainModel?,
-        describedBy facts: ChainFacts?
-    ) -> RemoteChainModel {
-        let relayId = chains.map(\.chainId).first { $0 == AppConfig.Chains.relayChain }
-        return RemoteChainModel(
-            chainId: chain.chainId,
-            parentId: chain.chainId == relayId ? nil : relayId,
-            name: entry?.name ?? chain.role,
-            assets: (entry?.assets ?? []).describing(facts),
+        describedBy facts: ChainFacts?,
+        installed: ChainModel?
+    ) throws -> RemoteChainModel {
+        try RemoteChainModel(
+            chainId: chain.role,
+            // The app takes a chain without a parent for a relay chain.
+            parentId: chain.role == AppConfig.Chains.relayChain ? nil : AppConfig.Chains.relayChain,
+            name: chain.role,
+            assets: [facts?.remoteNativeToken, facts?.remotePaymentAsset() ?? installed?.remotePaymentAsset]
+                .compactMap { $0 },
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             // Each app starts at a random node, so the apps on a stack spread over them.
             nodeSelectionStrategy: ChainModel.NodeSwitchStrategy.uniform.rawValue,
-            addressPrefix: facts?.addressPrefix ?? entry?.addressPrefix
-                ?? UInt16(SNAddressType.genericSubstrate.rawValue),
+            addressPrefix: facts?.addressPrefix ?? UInt16(SNAddressType.genericSubstrate.rawValue),
             genesisHash: chain.genesisHash.toHex(),
-            types: entry?.types,
-            icon: entry?.icon,
-            options: entry?.options,
+            types: nil,
+            icon: nil,
+            options: chain.syncOptions,
             externalApi: externalApi(of: chain),
-            explorers: entry?.explorers,
-            additional: entry?.additional
+            explorers: nil,
+            additional: chain.blockTime
         )
     }
 
     /// The app looks for the HOP nodes on the Bulletin chain.
     func externalApi(of chain: HostChain) -> RemoteChainExternalApiSet? {
-        guard chain.chainId == AppConfig.Chains.bulletInChain, !hopNodes.isEmpty else {
+        guard chain.role == AppConfig.Chains.bulletInChain, !hopNodes.isEmpty else {
             return nil
         }
         return RemoteChainExternalApiSet(transactionHistory: nil, hop: hopNodes.compactMap { URL(string: $0) })
     }
 }
 
-private extension RemoteChainModel {
-    /// The fields of `chain` that an entry gives.
-    init(entryFieldsOf chain: ChainModel) {
-        self.init(
-            chainId: chain.chainId,
-            parentId: nil,
-            name: chain.name,
-            assets: chain.assets.filter { $0.source == .remote }.map(RemoteAssetModel.init(asset:)),
-            nodes: [],
-            nodeSelectionStrategy: nil,
-            addressPrefix: chain.addressPrefix,
-            genesisHash: nil,
-            types: chain.types,
-            icon: chain.icon,
-            options: chain.options?.map(\.rawValue),
-            externalApi: nil,
-            explorers: chain.explorers,
-            additional: chain.additional
-        )
+private extension HostChain {
+    var syncOptions: [String]? {
+        ChainConnectionTarget(chainId: role) == nil ? nil : [RemoteOnlyChainOptions.fullSyncByDefault.rawValue]
+    }
+
+    /// How long a transaction stays valid is counted in blocks, and the chains' runtimes do not say how long a block
+    /// takes.
+    var blockTime: JSON? {
+        guard let target = ChainConnectionTarget(chainId: role) else {
+            return nil
+        }
+        let milliseconds = UInt64(target.blockTime / .milliseconds(1))
+        return .dictionaryValue(["defaultBlockTime": .unsignedIntValue(milliseconds)])
+    }
+}
+
+private extension ChainFacts {
+    var remoteNativeToken: RemoteAssetModel? {
+        nativeToken.map {
+            RemoteAssetModel(assetId: AssetModel.utilityAssetId, token: $0, priceId: nil, type: nil, typeExtras: nil)
+        }
+    }
+
+    func remotePaymentAsset() throws -> RemoteAssetModel? {
+        try paymentAsset.map { asset in
+            try RemoteAssetModel(
+                assetId: RemoteAssetModel.Id(asset.assetId),
+                token: asset.token,
+                priceId: Self.paymentAssetPriceId,
+                type: AssetType.statemine.rawValue,
+                typeExtras: StatemineAssetExtras(assetId: asset.key, palletName: asset.pallet).toScaleCompatibleJSON()
+            )
+        }
+    }
+
+    /// The payment asset is a US dollar token without a price of its own on CoinGecko, so the app loads Tether's.
+    static let paymentAssetPriceId = "tether"
+}
+
+private extension ChainModel {
+    /// The asset the app pays in, if this is the chain it pays on.
+    var remotePaymentAsset: RemoteAssetModel? {
+        let mainAsset = AppConfig.Assets.mainAsset
+        guard chainId == mainAsset.chainId else { return nil }
+        return asset(for: mainAsset.assetId).map(RemoteAssetModel.init(asset:))
     }
 }
 
@@ -176,59 +151,19 @@ private extension RemoteAssetModel {
             buyProviders: asset.buyProviders
         )
     }
-}
 
-private extension [RemoteAssetModel] {
-    /// These assets as the core describes them in `facts`. The payment asset is added when it is not among them.
-    /// The native token is not, so a chain that lists none still shows none.
-    func describing(_ facts: ChainFacts?) -> [RemoteAssetModel] {
-        let named = map { asset in
-            guard asset.assetId == AssetModel.utilityAssetId, let token = facts?.nativeToken else {
-                return asset
-            }
-            return asset.named(by: token)
-        }
-        guard let paymentAsset = facts?.paymentAsset else {
-            return named
-        }
-        let paymentAssetId = RemoteAssetModel.Id(paymentAsset.assetId)
-        let entry = first { $0.assetId == paymentAssetId }
-        return named.filter { $0.assetId != paymentAssetId } + [paymentAsset.remoteAsset(lookingLike: entry)]
-    }
-}
-
-private extension RemoteAssetModel {
-    /// This asset with the symbol and decimals of `token`.
-    func named(by token: Token) -> RemoteAssetModel {
-        RemoteAssetModel(
+    init(assetId: Id, token: Token, priceId: String?, type: String?, typeExtras: JSON?) {
+        self.init(
             assetId: assetId,
-            icon: icon,
-            name: name,
+            icon: nil,
+            name: nil,
             symbol: token.symbol,
             precision: UInt16(token.decimals),
             priceId: priceId,
-            staking: staking,
+            staking: nil,
             type: type,
             typeExtras: typeExtras,
-            buyProviders: buyProviders
-        )
-    }
-}
-
-private extension HeldAsset {
-    /// This asset as the registry takes it, with the name, icon and price of its `entry`.
-    func remoteAsset(lookingLike entry: RemoteAssetModel?) -> RemoteAssetModel {
-        RemoteAssetModel(
-            assetId: RemoteAssetModel.Id(assetId),
-            icon: entry?.icon,
-            name: entry?.name,
-            symbol: token.symbol,
-            precision: UInt16(token.decimals),
-            priceId: entry?.priceId,
-            staking: entry?.staking,
-            type: AssetType.statemine.rawValue,
-            typeExtras: .dictionaryValue(["assetId": .stringValue(key), "palletName": .stringValue(pallet)]),
-            buyProviders: entry?.buyProviders
+            buyProviders: nil
         )
     }
 }

@@ -236,8 +236,7 @@ impl StackRefresh {
 	///
 	/// An import stored that copy, and nothing is fetched before the stack
 	/// starts. On native the refresh refuses a newer copy that lacks a service
-	/// the host's own features need. `app_ids` are the build's, and the stack
-	/// runs under [`AppIds::for_imports`] of them.
+	/// the host's own features need. `app_ids` are the build's.
 	///
 	/// Fails with [`StackError::RecordUnreadable`] or
 	/// [`StackError::NotImported`], and as [`Self::import`] does for a stored

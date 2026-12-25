@@ -11,13 +11,7 @@ enum AppConfig {
     static let timestampRefreshInterval: TimeInterval = 60
 
     enum Assets {
-        #if UNSTABLE
-            static let mainAsset: ChainAssetId = SupportedAssets.dDollar
-        #else
-            static let mainAsset: ChainAssetId = SupportedAssets.pusdPPL
-        #endif
-
-        static let pgasAsset: ChainAssetId = SupportedAssets.pgasAH
+        static let mainAsset: ChainAssetId = SupportedAssets.paymentAsset
 
         static var all: [ChainAssetId] {
             [mainAsset]

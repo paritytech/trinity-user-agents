@@ -117,12 +117,8 @@ fn facts_before_the_first_start(directory: &Path) -> BTreeMap<String, ChainFacts
 	let services = importing_stack(true, Some(unsigned_link()))
 		.launch_services(Some(directory.clone()))
 		.expect("the imported stack gives launch services");
-	let mut facts = services.chain_facts(Some(directory), None).expect("the database reads");
-	services
-		.chains
-		.iter()
-		.filter_map(|chain| Some((chain.role.clone(), facts.remove(&chain.chain_id)?)))
-		.collect()
+	let facts = services.chain_facts(Some(directory), None).expect("the database reads");
+	facts.into_iter().collect()
 }
 
 /// An app builds its wallet, chats and payments once, at launch, from what the

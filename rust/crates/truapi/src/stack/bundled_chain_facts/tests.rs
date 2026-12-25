@@ -15,6 +15,9 @@ use crate::{
 	time::RecordingTimer,
 };
 
+/// What a read waits before it asks a chain's nodes again.
+const PAUSES: Backoff = Backoff::new(Duration::from_secs(5), Duration::from_secs(10));
+
 /// The file a build ships for the stack `0xkey`, as `stacks/chain-facts/`
 /// holds it.
 fn nightly_file() -> Value {
@@ -61,7 +64,7 @@ fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
 		};
 		let people =
 			ChainFacts { native_token: None, address_prefix: Some(42), payment_asset: people_pusd };
-		HashMap::from([("nightly-ah".to_owned(), asset_hub), ("nightly-people".to_owned(), people)])
+		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)])
 	};
 	assert_eq!(
 		[
@@ -118,7 +121,8 @@ fn read_pausing_on(
 	let connect =
 		|chain: &HostChain, node| ChainRuntime::new(nodes(chain, node), Spawner::for_test());
 	let limit = Duration::from_secs(60);
-	block_on(BundledChainFacts::read("0xkey".to_owned(), services, limit, timer, connect))
+	let read = BundledChainFacts::read("0xkey".to_owned(), services, limit, PAUSES, timer, connect);
+	block_on(read)
 }
 
 /// The nodes [`read`] describes.
@@ -203,9 +207,10 @@ fn a_chain_with_one_node_is_asked_again_after_a_pause() {
 		(read.is_ok(), asked.into_inner().unwrap(), timer.waits())
 	};
 
+	let pauses = vec![Duration::from_secs(5), Duration::from_secs(10)];
 	assert_eq!(
 		[2, 3].map(read_with_people_down_for),
-		[(true, 3, vec![ROUND_PAUSE; 2]), (false, 3, vec![ROUND_PAUSE; 2])]
+		[(true, 3, pauses.clone()), (false, 3, pauses)]
 	);
 }
 
@@ -340,6 +345,7 @@ fn a_chain_that_never_answers_ends_the_read() {
 		"0xkey".to_owned(),
 		services,
 		waited,
+		PAUSES,
 		Spawner::new(runtime.handle().clone()),
 	));
 

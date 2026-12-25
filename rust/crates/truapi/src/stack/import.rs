@@ -17,7 +17,7 @@ use super::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::{BundledChainFacts, ChainFactsReadError, PaymentAsset, StackServices};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Spawner, store::Db};
+use crate::{Spawner, store::Db, time::Backoff};
 use crate::{
 	display_text,
 	latest::GenericError,
@@ -33,6 +33,11 @@ const MAX_REASON_CHARS: usize = 512;
 /// Hub, People and Bulletin takes 30 s.
 #[cfg(not(target_arch = "wasm32"))]
 const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The pauses before an import asks a chain's nodes again. They are short
+/// because a person waits.
+#[cfg(not(target_arch = "wasm32"))]
+const CHAIN_READ_PAUSES: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(1));
 
 /// What a host shows a person before it first runs a stack they imported.
 ///
@@ -312,8 +317,13 @@ impl BuildConfig {
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
 		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.cover(&services)) {
 			let stack_id = found.source.stack_id();
-			let read =
-				BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner);
+			let read = BundledChainFacts::read_from_nodes(
+				stack_id,
+				services,
+				CHAIN_READ_TIMEOUT,
+				CHAIN_READ_PAUSES,
+				spawner,
+			);
 			let facts = read.await?;
 			let write = facts.store(db).map_err(|error| GenericError { reason: error.to_string() });
 			store_in_time(write, timer).await?;
@@ -435,9 +445,8 @@ fn services_on_needed_chains(source: &StackSource) -> Result<StackServices, Stac
 	let mut services = source.launch_services()?;
 	let run = source.stack().run();
 	services.chains.retain(|chain| {
-		let is_paid_over = |asset: &PaymentAsset| {
-			asset.chain_id == chain.chain_id || asset.issuer_chain_id == chain.chain_id
-		};
+		let is_paid_over =
+			|asset: &PaymentAsset| asset.chain == chain.role || asset.issuer_chain == chain.role;
 		run.has_chain(chain.genesis_hash) ||
 			services.payment_asset.as_ref().is_some_and(is_paid_over)
 	});

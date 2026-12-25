@@ -9,9 +9,6 @@ use sha2::{Digest, Sha256};
 ///
 /// A host keeps each imported stack's core storage, product storage, encrypted
 /// store and core database under it. The bundled stack's data needs no name.
-///
-/// [`AppIds::chain_id`](super::AppIds::chain_id) names an imported stack's
-/// chains with it too, so a change to the name changes those ids.
 pub fn stack_storage_name(stack_id: &str) -> String {
 	let digest = Sha256::digest(stack_id.as_bytes());
 	format!("stack-{}", hex::encode(&digest[..16]))

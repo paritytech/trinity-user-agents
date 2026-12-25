@@ -24,38 +24,11 @@ final class ChainAssetStyleProvider {}
 extension ChainAssetStyleProvider: ChainAssetStyleProviding {
     func provide(for chainAsset: ChainAsset) -> ChainAssetStyle {
         switch chainAsset.chainAssetId {
-        #if UNSTABLE
-            case SupportedAssets.dDollar:
-                .init(
-                    displayTitle: PaymentAssetBranding.shared.current.symbol,
-                    logo: nil,
-                    brandColor: .white,
-                    mainTextColor: .black100,
-                    secondaryTextColor: .black100
-                )
-        #else
-            case SupportedAssets.pusdPPL:
-                .init(
-                    displayTitle: PaymentAssetBranding.shared.current.symbol,
-                    logo: nil,
-                    brandColor: .white,
-                    mainTextColor: .black100,
-                    secondaryTextColor: .black100
-                )
-        #endif
-        case SupportedAssets.usdt:
+        case SupportedAssets.paymentAsset:
             .init(
-                displayTitle: "USDT",
-                logo: .iconUsdt,
-                brandColor: .assetUSDT,
-                mainTextColor: .black100,
-                secondaryTextColor: .black100
-            )
-        case SupportedAssets.usdc:
-            .init(
-                displayTitle: "USDC",
-                logo: .iconUsdc,
-                brandColor: .assetUSDC,
+                displayTitle: PaymentAssetBranding.shared.current.symbol,
+                logo: nil,
+                brandColor: .white,
                 mainTextColor: .black100,
                 secondaryTextColor: .black100
             )

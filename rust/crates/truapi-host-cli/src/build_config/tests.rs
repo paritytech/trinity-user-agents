@@ -14,6 +14,9 @@ use super::*;
 const PASEO_NEXT_V2: &[u8] = include_bytes!("../../../../../stacks/paseo-next-v2.json");
 const PREVIEWNET: &[u8] = include_bytes!("../../../../../stacks/previewnet.json");
 const POLKADOT: &[u8] = include_bytes!("../../../../../stacks/polkadot.json");
+const PASEO_NEXT_V2_FACTS: &[u8] =
+	include_bytes!("../../../../../stacks/chain-facts/paseo-next-v2.json");
+const PREVIEWNET_FACTS: &[u8] = include_bytes!("../../../../../stacks/chain-facts/previewnet.json");
 
 fn config_of(name: &str, reserved_values: Value) -> Value {
 	let link = known_stack(name).expect("known stack").to_link(DEFAULT_LINK_BASE);
@@ -29,7 +32,6 @@ fn parse(config: &Value) -> Result<BuildConfig> {
 struct Known {
 	stack: String,
 	accepts_imports: bool,
-	chain_ids: BTreeMap<String, String>,
 	payment_asset_ids: BTreeMap<String, u32>,
 }
 
@@ -42,14 +44,12 @@ fn check_known(path: &Path) -> Result<Known> {
 		bail!("{name} is not a known stack with the link the config carries");
 	}
 	check(&config, &fs::read(path.with_file_name(config.descriptor_file_name()))?)?;
-	let app_ids = config.app_ids();
 	let another_stack = Pointer::new("https://another.test.invalid/stack.json", None)?;
 	let another_link = another_stack.to_link(DEFAULT_LINK_BASE);
 	Ok(Known {
 		stack: name.to_owned(),
 		accepts_imports: config.imported_pointer(Some(&another_link)).is_ok(),
-		chain_ids: app_ids.chains().clone(),
-		payment_asset_ids: app_ids.payment_asset().clone(),
+		payment_asset_ids: config.app_ids().payment_asset().clone(),
 	})
 }
 
@@ -69,14 +69,12 @@ fn committed_configs() -> Vec<PathBuf> {
 /// stack its build already runs. The daily refresh rewrites the copies from
 /// the links in `known-stacks.json`, and a config repeats its stack's link, so
 /// the two must not drift apart: a build would then fetch newer copies from
-/// another URL than the one its copy came from. Each config also keeps the
-/// chain ids its apps already store data under, which `KnownChainId` in the
-/// iOS app and `ChainIds` in the Android app name, and the ids the apps keep
-/// the payment asset under in those chains' entries, which `SupportedAssets`
-/// in the iOS app names. Only the testnet builds accept imported stacks: a
-/// release build holds production seeds, and an imported stack's publisher
-/// decides what its trusted products are. `expiresAt` is left out, or every
-/// pull request would fail on the day a copy expires.
+/// another URL than the one its copy came from. Every config gives the payment
+/// asset the id 1 on People, which `SupportedAssets` in the iOS app names in
+/// every build. Only the testnet builds accept imported stacks: a release build
+/// holds production seeds, and an imported stack's publisher decides what its
+/// trusted products are. `expiresAt` is left out, or every pull request would
+/// fail on the day a copy expires.
 #[test]
 fn test_stacks_build_configs() {
 	let checked: Vec<(String, Result<Known, String>)> = committed_configs()
@@ -87,59 +85,22 @@ fn test_stacks_build_configs() {
 		})
 		.collect();
 
-	let chain_ids = |ids: [(&str, &str); 4]| -> BTreeMap<String, String> {
-		ids.into_iter().map(|(role, id)| (role.to_owned(), id.to_owned())).collect()
-	};
-	let payment_asset_ids =
-		|people: u32| -> BTreeMap<String, u32> { BTreeMap::from([("People".to_owned(), people)]) };
 	let expected = [
-		(
-			"nightly.build.json",
-			"paseo-next-v2",
-			true,
-			chain_ids([
-				("Relay", "nightly-relay"),
-				("AssetHub", "nightly-ah"),
-				("People", "nightly-people"),
-				("Bulletin", "nightly-bulletin"),
-			]),
-			payment_asset_ids(1),
-		),
-		(
-			"preview.build.json",
-			"previewnet",
-			true,
-			chain_ids([
-				("Relay", "preview-relay"),
-				("AssetHub", "preview-ah"),
-				("People", "preview-people"),
-				("Bulletin", "preview-bulletin"),
-			]),
-			payment_asset_ids(65),
-		),
-		(
-			"release.build.json",
-			"polkadot",
-			false,
-			chain_ids([
-				("Relay", "release-relay"),
-				("AssetHub", "release-ah"),
-				("People", "release-people"),
-				("Bulletin", "release-bulletin"),
-			]),
-			payment_asset_ids(1),
-		),
+		("nightly.build.json", "paseo-next-v2", true),
+		("preview.build.json", "previewnet", true),
+		("release.build.json", "polkadot", false),
 	]
-	.map(|(file, stack, accepts_imports, chain_ids, payment_asset_ids)| {
+	.map(|(file, stack, accepts_imports)| {
+		let payment_asset_ids = BTreeMap::from([("People".to_owned(), 1)]);
 		let stack = stack.to_owned();
-		(file.to_owned(), Ok(Known { stack, accepts_imports, chain_ids, payment_asset_ids }))
+		(file.to_owned(), Ok(Known { stack, accepts_imports, payment_asset_ids }))
 	});
 	assert_eq!(checked, expected);
 }
 
 /// Until the core has read the chains, a new install of Parity's apps shows
 /// balances, addresses and the payment asset from these files alone, so each
-/// has to describe every chain the apps keep and the payment asset where they
+/// has to describe every chain the apps use and the payment asset where they
 /// pay in it.
 #[test]
 fn test_stacks_chain_facts() {
@@ -154,15 +115,14 @@ fn test_stacks_chain_facts() {
 				path.display()
 			)
 		});
-		let bundled = BundledChainFacts::parse(&file);
-		let facts = bundled.expect("the facts file parses").facts_of(&services);
+		let bundled = BundledChainFacts::parse(&file).expect("the facts file parses");
+		check_chain_facts(&config, &copy, &bundled).expect("a build can ship the file");
+		let facts = bundled.facts_of(&services);
 
-		let undescribed: Vec<&String> = config
-			.app_ids()
-			.chains()
-			.values()
-			.filter(|chain_id| {
-				facts.get(*chain_id).is_none_or(|chain| {
+		let undescribed: Vec<&str> = ["Relay", "AssetHub", "People", "Bulletin"]
+			.into_iter()
+			.filter(|role| {
+				facts.get(*role).is_none_or(|chain| {
 					chain.native_token.is_none() || chain.address_prefix.is_none()
 				})
 			})
@@ -172,16 +132,42 @@ fn test_stacks_chain_facts() {
 	}
 }
 
+/// A new install takes its payment asset from the facts file until the core has
+/// read the chains, and the core ignores a file of another stack or another
+/// asset. The app would then open without its chats and wallet, so the check has
+/// to refuse such a file.
+#[test]
+fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
+	let mut config = config_of("paseo-next-v2", json!({ "allowed": false }));
+	config["paymentAssetIds"] = json!({ "People": 1 });
+	let config = parse(&config).expect("the config parses");
+	let own: Value = serde_json::from_slice(PASEO_NEXT_V2_FACTS).expect("the facts are JSON");
+	let mut without_people = own.clone();
+	without_people["chains"].as_object_mut().expect("an object").remove("People");
+	let mut of_another_asset = own.clone();
+	of_another_asset["paymentAsset"]["id"] = 7.into();
+	let mut without_asset = own.clone();
+	without_asset.as_object_mut().expect("an object").remove("paymentAsset");
+	let previewnet: Value = serde_json::from_slice(PREVIEWNET_FACTS).expect("the facts are JSON");
+
+	let files = [own, previewnet, without_people, of_another_asset, without_asset];
+	let is_accepted = files.map(|file| {
+		let bundled = BundledChainFacts::parse(file.to_string().as_bytes()).expect("they parse");
+		check_chain_facts(&config, PASEO_NEXT_V2, &bundled).is_ok()
+	});
+
+	assert_eq!(is_accepted, [true, false, false, false, false]);
+}
+
 /// A config and copy the core would refuse together must fail before a build
 /// ships them, and so must extra values that reserve the stack's own TLD or
 /// genesis hash, which RFC 2 lets a build add. A stack that names no reserved
 /// value is refused the permission too: the core would pin it to its bundled
-/// copy, so a testnet would no longer follow a wipe. A role in `chainIds` or
-/// `paymentAssetIds` that the copy has no chain for is refused as well, since
-/// the chain it meant would lose the id the app keeps its data or the
-/// payment asset under. Payment asset ids without one for the chain that runs
-/// Coinage are refused too: the core would then give the app no payment asset
-/// at all. Each refused case changes one thing in a config that passes.
+/// copy, so a testnet would no longer follow a wipe. A role in
+/// `paymentAssetIds` that the copy has no chain for is refused as well, and so
+/// are payment asset ids without one for the chain that runs Coinage: the core
+/// would then give the app no payment asset at all. Each refused case changes
+/// one thing in a config that passes.
 #[test]
 fn check_refuses_a_config_a_build_should_not_ship() {
 	let starts =
@@ -189,9 +175,9 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 	let paseo_pointer = known_stack("paseo-next-v2").expect("known stack");
 	let paseo = trinity_stack::open(PASEO_NEXT_V2, &paseo_pointer).expect("copy verifies");
 	let asset_hub = paseo.descriptor.chain("AssetHub").expect("paseo has Asset Hub").genesis();
-	let with = |field: &str, ids: Value| {
+	let with_payment_asset_ids = |ids: Value| {
 		let mut config = config_of("paseo-next-v2", json!({ "allowed": false }));
-		config[field] = ids;
+		config["paymentAssetIds"] = ids;
 		config
 	};
 	let reserving_asset_hub = json!({ "allowed": false, "extraGenesisHashes": [format!("0x{}", hex::encode(asset_hub))] });
@@ -229,27 +215,16 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 			),
 		),
 		(
-			"nightly with chain ids",
-			starts(
-				with("chainIds", json!({ "People": "nightly-people", "Relay": "nightly-relay" })),
-				PASEO_NEXT_V2,
-			),
-		),
-		(
-			"nightly with a misspelt role",
-			starts(with("chainIds", json!({ "people": "nightly-people" })), PASEO_NEXT_V2),
-		),
-		(
 			"nightly with payment asset ids",
-			starts(with("paymentAssetIds", json!({ "People": 1 })), PASEO_NEXT_V2),
+			starts(with_payment_asset_ids(json!({ "People": 1 })), PASEO_NEXT_V2),
 		),
 		(
 			"nightly with a misspelt payment asset role",
-			starts(with("paymentAssetIds", json!({ "people": 1 })), PASEO_NEXT_V2),
+			starts(with_payment_asset_ids(json!({ "people": 1 })), PASEO_NEXT_V2),
 		),
 		(
 			"nightly with a payment asset id only where it is issued",
-			starts(with("paymentAssetIds", json!({ "AssetHub": 3 })), PASEO_NEXT_V2),
+			starts(with_payment_asset_ids(json!({ "AssetHub": 3 })), PASEO_NEXT_V2),
 		),
 	];
 
@@ -264,8 +239,6 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 			("nightly allowed reserved values", false),
 			("release not allowed them", false),
 			("release allowed them with extras", false),
-			("nightly with chain ids", true),
-			("nightly with a misspelt role", false),
 			("nightly with payment asset ids", true),
 			("nightly with a misspelt payment asset role", false),
 			("nightly with a payment asset id only where it is issued", false),

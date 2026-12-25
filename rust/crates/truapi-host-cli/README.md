@@ -1083,8 +1083,8 @@ by `sha256`; the script passes it for each stack with a
 
 A host build config sits next to the descriptor copy of the stack a build ships.
 It names that stack, the build's policy on reserved values, whether the build
-accepts imported stacks, and the ids its apps keep the stack's chains and
-payment asset under. `stacks/` holds Parity's configs: `nightly.build.json`,
+accepts imported stacks, and the ids its apps keep the stack's payment asset
+under. `stacks/` holds Parity's configs: `nightly.build.json`,
 `preview.build.json` and `release.build.json`.
 
 ```json
@@ -1094,7 +1094,7 @@ payment asset under. `stacks/` holds Parity's configs: `nightly.build.json`,
   "link": "polkadotapp://stack?key=0x…&url=…",
   "reservedValues": { "allowed": false },
   "imports": true,
-  "chainIds": { "People": "nightly-people" }
+  "paymentAssetIds": { "People": 1 }
 }
 ```
 
@@ -1102,10 +1102,9 @@ payment asset under. `stacks/` holds Parity's configs: `nightly.build.json`,
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
 `extraGenesisHashes` and `extraTlds`. The optional `imports`, false when absent,
 says whether the build also runs a stack a person imports from a link. The
-optional `chainIds` maps a chain's role to the id the build's apps keep that
-chain under, and the optional `paymentAssetIds` maps it to the `assetId` they
-keep the payment asset under in that chain's entry, which may not be 0, the
-chain's native token. `truapi-host stack verify --config
+optional `paymentAssetIds` maps a chain's role to the `assetId` the build's apps
+keep the payment asset under on that chain, which may not be 0, the chain's
+native token. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
 network, and exits non-zero on, for instance, a copy the core would refuse
 under the config or one past `expiresAt`. It cannot check the link's URL.
@@ -1113,9 +1112,11 @@ under the config or one past `expiresAt`. It cannot check the link's URL.
 
 `truapi-host stack chain-facts --config stacks/nightly.build.json --out
 stacks/chain-facts/paseo-next-v2.json` reads each chain's native token and address
-prefix and the payment asset's details over the chains' RPC nodes. A build can
-ship the file beside its copy of the stack. The app takes that stack's address
-prefixes only from it, and the tokens until the core has read the chains.
+prefix and the payment asset's details over the chains' RPC nodes. A build ships
+the file beside its copy of the stack. The app takes that stack's address prefixes
+only from it, and the tokens until the core has read the chains. `stack verify --config
+<config> --chain-facts <file>` also checks that the file describes the config's
+stack and payment asset.
 
 ## Statement-store allowance
 

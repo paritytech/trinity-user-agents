@@ -110,11 +110,9 @@ pub struct HeldAsset {
 }
 
 impl StackServices {
-	/// What the core knows of these chains, by [`HostChain::chain_id`]: what
-	/// a running core stored in `db`, then what `bundled` says, then what the
-	/// stack's import stored there.
-	///
-	/// [`HostChain::chain_id`]: super::HostChain::chain_id
+	/// What the core knows of these chains, by role: what a running core stored
+	/// in `db`, then what `bundled` says, then what the stack's import stored
+	/// there.
 	pub async fn known_chain_facts(
 		&self,
 		db: &Db,
@@ -123,27 +121,25 @@ impl StackServices {
 		let mut facts = self.stored_chain_facts(db).await?;
 		let imported = BundledChainFacts::stored(db, self).await?;
 		for earlier in bundled.into_iter().chain(&imported) {
-			for (chain_id, earlier) in earlier.facts_of(self) {
-				let newer = facts.remove(&chain_id).unwrap_or_default();
-				facts.insert(chain_id, newer.or(earlier));
+			for (role, earlier) in earlier.facts_of(self) {
+				let newer = facts.remove(&role).unwrap_or_default();
+				facts.insert(role, newer.or(earlier));
 			}
 		}
 		Ok(facts)
 	}
 
-	/// What a running core stored in `db` of these chains, by [`HostChain::chain_id`].
-	///
-	/// [`HostChain::chain_id`]: super::HostChain::chain_id
+	/// What a running core stored in `db` of these chains, by role.
 	async fn stored_chain_facts(&self, db: &Db) -> Result<HashMap<String, ChainFacts>, DbError> {
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
-		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
-			facts.entry(chain_id).or_default().native_token = Some(token.into());
+		for (role, token) in NativeToken::stored(db, &self.chains).await? {
+			facts.entry(role).or_default().native_token = Some(token.into());
 		}
 		if let Some(issued) = IssuedPaymentAsset::of(self) &&
 			let Some(payment_asset) = issued.stored_facts(db).await?
 		{
 			let asset = issued.asset();
-			facts.entry(asset.chain_id.clone()).or_default().payment_asset =
+			facts.entry(asset.chain.clone()).or_default().payment_asset =
 				Some(payment_asset.held_asset(asset));
 		}
 		Ok(facts)

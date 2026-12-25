@@ -6,7 +6,7 @@ public protocol BalanceQueryServicing {
     func queryBalance(
         for accountId: AccountId,
         chainAssetId: ChainAssetId,
-        assetParams: AssetQueryType
+        assetId: String
     ) async throws -> AssetBalance
 }
 
@@ -27,38 +27,15 @@ extension BalanceQueryService: BalanceQueryServicing {
     public func queryBalance(
         for accountId: AccountId,
         chainAssetId: ChainAssetId,
-        assetParams: AssetQueryType
+        assetId: String
     ) async throws -> AssetBalance {
-        switch assetParams {
-        case .native:
-            try await NativeBalanceHandler(
-                chainResource: chainResource,
-                operationQueue: operationQueue
-            ).queryBalance(
-                for: accountId,
-                chainAssetId: chainAssetId
-            )
-
-        case let .statemine(assetId, palletName):
-            try await AssetsBalanceHandler(
-                chainResource: chainResource,
-                operationQueue: operationQueue
-            ).queryBalance(
-                for: accountId,
-                chainAssetId: chainAssetId,
-                assetId: assetId,
-                palletName: palletName
-            )
-
-        case let .orml(currencyIdScale):
-            try await OrmlBalanceHandler(
-                chainResource: chainResource,
-                operationQueue: operationQueue
-            ).queryBalance(
-                for: accountId,
-                chainAssetId: chainAssetId,
-                currencyIdScale: currencyIdScale
-            )
-        }
+        try await AssetsBalanceHandler(
+            chainResource: chainResource,
+            operationQueue: operationQueue
+        ).queryBalance(
+            for: accountId,
+            chainAssetId: chainAssetId,
+            assetId: assetId
+        )
     }
 }

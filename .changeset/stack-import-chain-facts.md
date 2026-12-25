@@ -20,4 +20,4 @@ Importing a stack again reads its chains only if the descriptor was fetched agai
 browser's `importStack` does not read the chains.
 
 `truapi-host stack chain-facts` starts at a random node of each chain. When a node fails, it reads only that chain
-again, from its next node. If all nodes of a chain fail, it asks them up to two more times, a second apart.
+again, from its next node. If all nodes of a chain fail, it asks them again after 5 seconds, and once more after 10.

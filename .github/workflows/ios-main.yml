@@ -41,6 +41,7 @@ on:
       - "rust/crates/truapi-provider/**"
       - "rust/crates/truapi-verifiable/**"
       - "rust/crates/truapi/**"
+      - "rust/crates/truapi/tests/fixtures/paseo-next-asset-hub-metadata.scale"
       - "rust/crates/uniffi-bindgen-cli/**"
       - "scripts/**"
       - "stacks/**"

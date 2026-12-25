@@ -6,13 +6,7 @@
     "allowed": false
   },
   "imports": true,
-  "chainIds": {
-    "Relay": "preview-relay",
-    "AssetHub": "preview-ah",
-    "People": "preview-people",
-    "Bulletin": "preview-bulletin"
-  },
   "paymentAssetIds": {
-    "People": 65
+    "People": 1
   }
 }

@@ -321,8 +321,8 @@ impl StackSource {
 	/// record the last [`Self::fetched`] returned, as [`StackReader::load`]
 	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
-	/// bundled, stored or fetched, is held to it, and keeps its chains under
-	/// `app_ids`.
+	/// bundled, stored or fetched, is held to it, and gives the payment asset
+	/// the id `app_ids` names.
 	///
 	/// Fails when `bundled` is not a stack the core can run, or does not
 	/// verify under the pointer's key when the pointer carries one. A stored
@@ -425,10 +425,8 @@ impl StackSource {
 	}
 
 	/// A stack its build ships no copy of, running `current`, the first copy
-	/// the core holds, which pins the fields later copies must keep. Each copy
-	/// held keeps its chains and payment asset under
-	/// [`AppIds::for_imports`] of `app_ids`, the build's. `first_fetch` is the
-	/// fetch `reader` handed out, if any.
+	/// the core holds, which pins the fields later copies must keep. `app_ids`
+	/// are the build's. `first_fetch` is the fetch `reader` handed out, if any.
 	fn imported(
 		pointer: Pointer,
 		reserved_values: ReservedValuesPolicy,
@@ -438,7 +436,6 @@ impl StackSource {
 		first_fetch: Option<FetchRequest>,
 	) -> Result<Self, StackError> {
 		let CurrentStack { stack, stale, expired } = current;
-		let app_ids = app_ids.for_imports();
 		let rules = CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values, app_ids);
 		let running = rules.hold(stack)?;
 		Ok(Self::running(rules, reader, running, first_fetch, stale, expired))
