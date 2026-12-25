@@ -1,5 +1,148 @@
 # @parity/truapi
 
+## 0.35.0
+
+### Major Changes
+
+- d475142: Ring-VRF membership proofs find the member's ring through `Members.Members` and read it at the best head. A
+  suspended member is refused as soon as the pallet marks the suspension, for the statement allowance, Bulletin storage,
+  allowance renewal, PGAS claims, Honour votes and product key proofs alike. A member whose ring root does not include
+  their key yet gets an error that PGAS claims retry, instead of being treated as having no personhood.
+
+  The `truapi-host` CLI's `alloc-check` and `pgas-check` no longer take `--lookback`, and no longer print
+  `current_ring_index`. `register-name` proves with the People ring's exponent.
+
+- 0d76980: A deposit that loses to the sender's revoke ends as `Incomplete`, with the emptied keys in `failed`, within
+  about 30 seconds of the revoke landing, before its one-hour limit. A cheque carries, with each item's secret, the
+  instance and revision its NFT had at the cheque key. Cheques are version 1, and a host refuses a cheque of another
+  version as corrupted, so a cheque made by a host on one side of this change cannot be deposited by a host on the
+  other.
+- d1828ce: At protocol v0.3, each failed item of an NFT purse operation's `Incomplete` status carries why it failed:
+  `MovedByOtherParty`, `TimedOut`, `Unfunded`, `MovesExhausted` or `Other`. A product reads `MovedByOtherParty` to learn
+  that the other side of a cheque took the item, without waiting for a timeout. `Incomplete.failed` holds
+  `{ key, reason }` items in the v0.3 types, so code that reads it as keys has to change. A v0.1 or v0.2 product still
+  receives the keys alone.
+- 320d14e: `statementStore.submit` version 2 answers with how far the statement got: `Stored` when a Statement Store
+  node accepted it, `Broadcast` when a host on the light client handed it to the network and no store confirmed holding
+  it. A store can still drop a broadcast statement, for instance when the signer's account is full, and the product is
+  not told. A version 1 caller still gets an empty success. A product built against this version needs a host that
+  serves version 2 of `statementStore.submit`. Hosts from 0.27 refuse it with `UnsupportedVersion`, which products see
+  as `Unsupported`, and earlier ones answer with `MalformedFrame`. A web host on the light client updates
+  `@parity/truapi-host` and `@parity/truapi-provider` together: with an older provider, a statement that was only
+  broadcast is reported as `Stored`.
+
+### Minor Changes
+
+- 6c5b582: A host build config can carry an optional `chainIds`, which maps a chain's role in the descriptor to the id
+  the build's apps keep that chain under, such as `release-people`. Parity's configs in `stacks/` list the relay, Asset
+  Hub, People and Bulletin. The core refuses a config whose `chainIds` gives two roles the same id, since the apps would
+  then keep two chains under one id. `truapi-host stack verify --config` also refuses a config whose `chainIds` names a
+  role the stack has no chain for, since that chain would lose the id its data is kept under.
+- 8aa9084: Native apps can ship a file with what their stack's chains say of themselves, so a new install knows each
+  chain's native token and the payment asset before the core has read the chains. Pass the file to
+  `StackServices.chainFacts` as `bundled`. What the core has read comes before what the file says.
+
+  The file also gives each chain's `addressPrefix`. The core doesn't read that one, so it is `nil` without the file.
+  When the core's database does not open, everything comes from the file, and the call throws if there is no file for
+  this stack and its payment asset. A file that is not in the expected format also makes the call throw.
+
+  `truapi-host stack chain-facts --config <build config> --out <file>` writes the file, and leaves it as it was when a
+  chain cannot be read.
+
+- 6c5b582: Native hosts get the stack's chains along with their launch services. `StackServices` has `chains`, one
+  `HostChain` for each chain of the copy a runtime starts from, and `hopNodes`, the stack's HOP nodes. A `HostChain`
+  carries the chain's role, the id the host keeps it under, its genesis hash, its RPC endpoints and a cache key. The id
+  comes from the build config's `chainIds` for that role, or else is the stack's id and the role joined by `/`.
+
+  `staleChainCaches(chains, record)` names the chains whose cached data a host drops, because their cache key moved or
+  the host has no key for them, and gives the record to store once it has. `BundledStack.chainId(role)` gives the id of
+  a role's chain without reading the launch services.
+
+  A native host that passed `launchServices` gets `restartRequired` once the core stores a copy that drops or restarts a
+  chain the host launched with, or lists none of the endpoints the host launched with for it. That includes a copy the
+  core itself runs at once. Any other change to the chains, such as an endpoint added or reordered, reaches the host at
+  its next start. `truapi-host stack bundle --skip-same-projection` rewrites the bundled copy when a published copy
+  moves any chain's endpoints, the relay's included, or the HOP nodes, so a fresh install launches with the ones the
+  stack serves.
+
+- f6cacba: Native hosts get each stack chain's native token. Once per launch, the core reads `tokenSymbol` and
+  `tokenDecimals` from the spec of each of the stack's chains and keeps them in its database.
+  `StackServices.chainFacts(databaseDirectory:bundled:)` gives them as each chain's `nativeToken`, which is `nil` for a
+  chain whose spec names no token. When a token the core keeps changes, the stack callbacks get `chainFactsChanged()`. A
+  token read under one generation of a stack is not used for the next, so after a new generation a chain has the one the
+  build ships, if any, until the core reads it again. A build config's `paymentAssetIds` may not give a chain `assetId`
+  0, since the apps keep the native token there.
+- 75904f0: Native hosts get the stack's payment asset. `StackServices.paymentAsset` names it, or is `nil` when the stack
+  has none the core can use. The id an app keeps the asset under on the chain that runs Coinage comes from the build
+  config's new optional `paymentAssetIds`, which maps a chain's role to an `assetId`. Parity's configs in `stacks/` list
+  People, and `truapi-host stack verify --config` refuses a config whose `paymentAssetIds` names a role the stack has no
+  chain for or leaves the core no payment asset to give.
+
+  `StackServices.chainFacts(databaseDirectory:bundled:)` gives what the core knows of the stack's chains from the chains
+  themselves, by chain id: the asset's symbol, decimals, pallet and id on the chain that runs Coinage, once the core has
+  read its metadata on the chain that issues it. The core keeps the asset's values only when its symbol is 1 to 50 bytes
+  long and it has at most 38 decimals. When the values change, the stack callbacks get `chainFactsChanged()`, which
+  `StackHostBridge` gives an empty default. `NativeStackCallbacks` requires it, so a Kotlin host that implements that
+  interface has to add it.
+
+  When a new copy of the stack changes only the payment asset, a host that passed `launchServices` gets
+  `restartRequired`. If the stack is allowed reserved values, the core refuses that copy instead.
+
+- f62f513: Native hosts can take the services and contracts their own features use from the stack the core runs.
+  `BundledStack.launchServices(databaseDirectory)` in Swift and Kotlin gives the DUB, TURN and IPFS gateway URLs, the
+  dotNS contracts, the `AccountDataStore` contract and the Coinage instance of the copy a runtime on that directory
+  starts from. What that copy lacks, except the `AccountDataStore` contract, comes from the bundled copy. With no
+  directory, or one whose database does not open, everything comes from the bundled copy. The call fails when neither
+  copy names a service the host needs. A host reads them before it builds the runtime and passes them in as
+  `HostRuntimeConfig.launchServices`.
+
+  A newer copy that changes any of them runs from the next start, and `StackStatus` sets `restartRequired` once that
+  copy is stored. Web hosts get `restartRequired` for such a copy too. When the copy a runtime starts from gives other
+  services than the ones passed in, the runtime sets `restartRequired` from its first status.
+
+  `truapi-host stack verify --config` refuses a copy that lacks a service a native app launches with, since a fresh
+  install of that app would stop at launch. `truapi-host stack bundle --skip-same-projection` rewrites the bundled copy
+  when a published copy moves the TURN or IPFS gateway URL, as it does for the DUB.
+
+- da9ff00: Product storage is kept per wallet, so the next wallet to sign in on a device does not read what the previous
+  one stored. While nobody is signed in, products read and write separate signed-out values. A `localStorage.subscribe`
+  subscription follows sign-ins, sign-outs and wallet switches, and on a pairing host storage calls wait until the core
+  has restored the stored session.
+
+  Values under the old `truapi:product-storage:v1:` keys go to the first wallet a pairing host's core restores or signs
+  in after the update, or to a signing host's own wallet. They move the next time the product uses its storage while
+  that wallet is signed in. `UnscopedProductStorageOwner` documents the other cases.
+
+  Breaking: hosts implement `ProductStorage.keys(prefix)`, and so do the iOS `HostStorageBackend` and the Android
+  `HostStorage`. A host with one shared store clears a product in `clearProduct` by removing the keys that start with
+  `truapi:product-storage:v2:<length>:<product id>:`. Native apps find the product a key belongs to with
+  `productStorageKeyOwner`. The test host stores `productStorage` and `seedProductStorage` values for the wallet signed
+  in at the time. The `truapi-host` CLI writes version 2 storage documents, which earlier releases skip and overwrite.
+
+### Patch Changes
+
+- 5b985bf: truapi-host ships refreshed stack descriptors for previewnet (sequence 1797944616).
+- 5f04002: truapi-host ships refreshed stack descriptors for paseo-next-v2 (sequence 1797929874).
+- 855f4fc: truapi-host ships refreshed stack descriptors for previewnet (sequence 1797401126) and polkadot (sequence
+  1796737835).
+- 07bbc56: A `revokeCheque` that loses to the recipient's deposit ends as `Incomplete`, with the emptied keys in
+  `failed`, about one block after the deposit lands. It used to take 30 minutes. When the revoke's own move was already
+  submitted, the revoke ends once the deposit is finalized. A deposit whose move was already built and that a revoke
+  beat ends the same way, instead of after an hour. A reorg can drop a deposit seen in a best block. The revoke then
+  reports the key failed while its NFT is back at it, and revoking again moves it.
+- ec6d88d: `truapi-host register-name` proves People-ring membership in the context the `DotnsGateway` pallet verifies:
+  the personhood product's context at index 3, `blake2b256("product/peopl." ‖ network suffix ‖ "/" ‖ index_bytes(3))`,
+  with the suffix read from Asset Hub's `NetworkSuffix` storage.
+- 3d6b002: NFT cheque deposits and revokes reach the chain again on Paseo Asset Hub Next. From spec 3006000, that
+  runtime stores where each instance is held as a `Location`. The host read each `Scarcity::Instances` value as an
+  account and failed to decode it, so it held back every waiting NFT transfer, including `transferItem`. The host now
+  reads an instance from the purse key or the contract that holds it. A deposit or revoke whose NFT a contract took ends
+  as `Incomplete`, like one whose NFT another key took.
+- 1c9d327: truapi-host picks one endpoint at random from each chain's `rpc` list in the stack and connects to the chain
+  over RPC through it, so the runs on a stack spread over a chain's endpoints. Once a command starts, its pick holds for
+  the whole run, even when that endpoint fails. truapi-host logs the endpoint changes in a refreshed descriptor only
+  when it drops a picked endpoint, and the log names that endpoint and asks for a restart.
+
 ## 0.34.0
 
 ### Major Changes
