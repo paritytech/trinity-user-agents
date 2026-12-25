@@ -1,13 +1,14 @@
 //! Host build configs, for `stack verify --config` and `stack chain-facts`:
 //! [`read`] reads a `*.build.json` file with the core's reader,
-//! [`launch_services`] gives what an app built with it launches with, and
-//! [`check`] checks it against its descriptor copy.
+//! [`launch_services`] gives what an app built with it launches with,
+//! [`check`] checks it against its descriptor copy, and [`check_chain_facts`]
+//! checks the chain facts a build ships beside that copy.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use truapi::{
-	platform::{BuildConfig, Stack, StackRefresh, StackServices},
+	platform::{BuildConfig, BundledChainFacts, Stack, StackRefresh, StackServices},
 	time::{RealTimer, SystemClock},
 };
 
@@ -82,6 +83,39 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 			"paymentAssetIds is set, but the core keeps no payment asset of {copy_name} under it; \
 			 that needs a payment asset issued on a chain with a para id other than the one \
 			 running Coinage, and an id for the chain running Coinage"
+		);
+	}
+	Ok(())
+}
+
+/// Checks that a build can ship `file`, the bytes of a chain facts file, beside
+/// `copy`, the bytes of `config`'s descriptor copy.
+///
+/// Fails when the file says nothing of one of the copy's chains, as when it
+/// was written for another stack, or nothing of the asset the stack pays in. A
+/// new install would then have no token or no payment asset until the core has
+/// read the chains.
+pub fn check_chain_facts(config: &BuildConfig, copy: &[u8], file: &[u8]) -> Result<()> {
+	let copy_name = config.descriptor_file_name();
+	let services = launch_services(config, copy)?;
+	let facts = BundledChainFacts::parse(file)
+		.context("the chain facts are not a file `stack chain-facts` writes")?
+		.facts_of(&services);
+	if let Some(chain) = services.chains.iter().find(|chain| !facts.contains_key(&chain.role)) {
+		bail!(
+			"the chain facts say nothing of the {} chain of {copy_name}; write them again with \
+			 `stack chain-facts`",
+			chain.role
+		);
+	}
+	if let Some(asset) = &services.payment_asset &&
+		facts.values().all(|chain| chain.payment_asset.is_none())
+	{
+		bail!(
+			"the chain facts say nothing of asset {} in {}, which {copy_name} pays in; write them \
+			 again with `stack chain-facts`",
+			asset.id,
+			asset.pallet
 		);
 	}
 	Ok(())

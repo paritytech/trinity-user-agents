@@ -14,6 +14,9 @@ use super::*;
 const PASEO_NEXT_V2: &[u8] = include_bytes!("../../../../../stacks/paseo-next-v2.json");
 const PREVIEWNET: &[u8] = include_bytes!("../../../../../stacks/previewnet.json");
 const POLKADOT: &[u8] = include_bytes!("../../../../../stacks/polkadot.json");
+const PASEO_NEXT_V2_FACTS: &[u8] =
+	include_bytes!("../../../../../stacks/chain-facts/paseo-next-v2.json");
+const PREVIEWNET_FACTS: &[u8] = include_bytes!("../../../../../stacks/chain-facts/previewnet.json");
 
 fn config_of(name: &str, reserved_values: Value) -> Value {
 	let link = known_stack(name).expect("known stack").to_link(DEFAULT_LINK_BASE);
@@ -120,6 +123,47 @@ fn test_stacks_chain_facts() {
 		let paying_chains = facts.values().filter(|chain| chain.payment_asset.is_some()).count();
 		assert_eq!((undescribed, paying_chains), (Vec::new(), 1), "{}", path.display());
 	}
+}
+
+/// A new install takes its payment asset from the facts file until the core has
+/// read the chains, and the core ignores a file of another stack or another
+/// asset. The app would then open without its chats and wallet, so the check has
+/// to refuse such a file.
+#[test]
+fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
+	let mut config = config_of("paseo-next-v2", json!({ "allowed": false }));
+	config["paymentAssetIds"] = json!({ "People": 1 });
+	let config = parse(&config).expect("the config parses");
+	let own: Value = serde_json::from_slice(PASEO_NEXT_V2_FACTS).expect("the facts are JSON");
+	let mut without_people = own.clone();
+	without_people["chains"].as_object_mut().expect("an object").remove("People");
+	let mut of_another_asset = own.clone();
+	of_another_asset["paymentAsset"]["id"] = 7.into();
+	let mut without_asset = own.clone();
+	without_asset.as_object_mut().expect("an object").remove("paymentAsset");
+	let previewnet = serde_json::from_slice(PREVIEWNET_FACTS).expect("the facts are JSON");
+
+	let checked = [own, previewnet, without_people, of_another_asset, without_asset].map(|file| {
+		check_chain_facts(&config, PASEO_NEXT_V2, file.to_string().as_bytes())
+			.map_err(|error| error.to_string())
+	});
+
+	let silent_on = |subject: &str| {
+		Err(format!(
+			"the chain facts say nothing of {subject}; write them again with `stack chain-facts`"
+		))
+	};
+	let silent_on_pusd = || silent_on("asset 50000413 in Assets, which paseo-next-v2.json pays in");
+	assert_eq!(
+		checked,
+		[
+			Ok(()),
+			silent_on("the Relay chain of paseo-next-v2.json"),
+			silent_on("the People chain of paseo-next-v2.json"),
+			silent_on_pusd(),
+			silent_on_pusd(),
+		]
+	);
 }
 
 /// A config and copy the core would refuse together must fail before a build

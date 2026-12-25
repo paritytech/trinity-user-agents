@@ -221,13 +221,15 @@ next to it and checks them together, without using the network:
 - The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
   dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
   launch with, and an app missing one of them stops at launch.
+- With `--chain-facts <file>`, the file the build ships describes every chain of the descriptor and its payment asset.
+  The refresh leaves the flag out, because it writes that file only after the descriptor passes.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core
-would refuse. In this repository that is the iOS Release pipeline, on `stacks/release.build.json`. The Android Release
-app, PCF's production build and dotli's deployments need the same step in their own pipelines. A copy past
-`validUntil` only gets a warning on the pipeline run. Such a copy still works in the app, and its publisher has nothing
-newer for us to bundle.
+would refuse. In this repository that is the iOS Release pipeline, on `stacks/release.build.json` and its chain facts.
+The Android Release app, PCF's production build and dotli's deployments need the same step in their own pipelines. A
+copy past `validUntil` only gets a warning on the pipeline run. Such a copy still works in the app, and its publisher
+has nothing newer for us to bundle.
 
 A test in `truapi-host-cli` runs the same checks, except the one on `expiresAt`, on every `stacks/*.build.json` in each
 pull request. It also checks each config's stack and link against `known-stacks.json`.

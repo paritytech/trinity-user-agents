@@ -85,6 +85,11 @@ pub enum StackCommand {
 		/// the copy under the config, and reads no network.
 		#[arg(long, conflicts_with = "stack")]
 		config: Option<PathBuf>,
+		/// The chain facts file the build ships beside that copy, as `chain-facts`
+		/// writes it. Also exits non-zero when it was written for another stack or
+		/// another payment asset.
+		#[arg(long, requires = "config", conflicts_with = "stack")]
+		chain_facts: Option<PathBuf>,
 	},
 	/// Fetch and verify a stack, and write the copy a host build ships.
 	///
@@ -144,8 +149,10 @@ pub async fn run(command: StackCommand) -> Result<()> {
 			let secret = secret.as_deref();
 			publish(&model, &generation, &out, secret, state.as_deref(), url.as_deref())
 		},
-		StackCommand::Verify { config: Some(config), .. } => verify_config(&config),
-		StackCommand::Verify { stack: Some(stack), key, config: None } => {
+		StackCommand::Verify { config: Some(config), chain_facts, .. } => {
+			verify_config(&config, chain_facts.as_deref())
+		},
+		StackCommand::Verify { stack: Some(stack), key, config: None, .. } => {
 			verify(&stack, key.as_deref()).await
 		},
 		StackCommand::Verify { stack: None, config: None, .. } => {
@@ -252,12 +259,18 @@ async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
 	print_report(stack, &pointer, &bytes)
 }
 
-/// Checks the build config at `path` with its descriptor copy, then prints the copy as
-/// [`verify`] prints a stack.
-fn verify_config(path: &Path) -> Result<()> {
+/// Checks the build config at `path` with its descriptor copy and the file at `chain_facts`, if
+/// any, then prints the copy as [`verify`] prints a stack.
+fn verify_config(path: &Path, chain_facts: Option<&Path>) -> Result<()> {
 	let config = build_config::read(path)?;
 	let (copy_path, copy) = read_copy(path, &config)?;
 	build_config::check(&config, &copy)?;
+	if let Some(facts_path) = chain_facts {
+		let file =
+			fs::read(facts_path).with_context(|| format!("read {}", facts_path.display()))?;
+		build_config::check_chain_facts(&config, &copy, &file)
+			.with_context(|| format!("check {}", facts_path.display()))?;
+	}
 	print_report(&copy_path.display().to_string(), config.pointer(), &copy)
 }
 

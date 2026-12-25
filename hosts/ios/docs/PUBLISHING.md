@@ -203,9 +203,10 @@ others, each named by its role in the stack. The nodes and the genesis hash come
 from the stack. The native token and the payment asset are what the core read
 from the chains, and until its first read they come from
 `stacks/chain-facts/<name>.json`, which the build ships beside its copy of the
-stack. An installed app keeps its payment asset while the core has none to give,
-such as right after the stack changes to another one. The address prefix always
-comes from the file, and is 42 when the file gives none.
+stack. While neither has a payment asset to give, such as right after the stack
+changes to another one, the app keeps the one it last saved under that chain's
+id. The address prefix always comes from the file, and is 42 when the file gives
+none.
 
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
 `Relay`, the same in every environment. `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
@@ -231,15 +232,18 @@ Each configuration also ships the Trinity stack its build config names, through 
 build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nightly.build.json` for Nightly and
 Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
-`truapi-host stack verify --config stacks/release.build.json` before it builds, so a copy that expired after the last
-refresh fails the run. When the installed `truapi-host` cannot check a build config, or is too old to know one of its
-fields, the pipeline warns and builds without the check. A fork's pipeline needs the same step with its own config.
+`truapi-host stack verify --config stacks/release.build.json --chain-facts stacks/chain-facts/polkadot.json` before it
+builds, so a copy that expired after the last refresh fails the run. When the installed `truapi-host` cannot check a
+build config, or is too old to know one of its fields, the pipeline warns and builds without the check. A fork's
+pipeline needs the same step with its own two files.
 
 The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
 config. A fork writes that file for its own stack with
 `truapi-host stack chain-facts --config <config> --out <directory>/chain-facts/<name>.json`. The build fails when the
 file is missing or names no payment asset. Chats, the Wallet and payments all need that asset when the app opens, and
-until the core has read the stack's chains, a new install knows it only from this file.
+until the core has read the stack's chains, a new install knows it only from this file. To check that the file describes
+the config's stack, which the build does not do, run
+`truapi-host stack verify --config <config> --chain-facts <file>`.
 
 Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
 TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The

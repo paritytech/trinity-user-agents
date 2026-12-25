@@ -1102,7 +1102,9 @@ under the config or one past `expiresAt`. It cannot check the link's URL.
 stacks/chain-facts/paseo-next-v2.json` reads each chain's native token and address
 prefix and the payment asset's details over the chains' RPC nodes. A build ships
 the file beside its copy of the stack. The app takes the address prefixes only from
-it, and the tokens until the core has read the chains.
+it, and the tokens until the core has read the chains. `stack verify --config
+<config> --chain-facts <file>` also checks that the file describes the config's
+stack and payment asset.
 
 ## Statement-store allowance
 
