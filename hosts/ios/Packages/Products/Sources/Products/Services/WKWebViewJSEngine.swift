@@ -131,13 +131,10 @@ private extension WKWebViewJSEngine {
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
         config.applicationNameForUserAgent = settings.applicationNameForUserAgent
+        config.websiteDataStore = settings.websiteDataStoreProvider()
 
         for (scheme, handler) in urlSchemeHandlers {
             config.setURLSchemeHandler(handler, forURLScheme: scheme)
-        }
-
-        if let websiteDataStoreId = settings.websiteDataStoreId {
-            config.websiteDataStore = WKWebsiteDataStore(forIdentifier: websiteDataStoreId)
         }
 
         let webView = WKWebView(

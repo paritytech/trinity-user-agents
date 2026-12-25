@@ -98,7 +98,7 @@ struct TrUAPIWorkerRuntimeTests {
             engineBaseUrl: URL(fileURLWithPath: "/"),
             scriptHandlers: [],
             hostWindowProvider: { nil },
-            settings: WKWebViewJSEngineSettings(websiteDataStoreId: nil),
+            settings: WKWebViewJSEngineSettings(websiteDataStoreProvider: { .default() }),
             logger: MockLogger()
         )
         await engine.destroy()

@@ -1,12 +1,16 @@
-import Foundation
+import WebKit
+
+public typealias WebsiteDataStoreProvider = @MainActor () -> WKWebsiteDataStore
 
 public struct WKWebViewJSEngineSettings {
-    /// The `WKWebsiteDataStore` that keeps the web storage. `nil` is the default store.
-    public let websiteDataStoreId: UUID?
+    public let websiteDataStoreProvider: WebsiteDataStoreProvider
     public let applicationNameForUserAgent: String?
 
-    public init(websiteDataStoreId: UUID?, applicationNameForUserAgent: String? = nil) {
-        self.websiteDataStoreId = websiteDataStoreId
+    public init(
+        websiteDataStoreProvider: @escaping WebsiteDataStoreProvider,
+        applicationNameForUserAgent: String? = nil
+    ) {
+        self.websiteDataStoreProvider = websiteDataStoreProvider
         self.applicationNameForUserAgent = applicationNameForUserAgent
     }
 }
