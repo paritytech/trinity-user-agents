@@ -49,16 +49,15 @@ pub struct Judge<'a> {
 	pub now: u64,
 	/// The validity windows of the mints of its inputs.
 	pub mint_windows: &'a MintWindows,
+	/// Whether no ring that the record loaded an entry into can have been cleaned
+	/// up yet. An entry that the chain does not list was never loaded then.
+	pub is_young: bool,
 }
 
 impl Judge<'_> {
-	/// What the head proves. `token_guard` says whether the unload token of the
-	/// record rules a failed dispatch out.
-	pub fn proof(&self, token_guard: bool) -> Proof {
-		Proof {
-			completed: self.is_completed(),
-			not_completed: token_guard && self.is_not_completed(),
-		}
+	/// What the head proves.
+	pub fn proof(&self) -> Proof {
+		Proof { completed: self.is_completed(), not_completed: self.is_not_completed() }
 	}
 
 	/// The coin at `asset`'s account: some(some) present with the expected
@@ -77,10 +76,16 @@ impl Judge<'_> {
 		self.view.asset(asset).map(|record| chain_exponent(record.exponent))
 	}
 
-	fn is_member(&self, entry: &Asset) -> Option<bool> {
+	/// The exponent that `entry` was loaded under: some(none) when the chain does
+	/// not list it, none when unknown.
+	fn loaded_exponent(&self, entry: &Asset) -> Option<Option<i8>> {
 		let member = self.keys.entries.get(entry)?.member;
-		let found = *self.reads.members.as_ref()?.get(&member)?;
-		Some(found.is_some_and(|exponent| Some(exponent) == self.expected_exponent(entry)))
+		self.reads.members.as_ref()?.get(&member).copied()
+	}
+
+	fn is_member(&self, entry: &Asset) -> bool {
+		let loaded = self.loaded_exponent(entry).flatten();
+		loaded.is_some() && loaded == self.expected_exponent(entry)
 	}
 
 	/// Whether `entry`'s alias is unloaded; none when unknown.
@@ -100,7 +105,7 @@ impl Judge<'_> {
 	/// Whether the head shows an asset that only this record creates.
 	fn shows_an_output(&self) -> bool {
 		self.facts.assets.outputs.iter().any(|output| match output {
-			Asset::Entry { .. } => self.is_member(output) == Some(true),
+			Asset::Entry { .. } => self.is_member(output),
 			Asset::Coin { .. } | Asset::PeerCoin(_) => matches!(self.coin(output), Some(Some(_))),
 		})
 	}
@@ -135,8 +140,10 @@ impl Judge<'_> {
 				self.has_failed_mint())
 	}
 
-	/// Whether a coin input may be locked by a failed dispatch of this record. An
-	/// unload shows a failed dispatch by its token instead.
+	/// Whether a coin input may be locked by a failed dispatch of this record. The
+	/// block search can still find out then. The lock ends, so this holds the answer
+	/// back only for a time. A failed dispatch of an unload leaves nothing on its
+	/// entries, so it counts as an unload that never reached a block.
 	fn may_have_failed_dispatch(&self) -> bool {
 		let is_unlocked = |coin: ChainCoin| coin.locked_until.is_none_or(|until| until <= self.now);
 		let mut coins = self.facts.assets.inputs.iter().filter(|input| !input.is_entry());
@@ -155,19 +162,21 @@ impl Judge<'_> {
 		match input {
 			Asset::PeerCoin(_) => false,
 			Asset::Entry { .. } => {
-				self.is_member(input) == Some(true) && self.alias_unloaded(input) == Some(false)
+				self.is_member(input) && self.alias_unloaded(input) == Some(false)
 			},
 			Asset::Coin { .. } => matches!(self.coin(input), Some(Some(_))),
 		}
 	}
 
-	/// Whether the coin `output` is absent although nobody can have spent it.
+	/// Whether `output` is absent although nothing can have removed it.
 	fn was_never_created(&self, output: &Asset) -> bool {
 		let mut consumers = self.view.registrations().consumers(output);
-		matches!(output, Asset::Coin { .. }) &&
-			self.view.mark(output).is_none() &&
-			consumers.all(RecordFacts::has_failed) &&
-			matches!(self.coin(output), Some(None))
+		let is_absent = match output {
+			Asset::Coin { .. } => self.coin(output) == Some(None),
+			Asset::Entry { .. } => self.is_young && self.loaded_exponent(output) == Some(None),
+			Asset::PeerCoin(_) => false,
+		};
+		is_absent && self.view.mark(output).is_none() && consumers.all(RecordFacts::has_failed)
 	}
 
 	/// Whether the transaction that creates an input failed for good. The input

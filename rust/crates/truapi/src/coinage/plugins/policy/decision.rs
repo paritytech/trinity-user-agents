@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
 	coinage::{
-		Asset,
+		Asset, Snapshot,
 		assembly::Transaction,
 		classification::is_left_to_rescue,
 		ledger::{EntryRead, Mark, ReadOutcome, read_peer_secret},
@@ -58,10 +58,10 @@ pub enum InputVerdict {
 	End(&'static str),
 }
 
-/// The verdict on `inputs` at `now`. A transaction ends when its deadline has
-/// passed and an input is absent. `inputs` must come from a read taken after the
-/// deadline then.
-pub fn input_verdict(inputs: &[(Asset, InputState)], term: Term, now: u64) -> InputVerdict {
+/// The verdict on `inputs` at `proven_time` (see [`Round`]). A transaction ends
+/// when its deadline has passed and an input is absent. `inputs` must come from a
+/// read of the round's best block then.
+pub fn input_verdict(inputs: &[(Asset, InputState)], term: Term, proven_time: u64) -> InputVerdict {
 	let any_is = |state: InputState| inputs.iter().any(|(_, input)| *input == state);
 	if any_is(InputState::OtherInstance) {
 		return InputVerdict::End("a coin belongs to another coinage instance");
@@ -71,7 +71,7 @@ pub fn input_verdict(inputs: &[(Asset, InputState)], term: Term, now: u64) -> In
 	if term == Term::MintFailed {
 		return InputVerdict::End("the transaction that creates its coin failed");
 	}
-	if term.has_passed(now) && any_is(InputState::Absent) {
+	if term.has_passed(proven_time) && any_is(InputState::Absent) {
 		return InputVerdict::End("an input is absent after the deadline");
 	}
 	InputVerdict::WaitFor(*missing)
@@ -86,7 +86,7 @@ impl Round {
 		let Some(params) = RecordParams::from_params(&waiting.plan.params) else {
 			return self.give_up(facts, "its stored parameters do not decode");
 		};
-		if self.is_cancelled(facts) {
+		if is_cancelled(facts, &self.view) {
 			return self.give_up(facts, "its operation was cancelled or released");
 		}
 		match params.call {
@@ -97,11 +97,6 @@ impl Round {
 			Call::UnloadToCoins |
 			Call::UnloadToExternal(_) => self.decide_spend(facts, params).await,
 		}
-	}
-
-	fn is_cancelled(&self, facts: &RecordFacts) -> bool {
-		let operation = self.view.operation(&facts.operation);
-		operation.is_some_and(|operation| operation.cancel_requested || operation.released)
 	}
 
 	/// Ends the transaction `facts` and logs why. The log names no key, account or
@@ -121,7 +116,7 @@ impl Round {
 		let mut inputs = judge_inputs(&facts.assets.inputs, &reads, self.now, self.params());
 		let ring = first_ring(&facts.assets.inputs, &reads);
 		mark_entries_in_other_rings(ring, &mut inputs, &reads);
-		match input_verdict(&inputs, term, self.now) {
+		match input_verdict(&inputs, term, self.proven_time) {
 			InputVerdict::End(reason) => self.give_up(facts, reason),
 			InputVerdict::WaitFor(input) => Decision::wait_for(CoinageWaitTag::Input(input)),
 			InputVerdict::Spendable if self.awaits_commit(facts) => {
@@ -164,7 +159,7 @@ impl Round {
 		let stored = stored_reads(inputs, &self.view);
 		let judged = judge_inputs(inputs, &stored, self.now, self.params());
 		let looks_spendable = judged.iter().all(|(_, state)| *state == InputState::Usable);
-		if !term.has_passed(self.now) && !(call.is_unload() && looks_spendable) {
+		if !term.has_passed(self.proven_time) && !(call.is_unload() && looks_spendable) {
 			return stored;
 		}
 		let reader = InputReader {
@@ -175,6 +170,17 @@ impl Round {
 			params: self.params(),
 		};
 		reader.read(inputs).await
+	}
+
+	/// What happens to `unload`, which no free token is left for. Tokens come back
+	/// with the next period, which can be after the deadline. Whoever waited for
+	/// the unload has given it up then, so it must not land any more.
+	pub fn decide_without_token(&self, unload: &PlannedUnload) -> Decision {
+		let facts = self.view.registrations().record(unload.record);
+		match facts.filter(|_| unload.term.has_passed(self.proven_time)) {
+			Some(facts) => self.give_up(facts, "no free token is left for it at its deadline"),
+			None => Decision::ask_again(),
+		}
 	}
 
 	/// The build of `facts`, whose inputs are all there. `ring` is the ring of its
@@ -196,7 +202,7 @@ impl Round {
 			let exponent = self.view.asset(&input).map(|entry| entry.exponent);
 			let Some((exponent, ring)) = exponent.zip(ring) else { return Decision::ask_again() };
 			let ring = EntryRing { exponent, ring };
-			return Decision::Unload(Box::new(PlannedUnload { record, tx, params, ring }));
+			return Decision::Unload(Box::new(PlannedUnload { record, tx, params, ring, term }));
 		}
 		match self.coin_source(facts, &input).await {
 			Ok(source) => Decision::Build(Box::new(PlannedBuild { record, tx, params, source })),
@@ -234,6 +240,12 @@ impl Round {
 			outputs: outputs.collect::<Option<_>>()?,
 		})
 	}
+}
+
+/// Whether the operation of `facts` was cancelled or released.
+pub fn is_cancelled(facts: &RecordFacts, view: &Snapshot) -> bool {
+	let operation = view.operation(&facts.operation);
+	operation.is_some_and(|operation| operation.cancel_requested || operation.released)
 }
 
 /// The ring that `reads` show for the first entry of `inputs`.

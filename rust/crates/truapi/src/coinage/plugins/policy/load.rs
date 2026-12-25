@@ -1,6 +1,8 @@
 //! The decision about a waiting load of a top-up. It has no input that could be
 //! absent, so its deadline alone ends it.
 
+use core::time::Duration;
+
 use subxt::utils::H256;
 
 use super::{
@@ -13,14 +15,12 @@ use crate::{
 	coinage::{
 		ChainParams, Snapshot,
 		ledger::{AssetRecord, total_value},
+		params::SHORTEST_WINDOW,
 		record_params::{Call, RecordParams},
 		registration::RecordFacts,
 	},
 	durable::DurableTxId,
 };
-
-/// The shortest validity window an era can encode, in blocks.
-const SHORTEST_WINDOW: u32 = 4;
 
 impl Round {
 	/// What happens to the waiting load `facts`, which `payer` pays for. It waits
@@ -60,8 +60,11 @@ impl Round {
 		let tx = self.transaction(facts, params.call)?;
 		let cost = load_cost(&tx.outputs, self.params());
 		let nonce = self.read_nonce_when_funded(payer, cost).await?;
-		let period = load_period(self.params(), term, self.now);
-		let source = BuildSource::Load { funding, nonce, period };
+		let deadline = match term {
+			Term::Until(deadline) => Some(deadline),
+			Term::FirstLook | Term::NotStarted | Term::MintFailed => None,
+		};
+		let source = BuildSource::Load { funding, nonce, deadline };
 		Some(PlannedBuild { record: facts.record, tx, params, source })
 	}
 
@@ -77,19 +80,20 @@ impl Round {
 	}
 }
 
-/// The validity window of a load: the longest one, halved until it ends before
-/// the deadline of `term`. A top-up that has ended must not take money from its
+/// The validity window of a load that is built at `now`: `window`, halved until it
+/// ends before `deadline`. A top-up that has ended must not take money from its
 /// payer.
-pub fn load_period(params: &ChainParams, term: Term, now: u64) -> u32 {
-	let block_time = params.config().block_time.as_secs();
-	let mut period = params.config().longest_window;
-	let ends_after = |period: u32, deadline| now + u64::from(period) * block_time > deadline;
-	if let Term::Until(deadline) = term {
-		while period > SHORTEST_WINDOW && ends_after(period, deadline) {
-			period /= 2;
-		}
+pub fn shorten_window_to_deadline(
+	mut window: u32,
+	deadline: u64,
+	now: u64,
+	block_time: Duration,
+) -> u32 {
+	let ends_late = |window: u32| now + u64::from(window) * block_time.as_secs() > deadline;
+	while window > SHORTEST_WINDOW && ends_late(window) {
+		window /= 2;
 	}
-	period
+	window
 }
 
 /// Whether a load paid by `payer` and registered before `record` has no

@@ -18,14 +18,14 @@ use futures::future::join_all;
 
 use self::{
 	build::{PlannedBuild, PlannedUnload, run_builds},
-	decision::Decision,
+	decision::{Decision, is_cancelled},
 	retries::is_retried,
 	round::Round,
-	token_choice::assign_tokens,
+	token_choice::{TokenAssignment, assign_tokens},
 };
 use super::CoinageDeps;
 use crate::{
-	coinage::record_params::RecordParams,
+	coinage::{ledger, record_params::RecordParams},
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
 		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
@@ -65,11 +65,40 @@ impl SubmissionPolicy for CoinagePolicy {
 		let mut answers: HashMap<DurableTxId, Preparation> =
 			batch.iter().map(|waiting| (waiting.id, ask_again())).collect();
 		let Some(round) = Round::open(&self.0).await? else { return Ok(answers) };
-		let DecidedBatch { settled, mut builds, unloads } = decide_batch(&round, batch).await;
-		builds.extend(assign_tokens(unloads, &round, &*self.0.personhood).await);
-		answers.extend(settled);
-		answers.extend(run_builds(builds, &round).await);
+		let mut decided = decide_batch(&round, batch).await;
+		let unloads = core::mem::take(&mut decided.unloads);
+		let TokenAssignment { paid, without_token } =
+			assign_tokens(unloads, &round, &*self.0.personhood).await;
+		for unload in &without_token {
+			decided.add(unload.record, round.decide_without_token(unload));
+		}
+		decided.builds.extend(paid);
+		answers.extend(decided.settled);
+		let built = run_builds(decided.builds, &round).await;
+		answers.extend(self.end_cancelled(built).await?);
 		Ok(answers)
+	}
+}
+
+impl CoinagePolicy {
+	/// The answers `built`, in which each transaction ends whose operation was
+	/// cancelled since the round began. The proofs of a build take long enough for
+	/// that.
+	async fn end_cancelled(
+		&self,
+		mut built: HashMap<DurableTxId, Preparation>,
+	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
+		if built.is_empty() {
+			return Ok(built);
+		}
+		let view = self.0.store.read(ledger::snapshot).await.map_err(policy_error)?;
+		for (record, answer) in &mut built {
+			let facts = view.registrations().record(*record);
+			if facts.is_some_and(|facts| is_cancelled(facts, &view)) {
+				*answer = Preparation::GiveUp(GiveUpReason::default());
+			}
+		}
+		Ok(built)
 	}
 }
 
@@ -83,22 +112,28 @@ struct DecidedBatch {
 	unloads: Vec<PlannedUnload>,
 }
 
+impl DecidedBatch {
+	/// Files `decision` about `record` under what has to be done.
+	fn add(&mut self, record: DurableTxId, decision: Decision) {
+		match decision {
+			Decision::GiveUp => {
+				self.settled.push((record, Preparation::GiveUp(GiveUpReason::default())));
+			},
+			Decision::Wait(condition) => {
+				self.settled.push((record, Preparation::Wait(condition)));
+			},
+			Decision::Build(planned) => self.builds.push(*planned),
+			Decision::Unload(planned) => self.unloads.push(*planned),
+		}
+	}
+}
+
 /// Decides each transaction of `batch` from itself, all at the same time.
 async fn decide_batch(round: &Round, batch: &[DeferredDurableTx]) -> DecidedBatch {
 	let decisions = join_all(batch.iter().map(|waiting| round.decide(waiting))).await;
 	let mut decided = DecidedBatch::default();
 	for (waiting, decision) in batch.iter().zip(decisions) {
-		match decision {
-			Decision::GiveUp => {
-				let answer = Preparation::GiveUp(GiveUpReason::default());
-				decided.settled.push((waiting.id, answer));
-			},
-			Decision::Wait(condition) => {
-				decided.settled.push((waiting.id, Preparation::Wait(condition)));
-			},
-			Decision::Build(planned) => decided.builds.push(*planned),
-			Decision::Unload(planned) => decided.unloads.push(*planned),
-		}
+		decided.add(waiting.id, decision);
 	}
 	decided
 }

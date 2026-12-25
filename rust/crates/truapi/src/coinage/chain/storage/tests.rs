@@ -1,4 +1,6 @@
 use futures::executor::block_on;
+use parity_scale_codec::Encode;
+use sp_crypto_hashing::twox_128;
 
 use super::*;
 use crate::{
@@ -13,6 +15,21 @@ fn count_unloaded(chain: ChainRuntime, at: H256) -> Result<Option<u32>, StorageW
 	let chain = Arc::new(chain);
 	let coinage = CoinageStorage::new(chain.clone(), chain, GENESIS, 0);
 	block_on(coinage.unloaded_at(at, 2, 3))
+}
+
+/// The chain counts milliseconds, and the deadlines of the layer are in seconds. Read
+/// as seconds, every block would be from after each deadline.
+#[test]
+fn the_time_of_a_block_is_read_in_seconds() {
+	let people = MembersChain::empty();
+	let key = [twox_128(b"Timestamp"), twox_128(b"Now")].concat();
+	people.store(BEST_BLOCK, vec![(key, 1_700_000_000_999_u64.encode())]);
+	let (chain, at) = (Arc::new(people.runtime()), people.block_hash(BEST_BLOCK));
+	let coinage = CoinageStorage::new(chain.clone(), chain, GENESIS, 0);
+
+	let time = block_on(coinage.time_at(at));
+
+	assert_eq!(time.expect("the block has a time"), 1_700_000_000);
 }
 
 /// The pallet writes the count with the first unload from a ring. Until then

@@ -10,13 +10,13 @@ use subxt::utils::H256;
 use super::{policy::CoinagePolicy, *};
 use crate::{
 	Spawner,
-	chain::extrinsic_service_serving,
+	chain::{MortalExtrinsic, extrinsic_service_serving},
 	coinage::{
 		Asset, Exponent, PeerCoin, PrivacyPolicy, PurseId,
 		assembly::AssetKeys,
 		chain::{AliasState, ChainCoin},
 		ledger::{self, AssetKind, ReadOutcome, Subject},
-		operation::{OpKey, Retry},
+		operation::{self, OpKey, OpKind, Retry},
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
@@ -38,6 +38,7 @@ use crate::{
 mod completion;
 mod loads;
 mod submission;
+mod unloads;
 
 /// The deadline of the transactions here.
 const DEADLINE: u64 = NOW + 600;
@@ -97,8 +98,18 @@ impl Bench {
 		}
 	}
 
+	/// Moves the clock of the device, and the chain with it.
 	fn set_clock(&self, now: u64) {
 		self.clock.store(now, Ordering::SeqCst);
+		*self.chain.time.lock() = Some(now);
+	}
+
+	/// Begins the operation `id`, which [`Self::register`] registers records of.
+	fn begin(&self, id: u8, kind: OpKind) {
+		let begin = move |tx: &rusqlite::Transaction<'_>| {
+			operation::begin(tx, &OpKey::own([id; 32]), kind, &[])
+		};
+		block_on(self.wallet.db.write(begin)).unwrap().unwrap();
 	}
 
 	/// Registers one waiting transaction with `params` as the operation `id`.
@@ -146,7 +157,7 @@ impl Bench {
 
 	/// Puts a coin of exponent 2 at `account`.
 	fn put_coin(&self, account: [u8; 32], coin: ChainCoin) {
-		self.chain.coins.lock().insert(account, coin);
+		self.chain.best_state.coins.lock().insert(account, coin);
 	}
 
 	/// An unload of a fresh entry in [`RING`] into a coin, as the operation `id`.
@@ -161,12 +172,20 @@ impl Bench {
 	/// Sets whether and where the key of `entry` is in a ring on chain.
 	fn set_inclusion(&self, entry: Asset, inclusion: MemberInclusion) {
 		let member = asset_keys().member(&entry).unwrap();
-		self.chain.members.lock().insert(member, (ENTRY_EXPONENT as i8, inclusion));
+		self.chain
+			.best_state
+			.members
+			.lock()
+			.insert(member, (ENTRY_EXPONENT as i8, inclusion));
 	}
 
 	/// Sets the state of the alias of `entry` on chain.
 	fn set_alias(&self, entry: Asset, state: AliasState) {
-		self.chain.aliases.lock().insert(asset_keys().alias(&entry).unwrap(), state);
+		self.chain
+			.best_state
+			.aliases
+			.lock()
+			.insert(asset_keys().alias(&entry).unwrap(), state);
 	}
 
 	/// The policy's answer for each of `records`, asked in one batch with the
@@ -236,6 +255,13 @@ fn picked_token(answer: &Preparation) -> UnloadToken {
 
 fn is_built(answer: &Preparation) -> bool {
 	matches!(answer, Preparation::Ready { .. })
+}
+
+fn attempt(answer: &Preparation) -> &MortalExtrinsic {
+	match answer {
+		Preparation::Ready { extrinsic, .. } => extrinsic,
+		other => panic!("the transaction is built: {other:?}"),
+	}
 }
 
 fn is_given_up(answer: &Preparation) -> bool {

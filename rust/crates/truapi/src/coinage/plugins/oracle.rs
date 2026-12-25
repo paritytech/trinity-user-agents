@@ -4,7 +4,6 @@
 mod asset_keys;
 mod chain_reads;
 mod judge;
-mod token_guard;
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -15,7 +14,6 @@ use self::{
 	asset_keys::ChainKeys,
 	chain_reads::ChainReads,
 	judge::{Judge, MintWindows, Proof},
-	token_guard::read_token_guards,
 };
 use super::CoinageDeps;
 use crate::{
@@ -57,7 +55,7 @@ impl CompletionOracle for CoinageOracle {
 		transactions: &[DurableTxEntry],
 		heads: &Heads,
 	) -> Result<Box<dyn PassScope>, RuntimeFailure> {
-		let (deps, now) = (&self.0, (self.0.clock)());
+		let deps = &self.0;
 		let view = deps.store.read(ledger::snapshot).await.map_err(pass_failure)?;
 		let asset_keys = self.asset_keys().await?;
 		let records: Vec<&RecordFacts> = transactions
@@ -70,10 +68,10 @@ impl CompletionOracle for CoinageOracle {
 			view: &view,
 			finalized: ChainReads::read_at_block(deps, heads.finalized.hash, &keys).await,
 			best: ChainReads::read_at_block(deps, heads.best.hash, &keys).await,
-			token_guards: read_token_guards(deps, &records, now, heads.finalized.hash).await,
 			keys,
 			mint_windows: MintWindows { windows, finalized: heads.finalized.number },
-			now,
+			young_records: find_young_records(deps, transactions, heads.best.number),
+			now: (deps.clock)(),
 		};
 		let proofs = records.iter().map(|facts| (facts.record, evidence.judge(facts)));
 		Ok(Box::new(ProvenRecords(proofs.collect())))
@@ -86,20 +84,19 @@ struct PassEvidence<'a> {
 	keys: ChainKeys,
 	finalized: ChainReads,
 	best: ChainReads,
-	/// Whether the unload token of a record rules a failed dispatch out, for the
-	/// records that unload.
-	token_guards: HashMap<DurableTxId, bool>,
 	mint_windows: MintWindows,
+	/// See [`find_young_records`].
+	young_records: HashSet<DurableTxId>,
 	now: u64,
 }
 
 impl PassEvidence<'_> {
 	/// What both heads prove about the record `facts`.
 	fn judge(&self, facts: &RecordFacts) -> HeadProofs {
-		let token_guard = self.token_guards.get(&facts.record).copied().unwrap_or(true);
 		let proof = |reads| {
 			let (view, keys, mint_windows) = (self.view, &self.keys, &self.mint_windows);
-			Judge { facts, view, keys, reads, now: self.now, mint_windows }.proof(token_guard)
+			let (now, is_young) = (self.now, self.young_records.contains(&facts.record));
+			Judge { facts, view, keys, reads, now, mint_windows, is_young }.proof()
 		};
 		HeadProofs { finalized: proof(&self.finalized), best: proof(&self.best) }
 	}
@@ -132,6 +129,24 @@ impl PassScope for ProvenRecords {
 	fn proven_not_completed(&self, tx: &DurableTxEntry, head: HeadKind) -> bool {
 		self.proof(tx, head).is_some_and(|proof| proof.not_completed)
 	}
+}
+
+/// The records of `transactions` that were born less than one ring lifetime before
+/// block `best`. No ring that they loaded an entry into can have been cleaned up.
+/// Empty before the layer has started, when the lifetime is not known.
+fn find_young_records(
+	deps: &CoinageDeps,
+	transactions: &[DurableTxEntry],
+	best: u64,
+) -> HashSet<DurableTxId> {
+	let Some(running) = deps.running.state() else { return HashSet::new() };
+	let config = running.params.config();
+	let is_young = |entry: &&DurableTxEntry| {
+		let blocks = best.saturating_sub(entry.window.birth);
+		let seconds = blocks.saturating_mul(config.block_time.as_secs());
+		seconds < config.ring_lifetime.as_secs()
+	};
+	transactions.iter().filter(is_young).map(|entry| entry.id).collect()
 }
 
 /// The window of each record that finally minted an input of `records`. A

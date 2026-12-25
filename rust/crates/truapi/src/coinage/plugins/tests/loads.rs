@@ -1,9 +1,12 @@
 //! When a waiting load of a top-up is built, waits and ends (C2 invariant 5).
 
+use parity_scale_codec::{Compact, Encode};
+use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
+
 use super::*;
 use crate::coinage::{
 	assembly::{Funding, KeypairFunding},
-	testing::set_status,
+	testing::{people_metadata, set_status},
 };
 
 /// The account that pays for the top-ups here.
@@ -41,7 +44,7 @@ fn fund(bench: &Bench, id: u8) {
 fn a_load_waits_for_the_signer_and_the_funds_of_its_payer() {
 	let bench = Bench::new();
 	let load = load(&bench, 1);
-	let set_funds = |funds| bench.chain.funds.lock().insert(payer().account(), funds);
+	let set_funds = |funds| bench.chain.best_state.funds.lock().insert(payer().account(), funds);
 	set_funds(8 * 10_000);
 	assert_eq!(bench.answer(load), asks_again());
 
@@ -58,7 +61,7 @@ fn a_load_waits_for_the_signer_and_the_funds_of_its_payer() {
 #[test]
 fn a_load_waits_until_the_earlier_one_of_its_payer_is_final() {
 	let bench = Bench::new();
-	bench.chain.funds.lock().insert(payer().account(), u128::MAX);
+	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
 	let loads = [load(&bench, 1), load(&bench, 2)];
 	fund(&bench, 1);
 	fund(&bench, 2);
@@ -77,7 +80,7 @@ fn a_load_waits_until_the_earlier_one_of_its_payer_is_final() {
 #[test]
 fn the_window_of_a_load_ends_before_its_deadline() {
 	let bench = Bench::new();
-	bench.chain.funds.lock().insert(payer().account(), u128::MAX);
+	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
 	let load = load(&bench, 1);
 	fund(&bench, 1);
 	let period_with_time_left = |seconds: u64| {
@@ -88,8 +91,8 @@ fn the_window_of_a_load_ends_before_its_deadline() {
 		}
 	};
 
-	assert_eq!(period_with_time_left(128), 64);
-	assert_eq!(period_with_time_left(127), 32);
+	assert_eq!(period_with_time_left(256), 128);
+	assert_eq!(period_with_time_left(255), 64);
 	assert_eq!(period_with_time_left(40), 16);
 	assert_eq!(period_with_time_left(0), 4);
 }
@@ -104,7 +107,28 @@ fn a_load_that_never_retries_is_built_or_ends_at_the_first_look() {
 	fund(&bench, 1);
 	assert!(is_given_up(&bench.answer(load)));
 
-	bench.chain.funds.lock().insert(payer().account(), u128::MAX);
+	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
 	let Preparation::Ready { extrinsic, .. } = bench.answer(load) else { panic!("built") };
-	assert_eq!(extrinsic.mortality.period(), 64);
+	assert_eq!(extrinsic.mortality.period(), 128);
+}
+
+/// The nonce and the balance change with each load. The finalized block is seconds
+/// old, so a load that was built from it would be refused.
+#[test]
+fn a_load_takes_the_balance_and_the_nonce_from_the_best_block() {
+	let bench = Bench::new();
+	bench.chain.split_finalized_state();
+	bench.chain.best_state.funds.lock().insert(payer().account(), u128::MAX);
+	bench.chain.best_state.nonces.lock().insert(payer().account(), 7);
+	let load = load(&bench, 1);
+	fund(&bench, 1);
+
+	let answer = bench.answer(load);
+
+	let metadata = people_metadata();
+	let bytes = attempt(&answer).extrinsic.bytes();
+	let decoded = decode_extrinsic(&mut &bytes[..], &metadata, metadata.types()).unwrap();
+	let extensions = decoded.transaction_extension_payload().unwrap();
+	let nonce = extensions.iter().find(|extension| extension.name() == "CheckNonce").unwrap();
+	assert_eq!(bytes[nonce.range()], Compact(7u32).encode());
 }

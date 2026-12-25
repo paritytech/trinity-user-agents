@@ -5,6 +5,7 @@ use trinity_stack::Document;
 
 use super::*;
 use crate::{
+	chain::{HashAndNumber, Heads},
 	coinage::{
 		chain::constants::max_split_outputs_constant,
 		testing::{
@@ -202,11 +203,28 @@ fn the_longest_window_must_be_an_era_period_within_the_claim_window() {
 	);
 }
 
+/// The window starts at the finalized block, but the transaction is sent at the best
+/// one. Without the blocks between them, a transaction would be too old on a chain
+/// whose finality is slow.
+#[test]
+fn a_validity_window_covers_two_minutes_after_the_best_block() {
+	let block = |number| HashAndNumber { hash: H256::zero(), number };
+	let window_with_finality_lag = |lag: u64| {
+		let heads = Heads { finalized: block(1_000), best: block(1_000 + lag) };
+		chain_params().validity_window(&heads)
+	};
+
+	assert_eq!(window_with_finality_lag(0), 128);
+	assert_eq!(window_with_finality_lag(63), 128);
+	assert_eq!(window_with_finality_lag(64), 256);
+	assert_eq!(window_with_finality_lag(5_000), 256, "a claim may not be valid any longer");
+}
+
 #[test]
 fn the_rescue_margin_must_exceed_the_longest_wait() {
 	let metadata = people_metadata();
 	let token_period = Duration::from_secs(86_400);
-	let window = Duration::from_secs(2 * 64);
+	let window = Duration::from_secs(2 * 256);
 	let exactly = token_period + window + MAX_REBUILD_COOLDOWN;
 	let config = ChainConfig { rescue_margin: exactly, ..chain_config() };
 	let check = refusal(validate(

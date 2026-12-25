@@ -7,12 +7,15 @@
 
 mod limits;
 mod origins;
+mod validity;
+
+pub use validity::SHORTEST_WINDOW;
 
 use core::time::Duration;
 
 use subxt::{Metadata, metadata::PalletMetadata, utils::H256};
 
-use self::{limits::PalletLimits, origins::check_origins};
+use self::{limits::PalletLimits, origins::check_origins, validity::check_longest_window};
 use super::{Exponent, chain};
 use crate::{
 	durable::MAX_REBUILD_COOLDOWN, runtime::membership::RingExponent,
@@ -45,6 +48,8 @@ pub struct ChainConfig {
 	pub reserve_share: u8,
 	/// The age cutoff when the runtime reports no maximum coin age.
 	pub fallback_age_cutoff: u16,
+	/// How long a transaction stays valid after it was built, as on Android.
+	pub validity: Duration,
 	/// The longest validity window, in blocks, the layer gives a transaction.
 	pub longest_window: u32,
 	/// The protocol's maximum claim validity window, in blocks.
@@ -79,7 +84,8 @@ impl ChainConfig {
 			rescue_margin: Duration::from_secs(7 * SECONDS_PER_DAY),
 			reserve_share: 20,
 			fallback_age_cutoff: 14,
-			longest_window: 64,
+			validity: Duration::from_mins(2),
+			longest_window: 256,
 			max_claim_window: 256,
 		}
 	}
@@ -236,32 +242,6 @@ fn require_extension_version(mapped: Option<u8>) -> Result<u8, UnsupportedRuntim
 	mapped.ok_or_else(|| {
 		UnsupportedRuntime::new("the host maps the People chain to no extension pipeline")
 	})
-}
-
-/// The shortest validity window an era can encode, in blocks.
-const SHORTEST_WINDOW: u32 = 4;
-
-/// The longest validity window an era encodes exactly, in blocks. A longer one
-/// can only start at some block numbers, so a transaction could not start at
-/// the block its inputs were read at.
-const LONGEST_WINDOW: u32 = 4_096;
-
-/// Checks that an era encodes the longest validity window exactly, and that a
-/// claim with it ends within the maximum claim window (invariant 2).
-fn check_longest_window(config: &ChainConfig) -> Result<(), UnsupportedRuntime> {
-	let window = config.longest_window;
-	if !window.is_power_of_two() || !(SHORTEST_WINDOW..=LONGEST_WINDOW).contains(&window) {
-		return Err(UnsupportedRuntime::new(format!(
-			"the longest validity window is {window} blocks, not a power of two from {SHORTEST_WINDOW} to {LONGEST_WINDOW}"
-		)));
-	}
-	if window > config.max_claim_window {
-		let maximum = config.max_claim_window;
-		return Err(UnsupportedRuntime::new(format!(
-			"the longest validity window is {window} blocks, above the maximum claim window of {maximum}"
-		)));
-	}
-	Ok(())
 }
 
 /// The checks on the configuration alone and against the token period

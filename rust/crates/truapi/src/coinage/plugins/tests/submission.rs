@@ -4,27 +4,10 @@
 use std::sync::atomic::AtomicUsize;
 
 use super::*;
-use crate::{
-	coinage::{
-		ledger::{CoinRead, EntryRead, TokenId, mark_disclosed},
-		operation::{self, OpKind},
-		testing::{coin_read, entry_in_ring, set_status},
-	},
-	runtime::personhood::PersonhoodCollection,
+use crate::coinage::{
+	ledger::{CoinRead, mark_disclosed},
+	testing::{coin_read, register_with_status},
 };
-
-fn token(slot: u32) -> TokenId {
-	let period = crate::coinage::tokens::token_period_number(NOW, &chain_params());
-	TokenId { collection: PersonhoodCollection::People, period, slot }
-}
-
-/// Begins the operation `id`, which [`Bench::register`] registers records of.
-fn begin(bench: &Bench, id: u8, kind: OpKind) {
-	let begin = move |tx: &rusqlite::Transaction<'_>| {
-		operation::begin(tx, &OpKey::own([id; 32]), kind, &[])
-	};
-	block_on(bench.wallet.db.write(begin)).unwrap().unwrap();
-}
 
 #[test]
 fn nothing_is_built_before_the_layer_started_or_while_the_runtime_check_fails() {
@@ -73,6 +56,7 @@ fn a_node_that_is_behind_decides_nothing() {
 	let bench = Bench::new();
 	let (claim, _) = bench.claim(1);
 	bench.set_clock(DEADLINE + 1);
+	*bench.chain.best.lock() = Some(10);
 	let seen_finalized = ledger::BlockReads { finalized: 11, ..reads_at_block_one(Vec::new()) };
 	let observe = move |tx: &rusqlite::Transaction<'_>| {
 		ledger::record_observations(tx, &seen_finalized, NOW, 255)
@@ -80,7 +64,23 @@ fn a_node_that_is_behind_decides_nothing() {
 	block_on(bench.wallet.db.write(observe)).unwrap();
 
 	assert_eq!(bench.answer(claim), asks_again());
-	*bench.chain.finalized.lock() = Some(11);
+	*bench.chain.best.lock() = Some(11);
+	assert!(is_given_up(&bench.answer(claim)));
+}
+
+/// A light client starts at the last block it knew, and a device clock can jump
+/// ahead. In both cases the coin may have landed in time, in a block that the node
+/// has not shown yet.
+#[test]
+fn a_block_from_before_the_deadline_does_not_end_a_claim() {
+	let bench = Bench::new();
+	let (claim, coin) = bench.claim(1);
+	bench.set_clock(DEADLINE + 1);
+	*bench.chain.time.lock() = Some(DEADLINE);
+
+	let input = Asset::PeerCoin(coin.account());
+	assert_eq!(bench.answer(claim), waits_for(CoinageWaitTag::Input(input)));
+	*bench.chain.time.lock() = Some(DEADLINE + 1);
 	assert!(is_given_up(&bench.answer(claim)));
 }
 
@@ -178,15 +178,11 @@ fn a_late_transaction_gets_the_full_validity_window() {
 	let (claim, coin) = bench.claim(1);
 	bench.put_coin(coin.account(), chain_coin());
 	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
-	let period = |answer| match answer {
-		Preparation::Ready { extrinsic, .. } => extrinsic.mortality.period(),
-		other => panic!("the claim is built: {other:?}"),
-	};
 
 	bench.set_clock(DEADLINE - 1);
-	assert_eq!(period(bench.answer(claim)), 64);
+	assert_eq!(attempt(&bench.answer(claim)).mortality.period(), 128);
 	bench.set_clock(DEADLINE + 1_000);
-	assert_eq!(period(bench.answer(claim)), 64);
+	assert_eq!(attempt(&bench.answer(claim)).mortality.period(), 128);
 }
 
 /// Until the commit the payee has no keys and the payer can take the payment
@@ -212,7 +208,7 @@ fn a_cancelled_transaction_ends_although_its_coin_is_there() {
 	let bench = Bench::new();
 	let assets =
 		RecordAssets { inputs: vec![bench.wallet.coin(2)], outputs: vec![bench.fresh_coin(2)] };
-	begin(&bench, 1, OpKind::Rebalance);
+	bench.begin(1, OpKind::Rebalance);
 	let transfer = bench.register(1, assets, until_deadline(Call::Transfer));
 	let release =
 		|tx: &rusqlite::Transaction<'_>| operation::record_release(tx, &OpKey::own([1; 32]));
@@ -221,169 +217,8 @@ fn a_cancelled_transaction_ends_although_its_coin_is_there() {
 	assert!(is_given_up(&bench.answer(transfer)));
 }
 
-/// The first token was used by an attempt that failed on chain. With the same
-/// token again, every later attempt would be refused.
-#[test]
-fn a_failed_unload_is_built_until_its_deadline() {
-	let bench = Bench::new();
-	let (unload, _) = bench.unload(1);
-	let first = bench.answer(unload);
-	assert_eq!(picked_token(&first), UnloadToken::Picked(token(0)));
-
-	bench
-		.chain
-		.consumed_tokens
-		.lock()
-		.insert((token(0).period, bench.person.token_alias(token(0))));
-	let second = bench.answer(unload);
-	assert_eq!(picked_token(&second), UnloadToken::Picked(token(1)));
-
-	let policy = CoinagePolicy::new(Arc::new(bench.deps()));
-	let is_retried = || {
-		let Preparation::Ready { params: Some(params), .. } = &first else { panic!("built") };
-		let failure = crate::durable::VerdictFailureKind::DispatchFailed;
-		policy.can_retry(&completion::sent(unload), params, failure)
-	};
-	bench.set_clock(DEADLINE);
-	assert!(is_retried());
-	bench.set_clock(DEADLINE + 1);
-	assert!(!is_retried());
-}
-
-/// The chain accepts each token once, so the second unload would fail.
-#[test]
-fn two_unloads_of_one_batch_pick_different_tokens() {
-	let bench = Bench::new();
-	let unloads = [bench.unload(1).0, bench.unload(2).0];
-	let answers = bench.answers(&unloads);
-
-	assert_eq!(picked_token(&answers[0]), UnloadToken::Picked(token(0)));
-	assert_eq!(picked_token(&answers[1]), UnloadToken::Picked(token(1)));
-}
-
-/// A sent attempt may still land, so its token is taken although the chain does
-/// not list it yet.
-#[test]
-fn an_unload_does_not_pick_the_token_of_a_sent_one() {
-	let bench = Bench::new();
-	let entry = bench.wallet.entry(ENTRY_EXPONENT, RING);
-	let sent = RecordAssets { inputs: vec![entry], outputs: vec![bench.fresh_coin(3)] };
-	let params = until_deadline(Call::UnloadToCoins);
-	let picked = RecordParams { token: UnloadToken::Picked(token(0)), ..params };
-	let sent = bench.register(8, sent, picked);
-	set_status(&bench.wallet.db, sent, "PENDING", None);
-	let (unload, _) = bench.unload(1);
-
-	assert_eq!(picked_token(&bench.answer(unload)), UnloadToken::Picked(token(1)));
-}
-
-/// Tokens come back with the next period, so the unload does not end although
-/// its deadline has passed.
-#[test]
-fn an_unload_without_a_free_token_waits() {
-	let bench = Bench::new();
-	let (unload, _) = bench.unload(1);
-	let used = (0..20).map(|slot| (token(slot).period, bench.person.token_alias(token(slot))));
-	bench.chain.consumed_tokens.lock().extend(used);
-	bench.set_clock(DEADLINE + 1);
-
-	assert_eq!(bench.answer(unload), asks_again());
-}
-
-/// The chain checks the alias only when it dispatches the unload. An attempt
-/// would then fail and still use up a free token.
-#[test]
-fn an_unload_waits_until_its_deadline_once_an_alias_is_unloaded() {
-	let bench = Bench::new();
-	let (unload, entry) = bench.unload(1);
-	bench.set_alias(entry, AliasState::Unloaded);
-
-	assert_eq!(bench.answer(unload), waits_for(CoinageWaitTag::Input(entry)));
-	bench.set_clock(DEADLINE + 1);
-	assert!(is_given_up(&bench.answer(unload)));
-}
-
-#[test]
-fn an_unload_waits_past_its_deadline_while_an_alias_is_locked() {
-	let bench = Bench::new();
-	let (unload, entry) = bench.unload(1);
-	bench.set_alias(entry, AliasState::Locked(DEADLINE + 60));
-
-	assert_eq!(bench.answer(unload), waits_for(CoinageWaitTag::Input(entry)));
-	bench.set_clock(DEADLINE + 1);
-	assert_eq!(bench.answer(unload), waits_for(CoinageWaitTag::Input(entry)));
-	bench.set_clock(DEADLINE + 60);
-	assert!(is_built(&bench.answer(unload)));
-}
-
-/// An entry that was in a ring before leaves it when its member is suspended. No
-/// proof can be made for it, so the payment would never end.
-#[test]
-fn an_unload_ends_at_its_deadline_when_its_voucher_is_in_no_ring() {
-	let ends_with = |inclusion| {
-		let bench = Bench::new();
-		let (unload, entry) = bench.unload(1);
-		bench.set_inclusion(entry, inclusion);
-		let before = bench.answer(unload);
-		bench.set_clock(DEADLINE + 1);
-		(before == waits_for(CoinageWaitTag::Input(entry)), is_given_up(&bench.answer(unload)))
-	};
-	assert_eq!(ends_with(MemberInclusion::Onboarding), (true, true));
-	assert_eq!(ends_with(MemberInclusion::Suspended), (true, true));
-}
-
-/// The root of the ring is built later than the key joins it, and nothing can be
-/// proved before that. The entry is there, so the unload does not end.
-#[test]
-fn an_unload_waits_for_the_root_of_its_ring() {
-	let bench = Bench::new();
-	let (unload, entry) = bench.unload(1);
-	bench.set_inclusion(entry, in_ring(RING, 10));
-	bench.set_clock(DEADLINE + 1);
-
-	assert_eq!(bench.answer(unload), waits_for(CoinageWaitTag::Input(entry)));
-}
-
-/// One unload proves all its entries in one ring. When one of them was moved to
-/// another ring, the unload would wait for ever and hold both.
-#[test]
-fn an_unload_ends_at_its_deadline_when_its_entries_are_in_different_rings() {
-	let bench = Bench::new();
-	let entries = [(); 2].map(|()| bench.wallet.entry(ENTRY_EXPONENT, RING));
-	bench.set_inclusion(entries[0], in_ring(RING, 1));
-	bench.set_inclusion(entries[1], in_ring(RING + 1, 2));
-	let assets = RecordAssets { inputs: entries.to_vec(), outputs: vec![bench.fresh_coin(4)] };
-	let unload = bench.register(1, assets, until_deadline(Call::UnloadToCoins));
-
-	assert_eq!(bench.answer(unload), waits_for(CoinageWaitTag::Input(entries[1])));
-	bench.set_clock(DEADLINE + 1);
-	assert!(is_given_up(&bench.answer(unload)));
-}
-
-/// The unload would hold the entry until its ring is gone, and the value with it.
-/// The rescue itself has to be built then.
-#[test]
-fn a_waiting_unload_leaves_an_entry_of_an_ending_ring_to_the_rescue() {
-	let bench = Bench::new();
-	let margin = chain_params().config().rescue_margin.as_secs();
-	let ending_at = |expiry| {
-		let entry = ledger::EntryOnChain { expires_at: Some(expiry), ..entry_in_ring(RING) };
-		ReadOutcome::Entry(EntryRead::Included(entry))
-	};
-	let (unload, entry) = bench.unload(1);
-	bench.observe(entry, ending_at(NOW + margin + 1));
-	assert!(is_built(&bench.answer(unload)));
-	bench.observe(entry, ending_at(NOW + margin));
-	assert!(is_given_up(&bench.answer(unload)));
-
-	let (rescue, entry) = bench.unload(2);
-	begin(&bench, 2, OpKind::Rescue);
-	bench.observe(entry, ending_at(NOW + margin));
-	assert!(is_built(&bench.answer(rescue)));
-}
-
-/// A proof takes a second or more on a phone. One after the other, the last
-/// payment of a batch would wait for all the others.
+/// The proofs of an unload keep a core busy for a long time. One after the other, the
+/// last payment of a batch would wait for all the others.
 #[test]
 fn the_builds_of_a_batch_run_side_by_side() {
 	let bench = Bench::new();
@@ -407,6 +242,115 @@ fn the_builds_of_a_batch_run_side_by_side() {
 	let answers = bench.answers_with_deps(deps, &claims.map(|(claim, _)| claim));
 
 	assert!(answers.iter().all(is_built), "each build waited for the other to start");
+}
+
+/// A spawner that runs one build after the other, and calls `before_build` before
+/// each.
+fn spawner_calling(before_build: impl Fn() + Send + Sync + 'static) -> Spawner {
+	let before_build = Arc::new(before_build);
+	Spawner::with_test_scheduler(move |task| {
+		let before_build = before_build.clone();
+		let build = std::thread::spawn(move || {
+			before_build();
+			block_on(task);
+		});
+		build.join().expect("the build does not panic");
+	})
+}
+
+/// One unload can need 64 proofs. A transaction that is built after them would have
+/// lost that time if its window had started with the batch.
+#[test]
+fn each_build_of_a_batch_starts_its_own_window() {
+	let bench = Bench::new();
+	let claims = [bench.claim(1), bench.claim(2)];
+	for (_, coin) in &claims {
+		bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+	}
+	let chain = bench.chain.clone();
+	let finalize_block = move || {
+		let mut finalized = chain.finalized.lock();
+		*finalized = Some(finalized.unwrap_or(20) + 1);
+	};
+	let deps = CoinageDeps { spawner: spawner_calling(finalize_block), ..bench.deps() };
+
+	let answers = bench.answers_with_deps(deps, &claims.map(|(claim, _)| claim));
+
+	let births = answers.iter().map(|answer| attempt(answer).mortality.birth().number);
+	assert_eq!(births.collect::<Vec<_>>(), [21, 22]);
+}
+
+/// The results of a round are sent together. With too many unloads in one round,
+/// the first ones would be too old when the last one is ready, in every round.
+#[test]
+fn a_round_that_takes_long_leaves_the_rest_for_the_next_one() {
+	let bench = Bench::new();
+	let claims = [bench.claim(1), bench.claim(2)];
+	for (_, coin) in &claims {
+		bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
+	}
+	let answers_when_a_build_takes = |seconds| {
+		let clock = bench.clock.clone();
+		let spawner = spawner_calling(move || {
+			clock.fetch_add(seconds, Ordering::SeqCst);
+		});
+		let deps = CoinageDeps { spawner, ..bench.deps() };
+		bench.answers_with_deps(deps, &[claims[0].0, claims[1].0])
+	};
+
+	let quick = answers_when_a_build_takes(30);
+	assert!(is_built(&quick[1]));
+	let slow = answers_when_a_build_takes(31);
+	assert!(is_built(&slow[0]));
+	assert_eq!(slow[1], asks_again());
+}
+
+/// The user cancels while the proofs are made. The transaction was not sent yet, so
+/// it must not be.
+#[test]
+fn a_transaction_that_is_cancelled_during_its_build_ends() {
+	let bench = Bench::new();
+	let assets =
+		RecordAssets { inputs: vec![bench.wallet.coin(2)], outputs: vec![bench.fresh_coin(2)] };
+	bench.begin(1, OpKind::Rebalance);
+	let transfer = bench.register(1, assets, until_deadline(Call::Transfer));
+	let store = bench.wallet.db.clone();
+	let cancel = move || {
+		let release =
+			|tx: &rusqlite::Transaction<'_>| operation::record_release(tx, &OpKey::own([1; 32]));
+		block_on(store.write(release)).unwrap();
+	};
+	let deps = CoinageDeps { spawner: spawner_calling(cancel), ..bench.deps() };
+
+	assert!(is_given_up(&bench.answers_with_deps(deps, &[transfer])[0]));
+}
+
+/// The answer after a failure sees only the parameters of the attempt, so they have
+/// to say when the minutes of the reclaim started.
+#[test]
+fn a_reclaim_is_built_with_the_start_of_its_minutes() {
+	let stored_retry = |bench: &Bench, id, coin| {
+		let assets = RecordAssets { inputs: vec![coin], outputs: vec![bench.fresh_coin(2)] };
+		let retry = Retry::AfterMint { from: NOW - 200 };
+		let reclaim = bench.register(id, assets, RecordParams::unbuilt(Call::Transfer, retry));
+		match bench.answer(reclaim) {
+			Preparation::Ready { params: Some(params), .. } => {
+				RecordParams::from_params(&params).unwrap().retry
+			},
+			other => panic!("the reclaim is built: {other:?}"),
+		}
+	};
+	let bench = Bench::new();
+	let seen_after_the_request = bench.wallet.coin(2);
+	let in_open_mint = bench.wallet.coin(2);
+	let mint = RecordAssets { inputs: Vec::new(), outputs: vec![in_open_mint] };
+	register_with_status(&bench.wallet.db, 8, mint, "PENDING_SUCCESS", None);
+
+	assert_eq!(
+		stored_retry(&bench, 1, seen_after_the_request),
+		Retry::AfterMint { from: NOW - 100 }
+	);
+	assert_eq!(stored_retry(&bench, 2, in_open_mint), Retry::AfterMint { from: NOW });
 }
 
 /// Only registration writes the parameters, so a record without readable ones can

@@ -37,9 +37,7 @@ use super::{
 	record_params::Call,
 };
 use crate::{
-	chain::{
-		ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicService, HashAndNumber, MortalExtrinsic,
-	},
+	chain::{ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicService, MortalExtrinsic, Mortality},
 	host_internal::{extrinsic::Sr25519Signer, sso_messages::RingVrfError},
 	runtime::membership::{RingSnapshot, RingVrfSignerError},
 };
@@ -93,26 +91,27 @@ pub enum AssemblyError {
 	Build(ExtrinsicBuildError),
 }
 
-/// Assembles transactions that are all born at one block.
+/// Assembles transactions that all have one era.
 pub struct Assembler {
 	extrinsics: ExtrinsicService,
+	mortality: Mortality,
 	genesis: H256,
 	keys: AssetKeys,
 	params: ChainParams,
 }
 
 impl Assembler {
-	/// An assembler for the chain `genesis`, whose transactions are born at
-	/// `birth`. The runtime there is read once now.
-	pub async fn with_birth_block(
-		birth: HashAndNumber,
+	/// An assembler for the chain `genesis`, whose transactions have the era
+	/// `mortality`. The runtime at its first block is read once now.
+	pub async fn with_mortality(
+		mortality: Mortality,
 		service: &ExtrinsicService,
 		genesis: H256,
 		keys: AssetKeys,
 		params: ChainParams,
 	) -> Result<Self, ExtrinsicBuildError> {
-		let extrinsics = service.cache_runtime_at(genesis, birth).await?;
-		Ok(Self { extrinsics, genesis, keys, params })
+		let extrinsics = service.cache_runtime_at(genesis, mortality.birth()).await?;
+		Ok(Self { extrinsics, mortality, genesis, keys, params })
 	}
 
 	/// The signed bytes of a split, a transfer or a recycling of the coin that
@@ -135,7 +134,7 @@ impl Assembler {
 		tx: &Transaction,
 		account: [u8; 32],
 	) -> Result<ExtrinsicBuilder<'_>, AssemblyError> {
-		let builder = self.start_build(self.params.config().longest_window);
+		let builder = self.start_build();
 		let output = tx.outputs.first().ok_or(AssemblyError::Missing("an output"))?;
 		match tx.call {
 			Call::Split => {
@@ -166,14 +165,13 @@ impl Assembler {
 		Ok(LoadWithCoinArgs { member_key, proof_of_ownership })
 	}
 
-	/// The signed bytes of a load that `funding` pays for with `nonce`, valid for
-	/// `period` blocks. None when `funding` declined to sign.
+	/// The signed bytes of a load that `funding` pays for with `nonce`. None when
+	/// `funding` declined to sign.
 	pub async fn assemble_load(
 		&self,
 		tx: &Transaction,
 		funding: Arc<dyn Funding>,
 		nonce: u32,
-		period: u32,
 	) -> Result<Option<MortalExtrinsic>, AssemblyError> {
 		let signer = FundingSigner::new(funding);
 		let account = signer.account_id().0;
@@ -183,7 +181,7 @@ impl Assembler {
 			items: items.collect::<Result<_, _>>()?,
 		};
 		let builder = self
-			.start_build(period)
+			.start_build()
 			.with_call_args(chain::PALLET, chain::LOAD_UNPAID_BATCH, args)
 			.with_extension(AsCoinageExtension::Unpaid { nonce })
 			.with_origin(&signer)
@@ -237,7 +235,7 @@ impl Assembler {
 		args: UnloadArgs,
 		exponent: Exponent,
 	) -> Result<ExtrinsicBuilder<'_>, AssemblyError> {
-		let builder = self.start_build(self.params.config().longest_window);
+		let builder = self.start_build();
 		let Call::UnloadToExternal(to) = tx.call else {
 			let args = args.into_coins(split_into(&tx.outputs, &self.keys)?);
 			return Ok(builder.with_call_args(chain::PALLET, chain::UNLOAD_INTO_COINS, args));
@@ -262,11 +260,11 @@ impl Assembler {
 		change.iter().map(loaded).collect()
 	}
 
-	/// A builder of an extrinsic that is valid for `period` blocks.
-	fn start_build(&self, period: u32) -> ExtrinsicBuilder<'_> {
+	/// A builder of an extrinsic with the era of this assembler.
+	fn start_build(&self) -> ExtrinsicBuilder<'_> {
 		self.extrinsics
 			.build_mortal_extrinsic(self.genesis)
-			.with_mortality_period(u64::from(period))
+			.with_mortality_period(self.mortality.period())
 	}
 }
 

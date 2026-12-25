@@ -7,7 +7,8 @@ use zeroize::Zeroizing;
 use super::{origin::AsCoinageInfo, *};
 use crate::{
 	chain::{
-		ExtrinsicVersion, InheritedImplication, TransactionExtension, extrinsic_service_serving,
+		ExtrinsicVersion, HashAndNumber, InheritedImplication, TransactionExtension,
+		extrinsic_service_serving,
 	},
 	coinage::{
 		PurseId,
@@ -53,7 +54,9 @@ fn keys() -> AssetKeys {
 fn assembler() -> Assembler {
 	let service = extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0);
 	let birth = HashAndNumber { hash: H256([4; 32]), number: 4 };
-	block_on(Assembler::with_birth_block(birth, &service, GENESIS, keys(), chain_params())).unwrap()
+	let mortality = Mortality::new(birth, 32).unwrap();
+	block_on(Assembler::with_mortality(mortality, &service, GENESIS, keys(), chain_params()))
+		.unwrap()
 }
 
 /// `tx`, signed by the coin at index 0.
@@ -91,7 +94,7 @@ fn a_transfer_is_signed_by_the_coin_and_moves_it_to_the_output_account() {
 	assert_eq!(call, "transfer");
 	assert_eq!(args, destination);
 	assert_eq!(origin, [1, 0], "Some(AsCoin)");
-	assert_eq!(extrinsic.mortality.period(), 64);
+	assert_eq!(extrinsic.mortality.period(), 32);
 }
 
 #[test]
@@ -144,7 +147,7 @@ fn a_load_its_funding_signer_declines_builds_nothing() {
 		inputs: Vec::new(),
 		outputs: vec![output(entry(0), 4)],
 	};
-	let built = block_on(assembler().assemble_load(&tx, Arc::new(Declining), 3, 64)).unwrap();
+	let built = block_on(assembler().assemble_load(&tx, Arc::new(Declining), 3)).unwrap();
 	assert!(built.is_none());
 }
 

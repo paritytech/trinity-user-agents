@@ -5,8 +5,7 @@
 //! durability layer, which is before this layer starts. Building waits
 //! behind [`Running`], which G3 opens at the end of its start sequence
 //! (invariant 6). The oracle claims *not completed* only on facts that
-//! cannot reverse, and only when no failed dispatch shows (invariants 2 and
-//! 3).
+//! cannot reverse (invariant 2).
 
 mod oracle;
 mod policy;

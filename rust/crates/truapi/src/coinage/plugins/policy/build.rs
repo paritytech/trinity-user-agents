@@ -3,16 +3,15 @@
 use std::{collections::HashMap, sync::Arc};
 
 use futures::{StreamExt, channel::oneshot, stream};
-use subxt::utils::H256;
 
-use super::{ask_again, round::Round};
+use super::{ask_again, load::shorten_window_to_deadline, retries::Term, round::Round};
 use crate::{
 	Spawner,
-	chain::{ExtrinsicBuildError, MortalExtrinsic},
+	chain::{ExtrinsicBuildError, MortalExtrinsic, Mortality, MortalityError, StorageWatchError},
 	coinage::{
-		CoinSecret, Exponent,
+		ChainParams, CoinSecret, Exponent,
 		assembly::{
-			Assembler, AssemblyError, Funding, TokenHolder, Transaction, UnloadOrigin,
+			Assembler, AssemblyError, AssetKeys, Funding, TokenHolder, Transaction, UnloadOrigin,
 			chain_exponent,
 		},
 		ledger::TokenId,
@@ -26,6 +25,11 @@ use crate::{
 /// The most builds that run at the same time. Each proof of an unload keeps one
 /// core busy, and a phone has few of them.
 const MAX_PARALLEL_BUILDS: usize = 4;
+
+/// How long a round starts builds, in seconds. The engine sends the results of a
+/// round together, so the first one waits for the last. This and the proofs of the
+/// last build have to fit into one validity window.
+const START_PERIOD: u64 = 30;
 
 /// A transaction whose inputs are all there.
 pub struct PlannedBuild {
@@ -49,6 +53,8 @@ pub struct PlannedUnload {
 	pub params: RecordParams,
 	/// The ring that holds its entries.
 	pub ring: EntryRing,
+	/// How long it may wait for a token.
+	pub term: Term,
 }
 
 /// The ring of the entries of one unload.
@@ -64,7 +70,7 @@ impl PlannedUnload {
 	/// The build of the unload with `token` of `holder`, which the attempt is stored
 	/// with.
 	pub fn pay_with_token(self, holder: TokenHolder, token: TokenId) -> PlannedBuild {
-		let Self { record, tx, params, ring } = self;
+		let Self { record, tx, params, ring, .. } = self;
 		let params = RecordParams { token: UnloadToken::Picked(token), ..params };
 		PlannedBuild { record, tx, params, source: BuildSource::Unload { ring, holder, token } }
 	}
@@ -80,8 +86,8 @@ pub enum BuildSource {
 		funding: Arc<dyn Funding>,
 		/// The account's next nonce.
 		nonce: u32,
-		/// How many blocks the load is valid for.
-		period: u32,
+		/// When the top-up ends, in Unix seconds. The load must not land later.
+		deadline: Option<u64>,
 	},
 	/// A free token.
 	Unload {
@@ -99,32 +105,27 @@ pub enum BuildSource {
 enum BuildError {
 	Assembly(AssemblyError),
 	Ring(MembersReadError),
+	Heads(StorageWatchError),
+	Runtime(ExtrinsicBuildError),
+	Era(MortalityError),
 }
 
 /// What the builds of one round share.
 struct Workshop {
-	assembler: Assembler,
 	deps: Arc<CoinageDeps>,
-	/// The best block, which the rings are read at.
-	best: H256,
+	keys: AssetKeys,
+	params: ChainParams,
+	/// No build starts after this time, in Unix seconds.
+	last_start: u64,
 }
 
 /// The answer for each of `builds`. A transaction that could not be built keeps
-/// waiting, and is missing from the answers when nothing could be built.
+/// waiting.
 pub async fn run_builds(
 	builds: Vec<PlannedBuild>,
 	round: &Round,
 ) -> HashMap<DurableTxId, Preparation> {
-	if builds.is_empty() {
-		return HashMap::new();
-	}
-	let workshop = match Workshop::open(round).await {
-		Ok(workshop) => Arc::new(workshop),
-		Err(error) => {
-			tracing::warn!(%error, "the runtime for coinage transactions could not be read");
-			return HashMap::new();
-		},
-	};
+	let workshop = Arc::new(Workshop::open(round));
 	let answers = stream::iter(builds)
 		.map(|planned| workshop.clone().build_off_thread(planned, &round.deps.spawner))
 		.buffer_unordered(MAX_PARALLEL_BUILDS);
@@ -132,15 +133,11 @@ pub async fn run_builds(
 }
 
 impl Workshop {
-	/// What the builds of `round` share. Every transaction is born at the finalized
-	/// block, so a reorganisation cannot drop the block that its validity window
-	/// starts at.
-	async fn open(round: &Round) -> Result<Self, ExtrinsicBuildError> {
-		let (deps, birth) = (&round.deps, round.heads.finalized);
-		let (keys, params) = (round.keys.clone(), round.params().clone());
-		let (service, genesis) = (&deps.extrinsics, deps.people_genesis);
-		let assembler = Assembler::with_birth_block(birth, service, genesis, keys, params).await?;
-		Ok(Self { assembler, deps: deps.clone(), best: round.heads.best.hash })
+	/// What the builds of `round` share, which start from now on.
+	fn open(round: &Round) -> Self {
+		let deps = round.deps.clone();
+		let last_start = (deps.clock)().saturating_add(START_PERIOD);
+		Self { deps, keys: round.keys.clone(), params: round.params().clone(), last_start }
 	}
 
 	/// The answer for `planned`, computed where it holds up no other task.
@@ -150,6 +147,9 @@ impl Workshop {
 		spawner: &Spawner,
 	) -> (DurableTxId, Preparation) {
 		let record = planned.record;
+		if (self.deps.clock)() > self.last_start {
+			return (record, ask_again());
+		}
 		let (sender, answer) = oneshot::channel();
 		spawner.spawn_blocking(async move {
 			// The receiver is gone when the engine was dropped meanwhile.
@@ -179,16 +179,38 @@ impl Workshop {
 		let tx = &planned.tx;
 		match &planned.source {
 			BuildSource::Coin(secret) => {
-				Ok(Some(self.assembler.assemble_coin_spend(tx, secret).await?))
+				let assembler = self.open_assembler(None).await?;
+				Ok(Some(assembler.assemble_coin_spend(tx, secret).await?))
 			},
-			BuildSource::Load { funding, nonce, period } => {
-				let load = self.assembler.assemble_load(tx, funding.clone(), *nonce, *period);
-				Ok(load.await?)
+			BuildSource::Load { funding, nonce, deadline } => {
+				let assembler = self.open_assembler(*deadline).await?;
+				Ok(assembler.assemble_load(tx, funding.clone(), *nonce).await?)
 			},
 			BuildSource::Unload { ring, holder, token } => {
 				Ok(Some(self.build_unload(tx, *ring, holder.clone(), *token).await?))
 			},
 		}
+	}
+
+	/// An assembler whose transactions are valid from now on, and end before
+	/// `deadline` if there is one.
+	///
+	/// They are born at the finalized block, so a reorganisation cannot drop the
+	/// block that their validity window starts at. The proofs of an unload cover the
+	/// window, so it has to be chosen before them. Each build chooses its own right
+	/// before it, so that none loses time to the proofs of another.
+	async fn open_assembler(&self, deadline: Option<u64>) -> Result<Assembler, BuildError> {
+		let deps = &self.deps;
+		let heads = deps.people.heads().await?;
+		let mut window = self.params.validity_window(&heads);
+		if let Some(deadline) = deadline {
+			let block_time = self.params.config().block_time;
+			window = shorten_window_to_deadline(window, deadline, (deps.clock)(), block_time);
+		}
+		let mortality = Mortality::new(heads.finalized, u64::from(window))?;
+		let (service, genesis) = (&deps.extrinsics, deps.people_genesis);
+		let (keys, params) = (self.keys.clone(), self.params.clone());
+		Ok(Assembler::with_mortality(mortality, service, genesis, keys, params).await?)
 	}
 
 	/// The bytes of the unload `tx` of entries in `ring`, which `holder` pays for
@@ -203,18 +225,16 @@ impl Workshop {
 		let EntryRing { exponent, ring } = ring;
 		let ring = self.read_ring(exponent, ring).await?;
 		let origin = UnloadOrigin { ring, exponent, holder, token };
-		Ok(self.assembler.assemble_unload(tx, &origin).await?)
+		let assembler = self.open_assembler(None).await?;
+		Ok(assembler.assemble_unload(tx, &origin).await?)
 	}
 
-	/// The recycler ring `ring` of `exponent` at the best block.
-	async fn read_ring(
-		&self,
-		exponent: Exponent,
-		ring: u32,
-	) -> Result<RingSnapshot, MembersReadError> {
+	/// The recycler ring `ring` of `exponent` at the current best block.
+	async fn read_ring(&self, exponent: Exponent, ring: u32) -> Result<RingSnapshot, BuildError> {
 		let deps = &self.deps;
+		let best = deps.people.heads().await?.best.hash;
 		let collection = deps.recycler_collection(chain_exponent(exponent));
 		let people = deps.people_genesis;
-		deps.members.read_ring_snapshot(people, self.best, collection, ring).await
+		Ok(deps.members.read_ring_snapshot(people, best, collection, ring).await?)
 	}
 }

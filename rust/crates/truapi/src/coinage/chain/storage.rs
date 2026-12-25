@@ -16,7 +16,9 @@ use super::{
 	},
 };
 use crate::{
-	chain::{ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage},
+	chain::{
+		ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage, timestamp_now_entry,
+	},
 	chain_runtime::RuntimeFailure,
 };
 
@@ -80,6 +82,16 @@ impl CoinageStorage {
 impl CoinageChain for CoinageStorage {
 	async fn heads(&self) -> Result<Heads, StorageWatchError> {
 		Ok(self.heads.heads(self.genesis).await?)
+	}
+
+	async fn time_at(&self, at: H256) -> Result<u64, StorageWatchError> {
+		let milliseconds = self.read_value(at, timestamp_now_entry(), ()).await?;
+		let milliseconds = milliseconds.ok_or_else(|| {
+			let reason =
+				format!("Timestamp::Now is absent at {at:?}, expected the time of the block");
+			RuntimeFailure::host_failure("coinage_block_time", reason)
+		})?;
+		Ok(milliseconds / 1000)
 	}
 
 	async fn coins_at(

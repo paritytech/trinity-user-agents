@@ -124,6 +124,8 @@ pub struct FreeTokenLimits {
 pub trait CoinageChain: Send + Sync {
 	/// The chain's finalized and best heads.
 	async fn heads(&self) -> Result<Heads, StorageWatchError>;
+	/// The time of the block `at`, in Unix seconds.
+	async fn time_at(&self, at: H256) -> Result<u64, StorageWatchError>;
 	/// The coin at each account, with its lock.
 	async fn coins_at(
 		&self,

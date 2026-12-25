@@ -25,8 +25,7 @@ use crate::{
 /// The state that every transaction of a batch is decided and built in.
 ///
 /// The ledger is read before the heads, so the heads are never older than a
-/// final result the ledger holds. The clock is read before the heads too. So a
-/// read at them is taken after each deadline that has passed at `now`.
+/// final result the ledger holds.
 pub struct Round {
 	/// What the policy runs on.
 	pub deps: Arc<CoinageDeps>,
@@ -40,6 +39,11 @@ pub struct Round {
 	pub keys: AssetKeys,
 	/// The current time, in Unix seconds.
 	pub now: u64,
+	/// The time of the best block in Unix seconds, or `now` if that is earlier. A
+	/// deadline that has passed by then had passed when the block was built, so
+	/// what the block shows as absent did not come in time. Neither a node that is
+	/// behind nor a clock that is ahead can end a transaction too early.
+	pub proven_time: u64,
 }
 
 /// What a round reads from the store, in one state.
@@ -62,13 +66,14 @@ impl Round {
 		let stored = read_stored_state(deps).await.map_err(policy_error)?;
 		let now = (deps.clock)();
 		let heads = deps.people.heads().await.map_err(policy_error)?;
-		let is_node_behind = heads.best.number < u64::from(stored.highest_finalized);
-		if !stored.may_build || is_node_behind {
+		if !stored.may_build || is_node_behind(&heads, stored.highest_finalized) {
 			return Ok(None);
 		}
+		let block_time = deps.people.time_at(heads.best.hash).await.map_err(policy_error)?;
+		let proven_time = now.min(block_time);
 		let vrf = load_vrf().await.map_err(policy_error)?;
 		let (deps, keys) = (deps.clone(), AssetKeys::new(entropy, vrf));
-		Ok(Some(Self { deps, view: stored.view, heads, running, keys, now }))
+		Ok(Some(Self { deps, view: stored.view, heads, running, keys, now, proven_time }))
 	}
 
 	/// The parameters of the last runtime check that passed.
@@ -85,6 +90,18 @@ impl Round {
 		};
 		waiting_term(retry, facts, &self.view, clock)
 	}
+}
+
+/// Whether the best block of the node is below the highest finalized block that
+/// the layer has seen. The node still syncs then, and nothing it shows as absent
+/// is evidence.
+fn is_node_behind(heads: &Heads, highest_finalized: u32) -> bool {
+	let is_behind = heads.best.number < u64::from(highest_finalized);
+	if is_behind {
+		let best = heads.best.number;
+		tracing::warn!(best, highest_finalized, "the node is behind, so no coinage is built");
+	}
+	is_behind
 }
 
 async fn read_stored_state(deps: &CoinageDeps) -> Result<StoredState, DbError> {
