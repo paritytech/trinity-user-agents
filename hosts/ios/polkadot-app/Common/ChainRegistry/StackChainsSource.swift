@@ -5,7 +5,7 @@ import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    /// The stack's chains. While the core has no payment asset to give, the one in `installed` stays.
+    /// The stack's chains. A chain keeps the payment asset it has in `installed` until the core knows the new one.
     func chains(installed: [ChainModel]) throws -> [StackChain]
 }
 
@@ -51,8 +51,8 @@ enum StackChainsSourceError: Error {
 }
 
 private extension StackServices {
-    /// `chain` as the registry takes it, with the assets `facts` names. Without a payment asset the app opens with no
-    /// chats and no wallet, so the `installed` one stays while the core has none to give.
+    /// `chain` as the registry takes it, with the assets `facts` names. If `facts` has no payment asset, the one in
+    /// `installed` stays, because without one the app opens with no chats and no wallet.
     func remoteChain(
         _ chain: HostChain,
         describedBy facts: ChainFacts?,

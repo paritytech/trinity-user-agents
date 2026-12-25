@@ -227,10 +227,11 @@ which Remote Config conditions match on.
 chain by its role there. The nodes and the genesis hash also come from the
 stack. The core reads the native token and the payment asset from the chains.
 Until its first read, they come from `stacks/chain-facts/<name>.json`, which the
-build ships beside its copy of the stack. While neither gives a payment asset,
-such as right after the app moves to another stack, the app keeps the one it last
-saved under that chain's id. The address prefix always comes from the file, and
-is 42 when the file gives none.
+build ships beside its copy of the stack. If the core downloads a newer copy of
+the stack with a different payment asset, that file doesn't describe the new
+asset. The app then keeps the old one until the core has read the new one from
+the chain. The address prefix always comes from the file, and is 42 when the file
+gives none.
 
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
 `Relay`, the same in every environment. `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
