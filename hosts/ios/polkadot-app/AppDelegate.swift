@@ -34,6 +34,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         deviceReadingsMonitor.start()
         appLifecycleLogger.start()
 
+        // A build whose bundled stack does not open stops here, before root setup waits on the network.
+        _ = TrUAPIBundledStack.stack
+
         // Before anything opens a store, so the notification extension uses the same stack's.
         StackStorage.current.publishAsRunning()
 
@@ -42,9 +45,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         CoreDurableRecoveryTask.shared.register()
 
         UserNotificationService.shared.startGatheringNotifications()
-
-        // A build whose bundled stack does not open stops here, before root setup waits on the network.
-        _ = TrUAPIBundledStack.stack
 
         LegacyGameAlarmCleanup.run()
         LegacyOnrampStateCleanup.run()
