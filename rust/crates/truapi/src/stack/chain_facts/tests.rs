@@ -68,7 +68,7 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 		[before_any_read, facts(&services), facts(&fixtures::nightly("restarted"))],
 		[
 			HashMap::new(),
-			HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people),]),
+			HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)]),
 			HashMap::new(),
 		]
 	);
@@ -102,7 +102,7 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	};
 	assert_eq!(
 		facts.expect("the database reads"),
-		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people),])
+		HashMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)])
 	);
 }
 

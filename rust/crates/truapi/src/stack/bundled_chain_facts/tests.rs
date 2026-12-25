@@ -93,7 +93,7 @@ fn read(
 	services: &StackServices,
 	people: Option<Value>,
 	people_genesis: [u8; 32],
-) -> Result<BundledChainFacts, ChainFactsReadError> {
+) -> Result<BundledChainFacts, String> {
 	let mut asset_hub = Node::new(3, 5);
 	asset_hub.metadata = ASSET_HUB_METADATA_BYTES;
 	asset_hub.spec_properties = json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
@@ -127,7 +127,7 @@ fn read(
 		Arc::new(provider),
 		Spawner::for_test(),
 	);
-	block_on(read)
+	block_on(read).map_err(|error| error.to_string())
 }
 
 /// What the refresh job writes is what a build parses. The file names the
@@ -164,8 +164,7 @@ fn a_stack_without_a_payment_asset_gets_a_file_without_one() {
 #[test]
 fn a_chain_that_cannot_be_read_fails_the_read_by_name() {
 	let error = read(&fixtures::nightly("0xkey:first"), None, fixtures::PEOPLE)
-		.expect_err("People gives no properties")
-		.to_string();
+		.expect_err("People gives no properties");
 
 	assert!(
 		error.starts_with("the People chain cannot be read: "),
@@ -179,32 +178,10 @@ fn a_chain_that_cannot_be_read_fails_the_read_by_name() {
 #[test]
 fn a_node_of_another_chain_fails_the_read() {
 	let error = read(&fixtures::nightly("0xkey:first"), Some(json!({})), [0xa2; 32])
-		.expect_err("the People node is another chain's")
-		.to_string();
+		.expect_err("the People node is another chain's");
 
 	assert!(
 		error.starts_with("the People chain cannot be read: ") && error.contains("genesis hash"),
 		"the failure names the chain and why it is refused: {error}"
-	);
-}
-
-/// Whoever refreshes the file waits through every retry, so a payment asset
-/// that does not exist has to fail at once. A chain that answers with an error
-/// may answer properly the next time.
-#[test]
-fn a_missing_payment_asset_fails_for_good_and_a_chains_error_does_not() {
-	let stack = fixtures::nightly("0xkey:first");
-	let paying_in_no_asset = StackServices {
-		payment_asset: Some(PaymentAsset { id: 7, ..fixtures::nightly_pusd() }),
-		..stack.clone()
-	};
-
-	let is_permanent = |services, people| {
-		let read = read(services, people, fixtures::PEOPLE);
-		read.expect_err("the read fails").is_permanent()
-	};
-	assert_eq!(
-		[is_permanent(&paying_in_no_asset, Some(json!({}))), is_permanent(&stack, None)],
-		[true, false]
 	);
 }

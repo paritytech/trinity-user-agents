@@ -21,7 +21,7 @@ use trinity_stack::{
 };
 use truapi::{
 	Spawner,
-	platform::{BuildConfig, BundledChainFacts, ChainFactsReadError, StackServices},
+	platform::{BuildConfig, BundledChainFacts, StackServices},
 	time::{self, Backoff},
 };
 use truapi_provider::{ChainSource, EmbeddedChainProvider};
@@ -304,8 +304,7 @@ async fn write_chain_facts(path: &Path, out: &Path) -> Result<()> {
 /// their RPC nodes.
 ///
 /// Tries up to three times, each time over every chain's next node, since a public node can be
-/// down. It pauses in between, because a chain can have a single node, and stops at once when
-/// trying again cannot help.
+/// down or behind. It pauses in between, because a chain can have a single node.
 async fn read_chain_facts(stack_id: &str, services: &StackServices) -> Result<BundledChainFacts> {
 	const ATTEMPTS: usize = 3;
 
@@ -315,12 +314,10 @@ async fn read_chain_facts(stack_id: &str, services: &StackServices) -> Result<Bu
 		|| {
 			let read = read_chain_facts_over(stack_id, services, attempts);
 			attempts += 1;
-			let can_try_again = attempts < ATTEMPTS;
+			let is_last = attempts == ATTEMPTS;
 			async move {
 				match read.await {
-					Err(error) if can_try_again && !is_permanent(&error) => {
-						ControlFlow::Continue(error)
-					},
+					Err(error) if !is_last => ControlFlow::Continue(error),
 					read => ControlFlow::Break(read),
 				}
 			}
@@ -334,31 +331,28 @@ async fn read_chain_facts(stack_id: &str, services: &StackServices) -> Result<Bu
 	.await
 }
 
-/// Whether `error` is an answer of the chains that reading them again cannot change.
-fn is_permanent(error: &anyhow::Error) -> bool {
-	error.downcast_ref().is_some_and(ChainFactsReadError::is_permanent)
-}
-
-/// Reads the chain facts once, over the RPC node at `node` of each chain's list, which starts
-/// again after its last node.
+/// Reads the chain facts once, over the RPC node at `node_index` of each chain's list, which
+/// starts again after its last node.
 async fn read_chain_facts_over(
 	stack_id: &str,
 	services: &StackServices,
-	node: usize,
+	node_index: usize,
 ) -> Result<BundledChainFacts> {
 	const TIMEOUT: Duration = Duration::from_secs(60);
 
 	let mut provider = EmbeddedChainProvider::builder();
 	for chain in &services.chains {
-		let node = chain.rpc.iter().cycle().nth(node);
+		let node = chain.rpc.iter().cycle().nth(node_index);
 		let node = node.with_context(|| format!("the {} chain has no RPC node", chain.role))?;
 		provider = provider.chain(chain.genesis_hash, ChainSource::rpc_node(node.parse()?));
 	}
 	let spawner = Spawner::new(Handle::current());
 	let provider = Arc::new(provider.build());
 	let read = BundledChainFacts::read(stack_id.to_owned(), services, provider, spawner);
-	let read = tokio::time::timeout(TIMEOUT, read).await;
-	Ok(read.map_err(|_| anyhow!("the chains did not answer within {} s", TIMEOUT.as_secs()))??)
+	match tokio::time::timeout(TIMEOUT, read).await {
+		Ok(facts) => Ok(facts?),
+		Err(_) => bail!("the chains did not answer within {} s", TIMEOUT.as_secs()),
+	}
 }
 
 /// Prints the descriptor in `bytes`, read under `pointer` from `stack`, with whether it is

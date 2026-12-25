@@ -85,19 +85,6 @@ pub enum ChainFactsReadError {
 	PaymentAsset(#[from] Box<PaymentAssetReadError>),
 }
 
-impl ChainFactsReadError {
-	/// Whether reading again cannot help.
-	///
-	/// A chain that cannot be read never fails for good, not even with another
-	/// genesis hash, since the next read may reach another node.
-	pub fn is_permanent(&self) -> bool {
-		match self {
-			Self::Chain { .. } => false,
-			Self::PaymentAsset(error) => error.is_permanent(),
-		}
-	}
-}
-
 impl BundledChainFacts {
 	/// The facts in `file`, as [`Self::to_file`] writes them.
 	///
@@ -116,11 +103,9 @@ impl BundledChainFacts {
 	/// Reads the facts of every chain of `services`, those of the stack
 	/// `stack_id`, and of its payment asset, over `provider`.
 	///
-	/// Fails if a chain or the payment asset cannot be read. Does not try
-	/// again, but a caller can, unless the error
-	/// [is permanent](ChainFactsReadError::is_permanent). Leaves out a token the
-	/// chain's spec does not name and an address prefix its runtime does not
-	/// declare.
+	/// Fails if a chain or the payment asset cannot be read, without trying
+	/// again. Leaves out a token the chain's spec does not name and an address
+	/// prefix its runtime does not declare.
 	pub async fn read(
 		stack_id: String,
 		services: &StackServices,
