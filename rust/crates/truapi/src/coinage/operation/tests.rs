@@ -51,16 +51,28 @@ fn cancellation_is_refused_for_an_export_and_the_layers_own_operations() {
 	assert_eq!(cancel_on(&db, OpKey::own([3; 32])), Err(OperationError::NotCancellable));
 }
 
+/// The deadline of a repeated top-up lies later. As an argument it would make the
+/// repeated call a different top-up.
+#[test]
+fn a_top_up_stores_its_deadline_apart_from_its_arguments() {
+	let db = open_memory_core_db();
+	begin_on(&db, key(1), OpKind::TopUp, b"args").unwrap();
+	assert_eq!(stored(&db, &key(1)).deadline, None);
+	block_on(db.write(|tx| record_deadline(tx, &key(1), 500))).unwrap();
+	assert_eq!(stored(&db, &key(1)).deadline, Some(500));
+	assert_eq!(stored(&db, &key(1)).arguments, b"args");
+}
+
 #[test]
 fn an_offload_stores_its_wait_and_its_end() {
 	let db = open_memory_core_db();
 	begin_on(&db, key(1), OpKind::Offload, b"").unwrap();
-	block_on(db.write(|tx| record_offload_wait(tx, &key(1), OffloadWait::Until(500)))).unwrap();
-	assert_eq!(stored(&db, &key(1)).offload_wait, Some(OffloadWait::Until(500)));
-	block_on(db.write(|tx| record_offload_wait(tx, &key(1), OffloadWait::NextRun))).unwrap();
-	assert_eq!(stored(&db, &key(1)).offload_wait, Some(OffloadWait::NextRun));
-	block_on(db.write(|tx| clear_offload_wait(tx, &key(1)))).unwrap();
-	assert_eq!(stored(&db, &key(1)).offload_wait, None);
+	block_on(db.write(|tx| record_step_wait(tx, &key(1), StepWait::Until(500)))).unwrap();
+	assert_eq!(stored(&db, &key(1)).step_wait, Some(StepWait::Until(500)));
+	block_on(db.write(|tx| record_step_wait(tx, &key(1), StepWait::NextRun))).unwrap();
+	assert_eq!(stored(&db, &key(1)).step_wait, Some(StepWait::NextRun));
+	block_on(db.write(|tx| clear_step_wait(tx, &key(1)))).unwrap();
+	assert_eq!(stored(&db, &key(1)).step_wait, None);
 	block_on(db.write(|tx| record_end(tx, &key(1), OperationEnd::Done))).unwrap();
 	assert_eq!(stored(&db, &key(1)).end, Some(OperationEnd::Done));
 }

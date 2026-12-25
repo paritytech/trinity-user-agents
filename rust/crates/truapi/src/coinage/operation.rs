@@ -1,7 +1,7 @@
 //! B4 · Operation model: each operation's identity and kind, the arguments
 //! it was started with, a requested cancellation, an export's coins and
-//! release, an offload's stored wait, and the stored end of an operation
-//! that has no transactions to read it from.
+//! release, the wait and the deadline of an operation that runs in steps, and
+//! the stored end of an operation that its transactions do not tell.
 //!
 //! Everything else about an operation is read from its transactions'
 //! records. An operation is a group of the durability layer's records,
@@ -96,22 +96,24 @@ pub enum OpKind {
 	Recycle,
 }
 
-/// How an offload or a reconstruction ended, which its records alone do not
-/// say.
+/// How an offload, a top-up or a reconstruction ended, which its records alone do
+/// not say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum OperationEnd {
-	/// An offload's plan reached the amount, or a reconstruction's scan
+	/// An offload or a top-up reached its amount, or a reconstruction's scan
 	/// finished.
 	Done,
-	/// Nothing could cover the rest of an offload.
+	/// An offload or a top-up ended short of its amount. What it moved until then
+	/// is in its records.
 	Failed,
-	/// An offload's cancellation was requested and its records are stable.
+	/// The cancellation of an offload or a top-up was requested, and its records
+	/// are stable.
 	Cancelled,
 }
 
-/// What a waiting offload waits for before its next plan runs.
+/// What an operation that runs in steps waits for before its next step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum OffloadWait {
+pub enum StepWait {
 	/// This time, in Unix seconds.
 	Until(u64),
 	/// The next `run_due`.
@@ -154,9 +156,13 @@ pub struct OperationRecord {
 	pub cancel_requested: bool,
 	/// For an export, whether it was released.
 	pub released: bool,
-	/// For a waiting offload, what it waits for.
-	pub offload_wait: Option<OffloadWait>,
-	/// For an offload or a reconstruction, its stored end.
+	/// For an offload or a top-up between two steps, what it waits for.
+	pub step_wait: Option<StepWait>,
+	/// For a top-up, the time after which it starts no further step, in Unix
+	/// seconds. It is no argument, so a repeated call joins the top-up although
+	/// it would end later.
+	pub deadline: Option<u64>,
+	/// For an offload, a top-up or a reconstruction, its stored end.
 	pub end: Option<OperationEnd>,
 	/// For an export, the coins it hands to its payee, with their
 	/// denominations, so a joined export returns the same coins.
@@ -248,22 +254,36 @@ pub fn record_release(tx: &Transaction<'_>, export: &OpKey) -> Result<(), DbErro
 	update(tx, export, "released = 1", None)
 }
 
-/// Stores the wait F3's plan decided.
-pub fn record_offload_wait(
-	tx: &Transaction<'_>,
-	offload: &OpKey,
-	wait: OffloadWait,
-) -> Result<(), DbError> {
-	update(tx, offload, "offload_wait = :value", Some(wait.encode()))
+/// Stores what the operation waits for before its next step.
+pub fn record_step_wait(tx: &Transaction<'_>, key: &OpKey, wait: StepWait) -> Result<(), DbError> {
+	update(tx, key, "step_wait = :value", Some(wait.encode()))
 }
 
-/// Clears an offload's stored wait, when its next plan runs.
-pub fn clear_offload_wait(tx: &Transaction<'_>, offload: &OpKey) -> Result<(), DbError> {
-	update(tx, offload, "offload_wait = NULL", None)
+/// Clears the operation's stored wait, when its next step runs.
+pub fn clear_step_wait(tx: &Transaction<'_>, key: &OpKey) -> Result<(), DbError> {
+	update(tx, key, "step_wait = NULL", None)
 }
 
-/// Stores an offload's or a reconstruction's end. An offload's plan never
-/// runs after it.
+/// Stores the time, in Unix seconds, after which a top-up starts no further step.
+pub fn record_deadline(tx: &Transaction<'_>, top_up: &OpKey, deadline: u64) -> Result<(), DbError> {
+	tx.execute(
+		r#"
+			UPDATE coinage_operation
+			SET deadline = :deadline
+			WHERE scope = :scope
+				AND id = :id
+		"#,
+		named_params! {
+			":scope": top_up.scope,
+			":id": top_up.id.as_slice(),
+			":deadline": deadline as i64,
+		},
+	)?;
+	Ok(())
+}
+
+/// Stores the end of an offload, a top-up or a reconstruction. No step of it runs
+/// after it.
 pub fn record_end(tx: &Transaction<'_>, key: &OpKey, end: OperationEnd) -> Result<(), DbError> {
 	update(tx, key, "ended = :value", Some(end.encode()))
 }
@@ -283,7 +303,8 @@ pub fn all(conn: &Connection) -> Result<Vec<OperationRecord>, DbError> {
 }
 
 const SELECT_OPERATIONS: &str = r#"
-	SELECT scope, id, kind, arguments, cancel_requested, released, offload_wait, ended, exported
+	SELECT scope, id, kind, arguments, cancel_requested, released, step_wait, deadline, ended,
+		exported
 	FROM coinage_operation
 "#;
 
@@ -341,9 +362,10 @@ fn operation_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord
 		arguments: row.get(3)?,
 		cancel_requested: row.get(4)?,
 		released: row.get(5)?,
-		offload_wait: decode_optional(row, 6)?,
-		end: decode_optional(row, 7)?,
-		exported: decode_optional(row, 8)?.unwrap_or_default(),
+		step_wait: decode_optional(row, 6)?,
+		deadline: row.get::<_, Option<i64>>(7)?.map(|at| at as u64),
+		end: decode_optional(row, 8)?,
+		exported: decode_optional(row, 9)?.unwrap_or_default(),
 	})
 }
 

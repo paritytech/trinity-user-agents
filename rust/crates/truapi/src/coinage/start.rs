@@ -10,6 +10,7 @@ mod prepare;
 mod refusal;
 mod spend_selection;
 
+pub use prepare::check_load_amount;
 pub use refusal::StartError;
 
 use std::sync::{Arc, Mutex};

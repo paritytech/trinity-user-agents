@@ -86,7 +86,9 @@ fn plan_request(
 	now: u64,
 	params: &ChainParams,
 ) -> Result<(PlanInput, Plan), StartError> {
-	check_load_amount(request)?;
+	if let Request::Given(PlanInput::Load { amount, .. }) = request {
+		check_load_amount(*amount)?;
+	}
 	let input = choose_input(request, view, now, params)?;
 	let plan = plan(&input, view, params);
 	if plan.is_empty() {
@@ -98,14 +100,13 @@ fn plan_request(
 	Ok((input, plan))
 }
 
-/// Refuses a top-up above [`LARGEST_LOAD`], before it is divided into entries.
-fn check_load_amount(request: &Request) -> Result<(), StartError> {
-	match request {
-		Request::Given(PlanInput::Load { amount, .. }) if *amount > LARGEST_LOAD => {
-			Err(StartError::AmountTooLarge { amount: *amount, largest: LARGEST_LOAD })
-		},
-		Request::Given(_) | Request::Select(_) => Ok(()),
+/// Refuses a top-up of `amount` cents above [`LARGEST_LOAD`], before it is divided
+/// into entries.
+pub fn check_load_amount(amount: u64) -> Result<(), StartError> {
+	if amount > LARGEST_LOAD {
+		return Err(StartError::AmountTooLarge { amount, largest: LARGEST_LOAD });
 	}
+	Ok(())
 }
 
 /// What `request` asks to do. For [`Request::Select`] B3 chooses the inputs.
