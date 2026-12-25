@@ -26,6 +26,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.productRoomId
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_api.model.toChatId
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenders
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageRenderer
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
@@ -73,6 +74,7 @@ class ProductChatExtension(
     imageResolver: ProductImageResolver,
     resolveProduct: ResolveProductUseCase,
     private val roomFooterStorage: ProductRoomFooterStorage,
+    messageRenders: ProductMessageRenders,
     val origin: ProductChatExtensionOrigin = ProductChatExtensionOrigin.InstalledByUser,
 ) : ExternalExtension() {
     override val id = product.id.toChatExtensionId()
@@ -82,7 +84,7 @@ class ProductChatExtension(
     override val defaultRoomMetadata: DefaultRoomMetadata = DefaultRoomMetadata(product.name, icon = product.id.productIconUri())
 
     private val runningWorker = DeferredProductWorker()
-    private val messageRenderer = ProductsMessageRenderer(appContext, product, runningWorker, imageResolver, resolveProduct)
+    private val messageRenderer = ProductsMessageRenderer(appContext, product, runningWorker, messageRenders, imageResolver, resolveProduct)
 
     private class Disposed : Exception("the product's chat extension was disposed")
 

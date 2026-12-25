@@ -1,6 +1,7 @@
 //! [`PersonhoodCollection`]: the personhood ring collections on the People
 //! chain.
 
+use parity_scale_codec::{Decode, Encode};
 use subxt::ext::scale_encode::EncodeAsType;
 
 use crate::runtime::membership::RingCollectionId;
@@ -8,7 +9,12 @@ use crate::runtime::membership::RingCollectionId;
 /// A personhood ring collection in the People chain's `Members` pallet. It
 /// encodes by variant name, which is how the runtime's `MembershipCollection`
 /// and `PgasCollection` name it in extensions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display, EncodeAsType)]
+///
+/// The core database stores its SCALE encoding, which is the variant's index,
+/// so the order of the variants must not change.
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display, Encode, Decode, EncodeAsType,
+)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 pub enum PersonhoodCollection {
 	/// Full personhood, established by proof-of-personhood registration.

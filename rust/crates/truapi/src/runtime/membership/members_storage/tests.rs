@@ -4,10 +4,11 @@ use super::*;
 use crate::{
 	chain::{Node, serve},
 	runtime::membership::{
-		RingExponent,
+		MemberInclusion, RingExponent, RingState,
 		testing::{
-			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, distinct_keys,
-			included_member, onboarding_member, ring, ring_header, ring_page, suspended_member,
+			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, RingPosition,
+			distinct_keys, full_ring_without_root, included_member, member_at_position,
+			onboarding_member, ring, ring_header, ring_page, suspended_member,
 		},
 	},
 };
@@ -99,6 +100,69 @@ fn only_an_included_key_has_a_ring_index() {
 		.into();
 
 	assert_eq!(indices, vec![Some(RING_INDEX), None, None, None]);
+}
+
+const FULL_RING_INDEX: u32 = 4;
+const FULL_RING_SINCE: u64 = 1_800_000_000;
+
+/// A ring that still takes members, of which the root includes 290.
+const OPEN_RING: RingState = RingState {
+	ring_index: RING_INDEX,
+	revision: RING_REVISION,
+	members: 300,
+	included: 290,
+	immutable_since: None,
+};
+
+/// A full ring whose root is not built yet, so nothing can be proved in it.
+const FULL_RING: RingState = RingState {
+	ring_index: FULL_RING_INDEX,
+	revision: 0,
+	members: 767,
+	included: 0,
+	immutable_since: Some(FULL_RING_SINCE),
+};
+
+/// [`OPEN_RING`] and [`FULL_RING`], with `open` on the second page of the first
+/// and `full` on the first page of the second.
+fn store_one_member_in_each_ring(
+	chain: &MembersChain,
+	open: RingVrfPublicKey,
+	full: RingVrfPublicKey,
+) {
+	let open_position = RingPosition { ring_index: RING_INDEX, page: 1, position: 2 };
+	let full_position = RingPosition { ring_index: FULL_RING_INDEX, page: 0, position: 9 };
+	let mut entries = ring_header(RING_INDEX, 300, 290);
+	entries.extend([
+		full_ring_without_root(FULL_RING_INDEX, 767, FULL_RING_SINCE),
+		member_at_position(COLLECTION, open, open_position),
+		member_at_position(COLLECTION, full, full_position),
+	]);
+	chain.store(BEST_BLOCK, entries);
+}
+
+/// An entry is judged by where its key stands, so each key must come back with
+/// its own page and position and with the counts of its own ring.
+#[test]
+fn each_key_reads_as_its_own_position_in_the_order_asked() {
+	let chain = MembersChain::empty();
+	let [open, full, onboarding, suspended, absent] = distinct_keys(5).try_into().unwrap();
+	store_one_member_in_each_ring(&chain, open, full);
+	chain.store(BEST_BLOCK, vec![onboarding_member(onboarding), suspended_member(suspended)]);
+	let keys = [full, absent, open, suspended, onboarding];
+	let at = chain.block_hash(BEST_BLOCK);
+
+	let storage = chain.storage();
+	let inclusions = block_on(storage.member_inclusions(GENESIS, at, COLLECTION, &keys)).unwrap();
+
+	let expected = vec![
+		Some(MemberInclusion::Included { page: 0, position: 9, ring: FULL_RING }),
+		None,
+		Some(MemberInclusion::Included { page: 1, position: 2, ring: OPEN_RING }),
+		Some(MemberInclusion::Suspended),
+		Some(MemberInclusion::Onboarding),
+	];
+	assert_eq!(inclusions, expected);
 }
 
 /// A product names the members pallet by its index, which comes from the

@@ -12,8 +12,14 @@ use super::{
 use crate::{
 	chain::StorageWatchError,
 	durable::{DurableTxId, RegistrationError, TransactionDependency},
-	pgas_claims::{PgasClaimError, PgasClaims},
+	pgas_claims::{PgasClaimError, PgasClaimRetryTimeout, PgasClaims},
+	unix_time::current_unix_secs,
 };
+
+/// How long after registration an attempt of a move's claim may still be built,
+/// in seconds. No wait for a session, no transient failure and no rebuild
+/// outlasts it.
+const CLAIM_DEADLINE_SECS: u64 = 10 * 60;
 
 /// How each source of one registration pays for its move.
 pub struct MovePayments {
@@ -118,7 +124,8 @@ async fn new_or_active_claim(
 	claims: &PgasClaims,
 	source: ItemKey,
 ) -> Result<DurableTxId, PaidMoveError> {
-	match claims.claim(source.into()).await {
+	let timeout = PgasClaimRetryTimeout::Until(current_unix_secs() + CLAIM_DEADLINE_SECS);
+	match claims.claim(source.into(), timeout).await {
 		Ok(claim) | Err(RegistrationError::Hook(PgasClaimError::AlreadyClaiming(claim))) => {
 			Ok(claim)
 		},

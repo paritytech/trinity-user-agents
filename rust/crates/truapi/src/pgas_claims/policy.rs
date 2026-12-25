@@ -14,7 +14,7 @@ use self::recent_slots::RecentSlots;
 use super::{
 	builder::{ClaimBuildError, PgasClaimBuilder},
 	claim_extrinsic::{BuiltClaim, ClaimSlot},
-	params::ClaimParams,
+	params::{ClaimParams, PgasClaimRetryTimeout},
 };
 use crate::{
 	durable::{
@@ -24,8 +24,8 @@ use crate::{
 	unix_time::current_unix_secs,
 };
 
-/// Attempts after which a claim is given up, so a refusal that repeats
-/// cannot loop forever.
+/// Attempts after which a claim with a deadline is given up, so a refusal that
+/// repeats cannot loop forever.
 const MAX_ATTEMPTS: u32 = 5;
 
 /// Builds PGAS claims: one fee-less `Pgas.claim_pgas` per claim, rebuilt with
@@ -40,6 +40,18 @@ struct PlannedClaim {
 	id: DurableTxId,
 	attempts: u32,
 	params: ClaimParams,
+}
+
+impl PlannedClaim {
+	/// Whether no further attempt of the claim is built at unix time `now`.
+	fn has_timed_out(&self, now: u64) -> bool {
+		match self.params.retry_timeout {
+			PgasClaimRetryTimeout::Until(deadline) => {
+				self.attempts >= MAX_ATTEMPTS || now >= deadline
+			},
+			PgasClaimRetryTimeout::Indefinite => false,
+		}
+	}
 }
 
 /// What one claim of a batch came to.
@@ -77,7 +89,7 @@ impl PgasClaimPolicy {
 		excluded: &BTreeSet<ClaimSlot>,
 		now: u64,
 	) -> PreparedClaim {
-		if claim.attempts >= MAX_ATTEMPTS || now >= claim.params.give_up_after {
+		if claim.has_timed_out(now) {
 			return PreparedClaim::GiveUp;
 		}
 		match self.builder.build_claim(claim.params.target, excluded).await {
@@ -97,9 +109,18 @@ impl PgasClaimPolicy {
 #[async_trait::async_trait]
 impl SubmissionPolicy for PgasClaimPolicy {
 	/// A refused or expired attempt is built again in a fresh slot. A failed
-	/// dispatch is final: the pallet refused the claim itself.
-	fn can_retry(&self, _: &DurableTxEntry, _: &PolicyParams, failure: VerdictFailureKind) -> bool {
-		matches!(failure, VerdictFailureKind::Rejected | VerdictFailureKind::Expired)
+	/// dispatch ends a claim with a deadline, because the pallet refused the
+	/// claim itself. A claim without one is built again after that too.
+	fn can_retry(
+		&self,
+		_: &DurableTxEntry,
+		params: &PolicyParams,
+		failure: VerdictFailureKind,
+	) -> bool {
+		match failure {
+			VerdictFailureKind::Rejected | VerdictFailureKind::Expired => true,
+			VerdictFailureKind::DispatchFailed => is_indefinite(params),
+		}
 	}
 
 	/// Builds the claims one after another, so each one's slot is consumed
@@ -126,14 +147,25 @@ impl SubmissionPolicy for PgasClaimPolicy {
 	}
 }
 
-/// What `claim` comes to when it could not be built for `error`: a lost
-/// session or a transient failure is retried, which ends at the claim's
-/// deadline, and anything else gives up at once.
+/// Whether the claim stored with `params` is tried without a limit.
+fn is_indefinite(params: &PolicyParams) -> bool {
+	ClaimParams::try_from(params)
+		.is_ok_and(|params| params.retry_timeout == PgasClaimRetryTimeout::Indefinite)
+}
+
+/// What `claim` comes to when it could not be built for `error`. A lost session
+/// or a transient failure is retried, which ends at the claim's deadline. A
+/// person who cannot claim today ends a claim with a deadline at once, and a
+/// claim without one waits.
 fn unbuilt_claim(claim: &PlannedClaim, error: &ClaimBuildError) -> PreparedClaim {
 	tracing::warn!(id = claim.id.0, %error, "PGAS claim not built");
-	match error {
-		ClaimBuildError::NoSession | ClaimBuildError::Transient(_) => PreparedClaim::Retry,
-		ClaimBuildError::NoPersonhood | ClaimBuildError::NoFreeSlot { .. } => PreparedClaim::GiveUp,
+	match (error, claim.params.retry_timeout) {
+		(ClaimBuildError::NoSession | ClaimBuildError::Transient(_), _) |
+		(_, PgasClaimRetryTimeout::Indefinite) => PreparedClaim::Retry,
+		(
+			ClaimBuildError::NoPersonhood | ClaimBuildError::NoFreeSlot { .. },
+			PgasClaimRetryTimeout::Until(_),
+		) => PreparedClaim::GiveUp,
 	}
 }
 

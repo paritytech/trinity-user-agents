@@ -1,28 +1,32 @@
 //! A2 · Namespace: the derivation paths of coin and entry keys, and the keys
-//! computed from them, including the key the installation registry's records
-//! are sealed under ([`RegistryKey`]).
+//! computed from them.
 //!
 //! ```text
 //! coins      //coinage //<purse> //<installation> /<item>             sr25519; the item junction is soft
 //! entries    //coinage-ring-vrf //<purse> //<installation> //<item>   bandersnatch; every junction is hard
-//! registry   //datastore                                              sr25519
 //! ```
 //!
 //! Chain codes are built from the junction values as the design defines them,
 //! never by parsing a path string: `sp-core`'s parser would read the
 //! installation's hex as text and derive different keys.
 
-use chacha20poly1305::{
-	ChaCha20Poly1305, Nonce,
-	aead::{Aead, KeyInit},
-};
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Decode, Encode, Error as CodecError, Input};
 use schnorrkel::{
-	ExpansionMode, Keypair,
+	ExpansionMode, Keypair, SecretKey,
 	derive::{ChainCode, Derivation},
 };
 
-use crate::{host_internal::sso_messages::RingVrfError, installation::InstallationId, runtime::Vrf};
+use zeroize::Zeroizing;
+
+use crate::{
+	host_internal::sso_messages::RingVrfError,
+	host_logic::{
+		keyed_hash::blake2b_256_keyed, product_account::normalize_chain_code,
+		root_entropy::RootEntropy,
+	},
+	installation::InstallationId,
+	runtime::Vrf,
+};
 
 /// One isolated balance. The main purse is [`PurseId::MAIN`]; other purses
 /// count up from zero, so none can equal it.
@@ -44,32 +48,93 @@ impl PurseId {
 }
 
 /// The sr25519 secret controlling one coin account: the secret scalar, then
-/// the nonce, 32 bytes each, in schnorrkel's canonical layout.
-///
-/// Its `Debug` output never shows the secret.
-#[derive(Clone, PartialEq, Eq, Encode, Decode)]
-pub struct CoinSecret(pub [u8; 64]);
+/// the nonce, 32 bytes each, in schnorrkel's canonical layout. Wiped from
+/// memory when dropped.
+#[derive(Clone, PartialEq, Eq, derive_more::Debug)]
+#[debug("CoinSecret(..)")]
+pub struct CoinSecret(Zeroizing<[u8; 64]>);
 
-uniffi::custom_type!(CoinSecret, Vec<u8>, {
-	lower: |secret| secret.0.to_vec(),
-	try_lift: |bytes| Ok(CoinSecret(bytes.as_slice().try_into()?)),
-});
-
-impl core::fmt::Debug for CoinSecret {
-	fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-		formatter.write_str("CoinSecret(..)")
+impl CoinSecret {
+	/// The scalar, then the nonce.
+	pub fn as_bytes(&self) -> &[u8; 64] {
+		&self.0
 	}
 }
 
-/// The seed of an entry's Bandersnatch secret.
-///
-/// Its `Debug` output never shows the seed.
-#[derive(Clone, PartialEq, Eq)]
-pub struct EntrySeed(pub [u8; 32]);
+impl From<[u8; 64]> for CoinSecret {
+	fn from(secret: [u8; 64]) -> Self {
+		Self(Zeroizing::new(secret))
+	}
+}
 
-impl core::fmt::Debug for EntrySeed {
-	fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-		formatter.write_str("EntrySeed(..)")
+impl Encode for CoinSecret {
+	fn size_hint(&self) -> usize {
+		self.as_bytes().size_hint()
+	}
+
+	fn using_encoded<Returned, Use: FnOnce(&[u8]) -> Returned>(
+		&self,
+		use_encoded: Use,
+	) -> Returned {
+		self.as_bytes().using_encoded(use_encoded)
+	}
+}
+
+impl Decode for CoinSecret {
+	fn decode<Source: Input>(input: &mut Source) -> Result<Self, CodecError> {
+		<[u8; 64]>::decode(input).map(Self::from)
+	}
+}
+
+uniffi::custom_type!(CoinSecret, Vec<u8>, {
+	lower: |secret| secret.as_bytes().to_vec(),
+	try_lift: |bytes| Ok(CoinSecret::from(<[u8; 64]>::try_from(bytes.as_slice())?)),
+});
+
+/// The bytes are not a canonical sr25519 secret key.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[display("the coin secret is not a canonical sr25519 key")]
+pub struct InvalidCoinSecret;
+
+/// A coin that a peer handed over, with its secret and the account that the
+/// secret controls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerCoin {
+	account: [u8; 32],
+	secret: CoinSecret,
+}
+
+impl PeerCoin {
+	/// The account that holds the coin.
+	pub fn account(&self) -> [u8; 32] {
+		self.account
+	}
+
+	/// The secret that controls the account.
+	pub fn secret(&self) -> &CoinSecret {
+		&self.secret
+	}
+}
+
+impl TryFrom<CoinSecret> for PeerCoin {
+	type Error = InvalidCoinSecret;
+
+	fn try_from(secret: CoinSecret) -> Result<Self, InvalidCoinSecret> {
+		let key = SecretKey::from_bytes(secret.as_bytes()).map_err(|_| InvalidCoinSecret)?;
+		Ok(Self { account: key.to_public().to_bytes(), secret })
+	}
+}
+
+/// The seed of an entry's Bandersnatch secret. Wiped from memory when dropped.
+#[derive(Clone, PartialEq, Eq, derive_more::Debug)]
+#[debug("EntrySeed(..)")]
+pub struct EntrySeed(Zeroizing<[u8; 32]>);
+
+impl EntrySeed {
+	/// The seed's bytes, which the ring-VRF operations take.
+	pub fn as_bytes(&self) -> &[u8; 32] {
+		&self.0
 	}
 }
 
@@ -89,20 +154,16 @@ impl Junction<'_> {
 	/// The junction's 32-byte chain code: a name or a number SCALE-encoded
 	/// and padded with zeros, an installation's own bytes.
 	fn chain_code(&self) -> [u8; 32] {
-		let encoded = match self {
-			Self::Name(name) => name.encode(),
-			Self::Number(number) => number.encode(),
-			Self::Installation(installation) => return installation.0,
-		};
-		let mut code = [0u8; 32];
-		code[..encoded.len()].copy_from_slice(&encoded);
-		code
+		match self {
+			Self::Name(name) => normalize_chain_code(name.encode()),
+			Self::Number(number) => normalize_chain_code(number.encode()),
+			Self::Installation(installation) => installation.0,
+		}
 	}
 }
 
 const COINS: &str = "coinage";
 const ENTRIES: &str = "coinage-ring-vrf";
-const DATASTORE: &str = "datastore";
 
 /// The secret and the account of the coin at `item` of `purse` under
 /// `installation`.
@@ -115,93 +176,38 @@ pub fn coin_key(
 	installation: InstallationId,
 	item: u32,
 ) -> Result<(CoinSecret, [u8; 32]), InvalidEntropy> {
-	let parent = hard_path(
-		root(entropy)?,
-		&[
-			Junction::Name(COINS),
-			Junction::Number(u64::from(purse.0)),
-			Junction::Installation(installation),
-		],
-	);
+	let junctions = [
+		Junction::Name(COINS),
+		Junction::Number(u64::from(purse.0)),
+		Junction::Installation(installation),
+	];
+	let root = RootEntropy::new(entropy).derive_root_keypair().map_err(|_| InvalidEntropy)?;
+	let parent = derive_hard_path(root, &junctions);
 	let code = ChainCode(Junction::Number(u64::from(item)).chain_code());
 	let (coin, _) = parent.derived_key_simple(code, []);
-	Ok((CoinSecret(coin.secret.to_bytes()), coin.public.to_bytes()))
-}
-
-/// The key of the `//datastore` account, which pays for the installation
-/// registry's appends: its secret, in the layout of [`CoinSecret`], and its
-/// account.
-pub fn datastore_key(entropy: &[u8]) -> Result<(CoinSecret, [u8; 32]), InvalidEntropy> {
-	let keypair = hard_path(root(entropy)?, &[Junction::Name(DATASTORE)]);
-	Ok((CoinSecret(keypair.secret.to_bytes()), keypair.public.to_bytes()))
-}
-
-/// The key the installation registry's records are sealed under, shared
-/// with the shipped wallets so each opens the records the others wrote.
-pub struct RegistryKey([u8; 32]);
-
-impl RegistryKey {
-	/// The key of the seed whose `//datastore` secret is `datastore`:
-	/// `BLAKE2b-256("encryption", key = secret)`, over the secret as
-	/// [`CoinSecret`] holds it. The ed25519 form, whose scalar is multiplied
-	/// by 8, gives another key.
-	pub fn of(datastore: &CoinSecret) -> Self {
-		Self(keyed_hash(&datastore.0, b"encryption"))
-	}
-
-	/// `installation` sealed for the registry: `nonce(12) ‖ ciphertext(32) ‖
-	/// tag(16)`, with the nonce a keyed hash of the identifier, so sealing one
-	/// identifier twice gives the same bytes.
-	pub fn seal(&self, installation: InstallationId) -> [u8; 60] {
-		let nonce_key = keyed_hash(&self.0, b"nonce-key");
-		let nonce_hash = keyed_hash(&nonce_key, &[b"nonce".as_slice(), &installation.0].concat());
-		let nonce = Nonce::from_slice(&nonce_hash[..12]);
-		let cipher = ChaCha20Poly1305::new((&self.0).into());
-		let ciphertext = cipher.encrypt(nonce, installation.0.as_slice()).expect("a 32-byte message encrypts");
-		let mut sealed = [0u8; 60];
-		sealed[..12].copy_from_slice(nonce);
-		sealed[12..].copy_from_slice(&ciphertext);
-		sealed
-	}
-
-	/// The identifier in `record`, whatever its nonce; none when it does not
-	/// open under this key or is malformed.
-	pub fn open(&self, record: &[u8]) -> Option<InstallationId> {
-		if record.len() != 60 {
-			return None;
-		}
-		let cipher = ChaCha20Poly1305::new((&self.0).into());
-		let plaintext = cipher.decrypt(Nonce::from_slice(&record[..12]), &record[12..]).ok()?;
-		Some(InstallationId(plaintext.try_into().ok()?))
-	}
-}
-
-/// `BLAKE2b-256(message, key = key)`.
-fn keyed_hash(key: &[u8], message: &[u8]) -> [u8; 32] {
-	let hash = blake2b_simd::Params::new().hash_length(32).key(key).hash(message);
-	hash.as_bytes().try_into().expect("the hash is 32 bytes")
+	Ok((CoinSecret::from(coin.secret.to_bytes()), coin.public.to_bytes()))
 }
 
 /// The seed of the entry at `item` of `purse` under `installation`: the
 /// entropy hashed once per junction, with keyed BLAKE2b-256 whose key is the
 /// junction's chain code.
-pub fn entry_seed(entropy: &[u8], purse: PurseId, installation: InstallationId, item: u32) -> EntrySeed {
+pub fn entry_seed(
+	entropy: &[u8],
+	purse: PurseId,
+	installation: InstallationId,
+	item: u32,
+) -> EntrySeed {
 	let junctions = [
-		Junction::Name(ENTRIES),
 		Junction::Number(u64::from(purse.0)),
 		Junction::Installation(installation),
 		Junction::Number(u64::from(item)),
 	];
-	let mut seed = entropy.to_vec();
-	for junction in junctions {
-		seed = blake2b_simd::Params::new()
-			.hash_length(32)
-			.key(&junction.chain_code())
-			.hash(&seed)
-			.as_bytes()
-			.to_vec();
-	}
-	EntrySeed(seed.try_into().expect("BLAKE2b-256 hashes to 32 bytes"))
+	let entries_code = Junction::Name(ENTRIES).chain_code();
+	let entries_seed = Zeroizing::new(blake2b_256_keyed(entropy, &entries_code));
+	let seed = junctions.iter().fold(entries_seed, |parent, junction| {
+		Zeroizing::new(blake2b_256_keyed(parent.as_slice(), &junction.chain_code()))
+	});
+	EntrySeed(seed)
 }
 
 /// The seed of the entry at `item` of `purse` under `installation`, and its
@@ -214,18 +220,12 @@ pub fn entry_key(
 	vrf: &Vrf,
 ) -> Result<(EntrySeed, [u8; 32]), RingVrfError> {
 	let seed = entry_seed(entropy, purse, installation, item);
-	let member = vrf.member(&seed.0)?;
+	let member = vrf.member(seed.as_bytes())?;
 	Ok((seed, member))
 }
 
-/// The root key of the recovery phrase whose entropy is `entropy`.
-fn root(entropy: &[u8]) -> Result<Keypair, InvalidEntropy> {
-	let mini_secret = substrate_bip39::mini_secret_from_entropy(entropy, "").map_err(|_| InvalidEntropy)?;
-	Ok(mini_secret.expand_to_keypair(ExpansionMode::Ed25519))
-}
-
 /// `keypair` derived along hard junctions.
-fn hard_path(mut keypair: Keypair, junctions: &[Junction<'_>]) -> Keypair {
+fn derive_hard_path(mut keypair: Keypair, junctions: &[Junction<'_>]) -> Keypair {
 	for junction in junctions {
 		let code = ChainCode(junction.chain_code());
 		let (mini_secret, _) = keypair.secret.hard_derive_mini_secret_key(Some(code), b"");

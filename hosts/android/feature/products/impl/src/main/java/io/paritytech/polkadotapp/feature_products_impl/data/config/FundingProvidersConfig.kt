@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 interface FundingProvidersConfig {
@@ -16,9 +17,9 @@ internal class RemoteConfigFundingProvidersConfig @Inject constructor(
     private val remoteConfigService: RemoteConfigService,
 ) : FundingProvidersConfig {
     // A value that does not decode keeps the list the core had.
-    override fun publishedNames(): Flow<List<String>> = remoteConfigService.observeString(CONFIG_KEY).mapNotNull { raw ->
+    override fun publishedNames(): Flow<List<String>> = remoteConfigService.observeString(CoreRemoteConfig.FUNDING_CONFIG).mapNotNull { raw ->
         runCatching { json.decodeFromString<FundingConfigRemote>(raw) }
-            .logFailure("Unreadable $CONFIG_KEY")
+            .logFailure("Unreadable ${CoreRemoteConfig.FUNDING_CONFIG}")
             .getOrNull()
             ?.providers
     }
@@ -29,8 +30,6 @@ internal class RemoteConfigFundingProvidersConfig @Inject constructor(
     )
 
     private companion object {
-        const val CONFIG_KEY = "funding_config"
-
         val json = Json { ignoreUnknownKeys = true }
     }
 }

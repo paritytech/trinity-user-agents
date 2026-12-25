@@ -1,0 +1,131 @@
+//! The pallet's `AsCoinage` extension, one construction path per origin.
+
+use parity_scale_codec::Encode;
+use sp_crypto_hashing::blake2_256;
+use subxt::ext::scale_encode::EncodeAsType;
+
+use super::{AssemblyError, UNLOADING_RECYCLER_CONTEXT, UnloadOrigin};
+use crate::{
+	chain::{ExtensionError, InheritedImplication, TransactionExtension},
+	coinage::chain::EXTENSION,
+	runtime::{
+		membership::{EntropyRingVrfSigner, MembershipProofError, RingVrfSigner},
+		personhood::{PersonhoodCollection, PersonhoodProofError},
+	},
+};
+
+/// Who authorizes a coinage transaction.
+pub enum AsCoinageExtension<'a> {
+	/// The coin that signs it.
+	Coin,
+	/// An account that loads entries without a fee.
+	Unpaid {
+		/// The account's nonce.
+		nonce: u32,
+	},
+	/// A person whose free token pays.
+	Token(UnloadProofs<'a>),
+}
+
+/// The pallet's `MembershipProof`.
+#[derive(EncodeAsType)]
+#[encode_as_type(crate_path = "subxt::ext::scale_encode")]
+pub struct MembershipProof {
+	pub proof: Vec<u8>,
+	pub ring: u32,
+	pub revision: u32,
+}
+
+/// The pallet's `AsCoinageInfo`, by variant name.
+#[derive(EncodeAsType)]
+#[encode_as_type(crate_path = "subxt::ext::scale_encode")]
+pub enum AsCoinageInfo {
+	AsCoin,
+	AsUnloadTokenPeople {
+		proof: MembershipProof,
+		period: u32,
+		counter: u32,
+		alias_proofs: Vec<Vec<u8>>,
+	},
+	AsUnloadTokenLitePeople {
+		proof: MembershipProof,
+		period: u32,
+		counter: u32,
+		alias_proofs: Vec<Vec<u8>>,
+	},
+	InfallibleUnpaidSigned {
+		nonce: u32,
+	},
+}
+
+impl TransactionExtension for AsCoinageExtension<'_> {
+	type Implicit = ();
+	type Explicit = Option<AsCoinageInfo>;
+
+	fn name(&self) -> &str {
+		EXTENSION
+	}
+
+	fn implicit(&self) {}
+
+	fn explicit(
+		&self,
+		implication: &InheritedImplication,
+	) -> Result<Option<AsCoinageInfo>, ExtensionError> {
+		Ok(Some(match self {
+			Self::Coin => AsCoinageInfo::AsCoin,
+			Self::Unpaid { nonce } => AsCoinageInfo::InfallibleUnpaidSigned { nonce: *nonce },
+			Self::Token(proofs) => proofs.prove(implication).map_err(ExtensionError::new)?,
+		}))
+	}
+}
+
+/// What an unload's origin proves: each entry's alias over the
+/// implication's hash, and the person's free token over the entry proofs and
+/// the implication.
+pub struct UnloadProofs<'a> {
+	/// The rings and the token to prove with.
+	pub origin: &'a UnloadOrigin,
+	/// The signer of each entry.
+	pub signers: Vec<EntropyRingVrfSigner>,
+}
+
+impl UnloadProofs<'_> {
+	/// The alias of each entry, which the call names.
+	pub fn aliases(&self) -> Result<Vec<[u8; 32]>, AssemblyError> {
+		let alias = |signer: &EntropyRingVrfSigner| signer.alias(&UNLOADING_RECYCLER_CONTEXT);
+		Ok(self.signers.iter().map(alias).collect::<Result<_, _>>()?)
+	}
+
+	fn prove(
+		&self,
+		implication: &InheritedImplication,
+	) -> Result<AsCoinageInfo, PersonhoodProofError> {
+		let UnloadOrigin { holder, token, .. } = self.origin;
+		let alias_proofs = self.prove_aliases(&implication.hash())?;
+		let message = [alias_proofs.encode().as_slice(), implication.encoded()].concat();
+		let proof = MembershipProof {
+			proof: holder.prove(*token, &blake2_256(&message))?,
+			ring: holder.ring().ring_index,
+			revision: holder.ring().revision,
+		};
+		let (period, counter) = (token.period, token.slot);
+		Ok(match holder.collection() {
+			PersonhoodCollection::LitePeople => {
+				AsCoinageInfo::AsUnloadTokenLitePeople { proof, period, counter, alias_proofs }
+			},
+			PersonhoodCollection::People => {
+				AsCoinageInfo::AsUnloadTokenPeople { proof, period, counter, alias_proofs }
+			},
+		})
+	}
+
+	/// The proof over `message` that the ring holds each entry.
+	fn prove_aliases(&self, message: &[u8]) -> Result<Vec<Vec<u8>>, MembershipProofError> {
+		let ring = &self.origin.ring;
+		let prove = |signer: &EntropyRingVrfSigner| {
+			Ok(ring.create_proof(signer, &UNLOADING_RECYCLER_CONTEXT, message)?.proof)
+		};
+		self.signers.iter().map(prove).collect()
+	}
+}

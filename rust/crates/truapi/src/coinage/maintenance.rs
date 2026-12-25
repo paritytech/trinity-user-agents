@@ -8,24 +8,27 @@
 //! entry point is safe to call at any frequency, and it never waits
 //! (invariant 4).
 
-use core::time::Duration;
-use std::collections::{BTreeMap, BTreeSet};
+mod due_time;
+mod recycling;
+mod rescue;
+mod sweeps;
 
+use core::time::Duration;
+use std::collections::BTreeSet;
+
+use self::{due_time::next_due_time, sweeps::Sweeps};
 use super::{
-	Asset, Exponent, PurseId,
-	classification::{Arriving, CoinClass, Class, EntryLocal, Selectability, classify, recycle_due},
-	denominations::denominations,
-	ledger::{self, Observed, Read, Snapshot, Subject},
+	Asset, ChainParams, PurseId, Snapshot,
+	chain::CoinageChain,
+	classification::is_settled,
+	ledger::{self, Observed, Subject, stored_peer_claims},
 	offload,
-	operation::{OpKey, Retry},
-	planning::{Destination, PlanInput},
-	selection::Selection,
-	start::{Launcher, Request, StartError, start},
+	operation::OpKey,
+	registration::RecordFacts,
+	start::StartContext,
+	top_up,
 };
-use crate::{
-	durable::DurableTxStatus,
-	store::{Db, DbError},
-};
+use crate::store::{Db, DbError};
 
 /// What one call of the entry point did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,44 +44,30 @@ pub struct Due {
 	pub call_again_within: Option<Duration>,
 }
 
-/// Runs everything due at `now`.
-pub async fn run_due(launcher: &Launcher<'_>, store: &Db, now: u64) -> Result<Due, DbError> {
+/// Runs everything due at `now`. `chain` is read for the account that pays for an
+/// open top-up.
+pub async fn run_due(
+	context: &StartContext<'_>,
+	store: &Db,
+	chain: &dyn CoinageChain,
+	now: u64,
+) -> Result<Due, DbError> {
 	let view = store.read(ledger::snapshot).await?;
-	let params = launcher.params;
-	let mut due = Due::default();
-	let mut cannot_tell: BTreeSet<PurseId> = unobserved_purses(&view).into_iter().collect();
-
-	for (purse, group, expiry) in rescues(&view, now, params) {
-		let value: u64 = group.iter().filter_map(|entry| view.asset(entry)).map(|record| record.exponent.value()).sum();
-		let selection =
-			Selection { purse, inputs: group, splits: Vec::new(), outputs: denominations(value, params), depends_on: Vec::new() };
-		let input = PlanInput::Spend { selection, to: Destination::Purse(purse) };
-		match own_operation(launcher, store, Retry::Until(expiry), input, now).await? {
-			Some(key) => due.started.push(key),
-			None => {
-				cannot_tell.insert(purse);
-			},
-		}
-	}
-
-	for (purse, coin) in recyclings(&view, now, params) {
-		let input = PlanInput::Recycle { coins: vec![coin], into: purse };
-		let until = now + params.token_period().as_secs();
-		if let Some(key) = own_operation(launcher, store, Retry::Until(until), input, now).await? {
-			due.started.push(key);
-		}
-	}
-
-	offload::resume_due(launcher, store, now).await?;
-
-	let settled = settled_imports(&view);
-	if !settled.is_empty() {
-		store.write(move |tx| ledger::forget_secrets(tx, &settled)).await?;
-	}
-
-	due.cannot_tell = cannot_tell.into_iter().collect();
-	due.call_again_within = if due.cannot_tell.is_empty() { next_deadline(&view, now, params) } else { Some(Duration::ZERO) };
-	Ok(due)
+	let mut sweeps = Sweeps::new(context, store, now);
+	let unobserved = find_unobserved_purses(&view);
+	let not_rescued = sweeps.start_rescues(&view).await?;
+	sweeps.start_recyclings(&view).await?;
+	offload::resume_due(context, store, now).await?;
+	top_up::resume_due(context, store, chain, now).await?;
+	let view = store.read(ledger::snapshot).await?;
+	delete_ended_claim_secrets(store, &view).await?;
+	let cannot_tell: Vec<PurseId> = unobserved.union(&not_rescued).copied().collect();
+	let call_again_within = if cannot_tell.is_empty() {
+		next_due_time(&view, now, context.params).map(|at| Duration::from_secs(at - now))
+	} else {
+		Some(Duration::ZERO)
+	};
+	Ok(Due { started: sweeps.into_started(), cannot_tell, call_again_within })
 }
 
 /// When the default reconstruction becomes due (F4 invariant 5), in Unix
@@ -88,142 +77,66 @@ pub async fn run_due(launcher: &Launcher<'_>, store: &Db, now: u64) -> Result<Du
 /// known installation's first scan has not completed. It is due one longest
 /// validity window after the current installation was minted, so that every
 /// transaction from before a wipe has landed or died first.
-pub fn default_reconstruction_at(view: &Snapshot, params: &super::ChainParams, registry_read: bool) -> Option<u64> {
+pub fn default_reconstruction_at(
+	view: &Snapshot,
+	params: &ChainParams,
+	registry_read: bool,
+) -> Option<u64> {
 	let unscanned = view.installations().iter().any(|(_, progress)| !progress.first_scan_done);
 	if registry_read && !unscanned {
 		return None;
 	}
 	let config = params.config();
 	let window = config.block_time.as_secs() * u64::from(config.longest_window);
-	Some(view.minted_at().unwrap_or(0) + window)
+	Some(view.started_at().unwrap_or(0) + window)
 }
 
-/// Starts one of the layer's own operations; none when its start was refused,
-/// for want of tokens or because its inputs were taken first.
-async fn own_operation(
-	launcher: &Launcher<'_>,
-	store: &Db,
-	retry: Retry,
-	input: PlanInput,
-	now: u64,
-) -> Result<Option<OpKey>, DbError> {
-	let key = OpKey::own(store.write(ledger::next_operation_id).await?);
-	match start(launcher, &key, retry, Request::Given(input), now).await {
-		Ok(_) => Ok(Some(key)),
-		Err(StartError::Db(error)) => Err(error),
-		Err(_) => Ok(None),
-	}
-}
-
-/// The unload groups due for rescue, ordered by ring deadline: the entries,
-/// locally available, whose ring is within the rescue margin of its expiry,
-/// grouped by purse, exponent and ring revision and cut at the unload cap.
-/// An entry under an earlier installation is rescued into the main purse.
-fn rescues(view: &Snapshot, now: u64, params: &super::ChainParams) -> Vec<(PurseId, Vec<Asset>, u64)> {
-	let mut groups: BTreeMap<(u64, PurseId, Exponent, u32, u32), Vec<Asset>> = BTreeMap::new();
-	for record in view.all_assets() {
-		let state = classify(&record.asset, view, now, params);
-		let rescuable = matches!(state.class, Class::Entry { local: EntryLocal::Available, .. }) &&
-			state.selectability == Selectability::Arriving(Arriving::RescueMargin);
-		if !rescuable {
-			continue;
-		}
-		let Some(Read::Entry(Some(entry))) = observed_value(view, &record.asset) else { continue };
-		let Some(expiry) = entry.expires_at else { continue };
-		let purse = owning_purse(view, &record.asset);
-		groups.entry((expiry, purse, record.exponent, entry.ring, entry.revision)).or_default().push(record.asset);
-	}
-	let cap = params.max_unload_entries().max(1) as usize;
-	groups
-		.into_iter()
-		.flat_map(|((expiry, purse, ..), entries)| {
-			entries.chunks(cap).map(|chunk| (purse, chunk.to_vec(), expiry)).collect::<Vec<_>>()
-		})
-		.collect()
-}
-
-/// The coins to recycle, oldest first: those `recycle_due` admits, and every
-/// available coin at the age cutoff, which is exempt from the cap and the
-/// reserve (invariant 6).
-fn recyclings(view: &Snapshot, now: u64, params: &super::ChainParams) -> Vec<(PurseId, Asset)> {
-	let mut coins: BTreeMap<(core::cmp::Reverse<u32>, Asset), PurseId> = BTreeMap::new();
-	let purses: Vec<PurseId> = view.purses().map(|purse| purse.id).collect();
-	for purse in purses {
-		for coin in recycle_due(view, purse, now, params) {
-			coins.insert((core::cmp::Reverse(age(view, &coin)), coin), purse);
-		}
-		for record in view.assets(purse) {
-			let state = classify(&record.asset, view, now, params);
-			let at_cutoff = state.class == Class::Coin(CoinClass::Available) &&
-				state.selectability == Selectability::Arriving(Arriving::AgeCutoff);
-			if at_cutoff {
-				coins.insert((core::cmp::Reverse(age(view, &record.asset)), record.asset), purse);
-			}
-		}
-	}
-	coins.into_iter().map(|((_, coin), purse)| (purse, coin)).collect()
-}
-
-/// The purse an asset's sweep output lands in: its own under the current
-/// installation, the main purse under an earlier one (B2 invariant 5).
+/// The open purse that a sweep of `asset` puts its outputs into. For an asset
+/// under an earlier installation it is the main purse (B2 invariant 5).
 fn owning_purse(view: &Snapshot, asset: &Asset) -> PurseId {
-	match (asset.purse(), asset.installation()) {
-		(Some(purse), Some(installation)) if Some(installation) == view.current_installation() => view.resolve_purse(purse),
-		_ => PurseId::MAIN,
-	}
+	view.holding_purse(asset)
+		.map_or(PurseId::MAIN, |purse| view.resolve_purse(purse))
 }
 
-fn observed_value<'a>(view: &'a Snapshot, asset: &Asset) -> Option<&'a Read> {
-	view.observation(&Subject::Asset(*asset))?.value.as_ref()
-}
-
-fn age(view: &Snapshot, coin: &Asset) -> u32 {
-	match observed_value(view, coin) {
-		Some(Read::Coin { now: Some(coin), .. }) => coin.age,
-		_ => 0,
-	}
-}
-
-/// The purses with an asset whose observation is missing or whose reads
-/// have failed since.
-fn unobserved_purses(view: &Snapshot) -> Vec<PurseId> {
-	let mut purses = BTreeSet::new();
-	for record in view.all_assets() {
-		let observed = view.observation(&Subject::Asset(record.asset)).map_or(Observed::Never, |o| o.observed);
-		let minting = view.registrations().creator(&record.asset).is_some_and(|facts| {
-			!matches!(facts.state.status, DurableTxStatus::FinalizedSuccess { .. } | DurableTxStatus::Failure(_))
-		});
-		if !matches!(observed, Observed::At(_)) && !minting {
-			purses.insert(owning_purse(view, &record.asset));
-		}
-	}
-	purses.into_iter().collect()
-}
-
-/// The peer coins whose claim succeeded finally or whose import ended.
-fn settled_imports(view: &Snapshot) -> Vec<[u8; 32]> {
-	view.registrations()
-		.records()
-		.filter(|facts| matches!(facts.state.status, DurableTxStatus::FinalizedSuccess { .. } | DurableTxStatus::Failure(_)))
-		.flat_map(|facts| facts.rows.inputs.iter())
-		.filter_map(|input| match input {
-			Asset::PeerCoin(account) => Some(*account),
-			_ => None,
-		})
+/// The purses with an asset that can still change and whose observation is missing
+/// or whose reads have failed since.
+fn find_unobserved_purses(view: &Snapshot) -> BTreeSet<PurseId> {
+	view.all_assets()
+		.map(|record| record.asset)
+		.filter(|asset| !is_observed(asset, view) && !is_settled(asset, view))
+		.filter(|asset| !is_being_minted(asset, view))
+		.map(|asset| owning_purse(view, &asset))
 		.collect()
 }
 
-/// The time until the next ring reaches its rescue margin.
-fn next_deadline(view: &Snapshot, now: u64, params: &super::ChainParams) -> Option<Duration> {
-	let margin = params.config().rescue_margin.as_secs();
-	view.all_assets()
-		.filter_map(|record| match observed_value(view, &record.asset) {
-			Some(Read::Entry(Some(entry))) => entry.expires_at.map(|expiry| expiry.saturating_sub(margin)),
-			_ => None,
-		})
-		.filter(|rescue_at| *rescue_at > now)
-		.min()
-		.map(|rescue_at| Duration::from_secs(rescue_at - now))
+fn is_observed(asset: &Asset, view: &Snapshot) -> bool {
+	let observation = view.observation(&Subject::Asset(*asset));
+	observation.is_some_and(|observation| matches!(observation.observed, Observed::At(_)))
+}
+
+fn is_being_minted(asset: &Asset, view: &Snapshot) -> bool {
+	let creator = view.registrations().creator(asset);
+	creator.is_some_and(|creator| !creator.has_failed() && !creator.has_finally_succeeded())
+}
+
+/// Deletes the stored secret of every claim that has ended for good. A newer claim
+/// of the same coin has a secret of its own, which stays.
+async fn delete_ended_claim_secrets(store: &Db, view: &Snapshot) -> Result<(), DbError> {
+	let mut ended = store.read(stored_peer_claims).await?;
+	ended.retain(|(claim, account)| has_claim_ended(claim, account, view));
+	if ended.is_empty() {
+		return Ok(());
+	}
+	store.write(move |tx| ledger::delete_peer_secrets(tx, &ended)).await
+}
+
+/// Whether the transaction of `claim` that takes the peer coin at `account` has a
+/// final result. An import claims each coin in one transaction.
+fn has_claim_ended(claim: &OpKey, account: &[u8; 32], view: &Snapshot) -> bool {
+	let coin = Asset::PeerCoin(*account);
+	let takes_coin = |facts: &&RecordFacts| facts.assets.inputs.contains(&coin);
+	let mut taking = view.registrations().operation_records(claim).filter(takes_coin);
+	taking.any(|facts| facts.has_failed() || facts.has_finally_succeeded())
 }
 
 #[cfg(test)]

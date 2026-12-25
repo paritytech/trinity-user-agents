@@ -25,7 +25,7 @@ use crate::{
 	nft::ASSET_HUB_PIPELINE,
 	pgas_claims::{
 		BuiltClaim, ClaimBuildError, ClaimSlot, PgasClaimBuilder, PgasClaims,
-		build_claim_in_free_slot, with_pgas_claims,
+		build_claim_in_free_slot, tests::in_ten_minutes, with_pgas_claims,
 	},
 	runtime::{
 		membership::MembershipProver,
@@ -166,7 +166,7 @@ async fn a_durable_claim_lands_on_asset_hub_and_the_engine_sees_it() {
 	let claims = PgasClaims::new(engine.clone());
 	let dest = AccountId32(rand::random());
 
-	let id = claims.claim(dest).await.unwrap();
+	let id = claims.claim(dest, in_ten_minutes()).await.unwrap();
 	let settled = settled_status(&engine, id).await;
 
 	std::assert_matches!(

@@ -7,6 +7,15 @@ use futures::executor::block_on;
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::twox_128;
 use subxt::utils::H256;
+use verifiable::{
+	GenerateVerifiable,
+	ring::{
+		RingDomainSize, StaticChunk,
+		ark_vrf::ring::SrsLookup,
+		bandersnatch::{BandersnatchSha512Ell2, BandersnatchVrfVerifiable},
+		ring_verifier_builder_params,
+	},
+};
 use zeroize::Zeroizing;
 
 use super::{
@@ -94,8 +103,25 @@ pub fn included_member_in_collection(
 	member: RingVrfPublicKey,
 	ring_index: u32,
 ) -> RawEntry {
-	let (ring_page, ring_position) = (0u32, 0u32);
-	(member_key(collection, member), (1u8, ring_index, ring_page, ring_position).encode())
+	member_at_position(collection, member, RingPosition { ring_index, page: 0, position: 0 })
+}
+
+/// The position of a key in a ring.
+#[derive(Clone, Copy)]
+pub struct RingPosition {
+	pub ring_index: u32,
+	pub page: u32,
+	pub position: u32,
+}
+
+/// The `Members.Members` entry putting `member` of `collection` at `position_in_ring`.
+pub fn member_at_position(
+	collection: RingCollectionId,
+	member: RingVrfPublicKey,
+	position_in_ring: RingPosition,
+) -> RawEntry {
+	let RingPosition { ring_index, page, position } = position_in_ring;
+	(member_key(collection, member), (1u8, ring_index, page, position).encode())
 }
 
 /// The `Members.Members` entry of `member` while it onboards.
@@ -133,6 +159,13 @@ pub fn ring_in_collection(
 /// its pages.
 pub fn ring_header(ring_index: u32, total: usize, included: u32) -> Vec<RawEntry> {
 	ring_header_entries(RingKey { collection: COLLECTION, ring_index }, total, included)
+}
+
+/// The status entry of ring `ring_index`, which has been full with `total`
+/// keys since `immutable_since` and whose root is not built yet.
+pub fn full_ring_without_root(ring_index: u32, total: u32, immutable_since: u64) -> RawEntry {
+	let (ring, included) = (RingKey { collection: COLLECTION, ring_index }, 0u32);
+	(ring_map_key("RingKeysStatus", ring), (total, included, Some(immutable_since)).encode())
 }
 
 /// One ring of one collection, as the entries of the tests key it.
@@ -229,4 +262,36 @@ pub fn entropy_keys(seeds: &[u8]) -> Vec<RingVrfPublicKey> {
 		.iter()
 		.map(|seed| entropy_signer(*seed).member_key().expect("a member key"))
 		.collect()
+}
+
+/// The members commitment a verifier builds from `ring`, in `domain`.
+pub fn ring_members(
+	domain: RingDomainSize,
+	ring: &[RingVrfPublicKey],
+) -> <BandersnatchVrfVerifiable as GenerateVerifiable>::Members {
+	let builder = ring_verifier_builder_params::<BandersnatchSha512Ell2>(domain);
+	let lookup = |range: core::ops::Range<usize>| {
+		(&builder)
+			.lookup(range)
+			.map(|chunks| chunks.into_iter().map(StaticChunk).collect())
+			.ok_or(())
+	};
+	let mut members = BandersnatchVrfVerifiable::start_members(domain);
+	BandersnatchVrfVerifiable::push_members(&mut members, ring.iter().map(|key| key.0), lookup)
+		.expect("the ring fits the domain");
+	BandersnatchVrfVerifiable::finish_members(members)
+}
+
+/// The alias that `proof` reveals in `context`, once it verifies over `message`
+/// in a ring of the smallest size class with the keys of `ring`.
+pub fn verified_alias(
+	ring: &[RingVrfPublicKey],
+	context: &[u8; 32],
+	message: &[u8],
+	proof: &[u8],
+) -> Option<[u8; 32]> {
+	let domain = RingDomainSize::Domain11;
+	let members = ring_members(domain, ring);
+	let proof = proof.to_vec().try_into().expect("the proof fits its bound");
+	BandersnatchVrfVerifiable::validate(domain, &proof, &members, context, message).ok()
 }

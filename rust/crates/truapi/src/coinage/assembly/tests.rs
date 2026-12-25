@@ -1,22 +1,27 @@
-use std::sync::Arc;
-
 use futures::executor::block_on;
-use parity_scale_codec::DecodeAll;
-use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
+use parity_scale_codec::{DecodeAll, Encode};
+use sp_crypto_hashing::blake2_256;
+use subxt::{ext::frame_decode::extrinsics::decode_extrinsic, utils::H256};
+use zeroize::Zeroizing;
 
-use super::*;
+use super::{origin::AsCoinageInfo, *};
 use crate::{
-	chain::extrinsic_service_serving,
+	chain::{
+		ExtrinsicVersion, HashAndNumber, InheritedImplication, TransactionExtension,
+		extrinsic_service_serving,
+	},
 	coinage::{
 		PurseId,
-		namespace::entry_key,
+		namespace::{coin_key, entry_key},
 		testing::{PEOPLE_METADATA_BYTES, chain_params, people_metadata},
 	},
 	installation::InstallationId,
 	runtime::{
 		load_vrf,
-		membership::{RingSnapshot, RingVrfSigner, signer_with_entropy},
-		personhood::membership_with_signer,
+		membership::{
+			RingExponent, RingVrfPublicKey, RingVrfSigner, signer_with_entropy, verified_alias,
+		},
+		personhood::{CollectionCandidate, PersonhoodCollection, fixed_prover},
 	},
 };
 
@@ -36,24 +41,28 @@ fn exponent(raw: u8) -> Exponent {
 	Exponent::new(raw).unwrap()
 }
 
-/// Builds `tx` over a scripted node serving the People fixture, which carries
-/// `AsCoinage` in pipeline 0.
-fn built(tx: &Transaction, context: &Context, funding: Option<Arc<dyn Funding>>) -> Result<Option<MortalExtrinsic>, AssemblyError> {
-	built_for(tx, context, funding, None)
+fn output(asset: Asset, raw: u8) -> AssetRecord {
+	AssetRecord { asset, exponent: exponent(raw) }
 }
 
-/// Builds `tx` like [`built`], with the free token of `person`.
-fn built_for(
-	tx: &Transaction,
-	context: &Context,
-	funding: Option<Arc<dyn Funding>>,
-	person: Option<&PersonhoodMembership<'_>>,
-) -> Result<Option<MortalExtrinsic>, AssemblyError> {
+fn keys() -> AssetKeys {
+	AssetKeys::new(Zeroizing::new(ENTROPY.to_vec()), block_on(load_vrf()).unwrap())
+}
+
+/// An assembler over a scripted node that serves the People fixture, which
+/// carries `AsCoinage` in pipeline 0.
+fn assembler() -> Assembler {
 	let service = extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0);
-	let vrf = block_on(load_vrf()).unwrap();
-	let keys = Keys { entropy: &ENTROPY, vrf: &vrf, imported: None, funding, person };
-	let build = Build { service: &service, genesis: GENESIS, birth: HashAndNumber { hash: H256([4; 32]), number: 4 }, period: 64 };
-	block_on(assemble(&build, tx, context, &keys, &chain_params()))
+	let birth = HashAndNumber { hash: H256([4; 32]), number: 4 };
+	let mortality = Mortality::new(birth, 32).unwrap();
+	block_on(Assembler::with_mortality(mortality, &service, GENESIS, keys(), chain_params()))
+		.unwrap()
+}
+
+/// `tx`, signed by the coin at index 0.
+fn coin_spend(tx: &Transaction) -> MortalExtrinsic {
+	let (secret, _) = coin_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0).unwrap();
+	block_on(assembler().assemble_coin_spend(tx, &secret)).unwrap()
 }
 
 /// The call's pallet, name and argument bytes, and `AsCoinage`'s value.
@@ -73,35 +82,44 @@ fn decoded(extrinsic: &MortalExtrinsic) -> (String, String, Vec<u8>, Vec<u8>) {
 
 #[test]
 fn a_transfer_is_signed_by_the_coin_and_moves_it_to_the_output_account() {
-	let tx = Transaction { call: Call::Transfer, inputs: vec![(coin(0), exponent(2))], outputs: vec![(coin(1), exponent(2))], token: None };
-	let extrinsic = built(&tx, &Context::default(), None).unwrap().unwrap();
+	let tx = Transaction {
+		call: Call::Transfer,
+		inputs: vec![coin(0)],
+		outputs: vec![output(coin(1), 2)],
+	};
+	let extrinsic = coin_spend(&tx);
 	let (pallet, call, args, origin) = decoded(&extrinsic);
 	let (_, destination) = coin_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 1).unwrap();
-	assert_eq!((pallet.as_str(), call.as_str()), ("Coinage", "transfer"));
+	assert_eq!(pallet, "Coinage");
+	assert_eq!(call, "transfer");
 	assert_eq!(args, destination);
 	assert_eq!(origin, [1, 0], "Some(AsCoin)");
-	assert_eq!(extrinsic.mortality.period(), 64);
+	assert_eq!(extrinsic.mortality.period(), 32);
 }
 
 #[test]
 fn a_split_names_its_outputs_by_ascending_exponent() {
 	let tx = Transaction {
 		call: Call::Split,
-		inputs: vec![(coin(0), exponent(3))],
-		outputs: vec![(coin(1), exponent(2)), (coin(2), exponent(1)), (coin(3), exponent(1))],
-		token: None,
+		inputs: vec![coin(0)],
+		outputs: vec![output(coin(1), 2), output(coin(2), 1), output(coin(3), 1)],
 	};
-	let extrinsic = built(&tx, &Context::default(), None).unwrap().unwrap();
+	let extrinsic = coin_spend(&tx);
 	let (_, call, args, _) = decoded(&extrinsic);
 	let account = |index| coin_key(&ENTROPY, PurseId::MAIN, INSTALLATION, index).unwrap().1;
 	let expected = vec![(1i8, vec![account(2), account(3)]), (2i8, vec![account(1)])].encode();
-	assert_eq!((call.as_str(), args), ("split", expected));
+	assert_eq!(call, "split");
+	assert_eq!(args, expected);
 }
 
 #[test]
 fn a_recycle_loads_the_entry_key_and_proves_the_coin_owns_it() {
-	let tx = Transaction { call: Call::Recycle, inputs: vec![(coin(0), exponent(4))], outputs: vec![(entry(0), exponent(4))], token: None };
-	let extrinsic = built(&tx, &Context::default(), None).unwrap().unwrap();
+	let tx = Transaction {
+		call: Call::Recycle,
+		inputs: vec![coin(0)],
+		outputs: vec![output(entry(0), 4)],
+	};
+	let extrinsic = coin_spend(&tx);
 	let (_, call, args, _) = decoded(&extrinsic);
 	let vrf = block_on(load_vrf()).unwrap();
 	let (_, member) = entry_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0, &vrf).unwrap();
@@ -124,65 +142,116 @@ impl Funding for Declining {
 
 #[test]
 fn a_load_its_funding_signer_declines_builds_nothing() {
-	let tx = Transaction { call: Call::Load([5; 32]), inputs: Vec::new(), outputs: vec![(entry(0), exponent(4))], token: None };
-	let context = Context { ring: None, nonce: Some(3) };
-	assert!(built(&tx, &context, Some(Arc::new(Declining))).unwrap().is_none());
-}
-
-#[test]
-fn an_unload_without_its_ring_or_person_is_not_built() {
 	let tx = Transaction {
-		call: Call::UnloadToCoins,
-		inputs: vec![(entry(0), exponent(4))],
-		outputs: vec![(coin(0), exponent(4))],
-		token: Some(TokenId { period: 1, slot: 0 }),
+		call: Call::Load([5; 32]),
+		inputs: Vec::new(),
+		outputs: vec![output(entry(0), 4)],
 	};
-	assert!(matches!(built(&tx, &Context::default(), None), Err(AssemblyError::Missing(_))));
+	let built = block_on(assembler().assemble_load(&tx, Arc::new(Declining), 3)).unwrap();
+	assert!(built.is_none());
 }
 
-/// The membership in `collection` of a person who is alone in ring 3 at
-/// revision 4.
-fn person_in(collection: PersonhoodCollection) -> PersonhoodMembership<'static> {
-	let signer = signer_with_entropy([6; 32]);
+/// The entropy of the person whose token pays, and the ring that holds them.
+const PERSON_ENTROPY: [u8; 32] = [6; 32];
+
+/// A person who is alone in ring 3 of `collection` at revision 4.
+fn person_in_collection(collection: PersonhoodCollection) -> TokenHolder {
+	let member = signer_with_entropy(PERSON_ENTROPY).member_key().unwrap();
 	let ring = RingSnapshot {
 		collection: collection.ring_collection(),
 		ring_index: 3,
 		revision: 4,
 		exponent: RingExponent::R2e9,
-		members: vec![signer.member_key().unwrap()],
+		members: vec![member],
 		at: H256::zero(),
 	};
-	membership_with_signer(collection, ring, Box::new(signer))
+	let prover = fixed_prover(&[CollectionCandidate { collection, entropy: PERSON_ENTROPY }]);
+	TokenHolder::in_ring(Arc::new(prover), collection, ring)
+}
+
+/// Ring 5 of the entries of exponent 4 at revision 6. It lists the entry at
+/// index 0 between two entries of other wallets.
+fn entry_ring() -> RingSnapshot {
+	let other = |seed| signer_with_entropy([seed; 32]).member_key().unwrap();
+	let own = RingVrfPublicKey(keys().member(&entry(0)).unwrap());
+	RingSnapshot {
+		collection: chain::recycler_collection(0, 4),
+		ring_index: 5,
+		revision: 6,
+		exponent: RingExponent::R2e9,
+		members: vec![other(1), own, other(2)],
+		at: H256::zero(),
+	}
+}
+
+/// What an unload of the entry at index 0 presents, paid by a person of
+/// `collection`.
+fn unload_presented(collection: PersonhoodCollection) -> UnloadOrigin {
+	UnloadOrigin {
+		ring: entry_ring(),
+		exponent: exponent(4),
+		holder: person_in_collection(collection),
+		token: TokenId { collection, period: 9, slot: 2 },
+	}
+}
+
+/// The chain checks each proof against the root of the ring and revision that
+/// the unload names. A proof over other members of the ring, such as those of
+/// the next revision, is refused.
+#[test]
+fn an_unload_proof_verifies_against_the_ring_of_its_block() {
+	let presented = unload_presented(PersonhoodCollection::People);
+	let seed = keys().entry_seed(&entry(0)).unwrap();
+	let proofs = UnloadProofs { origin: &presented, signers: keys().entry_signers(vec![seed]) };
+	let implication =
+		InheritedImplication::new(b"call".to_vec(), ExtrinsicVersion::V5 { extension_version: 0 });
+
+	let origin = AsCoinageExtension::Token(proofs).explicit(&implication).unwrap();
+
+	let Some(AsCoinageInfo::AsUnloadTokenPeople { proof, alias_proofs, .. }) = origin else {
+		panic!("a person of People pays with their token")
+	};
+	let entry_message = implication.hash();
+	let token_message = blake2_256(&[alias_proofs.encode().as_slice(), b"call"].concat());
+	let (ring, person_ring) = (&presented.ring, presented.holder.ring());
+	let context = free_token_context(presented.token);
+	let verified_entry = |members: &[RingVrfPublicKey]| {
+		verified_alias(members, &UNLOADING_RECYCLER_CONTEXT, &entry_message, &alias_proofs[0])
+	};
+	assert_eq!(verified_entry(&ring.members), Some(keys().alias(&entry(0)).unwrap()));
+	assert_eq!(verified_entry(&ring.members[..2]), None);
+	assert_eq!(
+		verified_alias(&person_ring.members, &context, &token_message, &proof.proof),
+		Some(presented.holder.token_alias(presented.token).unwrap())
+	);
 }
 
 /// What an unload's origin names besides its proofs, whose bytes are random.
 #[derive(Debug, PartialEq, Eq)]
-struct UnloadOrigin {
+struct UnloadOriginNames {
 	/// The variant of `AsCoinageInfo`.
 	variant: u8,
 	person_ring: u32,
 	person_ring_revision: u32,
-	token: TokenId,
+	period: u32,
+	slot: u32,
 	entry_proofs: usize,
 }
 
-fn unload_origin(collection: PersonhoodCollection) -> UnloadOrigin {
+fn unload_origin(collection: PersonhoodCollection) -> UnloadOriginNames {
 	let tx = Transaction {
 		call: Call::UnloadToCoins,
-		inputs: vec![(entry(0), exponent(4))],
-		outputs: vec![(coin(0), exponent(4))],
-		token: Some(TokenId { period: 9, slot: 2 }),
+		inputs: vec![entry(0)],
+		outputs: vec![output(coin(0), 4)],
 	};
-	let vrf = block_on(load_vrf()).unwrap();
-	let (_, member) = entry_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0, &vrf).unwrap();
-	let context = Context { ring: Some(Ring { index: 5, revision: 6, members: vec![member] }), nonce: None };
-	let extrinsic = built_for(&tx, &context, None, Some(&person_in(collection))).unwrap().unwrap();
+	let presented = unload_presented(collection);
+	let extrinsic = block_on(assembler().assemble_unload(&tx, &presented)).unwrap();
 	let (_, _, _, origin) = decoded(&extrinsic);
 	type Encoded = (u8, u8, (Vec<u8>, u32, u32), u32, u32, Vec<Vec<u8>>);
 	let (_some, variant, (_proof, person_ring, person_ring_revision), period, slot, entry_proofs) =
 		Encoded::decode_all(&mut origin.as_slice()).unwrap();
-	let token = TokenId { period, slot };
-	UnloadOrigin { variant, person_ring, person_ring_revision, token, entry_proofs: entry_proofs.len() }
+	let entry_proofs = entry_proofs.len();
+	UnloadOriginNames { variant, person_ring, person_ring_revision, period, slot, entry_proofs }
 }
 
 /// The runtime checks the token's proof against the ring and revision the
@@ -190,21 +259,65 @@ fn unload_origin(collection: PersonhoodCollection) -> UnloadOrigin {
 /// those of the person's own ring, never those of the entries' ring.
 #[test]
 fn an_unload_names_the_persons_ring_and_collection() {
-	let as_people = UnloadOrigin {
+	let as_people = UnloadOriginNames {
 		variant: 1,
 		person_ring: 3,
 		person_ring_revision: 4,
-		token: TokenId { period: 9, slot: 2 },
+		period: 9,
+		slot: 2,
 		entry_proofs: 1,
 	};
-	let as_lite_people = UnloadOrigin { variant: 2, ..as_people };
+	let as_lite_people = UnloadOriginNames { variant: 2, ..as_people };
 	assert_eq!(unload_origin(PersonhoodCollection::People), as_people);
 	assert_eq!(unload_origin(PersonhoodCollection::LitePeople), as_lite_people);
 }
 
+/// The chain looks the root up that the proofs are checked against by the ring
+/// and the revision in the call.
+#[test]
+fn an_unload_names_the_ring_and_revision_of_its_entries() {
+	let tx = Transaction {
+		call: Call::UnloadToCoins,
+		inputs: vec![entry(0)],
+		outputs: vec![output(coin(0), 4)],
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+	let unload = block_on(assembler().assemble_unload(&tx, &presented)).unwrap();
+
+	let (_, call, args, _) = decoded(&unload);
+	let aliases = vec![keys().alias(&entry(0)).unwrap()];
+	let split_into = vec![(4i8, vec![keys().coin_account(&coin(0)).unwrap()])];
+	let (instance, ring, revision, max_fee) = (0u32, 5u32, 6u32, 0u128);
+	assert_eq!(call, "unload_recycler_into_coins");
+	assert_eq!(args, (instance, aliases, 4i8, ring, revision, split_into, max_fee).encode());
+}
+
+/// The external account gets what the entries hold beyond the change, in the
+/// units of the external asset.
+#[test]
+fn an_unload_to_an_external_account_pays_out_what_is_not_change() {
+	let tx = Transaction {
+		call: Call::UnloadToExternal([0x88; 32]),
+		inputs: vec![entry(0)],
+		outputs: vec![output(entry(1), 2)],
+	};
+	let presented = unload_presented(PersonhoodCollection::People);
+	let unload = block_on(assembler().assemble_unload(&tx, &presented)).unwrap();
+
+	let (_, call, args, _) = decoded(&unload);
+	let paid_out: u128 = (16 - 4) * 10_000;
+	let loaded = vec![(2i8, keys().member(&entry(1)).unwrap())];
+	assert_eq!(call, "unload_recycler_into_external_asset_and_loaded_coins");
+	assert!(args.ends_with(&([0x88u8; 32], paid_out, loaded, 0u128).encode()));
+}
+
 #[test]
 fn a_free_token_context_is_the_prefix_the_period_and_the_counter() {
-	let context = free_token_context(TokenId { period: 0x0102_0304, slot: 7 });
+	let context = free_token_context(TokenId {
+		collection: PersonhoodCollection::People,
+		period: 0x0102_0304,
+		slot: 7,
+	});
 	assert_eq!(&context[..24], b"pop:polkadot.net/coinftk");
 	assert_eq!(context[24..28], [4, 3, 2, 1]);
 	assert_eq!(context[28..], [7, 0, 0, 0]);

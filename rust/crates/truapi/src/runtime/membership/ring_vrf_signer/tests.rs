@@ -1,36 +1,13 @@
 use verifiable::{
 	GenerateVerifiable,
-	ring::{
-		RingDomainSize, StaticChunk,
-		ark_vrf::ring::SrsLookup,
-		bandersnatch::{BandersnatchSha512Ell2, BandersnatchVrfVerifiable},
-		ring_verifier_builder_params,
-	},
+	ring::{RingDomainSize, bandersnatch::BandersnatchVrfVerifiable},
 };
 
 use super::*;
-use crate::runtime::membership::testing::{entropy_keys, entropy_signer};
+use crate::runtime::membership::testing::{entropy_keys, entropy_signer, ring_members};
 
 const CONTEXT: [u8; 32] = [0x77; 32];
 const SECOND_CONTEXT: [u8; 32] = [0x78; 32];
-
-/// The members commitment a verifier builds from `ring`, in `domain`.
-fn ring_members(
-	domain: RingDomainSize,
-	ring: &[RingVrfPublicKey],
-) -> <BandersnatchVrfVerifiable as GenerateVerifiable>::Members {
-	let builder = ring_verifier_builder_params::<BandersnatchSha512Ell2>(domain);
-	let lookup = |range: core::ops::Range<usize>| {
-		(&builder)
-			.lookup(range)
-			.map(|chunks| chunks.into_iter().map(StaticChunk).collect())
-			.ok_or(())
-	};
-	let mut members = BandersnatchVrfVerifiable::start_members(domain);
-	BandersnatchVrfVerifiable::push_members(&mut members, ring.iter().map(|key| key.0), lookup)
-		.expect("the ring fits the domain");
-	BandersnatchVrfVerifiable::finish_members(members)
-}
 
 /// Each ring size class with the domain the chain verifies its proofs in:
 /// `2^(e + 2)`, as the pallet's `RingExponent` and `verifiable` pair them.
