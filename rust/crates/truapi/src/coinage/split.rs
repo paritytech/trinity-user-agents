@@ -18,8 +18,9 @@ pub struct Split {
 	pub produce: Vec<Exponent>,
 }
 
-/// The plan that makes `amount` payable from coins counted by `counts`, or
-/// none when the coins are worth less than `amount`.
+/// The plan that makes `amount` payable from coins counted by `counts`. None
+/// when the coins are worth less than `amount`, or when `counts` has a coin
+/// above the largest legal exponent.
 ///
 /// `counts` gives the number of splittable coins of each exponent; an
 /// exponent may appear more than once, and its counts add up. The planner sees

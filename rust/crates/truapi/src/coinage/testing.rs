@@ -1,10 +1,16 @@
 //! Fixtures shared by the coinage layer's tests.
 
-use parity_scale_codec::Decode;
-use subxt::{Metadata, utils::H256};
+use frame_metadata::{
+	RuntimeMetadata, RuntimeMetadataPrefixed,
+	v16::{PalletMetadata, RuntimeMetadataV16},
+};
+use parity_scale_codec::{Decode, Encode};
+use scale_info::form::PortableForm;
+use subxt::{Metadata, constants::Address, utils::H256};
 
 use super::{
 	ChainConfig, ChainParams,
+	chain::PALLET,
 	params::{InstanceRecord, validate},
 };
 
@@ -19,9 +25,40 @@ pub fn people_metadata() -> Metadata {
 
 /// The metadata that `bytes` hold.
 pub fn decode_metadata(bytes: &[u8]) -> Metadata {
-	let prefixed = frame_metadata::RuntimeMetadataPrefixed::decode(&mut &bytes[..])
-		.expect("the metadata fixture decodes");
-	Metadata::try_from(prefixed).expect("the metadata fixture is subxt metadata")
+	Metadata::try_from(decode_prefixed(bytes)).expect("the metadata fixture is subxt metadata")
+}
+
+fn decode_prefixed(bytes: &[u8]) -> RuntimeMetadataPrefixed {
+	RuntimeMetadataPrefixed::decode(&mut &bytes[..]).expect("the metadata fixture decodes")
+}
+
+/// [`people_metadata`] after `change`, for a runtime that differs from the shipped
+/// one.
+pub fn changed_people_metadata(change: impl FnOnce(&mut RuntimeMetadataV16)) -> Metadata {
+	let mut prefixed = decode_prefixed(PEOPLE_METADATA_BYTES);
+	let RuntimeMetadata::V16(runtime) = &mut prefixed.1 else {
+		panic!("the People fixture is metadata V16");
+	};
+	change(runtime);
+	Metadata::try_from(prefixed).expect("the changed metadata is subxt metadata")
+}
+
+/// [`people_metadata`] with `value` as the coinage pallet's constant at `address`.
+pub fn people_metadata_with_constant<Constant: Address>(
+	address: Constant,
+	value: impl Encode,
+) -> Metadata {
+	changed_people_metadata(|runtime| {
+		let mut constants = coinage_pallet(runtime).constants.iter_mut();
+		let constant = constants.find(|constant| constant.name == address.constant_name());
+		constant.expect("the pallet has the constant").value = value.encode();
+	})
+}
+
+/// The coinage pallet of `runtime`.
+pub fn coinage_pallet(runtime: &mut RuntimeMetadataV16) -> &mut PalletMetadata<PortableForm> {
+	let mut pallets = runtime.pallets.iter_mut();
+	pallets.find(|pallet| pallet.name == PALLET).expect("the runtime has the coinage pallet")
 }
 
 /// The shipped configuration of a test network, such as Paseo Next.

@@ -167,3 +167,6 @@ impl CoinageChain for CoinageStorage {
 		Ok(FreeTokenLimits { people, lite_people })
 	}
 }
+
+#[cfg(test)]
+mod tests;

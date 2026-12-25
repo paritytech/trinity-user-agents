@@ -1,12 +1,17 @@
 use core::time::Duration;
 
+use scale_info::TypeDef;
 use trinity_stack::Document;
 
 use super::*;
 use crate::{
-	coinage::testing::{
-		PEOPLE_EXTENSION_VERSION, chain_config, chain_params, decode_metadata, instance_record,
-		people_metadata,
+	coinage::{
+		chain::constants::max_split_outputs_constant,
+		testing::{
+			PEOPLE_EXTENSION_VERSION, chain_config, chain_params, changed_people_metadata,
+			coinage_pallet, decode_metadata, instance_record, people_metadata,
+			people_metadata_with_constant,
+		},
 	},
 	test_support::PEOPLE_METADATA_WITH_CLEAR,
 };
@@ -79,6 +84,49 @@ fn a_runtime_without_the_pallet_fails_validation() {
 		chain_config(),
 	));
 	assert_eq!(check, "no pallet Coinage");
+}
+
+/// The People runtime without the call `name` of the coinage pallet.
+fn people_metadata_without_call(name: &str) -> Metadata {
+	changed_people_metadata(|runtime| {
+		let calls = coinage_pallet(runtime).calls.as_ref().expect("the pallet has calls").ty.id;
+		let mut types = runtime.types.types.iter_mut();
+		let calls = types.find(|registered| registered.id == calls).expect("the calls have a type");
+		let TypeDef::Variant(definition) = &mut calls.ty.type_def else {
+			panic!("the calls are an enum");
+		};
+		definition.variants.retain(|call| call.name != name);
+	})
+}
+
+/// Without the check, every payment on such a runtime would fail when it is built,
+/// after the user agreed to it.
+#[test]
+fn a_runtime_without_a_call_fails_validation_and_names_the_call() {
+	let check = refusal(validate(
+		&people_metadata_without_call(chain::UNLOAD_INTO_EXTERNAL),
+		Some(&instance_record()),
+		Some(16),
+		PEOPLE_EXTENSION_VERSION,
+		chain_config(),
+	));
+	assert_eq!(check, "no call Coinage::unload_recycler_into_external_asset");
+}
+
+/// Splitting the largest coin down to one cent creates one coin more than the
+/// largest exponent, here 15. With a lower limit some amounts could not be paid.
+#[test]
+fn a_split_limit_below_the_number_of_exponents_fails_validation() {
+	let validate_with = |limit: u32| {
+		let metadata = people_metadata_with_constant(max_split_outputs_constant(), limit);
+		let record = instance_record();
+		validate(&metadata, Some(&record), Some(16), PEOPLE_EXTENSION_VERSION, chain_config())
+	};
+
+	let check = refusal(validate_with(14));
+
+	assert_eq!(check, "the per-split output cap is 14, not above the largest exponent 14");
+	assert!(validate_with(15).is_ok(), "15 outputs are enough for exponent 14");
 }
 
 /// The People runtime carries the coinage origins in extension pipeline 1, not
