@@ -1,117 +1,119 @@
 import Foundation
+import ChainRegistry
+import Operation_iOS
 import Testing
 import SubstrateSdk
-import ChainRegistry
+import TrUAPIHost
 @testable import polkadot_app
 
 @Suite("ExtrinsicVersionProvider")
 struct ExtrinsicVersionProviderTests {
-    private static let verifySignature = Extrinsic.TransactionExtensionId.verifySignature
-    private static let unknownChain: ChainModel.Id =
-        "0x00000000000000000000000000000000000000000000000000000000deadbeef"
+    private let chainId = AppConfig.Chains.peopleChain
 
-    private let pipelines = StubPipelineProvider()
-
-    private func makeProvider(versions: [ChainModel.Id: UInt8] = [:]) -> ExtrinsicVersionProvider {
-        let config = MockRemoteConfigManager()
-        config.txExtensionVersions = versions
-        return ExtrinsicVersionProvider(
-            extensionVersionProvider: ExtrinsicExtensionVersionProvider(remoteConfig: config),
-            pipelineProvider: pipelines
+    @Test("the stored metadata is not read while the chain's runtime is unavailable")
+    func waitsForRuntimeSync() async {
+        let items = StubRuntimeMetadataItemProvider(item: metadataItem(version: 1, metadata: Data([0x01])))
+        let provider = ExtrinsicVersionProvider(
+            chainRegistry: registry(runtime: nil),
+            metadataItemProvider: items,
+            versionChooser: StubExtrinsicVersionChooser(answers: [Data([0x01]): .v5(extensionVersion: 1)])
         )
+
+        await #expect(throws: BaseOperationError.self) {
+            try await provider.getExtrinsicVersion(for: chainId, building: .resources)
+        }
+        #expect(items.fetches == 0)
     }
 
-    private func isV4(_ version: Extrinsic.Version) -> Bool {
-        if case .V4 = version { true } else { false }
-    }
+    @Test("a chain whose metadata is not stored fails instead of guessing a version")
+    func metadataNotStored() async {
+        let provider = ExtrinsicVersionProvider(
+            chainRegistry: registry(runtime: MockCoderFactory()),
+            metadataItemProvider: StubRuntimeMetadataItemProvider(item: nil)
+        )
 
-    private func isV5(_ version: Extrinsic.Version, extensionVersion: UInt8) -> Bool {
-        if case let .V5(value) = version { value == extensionVersion } else { false }
-    }
-
-    @Test("a general transaction on the people chain is V5 with the remote-config extension version")
-    func peopleChainUnsigned() async throws {
-        let chain = AppConfig.Chains.peopleChain
-        let provider = makeProvider(versions: [chain: 3])
-
-        #expect(try await isV5(provider.getExtrinsicVersion(for: chain, isSigned: false), extensionVersion: 3))
-        #expect(pipelines.reads.isEmpty)
-    }
-
-    @Test("the extension version defaults to 0 when absent from remote config")
-    func defaultsToZero() async throws {
-        let chain = AppConfig.Chains.peopleChain
-
-        #expect(try await isV5(makeProvider().getExtrinsicVersion(for: chain, isSigned: false), extensionVersion: 0))
-    }
-
-    @Test("a signed transaction stays V5 when the runtime pipeline verifies general signatures")
-    func signedWithVerifySignature() async throws {
-        let chain = AppConfig.Chains.assethubChain
-        pipelines.pipeline = ["CheckNonce", Self.verifySignature]
-        let provider = makeProvider(versions: [chain: 2])
-
-        #expect(try await isV5(provider.getExtrinsicVersion(for: chain, isSigned: true), extensionVersion: 2))
-        #expect(pipelines.reads == [StubPipelineProvider.Read(chainId: chain, extensionVersion: 2)])
-    }
-
-    @Test("a signed transaction falls back to V4 when the runtime pipeline cannot verify a signature")
-    func signedWithoutVerifySignature() async throws {
-        let chain = AppConfig.Chains.assethubChain
-        pipelines.pipeline = ["CheckNonce", "ChargeAssetTxPayment"]
-        let provider = makeProvider(versions: [chain: 2])
-
-        #expect(try await isV4(provider.getExtrinsicVersion(for: chain, isSigned: true)))
-        #expect(try await isV5(provider.getExtrinsicVersion(for: chain, isSigned: false), extensionVersion: 2))
-    }
-
-    @Test("a pipeline that cannot be read fails the decision instead of guessing a format")
-    func pipelineReadFailure() async {
-        pipelines.error = StubPipelineProvider.Error.unavailable
-        let provider = makeProvider()
-
-        await #expect(throws: StubPipelineProvider.Error.unavailable) {
-            try await provider.getExtrinsicVersion(for: AppConfig.Chains.assethubChain, isSigned: true)
+        await #expect(throws: ExtrinsicVersionProviderError.self) {
+            try await provider.getExtrinsicVersion(for: chainId, building: .resources)
         }
     }
 
-    @Test("unknown chains are V4 regardless of remote config, without reading the runtime")
-    func unknownChainFallsBackToV4() async throws {
-        let provider = makeProvider(versions: [Self.unknownChain: 5])
+    @Test("the core reads the version from the metadata the chain registry stored")
+    func storedMetadataReachesTheCore() async {
+        let noMetadataAtThatVersion = Data([0x00])
+        let provider = ExtrinsicVersionProvider(
+            chainRegistry: registry(runtime: MockCoderFactory()),
+            metadataItemProvider: StubRuntimeMetadataItemProvider(
+                item: metadataItem(version: 1, metadata: noMetadataAtThatVersion)
+            )
+        )
 
-        #expect(try await isV4(provider.getExtrinsicVersion(for: Self.unknownChain, isSigned: true)))
-        #expect(try await isV4(provider.getExtrinsicVersion(for: Self.unknownChain, isSigned: false)))
-        #expect(pipelines.reads.isEmpty)
+        let expected = ExtrinsicVersionError.Metadata(reason: "the runtime has no metadata at that version")
+        await #expect(throws: expected) {
+            try await provider.getExtrinsicVersion(for: chainId, building: .resources)
+        }
     }
 
-    @Test("general transaction chains list their remote-config extension versions without reading the runtime")
-    func generalTransactionExtensionVersions() {
-        let people = AppConfig.Chains.peopleChain
-        let assetHub = AppConfig.Chains.assethubChain
-        let provider = makeProvider(versions: [people: 3, Self.unknownChain: 5])
+    @Test("the core is asked once per runtime version, and its answer becomes the app's version")
+    func coreAskedOncePerRuntimeVersion() async throws {
+        let runtime = MockCoderFactory()
+        runtime.specVersion = 1
+        let items = StubRuntimeMetadataItemProvider(item: metadataItem(version: 1, metadata: Data([0x01])))
+        let core = StubExtrinsicVersionChooser(answers: [Data([0x01]): .v5(extensionVersion: 1), Data([0x02]): .v4])
+        let provider = ExtrinsicVersionProvider(
+            chainRegistry: registry(runtime: runtime),
+            metadataItemProvider: items,
+            versionChooser: core
+        )
+        let signed = HostTransaction.installationRegistration
 
-        #expect(provider.generalTransactionExtensionVersions() == [people: 3, assetHub: 0])
-        #expect(pipelines.reads.isEmpty)
+        let beforeUpgrade = [
+            try await provider.getExtrinsicVersion(for: chainId, building: signed),
+            try await provider.getExtrinsicVersion(for: chainId, building: signed)
+        ]
+        runtime.specVersion = 2
+        items.item = metadataItem(version: 2, metadata: Data([0x02]))
+        let afterUpgrade = try await provider.getExtrinsicVersion(for: chainId, building: signed)
+
+        #expect(beforeUpgrade == [.V5(extensionVersion: 1), .V5(extensionVersion: 1)])
+        #expect(afterUpgrade == .V4)
+        #expect(core.asked.map(\.metadata) == [Data([0x01]), Data([0x02])])
+    }
+
+    @Test("each kind of transaction on the same runtime gets the core's own answer")
+    func eachKindAsksTheCore() async throws {
+        let core = StubExtrinsicVersionChooser(answers: [Data([0x01]): .v4])
+        let items = StubRuntimeMetadataItemProvider(item: metadataItem(version: 1, metadata: Data([0x01])))
+        let provider = ExtrinsicVersionProvider(
+            chainRegistry: registry(runtime: MockCoderFactory()),
+            metadataItemProvider: items,
+            versionChooser: core
+        )
+
+        _ = try await provider.getExtrinsicVersion(for: chainId, building: .resources)
+        _ = try await provider.getExtrinsicVersion(for: chainId, building: .statementStore)
+
+        #expect(core.asked.map(\.transaction) == [.resources, .statementStore])
     }
 }
 
-private final class StubPipelineProvider: TransactionExtensionPipelineProviding, @unchecked Sendable {
-    struct Read: Equatable {
-        let chainId: ChainModel.Id
-        let extensionVersion: UInt8
+private extension ExtrinsicVersionProviderTests {
+    func registry(runtime: MockCoderFactory?) -> MockChainRegistry {
+        let runtimeProvider = MockRuntimeProvider()
+        runtimeProvider.coderFactory = runtime
+
+        let registry = MockChainRegistry()
+        registry.runtimeProviders = [chainId: runtimeProvider]
+        return registry
     }
 
-    enum Error: Swift.Error, Equatable {
-        case unavailable
-    }
-
-    var pipeline: [String] = []
-    var error: Error?
-    private(set) var reads: [Read] = []
-
-    func transactionExtensions(for chainId: ChainId, extensionVersion: UInt8) async throws -> [String] {
-        reads.append(Read(chainId: chainId, extensionVersion: extensionVersion))
-        if let error { throw error }
-        return pipeline
+    func metadataItem(version: UInt32, metadata: Data) -> RuntimeMetadataItem {
+        RuntimeMetadataItem(
+            chain: chainId,
+            version: version,
+            txVersion: 1,
+            localMigratorVersion: 1,
+            opaque: false,
+            metadata: metadata
+        )
     }
 }

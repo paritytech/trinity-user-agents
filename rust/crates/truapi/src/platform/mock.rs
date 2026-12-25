@@ -1192,8 +1192,6 @@ impl Permissions for MockPlatform {
 	}
 }
 
-impl crate::platform::ExtrinsicVersionHost for MockPlatform {}
-
 #[async_trait::async_trait]
 impl Features for MockPlatform {
 	async fn feature_supported(

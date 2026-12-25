@@ -10,15 +10,15 @@ private fun webDeeplinkHostOrNull(scheme: String?, host: String?): String? =
     host?.takeIf { scheme == WEB_HTTPS_SCHEME || scheme == WEB_HTTP_SCHEME }
 
 /**
- * Rewrites a share-domain web App Link of the [stack] to the app scheme: a subdomain is a product
- * under the id the stack serves it by (`product.dot.li/a` -> `polkadotapp://product.paseo/a` on
- * paseo), a bare host carries the action in the path (`dot.li/pair` -> `polkadotapp://pair`). Null
- * if not a web deeplink host the stack serves.
+ * Rewrites a web link to a product or an action to the app scheme. A product link opens the product under the id the
+ * [stack] serves it by, whether it is a share link on the stack's gateway (`browse.paseo.li/a` and `paseo.li/app.dim2/a`
+ * -> `polkadotapp://browse.paseo/a` and `polkadotapp://app.dim2.paseo/a`) or a direct dotNS link (`game.dot/a` ->
+ * `polkadotapp://game.paseo/a`). Any other link on the gateway's bare host carries the action in the path
+ * (`paseo.li/pair` -> `polkadotapp://pair`). A first segment with a dot names a product, never an action, so a product
+ * link the stack refuses is not read as one. Null for any other link.
  */
 internal fun Uri.toAppSchemeDeeplinkOrNull(stack: Stack): Uri? {
-    dotProductHost(scheme, host, stack)?.let { productHost ->
-        return buildUpon().scheme(APP_SCHEME).authority(productHost).build()
-    }
+    productDeeplink(scheme, toString(), stack)?.let { return Uri.parse(it) }
 
     val segments = pathSegments.orEmpty()
     val action = bareHostDeeplinkAction(scheme, host, segments, stack) ?: return null
@@ -37,12 +37,13 @@ internal fun bareHostDeeplinkAction(
     stack: Stack,
 ): String? {
     val webHost = webDeeplinkHostOrNull(scheme, host) ?: return null
-    if (webHost !in stack.productShareHosts()) return null
+    if (webHost != stack.productShareHost()) return null
 
-    return pathSegments.firstOrNull()
+    return pathSegments.firstOrNull()?.takeIf { '.' !in it }
 }
 
-internal fun dotProductHost(scheme: String?, host: String?, stack: Stack): String? {
-    val webHost = webDeeplinkHostOrNull(scheme, host) ?: return null
-    return stack.parseProductShareHost(webHost)?.value
+internal fun productDeeplink(scheme: String?, url: String, stack: Stack): String? {
+    if (scheme != WEB_HTTPS_SCHEME && scheme != WEB_HTTP_SCHEME) return null
+    val link = stack.parseProductLink(url) ?: return null
+    return "$APP_SCHEME://${link.identifier.value}${link.path}"
 }
