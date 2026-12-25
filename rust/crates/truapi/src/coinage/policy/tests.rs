@@ -22,30 +22,41 @@ fn params_with_cutoff(maximum_age: u16) -> ChainParams {
 	.unwrap()
 }
 
+/// The presets are built without the constructor's checks, so a preset with a
+/// wrong value would be the one policy that nobody checks.
 #[test]
-fn the_presets_pass_the_check() {
+fn the_constructor_accepts_the_values_of_every_preset() {
 	for preset in [PrivacyPreset::Fastest, PrivacyPreset::Balanced, PrivacyPreset::MostPrivate] {
-		assert_eq!(bundled_policy(preset).check(), Ok(()));
+		let policy = bundled_policy(preset);
+		assert_eq!(PrivacyPolicy::new(policy.values().clone()), Ok(policy));
 	}
 }
 
+/// The values of *Balanced*, which each test changes in one field.
+fn balanced_values() -> PolicyValues {
+	bundled_policy(PrivacyPreset::Balanced).values().clone()
+}
+
 #[test]
-fn the_check_refuses_a_policy_no_component_could_apply() {
-	let none = PrivacyPolicy { ready_when: Vec::new(), ..bundled_policy(PrivacyPreset::Balanced) };
-	assert_eq!(none.check(), Err(PolicyError::NoReadyRule));
-	let share =
-		PrivacyPolicy { max_unavailable_share: 101, ..bundled_policy(PrivacyPreset::Balanced) };
-	assert_eq!(share.check(), Err(PolicyError::PercentAbove100(101)));
-	let ring = PrivacyPolicy {
-		ready_when: vec![ReadyRule::RingFill(102)],
-		..bundled_policy(PrivacyPreset::Balanced)
-	};
-	assert_eq!(ring.check(), Err(PolicyError::PercentAbove100(102)));
-	let divisor = PrivacyPolicy {
-		recycle_at: RecycleAge::CutoffDividedBy(0),
-		..bundled_policy(PrivacyPreset::Balanced)
-	};
-	assert_eq!(divisor.check(), Err(PolicyError::ZeroDivisor));
+fn a_policy_that_no_component_could_apply_cannot_be_built() {
+	let no_rule = PolicyValues { ready_when: Vec::new(), ..balanced_values() };
+	assert_eq!(PrivacyPolicy::new(no_rule), Err(PolicyError::NoReadyRule));
+	let share = PolicyValues { max_unavailable_share: 101, ..balanced_values() };
+	assert_eq!(PrivacyPolicy::new(share), Err(PolicyError::PercentAbove100(101)));
+	let ring = PolicyValues { ready_when: vec![ReadyRule::RingFill(102)], ..balanced_values() };
+	assert_eq!(PrivacyPolicy::new(ring), Err(PolicyError::PercentAbove100(102)));
+	let divisor =
+		PolicyValues { recycle_at: RecycleAge::CutoffDividedBy(0), ..balanced_values() };
+	assert_eq!(PrivacyPolicy::new(divisor), Err(PolicyError::ZeroDivisor));
+}
+
+/// The thresholds come from a remote configuration, and a preset takes them
+/// without another check.
+#[test]
+fn thresholds_above_a_full_ring_cannot_be_built() {
+	let minutes = Duration::from_mins(10);
+	assert_eq!(ReadinessThresholds::new(101, minutes, 8), Err(PolicyError::PercentAbove100(101)));
+	assert!(ReadinessThresholds::new(100, minutes, 8).is_ok(), "a full ring is a legal fill");
 }
 
 #[test]
@@ -56,11 +67,8 @@ fn the_recycle_age_never_passes_the_age_cutoff() {
 	assert_eq!(age(PrivacyPolicy::fastest()), 14);
 	assert_eq!(age(bundled_policy(PrivacyPreset::Balanced)), 4);
 	assert_eq!(age(bundled_policy(PrivacyPreset::MostPrivate)), 1);
-	let late = PrivacyPolicy {
-		recycle_at: RecycleAge::Age(40),
-		..bundled_policy(PrivacyPreset::Balanced)
-	};
-	assert_eq!(age(late), 14);
+	let late = PolicyValues { recycle_at: RecycleAge::Age(40), ..balanced_values() };
+	assert_eq!(age(PrivacyPolicy::new(late).unwrap()), 14);
 }
 
 #[test]
@@ -80,6 +88,7 @@ fn shortest_waiting_time(
 ) -> Option<Duration> {
 	let ring = RingOccupancy { size: 767, included, unloaded };
 	bundled_policy(preset)
+		.values()
 		.ready_when
 		.iter()
 		.filter_map(|rule| rule.waiting_time(&ring))
@@ -139,14 +148,14 @@ fn time_alone_makes_nothing_ready_without_a_known_unclaimed_member() {
 /// setting they are for may change.
 #[test]
 fn a_preset_takes_its_own_readiness_values() {
-	let replaced = ReadinessThresholds { ring_fill: 30, time: Duration::from_mins(5), members: 4 };
+	let replaced = ReadinessThresholds::new(30, Duration::from_mins(5), 4).unwrap();
 	let thresholds = PrivacyThresholds { balanced: replaced, ..PrivacyThresholds::default() };
 
 	let balanced = PrivacyPreset::Balanced.policy(&thresholds);
 	let most_private = PrivacyPreset::MostPrivate.policy(&thresholds);
 
 	let shared_time = ReadyRule::SharedTime { time: Duration::from_mins(5), members: 4 };
-	assert_eq!(balanced.ready_when, [ReadyRule::RingFill(30), shared_time]);
+	assert_eq!(balanced.values().ready_when, [ReadyRule::RingFill(30), shared_time]);
 	assert_eq!(most_private, bundled_policy(PrivacyPreset::MostPrivate));
 }
 

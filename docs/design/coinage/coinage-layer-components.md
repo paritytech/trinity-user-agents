@@ -316,7 +316,8 @@ The **block time** is 2 seconds, measured on Polkadot People over 10,000 blocks.
 Coinage makes the user choose between privacy and availability: value held back longer is harder to link to its origin, and value that can be spent sooner is easier to use. The user makes this choice in their own settings; a product never makes it. This component is the form in which the choice reaches the layer: readiness rules, a recycle age, a cap, two permissions and a switch, carried as data. The user picks one of three presets (below), and the components read only the values, never a preset's name.
 
 ```rust
-struct PrivacyPolicy {
+struct PrivacyPolicy(PolicyValues);         // built only by `new`, so every policy is valid
+struct PolicyValues {
     ready_when: Vec<ReadyRule>,             // an entry is ready when any rule holds
     recycle_at: RecycleAge,
     max_unavailable_share: u8,              // percent of a purse's total, 0 to 100
@@ -336,7 +337,8 @@ enum PrivacyPreset { Fastest, Balanced, MostPrivate }   // the three presets bel
 struct ReadinessThresholds { ring_fill: u8, time: Duration, members: u32 }   // one preset's two rules
 struct PrivacyThresholds { balanced: ReadinessThresholds, most_private: ReadinessThresholds }
 
-fn check(policy: PrivacyPolicy) -> Result<(), PolicyError>;
+fn new(values: PolicyValues) -> Result<PrivacyPolicy, PolicyError>;
+fn values(policy: PrivacyPolicy) -> PolicyValues;
 fn recycle_age(policy: PrivacyPolicy, params: ChainParams) -> u32;
 fn policy(preset: PrivacyPreset, thresholds: PrivacyThresholds) -> PrivacyPolicy;   // the preset's column of the table below
 ```
@@ -347,7 +349,7 @@ fn policy(preset: PrivacyPreset, thresholds: PrivacyThresholds) -> PrivacyPolicy
 - **`held_back_for_user`** and **`held_back_for_products`**: whether a spend may take held-back value (B1 `HeldBack`) when the value that is not held back does not cover it. The first applies to a spend the user starts, the second to a spend layer 2 makes for a product; the caller names which (G1 `export` and `offload`). `Never`: the spend does not take held-back value. `AfterConfirmation`: it takes held-back value only once the user has confirmed it; without the confirmation, `export` and `offload` fail with `NeedsConfirmation` and start nothing (E3, F3). `Always`: it takes held-back value without asking.
 - **`move_through_recycler`**: whether `rebalance` and `delete_purse` move value through the recycler. Keys are derived under the purse, so these primitives move value with a transfer on chain. A direct transfer is immediate, but it links the two purses' coins for anyone who knows the accounts on one side, and layer 2's clearing references tell a receiving product those accounts. Through the recycler, the two purses' coins are not linked, at the cost of a privacy delay and recycler capacity.
 
-- **`check`** refuses a policy with no readiness rule, with a percentage above 100 (the share or a ring percentage), or with a divisor of zero. G1's `set_policy` refuses such a policy, and B2 stores any other policy exactly as given.
+- **`new`** refuses values with no readiness rule, with a percentage above 100 (the share or a ring percentage), or with a divisor of zero. It is the only way to build a policy from values, also when B2 reads the stored one, so every policy that exists can be applied. `ReadinessThresholds` checks its ring percentage in the same way when it is built, so a preset is always valid.
 - **`recycle_age`** applies the first outer limit below: it resolves the stored `recycle_at` to an age that is at most the age cutoff in `params` (A3). The second outer limit, the token reserve, is applied by D1 and is not a field of the policy. Every component that needs the age reads it through `recycle_age`, so a runtime upgrade that lowers the cutoff takes effect without a stored change.
 
 **The three presets** are the shipped wallet's settings, so the same choice does the same thing on every host (§5). A host that follows the shipped wallet offers these three. A fresh store starts with *Fastest* (G3 invariant 3). No code checks which preset the stored policy matches. The values of the readiness rules in the table are the defaults of `PrivacyThresholds`, which both wallets ship. The core can replace them with the values of its Remote Config, and applies the current ones whenever a preset is set.
@@ -1512,7 +1514,7 @@ fn reconstruct(op: Op, purses: Purses, deep: bool) -> Result<Started, Error>;  /
 enum Purses { MainOnly, These(Vec<PurseId>), Walk }     // the main purse is always included; Walk is what the default reconstruction covers (F4)
 
 // ---- Policy, backup, parameters ----
-fn set_policy(policy: PrivacyPolicy) -> Result<(), PolicyError>;   // A4 check; re-classifies, migrates nothing
+fn set_policy(policy: PrivacyPolicy);   // re-classifies, migrates nothing
 fn purse_backup() -> Vec<u8>;                  // §1: the one part of the store that may be backed up
 fn asset_unit() -> Result<u128, Error>;        // A3: the external asset's amount in one cent, the instance's unit
 fn recoverable() -> Recoverability;            // G3 invariant 4
@@ -1616,7 +1618,7 @@ enum Event {
 - **`import`** claims each coin into a fresh account of `into`, which must be open. `unusable` says what happens to a secret that is not a canonical key (invariant 5) and to a coin that another open claim holds. With `Refuse`, which cheques and top-ups pass, the whole call fails, with `InvalidSecret(i)` for the secret at position `i` or with `InputTaken`. With `Skip`, which the apps' received payments pass, the import claims the other coins and reports each skipped one as `Unusable`. It fails only when no usable coin is left. It first reads the coins at the best block (F1), so that each claim's output is planned at its coin's observed exponent (B1). It starts the operation through E3 with `Request::Given(PlanInput::Import { coins, into })`, registered with `Admission::Import`. A coin not yet on chain is waited for while the retry policy allows. A coin with a negative exponent is left where it is and reported `NotClaimed`, and a coin of another instance is reported `Unusable` as soon as a block shows it (invariant 5). The result is judged per coin (B4).
 - **`run_due`** runs whatever maintenance is due at `now` (F2).
 - **`reconstruct`** starts a reconstruction of the purses named (F4).
-- **`set_policy`** refuses a policy that A4's `check` refuses (`PolicyError`). Otherwise it stores the policy in B2 exactly as given (B2 `set_policy`), and every reader takes the recycle age from A4's `recycle_age`, so the outer limits hold without changing what is stored. Classifications change with it; no record changes (A4).
+- **`set_policy`** stores the policy in B2 exactly as given (B2 `set_policy`). A policy with values no component could apply cannot be built (A4 `new`), so nothing is refused here. Every reader takes the recycle age from A4's `recycle_age`, so the outer limits hold without changing what is stored. Classifications change with it; no record changes (A4).
 - **`purse_backup`** returns B2's purse backup: `SCALE(Vec<PurseRecord>)` of every purse ever created, closed ones included (B2 `purse_backup`). The caller stores these bytes and hands them back to `start`; it never interprets them. `PurseMetadataChanged` says when to take a new backup.
 - **`asset_unit`** returns the instance's unit from the stored `ChainParams` (G3 `get_cached`).
 - **`recoverable`** reports whether the current installation's registration has succeeded (G3 invariant 4), since when it is pending, and whether a transaction waits for it. An app can so tell a user whose payment waits from one who has nothing to wait for.

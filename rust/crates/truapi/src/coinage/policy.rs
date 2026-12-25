@@ -35,17 +35,23 @@ impl PrivacyPreset {
 /// When an entry is ready under one setting. It is ready at a ring fill, or
 /// after a time that is shorter the more members of the ring are not unloaded
 /// yet.
+///
+/// The ring fill is at most 100 percent, which [`ReadinessThresholds::new`] checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadinessThresholds {
-	/// See [`ReadyRule::RingFill`].
-	pub ring_fill: u8,
-	/// See [`ReadyRule::SharedTime`].
-	pub time: Duration,
-	/// See [`ReadyRule::SharedTime`].
-	pub members: u32,
+	ring_fill: u8,
+	time: Duration,
+	members: u32,
 }
 
 impl ReadinessThresholds {
+	/// Thresholds with the percentage of [`ReadyRule::RingFill`], and with the time
+	/// and the members of [`ReadyRule::SharedTime`].
+	pub fn new(ring_fill: u8, time: Duration, members: u32) -> Result<Self, PolicyError> {
+		check_percentage(ring_fill)?;
+		Ok(Self { ring_fill, time, members })
+	}
+
 	fn ready_rules(&self) -> Vec<ReadyRule> {
 		let Self { ring_fill, time, members } = *self;
 		vec![ReadyRule::RingFill(ring_fill), ReadyRule::SharedTime { time, members }]
@@ -76,8 +82,15 @@ impl Default for PrivacyThresholds {
 }
 
 /// The user's privacy choice, as the components read it.
+///
+/// Every policy can be applied, because [`PrivacyPolicy::new`] refuses the values
+/// that no component could use.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrivacyPolicy {
+pub struct PrivacyPolicy(PolicyValues);
+
+/// The values of a [`PrivacyPolicy`], not checked yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyValues {
 	/// When an entry counts as ready: when any of these rules holds.
 	pub ready_when: Vec<ReadyRule>,
 	/// The coin age from which the recycling sweep takes a coin, before the age
@@ -190,11 +203,28 @@ pub enum Initiator {
 }
 
 impl PrivacyPolicy {
+	/// The policy with `values`, or why no component could apply them.
+	pub fn new(values: PolicyValues) -> Result<Self, PolicyError> {
+		if values.ready_when.is_empty() {
+			return Err(PolicyError::NoReadyRule);
+		}
+		values.percentages().try_for_each(check_percentage)?;
+		if values.recycle_at == RecycleAge::CutoffDividedBy(0) {
+			return Err(PolicyError::ZeroDivisor);
+		}
+		Ok(Self(values))
+	}
+
+	/// The values of the policy.
+	pub fn values(&self) -> &PolicyValues {
+		&self.0
+	}
+
 	/// Whether a spend that `initiator` asked for may take held-back value.
 	pub fn held_back_spend(&self, initiator: Initiator) -> HeldBackSpend {
 		match initiator {
-			Initiator::User => self.held_back_for_user,
-			Initiator::Product => self.held_back_for_products,
+			Initiator::User => self.0.held_back_for_user,
+			Initiator::Product => self.0.held_back_for_products,
 		}
 	}
 
@@ -202,29 +232,55 @@ impl PrivacyPolicy {
 	/// than the age cutoff, so no policy postpones recycling past it.
 	pub fn recycle_age(&self, params: &ChainParams) -> u32 {
 		let cutoff = u32::from(params.age_cutoff());
-		let age = match self.recycle_at {
+		let age = match self.0.recycle_at {
 			RecycleAge::Age(age) => age,
-			RecycleAge::CutoffDividedBy(divisor) => (cutoff / divisor.max(1)).max(1),
+			RecycleAge::CutoffDividedBy(divisor) => (cutoff / divisor).max(1),
 		};
 		age.min(cutoff)
 	}
 
-	/// Refuses a policy no component could apply.
-	pub fn check(&self) -> Result<(), PolicyError> {
-		if self.ready_when.is_empty() {
-			return Err(PolicyError::NoReadyRule);
-		}
-		if let Some(percent) = self.percentages().find(|percent| *percent > 100) {
-			return Err(PolicyError::PercentAbove100(percent));
-		}
-		if self.recycle_at == RecycleAge::CutoffDividedBy(0) {
-			return Err(PolicyError::ZeroDivisor);
-		}
-		Ok(())
+	/// The shipped wallet's *Fastest* setting, the initial policy of a host
+	/// that follows it.
+	pub fn fastest() -> Self {
+		Self(PolicyValues {
+			ready_when: vec![ReadyRule::RingFill(0)],
+			recycle_at: RecycleAge::CutoffDividedBy(1),
+			max_unavailable_share: 0,
+			held_back_for_user: HeldBackSpend::AfterConfirmation,
+			held_back_for_products: HeldBackSpend::Always,
+			move_through_recycler: false,
+		})
 	}
 
-	/// Every percentage in the policy, which are the share and the fill of each
-	/// ring rule.
+	/// The shipped wallet's *Balanced* setting, with these readiness values.
+	pub fn balanced(thresholds: &ReadinessThresholds) -> Self {
+		Self(PolicyValues {
+			ready_when: thresholds.ready_rules(),
+			recycle_at: RecycleAge::CutoffDividedBy(3),
+			max_unavailable_share: 20,
+			held_back_for_user: HeldBackSpend::AfterConfirmation,
+			held_back_for_products: HeldBackSpend::AfterConfirmation,
+			move_through_recycler: true,
+		})
+	}
+
+	/// The shipped wallet's *Most private* setting, with these readiness
+	/// values.
+	pub fn most_private(thresholds: &ReadinessThresholds) -> Self {
+		Self(PolicyValues {
+			ready_when: thresholds.ready_rules(),
+			recycle_at: RecycleAge::Age(1),
+			max_unavailable_share: 100,
+			held_back_for_user: HeldBackSpend::Never,
+			held_back_for_products: HeldBackSpend::AfterConfirmation,
+			move_through_recycler: true,
+		})
+	}
+}
+
+impl PolicyValues {
+	/// Every percentage in the values, which are the share and the fill of each ring
+	/// rule.
 	fn percentages(&self) -> impl Iterator<Item = u8> {
 		let ring_fills = self.ready_when.iter().filter_map(|rule| match rule {
 			ReadyRule::RingFill(percent) => Some(*percent),
@@ -232,50 +288,20 @@ impl PrivacyPolicy {
 		});
 		core::iter::once(self.max_unavailable_share).chain(ring_fills)
 	}
-
-	/// The shipped wallet's *Fastest* setting, the initial policy of a host
-	/// that follows it.
-	pub fn fastest() -> Self {
-		Self {
-			ready_when: vec![ReadyRule::RingFill(0)],
-			recycle_at: RecycleAge::CutoffDividedBy(1),
-			max_unavailable_share: 0,
-			held_back_for_user: HeldBackSpend::AfterConfirmation,
-			held_back_for_products: HeldBackSpend::Always,
-			move_through_recycler: false,
-		}
-	}
-
-	/// The shipped wallet's *Balanced* setting, with these readiness values.
-	pub fn balanced(thresholds: &ReadinessThresholds) -> Self {
-		Self {
-			ready_when: thresholds.ready_rules(),
-			recycle_at: RecycleAge::CutoffDividedBy(3),
-			max_unavailable_share: 20,
-			held_back_for_user: HeldBackSpend::AfterConfirmation,
-			held_back_for_products: HeldBackSpend::AfterConfirmation,
-			move_through_recycler: true,
-		}
-	}
-
-	/// The shipped wallet's *Most private* setting, with these readiness
-	/// values.
-	pub fn most_private(thresholds: &ReadinessThresholds) -> Self {
-		Self {
-			ready_when: thresholds.ready_rules(),
-			recycle_at: RecycleAge::Age(1),
-			max_unavailable_share: 100,
-			held_back_for_user: HeldBackSpend::Never,
-			held_back_for_products: HeldBackSpend::AfterConfirmation,
-			move_through_recycler: true,
-		}
-	}
 }
 
-/// Why a policy is refused.
+/// Refuses a percentage above 100.
+fn check_percentage(percent: u8) -> Result<(), PolicyError> {
+	if percent > 100 {
+		return Err(PolicyError::PercentAbove100(percent));
+	}
+	Ok(())
+}
+
+/// Why the values of a policy are refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 pub enum PolicyError {
-	/// It has no readiness rule, so no entry could ever be ready.
+	/// They have no readiness rule, so no entry could ever be ready.
 	#[display("the policy has no readiness rule")]
 	NoReadyRule,
 	/// The share or a ring percentage is above 100.
