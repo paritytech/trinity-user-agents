@@ -19,11 +19,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.paritytech.polkadotapp.common.domain.model.intoAccountId
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
+import io.paritytech.polkadotapp.common.presentation.tabbar.LocalTabBarHiddenFraction
 import io.paritytech.polkadotapp.common.presentation.tabbar.ShowTabBarTucked
 import io.paritytech.polkadotapp.common.utils.randomBytes
 import io.paritytech.polkadotapp.design.components.avatar.AvatarUiModel
 import io.paritytech.polkadotapp.design.components.avatar.Mock
 import io.paritytech.polkadotapp.design.components.bottomsheet.NovaModalBottomSheet
+import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
@@ -34,6 +36,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatRequestsLis
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatRequestsList.compose.components.ChatRequestListItem
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatRequestsList.compose.components.DeclineConfirmationContent
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatRequestsList.models.ChatRequestsListUiState
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.shrinkAboveDocklet
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.ChatDisplayUiModel
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.ChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.LocalChatMessageTimeFormatter
@@ -114,8 +117,15 @@ private fun ChatRequestsListContent(
     onRequestClick: (ChatRequestsListUiState.ChatRequestItem) -> Unit,
     onDeclineClick: (ChatRequestsListUiState.ChatRequestItem) -> Unit
 ) {
+    val barHiddenFraction = LocalTabBarHiddenFraction.current.collectAsStateWithLifecycle()
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .shrinkAboveDocklet(
+                LocalAppNavigationBarInsets.current,
+                WindowInsets.navigationBars,
+                WindowInsets.ime
+            ) { barHiddenFraction.value },
         contentPadding = PaddingValues(vertical = PolkadotTheme.spacings.extraMedium)
     ) {
         item {

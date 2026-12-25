@@ -32,6 +32,7 @@ class DockletHideState internal constructor(
     private val haptics: DockletHaptics,
     private val motionMode: () -> DockletMotionMode,
     private val currentDrawbridge: () -> DockletDrawbridge,
+    private val currentSwipeHides: () -> Boolean,
     private val onLanded: DockletHideState.(DockletLanding) -> Unit,
 ) {
     private val progress = Animatable(0f, DockletSpring.Threshold)
@@ -40,6 +41,8 @@ class DockletHideState internal constructor(
     private val barAlpha = Animatable(1f)
 
     val drawbridge: DockletDrawbridge get() = currentDrawbridge()
+
+    val swipeHides: Boolean get() = currentSwipeHides()
 
     private var hold: DockletHold? by mutableStateOf(null)
     private var aim: DockletAim? by mutableStateOf(null)
@@ -81,6 +84,7 @@ class DockletHideState internal constructor(
     }
 
     fun startHide(touch: DockletPoint, time: Duration) {
+        if (!swipeHides) return
         val bridge = drawbridge
         val screenPose = pose()
         val start = stopMotion()
@@ -205,10 +209,6 @@ class DockletHideState internal constructor(
         settle(from = start, to = 0f, velocity = 0f, spec = DockletSpring.Move)
     }
 
-    fun undoQuietHide() {
-        if (quiet) restore()
-    }
-
     fun peek() {
         peekJob?.cancel()
         peekJob = scope.launch {
@@ -299,10 +299,15 @@ class DockletHideState internal constructor(
 }
 
 @Composable
-fun rememberDockletHideState(drawbridge: DockletDrawbridge, onLanded: DockletHideState.(DockletLanding) -> Unit): DockletHideState {
+fun rememberDockletHideState(
+    drawbridge: DockletDrawbridge,
+    swipeHides: Boolean,
+    onLanded: DockletHideState.(DockletLanding) -> Unit,
+): DockletHideState {
     val scope = rememberCoroutineScope()
     val haptics = rememberDockletHaptics()
     val currentDrawbridge by rememberUpdatedState(drawbridge)
+    val currentSwipeHides by rememberUpdatedState(swipeHides)
     val currentOnLanded by rememberUpdatedState(onLanded)
     return remember(scope, haptics) {
         DockletHideState(
@@ -310,6 +315,7 @@ fun rememberDockletHideState(drawbridge: DockletDrawbridge, onLanded: DockletHid
             haptics = haptics,
             motionMode = ::systemMotionMode,
             currentDrawbridge = { currentDrawbridge },
+            currentSwipeHides = { currentSwipeHides },
             onLanded = { currentOnLanded(this, it) },
         )
     }

@@ -50,11 +50,10 @@ class TabBarVisibilityHolder @Inject constructor() {
 
     private fun recompute() {
         val hiding = pins.lastKeyPinning(TabBarPin.Hidden)
-        val tucking = pins.entries.lastOrNull { it.value == TabBarPin.Tucked || it.value == TabBarPin.TuckedIfAutoHideOn }
+        val tucking = pins.lastKeyPinning(TabBarPin.Tucked)
         mode.value = when {
             hiding != null -> TabBarMode.HiddenByScreen(hiding)
-            tucking?.value == TabBarPin.Tucked -> TabBarMode.TuckedOverScreen(tucking.key)
-            tucking != null -> TabBarMode.TuckedOverScreenIfAutoHideOn(tucking.key)
+            tucking != null -> TabBarMode.TuckedOverScreen(tucking)
             pins.isNotEmpty() -> TabBarMode.Main
             arriving.isNotEmpty() -> mode.value
             else -> TabBarMode.Absent
@@ -64,20 +63,18 @@ class TabBarVisibilityHolder @Inject constructor() {
     private fun Map<Any, TabBarPin>.lastKeyPinning(pin: TabBarPin): Any? = entries.lastOrNull { it.value == pin }?.key
 }
 
-enum class TabBarPin { Main, Tucked, TuckedIfAutoHideOn, Hidden }
+enum class TabBarPin { Main, Tucked, Hidden }
 
 @Immutable
 sealed interface TabBarMode {
     val showsBar: Boolean
-        get() = this == Main || this is TuckedOverScreen || this is TuckedOverScreenIfAutoHideOn
+        get() = this == Main || this is TuckedOverScreen
 
     data object Absent : TabBarMode
 
     data object Main : TabBarMode
 
     data class TuckedOverScreen(val screen: Any) : TabBarMode
-
-    data class TuckedOverScreenIfAutoHideOn(val screen: Any) : TabBarMode
 
     data class HiddenByScreen(val screen: Any) : TabBarMode
 }
@@ -93,14 +90,13 @@ fun ForceShowTabBar() {
     PinTabBar(TabBarPin.Main)
 }
 
+/**
+ * Pins the bar over the screen and tucks it on arrival while the user has Auto-hide docklet on; with it off the bar
+ * stays shown.
+ */
 @Composable
 fun ShowTabBarTucked() {
     PinTabBar(TabBarPin.Tucked)
-}
-
-@Composable
-fun ShowTabBarTuckedIfAutoHideOn() {
-    PinTabBar(TabBarPin.TuckedIfAutoHideOn)
 }
 
 @Composable
