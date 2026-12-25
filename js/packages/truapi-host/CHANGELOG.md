@@ -1,5 +1,293 @@
 # @parity/truapi-host
 
+## 0.35.0
+
+### Major Changes
+
+- ce1b739: The core declares every Remote Config key the core and the apps read as `CoreRemoteConfig`, each named in
+  Remote Config by its variant name in snake case (`materials_enabled`, `app_update_minimum_build_ios`,
+  `funding_config`) and holding a `CoreRemoteConfigValue`: on/off, a whole number or text. A key reads its debug-menu
+  override, else the value Firebase holds, else its fallback: off, 0 or empty text.
+
+  Native hosts open one `CoreRemoteConfigStore` before runtime startup and pass it to `TrUAPIHostRuntime` as
+  `remoteConfig`. Debug builds pass their host-global storage to `CoreRemoteConfigStore.open` to restore device
+  overrides. Builds without a debug menu pass no backend. Forward activated Firebase values with `setRemoteValues` and
+  read the effective value synchronously with `value`.
+
+  On iOS, use `HostCoreStorage` for `HostBridge.coreStorage`. On Android, import `uniffi.truapi.HostCoreStorage` and
+  remove `suspend` from `read`, `write` and `clear`. Product-scoped `HostStorage` remains asynchronous. Implementers of
+  the raw UniFFI `HostCallbacks` interface return the backend from `coreStorage()`.
+
+  Use `materials_enabled` in place of `HostRuntimeConfig.materialsEnabled`. Keep passing
+  `HostRuntimeConfig.databaseDirectory` to the runtime. Other embedders fill a `CoreRemoteConfigTable` and install it
+  with `HostRuntime::set_remote_config` in place of `SigningHostConfig.materials_enabled`.
+
+- 313363c: The core picks a transaction's extension version from the chain's metadata. It takes the newest V5 pipeline
+  that lists every extension the transaction supplies and can fill in the rest. A signed transaction that no V5 pipeline
+  can carry goes out as V4, and one that no version can carry fails with `NoFitVersion`. On Polkadot, Paseo Next v2 and
+  previewnet, signed transactions use pipeline 1 on People and Asset Hub, and V4 on Bulletin.
+
+  A Swift or Kotlin host that builds its own transactions can ask the core for the version. It picks the kind of
+  transaction, a `HostTransaction` such as a PGAS claim, and passes the chain's metadata to its `extrinsicVersion`
+  method.
+
+  Breaking: web and Node hosts remove `extrinsicVersion` from their callbacks. Swift and Kotlin hosts remove
+  `transactionExtensionVersions()` from their `HostBridge`. The types `ExtensionVersionMap` and `ChainExtensionVersion`
+  are gone on every host, and so is `ExtrinsicVersionHost` on web and Node.
+
+- dbf91b6: Native hosts implement `WorkerEngine.start(attempt)` and return a `WorkerLaunch` as soon as they schedule
+  startup. Use `attempt.productId()` to select the product and `attempt.openExecution` with the native bridge callbacks
+  to connect its WebView. Report module startup and failure on the attempt. When Rust retires the launch it calls
+  `launch.stop()` to cancel startup or dispose the WebView. This replaces `requestWorkerTransition`,
+  `openProductExecution` with `Worker`, and `workerExited(productId)`. Supply the engine when constructing the runtime.
+  Ship the library with Swift and Kotlin bindings regenerated for it. UniFFI checks the native observation, reload and
+  shutdown method checksums at startup. When the stack serves the product, `claimWorker` returns a `WorkerHold` through
+  UniFFI and a `WorkerClaim` through the Swift and Kotlin SDKs. Handle `nil` in Swift and `null` in Kotlin when the
+  stack declines the claim.
+
+  Open apps with `openAppExecution` and widgets with `openWidgetExecution`. Each open operation accepts an
+  `ExecutionCallbacks` value with the host callbacks and optional Chat and game callbacks.
+
+  On web, `ProductRuntimeConfig.executionKind` and `createProvider` accept only `App` and `Widget`. To run a worker,
+  implement `workerEngine.start(attempt)` and return a `WorkerLaunch` with `stop()` immediately. Use `attempt.productId`
+  to select the product and `await attempt.openExecution()` to connect it. Report module startup and failure through
+  `attempt.moduleStarted()` and `attempt.failed(reason)`. For direct Wasm use, return a launch handle from
+  `startWorker(attempt)` and open the frame channel with `attempt.openExecution(callbacks)`. The module-start report and
+  the product handshake make that attempt ready.
+
+  On web, await `runtime.claimWorker(productId)` and handle `undefined` when the stack declines the claim. Use
+  `await claim.waitForExecution()` or collect `runtime.workerExecutionState(productId)` with `for await` to get a
+  running execution. Call render and publish Chat or renderer actions on that execution. The observation ends when its
+  host closes or the consumer exits the loop. Reload preserves the claim and closes the old execution.
+
+  Rust hosts get their shared `WorkerManager` through `host.workers()` in place of `WorkerLedger`,
+  `HostRuntime::worker_ledger()` and `RuntimeServices::worker_ledger`. Replace manual acquire and release calls with
+  `host.hold_worker(&product_id)`. Dropping its `WorkerHold` releases that claim.
+
+  Implement `truapi::WorkerEngine` and install it with `host.workers().install_engine(...)` in place of
+  `host_logic::worker::WorkerController`. In `start(attempt)`, use `host.workers().open_execution(&attempt, factory)`.
+  The factory receives `execution` and returns the value needed by the engine and its `WorkerTransport`. Use
+  `host.worker_product_runtime(execution, sink)?` for each product connection. It returns `WorkerOpenError::WrongHost`
+  for another host’s execution and `WorkerOpenError::Closed` for a retired one. Its handshake marks that connection live
+  and disposing it reports the disconnect. When the attempt retires, the manager closes its transport and calls `stop()`
+  on the launch returned by `start`.
+
+  Rust hosts can register a `WorkerCrashObserver` with `host.workers().set_crash_observer(...)` before installing the
+  engine. The third consecutive failure in a streak reaches the host through `HostCallbacks.workerCrashing` on mobile or
+  the optional `workerCrashing` host callback on web.
+
+- 6c5b582: Native hosts get the stack's chains along with their launch services. `StackServices` has `chains`, one
+  `HostChain` for each chain of the copy a runtime starts from, and `hopNodes`, the stack's HOP nodes. A `HostChain`
+  carries the chain's role, the id the host keeps it under, its genesis hash, its RPC endpoints and a cache key. The id
+  comes from the build config's `chainIds` for that role, or else is the stack's id and the role joined by `/`.
+
+  `staleChainCaches(chains, record)` names the chains whose cached data a host drops, because their cache key moved or
+  the host has no key for them, and gives the record to store once it has. `BundledStack.chainId(role)` gives the id of
+  a role's chain without reading the launch services.
+
+  A native host that passed `launchServices` gets `restartRequired` once the core stores a copy that drops or restarts a
+  chain the host launched with, or lists none of the endpoints the host launched with for it. That includes a copy the
+  core itself runs at once. Any other change to the chains, such as an endpoint added or reordered, reaches the host at
+  its next start. `truapi-host stack bundle --skip-same-projection` rewrites the bundled copy when a published copy
+  moves any chain's endpoints, the relay's included, or the HOP nodes, so a fresh install launches with the ones the
+  stack serves.
+
+- 30dd946: A host's `fetchStackDescriptor` (`fetch_stack_descriptor` in Rust) returns a `StackFetchAnswer` on native and
+  browser hosts: the HTTP status, the `ETag` and `Location` headers and, for a `200`, the body. The host sends the `GET`
+  without following redirects and fails only when no answer came. The core decides what each status means.
+  `StackFetchResponse` is removed, along with the browser's `document` and `notModified` answers. The method's docs
+  cover the rest of what a host must do, such as `If-None-Match` and the `maxBytes` limit.
+- 75904f0: Native hosts get the stack's payment asset. `StackServices.paymentAsset` names it, or is `nil` when the stack
+  has none the core can use. The id an app keeps the asset under on the chain that runs Coinage comes from the build
+  config's new optional `paymentAssetIds`, which maps a chain's role to an `assetId`. Parity's configs in `stacks/` list
+  People, and `truapi-host stack verify --config` refuses a config whose `paymentAssetIds` names a role the stack has no
+  chain for or leaves the core no payment asset to give.
+
+  `StackServices.chainFacts(databaseDirectory:bundled:)` gives what the core knows of the stack's chains from the chains
+  themselves, by chain id: the asset's symbol, decimals, pallet and id on the chain that runs Coinage, once the core has
+  read its metadata on the chain that issues it. The core keeps the asset's values only when its symbol is 1 to 50 bytes
+  long and it has at most 38 decimals. When the values change, the stack callbacks get `chainFactsChanged()`, which
+  `StackHostBridge` gives an empty default. `NativeStackCallbacks` requires it, so a Kotlin host that implements that
+  interface has to add it.
+
+  When a new copy of the stack changes only the payment asset, a host that passed `launchServices` gets
+  `restartRequired`. If the stack is allowed reserved values, the core refuses that copy instead.
+
+- c768500: Product share links follow the stack's `web-gateway`. `Stack.productShareUrl(productId:)` gives
+  `https://browse.dot.li/` for `browse.dot` and `https://dot.li/app.dim2` for `app.dim2.dot`, because the gateway's
+  certificate covers one label only. A development product, a stack without a gateway, and a product whose link the
+  gateway would open as another one, such as `app.dot.paseo`, get no link. `Stack.parseProductLink(input:)` reads both
+  forms, and only on the stack's own gateway.
+
+  `productIdShareHost` and `Stack.parseProductShareHost` are removed, and `Stack.productShareHosts()` is now
+  `productShareHost()`. In Rust, `trinity_stack::WebGateway` builds and reads these URLs. `webUrl` refuses a name with a
+  label no URL host takes, such as `xn--a`, in the path form too.
+
+- d1828ce: At protocol v0.3, each failed item of an NFT purse operation's `Incomplete` status carries why it failed:
+  `MovedByOtherParty`, `TimedOut`, `Unfunded`, `MovesExhausted` or `Other`. A product reads `MovedByOtherParty` to learn
+  that the other side of a cheque took the item, without waiting for a timeout. `Incomplete.failed` holds
+  `{ key, reason }` items in the v0.3 types, so code that reads it as keys has to change. A v0.1 or v0.2 product still
+  receives the keys alone.
+- dced66b: Native hosts tell the core whether this phone is the user's active installation.
+  `HostRuntimeConfig.installationStatus` is required: pass the status the app last saved, or `Unknown`. Report each
+  change with `notifyInstallationStatusChanged`. A host that has no device transfer passes `Active`.
+
+  Product calls to NFT purses wait until this phone is the active one and NFT recovery has finished. If the user signs
+  out during the wait, the call returns `Denied`. Recovery runs only on the active phone. A phone that becomes active
+  again scans the user's other installations again.
+
+  `exportDeviceTransferData` returns the NFT purse data of a phone that is handing over. The data has each purse with
+  its name, owner and highest item index per installation, the items handed off, and the cheques.
+  `applyDeviceTransferData` stores the data on the new phone. `nftMovesInFlight` counts the moves that a transfer does
+  not carry.
+
+  Rust hosts implement `InstallationProvider` in place of `InstallationIdProvider`. It adds `current_status` and
+  `active_installation_status`. `start_core_services` is now async, so hosts must await it.
+
+- da9ff00: Product storage is kept per wallet, so the next wallet to sign in on a device does not read what the previous
+  one stored. While nobody is signed in, products read and write separate signed-out values. A `localStorage.subscribe`
+  subscription follows sign-ins, sign-outs and wallet switches, and on a pairing host storage calls wait until the core
+  has restored the stored session.
+
+  Values under the old `truapi:product-storage:v1:` keys go to the first wallet a pairing host's core restores or signs
+  in after the update, or to a signing host's own wallet. They move the next time the product uses its storage while
+  that wallet is signed in. `UnscopedProductStorageOwner` documents the other cases.
+
+  Breaking: hosts implement `ProductStorage.keys(prefix)`, and so do the iOS `HostStorageBackend` and the Android
+  `HostStorage`. A host with one shared store clears a product in `clearProduct` by removing the keys that start with
+  `truapi:product-storage:v2:<length>:<product id>:`. Native apps find the product a key belongs to with
+  `productStorageKeyOwner`. The test host stores `productStorage` and `seedProductStorage` values for the wallet signed
+  in at the time. The `truapi-host` CLI writes version 2 storage documents, which earlier releases skip and overwrite.
+
+- ff57cc9: The native exports `privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards`,
+  `host_placed_chats` and `product_id_is_game` are removed, with the `HostPlacedChat`, `PinnedPocketCard` and
+  `PrivilegedProduct` binding types. A host reads its privileged products from `Stack.privileged_products()` and the
+  personhood product from `Stack.personhood_product_id()`.
+- dbf91b6: Native hosts implementing render callbacks must switch from `NativeRendererObserver` to `RendererObserver`.
+  To observe a worker from Rust or UniFFI, implement `WorkerObserver`. Its `changed` callback receives the execution
+  handle in the `Running` state, and `finished` signals the end of the observation.
+
+### Minor Changes
+
+- 8aa9084: Native apps can ship a file with what their stack's chains say of themselves, so a new install knows each
+  chain's native token and the payment asset before the core has read the chains. Pass the file to
+  `StackServices.chainFacts` as `bundled`. What the core has read comes before what the file says.
+
+  The file also gives each chain's `addressPrefix`. The core doesn't read that one, so it is `nil` without the file.
+  When the core's database does not open, everything comes from the file, and the call throws if there is no file for
+  this stack and its payment asset. A file that is not in the expected format also makes the call throw.
+
+  `truapi-host stack chain-facts --config <build config> --out <file>` writes the file, and leaves it as it was when a
+  chain cannot be read.
+
+- f6cacba: Native hosts get each stack chain's native token. Once per launch, the core reads `tokenSymbol` and
+  `tokenDecimals` from the spec of each of the stack's chains and keeps them in its database.
+  `StackServices.chainFacts(databaseDirectory:bundled:)` gives them as each chain's `nativeToken`, which is `nil` for a
+  chain whose spec names no token. When a token the core keeps changes, the stack callbacks get `chainFactsChanged()`. A
+  token read under one generation of a stack is not used for the next, so after a new generation a chain has the one the
+  build ships, if any, until the core reads it again. A build config's `paymentAssetIds` may not give a chain `assetId`
+  0, since the apps keep the native token there.
+- 910fa8e: Native hosts can let the core decide what their stack banner shows. A host makes one `StackNoticeTracker` in
+  Swift or Kotlin for its audience, users or testers, and passes it each `StackStatus` and each notice the user closes.
+  The tracker answers with a `StackNoticeChange`: show a notice, hide the banner or leave it as it is. A notice the user
+  closed stays hidden for as long as the tracker lives. Testers see every state of the stack. Users see notices only for
+  a stale copy and for a newer copy that waits for the next start, because only the stack's operator can fix the others.
+  Browser hosts get no tracker. The core in every host, the browser's included, logs each status under
+  `truapi.stack.status`, a marker that `CORE_MARKERS` in `@parity/truapi-host/markers` keeps on the device.
+- f62f513: Native hosts can take the services and contracts their own features use from the stack the core runs.
+  `BundledStack.launchServices(databaseDirectory)` in Swift and Kotlin gives the DUB, TURN and IPFS gateway URLs, the
+  dotNS contracts, the `AccountDataStore` contract and the Coinage instance of the copy a runtime on that directory
+  starts from. What that copy lacks, except the `AccountDataStore` contract, comes from the bundled copy. With no
+  directory, or one whose database does not open, everything comes from the bundled copy. The call fails when neither
+  copy names a service the host needs. A host reads them before it builds the runtime and passes them in as
+  `HostRuntimeConfig.launchServices`.
+
+  A newer copy that changes any of them runs from the next start, and `StackStatus` sets `restartRequired` once that
+  copy is stored. Web hosts get `restartRequired` for such a copy too. When the copy a runtime starts from gives other
+  services than the ones passed in, the runtime sets `restartRequired` from its first status.
+
+  `truapi-host stack verify --config` refuses a copy that lacks a service a native app launches with, since a fresh
+  install of that app would stop at launch. `truapi-host stack bundle --skip-same-projection` rewrites the bundled copy
+  when a published copy moves the TURN or IPFS gateway URL, as it does for the DUB.
+
+- 7947b7d: The native `Stack` has a new method in Swift and Kotlin, `networkSuffix()`, which returns the bytes that
+  personhood proof contexts are built from: the stack's dotNS TLD, such as `paseo`. A host can call it on the bundled
+  stack before the runtime starts, for example to build the proof contexts of its allowances. The core refuses any newer
+  copy of the stack with a different TLD, so every runtime built on that stack gets the same value. The browser host API
+  doesn't change.
+
+  `Stack` also gets `parseProductLink(input:)` and `productIdFromName(name:)`. They read a product link the way the core
+  reads navigation: a link under any TLD the stack accepts names the product by the id the stack serves it under. On a
+  stack whose TLD is not `dot`, they read a `dot` link as the stack's own product, so `game.dot` on a `paseo` stack
+  opens `game.paseo`. The free functions of the same name still take an explicit TLD and match only that one.
+
+- 320d14e: `statementStore.submit` version 2 answers with how far the statement got: `Stored` when a Statement Store
+  node accepted it, `Broadcast` when a host on the light client handed it to the network and no store confirmed holding
+  it. A store can still drop a broadcast statement, for instance when the signer's account is full, and the product is
+  not told. A version 1 caller still gets an empty success. A product built against this version needs a host that
+  serves version 2 of `statementStore.submit`. Hosts from 0.27 refuse it with `UnsupportedVersion`, which products see
+  as `Unsupported`, and earlier ones answer with `MalformedFrame`. A web host on the light client updates
+  `@parity/truapi-host` and `@parity/truapi-provider` together: with an older provider, a statement that was only
+  broadcast is reported as `Stored`.
+
+### Patch Changes
+
+- 320d14e: On the light client, `statement_submit` reads the signer's Statement Store allowance at the verified best
+  People-chain block before it broadcasts. A missing or depleted allowance answers `rejected` / `noAllowance` and data
+  larger than the allowance answers `rejected` / `dataTooLarge`, as a node does. An allowance that cannot be read within
+  15 seconds answers `unknown` / `allowanceUnavailable`, which the core treats as unsent and the SSO paths send again.
+  Nothing is broadcast in those cases. A statement that is broadcast answers `new` with `"retention":"unverified"`,
+  since no store confirmed holding it.
+- e5b06e1: A signing host's own session that started before its user's username was registered gets the username once
+  the dotNS gateway registers it, without a restart. Until then the core watches the gateway's `AccountNames` record of
+  the session's accounts at finalized blocks. It then reports the session's usernames to the host through
+  `authStateChanged`, and a product's `getUserId` answers with the username.
+- d475142: Ring-VRF membership proofs find the member's ring through `Members.Members` and read it at the best head. A
+  suspended member is refused as soon as the pallet marks the suspension, for the statement allowance, Bulletin storage,
+  allowance renewal, PGAS claims, Honour votes and product key proofs alike. A member whose ring root does not include
+  their key yet gets an error that PGAS claims retry, instead of being treated as having no personhood.
+
+  The `truapi-host` CLI's `alloc-check` and `pgas-check` no longer take `--lookback`, and no longer print
+  `current_ring_index`. `register-name` proves with the People ring's exponent.
+
+- 527e33f: Native hosts can replace the device encryption key while they run, with `replace_device_encryption_key`. A
+  device that takes over another device's key in a device transfer then reads what contacts encrypt to that key. An
+  active session announces `AuthState::Connected` again with the new public key.
+- 30dd946: A `StackMismatch` in the Swift and Kotlin bindings prints the core's own description of the mismatch, such as
+  `the relay chain gave genesis hash 0x…, not 0x…`, through `description` in Swift and `toString()` in Kotlin. A native
+  host can log or show a mismatch without formatting each variant itself, and the text stays the one the core writes to
+  its own log.
+- 0e12c0e: NFT recovery on native hosts finds the user's other installations. The core decrypts their records with the
+  same key as the Android and iOS apps, so NFTs from before a reinstall are recovered.
+- 9f10899: Native hosts read every privileged product of their stack from `Stack.privileged_products()`. Each entry
+  carries the product id and what a host uses the product for: the chat it places (`Chat`, with the room id and name),
+  the Pocket card it pins (`Pocket`, with the card id and title) and the Collectibles slot (`Collectibles`).
+  `Stack.personhood_product_id()` names the product a host derives the person keys and the identity account under, and
+  `product_id_is_game` tells whether a product id is the game product.
+
+  `privileged_product_id`, `privileged_product_label`, `pinned_pocket_cards` and `host_placed_chats` are deprecated.
+  They stay exported and return what they returned before, now read from the same list.
+
+- Updated dependencies [6c5b582]
+- Updated dependencies [5b985bf]
+- Updated dependencies [5f04002]
+- Updated dependencies [855f4fc]
+- Updated dependencies [d475142]
+- Updated dependencies [8aa9084]
+- Updated dependencies [6c5b582]
+- Updated dependencies [f6cacba]
+- Updated dependencies [75904f0]
+- Updated dependencies [f62f513]
+- Updated dependencies [0d76980]
+- Updated dependencies [d1828ce]
+- Updated dependencies [07bbc56]
+- Updated dependencies [da9ff00]
+- Updated dependencies [ec6d88d]
+- Updated dependencies [3d6b002]
+- Updated dependencies [1c9d327]
+- Updated dependencies [320d14e]
+  - @parity/truapi@0.35.0
+
 ## 0.34.0
 
 ### Major Changes
