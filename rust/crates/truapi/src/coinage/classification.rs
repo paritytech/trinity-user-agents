@@ -12,8 +12,9 @@ mod entries;
 mod recycling;
 mod usage;
 
-pub use entries::is_left_to_rescue;
+pub use entries::{find_ready_time, is_left_to_rescue};
 pub use recycling::coins_due_for_recycling;
+pub use usage::is_settled;
 
 use self::{
 	coins::{coin_class, coin_selectability, export_status},

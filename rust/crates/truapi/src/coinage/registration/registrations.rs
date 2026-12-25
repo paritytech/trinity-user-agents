@@ -51,7 +51,7 @@ impl RecordFacts {
 	}
 
 	/// The unload token that the record's last attempt presents.
-	fn picked_token(&self) -> Option<TokenId> {
+	pub fn picked_token(&self) -> Option<TokenId> {
 		match self.params()?.token {
 			UnloadToken::Picked(token) => Some(token),
 			UnloadToken::NotPicked | UnloadToken::Unknown => None,

@@ -34,6 +34,14 @@ pub fn usage(asset: &Asset, view: &Snapshot) -> Usage {
 		.map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
 }
 
+/// Whether no later block can change what became of `asset`: the transaction that
+/// creates it failed, one that consumes it succeeded finally, or it was handed out
+/// and its claim is final. F1 does not read it any more. An asset that another
+/// device spent is not settled, because a reorganisation can bring it back.
+pub fn is_settled(asset: &Asset, view: &Snapshot) -> bool {
+	matches!(usage(asset, view), Usage::Void | Usage::Consumed) || view.claimed_at(asset).is_some()
+}
+
 /// Whether the chain holds an asset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {

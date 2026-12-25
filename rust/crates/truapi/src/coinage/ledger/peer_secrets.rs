@@ -9,7 +9,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 use zeroize::Zeroizing;
 
 use crate::{
-	coinage::{CoinSecret, PeerCoin, operation::OpKey, queries::conversion_error},
+	coinage::{
+		CoinSecret, PeerCoin,
+		operation::OpKey,
+		queries::{conversion_error, decode, rows},
+	},
 	store::DbError,
 };
 
@@ -54,6 +58,15 @@ pub fn read_peer_secret(
 		)
 		.optional()?;
 	Ok(secret)
+}
+
+/// Every claim whose secret is stored, with the account of the coin it takes.
+pub fn stored_peer_claims(conn: &Connection) -> Result<Vec<(OpKey, [u8; 32])>, DbError> {
+	let query = r#"
+		SELECT operation, account
+		FROM coinage_peer_secret
+	"#;
+	rows(conn, query, |row| Ok((decode(row, 0)?, row.get(1)?)))
 }
 
 /// Deletes the secrets of the claims in `ended`, each given with the account of

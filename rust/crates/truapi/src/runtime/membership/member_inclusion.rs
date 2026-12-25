@@ -20,6 +20,20 @@ pub enum MemberInclusion {
 	},
 }
 
+impl MemberInclusion {
+	/// Whether the root of the key's ring commits to the key, so that the key can
+	/// prove its membership. A page of a ring lists `page_size` keys.
+	pub fn is_in_root(&self, page_size: u32) -> bool {
+		match self {
+			Self::Included { page, position, ring } => {
+				let index = u64::from(*page) * u64::from(page_size) + u64::from(*position);
+				u64::from(ring.included) > index
+			},
+			Self::Onboarding | Self::Suspended => false,
+		}
+	}
+}
+
 /// One ring without its keys, read at one block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RingState {

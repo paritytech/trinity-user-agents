@@ -2,7 +2,9 @@
 
 mod plugin_doubles;
 
-pub use plugin_doubles::{ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson};
+pub use plugin_doubles::{
+	BEST_HASH, ENTROPY, FINALIZED_HASH, FakeChain, FixedSeed, LonePerson, NoPerson,
+};
 
 use std::{collections::HashMap, sync::Arc};
 

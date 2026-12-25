@@ -67,6 +67,12 @@ pub fn token_period_number(now: u64, params: &ChainParams) -> u32 {
 	u32::try_from(now / length).unwrap_or(u32::MAX)
 }
 
+/// When the period after the one that contains `now` begins, in Unix seconds.
+pub fn next_period_start(now: u64, params: &ChainParams) -> u64 {
+	let length = params.token_period().as_secs().max(1);
+	(u64::from(token_period_number(now, params)) + 1).saturating_mul(length)
+}
+
 /// A token identity's state, from the records that present it, their
 /// statuses, and F1's observation.
 pub fn token_state(token: TokenId, view: &Snapshot) -> TokenState {
@@ -108,7 +114,7 @@ pub fn supply(now: u64, view: &Snapshot, params: &ChainParams) -> Supply {
 }
 
 /// Every token identity that `allowance` gives in `period`, by slot.
-fn tokens_of_period(allowance: UnloadAllowance, period: u32) -> impl Iterator<Item = TokenId> {
+pub fn tokens_of_period(allowance: UnloadAllowance, period: u32) -> impl Iterator<Item = TokenId> {
 	let UnloadAllowance { collection, tokens } = allowance;
 	(0..tokens).map(move |slot| TokenId { collection, period, slot })
 }

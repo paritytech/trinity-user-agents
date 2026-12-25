@@ -89,12 +89,21 @@ pub fn export_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	{
 		return status;
 	}
+	observed_claim(coin, view)
+}
+
+/// The status of an exported coin that has been minted and that no transaction of
+/// this layer moved.
+fn observed_claim(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	let observation = view.observation(&Subject::Asset(*coin));
 	let was_seen = observation.is_some_and(|observation| observation.first_seen.is_some());
-	if was_seen && view.coin_on_chain(coin).is_none() {
-		return ExportStatus::Claimed { stable: view.claimed_at(coin).is_some() };
+	if view.claimed_at(coin).is_some() {
+		ExportStatus::Claimed { stable: true }
+	} else if was_seen && view.coin_on_chain(coin).is_none() {
+		ExportStatus::Claimed { stable: false }
+	} else {
+		ExportStatus::AwaitingPayee
 	}
-	ExportStatus::AwaitingPayee
 }
 
 /// The status that `consumer`, a transaction of this layer, gives the exported

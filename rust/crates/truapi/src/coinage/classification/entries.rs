@@ -27,7 +27,11 @@ enum Readiness {
 	/// Some rule holds.
 	Ready,
 	/// No rule holds yet, and one will once enough time has passed.
-	DwellPending,
+	DwellPending {
+		/// When that is, in Unix seconds; none before the ring's root was seen to
+		/// include the key.
+		ready_at: Option<u64>,
+	},
 	/// No rule holds, and none will by time alone.
 	BelowEveryRule,
 }
@@ -58,6 +62,21 @@ pub fn entry_state(entry: &Asset, view: &Snapshot, now: u64, params: &ChainParam
 	EntryState { ring, local, selectability }
 }
 
+/// When `entry`, for which no readiness rule holds yet, becomes ready by time
+/// alone, in Unix seconds; none when that is not known.
+pub fn find_ready_time(
+	entry: &Asset,
+	view: &Snapshot,
+	now: u64,
+	params: &ChainParams,
+) -> Option<u64> {
+	let observation = view.observation(&Subject::Asset(*entry))?;
+	match find_in_ring(observation, view, now, params)?.readiness {
+		Readiness::DwellPending { ready_at } => ready_at,
+		Readiness::Ready | Readiness::BelowEveryRule => None,
+	}
+}
+
 /// The entry in its ring, as `observation` shows it; none when its key is in no
 /// ring.
 fn find_in_ring<'a>(
@@ -80,7 +99,7 @@ fn ring_axis(entry: &EntryInRing<'_>, now: u64) -> RingAxis {
 	match readiness {
 		Readiness::Ready => RingAxis::Ready,
 		Readiness::BelowEveryRule if on_chain.closed => RingAxis::Degraded(on_chain.members),
-		Readiness::BelowEveryRule | Readiness::DwellPending => RingAxis::Waiting,
+		Readiness::BelowEveryRule | Readiness::DwellPending { .. } => RingAxis::Waiting,
 	}
 }
 
@@ -115,7 +134,7 @@ fn free_entry_selectability(
 	}
 	match entry.readiness {
 		Readiness::Ready => Selectability::Now,
-		Readiness::DwellPending => Selectability::HeldBack(HeldBack::Dwell),
+		Readiness::DwellPending { .. } => Selectability::HeldBack(HeldBack::Dwell),
 		Readiness::BelowEveryRule => Selectability::HeldBack(HeldBack::RingBelowThreshold),
 	}
 }
@@ -158,9 +177,10 @@ fn readiness(
 		.filter_map(|rule| rule.waiting_time(&ring))
 		.min();
 	let Some(wait) = shortest_wait else { return Readiness::BelowEveryRule };
-	if included_at.is_some_and(|at| at.saturating_add(wait.as_secs()) <= now) {
+	let ready_at = included_at.map(|at| at.saturating_add(wait.as_secs()));
+	if ready_at.is_some_and(|ready_at| ready_at <= now) {
 		Readiness::Ready
 	} else {
-		Readiness::DwellPending
+		Readiness::DwellPending { ready_at }
 	}
 }

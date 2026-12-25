@@ -319,6 +319,30 @@ fn an_entry_records_when_its_key_was_first_seen_included() {
 	assert_eq!(included_at(3, 300, 300), Some(200), "the first inclusion instant stays");
 }
 
+/// The minutes that make an entry private count in one ring. In another ring they
+/// start again, as on Android. Otherwise the entry would be unloaded right after it
+/// came among members it has never been mixed with.
+#[test]
+fn a_vouchers_timer_starts_again_in_another_ring() {
+	let db = ledger();
+	let entry =
+		block_on(db.write(|tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &[exponent(4)])))
+			.unwrap()[0];
+	let in_ring = |ring| crate::coinage::testing::entry_in_ring(ring);
+	let included_at = |at: u32, read: EntryRead| {
+		let read = ReadOutcome::Entry(read);
+		report(&db, block(at), u64::from(at) * 100, Subject::Asset(entry), read).included_at
+	};
+
+	assert_eq!(included_at(1, EntryRead::Included(in_ring(1))), Some(100));
+	assert_eq!(included_at(2, EntryRead::Unloaded(in_ring(1))), Some(100), "the ring is the same");
+	let not_in_root = EntryOnChain { included: 0, ..in_ring(2) };
+	assert_eq!(included_at(3, EntryRead::Included(not_in_root)), None);
+	assert_eq!(included_at(4, EntryRead::Included(in_ring(2))), Some(400));
+	assert_eq!(included_at(5, EntryRead::Suspended), None);
+	assert_eq!(included_at(6, EntryRead::Included(in_ring(3))), Some(600));
+}
+
 #[test]
 fn a_committed_mark_is_never_released() {
 	let db = ledger();

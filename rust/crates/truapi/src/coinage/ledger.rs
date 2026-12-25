@@ -30,9 +30,11 @@ pub use installations::{ScanProgress, add_installations, record_scan};
 pub use observations::{
 	BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, FirstSeen, Observation,
 	Observed, ReadOutcome, RingRevision, Subject, TokenId, UnloadAllowance, highest_finalized,
-	record_observations,
+	is_node_behind, record_observations,
 };
-pub use peer_secrets::{delete_peer_secrets, read_peer_secret, store_peer_secrets};
+pub use peer_secrets::{
+	delete_peer_secrets, read_peer_secret, store_peer_secrets, stored_peer_claims,
+};
 pub use purses::{
 	PurseDeletionError, PurseRecord, PurseState, begin_delete, close_purse, create_purse,
 	purse_backup,

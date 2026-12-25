@@ -111,6 +111,14 @@ impl ReadOutcome {
 	fn shows_included_key(&self, page_size: u32) -> bool {
 		matches!(self, Self::Entry(EntryRead::Included(entry)) if entry.key_included(page_size))
 	}
+
+	/// The entry in a ring that this shows, unloaded or not.
+	fn entry_in_ring(&self) -> Option<&EntryOnChain> {
+		match self {
+			Self::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => Some(entry),
+			_ => None,
+		}
+	}
 }
 
 /// What a coin's account holds.
@@ -219,8 +227,9 @@ pub struct Observation {
 	pub observed: Observed,
 	/// The last value the chain reported; never a failed read.
 	pub value: Option<ReadOutcome>,
-	/// For an entry, when its key was first seen included in its ring's
-	/// root, in Unix seconds.
+	/// For an entry, when its key was first seen included in the root of the
+	/// ring it is in now, in Unix seconds. It starts again in another ring, as
+	/// in the shipped Android wallet.
 	pub included_at: Option<u64>,
 	/// The best block that first showed the asset; none for a token or the
 	/// allowance.
@@ -259,12 +268,7 @@ impl Observation {
 
 	/// The entry in a ring that the last value read shows, unloaded or not.
 	pub fn entry_in_ring(&self) -> Option<&EntryOnChain> {
-		match self.value.as_ref()? {
-			ReadOutcome::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => {
-				Some(entry)
-			},
-			_ => None,
-		}
+		self.value.as_ref()?.entry_in_ring()
 	}
 
 	/// Whether the last value read shows an entry whose alias the chain marks
@@ -281,11 +285,21 @@ impl Observation {
 		Self {
 			observed: Observed::At(block),
 			value: Some(read.clone()),
-			included_at: self.included_at.or(read.shows_included_key(page_size).then_some(now)),
+			included_at: self
+				.kept_inclusion_instant(read)
+				.or(read.shows_included_key(page_size).then_some(now)),
 			first_seen: self
 				.first_seen
 				.or(read.shows_asset().then_some(FirstSeen { block: block.number, at: now })),
 		}
+	}
+
+	/// The inclusion instant that still holds after `read`: none once the entry
+	/// left the ring that the stored value shows.
+	fn kept_inclusion_instant(&self, read: &ReadOutcome) -> Option<u64> {
+		let stored_ring = self.entry_in_ring().map(|entry| entry.ring);
+		let ring = read.entry_in_ring().map(|entry| entry.ring);
+		self.included_at.filter(|_| stored_ring == ring)
 	}
 
 	/// This observation after a read failed. The stored value stays.
@@ -320,7 +334,7 @@ pub fn record_observations(
 	page_size: u32,
 ) -> Result<(), DbError> {
 	let highest_finalized = raise_highest_finalized(tx, &reads.run, reads.finalized)?;
-	let is_node_behind = reads.at.number < highest_finalized;
+	let is_node_behind = is_node_behind(u64::from(reads.at.number), highest_finalized);
 	for (subject, read) in &reads.reads {
 		let stored = read_observation(tx, subject)?;
 		let observation = if is_node_behind {
@@ -349,9 +363,15 @@ fn raise_highest_finalized(
 	Ok(number)
 }
 
+/// Whether a node with the best block `best` is behind the highest finalized block
+/// that the layer has seen. The node still syncs then, and nothing it shows as
+/// absent is evidence.
+pub fn is_node_behind(best: u64, highest_finalized: u32) -> bool {
+	best < u64::from(highest_finalized)
+}
+
 /// The highest finalized block of `run` that F1 has seen; zero before the first.
-/// A node whose best block is below it is behind, so nothing it shows as absent
-/// is evidence.
+/// See [`is_node_behind`].
 pub fn highest_finalized(conn: &Connection, run: &StackRun) -> Result<u32, DbError> {
 	let stored: Option<FinalizedBlock> = read_setting(conn, HIGHEST_FINALIZED)?;
 	Ok(stored.filter(|stored| stored.run == *run).map_or(0, |stored| stored.number))
