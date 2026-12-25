@@ -56,8 +56,8 @@ pub struct ChainConfig {
 const SECONDS_PER_DAY: u64 = 24 * 3600;
 
 /// How long a full recycler ring stays usable on the People chain with
-/// `people_genesis`: the runtime's `RecyclerExpirationTime`, which it does not
-/// publish.
+/// `people_genesis`. This is the runtime's `RecyclerExpirationTime`, which it
+/// does not publish.
 ///
 /// A network the core does not know counts as a test network. If its rings
 /// live shorter, their entries are rescued too late.

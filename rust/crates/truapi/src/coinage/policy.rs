@@ -221,8 +221,8 @@ impl PrivacyPolicy {
 		Ok(())
 	}
 
-	/// Every percentage in the policy: the share, and the fill of each ring
-	/// rule.
+	/// Every percentage in the policy, which are the share and the fill of each
+	/// ring rule.
 	fn percentages(&self) -> impl Iterator<Item = u8> {
 		let ring_fills = self.ready_when.iter().filter_map(|rule| match rule {
 			ReadyRule::RingFill(percent) => Some(*percent),

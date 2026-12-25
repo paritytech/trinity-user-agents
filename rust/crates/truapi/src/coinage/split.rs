@@ -48,7 +48,7 @@ fn count_by_exponent(counts: &[(Exponent, u32)], largest: Exponent) -> Option<Ve
 	Some(held)
 }
 
-/// What the coins of `held` are worth, in cents: a coin of exponent `e` is
+/// What the coins of `held` are worth, in cents. A coin of exponent `e` is
 /// worth `2^e`.
 fn coins_value(held: &[u128]) -> u128 {
 	held.iter().zip(0u32..).map(|(count, exponent)| count << exponent).sum()
