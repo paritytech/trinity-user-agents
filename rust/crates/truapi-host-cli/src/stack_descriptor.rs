@@ -144,17 +144,18 @@ pub fn light_client_chains(descriptor: &Descriptor) -> impl Iterator<Item = &Cha
 	descriptor.relay().into_iter().chain(roles)
 }
 
-/// Whether `stack` and `other` agree in every field the CLI or the core reads
-/// apart from the light specs: `id`, which is the product namespace, the TLD,
-/// `generation`, the `dub`, `turn`, `ipfs-gateway` and `hop` services,
-/// `dotns.popController`, `contracts`, and the role, genesis hash and full
-/// `rpc` list of every chain, in the descriptor's order. The full lists are
-/// compared because the Polkadot fork check contacts every node the reference
-/// lists for a chain. A light spec is left out because a relay's
-/// rotates with every fresh checkpoint and the light client fetches the one
-/// the descriptor names itself. So are the other fields the core pins for a
-/// stack its build allows reserved values, such as `assets` and `coinage`,
-/// which [`bundles_same`] compares.
+/// Whether `stack` and `other` have the same `id`, `tld`, `generation`,
+/// `contracts`, `dotns.popController`, chain roles, genesis hashes and `rpc`
+/// lists, and the same `dub`, `turn`, `ipfs-gateway` and `hop` services.
+///
+/// `sequence`, `network` and a chain's `paraId` do not count, although the core
+/// reads them. [`bundles_same`] also compares the light specs and the fields the
+/// core pins, and `stack bundle` also compares `expiresAt` and `validUntil`.
+///
+/// Each chain's full `rpc` list counts, because the Polkadot fork check
+/// contacts every node the reference lists. The light specs do not, because a
+/// relay's changes with every fresh checkpoint and the light client fetches the
+/// one the descriptor names. `name` is only a label for people.
 pub fn reads_same(stack: &Descriptor, other: &Descriptor) -> bool {
 	fn chains(descriptor: &Descriptor) -> impl Iterator<Item = (&str, [u8; 32], &[String])> {
 		descriptor

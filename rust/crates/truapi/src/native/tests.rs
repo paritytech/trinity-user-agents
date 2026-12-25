@@ -21,7 +21,7 @@ use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingProposal,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingError, PairingProposal,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationStatus},
 	reported_value::ReportedValue,
@@ -29,7 +29,8 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_metadata_key},
+	stack,
+	test_support::asset_metadata_key,
 };
 
 use super::{
@@ -42,10 +43,12 @@ use super::{
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
-	runtime::{NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime},
+	runtime::{NativeProductExecution, NativeTrUApiHostRuntime},
 };
 use crate::platform::{CreateTransactionReview, LegacySigningAccount};
 use truapi::{Bytes32, v01::LegacyAccountTxPayload};
+
+mod imported_chains;
 
 pub type PreimageFixtureEntries = Vec<(Vec<u8>, Option<Vec<u8>>)>;
 
@@ -910,34 +913,16 @@ pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
 	("polkadotapp://pair?handshake=ff", "invalid pairing handshake proposal"),
 ];
 
-/// Reads the reason out of either refusal, so a test names the failure it
-/// expected rather than the enum shape.
-pub fn pairing_rejection(failure: NativePairingError) -> String {
-	match failure {
-		NativePairingError::UndecodableDeeplink { reason } |
-		NativePairingError::Rejected { reason } => reason,
-	}
-}
+const PEER: PairedSsoPeer =
+	PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
 
-/// Build a deeplink carrying `peer` and `metadata`, the way a pairing host
-/// puts its QR together.
-pub fn proposal_deeplink(
-	peer: PairedSsoPeer,
-	metadata: Vec<crate::host_logic::sso::pairing::v2::MetadataEntry>,
-) -> String {
-	let proposal = crate::host_logic::sso::pairing::VersionedHandshakeProposal::V2(
-		crate::host_logic::sso::pairing::v2::Proposal {
-			device: crate::host_logic::sso::pairing::v2::Device {
-				statement_account_id: peer.statement_account_id,
-				encryption_public_key: peer.encryption_public_key,
-			},
-			metadata,
-		},
-	);
-	format!(
-		"polkadotapp://pair?handshake={}",
-		hex::encode(parity_scale_codec::Encode::encode(&proposal))
-	)
+/// Reads the reason out of any refusal, so a test names the failure it
+/// expected rather than the enum shape.
+pub fn pairing_rejection(failure: PairingError) -> String {
+	match failure {
+		PairingError::UndecodableDeeplink { reason } | PairingError::Rejected { reason } => reason,
+		PairingError::StackRefused { refusal } => refusal.to_string(),
+	}
 }
 
 /// The peer a host must register a renewal target for before it answers,
@@ -951,10 +936,8 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 		host_logic::sso::pairing::v2::{MetadataEntry, MetadataKey},
 	};
 
-	let peer =
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-	let deeplink = proposal_deeplink(
-		peer,
+	let deeplink = crate::test_support::proposal_deeplink(
+		PEER,
 		vec![
 			MetadataEntry(MetadataKey::HostName, "Polkadot Desktop Host".to_string()),
 			MetadataEntry(MetadataKey::PlatformType, "macOS".to_string()),
@@ -965,7 +948,7 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 	assert_eq!(
 		parse_pairing_deeplink(deeplink).expect("a well-formed deeplink decodes"),
 		PairingProposal {
-			peer,
+			peer: PEER,
 			metadata: PairingProposalMetadata {
 				host_name: Some("Polkadot Desktop Host".to_string()),
 				platform_type: Some("macOS".to_string()),
@@ -1006,7 +989,7 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 		for failure in [answered, announced] {
 			std::assert_matches!(
 				failure,
-				NativePairingError::UndecodableDeeplink { .. },
+				PairingError::UndecodableDeeplink { .. },
 				"{deeplink} was not reported as undecodable: {failure:?}"
 			);
 			let reason = pairing_rejection(failure);
@@ -1018,6 +1001,72 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 	}
 }
 
+/// A deeplink whose handshake names each of `stack_ids` as its stack.
+fn deeplink_naming(stack_ids: &[String]) -> String {
+	crate::test_support::deeplink_naming(PEER, stack_ids)
+}
+
+/// Answering a pairing host on another stack pairs two hosts that read
+/// different chains. The refusal is its own variant, so the host can tell the
+/// person to switch the other device. It comes before anything reaches that
+/// device, and the host owes it no notice.
+#[test]
+fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
+	let host = native_host_runtime_no_session();
+	let own =
+		crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET));
+	let other = deeplink_naming(&[crate::test_support::test_stack_pointer(None).stack_id()]);
+
+	let answered = futures::executor::block_on(host.establish_pairing(other.clone()))
+		.expect_err("another stack is refused");
+	let announced = futures::executor::block_on(host.notify_pairing_allowance_allocation(other))
+		.err()
+		.expect("another stack is refused");
+	for failure in [answered, announced] {
+		std::assert_matches!(
+			failure,
+			PairingError::StackRefused { refusal }
+				if refusal == crate::test_support::test_stack_refusal(&own)
+		);
+	}
+
+	// The host's own stack passes the check and fails later, on the missing
+	// session.
+	let answered =
+		futures::executor::block_on(host.establish_pairing(deeplink_naming(&[own.stack_id()])))
+			.expect_err("no session means no handshake to answer");
+	std::assert_matches!(answered, PairingError::Rejected { .. });
+}
+
+/// A host checks the deeplink against the stack it opened before it prompts
+/// the person or tracks the peer, so that check has to refuse what the
+/// runtime refuses.
+#[test]
+fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
+	let bundled = native_bundled_stack(
+		&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+		serde_json::json!({ "allowed": true }),
+	);
+	let stack = Stack::open_bundled(bundled, None).unwrap();
+	let own = stack.pointer().unwrap();
+	let other = crate::test_support::test_stack_pointer(None).stack_id();
+	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
+
+	check(&[]).expect("a handshake that names no stack pairs on any stack");
+	check(&[own.stack_id()]).expect("both hosts run the same stack");
+	std::assert_matches!(
+		check(&[other]),
+		Err(PairingError::StackRefused { refusal })
+			if refusal == crate::test_support::test_stack_refusal(own)
+	);
+	for (deeplink, _) in UNDECODABLE_DEEPLINKS {
+		std::assert_matches!(
+			stack.check_pairing_deeplink(deeplink.to_string()),
+			Err(PairingError::UndecodableDeeplink { .. })
+		);
+	}
+}
+
 /// A deeplink that decodes and then fails is the opposite case: the peer
 /// may have been reached and its renewal target tracked, so the host owes
 /// both an undo. Sharing one variant with the undecodable case would leave
@@ -1025,10 +1074,7 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 #[test]
 fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 	let host = native_host_runtime_no_session();
-	let deeplink = proposal_deeplink(
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] },
-		Vec::new(),
-	);
+	let deeplink = crate::test_support::proposal_deeplink(PEER, Vec::new());
 
 	let answered = futures::executor::block_on(host.establish_pairing(deeplink.clone()))
 		.expect_err("no session means no handshake to answer");
@@ -1039,7 +1085,7 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 	for failure in [answered, announced] {
 		std::assert_matches!(
 			failure,
-			NativePairingError::Rejected { .. },
+			PairingError::Rejected { .. },
 			"a decodable deeplink was reported as undecodable: {failure:?}"
 		);
 		let reason = pairing_rejection(failure);
@@ -1055,16 +1101,14 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 #[test]
 fn the_peer_entry_points_need_the_core_signing_host() {
 	let host = native_host_runtime_no_session();
-	let peer =
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
 
 	for failure in [
 		pairing_rejection(
-			futures::executor::block_on(host.resume_pairing(peer))
+			futures::executor::block_on(host.resume_pairing(PEER))
 				.expect_err("no session means no pairing to serve"),
 		),
 		pairing_rejection(
-			futures::executor::block_on(host.disconnect_paired_host(peer))
+			futures::executor::block_on(host.disconnect_paired_host(PEER))
 				.expect_err("no session means no disconnect to sign"),
 		),
 	] {
@@ -1080,15 +1124,10 @@ fn the_peer_entry_points_need_the_core_signing_host() {
 #[test]
 fn a_paired_device_reaches_the_host_callbacks() {
 	let (callbacks, _events, platform) = event_platform();
-	let device =
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
 
-	crate::DevicePairingObserver::device_paired(&platform, device);
+	crate::DevicePairingObserver::device_paired(&platform, PEER);
 
-	assert_eq!(
-		*callbacks.paired_devices.lock().expect("paired device mutex poisoned"),
-		vec![device]
-	);
+	assert_eq!(*callbacks.paired_devices.lock().expect("paired device mutex poisoned"), vec![PEER]);
 }
 
 #[derive(Default)]
@@ -2836,16 +2875,11 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 		statuses: told,
 	};
 	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
-	rusqlite::Connection::open(
-		Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
-	)
-	.and_then(|db| {
-		db.execute_batch(
-			"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
-			 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
-		)
-	})
-	.expect("the test can make the database refuse a record");
+	imported_chains::alter_core_db(
+		Path::new(&config.database_directory),
+		"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
+		 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+	);
 
 	assert!(
 		runtime.set_stack_callbacks(Arc::new(published)),
@@ -2898,37 +2932,25 @@ impl NativeStackCallbacks for ChainFactsWatcher {
 	}
 }
 
-/// Serves `nodes` to `runtime` over `callbacks`, each under the genesis hash
-/// it is paired with. The node answers what the core sends, and the paired
-/// hash answers `chainSpec_v1_genesisHash`, since every node's own genesis
-/// hash is the same. Ends once `callbacks` passes on no more requests.
+/// Serves `nodes` to `runtime` over `callbacks`, each under its genesis hash.
+/// Ends once `callbacks` passes on no more requests.
 fn serve_chains(
 	callbacks: &EventCallbacks,
 	runtime: &Arc<NativeTrUApiHostRuntime>,
-	nodes: Vec<([u8; 32], crate::chain::Node)>,
+	nodes: Vec<crate::chain::Node>,
 ) -> std::thread::JoinHandle<()> {
-	let mut nodes: HashMap<u32, ([u8; 32], crate::chain::Node)> = (1..).zip(nodes).collect();
+	let mut nodes: HashMap<u32, crate::chain::Node> = (1..).zip(nodes).collect();
 	*callbacks.chain_ids.lock().unwrap() = nodes
 		.iter()
-		.map(|(connection_id, (genesis, _))| (genesis.to_vec(), *connection_id))
+		.map(|(connection_id, node)| (node.genesis_hash.to_vec(), *connection_id))
 		.collect();
 	let (sent, requests) = mpsc::channel();
 	*callbacks.on_chain_send.lock().unwrap() = Some(sent);
 	let answering = Arc::downgrade(runtime);
 	std::thread::spawn(move || {
 		for (connection_id, request) in requests {
-			let (genesis, node) =
-				nodes.get_mut(&connection_id).expect("a connection the test opened");
-			let call: serde_json::Value =
-				serde_json::from_str(&request).expect("the core sends JSON-RPC");
-			let frames = if call["method"] == "chainSpec_v1_genesisHash" {
-				let genesis = format!("0x{}", hex::encode(*genesis));
-				let answer =
-					serde_json::json!({ "jsonrpc": "2.0", "id": call["id"], "result": genesis });
-				vec![answer.to_string()]
-			} else {
-				node.respond(&request)
-			};
+			let node = nodes.get_mut(&connection_id).expect("a connection the test opened");
+			let frames = node.respond(&request);
 			let Some(runtime) = answering.upgrade() else { break };
 			for frame in frames {
 				runtime.notify_chain_response(connection_id, frame);
@@ -2987,18 +3009,9 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 		.expect("the stack has the chain that issues the asset");
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut asset_hub = crate::chain::Node::new(3, 5);
+	asset_hub.genesis_hash = issuer.genesis_hash;
 	asset_hub.metadata = ASSET_HUB_METADATA;
-	asset_hub.store_at_every_block(
-		asset_metadata_key(asset.id),
-		AssetMetadata {
-			deposit: 0,
-			name: b"Digital Dollar".to_vec(),
-			symbol: b"pUSD".to_vec(),
-			decimals: 6,
-			is_frozen: false,
-		}
-		.encode(),
-	);
+	asset_hub.store_at_every_block(asset_metadata_key(asset.id), stack::pusd_metadata().encode());
 	asset_hub.spec_properties = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
@@ -3007,7 +3020,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 		no_workers(),
 	)
 	.expect("host runtime config should be valid");
-	let chains = serve_chains(&callbacks, &runtime, vec![(issuer.genesis_hash, asset_hub)]);
+	let chains = serve_chains(&callbacks, &runtime, vec![asset_hub]);
 	let (told, changes) = mpsc::channel();
 
 	assert!(
@@ -5461,7 +5474,7 @@ fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledSt
 		serde_json::from_slice(&bundled.config).expect("the test config is JSON");
 	config["imports"] = accepts_imports.into();
 	config["chainIds"] = serde_json::json!({ "People": "nightly-people" });
-	config["paymentAssetIds"] = serde_json::json!({ "People": 65 });
+	config["paymentAssetIds"] = serde_json::json!({ "People": 65, "Web3Storage": 66 });
 	let config = serde_json::to_vec(&config).expect("a JSON value serialises");
 	BundledStack { config, imported, ..bundled }
 }
@@ -5471,8 +5484,14 @@ fn unsigned_link() -> String {
 	crate::test_support::test_stack_link(None)
 }
 
-/// The descriptor of a stack on `tld` that an app can launch on.
+/// The descriptor of a stack on `tld` that an app can launch on, whose chains
+/// are served on this machine.
 fn importable_descriptor(tld: &str) -> serde_json::Value {
+	imported_chains::served(unserved_descriptor(tld))
+}
+
+/// [`importable_descriptor`] with nodes that nothing serves.
+fn unserved_descriptor(tld: &str) -> serde_json::Value {
 	let descriptor = crate::test_support::test_descriptor(tld, [0xa3; 32], [0xbd; 32], [0xce; 32]);
 	crate::test_support::with_host_services(descriptor)
 }
@@ -5556,7 +5575,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 					prompt: StackImportPrompt {
 						name: "Test".to_owned(),
 						unsigned: true,
-						local_unencrypted: false,
+						local_unencrypted: true,
 						shares_bundled_tld: true,
 					},
 				}),
@@ -5564,7 +5583,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 					prompt: StackImportPrompt {
 						name: "Test".to_owned(),
 						unsigned: false,
-						local_unencrypted: false,
+						local_unencrypted: true,
 						shares_bundled_tld: true,
 					},
 				}),
@@ -5654,13 +5673,10 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 fn an_imported_stack_pays_in_its_own_asset() {
 	use crate::platform::PaymentAsset;
 
-	let mut descriptor = importable_descriptor("testnet");
-	descriptor["assets"] = serde_json::json!([
-		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
-	]);
 	let stack = importing_stack(true, Some(unsigned_link()));
 	let directory = tempfile::tempdir().expect("a temporary directory");
-	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
+	import(stack.clone(), directory.path(), imported_chains::paying_descriptor())
+		.expect("the stack imports");
 	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
 
 	let services = stack
@@ -5675,7 +5691,7 @@ fn an_imported_stack_pays_in_its_own_asset() {
 			issuer_chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0AssetHub")),
 			issuer_para_id: 1000,
 			pallet: "Assets".to_owned(),
-			id: 1984,
+			id: imported_chains::ISSUED_ASSET,
 		})
 	);
 }

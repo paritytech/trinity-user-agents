@@ -12,12 +12,13 @@
 //! handshake codec:
 //! <https://github.com/paritytech/triangle-js-sdks/blob/afb26e2c78bf1134886c1248c1bf2b6b4dc1fce9/packages/host-papp/src/sso/auth/scale/handshakeV2.ts>
 
-use crate::platform::PairingHostConfig;
 #[cfg(test)]
 use crate::platform::{HostInfo, PlatformInfo};
+use crate::platform::{PairingHostConfig, Stack};
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{ExpansionMode, MiniSecretKey, SignatureError};
 use thiserror::Error;
+use trinity_stack::DEFAULT_LINK_BASE;
 use truapi::latest::X25519PublicKey;
 
 use crate::host_logic::{
@@ -162,6 +163,75 @@ pub fn decode_pairing_deeplink(
 		return Err(PairingDeeplinkDecodeError::TrailingBytes);
 	}
 	Ok(proposal)
+}
+
+/// The custom handshake metadata key that names the pairing host's stack.
+///
+/// Its value is the stack's id, [`trinity_stack::Pointer::stack_id`], which
+/// [`VersionedHandshakeProposal::require_stack`] checks. This is a truapi
+/// extension that host-spec does not describe yet.
+pub const STACK_METADATA_KEY: &str = "stack";
+
+/// Why a signing host refuses a handshake over the stack it names.
+#[must_use]
+#[derive(Debug, PartialEq, Error)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum PairingStackRefusal {
+	/// The pairing host names another stack, or this host's by another link.
+	///
+	/// A signed stack's id is its key in a link that carries the key, and its
+	/// URL in one that does not. The person opens `link` on the pairing host
+	/// and scans its new code. "Inter-host SSO" in `RUNTIME.md` says when that
+	/// does not help.
+	#[error(
+		"the pairing host names another stack, or this host's by another link; open {link} on it \
+		 and scan its new code"
+	)]
+	OtherStack {
+		/// The name of this host's stack, from [`Stack::name`].
+		///
+		/// The error message leaves it out, since it can be empty.
+		name: String,
+		/// The link of this host's stack.
+		link: String,
+	},
+	/// The handshake names a stack, and this host runs one with no link to
+	/// compare it with, such as one read from a local descriptor file.
+	#[error(
+		"this host runs a stack with no link, so it cannot pair with a host that names its stack"
+	)]
+	NoLink,
+}
+
+impl VersionedHandshakeProposal {
+	/// Refuse a handshake that names another stack than `running`.
+	///
+	/// A handshake that names no stack passes. One that names a stack passes
+	/// when every `stack` entry is the [`trinity_stack::Pointer::stack_id`] of
+	/// the pointer `running` was read through.
+	pub fn require_stack(&self, running: &Stack) -> Result<(), PairingStackRefusal> {
+		let Self::V2(proposal) = self;
+		let mut named = proposal
+			.metadata
+			.iter()
+			.filter_map(|v2::MetadataEntry(key, value)| {
+				matches!(key, v2::MetadataKey::Custom(key) if key == STACK_METADATA_KEY)
+					.then_some(value)
+			})
+			.peekable();
+		if named.peek().is_none() {
+			return Ok(());
+		}
+		let own = running.pointer().ok_or(PairingStackRefusal::NoLink)?;
+		let own_id = own.stack_id();
+		if named.all(|stack_id| *stack_id == own_id) {
+			return Ok(());
+		}
+		Err(PairingStackRefusal::OtherStack {
+			name: running.name().to_owned(),
+			link: own.to_link(DEFAULT_LINK_BASE),
+		})
+	}
 }
 
 /// Encrypt a v2 handshake response for the host that advertised
@@ -479,6 +549,9 @@ pub fn create_pairing_bootstrap_from_identity(
 }
 
 /// Build the wallet deeplink that carries the v2 handshake proposal.
+///
+/// The proposal names the host's stack under [`STACK_METADATA_KEY`] when
+/// [`Stack::pointer`] has one.
 pub fn build_pairing_deeplink(
 	scheme: &str,
 	statement_store_public_key: [u8; 32],
@@ -509,6 +582,12 @@ fn handshake_metadata(config: &PairingHostConfig) -> Vec<v2::MetadataEntry> {
 	}
 	if let Some(value) = &config.host.platform_info.version {
 		entries.push(v2::MetadataEntry(v2::MetadataKey::PlatformVersion, value.clone()));
+	}
+	if let Some(pointer) = config.stack.pointer() {
+		entries.push(v2::MetadataEntry(
+			v2::MetadataKey::Custom(STACK_METADATA_KEY.to_owned()),
+			pointer.stack_id(),
+		));
 	}
 	entries
 }

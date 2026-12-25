@@ -32,6 +32,7 @@ use futures::{
 };
 use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
+use truapi::latest::GenericError;
 
 use crate::{
 	display_text::sanitize_for_display,
@@ -46,12 +47,13 @@ use crate::{
 	host_logic::{
 		session::SsoSessionInfo,
 		sso::pairing::{
-			PairingDeeplinkDecodeError, VersionedHandshakeProposal, bootstrap_topic,
-			decode_pairing_deeplink, encrypt_v2_handshake_response, v2,
+			PairingDeeplinkDecodeError, PairingStackRefusal, VersionedHandshakeProposal,
+			bootstrap_topic, decode_pairing_deeplink, encrypt_v2_handshake_response, v2,
 		},
 		statement_store::{build_signed_statement, parse_new_statements_result},
 		x25519_seal::X25519PrivateKey,
 	},
+	platform::Stack,
 	runtime::{
 		authority::AuthorityError,
 		services::RuntimeServices,
@@ -132,6 +134,70 @@ pub enum ResponderExit {
 	PeerDisconnected,
 	/// The statement subscription ended without a disconnect message; retain the pairing and retry.
 	SubscriptionEnded,
+}
+
+/// A refused pairing call on the signing host's responder side.
+///
+/// Each variant says what the host still owes the peer and its renewal target.
+#[must_use]
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+pub enum PairingError {
+	/// The deeplink carries no pairing proposal.
+	///
+	/// Nothing was announced or tracked, so there is nothing to undo.
+	#[error("{reason}")]
+	UndecodableDeeplink {
+		/// Human-readable rejection reason.
+		reason: String,
+	},
+	/// The handshake names a stack this host cannot pair on.
+	///
+	/// Nothing reached the peer, so nobody is owed a notice. If the host
+	/// already tracked the peer's renewal target, it untracks it, unless the
+	/// device was already paired. To get this refusal before tracking, call
+	/// [`PairingProposal::answerable_on`], or `Stack::check_pairing_deeplink`
+	/// on a native host.
+	#[error(transparent)]
+	StackRefused {
+		/// Why, and which link the person opens on the pairing host when it
+		/// named another stack.
+		#[from]
+		refusal: PairingStackRefusal,
+	},
+	/// The call failed for another reason.
+	///
+	/// The peer may already have been reached, or even answered. One that was
+	/// announced but not answered is still waiting on a
+	/// [`crate::HostRuntime::notify_pairing_failed`], and a renewal target
+	/// tracked for it is still tracked.
+	///
+	/// [`crate::HostRuntime::respond_to_pairing`] also fails this way when
+	/// serving the session fails after the answer. The peer is then paired, so
+	/// the host keeps its renewal target.
+	#[error("{reason}")]
+	Rejected {
+		/// Human-readable rejection reason.
+		reason: String,
+	},
+}
+
+impl From<PairingDeeplinkDecodeError> for PairingError {
+	fn from(error: PairingDeeplinkDecodeError) -> Self {
+		Self::UndecodableDeeplink { reason: error.to_string() }
+	}
+}
+
+impl From<GenericError> for PairingError {
+	fn from(error: GenericError) -> Self {
+		Self::Rejected { reason: error.reason }
+	}
+}
+
+impl From<String> for PairingError {
+	fn from(reason: String) -> Self {
+		Self::Rejected { reason }
+	}
 }
 
 /// Why [`crate::HostRuntime::resume_pairing`] stopped serving.
@@ -224,11 +290,6 @@ struct EstablishedPairing {
 }
 
 impl PairedSsoPeer {
-	/// Extract the public peer material carried by a pairing deeplink.
-	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
-		Ok(PairingProposal::from_deeplink(deeplink)?.peer)
-	}
-
 	/// The replay ledger scope for this peer's requests to `root_public_key`.
 	fn replay_scope(self, root_public_key: [u8; 32]) -> SsoReplayScope {
 		SsoReplayScope {
@@ -246,7 +307,25 @@ impl PairingProposal {
 	/// Decode a pairing deeplink into the peer it advertises and the metadata
 	/// a host prompts with.
 	pub fn from_deeplink(deeplink: &str) -> Result<Self, PairingDeeplinkDecodeError> {
-		let VersionedHandshakeProposal::V2(proposal) = decode_pairing_deeplink(deeplink)?;
+		Ok(Self::from(decode_pairing_deeplink(deeplink)?))
+	}
+
+	/// Decode a pairing deeplink that a host on the `running` stack can answer.
+	///
+	/// Fails when the deeplink does not decode, or when
+	/// [`VersionedHandshakeProposal::require_stack`] refuses its handshake.
+	pub fn answerable_on(deeplink: &str, running: &Stack) -> Result<Self, PairingError> {
+		let proposal = decode_pairing_deeplink(deeplink)?;
+		proposal.require_stack(running)?;
+		Ok(Self::from(proposal))
+	}
+}
+
+impl From<VersionedHandshakeProposal> for PairingProposal {
+	/// The peer a decoded proposal advertises and the metadata a host prompts
+	/// with.
+	fn from(proposal: VersionedHandshakeProposal) -> Self {
+		let VersionedHandshakeProposal::V2(proposal) = proposal;
 		let mut metadata = PairingProposalMetadata::default();
 		for v2::MetadataEntry(key, value) in proposal.metadata {
 			let value = sanitize_for_display(&value, MAX_PAIRING_METADATA_CHARS);
@@ -259,13 +338,13 @@ impl PairingProposal {
 				v2::MetadataKey::Custom(_) => {},
 			}
 		}
-		Ok(Self {
+		Self {
 			peer: PairedSsoPeer {
 				statement_account_id: proposal.device.statement_account_id,
 				encryption_public_key: proposal.device.encryption_public_key,
 			},
 			metadata,
-		})
+		}
 	}
 }
 
@@ -349,9 +428,17 @@ impl SsoResponderService {
 			.ok_or_else(|| "signing host has no active local session".to_string())
 	}
 
+	/// The peer `deeplink` proposes, when this host can answer it.
+	///
+	/// The allowance notice and the answer, the two calls that first reach a
+	/// new peer, start here.
+	fn proposed_peer(&self, deeplink: &str) -> Result<PairedSsoPeer, PairingError> {
+		Ok(PairingProposal::answerable_on(deeplink, self.services.stack())?.peer)
+	}
+
 	/// Answer `deeplink` and serve the resulting SSO session until it ends.
 	#[instrument(skip_all, fields(runtime.method = "sso_responder.respond_to_pairing"))]
-	pub async fn respond_to_pairing(&self, deeplink: &str) -> Result<ResponderExit, String> {
+	pub async fn respond_to_pairing(&self, deeplink: &str) -> Result<ResponderExit, PairingError> {
 		let established = self.establish_pairing_session(deeplink).await?;
 		serve_session(
 			self,
@@ -360,10 +447,11 @@ impl SsoResponderService {
 			established.wallet_session,
 		)
 		.await
+		.map_err(PairingError::from)
 	}
 
 	/// Answer a pairing host's handshake without entering its long-lived serve loop.
-	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), String> {
+	pub async fn establish_pairing(&self, deeplink: &str) -> Result<(), PairingError> {
 		self.establish_pairing_session(deeplink).await?;
 		Ok(())
 	}
@@ -371,8 +459,8 @@ impl SsoResponderService {
 	async fn establish_pairing_session(
 		&self,
 		deeplink: &str,
-	) -> Result<EstablishedPairing, String> {
-		let peer = PairedSsoPeer::from_deeplink(deeplink).map_err(|err| err.to_string())?;
+	) -> Result<EstablishedPairing, PairingError> {
+		let peer = self.proposed_peer(deeplink)?;
 		let wallet_session = self.wallet_session()?;
 		let device_enc_secret = X25519PrivateKey::from(self.wallet.encryption_secret().await?);
 		let device_enc_pub_key = device_enc_secret.public_key().0;
@@ -446,8 +534,8 @@ impl SsoResponderService {
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: &str,
-	) -> Result<AnnouncedPairing, String> {
-		let peer = PairedSsoPeer::from_deeplink(deeplink).map_err(|err| err.to_string())?;
+	) -> Result<AnnouncedPairing, PairingError> {
+		let peer = self.proposed_peer(deeplink)?;
 		let wallet_session = self.wallet_session()?;
 		let transport = self
 			.wallet

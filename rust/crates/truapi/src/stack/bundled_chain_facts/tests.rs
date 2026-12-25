@@ -10,7 +10,9 @@ use crate::{
 	stack::{HeldAsset, PaymentAsset, fixtures},
 	test_support::{
 		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, ScriptedProvider, asset_metadata_key,
+		extract_id, local_node,
 	},
+	time::RecordingTimer,
 };
 
 /// The file a build ships for the stack `0xkey`, as `stacks/chain-facts/`
@@ -94,22 +96,47 @@ fn read(
 	people: Option<Value>,
 	people_genesis: [u8; 32],
 ) -> Result<BundledChainFacts, String> {
+	let provider = Arc::new(scripted(people, people_genesis));
+	read_over(services, |_, _| provider.clone())
+}
+
+/// Reads `services` over the provider `nodes` gives for a chain and the number
+/// of its node.
+fn read_over(
+	services: &StackServices,
+	nodes: impl Fn(&HostChain, usize) -> Arc<ScriptedProvider>,
+) -> Result<BundledChainFacts, String> {
+	read_pausing_on(&RecordingTimer::default(), services, nodes).map_err(|error| error.to_string())
+}
+
+/// [`read_over`], pausing on `timer`.
+fn read_pausing_on(
+	timer: &RecordingTimer,
+	services: &StackServices,
+	nodes: impl Fn(&HostChain, usize) -> Arc<ScriptedProvider>,
+) -> Result<BundledChainFacts, ChainFactsReadError> {
+	let connect =
+		|chain: &HostChain, node| ChainRuntime::new(nodes(chain, node), Spawner::for_test());
+	let limit = Duration::from_secs(60);
+	block_on(BundledChainFacts::read("0xkey".to_owned(), services, limit, timer, connect))
+}
+
+/// The nodes [`read`] describes.
+fn scripted(people: Option<Value>, people_genesis: [u8; 32]) -> ScriptedProvider {
 	let mut asset_hub = Node::new(3, 5);
+	asset_hub.genesis_hash = fixtures::ASSET_HUB;
 	asset_hub.metadata = ASSET_HUB_METADATA_BYTES;
 	asset_hub.spec_properties = json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
 	let pusd = asset_metadata_key(fixtures::nightly_pusd().id);
 	asset_hub.store_at_every_block(pusd, fixtures::pusd_metadata().encode());
 	let mut people_node = Node::new(3, 5);
+	people_node.genesis_hash = people_genesis;
 	people_node.metadata = PEOPLE_METADATA;
 	let (asset_hub, people_node) = (Mutex::new(asset_hub), Mutex::new(people_node));
-	let provider = ScriptedProvider::per_chain(move |genesis_hash, request| {
+	ScriptedProvider::per_chain(move |genesis_hash, request| {
 		let parsed: Value = serde_json::from_str(request).expect("a JSON-RPC request");
 		let is_people = genesis_hash == fixtures::PEOPLE;
 		let (key, answer) = match parsed["method"].as_str() {
-			Some("chainSpec_v1_genesisHash") => {
-				let genesis = if is_people { people_genesis } else { fixtures::ASSET_HUB };
-				("result", json!(format!("0x{}", hex::encode(genesis))))
-			},
 			Some("chainSpec_v1_properties") if is_people => match &people {
 				Some(properties) => ("result", properties.clone()),
 				None => ("error", json!({ "code": -32000, "message": "no spec" })),
@@ -120,14 +147,121 @@ fn read(
 			},
 		};
 		vec![json!({ "jsonrpc": "2.0", "id": parsed["id"], key: answer }).to_string()]
-	});
-	let read = BundledChainFacts::read_over(
-		"0xkey".to_owned(),
-		services,
-		Arc::new(provider),
-		Spawner::for_test(),
+	})
+}
+
+/// Which node of a chain is down differs by chain, and a phone on a slow link
+/// cannot read every chain twice in the time a person waits. So a chain moves
+/// on by itself, and one that was read is not read again.
+#[test]
+fn only_a_chain_whose_node_failed_is_read_again() {
+	let asked = Mutex::new(Vec::new());
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
+
+	let read = read_over(&with_node_count(2), |chain, node| {
+		asked.lock().unwrap().push((chain.role.clone(), node));
+		if node == 0 { people_down.clone() } else { up.clone() }
+	})
+	.expect("the People chain's second node answers");
+
+	let mut asked = asked.into_inner().unwrap();
+	asked.sort();
+	assert_eq!(
+		asked,
+		[("AssetHub", 0), ("People", 0), ("People", 1)].map(|(role, node)| (role.to_owned(), node))
 	);
-	block_on(read).map_err(|error| error.to_string())
+	assert_eq!(
+		serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"),
+		nightly_file()
+	);
+}
+
+/// `nightly` with `count` nodes listed for each chain.
+fn with_node_count(count: usize) -> StackServices {
+	let mut services = fixtures::nightly("0xkey:first");
+	for chain in &mut services.chains {
+		chain.rpc = vec!["wss://node.example".to_owned(); count];
+	}
+	services
+}
+
+/// Previewnet lists one node for Asset Hub and one for People. A node that
+/// restarts is still down when it is asked again at once, so the read waits
+/// first.
+#[test]
+fn a_chain_with_one_node_is_asked_again_after_a_pause() {
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
+	let read_with_people_down_for = |failures: usize| {
+		let (timer, asked) = (RecordingTimer::default(), Mutex::new(0));
+		let read = read_pausing_on(&timer, &with_node_count(1), |chain, _| {
+			let mut asked = asked.lock().unwrap();
+			*asked += usize::from(chain.role == "People");
+			if *asked <= failures { people_down.clone() } else { up.clone() }
+		});
+		(read.is_ok(), asked.into_inner().unwrap(), timer.waits())
+	};
+
+	assert_eq!(
+		[2, 3].map(read_with_people_down_for),
+		[(true, 3, vec![ROUND_PAUSE; 2]), (false, 3, vec![ROUND_PAUSE; 2])]
+	);
+}
+
+/// A stack can list many nodes with most of them down, and the read goes on to
+/// the one that answers.
+#[test]
+fn every_node_of_a_chain_is_tried() {
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
+
+	let read =
+		read_over(
+			&with_node_count(5),
+			|_, node| {
+				if node < 4 { people_down.clone() } else { up.clone() }
+			},
+		);
+
+	assert!(read.is_ok(), "the fifth node answers: {read:?}");
+}
+
+/// A node that still syncs has not reached the block that made the asset, and
+/// a down one says nothing of it. So the stack is at fault only when all its
+/// nodes lack the asset, and then a person is not kept waiting for more reads.
+#[test]
+fn an_asset_is_missing_only_when_every_node_lacks_it() {
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let asset_hub_down = Arc::new(ScriptedProvider::per_chain(move |genesis_hash, request| {
+		let id = extract_id(request).expect("a JSON-RPC request");
+		assert_eq!(genesis_hash, fixtures::ASSET_HUB);
+		let error = json!({ "code": -32000, "message": "down" });
+		vec![json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()]
+	}));
+	let read_missing = |is_down_at: fn(usize) -> bool| {
+		let mut services = with_node_count(2);
+		services.payment_asset.as_mut().expect("nightly pays in pUSD").id += 1;
+		let asked = Mutex::new(0);
+		let read = read_pausing_on(&RecordingTimer::default(), &services, |chain, _| {
+			if chain.role != "AssetHub" {
+				return up.clone();
+			}
+			let mut asked = asked.lock().unwrap();
+			*asked += 1;
+			if is_down_at(*asked) { asset_hub_down.clone() } else { up.clone() }
+		});
+		let is_permanent = read.expect_err("no node has the asset").is_permanent();
+		(is_permanent, asked.into_inner().unwrap())
+	};
+
+	let outcomes = [
+		read_missing(|_| false),
+		read_missing(|asked| asked == 1),
+		read_missing(|asked| asked % 2 == 1),
+		read_missing(|asked| asked % 2 == 0),
+	];
+	assert_eq!(outcomes, [(true, 2), (true, 4), (false, 6), (false, 6)]);
 }
 
 /// What the refresh job writes is what a build parses. The file names the
@@ -184,4 +318,30 @@ fn a_node_of_another_chain_fails_the_read() {
 		error.starts_with("the People chain cannot be read: ") && error.contains("genesis hash"),
 		"the failure names the chain and why it is refused: {error}"
 	);
+}
+
+/// A person waits on an import, and a node can take a connection and then say
+/// nothing, so the read has to end by itself.
+#[test]
+fn a_chain_that_never_answers_ends_the_read() {
+	let (_silent, url) = local_node();
+	let mut services = fixtures::nightly("0xkey:first");
+	for chain in &mut services.chains {
+		chain.rpc = vec![url.clone()];
+	}
+	let runtime = tokio::runtime::Builder::new_multi_thread()
+		.worker_threads(1)
+		.enable_all()
+		.build()
+		.expect("a Tokio runtime");
+	let waited = Duration::from_millis(20);
+
+	let read = block_on(BundledChainFacts::read_from_nodes(
+		"0xkey".to_owned(),
+		services,
+		waited,
+		Spawner::new(runtime.handle().clone()),
+	));
+
+	std::assert_matches!(read, Err(ChainFactsReadError::TimedOut { waited: limit, .. }) if limit == waited);
 }

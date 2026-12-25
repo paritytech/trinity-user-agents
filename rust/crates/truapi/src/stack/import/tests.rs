@@ -6,6 +6,7 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
+	host_logic::sso::pairing::{self, PairingStackRefusal},
 	stack::{
 		AppIds, POLKADOT_PEOPLE_GENESIS, ReservedValuesPolicy, StackFetchAnswer, StackFetchRequest,
 	},
@@ -110,13 +111,13 @@ fn the_prompt_shows_the_name_without_what_could_reorder_the_prompt() {
 			named("\u{200b}\u{feff}".to_owned()),
 			named("\u{2060}\u{200e} \u{200d}\u{3164}".to_owned()),
 			named("\u{202e} Padded \u{202e}".to_owned()),
-			named(format!("\u{200d}{}Hidden", " ".repeat(MAX_PROMPT_NAME_CHARS))),
+			named(format!("\u{200d}{}Hidden", " ".repeat(crate::stack::MAX_DISPLAY_NAME_CHARS))),
 			named("\u{1f468}\u{200d}\u{1f467} Devs".to_owned()),
 			named("Love \u{2764}\u{fe0f}".to_owned())
 		],
 		[
 			"MyStackkcats".to_owned(),
-			"n".repeat(MAX_PROMPT_NAME_CHARS),
+			"n".repeat(crate::stack::MAX_DISPLAY_NAME_CHARS),
 			String::new(),
 			String::new(),
 			String::new(),
@@ -351,6 +352,36 @@ fn an_expired_stack_is_not_offered_but_one_already_imported_still_opens() {
 		),
 		(Err(StackImportError::Expired), false, Err(StackImportError::Expired), Ok(true))
 	);
+}
+
+/// Two hosts pair on an imported stack only when each names it by the link it
+/// was imported by, so the stack has to keep that link when a later start opens
+/// it from the stored copy. A host on another stack refuses the handshake.
+#[test]
+fn hosts_on_an_imported_stack_pair_by_the_link_it_was_imported_by() {
+	let (config, bundled) = build(serde_json::json!({ "allowed": false }));
+	let bundled = Stack::bundled(config.pointer(), &bundled, config.reserved_values())
+		.expect("the build's own stack opens");
+	let (pointer, _) = imported_stack(&launchable([0xa1; 32]));
+	let records = holding(&launchable([0xa1; 32]));
+	let opened = config.open_imported(pointer.clone(), Box::new(records));
+	let imported = futures::executor::block_on(opened).expect("the stored copy opens").stack();
+	let deeplink = pairing::build_pairing_deeplink(
+		"polkadotapp",
+		[0x31; 32],
+		[0x42; 32],
+		&crate::test_support::pairing_config_on(imported.clone()),
+	);
+	let refusal_on = |running: &Stack| {
+		pairing::decode_pairing_deeplink(&deeplink)
+			.expect("a pairing host's own deeplink decodes")
+			.require_stack(running)
+			.err()
+	};
+
+	assert_eq!(imported.pointer(), Some(&pointer));
+	assert_eq!(refusal_on(&imported), None);
+	std::assert_matches!(refusal_on(&bundled), Some(PairingStackRefusal::OtherStack { .. }));
 }
 
 /// A person picks a stack again after its publisher renewed it or added a

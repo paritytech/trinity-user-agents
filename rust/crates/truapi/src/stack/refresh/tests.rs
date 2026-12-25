@@ -353,6 +353,31 @@ fn a_newer_sequence_is_reported_and_starts_the_next_runtime() {
 	);
 }
 
+/// Pairing compares two hosts' stacks by the pointers they were read through,
+/// so a stack has to keep its pointer whether it came from the bundled copy or
+/// from a newer stored one.
+#[test]
+fn a_refreshed_stack_keeps_the_pointer_it_was_read_through() {
+	let records = Arc::<MemoryStackRecords>::default();
+	let started = start(
+		records.clone(),
+		vec![published(&published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE))],
+	);
+	let _at_start = started.next_status();
+	let _after_fetch = started.next_status();
+	let restarted = load(records, Arc::default(), manual_clock());
+	let stack_id_of = |stack: &Stack| stack.pointer().map(Pointer::stack_id);
+
+	assert_eq!(
+		(
+			stack_id_of(&started.refresh.stack()),
+			restarted.status().generation.as_str(),
+			stack_id_of(&restarted.stack()),
+		),
+		(Some(stack_id()), "second", Some(stack_id()))
+	);
+}
+
 /// A restart only helps once the new copy is on disk. While the store fails
 /// the host is not told to restart, and the next fetch stores the copy again.
 #[test]
@@ -1323,19 +1348,13 @@ fn the_host_is_told_of_a_people_suffix_that_is_not_the_tld() {
 /// refreshed stack still equals one built on the bundled copy.
 #[test]
 fn the_refreshed_stack_equals_the_bundled_one() {
-	let (link, bundled) =
-		sign_test_descriptor(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
+	let bundled = crate::test_support::test_stack_reading(
+		&published_test_descriptor(1, "first", TEST_STACK_PEOPLE),
+		&crate::test_support::test_stack_pointer(Some(&crate::test_support::TEST_STACK_SECRET)),
+	);
 	let refresh = load(Arc::default(), Arc::default(), manual_clock());
 
-	assert_eq!(
-		refresh.stack(),
-		Stack::bundled(
-			&Pointer::from_link(&link).expect("test link is a stack link"),
-			&bundled,
-			&ReservedValuesPolicy::default()
-		)
-		.expect("bundled copy is valid")
-	);
+	assert_eq!(refresh.stack(), bundled);
 }
 
 /// A host for [`StackRefresh::import`] and [`StackRefresh::fetch_now`] that
