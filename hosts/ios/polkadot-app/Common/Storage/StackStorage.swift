@@ -9,9 +9,6 @@ import Foundation
 struct StackStorage: Hashable {
     static let bundled = StackStorage(name: nil)
 
-    /// Holds one directory per named stack, in each container that has per-stack files.
-    private static let stacksDirectory = "Stacks"
-
     let name: String?
 
     func directory(in container: URL) -> URL {
@@ -31,8 +28,9 @@ struct StackStorage: Hashable {
         String(key.trimmingPrefix(#/stack-[0-9a-f]{32}\./#))
     }
 
+    /// Holds one directory per named stack, in each container that has per-stack files.
     static func stacksDirectory(in container: URL) -> URL {
-        container.appendingPathComponent(stacksDirectory, isDirectory: true)
+        container.appendingPathComponent("Stacks", isDirectory: true)
     }
 }
 
