@@ -35,8 +35,8 @@ final class StackChainsSource: StackChainsSourceProtocol {
             throw StackChainsSourceError.noStackServices
         }
         let facts = try chainFacts(services)
-        return services.chains.map { chain in
-            let model = services.remoteChain(
+        return try services.chains.map { chain in
+            let model = try services.remoteChain(
                 chain,
                 describedBy: facts[chain.role],
                 installed: installed.first { $0.chainId == chain.role }
@@ -57,13 +57,13 @@ private extension StackServices {
         _ chain: HostChain,
         describedBy facts: ChainFacts?,
         installed: ChainModel?
-    ) -> RemoteChainModel {
-        RemoteChainModel(
+    ) throws -> RemoteChainModel {
+        try RemoteChainModel(
             chainId: chain.role,
             // The app takes a chain without a parent for a relay chain.
             parentId: chain.role == AppConfig.Chains.relayChain ? nil : AppConfig.Chains.relayChain,
             name: chain.role,
-            assets: [facts?.remoteNativeToken, facts?.remotePaymentAsset ?? installed?.remotePaymentAsset]
+            assets: [facts?.remoteNativeToken, facts?.remotePaymentAsset() ?? installed?.remotePaymentAsset]
                 .compactMap { $0 },
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             // Each app starts at a random node, so the apps on a stack spread over them.
@@ -118,17 +118,14 @@ private extension ChainFacts {
         }
     }
 
-    var remotePaymentAsset: RemoteAssetModel? {
-        paymentAsset.map { asset in
-            RemoteAssetModel(
+    func remotePaymentAsset() throws -> RemoteAssetModel? {
+        try paymentAsset.map { asset in
+            try RemoteAssetModel(
                 assetId: RemoteAssetModel.Id(asset.assetId),
                 token: asset.token,
                 priceId: Self.paymentAssetPriceId,
                 type: AssetType.statemine.rawValue,
-                typeExtras: .dictionaryValue([
-                    "assetId": .stringValue(asset.key),
-                    "palletName": .stringValue(asset.pallet)
-                ])
+                typeExtras: StatemineAssetExtras(assetId: asset.key, palletName: asset.pallet).toScaleCompatibleJSON()
             )
         }
     }

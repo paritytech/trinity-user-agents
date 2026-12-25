@@ -107,8 +107,8 @@
 			membershipExceptions = (
 				AppConfig/AppConfig.swift,
 				"AppConfig/AppConfig+Brand.swift",
+				"AppConfig/AppConfig+Chains.swift",
 				AppConfig/AppConfigProvider.swift,
-				AppConfig/KnownChains.swift,
 				AppConfig/PaymentAssetConfig.swift,
 				AppConfig/RemoteAppConfig.swift,
 				Common/Crypto/Keychain.swift,

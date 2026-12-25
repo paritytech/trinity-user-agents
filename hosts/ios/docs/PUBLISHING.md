@@ -233,7 +233,7 @@ the chain. The address prefix always comes from the file, and is 42 when the fil
 gives none.
 
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
-`Relay`, the same in every environment. `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
+`Relay`, the same in every environment. `AppConfig.Chains` (`polkadot-app/AppConfig/AppConfig+Chains.swift`)
 has the ones the app uses, and `SupportedAssets` names each asset it expects by chain id and
 `assetId`. A fork that ships its own stack gives the payment asset the same id in its config's
 `paymentAssetIds`, so `SupportedAssets` needs no change.
