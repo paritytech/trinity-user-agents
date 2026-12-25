@@ -119,10 +119,10 @@ pub enum StatementAllowanceError {
 /// Error while decoding generic chain state used by allowance registration.
 #[derive(Debug, Error)]
 pub enum ChainStateError {
-	/// `chain_getBlockHash(0)` did not return a hex string.
-	#[error("chain_getBlockHash returned non-string")]
+	/// The genesis hash request did not return a hex string.
+	#[error("the genesis hash request returned non-string")]
 	GenesisHashNotString,
-	/// `chain_getBlockHash(0)` returned invalid hex.
+	/// The genesis hash request returned invalid hex.
 	#[error("genesis hex: {0}")]
 	GenesisHex(#[source] hex::FromHexError),
 	/// Decoded genesis hash was not 32 bytes.
@@ -137,6 +137,9 @@ pub enum ChainStateError {
 		/// Field name.
 		field: &'static str,
 	},
+	/// The `Core_version` result failed to decode.
+	#[error("runtime version: {0}")]
+	RuntimeVersionDecode(#[source] parity_scale_codec::Error),
 	/// Bulletin authorization storage failed to decode.
 	#[error("authorization: {0}")]
 	AuthorizationDecode(#[source] parity_scale_codec::Error),
@@ -160,8 +163,8 @@ const PREFERRED_METADATA_VERSION: u32 = 16;
 
 /// Fetch and decode the runtime metadata, preferring V16.
 ///
-/// The legacy `state_getMetadata` RPC answers with whatever version the node
-/// serves — V14 on paseo-next-v2 — and V14 declares no transaction-extension
+/// The unversioned metadata is whatever version the node serves — V14 on
+/// paseo-next-v2 — and V14 declares no transaction-extension
 /// version map at all, so the pipeline version cannot be resolved from it. V16 is
 /// only reachable through the `Metadata_metadata_at_version` runtime API, so ask
 /// for it first and fall back for runtimes that do not offer it.
@@ -171,14 +174,14 @@ pub async fn fetch_metadata(rpc: &RpcClient) -> Result<Metadata, StatementAllowa
 		Ok(None) => {
 			debug!(
 				version = PREFERRED_METADATA_VERSION,
-				"runtime does not offer this metadata version; using state_getMetadata"
+				"runtime does not offer this metadata version; using the unversioned metadata"
 			);
 		},
 		Err(reason) => {
 			debug!(
 				version = PREFERRED_METADATA_VERSION,
 				%reason,
-				"metadata runtime call failed; using state_getMetadata"
+				"metadata runtime call failed; using the unversioned metadata"
 			);
 		},
 	}
@@ -191,13 +194,7 @@ async fn fetch_metadata_at_version(
 	rpc: &RpcClient,
 	version: u32,
 ) -> Result<Option<Metadata>, StatementAllowanceError> {
-	let argument = format!("0x{}", hex::encode(version.encode()));
-	let value = rpc
-		.call("state_call", json!(["Metadata_metadata_at_version", argument]))
-		.await?;
-	let hex_str = value.as_str().ok_or(MetadataError::MetadataResultNotString)?;
-	let bytes = hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str))
-		.map_err(MetadataError::MetadataHex)?;
+	let bytes = rpc.runtime_call("Metadata_metadata_at_version", &version.encode()).await?;
 	let Some(opaque) =
 		Option::<Vec<u8>>::decode(&mut &bytes[..]).map_err(MetadataError::OpaqueMetadata)?
 	else {
@@ -206,15 +203,21 @@ async fn fetch_metadata_at_version(
 	Metadata::decode(&opaque).map(Some)
 }
 
-/// Fetch and decode the runtime metadata through the legacy `state_getMetadata`.
+/// Fetch and decode the runtime metadata through the legacy `state_getMetadata`,
+/// or through `Metadata_metadata` on a client that reads through the follow hub.
 async fn fetch_legacy_metadata(rpc: &RpcClient) -> Result<Metadata, StatementAllowanceError> {
-	let value = rpc.call("state_getMetadata", json!([])).await?;
-	let hex_str = value.as_str().ok_or(MetadataError::MetadataResultNotString)?;
-	let bytes = hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str))
-		.map_err(MetadataError::MetadataHex)?;
+	let bytes = if rpc.reads_on_hub() {
+		rpc.runtime_call("Metadata_metadata", &[]).await?
+	} else {
+		let value = rpc.call("state_getMetadata", json!([])).await?;
+		let hex_str = value.as_str().ok_or(MetadataError::MetadataResultNotString)?;
+		hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str))
+			.map_err(MetadataError::MetadataHex)?
+	};
 	// `state_getMetadata` may return either the raw `RuntimeMetadataPrefixed`
 	// (starts with the `meta` magic) or an OpaqueMetadata wrapper
-	// (`Vec<u8>` = compact(len) ‖ bytes). Strip the wrapper only when present.
+	// (`Vec<u8>` = compact(len) ‖ bytes), which `Metadata_metadata` always
+	// returns. Strip the wrapper only when present.
 	const META_MAGIC: [u8; 4] = *b"meta";
 	if bytes.get(..4) == Some(&META_MAGIC) {
 		Metadata::decode(&bytes)
@@ -224,15 +227,30 @@ async fn fetch_legacy_metadata(rpc: &RpcClient) -> Result<Metadata, StatementAll
 	}
 }
 
+/// `sp_version::RuntimeVersion` as `Core_version` encodes it: the names, the
+/// authoring, spec and implementation versions, the APIs and the transaction
+/// version.
+type CoreVersion = (String, String, u32, u32, u32, Vec<([u8; 8], u32)>, u32);
+
 /// Read the chain's runtime `(specVersion, transactionVersion)`.
 pub async fn fetch_runtime_version(rpc: &RpcClient) -> Result<(u32, u32), StatementAllowanceError> {
+	if rpc.reads_on_hub() {
+		let version = rpc.runtime_call("Core_version", &[]).await?;
+		let (.., spec_version, _, _, transaction_version) = CoreVersion::decode(&mut &version[..])
+			.map_err(ChainStateError::RuntimeVersionDecode)?;
+		return Ok((spec_version, transaction_version));
+	}
 	let runtime = rpc.call("state_getRuntimeVersion", json!([])).await?;
 	Ok((json_u32(&runtime, "specVersion")?, json_u32(&runtime, "transactionVersion")?))
 }
 
 /// Read the chain's genesis block hash.
 pub async fn fetch_genesis_hash(rpc: &RpcClient) -> Result<[u8; 32], StatementAllowanceError> {
-	let genesis_hex = rpc.call("chain_getBlockHash", json!([0])).await?;
+	let genesis_hex = if rpc.reads_on_hub() {
+		rpc.call("chainSpec_v1_genesisHash", json!([])).await?
+	} else {
+		rpc.call("chain_getBlockHash", json!([0])).await?
+	};
 	let genesis_str = genesis_hex.as_str().ok_or(ChainStateError::GenesisHashNotString)?;
 	let genesis = hex::decode(genesis_str.strip_prefix("0x").unwrap_or(genesis_str))
 		.map_err(ChainStateError::GenesisHex)?;
@@ -289,9 +307,9 @@ pub struct ChainContext {
 
 /// Runtime metadata cached per chain.
 ///
-/// Metadata is fixed for a given runtime, and a full `state_getMetadata` response
-/// is large, so entries are keyed by genesis hash and revalidated with a
-/// concurrent `state_getRuntimeVersion` + `chain_getBlockHash(0)` — two small
+/// Metadata is fixed for a given runtime, and a full metadata response is
+/// large, so entries are keyed by genesis hash and revalidated with a
+/// concurrent read of the runtime version and the genesis hash, two small
 /// requests in place of a metadata download on every allowance call.
 ///
 /// One entry per chain the host is configured for, so the map needs no eviction
@@ -1160,6 +1178,9 @@ fn decode_bulletin_allowance(
 }
 
 async fn fetch_block_number(rpc: &RpcClient) -> Result<u32, StatementAllowanceError> {
+	if let Some(number) = rpc.hub_best_number().await? {
+		return Ok(u32::try_from(number).unwrap_or(u32::MAX));
+	}
 	let header = rpc.call("chain_getHeader", json!([])).await?;
 	let number = header
 		.get("number")

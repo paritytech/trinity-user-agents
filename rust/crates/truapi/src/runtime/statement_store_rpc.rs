@@ -160,12 +160,13 @@ impl StatementStoreRpc {
 		&self,
 		label: &'static str,
 	) -> Result<crate::runtime::statement_allowance::ChainClient, StatementStoreRpcClientError> {
-		Ok(crate::runtime::statement_allowance::ChainClient::new(
-			crate::runtime::statement_allowance::rpc::RpcClient::new(RpcClient::new(
-				self.request_client(label).await?,
-			)),
-			self.people_chain_genesis_hash,
-		))
+		let genesis = self.people_chain_genesis_hash;
+		let rpc = crate::runtime::statement_allowance::rpc::RpcClient::on_chain(
+			&self.chain,
+			label,
+			genesis,
+		);
+		Ok(crate::runtime::statement_allowance::ChainClient::new(rpc.await?, genesis))
 	}
 
 	/// Open a statement-store RPC client over its own host-provided

@@ -39,17 +39,11 @@ fn no_argument_call_uses_the_metadata_id_and_unwraps_the_dispatch_result() {
 
 #[test]
 fn a_dispatch_failure_is_not_mistaken_for_an_output() {
-	let response = Value::String(format!(
-		"0x{}",
-		hex::encode(
-			Result::<Vec<u8>, ViewFunctionDispatchError>::Err(
-				ViewFunctionDispatchError::NotImplemented,
-			)
-			.encode()
-		)
-	));
+	let response =
+		Result::<Vec<u8>, ViewFunctionDispatchError>::Err(ViewFunctionDispatchError::NotImplemented)
+			.encode();
 
-	let error = decode_response("Resources", "get_value", response).unwrap_err().to_string();
+	let error = decode_response("Resources", "get_value", &response).unwrap_err().to_string();
 
 	assert!(error.contains("dispatch failed: NotImplemented"), "{error}");
 }

@@ -229,8 +229,8 @@ impl<'a> HonourChain<'a> {
 		slot::read_chain_now_seconds(self.rpc).await
 	}
 
-	/// What each point alias of `aliases` stores at the best block, in their
-	/// order, in one request.
+	/// What each point alias of `aliases` stores at one best block, in their
+	/// order.
 	pub async fn read_points(
 		&self,
 		aliases: &[[u8; 32]],

@@ -2,7 +2,6 @@
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 use scale_info::{TypeDef, TypeDefPrimitive};
-use serde_json::{Value, json};
 use thiserror::Error;
 
 use super::{
@@ -18,15 +17,6 @@ pub struct ViewFunctionError(ViewFunctionFailure);
 
 #[derive(Debug, Error)]
 enum ViewFunctionFailure {
-	#[error("{pallet}.{function} state_call returned a non-string response")]
-	ResultNotString { pallet: &'static str, function: &'static str },
-	#[error("{pallet}.{function} response hex: {source}")]
-	ResponseHex {
-		pallet: &'static str,
-		function: &'static str,
-		#[source]
-		source: hex::FromHexError,
-	},
 	#[error("{pallet}.{function} response decode: {source}")]
 	ResponseDecode {
 		pallet: &'static str,
@@ -158,24 +148,16 @@ async fn execute_no_args(
 ) -> Result<Vec<u8>, StatementAllowanceError> {
 	let mut arguments = id.to_vec();
 	Vec::<u8>::new().encode_to(&mut arguments);
-	let response = rpc
-		.call("state_call", json!([EXECUTE_VIEW_FUNCTION, format!("0x{}", hex::encode(arguments))]))
-		.await?;
-	decode_response(pallet, function, response)
+	let response = rpc.runtime_call(EXECUTE_VIEW_FUNCTION, &arguments).await?;
+	decode_response(pallet, function, &response)
 }
 
 fn decode_response(
 	pallet: &'static str,
 	function: &'static str,
-	response: Value,
+	response: &[u8],
 ) -> Result<Vec<u8>, StatementAllowanceError> {
-	let encoded = response
-		.as_str()
-		.ok_or_else(|| view_error(ViewFunctionFailure::ResultNotString { pallet, function }))?;
-	let bytes = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded)).map_err(|source| {
-		view_error(ViewFunctionFailure::ResponseHex { pallet, function, source })
-	})?;
-	let mut cursor = &bytes[..];
+	let mut cursor = response;
 	let dispatched =
 		Result::<Vec<u8>, ViewFunctionDispatchError>::decode(&mut cursor).map_err(|source| {
 			view_error(ViewFunctionFailure::ResponseDecode { pallet, function, source })

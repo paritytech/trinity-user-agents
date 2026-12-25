@@ -117,19 +117,36 @@ pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
 pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
 
-/// The answers a People chain client needs to open on `metadata`.
-pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
+/// The answers that open a follow whose finalized and best block is block 1,
+/// with the hash `[1; 32]`.
+pub fn follow_of_block_one() -> Vec<(&'static str, String)> {
+	// Block 1, as the SCALE header the follow serves.
+	let header = [&[0u8; 32][..], &[4], &[0; 65]].concat();
 	vec![
-		(
-			"state_getRuntimeVersion",
-			r#"{"specVersion":1000000,"transactionVersion":1}"#.to_string(),
-		),
-		("chain_getBlockHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
+		("chainHead_v1_follow", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
+		("chainHead_v1_header", format!(r#""0x{}""#, hex::encode(header))),
+	]
+}
+
+/// `Core_version` output for spec version 1000000 and transaction version 1.
+pub fn core_version() -> String {
+	let version = ("people", "people", 1u32, 1_000_000u32, 1u32, Vec::<([u8; 8], u32)>::new(), 1u32);
+	format!(r#""0x{}""#, hex::encode(version.encode()))
+}
+
+/// The answers a People chain client needs to open on `metadata`, over
+/// [`follow_of_block_one`].
+pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
+	let mut answers = follow_of_block_one();
+	answers.extend([
+		("Core_version", core_version()),
+		("chainSpec_v1_genesisHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
 		(
 			"Metadata_metadata_at_version",
 			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
 		),
-	]
+	]);
+	answers
 }
 
 /// Block until `condition` holds, failing with `message` after two seconds.
@@ -2179,7 +2196,9 @@ fn take_method_gate(
 }
 
 /// The scripting key for one request: a `state_call` or `chainHead_v1_call` is
-/// keyed by the runtime API it names, every other method by its own name.
+/// keyed by the runtime API it names, a `chainHead_v1_storage` of several keys
+/// by `chainHead_v1_storage[]` and one of a hash by `chainHead_v1_storage hash`,
+/// every other method by its own name.
 ///
 /// A path that reads both metadata and a view function issues both as runtime
 /// calls, so keying those two apart is what lets a script answer them
@@ -2189,6 +2208,12 @@ fn response_key(request: &serde_json::Value) -> Option<&str> {
 	match method {
 		"state_call" => Some(request["params"][0].as_str().unwrap_or(method)),
 		"chainHead_v1_call" => Some(request["params"][2].as_str().unwrap_or(method)),
+		"chainHead_v1_storage" if request["params"][2][0]["type"] == "hash" => {
+			Some("chainHead_v1_storage hash")
+		},
+		"chainHead_v1_storage" if request["params"][2].as_array().is_some_and(|keys| keys.len() > 1) => {
+			Some("chainHead_v1_storage[]")
+		},
 		_ => Some(method),
 	}
 }
@@ -2205,7 +2230,9 @@ fn response_key(request: &serde_json::Value) -> Option<&str> {
 /// A hash scripted as the answer to `chainHead_v1_follow` is the finalized
 /// block: the follow opens and reports that block as finalized and best. A
 /// `chainHead_v1_call` is started and finishes with its scripted answer as
-/// the output, and an unscripted `chainHead_v1_storage` is refused.
+/// the output. A `chainHead_v1_storage` is started and finishes with its
+/// scripted answer as the value of its one key. One of several keys takes
+/// their values from every scripted change set. An unscripted one is refused.
 ///
 /// Waits indefinitely for the next request rather than giving up after a fixed
 /// number of polls, so work between requests cannot race the pump.
@@ -2243,14 +2270,14 @@ fn method_keyed_responses(
 						.iter()
 						.filter(|(candidate, _)| *candidate == key)
 						.collect::<Vec<_>>();
-					if key == "chainHead_v1_storage" && scripted.is_empty() {
+					if value["method"] == "chainHead_v1_storage" && scripted.is_empty() {
 						return Some((
 							format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"result":"limitReached"}}}}"#),
 							(answered + 1, Vec::new()),
 						));
 					}
 					let result = scripted
-						.get(occurrence)
+						.get(if key == "chainHead_v1_storage[]" { 0 } else { occurrence })
 						.map(|(_, body)| body.clone())
 						.unwrap_or_else(|| {
 							panic!(
@@ -2269,6 +2296,61 @@ fn method_keyed_responses(
 						return Some((
 							format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":"follow"}}"#),
 							(answered + 1, vec![best, initialized]),
+						));
+					}
+					if value["method"] == "chainHead_v1_storage" {
+						// One value answers a read of one key. A read of several
+						// is answered from every scripted change set, since the
+						// hub may split it.
+						let answer: serde_json::Value =
+							serde_json::from_str(&result).expect("a scripted storage answer is JSON");
+						let items = match answer {
+							serde_json::Value::Array(_) => scripted
+								.iter()
+								.flat_map(|(_, sets)| {
+									let sets: serde_json::Value = serde_json::from_str(sets)
+										.expect("a scripted storage answer is JSON");
+									sets[0]["changes"].as_array().cloned().unwrap_or_default()
+								})
+								.filter(|pair| {
+									let keys = value["params"][2].as_array();
+									keys.is_some_and(|keys| keys.iter().any(|key| key["key"] == pair[0]))
+								})
+								.map(|pair| serde_json::json!({"key": pair[0], "value": pair[1]}))
+								.collect(),
+							serde_json::Value::Null => Vec::new(),
+							one => vec![serde_json::json!({
+								"key": value["params"][2][0]["key"],
+								"value": one,
+							})],
+						};
+						let event = |result: serde_json::Value| {
+							serde_json::json!({
+								"jsonrpc": "2.0",
+								"method": "chainHead_v1_followEvent",
+								"params": {"subscription": "follow", "result": result},
+							})
+							.to_string()
+						};
+						let operation = format!("storage-{answered}");
+						return Some((
+							format!(
+								r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"result":"started","operationId":"{operation}"}}}}"#
+							),
+							(
+								answered + 1,
+								vec![
+									event(serde_json::json!({
+										"event": "operationStorageDone",
+										"operationId": operation,
+									})),
+									event(serde_json::json!({
+										"event": "operationStorageItems",
+										"operationId": operation,
+										"items": items,
+									})),
+								],
+							),
 						));
 					}
 					if value["method"] == "chainHead_v1_call" {

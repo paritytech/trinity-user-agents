@@ -10,6 +10,11 @@
 //! are about the chain rather than about host wiring. The provider routes Asset Hub
 //! now that the preset serves it as a role.
 
+// The allowance client's storage read nests the follow hub's futures deeply
+// enough that proving the dotNS transport's future `Send` exceeds the default
+// limit.
+#![recursion_limit = "256"]
+
 #[path = "common/bundled.rs"]
 mod bundled;
 #[path = "common/live.rs"]
