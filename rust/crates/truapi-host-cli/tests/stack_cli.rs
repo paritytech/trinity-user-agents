@@ -324,7 +324,7 @@ fn verify_config_refuses_a_file_that_is_not_the_stacks_chain_facts() {
 
 	let [another_stacks, no_facts] = [facts, config].map(|file| {
 		let output = stack(&["verify", "--config", config, "--chain-facts", file]);
-		assert!(!output.status.success());
+		assert!(!output.status.success(), "a build must not ship {file} with this config");
 		stderr(&output)
 	});
 
