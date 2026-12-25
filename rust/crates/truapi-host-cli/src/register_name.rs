@@ -163,10 +163,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	.context("wait for Asset Hub to import the People ring root revision")?;
 
 	let extrinsics = crate::extrinsic_service(&config.network);
-	let asset_hub = ExtrinsicTarget {
-		extrinsics: &extrinsics,
-		genesis: H256(config.network.genesis().asset_hub),
-	};
+	let asset_hub = ExtrinsicTarget::new(&extrinsics, H256(config.network.genesis().asset_hub));
 	let who_signer = Sr25519Signer::from_keypair(&who);
 	// Reservations in front of the claim can expire during the proof and the
 	// revision wait, so the queue is read again right before the claim. Too many

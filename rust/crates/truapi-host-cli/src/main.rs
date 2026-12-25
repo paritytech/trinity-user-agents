@@ -886,8 +886,7 @@ async fn run_pgas_check(
 	}
 
 	let extrinsics = extrinsic_service(&network);
-	let asset_hub_target =
-		ExtrinsicTarget { extrinsics: &extrinsics, genesis: H256(network.genesis().asset_hub) };
+	let asset_hub_target = ExtrinsicTarget::new(&extrinsics, H256(network.genesis().asset_hub));
 	let outcome = pgas::claim_pgas(pgas::PgasClaim {
 		asset_hub_rpc: &asset_hub_rpc,
 		asset_hub_metadata: &asset_hub_metadata,
@@ -1011,7 +1010,7 @@ async fn run_alloc_check(
 		let scans = alloc::scan_collections(
 			&rpc,
 			&metadata,
-			&personhood,
+			&[&personhood],
 			&PersonhoodCollection::ALL,
 			alloc::CollectionScanParams {
 				network_suffix: &network_suffix,
@@ -1023,8 +1022,7 @@ async fn run_alloc_check(
 		.await
 		.map_err(anyhow::Error::msg)?;
 		let extrinsics = extrinsic_service(&network);
-		let target_chain =
-			ExtrinsicTarget { extrinsics: &extrinsics, genesis: H256(network.genesis().people) };
+		let target_chain = ExtrinsicTarget::new(&extrinsics, H256(network.genesis().people));
 		match alloc::register_statement_account_pooled(
 			&rpc,
 			&metadata,
