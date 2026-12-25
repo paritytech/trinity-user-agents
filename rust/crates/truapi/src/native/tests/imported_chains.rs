@@ -18,7 +18,9 @@ use crate::{
 	native::config,
 	stack::{ChainFacts, HeldAsset},
 	store::CORE_DB_FILE,
-	test_support::{ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, local_node, test_chain},
+	test_support::{
+		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, local_node, test_chain, test_descriptor_chain,
+	},
 };
 
 /// The asset the importable stack's Asset Hub issues.
@@ -144,7 +146,6 @@ fn an_imported_stack_is_described_before_its_first_start() {
 			("AssetHub".to_owned(), chain(0)),
 			("Bulletin".to_owned(), chain(0)),
 			("People".to_owned(), ChainFacts { payment_asset: Some(paid_in), ..chain(42) }),
-			("Relay".to_owned(), chain(0)),
 		])
 	);
 }
@@ -234,11 +235,42 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 fn an_import_moves_on_from_nodes_that_are_down() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let node = |role: &str| NODE_URLS[role].clone();
-	let relay = vec![refusing_url(), node("Relay")];
+	let bulletin = vec![refusing_url(), node("Bulletin")];
 	let people = vec![node("People"), refusing_url()];
-	let descriptor = with_nodes(with_nodes(paying_descriptor(), "Relay", relay), "People", people);
+	let descriptor =
+		with_nodes(with_nodes(paying_descriptor(), "Bulletin", bulletin), "People", people);
 
 	import_paying(&directory, descriptor).expect("each chain has a node that works");
+}
+
+/// A stack can list chains that only serve tools, often on one node. The app
+/// runs without them and without the relay, so none of them can stop an import.
+/// A chain that issues or holds the payment asset can, whatever its role.
+#[test]
+fn only_a_chain_the_app_needs_can_stop_an_import() {
+	let mut descriptor = paying_descriptor();
+	let tools = test_descriptor_chain("Web3Storage", [0x3b; 32], Some(3000));
+	descriptor["chains"].as_array_mut().expect("chains is an array").push(tools);
+	let descriptor = ["Relay", "Web3Storage"]
+		.into_iter()
+		.fold(descriptor, |descriptor, role| with_nodes(descriptor, role, vec![refusing_url()]));
+	let mut issued_on_tools = descriptor.clone();
+	issued_on_tools["assets"][0]["chain"] = "Web3Storage".into();
+	let mut held_on_tools = descriptor.clone();
+	held_on_tools["coinage"]["chain"] = "Web3Storage".into();
+	let import_afresh = |descriptor| {
+		let directory = tempfile::tempdir().expect("a temporary directory");
+		import_paying(&directory, descriptor).map(|_| ())
+	};
+
+	assert_eq!(import_afresh(descriptor), Ok(()));
+	for paying_over_tools in [issued_on_tools, held_on_tools] {
+		std::assert_matches!(
+			import_afresh(paying_over_tools),
+			Err(StackImportError::Unreachable { reason })
+				if reason.starts_with("the Web3Storage chain cannot be read: ")
+		);
+	}
 }
 
 /// A stack the app can start has its facts, so when the disk takes only one of
@@ -309,7 +341,7 @@ fn an_interrupted_import_leaves_no_stack_to_start() {
 
 /// A person can scan a stack's link again, also with its chains down, so an
 /// import that has the stack and its facts reads nothing. It reads the chains
-/// again when it fetched the descriptor, which can name new chains, and when the
+/// again when it fetched the descriptor, which can change them, and when the
 /// facts are missing, do not read, or lack the payment asset or a chain, as
 /// after a refresh that changed one.
 #[test]

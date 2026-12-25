@@ -5438,7 +5438,7 @@ fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledSt
 		serde_json::from_slice(&bundled.config).expect("the test config is JSON");
 	config["imports"] = accepts_imports.into();
 	config["chainIds"] = serde_json::json!({ "People": "nightly-people" });
-	config["paymentAssetIds"] = serde_json::json!({ "People": 65 });
+	config["paymentAssetIds"] = serde_json::json!({ "People": 65, "Web3Storage": 66 });
 	let config = serde_json::to_vec(&config).expect("a JSON value serialises");
 	BundledStack { config, imported, ..bundled }
 }

@@ -15,7 +15,7 @@ use super::{
 	refresh, source::StackSource,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use super::{BundledChainFacts, ChainFactsReadError};
+use super::{BundledChainFacts, ChainFactsReadError, PaymentAsset, StackServices};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Spawner, store::Db};
 use crate::{
@@ -33,7 +33,7 @@ const MAX_REASON_CHARS: usize = 512;
 
 /// How long an import waits for the stack's chains. A person waits on it, so
 /// chains that never answer have to end it. At 780 kbps the metadata of Asset
-/// Hub, People and Bulletin alone takes 30 s.
+/// Hub, People and Bulletin takes 30 s.
 #[cfg(not(target_arch = "wasm32"))]
 const CHAIN_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -119,9 +119,9 @@ pub enum StackImportError {
 	#[display("this build does not accept imported stacks")]
 	ImportsNotAccepted,
 	/// There is no stored copy the core can run, and the descriptor could not
-	/// be fetched. Or, on native, one of the stack's chains could not be read, or
-	/// the core could not start the runtime it reads them on. Trying again later
-	/// may work.
+	/// be fetched. Or, on native, a chain the app needs could not be read, or the
+	/// core could not start the runtime it reads them on. Trying again later may
+	/// work.
 	#[display("{reason}")]
 	Unreachable {
 		/// The host's error, which of the core's limits the answer broke, or
@@ -276,19 +276,23 @@ impl BuildConfig {
 		self.import_on(bundled, pointer, records, fetcher, &RealTimer).await
 	}
 
-	/// [`Self::import`] into a native host's core database, together with what
-	/// the stack's chains say of themselves.
+	/// [`Self::import`] into a native host's core database, with what the chains
+	/// an app cannot run without say of themselves.
+	///
+	/// Those are Asset Hub, People, Bulletin, and the chains that issue and hold
+	/// the payment asset. The import does not contact the others, so one that is
+	/// down does not stop it.
 	///
 	/// No build ships those facts for an imported stack, and a host's own
 	/// features need them before the core first runs it. The import reads them
 	/// on `spawner`'s runtime, over the RPC nodes the descriptor lists, and `db`
 	/// keeps them for `StackServices::chain_facts`. It reads them when it fetched
-	/// the descriptor, and when `db` lacks those of a chain or of the payment
-	/// asset.
+	/// the descriptor, and when `db` lacks those of one of these chains or of
+	/// the payment asset.
 	///
-	/// Also fails if a chain or the payment asset cannot be read, which takes up
-	/// to 60 seconds to find out. The descriptor is stored last, so an import
-	/// that is interrupted does not leave a new stack without its facts.
+	/// Also fails if one of them or the payment asset cannot be read, which
+	/// takes up to 60 seconds to find out. The descriptor is stored last, so an
+	/// import that is interrupted does not leave a new stack without its facts.
 	///
 	/// # Panics
 	///
@@ -306,7 +310,7 @@ impl BuildConfig {
 
 		let timer = &RealTimer;
 		let found = self.find(bundled, pointer, db, fetcher, timer).await?;
-		let services = found.source.launch_services()?;
+		let services = services_on_needed_chains(&found.source)?;
 		let stored = BundledChainFacts::stored(db, &services)
 			.await
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
@@ -426,6 +430,22 @@ impl BuildConfig {
 		)
 		.await
 	}
+}
+
+/// The services of `source`, with only the chains an app cannot run without:
+/// those the core requires, and those that issue and hold the payment asset.
+#[cfg(not(target_arch = "wasm32"))]
+fn services_on_needed_chains(source: &StackSource) -> Result<StackServices, StackError> {
+	let mut services = source.launch_services()?;
+	let run = source.stack().run();
+	services.chains.retain(|chain| {
+		let is_paid_over = |asset: &PaymentAsset| {
+			asset.chain_id == chain.chain_id || asset.issuer_chain_id == chain.chain_id
+		};
+		run.has_chain(chain.genesis_hash) ||
+			services.payment_asset.as_ref().is_some_and(is_paid_over)
+	});
+	Ok(services)
 }
 
 /// Refuses a stack a host does not offer: one past its `expiresAt`, and on

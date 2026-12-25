@@ -178,14 +178,14 @@ impl BundledStack {
 	/// Imports the stack [`Self::imported`] links to, before its first run.
 	///
 	/// Stores the descriptor in the core database in `database_directory`, with
-	/// what the stack's chains say of themselves for
+	/// what the chains an app needs say of themselves for
 	/// [`StackServices::chain_facts`], and returns what the host shows the
 	/// person. [`BuildConfig::import`] says when it fetches the descriptor
 	/// through `fetcher` and when it refuses the stack.
-	/// [`BuildConfig::import_with_chain_facts`] says when it reads the chains,
-	/// which it dials itself, and how long it waits for them. A link to the
-	/// build's own stack, or no link, returns [`StackImport::Bundled`] and
-	/// touches nothing.
+	/// [`BuildConfig::import_with_chain_facts`] says which chains it reads and
+	/// when, and how long it waits for them. The core dials them itself. A link
+	/// to the build's own stack, or no link, returns [`StackImport::Bundled`]
+	/// and touches nothing.
 	///
 	/// The host creates `database_directory` first, under the name
 	/// [`Self::storage_name`] gives. A failed import can leave a database there.
@@ -239,10 +239,11 @@ impl StackServices {
 	/// `database_directory`. `bundled`, the file `truapi-host stack chain-facts`
 	/// wrote for this build's config, gives the address prefixes and whatever
 	/// the core has not stored. An imported stack takes nothing from that file:
-	/// [`BundledStack::import_stack`] stored the same facts for it. Facts the
-	/// core read from before a chain restarted from genesis or its stack started
-	/// a new generation count as not stored. A chain that none of these covers
-	/// has no entry.
+	/// [`BundledStack::import_stack`] stored the same facts for the chains an
+	/// app needs, so any other chain has no address prefix. Facts the core read
+	/// from before a chain restarted from genesis or its stack started a new
+	/// generation count as not stored. A chain that none of these covers has no
+	/// entry.
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///

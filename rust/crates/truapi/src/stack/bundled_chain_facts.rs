@@ -40,7 +40,7 @@ const ROUND_PAUSE: Duration = Duration::from_secs(1);
 /// What a stack's chains say of themselves, as a host build ships it for its
 /// own stack and as an import stores it for the stack it imports.
 ///
-/// It has each chain's address prefix, which a running core does not read, and
+/// It has the chains' address prefixes, which a running core does not read, and
 /// the tokens a host uses until the core has read the chains. They stay in use
 /// after a testnet restarts from genesis, because it keeps its tokens and a
 /// host would otherwise have no payment asset until the core has read the new

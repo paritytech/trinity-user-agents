@@ -62,7 +62,7 @@ throws `NotImported` when no copy of that stack is stored, and
 
 The app calls `BundledStack.importStack(databaseDirectory, fetcher)` before an
 imported stack's first run. The call fetches the stack's descriptor through a
-`NativeStackFetcher`, reads the stack's chains, saves both in that stack's
+`NativeStackFetcher`, reads the chains the app needs, saves both in that stack's
 database directory and returns what to show in the confirmation prompt. It can
 wait up to 60 seconds for chains that do not answer. If the import fails, the
 `StackImportException` says why.
