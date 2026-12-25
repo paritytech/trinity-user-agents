@@ -314,7 +314,10 @@ subscriptions, which is all a light client allows: the Subxt client's, which
 submits transactions, and the follow hub's
 ([shared chain follow RFC](docs/rfcs/shared-chain-follow.md)). Heads, transaction
 validation, the birth block of a built extrinsic, and reads of blocks the hub
-pins go through the hub. The legacy methods serve blocks older than the follow.
+pins go through the hub. While a durable transaction is live on a chain, the
+core reads the body of each block that chain finalizes through the hub, and the
+search for the transaction uses those bodies. The legacy methods serve blocks
+older than the follow.
 
 A host that serves chain traffic itself embeds the `truapi-provider` crate: an
 embedded smoldot light client addressed by genesis hash. A provider built for a

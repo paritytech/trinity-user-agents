@@ -9,7 +9,7 @@ use crate::{
 const TX: H256 = H256([7; 32]);
 
 fn search(chain: &FakeChain, from: u64, to: u64) -> SearchResult {
-	block_on(search_range(chain, GENESIS, from, to, TX))
+	block_on(search_range(chain, &Scanned::default(), GENESIS, from, to, TX))
 }
 
 /// A reorg can reorder extrinsics, so the outcome is read from the block

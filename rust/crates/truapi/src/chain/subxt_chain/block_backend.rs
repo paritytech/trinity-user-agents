@@ -1,6 +1,8 @@
 //! [`BlockBackend`] for `ChainRuntime`.
 
-use core::future::Future;
+use core::future::{Future, ready};
+
+use futures::stream::{self, BoxStream, StreamExt};
 
 use sp_crypto_hashing::{blake2_256, twox_128};
 use subxt::{
@@ -15,13 +17,15 @@ use subxt::{
 
 use super::failure;
 use crate::{
-	chain::{BlockBackend, ChainHeads, DispatchOutcome, HashAndNumber},
+	chain::{BlockBackend, ChainHeads, DispatchOutcome, HashAndNumber, WatchedHead},
 	chain_runtime::{
 		At, ChainRuntime, HubError, Lease, LegacyConnection, RunError, RuntimeFailure, encode_hex,
 	},
 };
 
 const DISPATCH_OUTCOME: &str = "dispatch_outcome";
+/// Finalized blocks whose bodies are read at once.
+const SCAN_CONCURRENCY: usize = 4;
 
 #[async_trait::async_trait]
 impl BlockBackend for ChainRuntime {
@@ -80,9 +84,27 @@ impl BlockBackend for ChainRuntime {
 			Some(body) => Some(body),
 			None => body(&self.legacy(genesis).await?, at, METHOD).await?,
 		};
-		Ok(body.map(|extrinsics| {
-			extrinsics.iter().map(|extrinsic| H256(blake2_256(extrinsic))).collect()
-		}))
+		Ok(body.as_deref().map(hashes))
+	}
+
+	fn finalized_bodies(&self, genesis: H256) -> BoxStream<'static, (HashAndNumber, Vec<H256>)> {
+		let chain = self.clone();
+		let bodies = async move {
+			let Ok(hub) = chain.follow_hub(genesis).await else {
+				return stream::empty().boxed();
+			};
+			let finalized = hub.heads(WatchedHead::Finalized);
+			let body = move |block: HashAndNumber| {
+				let hub = hub.clone();
+				async move {
+					let pinned = |lease: Lease| async move { lease.body().await };
+					let body = hub.run(At::Hash(block.hash), pinned).await.ok()?;
+					Some((block, hashes(&body)))
+				}
+			};
+			finalized.map(body).buffered(SCAN_CONCURRENCY).filter_map(ready).boxed()
+		};
+		stream::once(bodies).flatten().boxed()
 	}
 
 	async fn dispatch_outcome(
@@ -164,6 +186,11 @@ impl ChainRuntime {
 			Err(error) => Err(error.into_failure(method)),
 		}
 	}
+}
+
+/// The hash of each extrinsic of `body`, in block order.
+fn hashes(body: &[Vec<u8>]) -> Vec<H256> {
+	body.iter().map(|extrinsic| H256(blake2_256(extrinsic))).collect()
 }
 
 /// The outcome the `System` dispatch event emitted in `phase` reports, or
