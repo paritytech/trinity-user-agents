@@ -12,6 +12,7 @@ use crate::{
 		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, ScriptedProvider, asset_metadata_key,
 		extract_id, local_node,
 	},
+	time::RecordingTimer,
 };
 
 /// The file a build ships for the stack `0xkey`, as `stacks/chain-facts/`
@@ -99,16 +100,25 @@ fn read(
 	read_over(services, |_, _| provider.clone())
 }
 
-/// Reads `services` over the provider `nodes` gives for a chain and an attempt.
+/// Reads `services` over the provider `nodes` gives for a chain and the number
+/// of its node.
 fn read_over(
 	services: &StackServices,
 	nodes: impl Fn(&HostChain, usize) -> Arc<ScriptedProvider>,
 ) -> Result<BundledChainFacts, String> {
+	read_pausing_on(&RecordingTimer::default(), services, nodes).map_err(|error| error.to_string())
+}
+
+/// [`read_over`], pausing on `timer`.
+fn read_pausing_on(
+	timer: &RecordingTimer,
+	services: &StackServices,
+	nodes: impl Fn(&HostChain, usize) -> Arc<ScriptedProvider>,
+) -> Result<BundledChainFacts, ChainFactsReadError> {
 	let connect =
-		|chain: &HostChain, attempt| ChainRuntime::new(nodes(chain, attempt), Spawner::for_test());
+		|chain: &HostChain, node| ChainRuntime::new(nodes(chain, node), Spawner::for_test());
 	let limit = Duration::from_secs(60);
-	block_on(BundledChainFacts::read("0xkey".to_owned(), services, limit, connect))
-		.map_err(|error| error.to_string())
+	block_on(BundledChainFacts::read("0xkey".to_owned(), services, limit, timer, connect))
 }
 
 /// The nodes [`read`] describes.
@@ -145,23 +155,21 @@ fn scripted(people: Option<Value>, people_genesis: [u8; 32]) -> ScriptedProvider
 /// on by itself, and one that was read is not read again.
 #[test]
 fn only_a_chain_whose_node_failed_is_read_again() {
-	let services = fixtures::nightly("0xkey:first");
-	let attempts = Mutex::new(Vec::new());
+	let asked = Mutex::new(Vec::new());
 	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
 	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
 
-	let read = read_over(&services, |chain, attempt| {
-		attempts.lock().unwrap().push((chain.role.clone(), attempt));
-		if attempt == 0 { people_down.clone() } else { up.clone() }
+	let read = read_over(&with_node_count(2), |chain, node| {
+		asked.lock().unwrap().push((chain.role.clone(), node));
+		if node == 0 { people_down.clone() } else { up.clone() }
 	})
 	.expect("the People chain's second node answers");
 
-	let mut attempts = attempts.into_inner().unwrap();
-	attempts.sort();
+	let mut asked = asked.into_inner().unwrap();
+	asked.sort();
 	assert_eq!(
-		attempts,
-		[("AssetHub", 0), ("People", 0), ("People", 1)]
-			.map(|(role, attempt)| (role.to_owned(), attempt))
+		asked,
+		[("AssetHub", 0), ("People", 0), ("People", 1)].map(|(role, node)| (role.to_owned(), node))
 	);
 	assert_eq!(
 		serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"),
@@ -178,8 +186,31 @@ fn with_node_count(count: usize) -> StackServices {
 	services
 }
 
-/// A stack can list many nodes with most of them down, and the import works as
-/// long as one does.
+/// Previewnet lists one node for Asset Hub and one for People. A node that
+/// restarts is still down when it is asked again at once, so the read waits
+/// first.
+#[test]
+fn a_chain_with_one_node_is_asked_again_after_a_pause() {
+	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
+	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
+	let read_with_people_down_for = |failures: usize| {
+		let (timer, asked) = (RecordingTimer::default(), Mutex::new(0));
+		let read = read_pausing_on(&timer, &with_node_count(1), |chain, _| {
+			let mut asked = asked.lock().unwrap();
+			*asked += usize::from(chain.role == "People");
+			if *asked <= failures { people_down.clone() } else { up.clone() }
+		});
+		(read.is_ok(), asked.into_inner().unwrap(), timer.waits())
+	};
+
+	assert_eq!(
+		[2, 3].map(read_with_people_down_for),
+		[(true, 3, vec![ROUND_PAUSE; 2]), (false, 3, vec![ROUND_PAUSE; 2])]
+	);
+}
+
+/// A stack can list many nodes with most of them down, and the read goes on to
+/// the one that answers.
 #[test]
 fn every_node_of_a_chain_is_tried() {
 	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
@@ -188,8 +219,8 @@ fn every_node_of_a_chain_is_tried() {
 	let read =
 		read_over(
 			&with_node_count(5),
-			|_, attempt| {
-				if attempt < 4 { people_down.clone() } else { up.clone() }
+			|_, node| {
+				if node < 4 { people_down.clone() } else { up.clone() }
 			},
 		);
 
@@ -211,31 +242,26 @@ fn an_asset_is_missing_only_when_every_node_lacks_it() {
 	let read_missing = |is_down_at: fn(usize) -> bool| {
 		let mut services = with_node_count(2);
 		services.payment_asset.as_mut().expect("nightly pays in pUSD").id += 1;
-		let attempts = Mutex::new(0);
-		let connect = |chain: &HostChain, attempt| {
-			let is_asset_hub = chain.role == "AssetHub";
-			*attempts.lock().unwrap() += usize::from(is_asset_hub);
-			let is_down = is_asset_hub && is_down_at(attempt);
-			let node = if is_down { asset_hub_down.clone() } else { up.clone() };
-			ChainRuntime::new(node, Spawner::for_test())
-		};
-		let read = BundledChainFacts::read(
-			"0xkey".to_owned(),
-			&services,
-			Duration::from_secs(60),
-			connect,
-		);
-		let is_permanent = block_on(read).expect_err("no node has the asset").is_permanent();
-		(is_permanent, attempts.into_inner().unwrap())
+		let asked = Mutex::new(0);
+		let read = read_pausing_on(&RecordingTimer::default(), &services, |chain, _| {
+			if chain.role != "AssetHub" {
+				return up.clone();
+			}
+			let mut asked = asked.lock().unwrap();
+			*asked += 1;
+			if is_down_at(*asked) { asset_hub_down.clone() } else { up.clone() }
+		});
+		let is_permanent = read.expect_err("no node has the asset").is_permanent();
+		(is_permanent, asked.into_inner().unwrap())
 	};
 
 	let outcomes = [
 		read_missing(|_| false),
-		read_missing(|attempt| attempt == 0),
-		read_missing(|attempt| attempt % 2 == 0),
-		read_missing(|attempt| attempt % 2 == 1),
+		read_missing(|asked| asked == 1),
+		read_missing(|asked| asked % 2 == 1),
+		read_missing(|asked| asked % 2 == 0),
 	];
-	assert_eq!(outcomes, [(true, 2), (true, 3), (false, 3), (false, 3)]);
+	assert_eq!(outcomes, [(true, 2), (true, 4), (false, 6), (false, 6)]);
 }
 
 /// What the refresh job writes is what a build parses. The file names the

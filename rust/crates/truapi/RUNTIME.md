@@ -381,12 +381,14 @@ to any address.
 
 Each chain starts at a random node. When a node fails, that chain is read from
 its next one, and the others keep what they have read. A node also fails when it
-sends nothing for 30 seconds. If a chain cannot be read from any of its nodes,
-or not within 60 seconds, the import fails with `Unreachable`, whose `reason`
+sends nothing for 30 seconds. When all nodes of a chain failed, they are asked
+again after a second, up to three times in all. If none of them can be read by
+then, or within 60 seconds, the import fails with `Unreachable`, whose `reason`
 says what went wrong, and trying again later may work. If every node of the
 chain that issues the payment asset answers and none has one the core can use,
-the import fails with `Refused`. It does not finish without the missing facts,
-because the app would then start without a wallet and nothing would say why.
+the import fails with `Refused` without asking again. It does not finish without
+the missing facts: without the payment asset, for example, the app would start
+without a wallet and nothing would say why.
 
 The facts are stored before the descriptor, so a first import that fails or is
 interrupted leaves no stack that starts without them.

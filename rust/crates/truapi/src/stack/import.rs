@@ -17,9 +17,10 @@ use super::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::{BundledChainFacts, ChainFactsReadError};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Spawner, latest::GenericError, store::Db};
+use crate::{Spawner, store::Db};
 use crate::{
 	display_text,
+	latest::GenericError,
 	time::{RealTimer, SystemClock, Timer},
 };
 
@@ -133,7 +134,8 @@ pub enum StackImportError {
 	/// asset the core cannot read from its chain.
 	#[display("{reason}")]
 	Refused {
-		/// The rule the stack breaks.
+		/// The rule the stack breaks, or why the core cannot use its payment
+		/// asset.
 		reason: String,
 	},
 	/// The descriptor is past its `expiresAt`, and the core got no renewed copy
@@ -218,7 +220,7 @@ pub enum StackImport {
 
 /// The copy an import settled on, before it stores anything.
 struct FoundStack {
-	stack_id: String,
+	source: StackSource,
 	/// The record to store, when the import fetched the copy.
 	fetched: Option<(Vec<u8>, ReplaceCheck)>,
 	prompt: StackImportPrompt,
@@ -233,13 +235,20 @@ impl FoundStack {
 		timer: &dyn Timer,
 	) -> Result<StackImportPrompt, StackImportError> {
 		if let Some((record, check)) = self.fetched {
-			let write = records.write_stack_record(&self.stack_id, record, check);
-			refresh::within_store_timeout(write, timer)
-				.await
-				.map_err(|reason| StackImportError::NotStored { reason })?;
+			let stack_id = self.source.stack_id();
+			store_in_time(records.write_stack_record(&stack_id, record, check), timer).await?;
 		}
 		Ok(self.prompt)
 	}
+}
+
+/// Waits for `write` as long as the store may take, on `timer`.
+async fn store_in_time(
+	write: impl Future<Output = Result<(), GenericError>>,
+	timer: &dyn Timer,
+) -> Result<(), StackImportError> {
+	let stored = refresh::within_store_timeout(write, timer).await;
+	stored.map_err(|reason| StackImportError::NotStored { reason })
 }
 
 impl BuildConfig {
@@ -293,24 +302,21 @@ impl BuildConfig {
 		fetcher: &dyn StackFetcher,
 		spawner: Spawner,
 	) -> Result<StackImportPrompt, StackImportError> {
+		use futures::TryFutureExt;
+
 		let timer = &RealTimer;
-		let (found, source) = self.find(bundled, pointer, db, fetcher, timer).await?;
-		let services = source.launch_services()?;
+		let found = self.find(bundled, pointer, db, fetcher, timer).await?;
+		let services = found.source.launch_services()?;
 		let stored = BundledChainFacts::stored(db, &services)
 			.await
 			.map_err(|error| StackImportError::StorageUnavailable { reason: error.to_string() })?;
 		if found.fetched.is_some() || !stored.is_some_and(|facts| facts.cover(&services)) {
-			let stack_id = found.stack_id.clone();
+			let stack_id = found.source.stack_id();
 			let read =
 				BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner);
 			let facts = read.await?;
-			let write = async {
-				let stored = facts.store(db).await;
-				stored.map_err(|error| GenericError { reason: error.to_string() })
-			};
-			refresh::within_store_timeout(write, timer)
-				.await
-				.map_err(|reason| StackImportError::NotStored { reason })?;
+			let write = facts.store(db).map_err(|error| GenericError { reason: error.to_string() });
+			store_in_time(write, timer).await?;
 		}
 		found.store(db, timer).await
 	}
@@ -324,12 +330,13 @@ impl BuildConfig {
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
 	) -> Result<StackImportPrompt, StackImportError> {
-		let (found, _) = self.find(bundled, pointer, records, fetcher, timer).await?;
-		found.store(records, timer).await
+		self.find(bundled, pointer, records, fetcher, timer)
+			.await?
+			.store(records, timer)
+			.await
 	}
 
-	/// The copy of the stack at `pointer` that [`Self::import`] settles on, with
-	/// the stack it describes.
+	/// The copy of the stack at `pointer` that [`Self::import`] settles on.
 	async fn find(
 		&self,
 		bundled: &[u8],
@@ -337,7 +344,7 @@ impl BuildConfig {
 		records: &dyn StackRecords,
 		fetcher: &dyn StackFetcher,
 		timer: &dyn Timer,
-	) -> Result<(FoundStack, StackSource), StackImportError> {
+	) -> Result<FoundStack, StackImportError> {
 		let bundled = Stack::bundled(self.pointer(), bundled, self.reserved_values())
 			.map_err(|error| StackImportError::Invalid { reason: error.to_string() })?;
 		let policy = self.reserved_values().for_imports();
@@ -369,7 +376,7 @@ impl BuildConfig {
 		};
 		refuse_unoffered(&source)?;
 		let prompt = StackImportPrompt::new(&pointer, source.descriptor(), &bundled.tld);
-		Ok((FoundStack { stack_id, fetched, prompt }, source))
+		Ok(FoundStack { source, fetched, prompt })
 	}
 
 	/// Opens the stack a host runs in this build, imported or the build's own.

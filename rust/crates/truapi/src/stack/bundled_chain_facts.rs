@@ -2,7 +2,7 @@
 //! stack: for a build to ship beside its copy of the stack, or by the import of
 //! a stack no build ships.
 
-use core::time::Duration;
+use core::{ops::ControlFlow, time::Duration};
 use std::{
 	collections::{BTreeMap, HashMap},
 	sync::Arc,
@@ -27,12 +27,15 @@ use crate::{
 	chain_runtime::{ChainRuntime, GenesisCheck, GenesisHashes, HostChainProvider, RuntimeFailure},
 	ss58::AddressPrefix,
 	store::{Db, DbError},
-	time,
+	time::{self, RealTimer, Timer},
 };
 
-/// How often [`BundledChainFacts::read_from_nodes`] tries a chain that lists
-/// fewer nodes and does not answer.
-const MIN_ATTEMPTS: usize = 3;
+/// How often [`BundledChainFacts::read_from_nodes`] asks the nodes of a chain
+/// that does not answer.
+const ROUNDS: usize = 3;
+
+/// The pause before the nodes of a chain are asked again.
+const ROUND_PAUSE: Duration = Duration::from_secs(1);
 
 /// What a stack's chains say of themselves, as a host build ships it for its
 /// own stack and as an import stores it for the stack it imports.
@@ -132,14 +135,14 @@ impl BundledChainFacts {
 	///
 	/// Starts at a random node of each chain, so the hosts on a stack spread
 	/// over them. A chain whose node fails is read from its next one, while the
-	/// others keep what they have. It fails once each of its nodes was tried,
-	/// and three times when it lists fewer and does not answer, or after
-	/// `limit`. Dropping the future stops the read, but a connection that is
-	/// being opened can outlast it.
+	/// others keep what they have. When all of its nodes failed, they are asked
+	/// again after a second, up to three times in all. Dropping the future stops
+	/// the read, but a connection that is being opened can outlast it.
 	///
-	/// Fails if a chain or the payment asset cannot be read, permanently only
-	/// when every node gave a permanent failure. Leaves out a token the chain's
-	/// spec does not name and an address prefix its runtime does not declare.
+	/// Fails if a chain or the payment asset cannot be read, or not within
+	/// `limit`. The failure is permanent only when every node gave a permanent
+	/// one, and then none is asked again. Leaves out a token the chain's spec
+	/// does not name and an address prefix its runtime does not declare.
 	///
 	/// # Panics
 	///
@@ -157,8 +160,8 @@ impl BundledChainFacts {
 		// Dialing needs a Tokio runtime, and a native host polls from outside one.
 		let _task = spawner.create_task(async move {
 			let first_node: usize = rand::random();
-			let connect = |chain: &HostChain, attempt| {
-				let node = &chain.rpc[first_node.wrapping_add(attempt) % chain.rpc.len()];
+			let connect = |chain: &HostChain, node| {
+				let node = &chain.rpc[first_node.wrapping_add(node) % chain.rpc.len()];
 				let node: Url = node.parse().expect("a descriptor's URLs parse; qed");
 				let provider = EmbeddedChainProvider::builder()
 					.chain(chain.genesis_hash, ChainSource::rpc_node(node))
@@ -167,26 +170,27 @@ impl BundledChainFacts {
 				ChainRuntime::new(provider, connections.clone())
 			};
 			// The caller may have stopped waiting.
-			let _ = answer.send(Self::read(stack_id, &services, limit, connect).await);
+			let _ = answer.send(Self::read(stack_id, &services, limit, &RealTimer, connect).await);
 		});
 		read.await.expect("the runtime outlives the read; qed")
 	}
 
-	/// [`Self::read_from_nodes`] with `connect` giving the runtime a chain is
-	/// read over, from the chain and how often its read failed.
+	/// [`Self::read_from_nodes`], pausing on `timer`, with `connect` giving the
+	/// runtime to read a chain over from the chain and the number of its node.
 	async fn read(
 		stack_id: String,
 		services: &StackServices,
 		limit: Duration,
+		timer: &dyn Timer,
 		connect: impl Fn(&HostChain, usize) -> ChainRuntime,
 	) -> Result<Self, ChainFactsReadError> {
 		let (issued, connect) = (&IssuedPaymentAsset::of(services), &connect);
 		let reads = services.chains.iter().map(|chain| async move {
-			let read = read_with_retries(chain, issued.as_ref(), connect);
+			let read = read_with_retries(chain, issued.as_ref(), timer, connect);
 			let timed_out =
 				|| ChainFactsReadError::TimedOut { role: chain.role.clone(), waited: limit };
-			let (read, asset) = time::within(limit, read).await.ok_or_else(timed_out)??;
-			Ok::<_, ChainFactsReadError>(((chain.role.clone(), read), asset))
+			let read = time::within(limit, read).await.ok_or_else(timed_out)??;
+			Ok::<_, ChainFactsReadError>(((chain.role.clone(), read.chain), read.payment_asset))
 		});
 		let (chains, assets): (BTreeMap<String, BundledChain>, Vec<_>) =
 			futures::future::try_join_all(reads).await?.into_iter().unzip();
@@ -278,56 +282,75 @@ const STORE_FACTS: &str = r#"
 	SET facts = excluded.facts
 "#;
 
+/// What one chain says of itself, and of the payment asset when it issues it.
+struct ChainRead {
+	chain: BundledChain,
+	payment_asset: Option<BundledPaymentAsset>,
+}
+
 /// What `chain` says of itself, and of the asset `issued` when it issues it.
 ///
-/// Reads over what `connect` gives for each attempt. A node that still syncs
-/// lacks an asset the others have, so a permanent failure holds only once every
-/// node gave one in turn.
+/// Asks the nodes `connect` gives for the chain, up to [`ROUNDS`] times.
 async fn read_with_retries(
 	chain: &HostChain,
 	issued: Option<&IssuedPaymentAsset>,
+	timer: &dyn Timer,
 	connect: impl Fn(&HostChain, usize) -> ChainRuntime,
-) -> Result<(BundledChain, Option<BundledPaymentAsset>), ChainFactsReadError> {
+) -> Result<ChainRead, ChainFactsReadError> {
 	let issued = issued.filter(|issued| issued.asset().issuer_chain_id == chain.chain_id);
-	let mut attempt = 0;
-	let mut permanent_in_a_row = 0;
-	let mut temporary_failure = None;
-	loop {
-		let runtime = connect(chain, attempt).checking_genesis(Arc::new(NobodyToTell));
-		let read = async {
-			let facts = BundledChain::read(&chain.genesis_hash, &runtime).await;
-			let facts = facts.map_err(|failure| ChainFactsReadError::Chain {
-				role: chain.role.clone(),
-				failure,
-			})?;
-			let asset = match issued {
-				Some(issued) => Some(BundledPaymentAsset::read(issued, &runtime).await?),
-				None => None,
-			};
-			Ok::<_, ChainFactsReadError>((facts, asset))
-		};
-		let error = match read.await {
-			Ok(read) => return Ok(read),
-			Err(error) => error,
-		};
-		attempt += 1;
-		let nodes = chain.rpc.len();
-		tracing::warn!("a chain of the stack was not read: {error}");
-		if error.is_permanent() {
-			permanent_in_a_row += 1;
-			if permanent_in_a_row == nodes {
-				return Err(error);
+	let connect = &connect;
+	let mut rounds = 0;
+	let ask_every_node = || {
+		rounds += 1;
+		let may_retry = rounds < ROUNDS;
+		async move {
+			let nodes = (0..chain.rpc.len()).map(|node| connect(chain, node));
+			match read_from_any(chain, issued, nodes).await {
+				Err(error) if may_retry && !error.is_permanent() => ControlFlow::Continue(()),
+				result => ControlFlow::Break(result),
 			}
-		} else {
-			permanent_in_a_row = 0;
-			temporary_failure = Some(error);
 		}
-		if attempt >= nodes.max(MIN_ATTEMPTS) &&
-			let Some(error) = temporary_failure.take()
-		{
-			return Err(error);
+	};
+	time::retry_on(timer, ask_every_node, |()| ROUND_PAUSE).await
+}
+
+/// What the first of `nodes` that can be read says of `chain`.
+///
+/// A node that still syncs lacks an asset the others have, so the failure is
+/// permanent only when every node gave a permanent one.
+async fn read_from_any(
+	chain: &HostChain,
+	issued: Option<&IssuedPaymentAsset>,
+	nodes: impl Iterator<Item = ChainRuntime>,
+) -> Result<ChainRead, ChainFactsReadError> {
+	let mut failure: Option<ChainFactsReadError> = None;
+	for node in nodes {
+		match read_from(chain, issued, node).await {
+			Ok(read) => return Ok(read),
+			Err(error) => {
+				tracing::warn!("a chain of the stack was not read: {error}");
+				failure = failure.filter(|earlier| !earlier.is_permanent()).or(Some(error));
+			},
 		}
 	}
+	Err(failure.expect("a descriptor's chain lists a node; qed"))
+}
+
+/// What `node` says of `chain`.
+async fn read_from(
+	chain: &HostChain,
+	issued: Option<&IssuedPaymentAsset>,
+	node: ChainRuntime,
+) -> Result<ChainRead, ChainFactsReadError> {
+	let node = node.checking_genesis(Arc::new(NobodyToTell));
+	let facts = BundledChain::read(&chain.genesis_hash, &node)
+		.await
+		.map_err(|failure| ChainFactsReadError::Chain { role: chain.role.clone(), failure })?;
+	let payment_asset = match issued {
+		Some(issued) => Some(BundledPaymentAsset::read(issued, &node).await?),
+		None => None,
+	};
+	Ok(ChainRead { chain: facts, payment_asset })
 }
 
 /// Hears the genesis hash each chain gives. The read itself fails on a wrong
