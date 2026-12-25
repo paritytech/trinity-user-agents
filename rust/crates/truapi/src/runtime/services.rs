@@ -22,7 +22,7 @@ use crate::{
 	CoreRemoteConfig, CoreRemoteConfigTable, CoreRemoteConfigValue, Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::{dotns_gateway::DotnsIdentity, statement_store::statement_expiry_elapsed},
+	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
 		BalancePlatform, ChatPlatform, CoinageWalletHost, ContactsPlatform, CoreStorageKey,
 		GamePlatform, HostInfo, MediaPlatform, PaymentPlatform, PermissionAuthorizationRequest,
@@ -30,9 +30,14 @@ use crate::{
 		ScannerPlatform, Stack, TopUpPlatform,
 	},
 	runtime::{
-		bulletin_rpc::BulletinRpc, identity::SessionAccounts, media::MediaService,
-		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
-		statement_allowance, statement_store_rpc::StatementStoreRpc, worker_manager::WorkerManager,
+		bulletin_rpc::BulletinRpc,
+		identity::{SessionAccounts, SessionIdentityLookup},
+		media::MediaService,
+		single_flight::SingleFlight,
+		sso_responder_service::DevicePairingObserver,
+		statement_allowance,
+		statement_store_rpc::StatementStoreRpc,
+		worker_manager::WorkerManager,
 	},
 	unix_time::current_unix_secs,
 };
@@ -66,7 +71,7 @@ pub struct DotnsReads {
 	pub worker_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Username lookups, by the accounts they read. The keys are never
 	/// written to storage or to a log.
-	pub identities: SingleFlight<SessionAccounts, Result<Option<DotnsIdentity>, String>>,
+	pub(super) identities: SingleFlight<SessionAccounts, Result<SessionIdentityLookup, String>>,
 }
 
 impl DotnsReads {

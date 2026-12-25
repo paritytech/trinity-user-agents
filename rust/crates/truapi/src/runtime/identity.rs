@@ -66,16 +66,14 @@ pub async fn resolve_session_identity_with_chain(
 	}
 }
 
-/// Reads usernames regardless of the session's cached names.
-/// Only confirmed absence of issued usernames permits the root-key fallback.
-/// `Ok(None)` means neither account has a username; missing configuration,
-/// gateway discovery, failed reads, and budget exhaustion remain errors.
+/// Reads usernames regardless of the session's cached names. Only a deployed
+/// gateway that reports no issued usernames permits the root-key fallback.
 #[instrument(skip_all, fields(runtime.method = "session.identity.lookup_session"))]
 async fn read_session_identity(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	accounts: &SessionAccounts,
-) -> Result<Option<DotnsIdentity>, String> {
+) -> Result<SessionIdentityLookup, String> {
 	if asset_hub_chain_genesis_hash == [0; 32] {
 		return Err("dotNS username lookup unavailable: no Asset Hub configured".to_string());
 	}
@@ -92,7 +90,7 @@ async fn read_session_identity(
 		)
 		.await?
 		{
-			None if preferred_account != accounts.root => {
+			SessionIdentityLookup::NoUsername if preferred_account != accounts.root => {
 				lookup_with_retries(
 					chain,
 					asset_hub_chain_genesis_hash,
@@ -130,8 +128,9 @@ impl SessionAccounts {
 }
 
 /// [`read_session_identity`] shared through `reads`, so lookups of one session
-/// that overlap, such as a host activating the same session twice in a row or
-/// products asking for a username together, read dotNS once between them.
+/// that overlap, such as host restoration and a product asking for a username,
+/// read dotNS once between them. For disclosure, a missing gateway is
+/// unavailable, not proof that the account has no issued username.
 pub async fn lookup_session_identity(
 	reads: &DotnsReads,
 	chain: &ChainRuntime,
@@ -141,12 +140,44 @@ pub async fn lookup_session_identity(
 	lookup_accounts(reads, chain, asset_hub_chain_genesis_hash, SessionAccounts::of(session)).await
 }
 
+/// Reconciles cached usernames restored for this Asset Hub. A gateway storage
+/// read that confirms there is no deployment clears names from another chain;
+/// a failed read cannot establish that and leaves the cached names alone.
+pub(super) async fn lookup_session_identity_for_restore(
+	reads: &DotnsReads,
+	chain: &ChainRuntime,
+	asset_hub_chain_genesis_hash: [u8; 32],
+	session: &SessionInfo,
+) -> Result<Option<DotnsIdentity>, String> {
+	let accounts = SessionAccounts::of(session);
+	match lookup_accounts_shared(reads, chain, asset_hub_chain_genesis_hash, accounts).await? {
+		SessionIdentityLookup::Found(identity) => Ok(Some(identity)),
+		SessionIdentityLookup::NoUsername | SessionIdentityLookup::NoGateway => Ok(None),
+	}
+}
+
 pub(crate) async fn lookup_accounts(
 	reads: &DotnsReads,
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	accounts: SessionAccounts,
 ) -> Result<Option<DotnsIdentity>, String> {
+	match lookup_accounts_shared(reads, chain, asset_hub_chain_genesis_hash, accounts).await? {
+		SessionIdentityLookup::Found(identity) => Ok(Some(identity)),
+		SessionIdentityLookup::NoUsername => Ok(None),
+		SessionIdentityLookup::NoGateway => Err(
+			"dotNS username lookup unavailable: dotNS gateway is not deployed on the configured Asset Hub"
+				.to_string(),
+		),
+	}
+}
+
+async fn lookup_accounts_shared(
+	reads: &DotnsReads,
+	chain: &ChainRuntime,
+	asset_hub_chain_genesis_hash: [u8; 32],
+	accounts: SessionAccounts,
+) -> Result<SessionIdentityLookup, String> {
 	let chain = chain.clone();
 	reads
 		.identities
@@ -197,17 +228,13 @@ pub fn watch_gateway_registrations(
 /// timeout therefore usually resolves immediately.
 const IDENTITY_LOOKUP_MAX_ATTEMPTS: usize = 3;
 
-enum IdentityLookupError {
-	/// Discovery succeeded, but the required gateway is not deployed.
-	Unavailable(&'static str),
-	/// Preserve bounded retries for failed chain reads.
-	Failed(Box<DotnsError>),
-}
-
-impl From<DotnsError> for IdentityLookupError {
-	fn from(reason: DotnsError) -> Self {
-		Self::Failed(Box::new(reason))
-	}
+/// A completed chain read, before applying the caller's policy for an
+/// undeployed gateway (restoration and explicit disclosure differ).
+#[derive(Clone)]
+pub(super) enum SessionIdentityLookup {
+	Found(DotnsIdentity),
+	NoUsername,
+	NoGateway,
 }
 
 /// Looks up an account, retrying failed reads but not confirmed absence or a
@@ -217,29 +244,27 @@ async fn lookup_with_retries(
 	asset_hub_chain_genesis_hash: [u8; 32],
 	account: [u8; 32],
 	label: &str,
-) -> Result<Option<DotnsIdentity>, String> {
+) -> Result<SessionIdentityLookup, String> {
 	for attempt in 1..=IDENTITY_LOOKUP_MAX_ATTEMPTS {
 		match lookup_dotns_identity(chain, asset_hub_chain_genesis_hash, account).await {
-			Ok(Some(identity)) => {
+			Ok(SessionIdentityLookup::Found(identity)) => {
 				debug!(
 					account = %crate::logging::Account::new(&account).in_full(),
 					lite_username = ?identity.lite_username(),
 					full_username = ?identity.full_username(),
 					"dotNS {label} lookup found username"
 				);
-				return Ok(Some(identity));
+				return Ok(SessionIdentityLookup::Found(identity));
 			},
-			Ok(None) => {
+			Ok(SessionIdentityLookup::NoUsername) => {
 				debug!(
 					account = %crate::logging::Account::new(&account).in_full(),
 					"dotNS {label} lookup found no username"
 				);
-				return Ok(None);
+				return Ok(SessionIdentityLookup::NoUsername);
 			},
-			Err(IdentityLookupError::Unavailable(reason)) => {
-				return Err(format!("dotNS {label} username lookup unavailable: {reason}"));
-			},
-			Err(IdentityLookupError::Failed(reason)) => {
+			Ok(SessionIdentityLookup::NoGateway) => return Ok(SessionIdentityLookup::NoGateway),
+			Err(reason) => {
 				warn!(
 					account = %crate::logging::Account::new(&account),
 					attempt,
@@ -258,23 +283,23 @@ async fn lookup_with_retries(
 }
 
 /// Resolves `account_id`'s usernames from the dotNS contracts at a fresh Asset
-/// Hub head. Each step carries the lookup transport's own step timeout; the caller's
-/// [`LOOKUP_BUDGET`] bounds the whole resolution. Returns `None` when no label
-/// becomes an issued username; absent gateway discovery is unavailable.
+/// Hub head. Each step carries the lookup transport's own step timeout;
+/// the caller's [`LOOKUP_BUDGET`] bounds the whole resolution.
 #[instrument(skip_all, fields(runtime.method = "session.identity.lookup"))]
 async fn lookup_dotns_identity(
 	chain: &ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
 	account_id: [u8; 32],
-) -> Result<Option<DotnsIdentity>, IdentityLookupError> {
+) -> Result<SessionIdentityLookup, DotnsError> {
 	let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash).await?;
 	let Some(controller) = discover_pop_controller(&mut lookup).await? else {
-		return Err(IdentityLookupError::Unavailable(
-			"dotNS gateway is not deployed on the configured Asset Hub",
-		));
+		return Ok(SessionIdentityLookup::NoGateway);
 	};
 	let labels = resolve_labels(&mut lookup, &controller, &account_id).await?;
-	Ok(classify_labels(&mut lookup, &controller, &account_id, labels).await?)
+	Ok(match classify_labels(&mut lookup, &controller, &account_id, labels).await? {
+		Some(identity) => SessionIdentityLookup::Found(identity),
+		None => SessionIdentityLookup::NoUsername,
+	})
 }
 
 /// Resolve the account's Lite identity, requiring gateway ownership as well as PoP provenance.

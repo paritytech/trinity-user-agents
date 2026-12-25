@@ -12,7 +12,7 @@ use super::{
 	authority::{AuthoritySession, authority_session},
 	connected_session_ui_info, device_enc_public_key,
 	host_grants::GrantBarrier,
-	identity::lookup_session_identity,
+	identity::{lookup_session_identity, lookup_session_identity_for_restore},
 	services::{DotnsReads, RuntimeServices},
 	sso_remote::{SSO_PEER_DISCONNECT_REASON, SessionDisconnects, SsoSessionKey},
 	statement_store_rpc::StatementStoreRpc,
@@ -234,7 +234,8 @@ impl SsoRequestService {
 		let service = self.weak_self.clone();
 		let epoch = self.session_epoch();
 		async move {
-			let Ok(identity) = lookup_session_identity(&reads, &chain, asset_hub, &installed).await
+			let Ok(identity) =
+				lookup_session_identity_for_restore(&reads, &chain, asset_hub, &installed).await
 			else {
 				return;
 			};

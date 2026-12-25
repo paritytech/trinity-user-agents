@@ -1,11 +1,15 @@
 use super::*;
 use crate::{
-	host_logic::session_times::{SESSION_LIFETIME_SECS, SessionTimes, StoredSessionTimes},
+	host_logic::{
+		dotns_gateway::dispatcher_address_key,
+		session_times::{SESSION_LIFETIME_SECS, SessionTimes, StoredSessionTimes},
+	},
 	platform::{AuthState, CoreStorage, ProductId},
 	runtime::{HostRole, ProductRuntimeHost, allowances},
 	test_support::{
 		DOTNS_NAMED_ACCOUNT, StubPlatform, dotns_usernames_frames, dotns_usernames_responder,
-		legacy_asset_hub_frames, sso_session_info, unnamed_sso_session_info,
+		legacy_asset_hub_frames, respond_to_lookup_reads, sso_session_info,
+		unnamed_sso_session_info,
 	},
 };
 use futures::{FutureExt, executor::block_on, future::BoxFuture};
@@ -299,20 +303,38 @@ fn login_store_notifications_follow_the_persisted_value() {
 	}
 }
 
-/// A device that is offline cannot tell a username from a missing one. The
-/// lookup after a session is installed must then leave the session and the
-/// stored blob as they were, so the username is not erased.
+/// Neither a failed connection nor an RPC error reading the gateway slot
+/// confirms that the gateway is absent. Both leave cached usernames untouched.
 #[test]
 fn a_failed_username_lookup_changes_nothing() {
-	let storage = Arc::new(CleanupStorage::default());
-	let session = sso_session_info();
-	let host = host_with_session(&storage, offline(), &session);
-	let blob = encode_persisted_session(&session);
+	let failed_storage_read = StubPlatform {
+		rpc_responder: Some(respond_to_lookup_reads(|request| {
+			let parsed: serde_json::Value = serde_json::from_str(request).unwrap();
+			if parsed["method"] == "state_getStorage" {
+				return vec![
+					serde_json::json!({
+						"jsonrpc": "2.0",
+						"id": parsed["id"],
+						"error": {"code": -32000, "message": "storage unavailable"}
+					})
+					.to_string(),
+				];
+			}
+			legacy_asset_hub_frames(request, |_| unreachable!(), |_, _| unreachable!())
+		})),
+		..Default::default()
+	};
+	for chains in [offline(), failed_storage_read] {
+		let storage = Arc::new(CleanupStorage::default());
+		let session = sso_session_info();
+		let host = host_with_session(&storage, chains, &session);
+		let blob = encode_persisted_session(&session);
 
-	block_on(host.look_up_usernames(session.clone(), Some(blob.clone())));
+		block_on(host.look_up_usernames(session.clone(), Some(blob.clone())));
 
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
-	assert_eq!((host.session_state.current(), stored), (Some(session), Some(blob)));
+		let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+		assert_eq!((host.session_state.current(), stored), (Some(session), Some(blob)));
+	}
 }
 
 /// A platform whose chains do not connect, so no username lookup answers.
@@ -419,10 +441,8 @@ fn usernames_found_for_a_product_replace_a_blob_of_the_same_session() {
 		identity_account_id: Some(DOTNS_NAMED_ACCOUNT),
 		..unnamed_sso_session_info()
 	};
-	let chains = StubPlatform {
-		rpc_responder: Some(Arc::new(dotns_usernames_frames)),
-		..Default::default()
-	};
+	let chains =
+		StubPlatform { rpc_responder: Some(dotns_usernames_responder()), ..Default::default() };
 	let host = host_with_session(&storage, chains, &installed);
 	let other_usernames = encode_persisted_session(&SessionInfo {
 		lite_username: Some("stale.07".to_string()),
@@ -511,25 +531,35 @@ fn installing_a_named_copy_of_the_selected_session_takes_its_usernames() {
 }
 
 /// A lookup that answers puts what it found in the session and in the stored
-/// blob, so the next start has it. One that finds a username names the
-/// session. One
-/// that finds none, as on an Asset Hub with no dotNS contract, clears a
-/// username stored from other chains.
+/// blob, so the next start has it. A lookup that confirms Asset Hub has no
+/// dotNS deployment clears usernames stored from other chains.
 #[test]
 fn a_lookup_that_answers_names_the_session_and_the_stored_blob() {
 	let unnamed = SessionInfo {
 		identity_account_id: Some(DOTNS_NAMED_ACCOUNT),
 		..unnamed_sso_session_info()
 	};
-	let stale =
-		SessionInfo { lite_username: Some("stale.07".to_string()), ..unnamed_sso_session_info() };
+	let stale = SessionInfo {
+		lite_username: Some("stale.07".to_string()),
+		full_username: Some("oldproject".to_string()),
+		..unnamed_sso_session_info()
+	};
 	let no_dotns: fn(&str) -> Vec<String> = |request| {
-		legacy_asset_hub_frames(request, |_| None, |_, _| panic!("no contract is deployed"))
+		legacy_asset_hub_frames(
+			request,
+			|key| {
+				assert_eq!(key, dispatcher_address_key().as_slice());
+				None
+			},
+			|_, _| panic!("no contract is deployed"),
+		)
 	};
 	let looked_up = |asset_hub: fn(&str) -> Vec<String>, installed: SessionInfo| {
 		let storage = Arc::new(CleanupStorage::default());
-		let chains =
-			StubPlatform { rpc_responder: Some(Arc::new(asset_hub)), ..Default::default() };
+		let chains = StubPlatform {
+			rpc_responder: Some(respond_to_lookup_reads(asset_hub)),
+			..Default::default()
+		};
 		let host = host_with_session(&storage, chains, &installed);
 		let blob = encode_persisted_session(&installed);
 
@@ -665,10 +695,8 @@ fn a_lookup_that_finds_its_session_already_named_still_stores_it() {
 #[test]
 fn a_username_refresh_does_not_store_an_external_session() {
 	let storage = Arc::new(CleanupStorage::default());
-	let dotns = StubPlatform {
-		rpc_responder: Some(Arc::new(dotns_usernames_frames)),
-		..Default::default()
-	};
+	let dotns =
+		StubPlatform { rpc_responder: Some(dotns_usernames_responder()), ..Default::default() };
 	let host = pairing_host(&storage, dotns);
 	let unnamed = SessionInfo {
 		identity_account_id: Some(DOTNS_NAMED_ACCOUNT),
@@ -698,10 +726,8 @@ fn a_username_refresh_does_not_store_an_external_session() {
 #[test]
 fn a_username_refresh_does_not_overwrite_another_accounts_sign_in() {
 	let storage = Arc::new(CleanupStorage::default());
-	let dotns = StubPlatform {
-		rpc_responder: Some(Arc::new(dotns_usernames_frames)),
-		..Default::default()
-	};
+	let dotns =
+		StubPlatform { rpc_responder: Some(dotns_usernames_responder()), ..Default::default() };
 	let host = host_with_session(&storage, dotns, &session_to_look_up());
 	let other_account = SessionInfo { public_key: [0x56; 32], ..sso_session_info() };
 	let other_sign_in = encode_persisted_session(&other_account);
@@ -821,6 +847,24 @@ fn a_lookup_for_a_session_no_longer_selected_stores_nothing() {
 
 	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
 	assert_eq!((host.session_state.current(), stored), (Some(other_account), Some(blob)));
+}
+
+/// An authoritative empty answer belongs to the activation that requested it.
+/// Even reinstalling exactly the same session fences off the old answer.
+#[test]
+fn an_empty_lookup_from_an_earlier_activation_does_not_clear_usernames() {
+	let storage = Arc::new(CleanupStorage::default());
+	let installed = named(&unnamed_sso_session_info());
+	let host = host_with_session(&storage, offline(), &installed);
+	let blob = encode_persisted_session(&installed);
+	let epoch = host.session_epoch();
+	block_on(host.set_connected_session_for_tests(installed.clone()));
+
+	let unnamed = SessionInfo { lite_username: None, full_username: None, ..installed.clone() };
+	block_on(host.name_session(&installed, unnamed, Some(blob.clone()), epoch));
+
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	assert_eq!((host.session_state.current(), stored), (Some(installed), Some(blob)));
 }
 
 /// Tasks spawned on a [`Spawner`] that runs nothing by itself, in the order

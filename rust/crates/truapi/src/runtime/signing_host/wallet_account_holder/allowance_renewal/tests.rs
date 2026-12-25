@@ -816,18 +816,48 @@ fn a_product_reset_refuses_a_late_renewal_record() {
 #[test]
 fn inspection_reads_legacy_product_attribution_without_rewriting_history() {
 	let storage = Arc::new(MemStorage::default());
-	let wallet = wallet_for(storage.clone(), 7);
+	let platform =
+		StubPlatform { core_storage_override: Some(storage.clone()), ..Default::default() };
+	// The ledger stores the exact product ID, not a name to resolve on the active stack.
+	let wallet = super::super::tests::unlocked_wallet(platform, "dot", 7);
 	let session = wallet.current_session().unwrap();
+	let allowance_account = RootEntropy::new([7; 32])
+		.derive_sr25519_hard_path(&["allowance", "statement-store", "a.dot"])
+		.unwrap()
+		.public
+		.to_bytes();
+	let fixed_account = |id, label: &str, owner| {
+		TrackedStatementRenewalTarget::new(
+			StatementRenewalTarget::Account { account_id: [id; 32], label: label.to_string() },
+			owner,
+		)
+	};
 	futures::executor::block_on(async {
-		let entries =
-			vec![TrackedStatementRenewalTarget::new(product("a.dot"), session.public_key)];
+		let entries = vec![
+			TrackedStatementRenewalTarget::new(product("a.dot"), session.public_key),
+			TrackedStatementRenewalTarget::new(product("a.paseo"), session.public_key),
+			fixed_account(8, "product-account:a.dot:0", session.public_key),
+			fixed_account(9, "product-account:a.paseo:0", session.public_key),
+			fixed_account(10, "product-account:a.dot:0", [11; 32]),
+		];
 		write_entries(storage.as_ref(), &entries).await.unwrap();
 		let writes = storage.writes();
 		let labels = wallet.inspection_labels(&session).await.unwrap();
-		assert_eq!(labels.len(), 1);
-		assert_eq!(labels.values().next().unwrap().0.as_deref(), Some("a.dot"));
+		assert_eq!(
+			labels,
+			HashMap::from([
+				(allowance_account, (Some("a.dot".to_string()), "product:a.dot".to_string())),
+				([8; 32], (Some("a.dot".to_string()), "product-account:a.dot:0".to_string())),
+			])
+		);
 		assert_eq!(storage.writes(), writes);
-		assert_eq!(read_entries(storage.as_ref()).await.unwrap(), entries);
+		assert_eq!(
+			storage
+				.read_core_storage(CoreStorageKey::StatementRenewalTargets)
+				.await
+				.unwrap(),
+			Some(entries.encode()),
+		);
 	});
 }
 
