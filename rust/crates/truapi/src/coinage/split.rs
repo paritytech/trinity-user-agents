@@ -27,14 +27,17 @@ pub struct Split {
 /// and the caller chooses which coin of that exponent it is. The splits are
 /// listed in ascending order of the exponent they consume, and none consumes
 /// another's output, so they can all be submitted at once.
-pub fn plan_splits(amount: u64, counts: &[(Exponent, u32)], params: &ChainParams) -> Option<Vec<Split>> {
+pub fn plan_splits(
+	amount: u64,
+	counts: &[(Exponent, u32)],
+	params: &ChainParams,
+) -> Option<Vec<Split>> {
 	let held = count_by_exponent(counts, params.largest_exponent())?;
 	if u128::from(amount) > coins_value(&held) {
 		return None;
 	}
 	let forced = forced_exponents(amount, &held);
-	let splits =
-		consecutive_runs(&forced).map(|(lowest, highest)| split_for_run(lowest, highest));
+	let splits = consecutive_runs(&forced).map(|(lowest, highest)| split_for_run(lowest, highest));
 	Some(splits.collect())
 }
 
@@ -87,10 +90,7 @@ fn consecutive_runs(forced: &[u8]) -> impl Iterator<Item = (u8, u8)> + '_ {
 /// `highest - 1`.
 fn split_for_run(lowest: u8, highest: u8) -> Split {
 	let exponent = |raw: u8| Exponent::new(raw).expect("a run lies within the legal exponents");
-	let produce = core::iter::once(lowest - 1)
-		.chain(lowest - 1..highest)
-		.map(exponent)
-		.collect();
+	let produce = core::iter::once(lowest - 1).chain(lowest - 1..highest).map(exponent).collect();
 	Split { consume: exponent(highest), produce }
 }
 

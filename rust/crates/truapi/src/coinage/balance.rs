@@ -13,8 +13,7 @@ use super::{
 };
 
 /// A purse's holdings, partitioned.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct Balance {
 	/// Selectable now, under the stored policy.
 	pub spendable: u64,
@@ -41,8 +40,7 @@ pub fn balance(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) 
 
 /// A purse's balance and the rows behind it, from one snapshot, so a screen
 /// that shows both never shows them disagreeing (B2 `holdings`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Holdings {
 	/// The purse's balance.
 	pub balance: Balance,
@@ -51,8 +49,7 @@ pub struct Holdings {
 }
 
 /// One coin or entry a balance counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Holding {
 	/// The coin or entry, which identifies the row across changes.
 	pub asset: Asset,
@@ -101,9 +98,8 @@ fn build_holding(
 		ready,
 		age,
 		batch_unloaded: is_created_by_unload(view, &asset) && age == Some(1),
-		fungibility: quality_ring.and_then(|ring| {
-			Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))
-		}),
+		fungibility: quality_ring
+			.and_then(|ring| Some(fungibility(params.ring_size(), ring.included, ring.unloaded?))),
 	}
 }
 
@@ -135,7 +131,8 @@ fn fungibility(capacity: u32, included: u32, unloaded: u32) -> u8 {
 	if included == 0 || capacity == 0 {
 		return 0;
 	}
-	let (capacity, included, unloaded) = (u64::from(capacity), u64::from(included), u64::from(unloaded.min(included)));
+	let (capacity, included, unloaded) =
+		(u64::from(capacity), u64::from(included), u64::from(unloaded.min(included)));
 	let numerator = 100 * (included * included - unloaded * unloaded);
 	let denominator = included * capacity;
 	let rounded = (2 * numerator + denominator) / (2 * denominator);

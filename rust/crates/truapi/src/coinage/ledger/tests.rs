@@ -95,9 +95,15 @@ fn report_in_run(
 fn allocation_never_reissues_an_index() {
 	let db = ledger();
 	let outputs = [exponent(3), exponent(1)];
-	let first = block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &outputs))).unwrap();
-	let second = block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &outputs))).unwrap();
-	let entries = block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &outputs))).unwrap();
+	let first =
+		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &outputs)))
+			.unwrap();
+	let second =
+		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &outputs)))
+			.unwrap();
+	let entries =
+		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &outputs)))
+			.unwrap();
 	let indices = |assets: &[Asset]| -> Vec<u32> {
 		assets
 			.iter()
@@ -126,12 +132,23 @@ fn product_purses_count_up_and_skip_identifiers_already_known() {
 		asset: Asset::Coin { purse: PurseId(7), installation: InstallationId([1; 32]), index: 0 },
 		exponent: exponent(0),
 	};
-	block_on(db.write(move |tx| record_found_assets(tx, block(1), &[(found, coin_read(0))], 0, PAGE_SIZE)))
-		.unwrap();
+	block_on(db.write(move |tx| {
+		record_found_assets(tx, block(1), &[(found, coin_read(0))], 0, PAGE_SIZE)
+	}))
+	.unwrap();
 	let third = block_on(db.write(|tx| create_purse(tx, "c".into(), Vec::new(), 12))).unwrap();
 	assert_eq!(third, PurseId(8));
 	let record = view(&db).purse(PurseId(1)).cloned().unwrap();
-	assert_eq!(record, PurseRecord { id: PurseId(1), name: "b".into(), created: 11, tag: vec![2], state: PurseState::Open });
+	assert_eq!(
+		record,
+		PurseRecord {
+			id: PurseId(1),
+			name: "b".into(),
+			created: 11,
+			tag: vec![2],
+			state: PurseState::Open
+		}
+	);
 }
 
 #[test]
@@ -145,12 +162,23 @@ fn a_purse_state_only_moves_forward_and_resolves_to_an_open_purse() {
 	assert_eq!(delete(a, PurseId(99)), Err(PurseDeletionError::PurseNotFound));
 	assert_eq!(delete(a, b), Ok(()));
 	assert_eq!(delete(a, b), Err(PurseDeletionError::DeletionOpen));
-	assert_eq!(delete(b, a), Err(PurseDeletionError::PurseNotFound), "a deleting purse is no target");
+	assert_eq!(
+		delete(b, a),
+		Err(PurseDeletionError::PurseNotFound),
+		"a deleting purse is no target"
+	);
 	block_on(db.write(move |tx| close_purse(tx, a))).unwrap();
-	assert_eq!(delete(a, b), Err(PurseDeletionError::PurseNotFound), "a closed purse never reopens");
+	assert_eq!(
+		delete(a, b),
+		Err(PurseDeletionError::PurseNotFound),
+		"a closed purse never reopens"
+	);
 	assert_eq!(delete(b, PurseId::MAIN), Ok(()));
 	let snapshot = view(&db);
-	assert_eq!(snapshot.purse(a).map(|purse| purse.state), Some(PurseState::Closed { drained_into: b }));
+	assert_eq!(
+		snapshot.purse(a).map(|purse| purse.state),
+		Some(PurseState::Closed { drained_into: b })
+	);
 	assert_eq!(snapshot.resolve_purse(a), PurseId::MAIN);
 	assert_eq!(snapshot.resolve_purse(PurseId::MAIN), PurseId::MAIN);
 }
@@ -263,8 +291,9 @@ fn a_failed_first_read_leaves_an_asset_never_observed() {
 #[test]
 fn an_entry_records_when_its_key_was_first_seen_included() {
 	let db = ledger();
-	let entry = block_on(db.write(|tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &[exponent(4)])))
-		.unwrap()[0];
+	let entry =
+		block_on(db.write(|tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &[exponent(4)])))
+			.unwrap()[0];
 	let in_ring = |included| EntryOnChain {
 		ring: 0,
 		revision: 1,
@@ -289,9 +318,9 @@ fn an_entry_records_when_its_key_was_first_seen_included() {
 #[test]
 fn a_committed_mark_is_never_released() {
 	let db = ledger();
-	let coins = block_on(db.write(|tx| {
-		allocate(tx, PurseId::MAIN, AssetKind::Coin, &[exponent(0), exponent(1)])
-	}))
+	let coins = block_on(
+		db.write(|tx| allocate(tx, PurseId::MAIN, AssetKind::Coin, &[exponent(0), exponent(1)])),
+	)
 	.unwrap();
 	let [first, second] = [coins[0], coins[1]];
 	assert_eq!(block_on(db.write(move |tx| mark_disclosed(tx, &[first, second]))).unwrap(), Ok(()));
@@ -328,11 +357,18 @@ fn earlier_installations_count_toward_the_main_purse() {
 	};
 	block_on(db.write(move |tx| {
 		add_installations(tx, &[earlier])?;
-		record_found_assets(tx, block(1), &[(found, ReadOutcome::Entry(EntryRead::Onboarding))], 0, PAGE_SIZE)
+		record_found_assets(
+			tx,
+			block(1),
+			&[(found, ReadOutcome::Entry(EntryRead::Onboarding))],
+			0,
+			PAGE_SIZE,
+		)
 	}))
 	.unwrap();
-	let current = block_on(db.write(|tx| allocate(tx, PurseId(3), AssetKind::Coin, &[exponent(0)])))
-		.unwrap()[0];
+	let current =
+		block_on(db.write(|tx| allocate(tx, PurseId(3), AssetKind::Coin, &[exponent(0)]))).unwrap()
+			[0];
 	let snapshot = view(&db);
 	let assets = |purse| snapshot.assets(purse).map(|record| record.asset).collect::<Vec<_>>();
 	assert_eq!(assets(PurseId::MAIN), [found.asset]);
@@ -363,9 +399,8 @@ fn the_end_of_a_claim_deletes_only_its_own_key() {
 		let coins = [coin.clone()];
 		block_on(db.write(move |tx| store_peer_secrets(tx, &claim(id), &coins))).unwrap();
 	};
-	let stored = |id| {
-		block_on(db.read(move |conn| read_peer_secret(conn, &claim(id), &account))).unwrap()
-	};
+	let stored =
+		|id| block_on(db.read(move |conn| read_peer_secret(conn, &claim(id), &account))).unwrap();
 	store(1);
 	assert_eq!(stored(2), None, "the second claim has no key yet");
 	store(2);
@@ -388,7 +423,10 @@ fn the_allowance_is_the_last_value_read() {
 		view(&db).unload_allowance()
 	};
 	assert_eq!(view(&db).unload_allowance(), None, "nothing is known before the first read");
-	assert_eq!(allowance_after(10, ReadOutcome::UnloadAllowance(allowance(20))), Some(allowance(20)));
+	assert_eq!(
+		allowance_after(10, ReadOutcome::UnloadAllowance(allowance(20))),
+		Some(allowance(20))
+	);
 	assert_eq!(allowance_after(11, ReadOutcome::Failed), Some(allowance(20)));
 	assert_eq!(allowance_after(12, ReadOutcome::UnloadAllowance(allowance(7))), Some(allowance(7)));
 }

@@ -227,7 +227,8 @@ fn assign_splits(
 	let mut splits = Vec::new();
 	for split in plan {
 		let position = whole.iter().position(|coin| coin.record.exponent == split.consume)?;
-		splits.push(CoinSplit { coin: whole.remove(position).record.asset, produce: split.produce });
+		splits
+			.push(CoinSplit { coin: whole.remove(position).record.asset, produce: split.produce });
 	}
 	Some((splits, whole))
 }
@@ -246,11 +247,7 @@ struct Payment {
 
 /// Pays `amount` with the largest pieces first, and with the outputs of
 /// `splits` before `whole` coins of the same exponent.
-fn pay_from_pieces(
-	splits: &[CoinSplit],
-	whole: &[Candidate],
-	amount: u64,
-) -> Option<Payment> {
+fn pay_from_pieces(splits: &[CoinSplit], whole: &[Candidate], amount: u64) -> Option<Payment> {
 	let mut left = amount;
 	let mut payment = Payment { outputs: Vec::new(), whole_coins: Vec::new() };
 	for piece in sort_pieces(splits, whole) {

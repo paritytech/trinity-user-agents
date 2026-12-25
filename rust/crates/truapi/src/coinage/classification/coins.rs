@@ -48,7 +48,11 @@ pub fn coin_selectability(
 	let is_due_for_recycling = view
 		.holding_purse(asset)
 		.is_some_and(|purse| coins_due_for_recycling(view, purse, now, params).contains(asset));
-	if is_due_for_recycling { Selectability::HeldBack(HeldBack::RecycleDue) } else { Selectability::Now }
+	if is_due_for_recycling {
+		Selectability::HeldBack(HeldBack::RecycleDue)
+	} else {
+		Selectability::Now
+	}
 }
 
 /// Why a coin that nothing consumes is unavailable whatever the policy says, if
@@ -79,8 +83,9 @@ pub fn export_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	if creator.is_some_and(|facts| !facts.has_finally_succeeded()) {
 		return ExportStatus::NotYetMinted;
 	}
-	if let Some(status) =
-		registrations.consumers(coin).find_map(|consumer| own_move_status(consumer, view))
+	if let Some(status) = registrations
+		.consumers(coin)
+		.find_map(|consumer| own_move_status(consumer, view))
 	{
 		return status;
 	}

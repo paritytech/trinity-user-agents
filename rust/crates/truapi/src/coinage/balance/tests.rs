@@ -5,8 +5,8 @@ use crate::{
 	coinage::{
 		PrivacyPolicy,
 		ledger::{
-			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject, allocate,
-			record_observations, snapshot,
+			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject,
+			allocate, record_observations, snapshot,
 		},
 		operation::OpKey,
 		registration::{Admission, RecordAssets},
@@ -151,7 +151,8 @@ fn holdings_carry_a_row_per_counted_holding_with_what_the_card_draws() {
 	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Coin, 5, coin(5, 1, None));
 	let engine = unbuilt_engine(db.clone());
 	let rows = RecordAssets { inputs: vec![left], outputs: vec![unloaded] };
-	let unload = register_rows(&engine, &OpKey::own([1; 32]), Admission::Ordinary, vec![rows]).unwrap()[0];
+	let unload =
+		register_rows(&engine, &OpKey::own([1; 32]), Admission::Ordinary, vec![rows]).unwrap()[0];
 	set_status(&db, unload, "FINALIZED_SUCCESS", None);
 
 	let view = block_on(db.read(snapshot)).unwrap();

@@ -97,7 +97,8 @@ fn spend_timing(
 /// exponent first, then the older coin first, then by asset.
 fn compare_candidates(first: &Candidate, second: &Candidate) -> Ordering {
 	let order = |candidate: &Candidate| {
-		let Candidate { record: AssetRecord { asset, exponent }, age, gaining_privacy } = *candidate;
+		let Candidate { record: AssetRecord { asset, exponent }, age, gaining_privacy } =
+			*candidate;
 		(gaining_privacy, Reverse(exponent), Reverse(age), asset)
 	};
 	order(first).cmp(&order(second))

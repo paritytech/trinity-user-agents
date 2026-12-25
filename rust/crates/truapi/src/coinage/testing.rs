@@ -14,7 +14,9 @@ use super::{
 	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
-	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain},
+	registration::{
+		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
+	},
 };
 use crate::{
 	durable::{
@@ -35,9 +37,8 @@ pub const PEOPLE_METADATA_BYTES: &[u8] =
 
 /// [`PEOPLE_METADATA_BYTES`], decoded.
 pub fn people_metadata() -> Metadata {
-	let prefixed =
-		frame_metadata::RuntimeMetadataPrefixed::decode(&mut &PEOPLE_METADATA_BYTES[..])
-			.expect("the People fixture decodes");
+	let prefixed = frame_metadata::RuntimeMetadataPrefixed::decode(&mut &PEOPLE_METADATA_BYTES[..])
+		.expect("the People fixture decodes");
 	Metadata::try_from(prefixed).expect("the People fixture is subxt metadata")
 }
 
@@ -103,7 +104,12 @@ pub fn started_store(policy: PrivacyPolicy) -> Db {
 pub fn unbuilt_engine(db: Db) -> Arc<DurableTxEngine> {
 	let registry = DurableRegistry::new()
 		.with_domain(coinage_domain(), H256::zero(), Arc::new(Unobservable), Arc::new(NeverBuilds))
-		.with_domain(registry_domain(), H256::zero(), Arc::new(Unobservable), Arc::new(NeverBuilds));
+		.with_domain(
+			registry_domain(),
+			H256::zero(),
+			Arc::new(Unobservable),
+			Arc::new(NeverBuilds),
+		);
 	crate::durable::engine_on(db, registry)
 }
 
@@ -116,8 +122,12 @@ impl SubmissionPolicy for NeverBuilds {
 		false
 	}
 
-	async fn prepare(&self, batch: &[DeferredDurableTx]) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let ask_again = |waiting: &DeferredDurableTx| (waiting.id, Preparation::Wait(WaitCondition::AskAgain));
+	async fn prepare(
+		&self,
+		batch: &[DeferredDurableTx],
+	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
+		let ask_again =
+			|waiting: &DeferredDurableTx| (waiting.id, Preparation::Wait(WaitCondition::AskAgain));
 		Ok(batch.iter().map(ask_again).collect())
 	}
 }
@@ -160,13 +170,15 @@ pub fn register_records(
 	records: Vec<(RecordAssets, PolicyParams)>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
 	let (rows, params): (Vec<RecordAssets>, Vec<PolicyParams>) = records.into_iter().unzip();
-	let request = DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
-		Ok(params.into_iter().map(DeferredSubmission::independent).collect())
-	});
+	let request =
+		DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
+			Ok(params.into_iter().map(DeferredSubmission::independent).collect())
+		});
 	let operation = operation.clone();
 	let registered = block_on(engine.execute_with(request, move |tx, ids| {
 		let records: Vec<_> = ids.iter().copied().zip(rows).collect();
-		register(tx, &coinage_domain(), &operation, admission, &records).expect("the rows are readable")
+		register(tx, &coinage_domain(), &operation, admission, &records)
+			.expect("the rows are readable")
 	}));
 	match registered {
 		Ok((ids, ())) => Ok(ids),
@@ -177,7 +189,12 @@ pub fn register_records(
 
 /// Writes the durability layer's status of `record`; a success is recorded
 /// at block 1.
-pub fn set_status(db: &Db, record: DurableTxId, status: &'static str, failure: Option<&'static str>) {
+pub fn set_status(
+	db: &Db,
+	record: DurableTxId,
+	status: &'static str,
+	failure: Option<&'static str>,
+) {
 	let success = status.ends_with("SUCCESS");
 	block_on(db.write(move |tx| {
 		tx.execute(

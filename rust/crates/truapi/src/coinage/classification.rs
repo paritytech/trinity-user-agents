@@ -142,8 +142,7 @@ pub enum Selectability {
 }
 
 /// What became of an exported coin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ExportStatus {
 	/// The transaction creating it has not succeeded finally.
 	NotYetMinted,
