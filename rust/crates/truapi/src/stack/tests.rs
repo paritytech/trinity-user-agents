@@ -595,7 +595,7 @@ fn a_bundled_stack_is_identified_by_its_key_and_its_descriptors_generation() {
 	);
 }
 
-/// Hosts share links on the gateway of the copy their build bundles, so a
+/// Hosts share links on the gateway of the copy they read at launch, so a
 /// newer copy that only moves the gateway is the same stack and needs no
 /// restart.
 #[test]

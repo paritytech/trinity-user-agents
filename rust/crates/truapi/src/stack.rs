@@ -256,8 +256,9 @@ impl ReservedValuesPolicy {
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
 /// hands out also carries the checks of its chains, and a stack read from a
 /// descriptor carries its `web-gateway`. Equality ignores both: hosts share
-/// product links on the gateway of the copy their build bundles, so a newer
-/// copy that only moves the gateway needs no restart.
+/// product links on the gateway of the copy they read at launch, the bundled
+/// one or an imported stack's stored one, so a newer copy that only moves the
+/// gateway needs no restart.
 #[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Stack {
