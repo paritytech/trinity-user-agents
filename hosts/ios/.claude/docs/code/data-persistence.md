@@ -213,7 +213,7 @@ class SomeService {
 ## Hard Rules
 
 1. **Separate mappers for partial updates** — prevents race conditions
-2. **Use `StackSettingsManager`** (or `SettingsManager` for a shared setting) — not direct UserDefaults
+2. **Use `StackSettingsManager`** (or `SettingsManager` for a shared setting), not direct UserDefaults
 3. **New CoreData version for schema changes** — never modify existing versions
 4. **Repository pattern for all data access** — `CoreDataRepository<T, U>` with typed mappers
 5. **Feature-specific entity naming** — prefix entity names with feature context

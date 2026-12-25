@@ -31,7 +31,8 @@ struct StackStorageTests {
         #expect(try stack.storageName() == nil)
 
         stack.imported = "polkadotapp://stack?url=https%3A%2F%2Fstack.example%2Ftrinity-stack.json"
-        let imported = try StackStorage(name: #require(try stack.storageName()))
+        let name = try #require(try stack.storageName())
+        let imported = StackStorage(name: name)
 
         #expect(imported.key("username.v3") != "username.v3")
         #expect(StackStorage.unscoped(imported.key("username.v3")) == "username.v3")
