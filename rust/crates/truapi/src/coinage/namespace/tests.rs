@@ -11,17 +11,6 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn the_datastore_account_matches_the_shipped_wallet() {
-	let (secret, account) = datastore_key(&entropy()).unwrap();
-	assert_eq!(hex(&account), "82fde43d07766255566803c486f9427cfb7026328a3d87cddd34b362acbdb54d");
-	let expected_secret = concat!(
-		"1f11025a1b4ac9f03e0318998b35c52db71a7abcbc83aa9627becbd21e012909",
-		"2dddcd798787957c4b5d3b960b4b78d0c925adeb662079c192c01ba13c4f9abe",
-	);
-	assert_eq!(hex(secret.as_bytes()), expected_secret);
-}
-
-#[test]
 fn a_coin_account_matches_the_shipped_wallet() {
 	let (_, account) = coin_key(&entropy(), PurseId::MAIN, InstallationId([0x5a; 32]), 7).unwrap();
 	assert_eq!(hex(&account), "4eced11d18ac64e54559cc45eb79415ca66d9354e74394dc8729b69a0fbd9107");
@@ -79,14 +68,16 @@ fn an_entry_seed_is_the_entropy_hashed_once_per_junction() {
 
 #[test]
 fn entropy_of_the_wrong_length_is_refused() {
-	assert_eq!(datastore_key(&[0; 15]).map(|(_, account)| account), Err(InvalidEntropy));
+	let coin = coin_key(&[0; 15], PurseId::MAIN, InstallationId([0; 32]), 0);
+	assert_eq!(coin.map(|(_, account)| account), Err(InvalidEntropy));
 }
 
 #[test]
 fn secrets_never_show_in_debug_output() {
-	let (secret, _) = datastore_key(&entropy()).unwrap();
+	let installation = InstallationId([0; 32]);
+	let (secret, _) = coin_key(&entropy(), PurseId::MAIN, installation, 0).unwrap();
 	assert_eq!(format!("{secret:?}"), "CoinSecret(..)");
-	let seed = entry_seed(&entropy(), PurseId::MAIN, InstallationId([0; 32]), 0);
+	let seed = entry_seed(&entropy(), PurseId::MAIN, installation, 0);
 	assert_eq!(format!("{seed:?}"), "EntrySeed(..)");
 }
 
