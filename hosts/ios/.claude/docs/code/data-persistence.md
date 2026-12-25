@@ -6,8 +6,9 @@ Three persistence layers: CoreData (primary), UserDefaults (preferences), and iC
 
 ## Data of each Trinity stack
 
-The app runs one Trinity stack per launch. The seed and the settings of the app or the device are the same on every
-stack. Everything else belongs to one stack, and `StackStorage` (`Common/Storage/`) decides where that stack keeps it:
+The app runs one Trinity stack per launch. The seed, the Remote Config overrides and the settings of the app or the
+device are the same on every stack. Everything else belongs to one stack, and `StackStorage` (`Common/Storage/`)
+decides where that stack keeps it:
 
 - The bundled stack has no storage name and uses the plain paths and keys. Never change them, installed apps have their
   data there.

@@ -146,24 +146,25 @@ Rules:
    past `ResumePolicy.expiryThreshold` it `expire()`s all of them, otherwise it
    `probe(timeout:)`s each and only silent ones close (`.livenessTimeout`).
 9. **Remote Config values are read from the core's store.** `FirebaseApplicationService.shared`
-   owns one `CoreRemoteConfigStore`. In builds with a debug menu it passes a `CoreStorageBackend`
-   over the bundled stack's core storage to Rust, so every stack has the same overrides. Rust restores the override map
-   from a host-global slot in UserDefaults. Other builds pass `nil` and skip override storage.
-   Firebase forwards its activated values before the service returns and after each activation.
-   It sends only the keys in `states()` that Firebase holds. Hosted unit tests skip the initial
-   forward because the Swift Testing pool can starve the thread loading the Firebase cache.
-   After the first successful sync, `FirebaseFacade` activates every real-time update the SDK
-   fetches. It serializes activations with scheduled fetches. After migrations,
-   `AppSharedInitializer` starts `ChainSyncService` observing Rust changes. The service waits
-   for the first valid app configuration, then syncs when the effective `chains_v2` or the chain facts change.
-   Factory reset pauses sync and waits for pending writes before deleting the stores.
-   The next valid fetch rebuilds the registry even if the chain data is unchanged.
-   App code reads each `CoreRemoteConfig` case through `CoreRemoteConfigStoreProtocol`
-   (`isOn`, `number`, `text`). The debug menu observes Rust changes. Clearing overrides and
-   factory reset both call `clearOverrides()` so the current process also drops its overrides.
-   `TrUAPIHostRuntimeProvider` passes the same store to the runtime. Only runtime startup
-   prepares the database directory and opens SQLite. A failed runtime start can retry without
-   opening another store. See `docs/PUBLISHING.md` for the debug screen and Remote Config keys.
+   owns one `CoreRemoteConfigStore`. In builds with a debug menu it passes a
+   `CoreStorageBackend` over the bundled stack's core storage to Rust, so every stack has the
+   same overrides. Rust restores the override map from a host-global slot in UserDefaults.
+   Other builds pass `nil` and skip override storage. Firebase forwards its activated values
+   before the service returns and after each activation. It sends only the keys in `states()`
+   that Firebase holds. Hosted unit tests skip the initial forward because the Swift Testing
+   pool can starve the thread loading the Firebase cache. After the first successful sync,
+   `FirebaseFacade` activates every real-time update the SDK fetches. It serializes activations
+   with scheduled fetches. After migrations, `AppSharedInitializer` starts `ChainSyncService`
+   observing Rust changes. The service waits for the first valid app configuration, then syncs
+   when the effective `chains_v2` or the chain facts change. Factory reset pauses sync and
+   waits for pending writes before deleting the stores. The next valid fetch rebuilds the
+   registry even if the chain data is unchanged. App code reads each `CoreRemoteConfig` case
+   through `CoreRemoteConfigStoreProtocol` (`isOn`, `number`, `text`). The debug menu observes
+   Rust changes. Clearing overrides and factory reset both call `clearOverrides()` so the
+   current process also drops its overrides. `TrUAPIHostRuntimeProvider` passes the same store
+   to the runtime. Only runtime startup prepares the database directory and opens SQLite. A
+   failed runtime start can retry without opening another store. See `docs/PUBLISHING.md` for
+   the debug screen and Remote Config keys.
 
 ## Seams
 
