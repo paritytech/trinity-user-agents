@@ -15,13 +15,16 @@ enum TrUAPIBundledStack {
         case notOpened
     }
 
+    /// The stack in the app's own bundle, read on first use, or why it cannot be read.
+    static let loaded = Result { try load() }
+
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
     /// when the bundled copy is missing, unreadable or refused. The copy and the
     /// checks on it are the same on every launch, so only a broken build gets `nil`.
     static let opened: Stack? = {
         do {
-            return try Stack.openBundled(stack: load())
+            return try Stack.openBundled(stack: loaded.get())
         } catch {
             Logger.shared.error("[truapi.stack] The bundled Trinity stack could not be opened: \(error)")
             return nil
@@ -36,6 +39,16 @@ enum TrUAPIBundledStack {
         }
         return opened
     }()
+
+    /// The chain id this build uses for `role`, such as `release-people` for `.people`. The app cannot run without
+    /// it, so a build whose stack does not load stops at the first read.
+    static func chainId(role: ChainIdentifier) -> String {
+        do {
+            return try loaded.get().chainId(role: role)
+        } catch {
+            preconditionFailure("The bundled Trinity stack did not load, so the app has no \(role) chain id: \(error)")
+        }
+    }
 
     /// The stack read from `bundle`, as the core takes it. A resource that cannot be read fails
     /// with its name only, since the open failure leaves the device and Foundation's errors

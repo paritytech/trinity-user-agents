@@ -11,7 +11,7 @@ Substrate/Polkadot blockchain interaction via `substrate-sdk-ios`. Covers storag
 - **ExtrinsicService** — extrinsic building
 
 ### Internal Packages
-- **ChainRegistry** — Chain catalog, connection pool, runtime providers, chain-sync events. Owns `ChainRegistry`, `ConnectionPool`, `RuntimeProviderPool`, `SpecVersionSubscription`, and `ChainModel`/`AssetModel` types. Imports `SubstrateSdkExt`, `ChainStore`, `EventCenter`, `OperationExt`, `CommonService`
+- **ChainRegistry** — Chain catalog, connection pool, runtime providers, chain-sync events. Owns `ChainRegistry`, `ConnectionPool`, `RuntimeProviderPool`, `SpecVersionSubscription`, and `ChainModel`/`AssetModel` types. Imports `SubstrateSdkExt`, `ChainStore`, `EventCenter`, `OperationExt`, `CommonService`, `StructuredConcurrency`
 - **SubstrateOperation** — Substrate operation utilities
 - **SubstrateSdkExt** — Reusable extensions to substrate-sdk-ios. Hosts generic helpers used by ChainRegistry and other features: `AddressConversion`, `RawDataStorageSubscription`, `StorageSubscriptionContainer`, `StorageSubscriptionProtocols`, `WebSocketSubscribing`, `CallMetadata+TypeCheck`, `CodingFactory+TypeCheck`, `RuntimeMetadata+Internal`. New generic helpers belong here
 - **ChainStore** — Chain metadata caching
@@ -19,7 +19,7 @@ Substrate/Polkadot blockchain interaction via `substrate-sdk-ios`. Covers storag
 
 ### App-Level
 - `Common/Substrate/` — Substrate helpers
-- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService`, and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
+- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService` (saves the chains, and has `RuntimeSyncService` delete a chain's runtime metadata when its cache key moves), `StackChainsSource` (the chains of the Trinity stack, with names and assets from Remote Config's chain list), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
 - `Inherited/Substrate/` — Legacy substrate operations (being migrated)
 
 ## Using ChainRegistry from a Feature
@@ -39,7 +39,7 @@ Convenience helpers (from `ChainRegistry+ChainAsset`, `+ChainStore`, `+AsyncWait
 
 ### Rules
 - **Inject `ChainRegistryProtocol`, not `ChainRegistry` (concrete)** — keeps modules testable with `MockChainRegistry`
-- **Use the facade in app code, the factory in tests.** Use `ChainRegistryFactory.createDefaultRegistry(from:).registry` with an in-memory facade and call `syncUp()` explicitly in tests.
+- **Use the facade in app code, the factory in tests.** Use `ChainRegistryFactory.createDefaultRegistry(from:settings:).registry` with an in-memory facade and `InMemorySettingsManager`, and call `syncUp()` explicitly in tests.
 - **Don't recreate ChainRegistry per feature** — `ChainRegistryFacade.sharedRegistry` is the single live instance
 
 ### Connection retention (background)
@@ -113,10 +113,8 @@ For reactive subscriptions, prefer `CallbackBatchStorageSubscription.asyncStream
 
 ## Chain Configuration
 
-Defined in `AppConfig/AppConfig.swift`:
-- Chat chain, username chain, bulletin chain, asset hub chain
-- UNSTABLE build variant support for testnet chains
-- Chain assets: main asset, PGAS, funding assets
+- `AppConfig/AppConfig+Chains.swift` has the ids of the relay, chat, People, Bulletin and Asset Hub chains, read from the `chainIds` of the build config the app bundles
+- `AppConfig/AppConfig.swift` has the main, PGAS and DIM assets. `UNSTABLE` builds use a different main asset and DIM asset
 
 ## Anti-Patterns from Reviews
 

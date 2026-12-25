@@ -4,10 +4,14 @@ import Operation_iOS
 import ChainRegistry
 import EventCenter
 import SubstrateSdk
+import Keystore_iOS
 
 enum ChainRegistryFactory {
+    /// - Parameter settings: Where the registry keeps the cache keys of the stack's chains, which describe the caches in
+    ///   `repositoryFacade`.
     static func createDefaultRegistry(
-        from repositoryFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared
+        from repositoryFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
+        settings: SettingsManagerProtocol = SettingsManager.shared
     ) -> (registry: ChainRegistryProtocol, chainSync: ChainSyncService) {
         let runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem> =
             repositoryFacade.createRepository()
@@ -56,9 +60,15 @@ enum ChainRegistryFactory {
         let chainProvider = createChainProvider(from: repositoryFacade, chainRepository: chainRepository)
 
         let chainSyncService = ChainSyncService(
+            chainsSource: StackChainsSource(
+                launchServices: { TrUAPIBundledStack.openedServices?.services },
+                logger: Logger.shared
+            ),
             coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
+            runtimeSyncService: runtimeSyncService,
+            settings: settings,
             eventCenter: EventCenter.shared,
             operationQueue: OperationManagerFacade.runtimeSyncQueue,
             logger: Logger.shared

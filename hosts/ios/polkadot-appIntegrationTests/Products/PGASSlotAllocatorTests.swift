@@ -77,7 +77,7 @@ final class PGASSlotAllocatorTests: XCTestCase {
 
         let slotInfoProvider = PGASSlotInfoProvider(
             chainId: chain.chainId,
-            peopleChainId: KnownChainId.previewNetPeople,
+            peopleChainId: AppConfig.Chains.peopleChain,
             chainRegistry: chainRegistry,
             storageRequestFactory: storageRequestFactory,
             networkSuffixProvider: ChainNetworkSuffixProvider(
@@ -91,7 +91,7 @@ final class PGASSlotAllocatorTests: XCTestCase {
 
         let allocator: AllowanceSlotAllocating = PGASSlotAllocator(
             submissionChainId: chain.chainId,
-            originChainId: KnownChainId.previewNetPeople,
+            originChainId: AppConfig.Chains.peopleChain,
             originFactory: originFactory,
             submitter: SlotAssignmentSubmitter(monitorFactory: monitorFactory),
             slotInfoProvider: slotInfoProvider

@@ -1,4 +1,5 @@
 import Foundation
+import StructuredConcurrency
 import SubstrateSdkExt
 
 extension RuntimeSyncService: RuntimeSyncServiceProtocol {
@@ -42,6 +43,10 @@ extension RuntimeSyncService: RuntimeSyncServiceProtocol {
         clearOperations(for: chainId)
 
         performSync(for: chainId, shouldSyncTypes: true, newVersion: version)
+    }
+
+    public func removeMetadata(for chainIds: [ChainModel.Id]) async throws {
+        try await repository.saveOperation({ [] }, { chainIds }).asyncExecute()
     }
 
     public func hasChain(with chainId: ChainModel.Id) -> Bool {

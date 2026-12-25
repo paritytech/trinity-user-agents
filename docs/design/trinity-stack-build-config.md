@@ -157,12 +157,13 @@ The setting and its default config in each build system:
 Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
 release unit tests in CI set it to `stacks/release.build.json`.
 
-The config selects only the core's stack. Other parts of the mobile apps choose their chains per Xcode configuration or
-Gradle build type, in files such as `KnownChains.swift` and `KnownChains.kt`, so a build's config has to name the same
-stack as those files, as the defaults do. Nothing checks this. The requirement goes away once those files take their
-chains by role from the stack the core runs, which is a task in
-[#1903](https://github.com/paritytech/trinity-user-agents/issues/1903) and
-[#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
+On Android the config selects only the core's stack. Other parts of the app choose their chains per Gradle build type,
+in files such as `KnownChains.kt`, so a build's config has to name the same stack as those files, as the defaults do.
+Nothing checks this. The requirement goes away once those files take their chains by role from the stack the core runs,
+which is a task in [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
+
+The iOS app takes its chains from the same stack as the core. `KnownChains.swift` still has the ids its assets are
+listed under for each Xcode configuration, and `TrUAPIBundledStackTests` checks them against the config's `chainIds`.
 
 PCF keeps its own `production.build.json` outside this repository, with `polkadot.json` next to it, and passes its path
 through the same setting. It refreshes `polkadot.json` in its own pipeline with `truapi-host stack bundle`. Whether that

@@ -23,7 +23,7 @@ struct CoinageViewFunctionTests {
 
         let info: FreeUnloadTokenInfo = try await executor.call(
             viewFunction: ViewFunctionCodingPath(moduleName: "Coinage", functionName: "get_free_unload_token_info"),
-            chainId: KnownChainId.previewNetPeople
+            chainId: AppConfig.Chains.peopleChain
         )
 
         logger.debug(
@@ -47,7 +47,7 @@ struct CoinageViewFunctionTests {
 
         let members: [BytesCodable] = try await executor.call(
             viewFunction: ViewFunctionCodingPath(moduleName: "Coinage", functionName: "get_paid_token_ring_members"),
-            chainId: KnownChainId.previewNetPeople,
+            chainId: AppConfig.Chains.peopleChain,
             args: [UInt32(0), UInt32(0)]
         )
 

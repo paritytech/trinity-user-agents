@@ -44,6 +44,7 @@ let package = Package(
         .package(path: "../ChainStore"),
         .package(path: "../CommonService"),
         .package(path: "../OperationExt"),
+        .package(path: "../StructuredConcurrency"),
         .package(path: "../SubstrateSdkExt"),
         .package(path: "../EventCenter")
     ],
@@ -62,6 +63,7 @@ let package = Package(
                 "ChainStore",
                 "CommonService",
                 "OperationExt",
+                "StructuredConcurrency",
                 "SubstrateSdkExt",
                 "EventCenter"
             ]

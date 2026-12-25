@@ -209,7 +209,9 @@ extension ConnectionFactory: ConnectionFactoryProtocol {
             case .roundRobin:
                 filteredNodes.sorted(by: { $0.order < $1.order })
             case .uniform:
-                filteredNodes.shuffled()
+                // Hashes are seeded per launch, so the order is random but stays the same until the next launch. If it
+                // changed on every call, `createChainSocket` could return to a dead node on the next attempt.
+                filteredNodes.sorted(by: { $0.url.hashValue < $1.url.hashValue })
             }
 
         return nodes.compactMap { nodeUrl(from: $0) }
