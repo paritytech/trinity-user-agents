@@ -74,7 +74,7 @@ struct AssetPinnedPocketCardsTests {
     }
 
     @Test(arguments: [
-        "pocket/wordmark-light.png", "pocket/../pocket/card-mark.webp", "card-mark.webp", "pocket-card-mark.webp"
+        "pocket/mark.png", "pocket/../pocket/blueprint-mark.png", "blueprint-mark.png", "pocket-blueprint-mark.png"
     ])
     func aPathTheAppDoesNotShipIsLeftToTheProductsArchive(path: String) {
         #expect(AssetPinnedPocketCards.image(at: path) == nil)
