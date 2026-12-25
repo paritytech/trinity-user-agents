@@ -5,10 +5,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -18,16 +19,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMessageRenderer
+import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.LocalChatLoadingMessages
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.MessageDrawingContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import io.paritytech.polkadotapp.feature_chats_api.presentation.compose.ChatLoadingSpinner
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.LastMessageUiModel
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
-import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.model.productRoomId
@@ -38,14 +39,7 @@ import io.paritytech.polkadotapp.feature_products_api.presentation.widget.LocalJ
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.transformLatest
 import kotlinx.serialization.KSerializer
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 import io.paritytech.polkadotapp.common.R as RCommon
 
 class ProductsMessageRenderer(
@@ -103,25 +97,26 @@ class ProductsMessageRenderer(
         content: ProductsMessageContent,
         roomId: ProductChatIdParameter?,
     ) {
+        val loadingMessages = LocalChatLoadingMessages.current
         val render = remember(worker, messageId) { renders.render(product, worker, roomId, messageId, content) }
         val state by render.collectAsState()
-        val spinner by remember(render) { render.spinnerAfter(SpinnerDelay) }.collectAsState(initial = false)
 
         when (val currentState = state) {
             is LoadingState.Loading -> {
+                DisposableEffect(loadingMessages, messageId) {
+                    loadingMessages.add(messageId)
+                    onDispose { loadingMessages.remove(messageId) }
+                }
+                val showsSpinner by remember(loadingMessages, messageId) {
+                    derivedStateOf { loadingMessages.showsSpinner(messageId) }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = LoadingMinHeight),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (spinner) {
-                        NovaCircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            color = PolkadotTheme.colors.fg.secondary,
-                            strokeWidth = 2.dp,
-                        )
-                    }
+                    ChatLoadingSpinner(visible = showsSpinner)
                 }
             }
             is LoadingState.Loaded -> {
@@ -183,18 +178,5 @@ class ProductsMessageRenderer(
 
     private companion object {
         val LoadingMinHeight = 44.dp
-
-        // A tree that arrives within this shows no spinner at all, so a quick load does not flash one.
-        val SpinnerDelay = 1.seconds
     }
 }
-
-@OptIn(ExperimentalCoroutinesApi::class)
-fun Flow<LoadingState<JsWidget>>.spinnerAfter(delay: Duration): Flow<Boolean> =
-    transformLatest { state ->
-        emit(false)
-        if (state is LoadingState.Loading) {
-            delay(delay)
-            emit(true)
-        }
-    }.distinctUntilChanged()

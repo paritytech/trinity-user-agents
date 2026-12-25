@@ -172,12 +172,6 @@ pub trait HostCallbacks: Send + Sync {
 		request: latest::HostFeatureSupportedRequest,
 	) -> Result<bool, HostRejection>;
 
-	/// The chains the host builds as V5 general transactions, each with its
-	/// transaction extension pipeline. A chain not listed is built as V4.
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, HostRejection>;
-
 	/// The product's worker crashed `crashes` times in a row while it was
 	/// needed: tell the user that product is not working. The core keeps
 	/// starting it again, waiting longer each time, so this needs no answer.
