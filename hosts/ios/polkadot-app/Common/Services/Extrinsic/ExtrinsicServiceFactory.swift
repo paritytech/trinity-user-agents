@@ -8,25 +8,16 @@ import ExtrinsicService
 import ExtrinsicServiceExt
 import ChainRegistry
 
-protocol ExtrinsicServiceCreating: ExtrinsicServiceFactoryProtocol {
+protocol ExtrinsicServiceCreating {
     func createExtrinsicService(
         chain: ChainProtocol,
-        submitter: ExtrinsicSubmitting?
+        extrinsicVersion: Extrinsic.Version
     ) throws -> ExtrinsicServiceProtocol
 
-    func createOperationFactory(chain: ChainProtocol) throws -> ExtrinsicOperationFactoryProtocol
-
-    /// An operation factory pinned to `extrinsicVersion` instead of the factory's default format — for
-    /// callers that resolve the format from the runtime (see `ExtrinsicVersionProvider`).
     func createOperationFactory(
         chain: ChainProtocol,
         extrinsicVersion: Extrinsic.Version
     ) throws -> ExtrinsicOperationFactoryProtocol
-
-    func makeForkProtectedSubmitter(
-        chain: ChainProtocol,
-        trackingTill: ExtrinsicTrackingTill
-    ) throws -> ExtrinsicSubmitting
 
     func makeForkProtectedSubmitter(
         chain: ChainProtocol,
@@ -41,8 +32,6 @@ final class ExtrinsicServiceFactory {
     private let metadataHashOperationFactory: MetadataHashOperationFactoryProtocol
     private let customFeeEstimator: ExtrinsicCustomFeeEstimatingFactoryProtocol
     private let transactionExtensionFactory: ExtrinsicTransactionExtensionMaking
-    private let extrinsicVersion: Extrinsic.FormatVersion
-    private let extensionVersionProvider: ExtrinsicExtensionVersionProviding
     private let logger: LoggerProtocol
 
     init(
@@ -50,8 +39,6 @@ final class ExtrinsicServiceFactory {
         substrateStorageFacade: StorageFacadeProtocol,
         customFeeEstimator: ExtrinsicCustomFeeEstimatingFactoryProtocol,
         transactionExtensionFactory: ExtrinsicTransactionExtensionMaking,
-        extrinsicVersion: Extrinsic.FormatVersion = .V5,
-        extensionVersionProvider: ExtrinsicExtensionVersionProviding = ExtrinsicExtensionVersionProvider(),
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
         logger: LoggerProtocol = Logger.shared
     ) {
@@ -67,8 +54,6 @@ final class ExtrinsicServiceFactory {
         )
 
         self.operationQueue = operationQueue
-        self.extrinsicVersion = extrinsicVersion
-        self.extensionVersionProvider = extensionVersionProvider
         self.customFeeEstimator = customFeeEstimator
         self.transactionExtensionFactory = transactionExtensionFactory
         self.logger = logger
@@ -76,18 +61,13 @@ final class ExtrinsicServiceFactory {
 }
 
 extension ExtrinsicServiceFactory: ExtrinsicServiceCreating {
-    func createExtrinsicService(chain: ChainProtocol) throws -> ExtrinsicServiceProtocol {
-        try createExtrinsicService(chain: chain, submitter: nil)
-    }
-
     func createExtrinsicService(
         chain: ChainProtocol,
-        submitter: ExtrinsicSubmitting?
+        extrinsicVersion: Extrinsic.Version
     ) throws -> ExtrinsicServiceProtocol {
         let connection = try chainRegistry.getConnectionOrError(for: chain.chainId)
         let runtimeProvider = try chainRegistry.getRuntimeProviderOrError(for: chain.chainId)
         let chainModel = try chainRegistry.getChainOrError(for: chain.chainId)
-        let extrinsicVersion = resolveExtrinsicVersion(for: chain)
 
         Logger.shared.info("Extrinsic version: \(extrinsicVersion)")
 
@@ -119,12 +99,12 @@ extension ExtrinsicServiceFactory: ExtrinsicServiceCreating {
             engine: connection,
             operationQueue: operationQueue,
             timeout: JSONRPCTimeout.hour,
-            submitter: submitter ?? makeForkProtectedSubmitter(chain: chain)
+            submitter: makeForkProtectedSubmitter(
+                chain: chain,
+                trackingTill: .inBlock,
+                extrinsicVersion: extrinsicVersion
+            )
         )
-    }
-
-    func createOperationFactory(chain: ChainProtocol) throws -> ExtrinsicOperationFactoryProtocol {
-        try createOperationFactory(chain: chain, extrinsicVersion: resolveExtrinsicVersion(for: chain))
     }
 
     func createOperationFactory(
@@ -163,26 +143,6 @@ extension ExtrinsicServiceFactory: ExtrinsicServiceCreating {
             eraOperationFactory: MortalEraOperationFactory(chain: chainModel),
             operationQueue: operationQueue,
             timeout: JSONRPCTimeout.singleNode
-        )
-    }
-}
-
-extension ExtrinsicServiceFactory {
-    /// Resolves the concrete version for the configured format (default V5). The V5 extension version
-    /// is sourced per-chain from remote config (default 0); the format is never flipped to V4 unless
-    /// the caller pinned it.
-    func resolveExtrinsicVersion(for chain: ChainProtocol) -> Extrinsic.Version {
-        extensionVersionProvider.getExtensionVersion(for: extrinsicVersion, chainId: chain.chainId)
-    }
-
-    func makeForkProtectedSubmitter(
-        chain: ChainProtocol,
-        trackingTill: ExtrinsicTrackingTill = .inBlock
-    ) throws -> ExtrinsicSubmitting {
-        try makeForkProtectedSubmitter(
-            chain: chain,
-            trackingTill: trackingTill,
-            extrinsicVersion: resolveExtrinsicVersion(for: chain)
         )
     }
 

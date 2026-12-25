@@ -3,7 +3,6 @@ import FirebaseCore
 import FirebaseInstallations
 import FirebaseRemoteConfig
 import Combine
-import ChainRegistry
 import TrUAPIHost
 
 protocol RemoteConfigDelegate: AnyObject {
@@ -102,17 +101,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         let status = try await remoteConfig.fetchAndActivate()
         forwardRemoteValues()
         handleRemoteConfigStatus(status)
-    }
-
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
-        guard let json = jsonObject(for: .transactionExtensionVersions) else {
-            return [:]
-        }
-
-        return json.reduce(into: [:]) { result, entry in
-            guard let number = entry.value as? NSNumber else { return }
-            result[entry.key] = number.uint8Value
-        }
     }
 
     func syncedAppConfig() -> RemoteAppConfig {

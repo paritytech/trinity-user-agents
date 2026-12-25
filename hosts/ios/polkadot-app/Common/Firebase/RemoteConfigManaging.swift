@@ -1,12 +1,7 @@
 import Foundation
-import ChainRegistry
 
 protocol RemoteConfigManaging: AnyObject {
     func fetchRemoteConfigValues()
-
-    /// Per-chain transaction-extension version, keyed by chain id, from the standalone
-    /// `transaction_extension_versions` remote-config key.
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8]
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig
 }

@@ -2,7 +2,6 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.spaBrowser
 
 import androidx.core.net.toUri
 import io.paritytech.polkadotapp.common.presentation.sharing.SharingManager
-import io.paritytech.polkadotapp.common.utils.Urls
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.ReadOnlyChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
@@ -24,7 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.mapNotNull
 import uniffi.truapi.ProductId
-import uniffi.truapi.productIdShareHost
+import uniffi.truapi.Stack
 import javax.inject.Inject
 
 interface SpaBrowserInteractor {
@@ -46,6 +45,7 @@ class RealSpaBrowserInteractor @Inject constructor(
     private val chatRoomRepository: ReadOnlyChatRoomRepository,
     private val sharingManager: SharingManager,
     private val dotNsTldProvider: DotNsTldProvider,
+    private val stack: Stack?,
     private val dotNsResolver: DotNsResolver,
     private val servingHostResolver: ProductServingHostResolver,
 ) : SpaBrowserInteractor {
@@ -75,7 +75,7 @@ class RealSpaBrowserInteractor @Inject constructor(
     }
 
     override fun share(productId: ProductId) {
-        val link = productIdShareHost(productId)?.let(Urls::ensureHasProtocolOrHttps) ?: productId.toUrl()
+        val link = stack?.productShareUrl(productId) ?: productId.toUrl()
         sharingManager.shareText(link)
     }
 }

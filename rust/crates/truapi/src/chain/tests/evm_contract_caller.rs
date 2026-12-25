@@ -6,6 +6,7 @@ use std::{
 use parity_scale_codec::{Compact, Decode};
 use subxt::{
 	Metadata, SubstrateConfig,
+	config::transaction_extensions::VerifySignatureDetails,
 	dynamic::Value as ScaleValue,
 	events::Phase,
 	ext::{
@@ -23,7 +24,7 @@ use crate::{
 		ExecReturnValue, ExtrinsicService, MortalExtrinsic, Mortality, RawDispatchError,
 		RuntimeApiCaller, StorageDeposit, Weight,
 	},
-	host_internal::extrinsic::{Sr25519Signer, tests::split_v4},
+	host_internal::extrinsic::Sr25519Signer,
 };
 
 const ASSET_HUB_METADATA: &[u8] =
@@ -175,7 +176,7 @@ fn serve_contracts(
 		scripted.lock().unwrap().respond(request)
 	}));
 	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
-	let extrinsics = ExtrinsicService::over_chain(chain.clone(), Arc::new(V4OnlyHost));
+	let extrinsics = ExtrinsicService::over_chain(chain.clone());
 	let caller = EvmContractCaller::new(chain, extrinsics, GENESIS);
 	(node, provider, caller)
 }
@@ -260,15 +261,26 @@ struct Submission {
 }
 
 fn decoded_submission(bytes: &[u8]) -> Submission {
+	use subxt::ext::scale_decode::DecodeAsType;
+
 	let metadata = Metadata::decode_from(ASSET_HUB_METADATA).unwrap();
 	let decoded = decode_extrinsic(&mut &bytes[..], &metadata, metadata.types()).unwrap();
 	let extensions = decoded.transaction_extension_payload().unwrap();
-	let extension = |name| {
-		let field = extensions.iter().find(|field| field.name() == name).unwrap();
-		&bytes[field.range()]
+	let field = |name| extensions.iter().find(|field| field.name() == name).unwrap();
+	let extension = |name| &bytes[field(name).range()];
+	let verify_signature = field("VerifyMultiSignature");
+	let VerifySignatureDetails::<SubstrateConfig>::Signed { account, .. } =
+		VerifySignatureDetails::decode_as_type(
+			&mut &bytes[verify_signature.range()],
+			*verify_signature.ty(),
+			metadata.types(),
+		)
+		.unwrap()
+	else {
+		panic!("expected the write to carry its signer's signature");
 	};
 	Submission {
-		account: split_v4(bytes).0,
+		account: account.0,
 		nonce: Compact::<u64>::decode(&mut extension("CheckNonce")).unwrap().0,
 		era: Era::decode(&mut extension("CheckMortality")).unwrap(),
 		pallet: decoded.pallet_name().to_string(),

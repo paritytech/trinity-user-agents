@@ -14,6 +14,7 @@ mod spec;
 mod stack_reader;
 #[cfg(feature = "js")]
 mod wasm;
+mod web_gateway;
 
 pub use canonical::{canonical, content_hash};
 pub use descriptor::{
@@ -30,3 +31,4 @@ pub use spec::light_spec_genesis;
 pub use stack_reader::{
 	CurrentStack, FetchRequest, Refresh, Refreshed, Served, StackRead, StackReader,
 };
+pub use web_gateway::{WebGateway, WebPage};
