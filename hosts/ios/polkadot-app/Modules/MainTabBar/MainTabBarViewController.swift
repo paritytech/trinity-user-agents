@@ -23,17 +23,7 @@ final class MainTabBarViewController: UIViewController {
     let statusButton = TopBarStatusButton()
 
     let topBar = TopBarView(logo: UIImage(resource: .polkadotLogoLoading))
-    /// Whether the Top bar is on screen and is not fading in or out.
-    var isTopBarShown = false {
-        didSet {
-            guard isTopBarShown != oldValue else {
-                return
-            }
-            TabBarTips.isTopBarShown = isTopBarShown
-        }
-    }
-
-    /// The navigation transition that fades the Top bar. Nil while none runs.
+    /// The navigation transition the Top bar follows. Nil while none runs.
     var topBarTransitionID: UUID?
 
     lazy var container = TabBarContainer(hostController: self)
@@ -84,12 +74,7 @@ final class MainTabBarViewController: UIViewController {
         installChromeController()
         installWidgets()
 
-        chromeController.topBarAnchorProvider = { [weak self] in
-            guard let self, isTopBarShown else {
-                return nil
-            }
-            return statusButton
-        }
+        chromeController.topBarAnchorProvider = { [weak self] in self?.statusButton }
         chromeController.makeCenterContent = { [weak self] in self?.makeScanPanel() }
         chromeController.contentHeightForCenterPanel = { [weak self] panelWidth in
             let unfocusedHeight = ScanPanelViewLayout.declaredHeight(forPanelWidth: panelWidth)
@@ -195,8 +180,7 @@ final class MainTabBarViewController: UIViewController {
 
 private extension MainTabBarViewController {
     func installChromeController() {
-        // An open panel ends below the Top bar. On a screen without one it ends below the system navigation bar, which
-        // is about as tall, so the room does not change during a push or a pop.
+        // An open panel ends below the Top bar.
         chromeController.additionalSafeAreaInsets.top = TopBarView.safeAreaHeight
 
         addChild(chromeController)

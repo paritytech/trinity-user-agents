@@ -22,14 +22,6 @@ struct ChainStatusTip: TabBarTip {
 
     var title: Text { Text(.Tips.chainStatusTitle) }
     var message: Text? { Text(.Tips.chainStatusMessage) }
-
-    var rules: [Rule] {
-        [
-            #Rule(TabBarTips.$isBarShownAtRoot) { $0 == true },
-            #Rule(TabBarTips.$isBarLaidOut) { $0 == true },
-            #Rule(TabBarTips.$isTopBarShown) { $0 == true }
-        ]
-    }
 }
 
 struct ScanActionTip: TabBarTip {

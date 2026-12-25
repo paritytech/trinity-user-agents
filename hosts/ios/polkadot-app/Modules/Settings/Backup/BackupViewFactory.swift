@@ -33,7 +33,6 @@ enum BackupViewFactory {
         )
 
         let view = BackupViewController(presenter: presenter)
-        view.controller.navigationItem.largeTitleDisplayMode = .never
         view.controller.hidesBottomBarWhenPushed = true
 
         presenter.view = view

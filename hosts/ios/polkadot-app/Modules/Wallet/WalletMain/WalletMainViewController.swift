@@ -1,12 +1,8 @@
 import SwiftUI
 import PolkadotUI
 
-final class WalletMainViewController: SafeAreaFollowingHostingController<WalletView>, RootScreen, NavigationDependable,
-    NavigationBarHiding {
+final class WalletMainViewController: SafeAreaFollowingHostingController<WalletView> {
     let presenter: WalletMainPresenterProtocol
-    weak var navigationControlling: NavigationControlling?
-
-    var hidesNavigationBar: Bool { true }
 
     private var assetDetailsScene: AssetDetailsScene
     private var isCollectiblesPressed = false
@@ -42,8 +38,6 @@ final class WalletMainViewController: SafeAreaFollowingHostingController<WalletV
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .bgSurfaceMain
-        navigationItem.style = .browser
-        navigationControlling?.setNavigationBarHidden(hidesNavigationBar, animated: true)
 
         assetDetailsScene.attachNavigationHost(self)
         setupHandlers()

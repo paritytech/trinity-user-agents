@@ -6,7 +6,7 @@ import Combine
 import FoundationExt
 import SnapKit
 
-final class ContactsListViewController: UIViewController, ViewHolder, RootScreen, NavigationBarHiding {
+final class ContactsListViewController: UIViewController, ViewHolder {
     typealias RootViewType = ContactsListViewLayout
 
     let presenter: ContactsListPresenterProtocol
@@ -14,8 +14,6 @@ final class ContactsListViewController: UIViewController, ViewHolder, RootScreen
     var isLoading: Bool = true
 
     private let openingIndicator = UIActivityIndicatorView(style: .medium)
-
-    var hidesNavigationBar: Bool { true }
 
     init(
         presenter: ContactsListPresenterProtocol

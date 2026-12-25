@@ -272,12 +272,6 @@ private extension ChatViewController {
 
 extension ChatViewController: TabBarChromeHidesWhenAlwaysShown {}
 
-// MARK: - NavigationBarHiding
-
-extension ChatViewController: NavigationBarHiding {
-    var hidesNavigationBar: Bool { true }
-}
-
 // MARK: - TopBarItemProviding
 
 extension ChatViewController: TopBarItemProviding {

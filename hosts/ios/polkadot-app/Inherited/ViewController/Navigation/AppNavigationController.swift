@@ -1,29 +1,7 @@
 import DesignSystem
+import PolkadotUI
 import UIKit
 import UIKitExt
-
-protocol HiddableBarWhenPushed: AnyObject {}
-
-protocol NavigationBarHiding: AnyObject {
-    var hidesNavigationBar: Bool { get }
-}
-
-extension UIViewController {
-    /// Whether the screen is in a stack that keeps the system navigation bar. Every other screen has a Top bar.
-    var showsSystemNavigationBar: Bool {
-        (navigationController as? AppNavigationController)?.bar == .system
-    }
-}
-
-protocol NavigationDependable: AnyObject {
-    var navigationControlling: NavigationControlling? { get set }
-}
-
-protocol NavigationControlling: AnyObject {
-    var isNavigationBarHidden: Bool { get }
-
-    func setNavigationBarHidden(_ hidden: Bool, animated: Bool)
-}
 
 protocol AppNavigationControllerTransitionObserving: AnyObject {
     func appNavigationController(
@@ -41,23 +19,9 @@ protocol AppNavigationControllerTransitionObserving: AnyObject {
 class AppNavigationController: UINavigationController {
     weak var transitionObserver: AppNavigationControllerTransitionObserving?
 
-    var closeButtonImage: UIImage = .buttonClose
-
     /// Called once a presented stack leaves the screen for good: dismissed
     /// by the user, by code, or along with the controller that presented it.
     var onDismiss: (() -> Void)?
-
-    var barSettings: NavigationBarSettings = .defaultSettings {
-        didSet {
-            applyBarStyle()
-        }
-    }
-
-    var scrollEdgeBarSettings: NavigationBarSettings? {
-        didSet {
-            applyBarStyle()
-        }
-    }
 
     /// The bar above every screen of the stack. Set it before the stack is on screen.
     var bar: Bar = .stackTopBar {
@@ -124,32 +88,6 @@ class AppNavigationController: UINavigationController {
         super.pushViewController(viewController, animated: animated)
     }
 
-    func pushViewControllerWithCloseButton(_ viewController: UIViewController, animated: Bool) {
-        if barSettings.shouldSetCloseButton {
-            let closeItem = UIBarButtonItem(
-                image: closeButtonImage.withRenderingMode(.alwaysTemplate),
-                style: .plain,
-                target: self,
-                action: #selector(actionClose)
-            )
-            viewController.navigationItem.leftBarButtonItem = closeItem
-        }
-        pushViewController(viewController, animated: animated)
-    }
-
-    func applyBarStyle() {
-        let tint = resolvedTintColor()
-        navigationBar.tintColor = tint
-        navigationBar.standardAppearance = themedAppearance(
-            from: barSettings,
-            tint: tint
-        )
-        navigationBar.scrollEdgeAppearance = themedAppearance(
-            from: scrollEdgeBarSettings ?? barSettings,
-            tint: tint
-        )
-    }
-
     /// Called as the stack is about to show `viewController`, so a subclass can follow the stack.
     func navigationWillShow(_: UIViewController) {}
 
@@ -180,35 +118,12 @@ private extension AppNavigationController {
         }
     }
 
-    func themedAppearance(from settings: NavigationBarSettings, tint: UIColor?) -> UINavigationBarAppearance {
-        let appearance = settings.barAppearance
-
-        guard
-            let tint,
-            let backImage = settings.style.backImage
-        else { return appearance }
-
-        let tinted = backImage.withTintColor(tint, renderingMode: .alwaysOriginal)
-        appearance.setBackIndicatorImage(tinted, transitionMaskImage: tinted)
-
-        return appearance
-    }
-
-    func resolvedTintColor() -> UIColor? {
-        guard barSettings.style.tintColor != nil else { return nil }
-
-        return .fgPrimary.resolvedColor(with: traitCollection)
-    }
-
-    func updateNavigationBarState(in viewController: UIViewController) {
-        setNavigationBarHidden(bar != .system, animated: false)
-
-        guard
-            let navigationDependable = viewController as? NavigationDependable
-        else {
-            return
-        }
-        navigationDependable.navigationControlling = self
+    func applyBarStyle() {
+        let tint = UIColor.fgPrimary.resolvedColor(with: traitCollection)
+        let appearance = UINavigationBarAppearance.systemBar(tint: tint)
+        navigationBar.tintColor = tint
+        navigationBar.standardAppearance = appearance
+        navigationBar.scrollEdgeAppearance = appearance
     }
 
     func updateContentBackSwipe() {
@@ -230,7 +145,7 @@ private extension AppNavigationController {
 
     func insertCloseButtonToRootIfNeeded() {
         guard
-            barSettings.shouldSetCloseButton,
+            bar == .system,
             presentingViewController != nil,
             let rootViewController = viewControllers.first,
             rootViewController.navigationItem.leftBarButtonItem == nil
@@ -238,7 +153,7 @@ private extension AppNavigationController {
             return
         }
         let closeItem = UIBarButtonItem(
-            image: closeButtonImage,
+            image: .buttonClose,
             style: .plain,
             target: self,
             action: #selector(actionClose)
@@ -259,7 +174,7 @@ extension AppNavigationController: UINavigationControllerDelegate {
         willShow viewController: UIViewController,
         animated: Bool
     ) {
-        updateNavigationBarState(in: viewController)
+        setNavigationBarHidden(bar != .system, animated: false)
         setupBackButtonItem(for: viewController)
         navigationWillShow(viewController)
         stackTopBar?.follow(viewController, animated: animated)
@@ -290,36 +205,28 @@ extension AppNavigationController: UINavigationControllerDelegate {
     }
 }
 
-// MARK: - NavigationControlling
-
-extension AppNavigationController: NavigationControlling {}
-
-private extension NavigationBarSettings {
-    var barAppearance: UINavigationBarAppearance {
+private extension UINavigationBarAppearance {
+    static func systemBar(tint: UIColor) -> UINavigationBarAppearance {
         let appearance = UINavigationBarAppearance()
+        let backImage: UIImage
 
         if #available(iOS 26.0, *) {
             appearance.configureWithTransparentBackground()
-        } else if let backgroundColor = style.backgroundColor {
-            appearance.configureWithOpaqueBackground()
-            appearance.backgroundColor = backgroundColor
-            appearance.backgroundEffect = style.backgroundEffect
-            appearance.shadowImage = style.shadow
-            appearance.shadowColor = style.shadowColor
+            backImage = .buttonBack
         } else {
-            appearance.configureWithTransparentBackground()
+            appearance.configureWithOpaqueBackground()
+            appearance.backgroundColor = .bgSurfaceMain
+            appearance.shadowColor = nil
+            backImage = .buttonBack.withAlignmentRectInsets(.left(-8))
         }
 
-        let back = style.backImage
-        appearance.setBackIndicatorImage(back, transitionMaskImage: back)
+        let tintedBackImage = backImage.withTintColor(tint, renderingMode: .alwaysOriginal)
+        appearance.setBackIndicatorImage(tintedBackImage, transitionMaskImage: tintedBackImage)
 
-        if let titleAttributes = style.titleAttributes {
-            appearance.titleTextAttributes = titleAttributes
-        }
-
-        if let titleAttributes = style.largeTitleAttributes {
-            appearance.largeTitleTextAttributes = titleAttributes
-        }
+        appearance.titleTextAttributes = [
+            .font: UIFont.titleLarge,
+            .foregroundColor: UIColor.fgPrimary
+        ]
 
         return appearance
     }
@@ -332,7 +239,6 @@ extension AppNavigationController {
     /// the sheet's own `background`.
     static func pageSheet(root: UIViewController, background: UIColor) -> AppNavigationController {
         let sheet = AppNavigationController(rootViewController: root)
-        sheet.barSettings = .transparentSettings
         sheet.view.backgroundColor = background
         sheet.modalPresentationStyle = .pageSheet
         return sheet

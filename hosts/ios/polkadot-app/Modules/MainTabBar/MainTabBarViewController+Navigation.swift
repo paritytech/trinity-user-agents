@@ -51,13 +51,13 @@ private extension MainTabBarViewController {
         )
 
         guard animated, let coordinator = navigationController.transitionCoordinator else {
-            endTopBarFade(in: navigationController)
+            dropTopBarTransition(in: navigationController)
             applyChrome(incoming)
             return
         }
 
         applyWidgetLayout(for: incoming, animatingAlongside: coordinator)
-        fadeTopBar(in: navigationController, showing: target, alongside: coordinator)
+        changeTopBar(in: navigationController, showing: target, alongside: coordinator)
 
         let targetState = chromeController.resolvedState(for: incoming)
         let currentState = chromeController.foldController.state
@@ -269,12 +269,14 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
         willShow viewController: UIViewController,
         animated: Bool
     ) {
+        // An item set as the view loads would otherwise change the bar at once, ahead of the transition.
+        viewController.loadViewIfNeeded()
         observeTopBarItem(of: viewController)
         track(of: navigationController, showing: viewController, animated: animated)
-        guard navigationController === container.selectedController, !viewController.showsSystemNavigationBar else {
+        guard navigationController === container.selectedController else {
             return
         }
-        bindTopBarScrollEdge(to: viewController)
+        topBar.bindScrollEdge(toContentOf: viewController)
     }
 
     func appNavigationController(
@@ -290,6 +292,6 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
         guard navigationController === container.selectedController else {
             return
         }
-        bindTopBarScrollEdge(to: viewController)
+        topBar.bindScrollEdge(toContentOf: viewController)
     }
 }

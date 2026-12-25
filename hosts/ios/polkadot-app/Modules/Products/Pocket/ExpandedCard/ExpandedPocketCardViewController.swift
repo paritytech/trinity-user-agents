@@ -203,12 +203,6 @@ extension ExpandedPocketCardViewController: PocketFlightScreen {
     }
 }
 
-extension ExpandedPocketCardViewController: NavigationBarHiding {
-    var hidesNavigationBar: Bool {
-        true
-    }
-}
-
 extension ExpandedPocketCardViewController: NavigationTransitionAnimating {
     func navigationAnimator(for operation: UINavigationController.Operation) -> UIViewControllerAnimatedTransitioning? {
         isInFlight = true

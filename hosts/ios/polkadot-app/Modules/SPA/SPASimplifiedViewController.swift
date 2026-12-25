@@ -161,10 +161,6 @@ private extension SPASimplifiedViewController {
     }
 
     func setupNavigationBar() {
-        if configuration.isRootScreen {
-            setTitle(String(localized: .tabBrowse))
-        }
-
         if configuration.showMoreButton, configuration.presentation == .pushed {
             setupMoreButton()
         }
@@ -308,7 +304,3 @@ extension SPASimplifiedViewController: SPAViewProtocol {
 extension SPASimplifiedViewController: StatusButtonOwning {
     var statusButton: TopBarStatusButton { rootView.statusButton }
 }
-
-// MARK: - RootScreen
-
-extension SPASimplifiedViewController: RootScreen {}

@@ -54,12 +54,7 @@ final class TabFactory: TabFactoryProtocol {
             return nil
         }
 
-        let navigation = AppNavigationController(rootViewController: view.controller)
-
-        navigation.barSettings = .shadowSettings
-        navigation.scrollEdgeBarSettings = .defaultSettings
-
-        return navigation
+        return AppNavigationController(rootViewController: view.controller)
     }
 
     func makeScanController() -> ScanPanelViewController? {
@@ -91,12 +86,7 @@ private extension TabFactory {
             return nil
         }
 
-        let navigation = AppNavigationController(rootViewController: view.controller)
-
-        navigation.barSettings = .shadowSettings
-        navigation.scrollEdgeBarSettings = .defaultSettings
-
-        return navigation
+        return AppNavigationController(rootViewController: view.controller)
     }
 
     private func createWalletTab() -> UIViewController? {
@@ -127,11 +117,6 @@ private extension TabFactory {
             flowStateProvider: flowStateProvider
         )
 
-        let navigation = AppNavigationController(rootViewController: view.controller)
-
-        navigation.barSettings = .shadowSettings
-        navigation.scrollEdgeBarSettings = .defaultSettings
-
-        return navigation
+        return AppNavigationController(rootViewController: view.controller)
     }
 }
