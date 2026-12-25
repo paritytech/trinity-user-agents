@@ -18,8 +18,8 @@ enum ChainConnectionTarget: CaseIterable {
         }
     }
 
-    /// Deliberately not the registry's chain name — those are long ("Polkadot People") and vary by
-    /// build arm, which reads badly under a 40pt ring. Not localized, as chain names never were.
+    /// A name for people to read, since the registry names a chain by its role in the stack, such as `AssetHub`. Not
+    /// localized, as chain names never were.
     var title: String {
         switch self {
         case .chat:

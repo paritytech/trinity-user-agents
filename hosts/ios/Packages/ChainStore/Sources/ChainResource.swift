@@ -25,14 +25,6 @@ public extension ChainResourceProtocol {
         return runtimeProvider
     }
 
-    func getChainInterfaceOrError(for chainId: ChainId) throws -> ChainProtocol {
-        guard let chain = getChainInterface(for: chainId) else {
-            throw ChainResourceError.noChain(chainId)
-        }
-
-        return chain
-    }
-
     func getChainInterfaceByGenesisOrError(_ genesisHash: ChainId) throws -> ChainProtocol? {
         guard let chain = getChainInterfaceByGenesis(genesisHash) else {
             throw ChainResourceError.noChainGenesis(genesisHash)

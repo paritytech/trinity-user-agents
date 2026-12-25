@@ -123,10 +123,11 @@ runs:
           echo "::warning::$(truapi-host --version) cannot check a build config, so stacks/release.build.json was not checked"
           exit 0
         fi
-        # A released truapi-host older than the flag checks the config and its copy only.
         chain_facts=()
         if grep -q -- --chain-facts <<<"$verify_help"; then
           chain_facts=(--chain-facts "$GITHUB_WORKSPACE/stacks/chain-facts/polkadot.json")
+        else
+          echo "::warning::$(truapi-host --version) cannot check chain facts, so stacks/chain-facts/polkadot.json was not checked"
         fi
         report="$RUNNER_TEMP/release-stack.json"
         errors="$RUNNER_TEMP/release-stack-errors.txt"

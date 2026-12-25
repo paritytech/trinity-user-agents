@@ -259,16 +259,16 @@ Safetynet, as paths relative to the repository root. Release names none, so a Re
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
 `truapi-host stack verify --config stacks/release.build.json --chain-facts stacks/chain-facts/polkadot.json` before it
 builds, so a copy that expired after the last refresh fails the run. When the installed `truapi-host` cannot check a
-build config, or is too old to know one of its fields, the pipeline warns and builds without the check. A fork's
-pipeline needs the same step with its own two files.
+build config or chain facts, or is too old to know one of the config's fields, the pipeline warns and builds without
+that check. A fork's pipeline needs the same step with its own two files.
 
 The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
 config. A fork writes that file for its own stack with
 `truapi-host stack chain-facts --config <config> --out <directory>/chain-facts/<name>.json`. The build fails when the
-file is missing or names no payment asset. Chats, the Wallet and payments all need that asset when the app opens, and
-until the core has read the stack's chains, a new install knows it only from this file. To check that the file describes
-the config's stack, which the build does not do, run
-`truapi-host stack verify --config <config> --chain-facts <file>`.
+file is missing or names no payment asset, or when the config's `paymentAssetIds` has no id for `People`. Chats, the
+Wallet and payments all need that asset when the app opens, and until the core has read the stack's chains, a new
+install knows it only from this file. To check that the file describes the config's stack, which the build does not do,
+run `truapi-host stack verify --config <config> --chain-facts <file>`.
 
 Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
 TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The

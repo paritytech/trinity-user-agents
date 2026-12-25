@@ -109,6 +109,7 @@ fn test_stacks_chain_facts() {
 				path.display()
 			)
 		});
+		check_chain_facts(&config, &copy, &file).expect("a build can ship the file");
 		let bundled = BundledChainFacts::parse(&file);
 		let facts = bundled.expect("the facts file parses").facts_of(&services);
 
@@ -141,9 +142,10 @@ fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
 	of_another_asset["paymentAsset"]["id"] = 7.into();
 	let mut without_asset = own.clone();
 	without_asset.as_object_mut().expect("an object").remove("paymentAsset");
-	let previewnet = serde_json::from_slice(PREVIEWNET_FACTS).expect("the facts are JSON");
+	let previewnet: Value = serde_json::from_slice(PREVIEWNET_FACTS).expect("the facts are JSON");
 
-	let checked = [own, previewnet, without_people, of_another_asset, without_asset].map(|file| {
+	let files = [own, previewnet, without_people, of_another_asset, without_asset, json!({})];
+	let checked = files.map(|file| {
 		check_chain_facts(&config, PASEO_NEXT_V2, file.to_string().as_bytes())
 			.map_err(|error| error.to_string())
 	});
@@ -162,6 +164,7 @@ fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
 			silent_on("the People chain of paseo-next-v2.json"),
 			silent_on_pusd(),
 			silent_on_pusd(),
+			Err("the chain facts are not a file `stack chain-facts` writes".to_owned()),
 		]
 	);
 }

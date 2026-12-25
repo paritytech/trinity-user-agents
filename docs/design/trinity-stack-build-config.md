@@ -175,10 +175,10 @@ and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
 `stack.build.json` and its descriptor as `stack.json`. It copies the stack's `chain-facts/` file as
-`stack.chain-facts.json`, and fails when that file is missing or names no payment asset. `TrUAPIBundledStack` passes
-the bytes of all three to the core. If
-the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from
-the bundled stack.
+`stack.chain-facts.json`, and fails when that file is missing or names no payment asset, or when the config's
+`paymentAssetIds` has no id for `People`. `TrUAPIBundledStack` passes the bytes of all three to the core. If the core
+refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from the
+bundled stack.
 
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
@@ -231,8 +231,8 @@ The Android Release app, PCF's production build and dotli's deployments need the
 copy past `validUntil` only gets a warning on the pipeline run. Such a copy still works in the app, and its publisher
 has nothing newer for us to bundle.
 
-A test in `truapi-host-cli` runs the same checks, except the one on `expiresAt`, on every `stacks/*.build.json` in each
-pull request. It also checks each config's stack and link against `known-stacks.json`.
+Tests in `truapi-host-cli` run the same checks, except the one on `expiresAt`, on every `stacks/*.build.json` in each
+pull request. They also check each config's stack and link against `known-stacks.json`.
 
 After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
 that stack, if the config passed the same check with the committed copy before the refresh. If the new copy fails one,

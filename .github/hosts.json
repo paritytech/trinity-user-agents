@@ -30,6 +30,7 @@
       "full": [
         "js/packages/truapi/",
         "js/container/",
+        "rust/crates/truapi/tests/fixtures/paseo-next-asset-hub-metadata.scale",
         "Makefile",
         "nightly-toolchain",
         "scripts/",

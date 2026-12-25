@@ -1,5 +1,4 @@
 import AssetsManagement
-import BigInt
 import ChainRegistry
 import Foundation
 import SubstrateSdk
@@ -17,14 +16,12 @@ struct CoinageDataStorePgasProviderTests {
         let chainRegistry = MockChainRegistry()
         chainRegistry.runtimeProviders = ["AssetHub": runtimeProvider]
         let pgas = ChainAssetId(chainId: "AssetHub", assetId: 2_000_000_000)
-        let provider = CoinageDataStorePgasProvider(
-            chainResource: chainRegistry,
-            balanceService: SingleBalanceService(chainAssetId: pgas, assetId: "2000000000", free: 7)
-        )
+        let balanceService = RecordingBalanceService()
+        let provider = CoinageDataStorePgasProvider(chainResource: chainRegistry, balanceService: balanceService)
 
-        let balance = try await provider.transferableBalance(of: Data(repeating: 1, count: 32))
+        _ = try await provider.transferableBalance(of: Data(repeating: 1, count: 32))
 
-        #expect(balance == 7)
+        #expect(balanceService.queries == [.init(chainAssetId: pgas, assetId: "2000000000")])
     }
 }
 
@@ -65,22 +62,24 @@ private extension CoinageDataStorePgasProviderTests {
     }
 }
 
-/// Holds one asset, and gives any other an empty balance, as the chain does.
-private struct SingleBalanceService: BalanceQueryServicing {
-    let chainAssetId: ChainAssetId
-    let assetId: String
-    let free: BigUInt
+private final class RecordingBalanceService: BalanceQueryServicing, @unchecked Sendable {
+    struct Query: Equatable {
+        let chainAssetId: ChainAssetId
+        let assetId: String
+    }
+
+    private(set) var queries: [Query] = []
 
     func queryBalance(
         for accountId: AccountId,
         chainAssetId: ChainAssetId,
         assetId: String
     ) async throws -> AssetBalance {
-        let isHeld = chainAssetId == self.chainAssetId && assetId == self.assetId
+        queries.append(Query(chainAssetId: chainAssetId, assetId: assetId))
         return AssetBalance(
             chainAssetId: chainAssetId,
             accountId: accountId,
-            freeInPlank: isHeld ? free : 0,
+            freeInPlank: 0,
             reservedInPlank: 0,
             frozenInPlank: 0,
             edCountMode: .basedOnFree,
