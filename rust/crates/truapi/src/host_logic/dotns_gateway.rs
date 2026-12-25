@@ -423,20 +423,10 @@ pub enum DotnsError {
 	#[error("{0}")]
 	#[from(String)]
 	Storage(String),
-	/// The core's Asset Hub connection could not be opened.
+	/// The core's Asset Hub follow could not lease a best block or keep it
+	/// for the lookup.
 	#[error("Asset Hub connection")]
 	Connection(#[source] RuntimeFailure),
-	/// A legacy JSON-RPC read of Asset Hub failed.
-	#[error("{method}")]
-	Rpc {
-		/// JSON-RPC method that failed.
-		method: &'static str,
-		/// Failure the node or connection reported.
-		source: subxt_rpcs::Error,
-	},
-	/// The node answered `chain_getBlockHash` with no block.
-	#[error("chain_getBlockHash returned no best block")]
-	NoBestBlock,
 	/// A lookup step ran past its budget.
 	#[error("{step} timed out")]
 	TimedOut {
@@ -568,8 +558,8 @@ pub enum DotnsCallError {
 /// How a caller reaches Asset Hub for dotNS reads.
 ///
 /// The surface is storage reads and single or batched contract views. The headless CLI
-/// implements it over plain RPC. The in-core runtime implements it over the
-/// core's legacy JSON-RPC connection at one best block. The resolution steps
+/// implements it over plain RPC. The in-core runtime implements it over a
+/// lease on the best block of the core's follow hub. The resolution steps
 /// below are written once.
 #[async_trait::async_trait]
 pub trait DotnsTransport: Send {

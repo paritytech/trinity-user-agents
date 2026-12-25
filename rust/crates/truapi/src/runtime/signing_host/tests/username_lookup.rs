@@ -21,9 +21,8 @@ use crate::{
 	runtime::{signing_host::local_activation::LOOKUP_RETRY_DELAY, tests::services_on_asset_hub},
 	session_usernames::SessionUsernames,
 	test_support::{
-		AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
-		dotns_usernames_frames_for, finish, legacy_asset_hub_frames, respond_to_lookup_reads,
-		wait_until,
+		AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_frames, asset_hub_metadata,
+		dotns_usernames_frames_for, finish, respond_to_lookup_reads, wait_until,
 	},
 	time::ManualTimer,
 };
@@ -59,7 +58,7 @@ impl Fixture {
 		let platform = Arc::new(StubPlatform {
 			rpc_responder: Some(respond_to_lookup_reads(move |request| {
 				match *answers.lock().unwrap() {
-					AssetHub::WithoutUsernames => legacy_asset_hub_frames(
+					AssetHub::WithoutUsernames => asset_hub_frames(
 						request,
 						|_| None,
 						|_, _| panic!("dotNS contracts are not deployed"),

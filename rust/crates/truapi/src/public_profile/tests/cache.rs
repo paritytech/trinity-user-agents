@@ -9,7 +9,7 @@ use super::*;
 fn profile_responder(record: &ProfileRecord) -> crate::test_support::RpcResponder {
 	let contracts = Mutex::new(ProfileContracts::new(Ok(STANDARD.encode(record.encode()))));
 	Arc::new(move |request| {
-		crate::test_support::legacy_asset_hub_frames(
+		crate::test_support::asset_hub_frames(
 			request,
 			|_| Some([0x11; 20].to_vec()),
 			|dest, input| {

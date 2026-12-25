@@ -53,8 +53,8 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey
 
 #[cfg(not(target_arch = "wasm32"))]
 mod announcing_watched_storage;
+mod asset_hub;
 mod dotns_usernames;
-mod legacy_asset_hub;
 mod memory_core_storage;
 mod scripted_chain;
 mod tests;
@@ -63,11 +63,11 @@ mod tests;
 pub use announcing_watched_storage::{
 	ASSET_HUB_METADATA_BYTES, AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata,
 };
+pub use asset_hub::{asset_hub_frames, view_output};
 pub use dotns_usernames::{
 	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_frames_for,
 	dotns_usernames_responder, respond_to_lookup_reads,
 };
-pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
 pub use memory_core_storage::MemoryCoreStorage;
 
 pub use scripted_chain::{
