@@ -11,7 +11,8 @@ use super::{
 	first_start::started_at,
 	installations::{ScanProgress, learned_installations},
 	observations::{
-		CoinOnChain, EntryOnChain, Observation, Read, Subject, UnloadAllowance, all_observations,
+		CoinOnChain, EntryOnChain, Observation, ReadOutcome, Subject, UnloadAllowance,
+		all_observations,
 	},
 	purses::{PurseRecord, PurseState, all_purses},
 	stored_policy::read_policy,
@@ -73,15 +74,20 @@ impl Snapshot {
 		self.assets.get(asset)
 	}
 
-	/// The assets a purse holds: those under the current installation, and
-	/// for the main purse also every asset under an earlier installation,
-	/// whatever purse it was found under (invariant 5).
+	/// The purse that holds `asset`: its own purse, or the main purse for an
+	/// asset under an earlier installation, whatever purse it was found under
+	/// (invariant 5). None for a peer's coin.
+	pub fn holding_purse(&self, asset: &Asset) -> Option<PurseId> {
+		let purse = asset.purse()?;
+		let is_current = asset.installation() == self.current_installation;
+		Some(if is_current { purse } else { PurseId::MAIN })
+	}
+
+	/// The assets a purse holds.
 	pub fn assets(&self, purse: PurseId) -> impl Iterator<Item = &AssetRecord> {
-		let current = self.current_installation;
-		self.assets.values().filter(move |record| {
-			let earlier = record.asset.installation() != current;
-			if earlier { purse == PurseId::MAIN } else { record.asset.purse() == Some(purse) }
-		})
+		self.assets
+			.values()
+			.filter(move |record| self.holding_purse(&record.asset) == Some(purse))
 	}
 
 	/// Every coin and entry the layer knows.
@@ -114,7 +120,7 @@ impl Snapshot {
 	/// before the first read.
 	pub fn unload_allowance(&self) -> Option<UnloadAllowance> {
 		match self.observation(&Subject::UnloadAllowance)?.value {
-			Some(Read::UnloadAllowance(allowance)) => Some(allowance),
+			Some(ReadOutcome::UnloadAllowance(allowance)) => Some(allowance),
 			_ => None,
 		}
 	}

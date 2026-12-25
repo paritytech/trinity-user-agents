@@ -1,9 +1,8 @@
 //! What this layer's transactions did with an asset, and whether the chain
 //! holds it. Coins and entries share both.
 
-use crate::{
-	coinage::{Asset, Snapshot, ledger::Subject, operation::OpKey, registration::RecordFacts},
-	durable::DurableTxStatus,
+use crate::coinage::{
+	Asset, Snapshot, ledger::Subject, operation::OpKey, registration::RecordFacts,
 };
 
 /// What this layer's transactions did with an asset.
@@ -22,12 +21,12 @@ pub enum Usage {
 /// consume it.
 pub fn usage(asset: &Asset, view: &Snapshot) -> Usage {
 	let registrations = view.registrations();
-	if registrations.creator(asset).is_some_and(has_failed) {
+	if registrations.creator(asset).is_some_and(RecordFacts::has_failed) {
 		return Usage::Void;
 	}
 	let consumers: Vec<&RecordFacts> =
-		registrations.consumers(asset).filter(|facts| !has_failed(facts)).collect();
-	if consumers.iter().any(|facts| has_finally_succeeded(facts)) {
+		registrations.consumers(asset).filter(|facts| !facts.has_failed()).collect();
+	if consumers.iter().any(|facts| facts.has_finally_succeeded()) {
 		return Usage::Consumed;
 	}
 	consumers.first().map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
@@ -61,19 +60,9 @@ pub fn presence(asset: &Asset, view: &Snapshot) -> Presence {
 	}
 	match view.registrations().creator(asset) {
 		None => Presence::Gone,
-		Some(facts) if has_finally_succeeded(facts) && observation.first_seen.is_some() => {
+		Some(facts) if facts.has_finally_succeeded() && observation.first_seen.is_some() => {
 			Presence::Gone
 		},
 		Some(_) => Presence::Expected,
 	}
-}
-
-/// Whether a record's transaction succeeded finally.
-pub fn has_finally_succeeded(facts: &RecordFacts) -> bool {
-	matches!(facts.state.status, DurableTxStatus::FinalizedSuccess { .. })
-}
-
-/// Whether a record's transaction failed.
-pub fn has_failed(facts: &RecordFacts) -> bool {
-	matches!(facts.state.status, DurableTxStatus::Failure(_))
 }

@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.PublicProfile
 import uniffi.truapi.PublicProfileException
 import uniffi.truapi.PublicProfileResolutionOptions
@@ -28,7 +29,8 @@ class PublicProfileStreamTest {
     @Test
     fun anInvalidUsernameEndsTheStreamWithATypedErrorBeforeAnyProfile() {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), remoteConfig, NoWorkers)
         val profiles = mutableListOf<PublicProfile>()
 
         runtime.use {

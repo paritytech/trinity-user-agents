@@ -760,6 +760,7 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		(CoreStorageKey::PendingSessionRotation, "PendingSessionRotation", None),
 		(CoreStorageKey::UndeliveredGrants, "UndeliveredGrants", None),
 		(CoreStorageKey::UnscopedProductStorageOwner, "UnscopedProductStorageOwner", None),
+		(CoreStorageKey::RemoteConfigOverrides, "RemoteConfigOverrides", None),
 		(
 			CoreStorageKey::AppManifest { product_label: "ramp".to_string() },
 			"AppManifest",

@@ -4,20 +4,16 @@ use core::cmp::{Ordering, Reverse};
 
 use super::{Forms, SelectRequest};
 use crate::coinage::{
-	Asset, ChainParams, Exponent, Snapshot,
+	Asset, ChainParams, Snapshot,
 	classification::{Arriving, Selectability, classify},
-	ledger::{AssetRecord, EntryOnChain},
+	ledger::{AssetRecord, total_value},
 };
 
 /// One asset selection may take.
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
 	/// The coin or entry.
-	pub asset: Asset,
-	/// Its denomination.
-	pub exponent: Exponent,
-	/// The ring of an entry and the ring's revision.
-	pub ring: Option<(u32, u32)>,
+	pub record: AssetRecord,
 	/// The age of a coin; zero for an entry.
 	age: u32,
 	/// An entry that no readiness rule holds for yet.
@@ -40,7 +36,7 @@ impl Candidates {
 }
 
 /// When a candidate can be spent.
-enum Usable {
+enum SpendTiming {
 	Now,
 	Later,
 }
@@ -56,9 +52,9 @@ pub fn find_candidates(
 	for record in view.assets(request.purse) {
 		let selectability = classify(&record.asset, view, now, params).selectability;
 		let candidate = build_candidate(record, selectability, view);
-		match usable(&record.asset, selectability, request) {
-			Some(Usable::Now) => usable_now.push(candidate),
-			Some(Usable::Later) => usable_later.push(candidate),
+		match spend_timing(&record.asset, selectability, request) {
+			Some(SpendTiming::Now) => usable_now.push(candidate),
+			Some(SpendTiming::Later) => usable_later.push(candidate),
 			None => {},
 		}
 	}
@@ -72,26 +68,27 @@ fn build_candidate(
 	selectability: Selectability,
 	view: &Snapshot,
 ) -> Candidate {
-	let AssetRecord { asset, exponent } = *record;
 	let is_held_back = matches!(selectability, Selectability::HeldBack(_));
 	Candidate {
-		asset,
-		exponent,
-		ring: view.entry_in_ring(&asset).map(EntryOnChain::ring_revision),
-		age: view.coin_on_chain(&asset).map_or(0, |coin| coin.age),
-		gaining_privacy: asset.is_entry() && is_held_back,
+		record: *record,
+		age: view.coin_on_chain(&record.asset).map_or(0, |coin| coin.age),
+		gaining_privacy: record.asset.is_entry() && is_held_back,
 	}
 }
 
 /// When `request` may spend `asset`; none when it may not take it.
-fn usable(asset: &Asset, selectability: Selectability, request: &SelectRequest) -> Option<Usable> {
+fn spend_timing(
+	asset: &Asset,
+	selectability: Selectability,
+	request: &SelectRequest,
+) -> Option<SpendTiming> {
 	if request.forms == Forms::EntriesOnly && !asset.is_entry() {
 		return None;
 	}
 	match selectability {
-		Selectability::Now => Some(Usable::Now),
-		Selectability::HeldBack(_) => request.held_back.then_some(Usable::Now),
-		Selectability::Arriving(Arriving::Locked) if !asset.is_entry() => Some(Usable::Later),
+		Selectability::Now => Some(SpendTiming::Now),
+		Selectability::HeldBack(_) => request.held_back.then_some(SpendTiming::Now),
+		Selectability::Arriving(Arriving::Locked) if !asset.is_entry() => Some(SpendTiming::Later),
 		Selectability::Arriving(_) | Selectability::Never => None,
 	}
 }
@@ -100,13 +97,13 @@ fn usable(asset: &Asset, selectability: Selectability, request: &SelectRequest) 
 /// exponent first, then the older coin first, then by asset.
 fn compare_candidates(first: &Candidate, second: &Candidate) -> Ordering {
 	let order = |candidate: &Candidate| {
-		let Candidate { asset, exponent, age, gaining_privacy, .. } = *candidate;
+		let Candidate { record: AssetRecord { asset, exponent }, age, gaining_privacy } = *candidate;
 		(gaining_privacy, Reverse(exponent), Reverse(age), asset)
 	};
 	order(first).cmp(&order(second))
 }
 
 /// What `candidates` are worth together, in cents.
-pub fn total_value(candidates: &[Candidate]) -> u64 {
-	candidates.iter().map(|candidate| candidate.exponent.value()).sum()
+pub fn candidates_value(candidates: &[Candidate]) -> u64 {
+	total_value(candidates.iter().map(|candidate| &candidate.record))
 }

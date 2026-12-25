@@ -4,6 +4,8 @@ import StructuredConcurrency
 import Testing
 import ChainRegistry
 import EventCenter
+import Combine
+import TrUAPIHost
 
 @testable import polkadot_app
 
@@ -15,8 +17,7 @@ struct ChainSyncServiceTests {
         let service: ChainSyncService
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
-        // remoteConfig is unowned inside ChainSyncService, must be retained here
-        let remoteConfig: MockRemoteConfigManager
+        let store: CoreRemoteConfigStore
 
         func fetchAll() async throws -> [ChainModel] {
             try await repository.fetchAllOperation(with: .init()).asyncExecute()
@@ -37,8 +38,9 @@ struct ChainSyncServiceTests {
 
     private func makeSUT(
         localChains: [ChainModel] = [],
-        remoteChains: [RemoteChainModel]? = nil,
-        remoteError: Error? = nil
+        remoteChains: [RemoteChainModel] = [],
+        store: CoreRemoteConfigStore = .open(storage: nil),
+        queue: OperationQueue = OperationManagerFacade.sharedDefaultQueue
     ) async throws -> SUTModel {
         let storageFacade = SubstrateStorageTestFacade()
         let mapper = ChainModelMapper()
@@ -46,9 +48,8 @@ struct ChainSyncServiceTests {
             storageFacade.createRepository(mapper: AnyCoreDataMapper(mapper))
         let repository = AnyDataProviderRepository(chainRepository)
 
-        let remoteConfig = MockRemoteConfigManager()
-        remoteConfig.chainsToReturn = remoteChains ?? []
-        remoteConfig.errorToThrow = remoteError
+        let json = try String(decoding: JSONEncoder().encode(remoteChains), as: UTF8.self)
+        store.forwardRemoteValues { $0 == "chains_v2" ? json : nil }
 
         let eventCenter = MockEventCenter()
 
@@ -58,11 +59,11 @@ struct ChainSyncServiceTests {
         }
 
         let service = ChainSyncService(
-            remoteConfigManager: remoteConfig,
+            coreRemoteConfig: store,
             chainConverter: ChainModelConverter(),
             repository: repository,
             eventCenter: eventCenter,
-            operationQueue: OperationManagerFacade.sharedDefaultQueue,
+            operationQueue: queue,
             logger: MockLogger()
         )
 
@@ -70,8 +71,74 @@ struct ChainSyncServiceTests {
             service: service,
             repository: repository,
             eventCenter: eventCenter,
-            remoteConfig: remoteConfig
+            store: store
         )
+    }
+
+    @Test("An override during a sync is applied next and clearing it uses the latest Firebase chains")
+    func chainsChangeDuringSync() async throws {
+        let storage = try TestCoreStorage()
+        let queue = OperationQueue()
+        queue.isSuspended = true
+        defer { queue.isSuspended = false }
+        let initial = ChainMock.makeRemoteChain(name: "Initial")
+        let sut = try await makeSUT(remoteChains: [initial], store: storage.open(), queue: queue)
+        let ready = CurrentValueSubject<Bool, Never>(false)
+        sut.service.observeConfig(ready)
+        #expect(!sut.service.getIsSyncing())
+        ready.send(true)
+        #expect(sut.service.getIsSyncing())
+
+        try sut.store.setOverride(key: .chainsV2, value: .text("[]"))
+        queue.isSuspended = false
+        _ = await sut.eventCenter.waitForEvent {
+            ($0 as? ChainSyncDidComplete)?.removedChains.first?.chainId == initial.chainId
+        }
+
+        let updated = ChainMock.makeRemoteChain(name: "Updated")
+        let json = try String(decoding: JSONEncoder().encode([updated]), as: UTF8.self)
+        await sut.service.waitForPendingWrites()
+        queue.isSuspended = true
+        sut.store.forwardRemoteValues { $0 == "chains_v2" ? json : nil }
+        ready.send(true)
+        #expect(!sut.service.getIsSyncing())
+        queue.isSuspended = false
+        try sut.store.clearOverrides()
+        _ = await sut.eventCenter.waitForEvent {
+            ($0 as? ChainSyncDidComplete)?.newOrUpdatedChains.first?.chainId == updated.chainId
+        }
+        #expect(try await sut.fetchAll().map(\.chainId) == [updated.chainId])
+    }
+
+    @Test("Only a fresh configuration can rebuild the same chains after factory reset")
+    func resetDuringSync() async throws {
+        let queue = OperationQueue()
+        queue.isSuspended = true
+        defer { queue.isSuspended = false }
+        let chain = ChainMock.makeRemoteChain(name: "Initial")
+        let storage = try TestCoreStorage()
+        let sut = try await makeSUT(remoteChains: [chain], store: storage.open(), queue: queue)
+        let ready = CurrentValueSubject<Bool, Never>(true)
+        sut.service.observeConfig(ready)
+        #expect(sut.service.getIsSyncing())
+
+        ready.send(false)
+        queue.isSuspended = false
+        await sut.service.waitForPendingWrites()
+        try await sut.repository.saveOperation({ [] }, { [chain.chainId] }).asyncExecute()
+        queue.isSuspended = true
+        sut.service.syncUpChains()
+        #expect(!sut.service.getIsSyncing())
+        ready.send(true)
+        #expect(sut.service.getIsSyncing())
+        queue.isSuspended = false
+        await sut.service.waitForPendingWrites()
+        #expect(try await sut.fetchAll().map(\.chainId) == [chain.chainId])
+
+        queue.isSuspended = true
+        try sut.store.setOverride(key: .materialsEnabled, value: .bool(true))
+        ready.send(true)
+        #expect(!sut.service.getIsSyncing())
     }
 
     // MARK: - Create (New Chains)
@@ -310,10 +377,8 @@ struct ChainSyncServiceTests {
         let local1 = ChainMock.makeChainModel(from: remote1, order: 0)
         let local2 = ChainMock.makeChainModel(from: remote2, order: 1)
 
-        let sut = try await makeSUT(
-            localChains: [local1, local2],
-            remoteError: NSError(domain: "test", code: -1)
-        )
+        let sut = try await makeSUT(localChains: [local1, local2])
+        sut.store.forwardRemoteValues { $0 == "chains_v2" ? "malformed" : nil }
 
         sut.service.syncUpChains()
         let result = try await sut.awaitSyncComplete()

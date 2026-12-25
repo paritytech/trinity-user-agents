@@ -42,7 +42,11 @@ pub struct Disclosure {
 
 /// Every stored disclosure mark, by asset.
 pub fn all_disclosures(conn: &Connection) -> Result<HashMap<Asset, Disclosure>, DbError> {
-	let stored = rows(conn, "SELECT asset, committed, claimed_at FROM coinage_mark", |row| {
+	let query = r#"
+		SELECT asset, committed, claimed_at
+		FROM coinage_mark
+	"#;
+	let stored = rows(conn, query, |row| {
 		let claimed_at = row.get::<_, Option<i64>>(2)?.map(|at| at as u64);
 		Ok((
 			decode::<Asset>(row, 0)?,
@@ -65,7 +69,10 @@ pub fn mark_disclosed(
 	}
 	for asset in assets {
 		tx.execute(
-			"INSERT INTO coinage_mark (asset, committed) VALUES (:asset, 0)",
+			r#"
+				INSERT INTO coinage_mark (asset, committed)
+				VALUES (:asset, 0)
+			"#,
 			named_params! { ":asset": asset.encode() },
 		)?;
 	}
@@ -75,7 +82,7 @@ pub fn mark_disclosed(
 /// The first of `assets` that is already marked or held as an input.
 fn find_marked_or_held(conn: &Connection, assets: &[Asset]) -> Result<Option<Asset>, DbError> {
 	for asset in assets {
-		if mark(conn, asset)?.is_some() || registration::is_held(conn, asset)? {
+		if read_mark(conn, asset)?.is_some() || registration::is_held(conn, asset)? {
 			return Ok(Some(*asset));
 		}
 	}
@@ -83,10 +90,14 @@ fn find_marked_or_held(conn: &Connection, assets: &[Asset]) -> Result<Option<Ass
 }
 
 /// Makes disclosure marks committed.
-pub fn commit_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
+pub fn commit_marks(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
 	for asset in assets {
 		tx.execute(
-			"UPDATE coinage_mark SET committed = 1 WHERE asset = :asset",
+			r#"
+				UPDATE coinage_mark
+				SET committed = 1
+				WHERE asset = :asset
+			"#,
 			named_params! { ":asset": asset.encode() },
 		)?;
 	}
@@ -94,10 +105,14 @@ pub fn commit_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), Db
 }
 
 /// Deletes uncommitted disclosure marks; committed ones stay.
-pub fn release_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
+pub fn delete_uncommitted_marks(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), DbError> {
 	for asset in assets {
 		tx.execute(
-			"DELETE FROM coinage_mark WHERE asset = :asset AND committed = 0",
+			r#"
+				DELETE FROM coinage_mark
+				WHERE asset = :asset
+					AND committed = 0
+			"#,
 			named_params! { ":asset": asset.encode() },
 		)?;
 	}
@@ -109,7 +124,12 @@ pub fn release_disclosed(tx: &Transaction<'_>, assets: &[Asset]) -> Result<(), D
 pub fn record_final_claims(tx: &Transaction<'_>, coins: &[Asset], now: u64) -> Result<(), DbError> {
 	for coin in coins {
 		tx.execute(
-			"UPDATE coinage_mark SET claimed_at = :now WHERE asset = :asset AND claimed_at IS NULL",
+			r#"
+				UPDATE coinage_mark
+				SET claimed_at = :now
+				WHERE asset = :asset
+					AND claimed_at IS NULL
+			"#,
 			named_params! { ":asset": coin.encode(), ":now": now as i64 },
 		)?;
 	}
@@ -118,14 +138,23 @@ pub fn record_final_claims(tx: &Transaction<'_>, coins: &[Asset], now: u64) -> R
 
 /// Every asset with an uncommitted disclosure mark.
 pub fn uncommitted_assets(conn: &Connection) -> Result<Vec<Asset>, DbError> {
-	rows(conn, "SELECT asset FROM coinage_mark WHERE committed = 0", |row| decode::<Asset>(row, 0))
+	let query = r#"
+		SELECT asset
+		FROM coinage_mark
+		WHERE committed = 0
+	"#;
+	rows(conn, query, |row| decode::<Asset>(row, 0))
 }
 
 /// The asset's disclosure mark, as committed now.
-pub fn mark(conn: &Connection, asset: &Asset) -> Result<Option<Mark>, DbError> {
+pub fn read_mark(conn: &Connection, asset: &Asset) -> Result<Option<Mark>, DbError> {
 	let committed: Option<bool> = conn
 		.query_row(
-			"SELECT committed FROM coinage_mark WHERE asset = :asset",
+			r#"
+				SELECT committed
+				FROM coinage_mark
+				WHERE asset = :asset
+			"#,
 			named_params! { ":asset": asset.encode() },
 			|row| row.get(0),
 		)

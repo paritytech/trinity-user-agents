@@ -7,14 +7,16 @@ use parity_scale_codec::Decode;
 use subxt::{Metadata, utils::H256};
 
 use super::{
-	Asset, ChainConfig, ChainParams, Exponent, PrivacyPolicy, PurseId, Snapshot,
+	Asset, ChainConfig, ChainParams, CoinSecret, Exponent, PeerCoin, PrivacyPolicy, PurseId,
+	Snapshot,
 	ledger::{
-		self, AssetKind, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, Facts, Read,
-		Subject, UnloadAllowance, allocate, observe, record_first_start, snapshot,
+		self, AssetKind, BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead,
+		ReadOutcome, Subject, UnloadAllowance, allocate, initialize_on_first_start,
+		record_observations, snapshot,
 	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
-	registration::{Admission, RegisterError, Rows, coinage_domain, register, registry_domain},
+	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain},
 };
 use crate::{
 	durable::{
@@ -23,8 +25,10 @@ use crate::{
 		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
 	installation::{InstallationId, load_or_create_installation_id},
+	platform::StackRun,
 	runtime::personhood::PersonhoodCollection,
 	store::{Db, DbError, open_memory_core_db},
+	test_support::test_run,
 };
 
 /// Metadata of the Paseo Next People chain, which runs the coinage pallet.
@@ -70,13 +74,25 @@ pub fn chain_params() -> ChainParams {
 /// The installation that [`started_store`] allocates under.
 pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
 
+/// The run of the stack that tests observe their chain in.
+pub fn stack_run() -> StackRun {
+	test_run([0xcc; 32])
+}
+
+/// A coin that a peer handed over, whose key comes from `seed`.
+pub fn peer_coin(seed: u8) -> PeerCoin {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[seed; 32]).expect("32 bytes are a seed");
+	let key = seed.expand(schnorrkel::ExpansionMode::Ed25519);
+	PeerCoin::try_from(CoinSecret::from(key.to_bytes())).expect("an expanded key is canonical")
+}
+
 /// A store that names [`INSTALLATION`] and on which the layer has started with
 /// `policy`, at time 0.
 pub fn started_store(policy: PrivacyPolicy) -> Db {
 	let db = open_memory_core_db();
 	let started = db.write(move |tx| {
 		load_or_create_installation_id(tx, INSTALLATION)?;
-		record_first_start(tx, &policy, None, 0)
+		initialize_on_first_start(tx, &policy, None, 0)
 	});
 	block_on(started)
 		.expect("the store is writable")
@@ -114,7 +130,7 @@ pub fn register_rows(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
 	admission: Admission,
-	rows: Vec<Rows>,
+	rows: Vec<RecordAssets>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
 	let records = rows.into_iter().map(|rows| (rows, PolicyParams(Vec::new()))).collect();
 	register_records(engine, operation, admission, records)
@@ -125,7 +141,7 @@ pub fn register_rows(
 pub fn register_with_status(
 	db: &Db,
 	id: u8,
-	rows: Rows,
+	rows: RecordAssets,
 	status: &'static str,
 	failure: Option<&'static str>,
 ) -> DurableTxId {
@@ -143,9 +159,9 @@ pub fn register_records(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
 	admission: Admission,
-	records: Vec<(Rows, PolicyParams)>,
+	records: Vec<(RecordAssets, PolicyParams)>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
-	let (rows, params): (Vec<Rows>, Vec<PolicyParams>) = records.into_iter().unzip();
+	let (rows, params): (Vec<RecordAssets>, Vec<PolicyParams>) = records.into_iter().unzip();
 	let request = DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
 		Ok(params.into_iter().map(DeferredSubmission::independent).collect())
 	});
@@ -181,11 +197,11 @@ impl TestWallet {
 
 	/// An asset allocated in `purse`, observed as `read` a little before
 	/// [`NOW`].
-	pub fn hold(&self, purse: PurseId, kind: AssetKind, exponent: u8, read: Read) -> Asset {
+	pub fn hold(&self, purse: PurseId, kind: AssetKind, exponent: u8, read: ReadOutcome) -> Asset {
 		let outputs = [Exponent::new(exponent).expect("a legal exponent")];
 		let asset = block_on(self.db.write(move |tx| allocate(tx, purse, kind, &outputs))).expect("allocated")[0];
-		let facts = facts_at_block_one(vec![(Subject::Asset(asset), read)]);
-		block_on(self.db.write(move |tx| observe(tx, &facts, NOW - 100, 255))).expect("observed");
+		let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
+		block_on(self.db.write(move |tx| record_observations(tx, &reads, NOW - 100, 255))).expect("observed");
 		asset
 	}
 
@@ -206,25 +222,14 @@ impl TestWallet {
 }
 
 /// A young, unlocked coin as F1 reads it.
-pub fn coin_read(exponent: u8) -> Read {
+pub fn coin_read(exponent: u8) -> ReadOutcome {
 	let exponent = Exponent::new(exponent).expect("a legal exponent");
-	Read::Coin(CoinRead::Present(CoinOnChain { exponent, age: 0, locked_until: None }))
+	ReadOutcome::Coin(CoinRead::Present(CoinOnChain { exponent, age: 0, locked_until: None }))
 }
 
 /// An entry whose key the root of `ring` includes, as F1 reads it.
-pub fn entry_read(ring: u32) -> Read {
-	Read::Entry(EntryRead::Included(EntryOnChain {
-		ring,
-		revision: 1,
-		page: 0,
-		position: 0,
-		members: 10,
-		included: 10,
-		closed: false,
-		expires_at: None,
-		locked_until: None,
-		unloaded: None,
-	}))
+pub fn entry_read(ring: u32) -> ReadOutcome {
+	ReadOutcome::Entry(EntryRead::Included(place_in_ring(ring)))
 }
 
 /// Writes the durability layer's status of `record`; a success is recorded
@@ -253,11 +258,28 @@ pub fn set_status(db: &Db, record: DurableTxId, status: &'static str, failure: O
 /// as the wallet of a member of People holds it once its chain was observed.
 pub fn observe_allowance(tx: &rusqlite::Transaction<'_>, tokens: u32) -> Result<(), DbError> {
 	let allowance = UnloadAllowance { collection: PersonhoodCollection::People, tokens };
-	let read = (Subject::UnloadAllowance, Read::UnloadAllowance(allowance));
-	ledger::observe(tx, &facts_at_block_one(vec![read]), 0, 255)
+	let read = (Subject::UnloadAllowance, ReadOutcome::UnloadAllowance(allowance));
+	ledger::record_observations(tx, &reads_at_block_one(vec![read]), 0, 255)
+}
+
+/// The place of an entry in `ring`, whose root includes its key.
+pub fn place_in_ring(ring: u32) -> EntryOnChain {
+	EntryOnChain {
+		ring,
+		revision: 1,
+		page: 0,
+		position: 0,
+		members: 10,
+		included: 10,
+		closed: false,
+		expires_at: None,
+		locked_until: None,
+		unloaded: None,
+	}
 }
 
 /// `reads` as made at the best block 1 while the genesis block is finalized.
-pub fn facts_at_block_one(reads: Vec<(Subject, Read)>) -> Facts {
-	Facts { at: BlockRef { number: 1, hash: [1; 32] }, finalized: 0, reads }
+pub fn reads_at_block_one(reads: Vec<(Subject, ReadOutcome)>) -> BlockReads {
+	let at = BlockRef { number: 1, hash: [1; 32] };
+	BlockReads { at, finalized: 0, run: stack_run(), reads }
 }

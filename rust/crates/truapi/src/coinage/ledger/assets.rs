@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, Transaction, named_params};
 
-use super::observations::{BlockRef, Read, record_first_read};
+use super::observations::{BlockRef, ReadOutcome, record_first_read};
 use crate::{
 	coinage::{
 		Exponent, PurseId,
@@ -88,10 +88,18 @@ pub struct AssetRecord {
 	pub exponent: Exponent,
 }
 
+/// What `records` are worth together, in cents.
+pub fn total_value<'a>(records: impl IntoIterator<Item = &'a AssetRecord>) -> u64 {
+	records.into_iter().map(|record| record.exponent.value()).sum()
+}
+
 /// Every coin and entry the layer knows, by asset.
 pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbError> {
-	let stored =
-		rows(conn, "SELECT record FROM coinage_asset", |row| decode::<AssetRecord>(row, 0))?;
+	let query = r#"
+		SELECT record
+		FROM coinage_asset
+	"#;
+	let stored = rows(conn, query, |row| decode::<AssetRecord>(row, 0))?;
 	Ok(stored.into_iter().map(|record| (record.asset, record)).collect())
 }
 
@@ -101,10 +109,10 @@ pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbE
 ///
 /// An asset the ledger already holds keeps what is stored for it. No counter
 /// advances.
-pub fn adopt(
+pub fn record_found_assets(
 	tx: &Transaction<'_>,
 	block: BlockRef,
-	found: &[(AssetRecord, Read)],
+	found: &[(AssetRecord, ReadOutcome)],
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
@@ -116,18 +124,22 @@ pub fn adopt(
 	Ok(())
 }
 
-/// Fixes the denomination of an import's output at the exponent F1 first
+/// Sets the denomination of an import's output to the exponent F1 first
 /// observed the claimed coin at (B1): the one asset whose denomination is
 /// not known when it is allocated, and that nothing reads for more than a
 /// provisional value before its claim can be built.
-pub fn fix_import_output(
+pub fn set_import_output_exponent(
 	tx: &Transaction<'_>,
 	output: Asset,
 	exponent: Exponent,
 ) -> Result<(), DbError> {
 	let record = AssetRecord { asset: output, exponent };
 	tx.execute(
-		"UPDATE coinage_asset SET record = :record WHERE asset = :asset",
+		r#"
+			UPDATE coinage_asset
+			SET record = :record
+			WHERE asset = :asset
+		"#,
 		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
 	)?;
 	Ok(())
@@ -136,7 +148,10 @@ pub fn fix_import_output(
 /// Records an asset the ledger does not hold yet.
 pub fn write_asset(tx: &Transaction<'_>, record: &AssetRecord) -> Result<(), DbError> {
 	tx.execute(
-		"INSERT INTO coinage_asset (asset, record) VALUES (:asset, :record)",
+		r#"
+			INSERT INTO coinage_asset (asset, record)
+			VALUES (:asset, :record)
+		"#,
 		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
 	)?;
 	Ok(())
@@ -146,7 +161,10 @@ pub fn write_asset(tx: &Transaction<'_>, record: &AssetRecord) -> Result<(), DbE
 /// whether it recorded it.
 fn insert_if_unknown(tx: &Transaction<'_>, record: &AssetRecord) -> Result<bool, DbError> {
 	let inserted = tx.execute(
-		"INSERT OR IGNORE INTO coinage_asset (asset, record) VALUES (:asset, :record)",
+		r#"
+			INSERT OR IGNORE INTO coinage_asset (asset, record)
+			VALUES (:asset, :record)
+		"#,
 		named_params! { ":asset": record.asset.encode(), ":record": record.encode() },
 	)?;
 	Ok(inserted > 0)

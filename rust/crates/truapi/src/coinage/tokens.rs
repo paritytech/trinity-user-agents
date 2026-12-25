@@ -5,12 +5,12 @@
 //! credential per unload transaction. A token's state is read from the
 //! records that present it and from what F1 observed; nothing stores it.
 //!
-//! The start of an operation only counts tokens ([`free_for_new`]). Each build
+//! The start of an operation only counts tokens ([`count_tokens_for_new_operation`]). Each build
 //! of an unload picks its own.
 
 use super::{
 	Asset, ChainParams, Snapshot,
-	ledger::{Read, Subject, TokenId, UnloadAllowance},
+	ledger::{ReadOutcome, Subject, TokenId, UnloadAllowance},
 	registration::RecordFacts,
 };
 use crate::durable::{DurableTxFailureKind, DurableTxStatus};
@@ -62,7 +62,7 @@ pub fn token_period_number(now: u64, params: &ChainParams) -> u32 {
 pub fn token_state(token: TokenId, view: &Snapshot) -> TokenState {
 	let observed_consumed = matches!(
 		view.observation(&Subject::Token(token)).and_then(|observation| observation.value.as_ref()),
-		Some(Read::Token { consumed: true })
+		Some(ReadOutcome::Token { consumed: true })
 	);
 	if observed_consumed {
 		return TokenState::Applied;
@@ -103,7 +103,11 @@ fn tokens_of_period(allowance: UnloadAllowance, period: u32) -> impl Iterator<It
 /// that contains `now`, less one for each unload that still waits to be built,
 /// whatever period it was registered in (invariant 1). Zero before the
 /// allowance was read.
-pub fn free_for_new(now: u64, view: &Snapshot, params: &ChainParams) -> u32 {
+pub fn count_tokens_for_new_operation(
+	now: u64,
+	view: &Snapshot,
+	params: &ChainParams,
+) -> u32 {
 	let free = supply(now, view, params).free_count();
 	let waiting = view.registrations().records().filter(|facts| is_waiting_unload(facts)).count();
 	u32::try_from(free.saturating_sub(waiting)).unwrap_or(u32::MAX)
@@ -111,7 +115,7 @@ pub fn free_for_new(now: u64, view: &Snapshot, params: &ChainParams) -> u32 {
 
 /// Whether a record will unload entries once an attempt is built for it.
 fn is_waiting_unload(facts: &RecordFacts) -> bool {
-	let unloads = facts.rows.inputs.iter().any(Asset::is_entry);
+	let unloads = facts.assets.inputs.iter().any(Asset::is_entry);
 	unloads && facts.state.status == DurableTxStatus::PendingSubmission
 }
 

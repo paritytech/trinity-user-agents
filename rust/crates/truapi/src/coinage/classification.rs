@@ -4,7 +4,7 @@
 //! No asset has a stored status. Its state is computed from facts that each
 //! have one owner: the records that create and consume it (the durability
 //! layer, with C1's rows), its disclosure mark and observation (B2), and the
-//! effective policy (A4). Selectability is recomputed at every read, because
+//! policy (A4). Selectability is recomputed at every read, because
 //! four of an entry's conditions change with the clock alone (invariant 3).
 
 mod coins;
@@ -12,7 +12,7 @@ mod entries;
 mod recycling;
 mod usage;
 
-pub use recycling::recycle_due;
+pub use recycling::coins_due_for_recycling;
 
 use self::{
 	coins::{coin_class, coin_selectability, export_status},
@@ -22,7 +22,6 @@ use super::{
 	Asset, ChainParams, Snapshot,
 	ledger::{Observation, Observed, Subject},
 	operation::OpKey,
-	policy::effective,
 };
 
 /// A coin's class: the first line that applies.
@@ -191,9 +190,7 @@ pub fn classify(asset: &Asset, view: &Snapshot, now: u64, params: &ChainParams) 
 			(Class::Coin(class), selectability)
 		},
 		Asset::Entry { .. } => {
-			let policy = effective(view.policy(), params);
-			let EntryState { ring, local, selectability } =
-				entry_state(asset, view, &policy, now, params);
+			let EntryState { ring, local, selectability } = entry_state(asset, view, now, params);
 			(Class::Entry { ring, local }, selectability)
 		},
 	};

@@ -1,11 +1,11 @@
-//! [`Registrations`]: every record of the layer, read with its rows and state.
+//! [`Registrations`]: every record of the layer, read with its assets and state.
 
 use std::collections::{BTreeMap, HashMap};
 
 use itertools::Itertools;
 use rusqlite::Connection;
 
-use super::Rows;
+use super::RecordAssets;
 use crate::{
 	coinage::{
 		Asset,
@@ -18,7 +18,7 @@ use crate::{
 	store::DbError,
 };
 
-/// One of this layer's records: its operation, its rows, and the durability
+/// One of this layer's records: its operation, its assets, and the durability
 /// layer's state of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordFacts {
@@ -29,7 +29,7 @@ pub struct RecordFacts {
 	/// The operation it belongs to.
 	pub operation: OpKey,
 	/// What it consumes and creates.
-	pub rows: Rows,
+	pub assets: RecordAssets,
 	/// The durability layer's state of it.
 	pub state: DurableTxState,
 }
@@ -38,6 +38,16 @@ impl RecordFacts {
 	/// The record's policy parameters; none when they do not decode.
 	pub fn params(&self) -> Option<RecordParams> {
 		RecordParams::from_params(&self.state.plan.as_ref()?.params)
+	}
+
+	/// Whether the record's transaction succeeded finally.
+	pub fn has_finally_succeeded(&self) -> bool {
+		matches!(self.state.status, DurableTxStatus::FinalizedSuccess { .. })
+	}
+
+	/// Whether the record's transaction failed.
+	pub fn has_failed(&self) -> bool {
+		matches!(self.state.status, DurableTxStatus::Failure(_))
 	}
 
 	/// The unload token that the record's last attempt presents.
@@ -104,21 +114,30 @@ impl Registrations {
 	/// Whether `operation` has records and all of them reached a final success.
 	pub fn has_final_success(&self, operation: &OpKey) -> bool {
 		let mut records = self.operation_records(operation).peekable();
-		let is_final_success = |facts: &RecordFacts| {
-			matches!(facts.state.status, DurableTxStatus::FinalizedSuccess { .. })
-		};
-		records.peek().is_some() && records.all(is_final_success)
+		records.peek().is_some() && records.all(RecordFacts::has_finally_succeeded)
 	}
 }
 
-/// Every record of this layer with its rows and state, read from `conn`.
+const SELECT_INPUTS: &str = r#"
+	SELECT asset, record
+	FROM coinage_input
+	ORDER BY record
+"#;
+
+const SELECT_OUTPUTS: &str = r#"
+	SELECT asset, record
+	FROM coinage_output
+	ORDER BY record
+"#;
+
+/// Every record of this layer with its assets and state, read from `conn`.
 pub fn load(conn: &Connection) -> Result<Registrations, DbError> {
 	let headers = read_headers(conn)?;
 	let states = read_states(conn, &headers)?;
-	let inputs = read_links(conn, "SELECT asset, record FROM coinage_input ORDER BY record")?;
-	let outputs = read_links(conn, "SELECT asset, record FROM coinage_output ORDER BY record")?;
-	let rows = group_rows(&inputs, &outputs);
-	let records = join_records(headers, rows, states);
+	let inputs = read_links(conn, SELECT_INPUTS)?;
+	let outputs = read_links(conn, SELECT_OUTPUTS)?;
+	let assets = group_by_record(&inputs, &outputs);
+	let records = join_records(headers, assets, states);
 	Ok(Registrations {
 		consumers: index_consumers(&inputs),
 		creators: outputs.into_iter().collect(),
@@ -136,7 +155,12 @@ struct RecordHeader {
 
 /// Every stored header, in registration order.
 fn read_headers(conn: &Connection) -> Result<Vec<RecordHeader>, DbError> {
-	rows(conn, "SELECT record, domain, operation FROM coinage_record ORDER BY record", |row| {
+	let query = r#"
+		SELECT record, domain, operation
+		FROM coinage_record
+		ORDER BY record
+	"#;
+	rows(conn, query, |row| {
 		Ok(RecordHeader {
 			record: DurableTxId(row.get(0)?),
 			domain: DomainId::new(row.get::<_, String>(1)?),
@@ -151,7 +175,7 @@ fn read_states(
 	headers: &[RecordHeader],
 ) -> Result<HashMap<DurableTxId, DurableTxState>, DbError> {
 	let mut states = HashMap::new();
-	for header in headers.iter().unique_by(|header| &header.operation) {
+	for header in headers.iter().unique_by(|header| (&header.domain, &header.operation)) {
 		let group = durable::group(conn, &header.domain, &header.operation.group())?;
 		states.extend(group.into_iter().map(|state| (state.id, state)));
 	}
@@ -163,19 +187,19 @@ fn read_links(conn: &Connection, sql: &str) -> Result<Vec<(Asset, DurableTxId)>,
 	rows(conn, sql, |row| Ok((decode(row, 0)?, DurableTxId(row.get(1)?))))
 }
 
-/// The rows of each record, from the pairs of its inputs and its outputs.
-fn group_rows(
+/// The assets of each record, from the pairs of its inputs and its outputs.
+fn group_by_record(
 	inputs: &[(Asset, DurableTxId)],
 	outputs: &[(Asset, DurableTxId)],
-) -> HashMap<DurableTxId, Rows> {
-	let mut rows: HashMap<DurableTxId, Rows> = HashMap::new();
-	for (asset, record) in inputs {
-		rows.entry(*record).or_default().inputs.push(*asset);
+) -> HashMap<DurableTxId, RecordAssets> {
+	let mut assets: HashMap<DurableTxId, RecordAssets> = HashMap::new();
+	for (input, record) in inputs {
+		assets.entry(*record).or_default().inputs.push(*input);
 	}
-	for (asset, record) in outputs {
-		rows.entry(*record).or_default().outputs.push(*asset);
+	for (output, record) in outputs {
+		assets.entry(*record).or_default().outputs.push(*output);
 	}
-	rows
+	assets
 }
 
 /// The records that consume each asset, in registration order.
@@ -191,17 +215,18 @@ fn index_presenters<'a>(
 	tokens.into_group_map()
 }
 
-/// The facts of every record that the durability layer has a state of.
+/// The facts of every record. The durability layer never deletes a record, so it
+/// has a state of each.
 fn join_records(
 	headers: Vec<RecordHeader>,
-	mut rows: HashMap<DurableTxId, Rows>,
+	mut assets: HashMap<DurableTxId, RecordAssets>,
 	mut states: HashMap<DurableTxId, DurableTxState>,
 ) -> BTreeMap<DurableTxId, RecordFacts> {
-	let facts = headers.into_iter().filter_map(|header| {
+	let facts = headers.into_iter().map(|header| {
 		let RecordHeader { record, domain, operation } = header;
-		let state = states.remove(&record)?;
-		let rows = rows.remove(&record).unwrap_or_default();
-		Some(RecordFacts { record, domain, operation, rows, state })
+		let state = states.remove(&record).expect("the durability layer keeps every record");
+		let assets = assets.remove(&record).unwrap_or_default();
+		RecordFacts { record, domain, operation, assets, state }
 	});
 	facts.map(|facts| (facts.record, facts)).collect()
 }

@@ -2,16 +2,17 @@
 //! order they are tried in.
 
 use core::cmp::Reverse;
-use std::collections::BTreeMap;
 
 use super::{
 	CoinSplit, Selection,
-	candidates::{Candidate, total_value},
+	candidates::{Candidate, candidates_value},
 };
 use crate::coinage::{
-	Asset, ChainParams, Exponent, Initiator, PurseId,
+	Asset, ChainParams, Exponent, Initiator, PurseId, Snapshot,
 	denominations::denominations,
+	ledger::AssetRecord,
 	split::{Split, plan_splits},
+	unload_groups::{UnloadTarget, divide_into_unloads},
 };
 
 /// One way to cover an amount.
@@ -72,20 +73,41 @@ impl From<Option<Choice>> for Outcome {
 	}
 }
 
-/// The candidates to choose from, and what limits an unload.
+/// What limits the unloads of a selection.
+#[derive(Clone, Copy)]
+pub struct UnloadLimits<'a> {
+	/// How many unload tokens a new operation can count on.
+	pub free_tokens: usize,
+	/// What the unloads turn the entries into.
+	pub target: UnloadTarget,
+	/// The state that names the ring of each entry.
+	pub view: &'a Snapshot,
+	/// The chain's caps on one unload.
+	pub params: &'a ChainParams,
+}
+
+impl UnloadLimits<'_> {
+	/// Whether the free tokens cover the unloads of `entries` that deliver
+	/// `owed` cents.
+	fn allow(&self, entries: &[AssetRecord], owed: u64) -> bool {
+		let unloads = divide_into_unloads(entries, owed, self.target, self.view, self.params);
+		unloads.len() <= self.free_tokens
+	}
+}
+
+/// The candidates to choose from, and what limits their unloads.
 pub struct Pool<'a> {
 	coins: Vec<Candidate>,
 	entries: Vec<Candidate>,
-	free_tokens: usize,
-	params: &'a ChainParams,
+	unload_limits: UnloadLimits<'a>,
 }
 
 impl<'a> Pool<'a> {
 	/// A pool of `candidates`, which are in selection's order.
-	pub fn new(candidates: Vec<Candidate>, free_tokens: usize, params: &'a ChainParams) -> Self {
+	pub fn new(candidates: Vec<Candidate>, unload_limits: UnloadLimits<'a>) -> Self {
 		let (entries, coins) =
-			candidates.into_iter().partition(|candidate| candidate.asset.is_entry());
-		Self { coins, entries, free_tokens, params }
+			candidates.into_iter().partition(|candidate| candidate.record.asset.is_entry());
+		Self { coins, entries, unload_limits }
 	}
 
 	/// What the first strategy that covers `amount` chooses.
@@ -118,8 +140,9 @@ impl<'a> Pool<'a> {
 		let mut left = amount;
 		let mut chosen = Vec::new();
 		for coin in &self.coins {
-			if coin.exponent.value() <= left {
-				left -= coin.exponent.value();
+			let value = coin.record.exponent.value();
+			if value <= left {
+				left -= value;
 				chosen.push(*coin);
 			}
 		}
@@ -131,12 +154,12 @@ impl<'a> Pool<'a> {
 	/// The plan names exponents, and the first coin of each in selection's
 	/// order is split.
 	fn split_coins(&self, amount: u64) -> Option<Choice> {
-		if total_value(&self.coins) < amount {
+		if candidates_value(&self.coins) < amount {
 			return None;
 		}
 		let counts: Vec<(Exponent, u32)> =
-			self.coins.iter().map(|coin| (coin.exponent, 1)).collect();
-		let plan = plan_splits(amount, &counts, self.params)?;
+			self.coins.iter().map(|coin| (coin.record.exponent, 1)).collect();
+		let plan = plan_splits(amount, &counts, self.unload_limits.params)?;
 		let (splits, whole) = assign_splits(&self.coins, plan)?;
 		let payment = pay_from_pieces(&splits, &whole, amount)?;
 		let inputs = splits.iter().map(|split| split.coin).chain(payment.whole_coins).collect();
@@ -152,24 +175,24 @@ impl<'a> Pool<'a> {
 			if sum >= amount {
 				break;
 			}
-			sum += entry.exponent.value();
-			chosen.push(*entry);
+			sum += entry.record.exponent.value();
+			chosen.push(entry.record);
 		}
 		if sum < amount {
 			return Outcome::Uncovered;
 		}
-		if count_unloads(&chosen, self.params) > self.free_tokens {
+		if !self.unload_limits.allow(&chosen, amount) {
 			return Outcome::ShortOfTokens;
 		}
 		let inputs = chosen.iter().map(|entry| entry.asset).collect();
-		let outputs = denominations(amount, self.params);
+		let outputs = denominations(amount, self.unload_limits.params);
 		Outcome::Selected(Choice { inputs, splits: Vec::new(), outputs })
 	}
 
 	/// Every coin spent whole, which together fall short of the amount, and
 	/// entries unloaded for the rest.
 	fn coins_and_entries(&self, amount: u64) -> Outcome {
-		let coin_value = total_value(&self.coins);
+		let coin_value = candidates_value(&self.coins);
 		if coin_value >= amount {
 			return Outcome::Uncovered;
 		}
@@ -188,9 +211,9 @@ impl<'a> Pool<'a> {
 /// `coins`, each delivered as it is.
 fn spend_whole(coins: &[Candidate]) -> Choice {
 	Choice {
-		inputs: coins.iter().map(|coin| coin.asset).collect(),
+		inputs: coins.iter().map(|coin| coin.record.asset).collect(),
 		splits: Vec::new(),
-		outputs: coins.iter().map(|coin| coin.exponent).collect(),
+		outputs: coins.iter().map(|coin| coin.record.exponent).collect(),
 	}
 }
 
@@ -203,8 +226,8 @@ fn assign_splits(
 	let mut whole = coins.to_vec();
 	let mut splits = Vec::new();
 	for split in plan {
-		let position = whole.iter().position(|coin| coin.exponent == split.consume)?;
-		splits.push(CoinSplit { coin: whole.remove(position).asset, produce: split.produce });
+		let position = whole.iter().position(|coin| coin.record.exponent == split.consume)?;
+		splits.push(CoinSplit { coin: whole.remove(position).record.asset, produce: split.produce });
 	}
 	Some((splits, whole))
 }
@@ -247,19 +270,8 @@ fn sort_pieces(splits: &[CoinSplit], whole: &[Candidate]) -> Vec<Piece> {
 	let produced = produced.map(|exponent| Piece { exponent: *exponent, whole_coin: None });
 	let whole = whole
 		.iter()
-		.map(|coin| Piece { exponent: coin.exponent, whole_coin: Some(coin.asset) });
+		.map(|coin| Piece { exponent: coin.record.exponent, whole_coin: Some(coin.record.asset) });
 	let mut pieces: Vec<Piece> = produced.chain(whole).collect();
 	pieces.sort_by_key(|piece| Reverse(piece.exponent));
 	pieces
-}
-
-/// How many unload transactions the entries need: one per ring revision and
-/// per unload cap (E1 invariant 4).
-fn count_unloads(entries: &[Candidate], params: &ChainParams) -> usize {
-	let cap = params.max_unload_entries().max(1) as usize;
-	let mut groups: BTreeMap<(Exponent, Option<(u32, u32)>), usize> = BTreeMap::new();
-	for entry in entries {
-		*groups.entry((entry.exponent, entry.ring)).or_default() += 1;
-	}
-	groups.values().map(|count| count.div_ceil(cap)).sum()
 }

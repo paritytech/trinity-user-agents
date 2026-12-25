@@ -24,8 +24,8 @@ fn op(id: u8) -> OpKey {
 	OpKey { scope: b"product".to_vec(), id: [id; 32] }
 }
 
-fn spend(inputs: &[Asset], outputs: &[Asset]) -> Rows {
-	Rows { inputs: inputs.to_vec(), outputs: outputs.to_vec() }
+fn spend(inputs: &[Asset], outputs: &[Asset]) -> RecordAssets {
+	RecordAssets { inputs: inputs.to_vec(), outputs: outputs.to_vec() }
 }
 
 #[test]
@@ -68,6 +68,10 @@ fn every_output_is_fresh() {
 	register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])]).unwrap();
 	let twice = register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[2..3], &assets[1..2])]);
 	assert_eq!(twice, Err(RegisterError::OutputNotFresh(assets[1])));
+	let within_one_request =
+		vec![spend(&assets[2..3], &assets[..1]), spend(&[], &assets[..1])];
+	let repeated = register_rows(&engine, &op(2), Admission::Ordinary, within_one_request);
+	assert_eq!(repeated, Err(RegisterError::OutputNotFresh(assets[0])));
 	let peer = Asset::PeerCoin([1; 32]);
 	let peer_output = register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[2..3], &[peer])]);
 	assert_eq!(peer_output, Err(RegisterError::OutputNotFresh(peer)));
@@ -82,7 +86,12 @@ fn a_disclosed_input_is_taken_only_by_an_import_or_a_reclaim() {
 	block_on(db.write(move |tx| mark_disclosed(tx, &[marked]))).unwrap().unwrap();
 	let ordinary = register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&[marked], &assets[1..2])]);
 	assert_eq!(ordinary, Err(RegisterError::Disclosed(marked)));
-	assert!(register_rows(&engine, &op(1), Admission::Reclaim, vec![spend(&[marked], &assets[2..3])]).is_ok());
+	let reclaim = register_rows(&engine, &op(1), Admission::Reclaim, vec![spend(&[marked], &assets[2..3])]);
+	let reclaim = reclaim.expect("a reclaim takes back a coin that was handed out")[0];
+
+	set_status(&db, reclaim, "FAILURE", Some("REJECTED"));
+	let import = register_rows(&engine, &op(2), Admission::Import, vec![spend(&[marked], &assets[3..])]);
+	assert!(import.is_ok(), "an import claims it as the payee would: {import:?}");
 }
 
 #[test]

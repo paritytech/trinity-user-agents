@@ -9,7 +9,6 @@ import io.parity.truapi.ChatHostBridge
 import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.GameHostBridge
 import io.parity.truapi.HostBridge
-import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LightClient
 import io.parity.truapi.LocalhostBridgeBootstrap
@@ -43,6 +42,7 @@ import timber.log.Timber
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExtensionVersionMap
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostNavigateToException
@@ -135,7 +135,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override val storage: HostStorage =
             EncryptedHostStorage(encryptedPreferences, callingProductId)
 
-        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage(encryptedPreferences)
+        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage.forRuntime(encryptedPreferences)
 
         override fun onCoreLog(marker: String, detail: String) {
             logCoreLine(marker, detail)

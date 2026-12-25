@@ -9,24 +9,26 @@ use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 use zeroize::Zeroizing;
 
 use crate::{
-	coinage::{CoinSecret, operation::OpKey, queries::conversion_error},
+	coinage::{CoinSecret, PeerCoin, operation::OpKey, queries::conversion_error},
 	store::DbError,
 };
 
 /// Stores the secrets of the peer coins that `claim` takes, by account.
-pub fn keep_secrets(
+pub fn store_peer_secrets(
 	tx: &Transaction<'_>,
 	claim: &OpKey,
-	secrets: &[([u8; 32], CoinSecret)],
+	coins: &[PeerCoin],
 ) -> Result<(), DbError> {
-	for (account, secret) in secrets {
+	for coin in coins {
 		tx.execute(
-			"INSERT OR REPLACE INTO coinage_peer_secret (account, operation, secret)
-			 VALUES (:account, :operation, :secret)",
+			r#"
+				INSERT OR REPLACE INTO coinage_peer_secret (account, operation, secret)
+				VALUES (:account, :operation, :secret)
+			"#,
 			named_params! {
-				":account": account.as_slice(),
+				":account": coin.account().as_slice(),
 				":operation": claim.encode(),
-				":secret": secret.as_bytes().as_slice(),
+				":secret": coin.secret().as_bytes().as_slice(),
 			},
 		)?;
 	}
@@ -34,15 +36,19 @@ pub fn keep_secrets(
 }
 
 /// The secret stored for `claim` of the peer coin at `account`.
-pub fn secret(
+pub fn read_peer_secret(
 	conn: &Connection,
 	claim: &OpKey,
 	account: &[u8; 32],
 ) -> Result<Option<CoinSecret>, DbError> {
 	let secret = conn
 		.query_row(
-			"SELECT secret FROM coinage_peer_secret
-			 WHERE account = :account AND operation = :operation",
+			r#"
+				SELECT secret
+				FROM coinage_peer_secret
+				WHERE account = :account
+					AND operation = :operation
+			"#,
 			named_params! { ":account": account.as_slice(), ":operation": claim.encode() },
 			coin_secret,
 		)
@@ -52,10 +58,17 @@ pub fn secret(
 
 /// Deletes the secrets of the claims in `ended`, each given with the account of
 /// the coin it claimed.
-pub fn forget_secrets(tx: &Transaction<'_>, ended: &[(OpKey, [u8; 32])]) -> Result<(), DbError> {
+pub fn delete_peer_secrets(
+	tx: &Transaction<'_>,
+	ended: &[(OpKey, [u8; 32])],
+) -> Result<(), DbError> {
 	for (claim, account) in ended {
 		tx.execute(
-			"DELETE FROM coinage_peer_secret WHERE account = :account AND operation = :operation",
+			r#"
+				DELETE FROM coinage_peer_secret
+				WHERE account = :account
+					AND operation = :operation
+			"#,
 			named_params! { ":account": account.as_slice(), ":operation": claim.encode() },
 		)?;
 	}

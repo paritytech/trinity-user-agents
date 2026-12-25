@@ -13,7 +13,8 @@ use rusqlite_migration::M;
 /// imported, earlier installations, and the layer's settings.
 pub fn create_coinage_ledger() -> M<'static> {
 	M::up(
-		"CREATE TABLE installation (
+		r#"
+		CREATE TABLE installation (
 			slot INTEGER PRIMARY KEY CHECK (slot = 0),
 			id BLOB NOT NULL CHECK (length(id) = 32)
 		) STRICT;
@@ -58,6 +59,7 @@ pub fn create_coinage_ledger() -> M<'static> {
 		CREATE TABLE coinage_setting (
 			name TEXT PRIMARY KEY,
 			value BLOB NOT NULL
-		) STRICT;",
+		) STRICT;
+		"#,
 	)
 }

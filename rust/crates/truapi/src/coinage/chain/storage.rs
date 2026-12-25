@@ -5,9 +5,9 @@ mod emptying;
 use std::sync::Arc;
 
 use subxt::{
-	dynamic::At,
 	ext::{
 		frame_decode::storage::{IntoDecodableValues, IntoEncodableValues},
+		scale_decode::DecodeAsType,
 		scale_value::Value,
 	},
 	storage::dynamic,
@@ -17,7 +17,9 @@ use subxt::{
 use super::{
 	AliasState, ChainCoin, CoinageChain, Emptying, FREE_TOKEN_INFO, FreeTokenLimits, PALLET,
 	recycler_collection,
-	stored_values::{ALIAS_STATES, StoredCoin, count_or_zero, decode_alias_state, number_in_field},
+	stored_values::{
+		StoredAccount, StoredAliasState, StoredAssetAccount, StoredCoin, StoredInstance, StoredLock,
+	},
 };
 use crate::{
 	chain::{BlockBackend, ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage},
@@ -53,33 +55,33 @@ impl CoinageStorage {
 		Self { storage, rings, heads, blocks, genesis, instance }
 	}
 
-	/// The values of `pallet::entry` at `at` for each of `keys`, decoded as
-	/// dynamic values.
-	async fn read_values<K>(
+	/// The values of `pallet::entry` at `at` for each of `keys`.
+	async fn read_values<K, V>(
 		&self,
 		at: H256,
 		pallet: &'static str,
 		entry: &'static str,
 		keys: &[K],
-	) -> Result<Vec<Option<Value>>, StorageWatchError>
+	) -> Result<Vec<Option<V>>, StorageWatchError>
 	where
 		K: IntoEncodableValues + IntoDecodableValues + Clone,
+		V: DecodeAsType,
 	{
-		let address = dynamic::<K, Value>(pallet, entry);
+		let address = dynamic::<K, V>(pallet, entry);
 		self.storage.read_entries_at(self.genesis, at, &address, keys).await
 	}
 
-	/// The value of `pallet::entry` at `at` for `key`, decoded as a dynamic
-	/// value.
-	async fn read_value<K>(
+	/// The value of `pallet::entry` at `at` for `key`.
+	async fn read_value<K, V>(
 		&self,
 		at: H256,
 		pallet: &'static str,
 		entry: &'static str,
 		key: K,
-	) -> Result<Option<Value>, StorageWatchError>
+	) -> Result<Option<V>, StorageWatchError>
 	where
 		K: IntoEncodableValues + IntoDecodableValues + Clone,
+		V: DecodeAsType,
 	{
 		let values = self.read_values(at, pallet, entry, &[key]).await?;
 		Ok(values.into_iter().flatten().next())
@@ -88,8 +90,10 @@ impl CoinageStorage {
 	/// The identifier of the instance's external asset, as the chain gives it;
 	/// none when the chain has no such instance.
 	async fn external_asset(&self, at: H256) -> Result<Option<Value>, StorageWatchError> {
-		let instance = self.read_value(at, PALLET, "Instances", (self.instance,)).await?;
-		Ok(instance.and_then(|record| record.at("asset_id").cloned()))
+		let key = (self.instance,);
+		let instance: Option<StoredInstance> =
+			self.read_value(at, PALLET, "Instances", key).await?;
+		Ok(instance.map(|record| record.asset_id))
 	}
 }
 
@@ -106,13 +110,12 @@ impl CoinageChain for CoinageStorage {
 	) -> Result<Vec<Option<ChainCoin>>, StorageWatchError> {
 		let owners: Vec<(AccountId32,)> =
 			accounts.iter().map(|account| (AccountId32(*account),)).collect();
-		let address = dynamic::<(AccountId32,), StoredCoin>(PALLET, "CoinsByOwner");
-		let coins = self.storage.read_entries_at(self.genesis, at, &address, &owners).await?;
-		let locks = self.read_values(at, PALLET, "LockedCoins", &owners).await?;
+		let coins: Vec<Option<StoredCoin>> =
+			self.read_values(at, PALLET, "CoinsByOwner", &owners).await?;
+		let locks: Vec<Option<StoredLock>> =
+			self.read_values(at, PALLET, "LockedCoins", &owners).await?;
 		let coins_and_locks = coins.into_iter().zip(locks);
-		Ok(coins_and_locks
-			.map(|(coin, lock)| Some(coin?.with_lock(lock.as_ref())))
-			.collect())
+		Ok(coins_and_locks.map(|(coin, lock)| Some(coin?.with_lock(lock))).collect())
 	}
 
 	async fn members_at(
@@ -121,8 +124,7 @@ impl CoinageChain for CoinageStorage {
 		members: &[[u8; 32]],
 	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError> {
 		let keys: Vec<([u8; 32],)> = members.iter().map(|member| (*member,)).collect();
-		let address = dynamic::<([u8; 32],), (u32, i8)>(PALLET, "RecyclersCoinToRecycler");
-		self.storage.read_entries_at(self.genesis, at, &address, &keys).await
+		self.read_values(at, PALLET, "RecyclersCoinToRecycler", &keys).await
 	}
 
 	async fn places_at(
@@ -145,11 +147,9 @@ impl CoinageChain for CoinageStorage {
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError> {
 		let keys: Vec<(u32, i8, u32, [u8; 32])> =
 			aliases.iter().map(|alias| (self.instance, exponent, ring, *alias)).collect();
-		let states = self.read_values(at, PALLET, ALIAS_STATES, &keys).await?;
-		states
-			.iter()
-			.map(|state| state.as_ref().map(decode_alias_state).transpose())
-			.collect()
+		let states: Vec<Option<StoredAliasState>> =
+			self.read_values(at, PALLET, "RecyclerAliasStates", &keys).await?;
+		Ok(states.into_iter().map(|state| state.map(AliasState::from)).collect())
 	}
 
 	async fn unloaded_at(
@@ -159,8 +159,10 @@ impl CoinageChain for CoinageStorage {
 		ring: u32,
 	) -> Result<Option<u32>, StorageWatchError> {
 		let key = ((self.instance, exponent, ring),);
-		match self.read_value(at, PALLET, UNLOADED_COUNTS, key).await {
-			Ok(count) => Ok(Some(count_or_zero(count.as_ref()))),
+		let count: Result<Option<u32>, StorageWatchError> =
+			self.read_value(at, PALLET, UNLOADED_COUNTS, key).await;
+		match count {
+			Ok(count) => Ok(Some(count.unwrap_or(0))),
 			Err(StorageWatchError::Incompatible { .. }) => Ok(None),
 			Err(error) => Err(error),
 		}
@@ -181,21 +183,23 @@ impl CoinageChain for CoinageStorage {
 		at: H256,
 		tokens: &[(u32, [u8; 32])],
 	) -> Result<Vec<bool>, StorageWatchError> {
-		let consumed = self.read_values(at, PALLET, "ConsumedFreeUnloadTokens", tokens).await?;
+		let consumed: Vec<Option<Value>> =
+			self.read_values(at, PALLET, "ConsumedFreeUnloadTokens", tokens).await?;
 		Ok(consumed.into_iter().map(|entry| entry.is_some()).collect())
 	}
 
 	async fn nonce_at(&self, at: H256, account: [u8; 32]) -> Result<u32, StorageWatchError> {
-		let info = self.read_value(at, "System", "Account", (AccountId32(account),)).await?;
-		let nonce = info.and_then(|info| number_in_field(&info, "nonce"));
-		Ok(nonce.unwrap_or(0) as u32)
+		let key = (AccountId32(account),);
+		let stored: Option<StoredAccount> = self.read_value(at, "System", "Account", key).await?;
+		Ok(stored.map_or(0, |account| account.nonce))
 	}
 
 	async fn funds_at(&self, at: H256, account: [u8; 32]) -> Result<u128, StorageWatchError> {
 		let Some(asset) = self.external_asset(at).await? else { return Ok(0) };
-		let held = self.read_value(at, "Assets", "Account", (asset, AccountId32(account))).await?;
-		let balance = held.and_then(|held| number_in_field(&held, "balance"));
-		Ok(balance.unwrap_or(0))
+		let key = (asset, AccountId32(account));
+		let held: Option<StoredAssetAccount> =
+			self.read_value(at, "Assets", "Account", key).await?;
+		Ok(held.map_or(0, |held| held.balance))
 	}
 
 	async fn free_token_limits_at(

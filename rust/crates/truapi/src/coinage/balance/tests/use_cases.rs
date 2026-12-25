@@ -9,13 +9,13 @@ use super::*;
 fn change_keeps_the_quality_of_its_coin() {
 	let db = wallet();
 	let half_unloaded = EntryOnChain { unloaded: Some(5), ..place_in_ring(0) };
-	let voucher = Read::Entry(EntryRead::Unloaded(half_unloaded));
+	let voucher = ReadOutcome::Entry(EntryRead::Unloaded(half_unloaded));
 	let voucher = holding(&db, PurseId::MAIN, AssetKind::Entry, 5, voucher);
-	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Coin, 5, Read::Coin(CoinRead::Absent));
+	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Coin, 5, ReadOutcome::Coin(CoinRead::Absent));
 	let change = holding(&db, PurseId::MAIN, AssetKind::Coin, 4, coin(4, 1, None));
-	let unload = Rows { inputs: vec![voucher], outputs: vec![unloaded] };
+	let unload = RecordAssets { inputs: vec![voucher], outputs: vec![unloaded] };
 	register_with_status(&db, 1, unload, "FINALIZED_SUCCESS", None);
-	let split = Rows { inputs: vec![unloaded], outputs: vec![change] };
+	let split = RecordAssets { inputs: vec![unloaded], outputs: vec![change] };
 	register_with_status(&db, 2, split, "FINALIZED_SUCCESS", None);
 
 	let params = chain_params();

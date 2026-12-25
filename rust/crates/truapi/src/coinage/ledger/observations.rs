@@ -1,5 +1,5 @@
 //! What the chain last showed for each asset and each unload token, and how a
-//! new read changes it (B2 `observe`).
+//! new read changes it (B2 `record_observations`).
 
 use std::collections::HashMap;
 
@@ -15,11 +15,12 @@ use crate::{
 		Exponent,
 		queries::{decode, decode_optional, rows},
 	},
+	platform::StackRun,
 	runtime::personhood::PersonhoodCollection,
 	store::DbError,
 };
 
-/// The setting that holds the number of the highest finalized block seen.
+/// The setting that holds the [`FinalizedBlock`] with the highest number seen.
 const HIGHEST_FINALIZED: &str = "highest_finalized";
 
 /// One unload-token identity: a slot of the allowance that a personhood
@@ -56,13 +57,15 @@ pub struct BlockRef {
 
 /// What F1 read, all at one block.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Facts {
+pub struct BlockReads {
 	/// The best block every read was made at.
 	pub at: BlockRef,
 	/// The number of the finalized block at the time of the reads.
 	pub finalized: u32,
+	/// The run of the stack's chains that both blocks belong to.
+	pub run: StackRun,
 	/// The reads.
-	pub reads: Vec<(Subject, Read)>,
+	pub reads: Vec<(Subject, ReadOutcome)>,
 }
 
 /// What a read is about.
@@ -78,7 +81,7 @@ pub enum Subject {
 
 /// The outcome of one read.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum Read {
+pub enum ReadOutcome {
 	/// The read did not return (invariant 6).
 	Failed,
 	/// A coin's account.
@@ -94,7 +97,7 @@ pub enum Read {
 	UnloadAllowance(UnloadAllowance),
 }
 
-impl Read {
+impl ReadOutcome {
 	/// Whether the chain shows the asset itself: a coin of this layer's
 	/// instance, or an entry's key wherever it stands.
 	fn shows_asset(&self) -> bool {
@@ -174,11 +177,20 @@ pub struct EntryOnChain {
 	pub unloaded: Option<u32>,
 }
 
+/// A ring at one revision of its root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RingRevision {
+	/// The ring's index.
+	pub ring: u32,
+	/// The revision.
+	pub revision: u32,
+}
+
 impl EntryOnChain {
 	/// The ring and its revision. Entries of one denomination that share both
 	/// can be unloaded together, because their proofs verify against one root.
-	pub fn ring_revision(&self) -> (u32, u32) {
-		(self.ring, self.revision)
+	pub fn ring_revision(&self) -> RingRevision {
+		RingRevision { ring: self.ring, revision: self.revision }
 	}
 
 	/// Whether the ring's root includes the entry's key: the included count
@@ -207,7 +219,7 @@ pub struct Observation {
 	/// Whether, and when, the chain reported.
 	pub observed: Observed,
 	/// The last value the chain reported; never a failed read.
-	pub value: Option<Read>,
+	pub value: Option<ReadOutcome>,
 	/// For an entry, when its key was first seen included in its ring's
 	/// root, in Unix seconds.
 	pub included_at: Option<u64>,
@@ -235,13 +247,13 @@ impl Observation {
 	/// Whether the last value read shows the asset itself: a coin of this
 	/// layer's instance, or an entry's key wherever it stands.
 	pub fn shows_asset(&self) -> bool {
-		self.value.as_ref().is_some_and(Read::shows_asset)
+		self.value.as_ref().is_some_and(ReadOutcome::shows_asset)
 	}
 
 	/// The coin that the last value read shows.
 	pub fn coin_on_chain(&self) -> Option<&CoinOnChain> {
 		match self.value.as_ref()? {
-			Read::Coin(CoinRead::Present(coin)) => Some(coin),
+			ReadOutcome::Coin(CoinRead::Present(coin)) => Some(coin),
 			_ => None,
 		}
 	}
@@ -250,7 +262,7 @@ impl Observation {
 	/// unloaded or not.
 	pub fn entry_in_ring(&self) -> Option<&EntryOnChain> {
 		match self.value.as_ref()? {
-			Read::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => Some(entry),
+			ReadOutcome::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => Some(entry),
 			_ => None,
 		}
 	}
@@ -258,12 +270,12 @@ impl Observation {
 	/// Whether the last value read shows an entry whose alias the chain marks
 	/// as unloaded.
 	pub fn shows_unloaded_entry(&self) -> bool {
-		matches!(self.value, Some(Read::Entry(EntryRead::Unloaded(_))))
+		matches!(self.value, Some(ReadOutcome::Entry(EntryRead::Unloaded(_))))
 	}
 
 	/// This observation after `read` was made at `block`.
-	fn with_read(self, read: &Read, block: BlockRef, now: u64, page_size: u32) -> Self {
-		if *read == Read::Failed {
+	fn with_read(self, read: &ReadOutcome, block: BlockRef, now: u64, page_size: u32) -> Self {
+		if *read == ReadOutcome::Failed {
 			return self.with_failed_read();
 		}
 		Self {
@@ -286,41 +298,64 @@ impl Observation {
 	}
 }
 
-/// Stores what F1 read at `facts.at`, a best block.
+/// A finalized block's number, and the run of the stack's chains it belongs to.
+#[derive(Encode, Decode)]
+struct FinalizedBlock {
+	run: StackRun,
+	number: u32,
+}
+
+/// Stores what F1 read at `reads.at`, a best block.
 ///
 /// The last value read replaces the stored one, also when its block is lower,
 /// because a reorganisation can lead to a shorter chain. A read that failed
 /// leaves the stored value and marks the subject *read failed since* its
 /// block. All reads count as failed when their block is below the highest
-/// finalized block seen so far: no reorganisation goes below that one, so the
+/// finalized block seen so far. No reorganisation goes below that one, so the
 /// node that answered is behind (invariant 6).
-pub fn observe(
+pub fn record_observations(
 	tx: &Transaction<'_>,
-	facts: &Facts,
+	reads: &BlockReads,
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
-	let highest_finalized = read_setting(tx, HIGHEST_FINALIZED)?
-		.map_or(facts.finalized, |stored: u32| stored.max(facts.finalized));
-	write_setting(tx, HIGHEST_FINALIZED, &highest_finalized)?;
-	let is_node_behind = facts.at.number < highest_finalized;
-	for (subject, read) in &facts.reads {
+	let highest_finalized = raise_highest_finalized(tx, &reads.run, reads.finalized)?;
+	let is_node_behind = reads.at.number < highest_finalized;
+	for (subject, read) in &reads.reads {
 		let stored = read_observation(tx, subject)?;
 		let observation = if is_node_behind {
 			stored.with_failed_read()
 		} else {
-			stored.with_read(read, facts.at, now, page_size)
+			stored.with_read(read, reads.at, now, page_size)
 		};
 		write_observation(tx, subject, &observation)?;
 	}
 	Ok(())
 }
 
+/// Stores `finalized` as the highest finalized block of `run` unless a higher
+/// one is stored, and returns the highest one.
+///
+/// A block of another run does not count. After a wipe a chain starts again at
+/// block zero, and its reads would count as failed until it passes the old
+/// height.
+fn raise_highest_finalized(
+	tx: &Transaction<'_>,
+	run: &StackRun,
+	finalized: u32,
+) -> Result<u32, DbError> {
+	let stored: Option<FinalizedBlock> = read_setting(tx, HIGHEST_FINALIZED)?;
+	let earlier = stored.filter(|stored| stored.run == *run).map_or(0, |stored| stored.number);
+	let highest = FinalizedBlock { run: run.clone(), number: earlier.max(finalized) };
+	write_setting(tx, HIGHEST_FINALIZED, &highest)?;
+	Ok(highest.number)
+}
+
 /// Stores `read`, made at `block`, as the first observation of `asset`.
 pub fn record_first_read(
 	tx: &Transaction<'_>,
 	asset: Asset,
-	read: &Read,
+	read: &ReadOutcome,
 	block: BlockRef,
 	now: u64,
 	page_size: u32,
@@ -331,19 +366,23 @@ pub fn record_first_read(
 
 /// Every stored observation.
 pub fn all_observations(conn: &Connection) -> Result<HashMap<Subject, Observation>, DbError> {
-	let stored = rows(
-		conn,
-		"SELECT subject, observed, value, included_at, first_seen FROM coinage_observation",
-		|row| Ok((decode::<Subject>(row, 0)?, observation_columns(row, 1)?)),
-	)?;
+	let query = r#"
+		SELECT subject, observed, value, included_at, first_seen
+		FROM coinage_observation
+	"#;
+	let stored =
+		rows(conn, query, |row| Ok((decode::<Subject>(row, 0)?, observation_columns(row, 1)?)))?;
 	Ok(stored.into_iter().collect())
 }
 
 fn read_observation(conn: &Connection, subject: &Subject) -> Result<Observation, DbError> {
 	let stored = conn
 		.query_row(
-			"SELECT observed, value, included_at, first_seen
-			 FROM coinage_observation WHERE subject = :subject",
+			r#"
+				SELECT observed, value, included_at, first_seen
+				FROM coinage_observation
+				WHERE subject = :subject
+			"#,
 			named_params! { ":subject": subject.encode() },
 			|row| observation_columns(row, 0),
 		)
@@ -358,11 +397,15 @@ fn write_observation(
 	observation: &Observation,
 ) -> Result<(), DbError> {
 	tx.execute(
-		"INSERT INTO coinage_observation (subject, observed, value, included_at, first_seen)
-		 VALUES (:subject, :observed, :value, :included_at, :first_seen)
-		 ON CONFLICT (subject) DO UPDATE SET
-		 observed = excluded.observed, value = excluded.value,
-		 included_at = excluded.included_at, first_seen = excluded.first_seen",
+		r#"
+			INSERT INTO coinage_observation (subject, observed, value, included_at, first_seen)
+			VALUES (:subject, :observed, :value, :included_at, :first_seen)
+			ON CONFLICT (subject) DO UPDATE
+			SET observed = excluded.observed,
+				value = excluded.value,
+				included_at = excluded.included_at,
+				first_seen = excluded.first_seen
+		"#,
 		named_params! {
 			":subject": subject.encode(),
 			":observed": observation.observed.encode(),
