@@ -25,7 +25,7 @@ pub struct UndecodableBackup;
 /// invariant 2), and marks the layer as started at `now`.
 ///
 /// Does nothing on a store where the layer has started before. The mark
-/// decides that, not the installation id: the core stores the id before the
+/// decides that, not the installation id. The core stores the id before the
 /// layer starts, so the id says nothing about whether the backup was restored.
 pub fn initialize_on_first_start(
 	tx: &Transaction<'_>,
