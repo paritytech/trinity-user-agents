@@ -8,9 +8,8 @@ extension AppSharedInitializer {
     static let shared = AppSharedInitializer(
         dependencies: AppSharedInitializerDependencies(
             migrator: makeLaunchMigrator(),
-            chainRegistryClosure: { ChainRegistryFacade.sharedRegistry },
-            remoteConfigManager: FirebaseFacade.shared,
-            chainRegistryConfigurator: FirebaseFacade.shared
+            startChainSync: { ChainRegistryFacade.chainSync.observeConfig(FirebaseFacade.shared.$hasAppliedConfig) },
+            remoteConfigManager: FirebaseFacade.shared
         ),
         logger: Logger.shared
     )

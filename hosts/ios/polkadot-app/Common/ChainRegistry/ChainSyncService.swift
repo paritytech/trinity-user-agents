@@ -4,6 +4,8 @@ import SubstrateSdk
 import CommonService
 import ChainRegistry
 import EventCenter
+import Combine
+import TrUAPIHost
 
 final class ChainSyncService: BaseSyncService {
     struct SyncModel {
@@ -13,7 +15,13 @@ final class ChainSyncService: BaseSyncService {
 
     // MARK: Properties
 
-    private unowned let remoteConfigManager: RemoteConfigManaging
+    private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
+    private var readiness: AnyCancellable?
+    private var subscription: NativeSubscription?
+    private var observationTask: Task<Void, Never>?
+    private var configApplied = true
+    private var lastChains: String?
+    private let pendingWrites = DispatchGroup()
     private let chainConverter: ChainModelConversionProtocol
     private let repository: AnyDataProviderRepository<ChainModel>
     private let eventCenter: EventCenterProtocol
@@ -22,7 +30,7 @@ final class ChainSyncService: BaseSyncService {
     // MARK: Initial methods
 
     init(
-        remoteConfigManager: RemoteConfigManaging,
+        coreRemoteConfig: CoreRemoteConfigStoreProtocol,
         chainConverter: ChainModelConversionProtocol,
         repository: AnyDataProviderRepository<ChainModel>,
         eventCenter: EventCenterProtocol,
@@ -30,7 +38,7 @@ final class ChainSyncService: BaseSyncService {
         retryStrategy: ReconnectionStrategyProtocol = ExponentialReconnection(),
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.remoteConfigManager = remoteConfigManager
+        self.coreRemoteConfig = coreRemoteConfig
         self.chainConverter = chainConverter
         self.repository = repository
         self.eventCenter = eventCenter
@@ -39,51 +47,98 @@ final class ChainSyncService: BaseSyncService {
         super.init(retryStrategy: retryStrategy, logger: logger)
     }
 
+    deinit {
+        subscription?.cancel()
+        observationTask?.cancel()
+    }
+
+    func observeConfig(_ applied: some Publisher<Bool, Never>) {
+        let changes = RemoteConfigChanges()
+        do {
+            subscription = try coreRemoteConfig.observeChanges(observer: changes)
+        } catch {
+            logger.error("Chain configuration updates unavailable: \(error)")
+        }
+        readiness = applied.sink { [weak self] ready in
+            guard let self else { return }
+            mutex.withLock {
+                self.configApplied = ready
+                if !ready { self.lastChains = nil }
+            }
+            if ready { syncIfChanged() }
+        }
+        observationTask = Task { [weak self, changes] in
+            for await _ in changes.updates.stream {
+                self?.syncIfChanged()
+            }
+        }
+    }
+
+    func waitForPendingWrites() async {
+        await withCheckedContinuation { continuation in
+            pendingWrites.notify(queue: .global()) { continuation.resume() }
+        }
+    }
+
     override func performSyncUp() {
+        guard configApplied else {
+            completeImmediate(nil)
+            return
+        }
+
+        let chains = coreRemoteConfig.text(.chainsV2)
+        guard lastChains != chains || retryAttempt > 0 else {
+            completeImmediate(nil)
+            return
+        }
+        lastChains = chains
         logger.debug("[ChainSync] Did start chains sync")
 
         let localChainsOperation = repository.fetchAllOperation(with: .init())
-        let remoteChainsWrapper = remoteConfigManager.asyncWaitChainsForRemoteConfigValues()
-
-        let mappingOperation = createMappingOperation(
-            localChainsOperation: localChainsOperation,
-            remoteChainsWrapper: remoteChainsWrapper
-        )
-        mappingOperation.addDependency(remoteChainsWrapper.targetOperation)
+        let mappingOperation = createMappingOperation(localChainsOperation: localChainsOperation, chains: chains)
         mappingOperation.addDependency(localChainsOperation)
 
         let saveOperation = createSaveOperation(mappingOperation: mappingOperation)
         saveOperation.addDependency(mappingOperation)
 
-        let totalWrapper = remoteChainsWrapper
-            .insertingHead(operations: [localChainsOperation])
-            .insertingTail(operation: mappingOperation)
-            .insertingTail(operation: saveOperation)
+        let totalWrapper = CompoundOperationWrapper(
+            targetOperation: saveOperation,
+            dependencies: [localChainsOperation, mappingOperation]
+        )
 
+        pendingWrites.enter()
         execute(
             wrapper: totalWrapper,
             inOperationQueue: operationQueue,
             runningCallbackIn: nil
-        ) { [weak self] result in
-            switch result {
-            case .success:
-                try? self?.complete(result: .success(mappingOperation.extractNoCancellableResultData()))
-            case let .failure(error):
-                self?.complete(result: .failure(error))
+        ) { [weak self, pendingWrites] result in
+            defer { pendingWrites.leave() }
+            guard let self else { return }
+            guard mutex.withLock({ self.configApplied }) else {
+                complete(nil)
+                return
             }
+            complete(result: result.flatMap { Result { try mappingOperation.extractNoCancellableResultData() } })
         }
     }
 
     // MARK: Private methods
 
+    private func syncIfChanged() {
+        let shouldSync = mutex.withLock {
+            configApplied && !isSyncing && lastChains != coreRemoteConfig.text(.chainsV2)
+        }
+        if shouldSync { syncUpChains() }
+    }
+
     private func createMappingOperation(
         localChainsOperation: BaseOperation<[ChainModel]>,
-        remoteChainsWrapper: CompoundOperationWrapper<[RemoteChainModel]>
+        chains: String
     ) -> ClosureOperation<SyncModel> {
         ClosureOperation<SyncModel> {
             let localModels = try localChainsOperation.extractNoCancellableResultData()
             do {
-                let remoteModels = try remoteChainsWrapper.targetOperation.extractNoCancellableResultData()
+                let remoteModels = try JSONDecoder().decode([RemoteChainModel].self, from: Data(chains.utf8))
 
                 self.logger.debug("[ChainSync] remote chains found \(remoteModels.count)")
 
@@ -108,6 +163,7 @@ final class ChainSyncService: BaseSyncService {
 
                 return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove)
             } catch {
+                self.logger.error("Failed to decode chains_v2: \(error)")
                 return SyncModel(newOrUpdated: localModels, removed: [])
             }
         }
@@ -135,6 +191,8 @@ final class ChainSyncService: BaseSyncService {
             eventCenter.notify(with: event)
 
             complete(nil)
+            // BaseSyncService ignores requests during a sync. Pick up any change since the snapshot.
+            syncIfChanged()
         case let .failure(error):
             logger.error("Sync failed with error: \(error)")
 
@@ -164,8 +222,11 @@ extension ChainSyncService: ChainSyncServiceProtocol {
             mutex.unlock()
         }
 
-        let operation = repository.saveOperation({ [chain] }, { [] })
+        guard configApplied else { return }
 
+        let operation = repository.saveOperation({ [chain] }, { [] })
+        pendingWrites.enter()
+        operation.completionBlock = { [pendingWrites] in pendingWrites.leave() }
         operationQueue.addOperation(operation)
     }
 }

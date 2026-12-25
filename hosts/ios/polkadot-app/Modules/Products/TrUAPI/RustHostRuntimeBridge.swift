@@ -15,7 +15,7 @@ import SubstrateSdk
 /// dispatcher thread and return promptly.
 final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     let storage: HostStorageBackend
-    let coreStorage: HostCoreStorageBackend
+    let coreStorage: HostCoreStorage
 
     private let chainRegistry: ChainRegistryProtocol
     private let chainConnections: TrUAPIChainConnecting

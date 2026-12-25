@@ -25,53 +25,50 @@ fn params_with_cutoff(maximum_age: u16) -> ChainParams {
 #[test]
 fn the_presets_pass_the_check() {
 	for preset in [PrivacyPreset::Fastest, PrivacyPreset::Balanced, PrivacyPreset::MostPrivate] {
-		assert_eq!(check(&bundled_policy(preset)), Ok(()));
+		assert_eq!(bundled_policy(preset).check(), Ok(()));
 	}
 }
 
 #[test]
 fn the_check_refuses_a_policy_no_component_could_apply() {
 	let none = PrivacyPolicy { ready_when: Vec::new(), ..bundled_policy(PrivacyPreset::Balanced) };
-	assert_eq!(check(&none), Err(PolicyError::NoReadyRule));
+	assert_eq!(none.check(), Err(PolicyError::NoReadyRule));
 	let share =
 		PrivacyPolicy { max_unavailable_share: 101, ..bundled_policy(PrivacyPreset::Balanced) };
-	assert_eq!(check(&share), Err(PolicyError::PercentAbove100));
+	assert_eq!(share.check(), Err(PolicyError::PercentAbove100(101)));
 	let ring = PrivacyPolicy {
-		ready_when: vec![ReadyRule::RingFill(101)],
+		ready_when: vec![ReadyRule::RingFill(102)],
 		..bundled_policy(PrivacyPreset::Balanced)
 	};
-	assert_eq!(check(&ring), Err(PolicyError::PercentAbove100));
+	assert_eq!(ring.check(), Err(PolicyError::PercentAbove100(102)));
 	let divisor = PrivacyPolicy {
 		recycle_at: RecycleAge::CutoffDividedBy(0),
 		..bundled_policy(PrivacyPreset::Balanced)
 	};
-	assert_eq!(check(&divisor), Err(PolicyError::ZeroDivisor));
+	assert_eq!(divisor.check(), Err(PolicyError::ZeroDivisor));
 }
 
 #[test]
-fn the_effective_recycle_age_never_passes_the_age_cutoff() {
+fn the_recycle_age_never_passes_the_age_cutoff() {
 	let params = chain_params();
 	assert_eq!(params.age_cutoff(), 14);
-	let at = |policy: PrivacyPolicy| effective(&policy, &params).recycle_at;
-	assert_eq!(at(PrivacyPolicy::fastest()), RecycleAge::Age(14));
-	assert_eq!(at(bundled_policy(PrivacyPreset::Balanced)), RecycleAge::Age(4));
-	assert_eq!(at(bundled_policy(PrivacyPreset::MostPrivate)), RecycleAge::Age(1));
+	let age = |policy: PrivacyPolicy| policy.recycle_age(&params);
+	assert_eq!(age(PrivacyPolicy::fastest()), 14);
+	assert_eq!(age(bundled_policy(PrivacyPreset::Balanced)), 4);
+	assert_eq!(age(bundled_policy(PrivacyPreset::MostPrivate)), 1);
 	let late = PrivacyPolicy {
 		recycle_at: RecycleAge::Age(40),
 		..bundled_policy(PrivacyPreset::Balanced)
 	};
-	assert_eq!(at(late), RecycleAge::Age(14));
+	assert_eq!(age(late), 14);
 }
 
 #[test]
 fn a_lower_cutoff_takes_effect_without_a_stored_change() {
 	let params = params_with_cutoff(4);
 	assert_eq!(params.age_cutoff(), 2);
-	assert_eq!(effective(&PrivacyPolicy::fastest(), &params).recycle_at, RecycleAge::Age(2));
-	assert_eq!(
-		effective(&bundled_policy(PrivacyPreset::Balanced), &params).recycle_at,
-		RecycleAge::Age(1)
-	);
+	assert_eq!(PrivacyPolicy::fastest().recycle_age(&params), 2);
+	assert_eq!(bundled_policy(PrivacyPreset::Balanced).recycle_age(&params), 1);
 }
 
 /// The first moment one of the rules of `preset` makes an entry ready, in a ring
@@ -156,6 +153,6 @@ fn a_preset_takes_its_own_readiness_values() {
 #[test]
 fn each_initiator_reads_its_own_setting() {
 	let policy = PrivacyPolicy::fastest();
-	assert_eq!(policy.held_back_for(Initiator::User), HeldBackSpend::AfterConfirmation);
-	assert_eq!(policy.held_back_for(Initiator::Product), HeldBackSpend::Always);
+	assert_eq!(policy.held_back_spend(Initiator::User), HeldBackSpend::AfterConfirmation);
+	assert_eq!(policy.held_back_spend(Initiator::Product), HeldBackSpend::Always);
 }

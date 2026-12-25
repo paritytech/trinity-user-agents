@@ -3,7 +3,7 @@
 //!
 //! Components read only the values, never a preset's name, and each applies
 //! its own logic to them (invariant 1). The age cutoff bounds the policy
-//! through [`effective`]; the token reserve bounds it in D1.
+//! through [`PrivacyPolicy::recycle_age`]; the token reserve bounds it in D1.
 
 use core::time::Duration;
 
@@ -32,8 +32,9 @@ impl PrivacyPreset {
 	}
 }
 
-/// When an entry is ready under one setting: at a ring fill, or after a time
-/// that is shorter the more members of the ring are not unloaded yet.
+/// When an entry is ready under one setting. It is ready at a ring fill, or
+/// after a time that is shorter the more members of the ring are not unloaded
+/// yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadinessThresholds {
 	/// See [`ReadyRule::RingFill`].
@@ -79,7 +80,8 @@ impl Default for PrivacyThresholds {
 pub struct PrivacyPolicy {
 	/// When an entry counts as ready: when any of these rules holds.
 	pub ready_when: Vec<ReadyRule>,
-	/// The coin age from which the recycling sweep takes a coin.
+	/// The coin age from which the recycling sweep takes a coin, before the age
+	/// cutoff bounds it.
 	pub recycle_at: RecycleAge,
 	/// How much of a purse's total, in percent, may be unavailable when the
 	/// recycling sweep admits another coin.
@@ -141,7 +143,7 @@ impl ReadyRule {
 	/// becomes ready by this rule.
 	///
 	/// Zero when the ring alone makes it ready. `None` when it does not become
-	/// ready by waiting: the ring is not full enough, or the number of
+	/// ready by waiting, because the ring is not full enough, or the number of
 	/// unclaimed members is zero or not known.
 	pub fn waiting_time(&self, ring: &RingOccupancy) -> Option<Duration> {
 		match *self {
@@ -186,12 +188,47 @@ pub enum Initiator {
 }
 
 impl PrivacyPolicy {
-	/// The setting for spends `initiator` starts.
-	pub fn held_back_for(&self, initiator: Initiator) -> HeldBackSpend {
+	/// Whether a spend that `initiator` asked for may take held-back value.
+	pub fn held_back_spend(&self, initiator: Initiator) -> HeldBackSpend {
 		match initiator {
 			Initiator::User => self.held_back_for_user,
 			Initiator::Product => self.held_back_for_products,
 		}
+	}
+
+	/// The coin age from which the recycling sweep takes a coin. It is no later
+	/// than the age cutoff, so no policy postpones recycling past it.
+	pub fn recycle_age(&self, params: &ChainParams) -> u32 {
+		let cutoff = u32::from(params.age_cutoff());
+		let age = match self.recycle_at {
+			RecycleAge::Age(age) => age,
+			RecycleAge::CutoffDividedBy(divisor) => (cutoff / divisor.max(1)).max(1),
+		};
+		age.min(cutoff)
+	}
+
+	/// Refuses a policy no component could apply.
+	pub fn check(&self) -> Result<(), PolicyError> {
+		if self.ready_when.is_empty() {
+			return Err(PolicyError::NoReadyRule);
+		}
+		if let Some(percent) = self.percentages().find(|percent| *percent > 100) {
+			return Err(PolicyError::PercentAbove100(percent));
+		}
+		if self.recycle_at == RecycleAge::CutoffDividedBy(0) {
+			return Err(PolicyError::ZeroDivisor);
+		}
+		Ok(())
+	}
+
+	/// Every percentage in the policy: the share, and the fill of each ring
+	/// rule.
+	fn percentages(&self) -> impl Iterator<Item = u8> {
+		let ring_fills = self.ready_when.iter().filter_map(|rule| match rule {
+			ReadyRule::RingFill(percent) => Some(*percent),
+			ReadyRule::SharedTime { .. } => None,
+		});
+		core::iter::once(self.max_unavailable_share).chain(ring_fills)
 	}
 
 	/// The shipped wallet's *Fastest* setting, the initial policy of a host
@@ -240,41 +277,11 @@ pub enum PolicyError {
 	#[display("the policy has no readiness rule")]
 	NoReadyRule,
 	/// The share or a ring percentage is above 100.
-	#[display("a percentage in the policy is above 100")]
-	PercentAbove100,
+	#[display("a percentage in the policy is {_0}, above 100")]
+	PercentAbove100(#[error(not(source))] u8),
 	/// The recycle age divides the cutoff by zero.
 	#[display("the policy divides the age cutoff by zero")]
 	ZeroDivisor,
-}
-
-/// Refuses a policy no component could apply.
-pub fn check(policy: &PrivacyPolicy) -> Result<(), PolicyError> {
-	if policy.ready_when.is_empty() {
-		return Err(PolicyError::NoReadyRule);
-	}
-	let ring_percent_above = policy
-		.ready_when
-		.iter()
-		.any(|rule| matches!(rule, ReadyRule::RingFill(percent) if *percent > 100));
-	if policy.max_unavailable_share > 100 || ring_percent_above {
-		return Err(PolicyError::PercentAbove100);
-	}
-	if policy.recycle_at == RecycleAge::CutoffDividedBy(0) {
-		return Err(PolicyError::ZeroDivisor);
-	}
-	Ok(())
-}
-
-/// `policy` with its recycle age resolved to an age no later than the age
-/// cutoff, so no policy postpones recycling past it. Every component reads
-/// the policy through this.
-pub fn effective(policy: &PrivacyPolicy, params: &ChainParams) -> PrivacyPolicy {
-	let cutoff = u32::from(params.age_cutoff());
-	let age = match policy.recycle_at {
-		RecycleAge::Age(age) => age,
-		RecycleAge::CutoffDividedBy(divisor) => (cutoff / divisor.max(1)).max(1),
-	};
-	PrivacyPolicy { recycle_at: RecycleAge::Age(age.min(cutoff)), ..policy.clone() }
 }
 
 #[cfg(test)]

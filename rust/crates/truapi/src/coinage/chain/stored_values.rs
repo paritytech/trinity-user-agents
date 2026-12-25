@@ -1,20 +1,11 @@
-//! What the coinage pallet stores, decoded into the layer's types.
+//! What the pallets store, decoded into the layer's types. A stored value that
+//! lacks a field, or holds something else in it, fails the read.
 
-use subxt::{
-	dynamic::At,
-	ext::{
-		scale_decode::DecodeAsType,
-		scale_value::{Value, ValueDef},
-	},
-};
+use subxt::ext::{scale_decode::DecodeAsType, scale_value::Value};
 
-use super::{AliasState, ChainCoin, PALLET};
-use crate::chain::{StorageEntryName, StorageWatchError};
+use super::{AliasState, ChainCoin};
 
-/// The pallet's storage of each alias's lock or unload.
-pub const ALIAS_STATES: &str = "RecyclerAliasStates";
-
-/// A coin as `CoinsByOwner` stores it, without its lock.
+/// A coin as `Coinage.CoinsByOwner` stores it, without its lock.
 #[derive(DecodeAsType)]
 #[decode_as_type(crate_path = "subxt::ext::scale_decode")]
 pub struct StoredCoin {
@@ -24,57 +15,67 @@ pub struct StoredCoin {
 }
 
 impl StoredCoin {
-	/// The coin with the lock that `LockedCoins` stores for its owner.
-	pub fn with_lock(self, lock: Option<&Value>) -> ChainCoin {
-		let locked_until = lock.and_then(|lock| number_in_field(lock, "until"));
+	/// The coin with the lock that `Coinage.LockedCoins` stores for its owner.
+	pub fn with_lock(self, lock: Option<StoredLock>) -> ChainCoin {
 		ChainCoin {
 			instance: self.instance_id,
 			value: self.value,
 			age: self.age,
-			locked_until: locked_until.map(|until| until as u64),
+			locked_until: lock.map(|lock| lock.until),
 		}
 	}
 }
 
-/// The unsigned number in the named field of a composite value.
-pub fn number_in_field(value: &Value, field: &str) -> Option<u128> {
-	value.at(field).and_then(Value::as_u128)
+/// A lock after a failed dispatch, on a coin or on an alias.
+#[derive(Debug, DecodeAsType)]
+#[decode_as_type(crate_path = "subxt::ext::scale_decode")]
+pub struct StoredLock {
+	/// When it ends, in Unix seconds.
+	until: u64,
 }
 
-/// The count that a stored value holds: zero without one, and the largest
-/// `u32` for a larger one.
-pub fn count_or_zero(stored: Option<&Value>) -> u32 {
-	let count = stored.and_then(Value::as_u128).unwrap_or(0);
-	u32::try_from(count).unwrap_or(u32::MAX)
+/// An alias's state as `Coinage.RecyclerAliasStates` stores it.
+#[derive(DecodeAsType)]
+#[decode_as_type(crate_path = "subxt::ext::scale_decode")]
+pub enum StoredAliasState {
+	/// Locked by a failed dispatch.
+	Locked(StoredLock),
+	/// Consumed by a successful unload.
+	Unloaded,
 }
 
-/// The alias state that `stored` holds. Fails when the value is not one, so it
-/// is never taken for a free alias.
-pub fn decode_alias_state(stored: &Value) -> Result<AliasState, StorageWatchError> {
-	alias_state(stored).ok_or_else(|| {
-		let entry = StorageEntryName { pallet: PALLET.to_owned(), entry: ALIAS_STATES.to_owned() };
-		let reason = "a stored value is not an AliasState".to_owned();
-		StorageWatchError::Incompatible { entry, reason }
-	})
-}
-
-/// An alias's state, from the pallet's `AliasState`; none when the value is
-/// not one, such as a lock without its end.
-fn alias_state(state: &Value) -> Option<AliasState> {
-	match variant_name(state)? {
-		"Unloaded" => Some(AliasState::Unloaded),
-		"Locked" => {
-			let until = number_in_field(state.at(0)?, "until")?;
-			Some(AliasState::Locked(u64::try_from(until).ok()?))
-		},
-		_ => None,
+impl From<StoredAliasState> for AliasState {
+	fn from(stored: StoredAliasState) -> Self {
+		match stored {
+			StoredAliasState::Locked(lock) => Self::Locked(lock.until),
+			StoredAliasState::Unloaded => Self::Unloaded,
+		}
 	}
 }
 
-/// The variant name of an enum value.
-fn variant_name(value: &Value) -> Option<&str> {
-	match &value.value {
-		ValueDef::Variant(variant) => Some(variant.name.as_str()),
-		_ => None,
-	}
+/// The part of a coinage instance's record that names its external asset.
+#[derive(DecodeAsType)]
+#[decode_as_type(crate_path = "subxt::ext::scale_decode")]
+pub struct StoredInstance {
+	/// The asset's identifier, as the chain gives it.
+	pub asset_id: Value,
 }
+
+/// The part of `System.Account` that the layer reads.
+#[derive(DecodeAsType)]
+#[decode_as_type(crate_path = "subxt::ext::scale_decode")]
+pub struct StoredAccount {
+	/// The account's next nonce.
+	pub nonce: u32,
+}
+
+/// The part of `Assets.Account` that the layer reads.
+#[derive(DecodeAsType)]
+#[decode_as_type(crate_path = "subxt::ext::scale_decode")]
+pub struct StoredAssetAccount {
+	/// What the account holds, in the asset's units.
+	pub balance: u128,
+}
+
+#[cfg(test)]
+mod tests;

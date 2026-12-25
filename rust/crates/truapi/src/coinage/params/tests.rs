@@ -153,7 +153,10 @@ fn the_longest_window_must_be_an_era_period_within_the_claim_window() {
 	let config = ChainConfig { longest_window: 512, max_claim_window: 256, ..chain_config() };
 	let check =
 		refusal(validate(&metadata, Some(&record), Some(16), PEOPLE_EXTENSION_VERSION, config));
-	assert_eq!(check, "the longest validity window exceeds the maximum claim validity window");
+	assert_eq!(
+		check,
+		"the longest validity window is 512 blocks, above the maximum claim window of 256"
+	);
 }
 
 #[test]
@@ -170,7 +173,7 @@ fn the_rescue_margin_must_exceed_the_longest_wait() {
 		PEOPLE_EXTENSION_VERSION,
 		config,
 	));
-	assert!(check.starts_with("the rescue margin does not exceed"), "{check}");
+	assert!(check.starts_with(&format!("the rescue margin is {exactly:?}, not above")), "{check}");
 	let config = ChainConfig { rescue_margin: exactly + Duration::from_secs(1), ..chain_config() };
 	let accepted =
 		validate(&metadata, Some(&instance_record()), Some(16), PEOPLE_EXTENSION_VERSION, config);
@@ -187,5 +190,5 @@ fn a_reserve_share_above_100_fails_validation() {
 		PEOPLE_EXTENSION_VERSION,
 		config,
 	));
-	assert_eq!(check, "the token reserve share is above 100 percent");
+	assert_eq!(check, "the token reserve share is 101 percent, above 100");
 }

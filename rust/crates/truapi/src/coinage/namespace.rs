@@ -4,7 +4,6 @@
 //! ```text
 //! coins      //coinage //<purse> //<installation> /<item>             sr25519; the item junction is soft
 //! entries    //coinage-ring-vrf //<purse> //<installation> //<item>   bandersnatch; every junction is hard
-//! registry   //datastore                                              sr25519
 //! ```
 //!
 //! Chain codes are built from the junction values as the design defines them,
@@ -20,8 +19,13 @@ use schnorrkel::{
 use zeroize::Zeroizing;
 
 use crate::{
-	host_internal::sso_messages::RingVrfError, host_logic::keyed_hash::blake2b_256_keyed,
-	installation::InstallationId, runtime::Vrf,
+	host_internal::sso_messages::RingVrfError,
+	host_logic::{
+		keyed_hash::blake2b_256_keyed, product_account::normalize_chain_code,
+		root_entropy::RootEntropy,
+	},
+	installation::InstallationId,
+	runtime::Vrf,
 };
 
 /// One isolated balance. The main purse is [`PurseId::MAIN`]; other purses
@@ -115,20 +119,16 @@ impl Junction<'_> {
 	/// The junction's 32-byte chain code: a name or a number SCALE-encoded
 	/// and padded with zeros, an installation's own bytes.
 	fn chain_code(&self) -> [u8; 32] {
-		let encoded = match self {
-			Self::Name(name) => name.encode(),
-			Self::Number(number) => number.encode(),
-			Self::Installation(installation) => return installation.0,
-		};
-		let mut code = [0u8; 32];
-		code[..encoded.len()].copy_from_slice(&encoded);
-		code
+		match self {
+			Self::Name(name) => normalize_chain_code(name.encode()),
+			Self::Number(number) => normalize_chain_code(number.encode()),
+			Self::Installation(installation) => installation.0,
+		}
 	}
 }
 
 const COINS: &str = "coinage";
 const ENTRIES: &str = "coinage-ring-vrf";
-const DATASTORE: &str = "datastore";
 
 /// The secret and the account of the coin at `item` of `purse` under
 /// `installation`.
@@ -146,18 +146,11 @@ pub fn coin_key(
 		Junction::Number(u64::from(purse.0)),
 		Junction::Installation(installation),
 	];
-	let parent = derive_hard_path(root_keypair(entropy)?, &junctions);
+	let root = RootEntropy::new(entropy).derive_root_keypair().map_err(|_| InvalidEntropy)?;
+	let parent = derive_hard_path(root, &junctions);
 	let code = ChainCode(Junction::Number(u64::from(item)).chain_code());
 	let (coin, _) = parent.derived_key_simple(code, []);
 	Ok((CoinSecret::from(coin.secret.to_bytes()), coin.public.to_bytes()))
-}
-
-/// The key of the `//datastore` account, which pays for the installation
-/// registry's appends: its secret, in the layout of [`CoinSecret`], and its
-/// account.
-pub fn datastore_key(entropy: &[u8]) -> Result<(CoinSecret, [u8; 32]), InvalidEntropy> {
-	let keypair = derive_hard_path(root_keypair(entropy)?, &[Junction::Name(DATASTORE)]);
-	Ok((CoinSecret::from(keypair.secret.to_bytes()), keypair.public.to_bytes()))
 }
 
 /// The seed of the entry at `item` of `purse` under `installation`: the
@@ -189,12 +182,6 @@ pub fn entry_key(
 	let seed = entry_seed(entropy, purse, installation, item);
 	let member = vrf.member(seed.as_bytes())?;
 	Ok((seed, member))
-}
-
-/// The root key of the recovery phrase whose entropy is `entropy`.
-fn root_keypair(entropy: &[u8]) -> Result<Keypair, InvalidEntropy> {
-	let mini_secret = substrate_bip39::mini_secret_from_entropy(entropy, "").map_err(|_| InvalidEntropy)?;
-	Ok(mini_secret.expand_to_keypair(ExpansionMode::Ed25519))
 }
 
 /// `keypair` derived along hard junctions.
