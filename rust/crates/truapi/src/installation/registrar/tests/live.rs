@@ -96,10 +96,10 @@ async fn a_fresh_account_cannot_pay_for_its_registration() {
 	let (asset_hub, keys) = (live_asset_hub(&stack), FreshAccount::generate());
 	let writer = live_writer(&asset_hub, &keys);
 
-	let is_funded = writer.is_funded(contract(&stack), ID).await.unwrap();
+	let funds = writer.read_funds(contract(&stack), ID).await.unwrap();
 	let refused = writer.build_write(contract(&stack), ID).await.unwrap_err();
 
-	assert!(!is_funded);
+	assert!(!funds.covers_write);
 	assert!(refused.to_string().contains("ReviveApi_call dispatch failed"), "{refused:?}");
 }
 

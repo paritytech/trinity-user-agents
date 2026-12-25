@@ -17,7 +17,7 @@ use subxt::{
 
 use super::{
 	DataStoreKeys, RegisteredInstallations, RegistryDomainDeps, RegistryWrite, RegistryWriter,
-	getCoinageInstallationsCall, with_installation_registry,
+	getCoinageInstallationsCall, with_installation_registry, writer::PayerFunds,
 };
 use crate::{
 	Spawner,
@@ -90,17 +90,27 @@ pub enum Funds {
 /// succeeds.
 pub struct FakeRegistryWriter {
 	funds: Mutex<Funds>,
+	/// The block that the funds are read at.
+	block: Mutex<u64>,
 }
+
+/// The block that a [`FakeRegistryWriter`] reads the funds at until a test moves it.
+const FIRST_BLOCK: u64 = 10;
 
 impl FakeRegistryWriter {
 	/// A writer whose payer has `funds`.
 	pub fn with_funds(funds: Funds) -> Arc<Self> {
-		Arc::new(Self { funds: Mutex::new(funds) })
+		Arc::new(Self { funds: Mutex::new(funds), block: Mutex::new(FIRST_BLOCK) })
 	}
 
 	/// Changes the funds of the payer.
 	pub fn set_funds(&self, funds: Funds) {
 		*self.funds.lock() = funds;
+	}
+
+	/// Changes the block that the funds are read at.
+	pub fn set_block(&self, block: u64) {
+		*self.block.lock() = block;
 	}
 }
 
@@ -110,12 +120,13 @@ impl RegistryWriter for FakeRegistryWriter {
 		Ok(PAYER)
 	}
 
-	async fn is_funded(&self, _: [u8; 20], _: InstallationId) -> anyhow::Result<bool> {
-		match *self.funds.lock() {
-			Funds::Enough => Ok(true),
-			Funds::TooLittle => Ok(false),
-			Funds::Unreadable => Err(anyhow::anyhow!("no connection")),
-		}
+	async fn read_funds(&self, _: [u8; 20], _: InstallationId) -> anyhow::Result<PayerFunds> {
+		let covers_write = match *self.funds.lock() {
+			Funds::Enough => true,
+			Funds::TooLittle => false,
+			Funds::Unreadable => anyhow::bail!("no connection"),
+		};
+		Ok(PayerFunds { covers_write, block: *self.block.lock() })
 	}
 
 	async fn build_write(&self, _: [u8; 20], _: InstallationId) -> anyhow::Result<MortalExtrinsic> {
@@ -199,12 +210,15 @@ pub fn asset_hub_metadata() -> Metadata {
 	Metadata::decode_from(ASSET_HUB_METADATA).expect("the metadata fixture decodes")
 }
 
+/// The best block of [`scripted_asset_hub`].
+pub const BEST_BLOCK: u64 = 6;
+
 /// An Asset Hub that answers a request with the bytes `answer` gives for its
 /// method and parameters, and as a node without any state when it gives none.
 pub fn scripted_asset_hub(
 	answer: impl Fn(&str, &Value) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> ChainAccess {
-	let mut node = Node::new(4, 6);
+	let mut node = Node::new(4, BEST_BLOCK);
 	node.metadata = ASSET_HUB_METADATA;
 	let node = Mutex::new(node);
 	let provider = ScriptedProvider::with_frames(move |request| {

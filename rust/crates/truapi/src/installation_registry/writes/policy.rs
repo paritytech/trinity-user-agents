@@ -6,8 +6,8 @@ use std::{collections::HashMap, sync::Arc};
 use super::RegistryWrite;
 use crate::{
 	durable::{
-		self, DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError,
-		PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		self, DeferredDurableTx, DurableTxEntry, DurableTxId, DurableTxStatus, GiveUpReason,
+		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
 	},
 	installation::InstallationProvider,
 	installation_registry::RegistryWriter,
@@ -39,11 +39,12 @@ impl RegistryWritePolicy {
 		stored: &DeferredDurableTx,
 	) -> anyhow::Result<Preparation> {
 		let RegistryWrite { installation, contract } = write;
-		if self.writer.is_funded(contract, installation).await? {
+		let funds = self.writer.read_funds(contract, installation).await?;
+		if funds.covers_write {
 			let extrinsic = self.writer.build_write(contract, installation).await?;
 			return Ok(Preparation::Ready { extrinsic, params: None });
 		}
-		if !self.are_claims_final(stored).await? {
+		if !self.are_claims_settled(stored, funds.block).await? {
 			return Ok(ask_again());
 		}
 		tracing::error!(
@@ -52,16 +53,27 @@ impl RegistryWritePolicy {
 		Ok(give_up())
 	}
 
-	/// Whether every claim that pays for `stored` has its final result. A write is
-	/// released once its claim is in a best block, and a reorganisation can still
-	/// drop that block.
-	async fn are_claims_final(&self, stored: &DeferredDurableTx) -> Result<bool, DbError> {
+	/// Whether every claim that pays for `stored` has its final result, which a
+	/// balance read at `block` shows.
+	///
+	/// A write is released once its claim is in a best block, and a reorganisation
+	/// can still drop that block. After the claim is final, a node that still syncs
+	/// can show the balance from before it.
+	async fn are_claims_settled(
+		&self,
+		stored: &DeferredDurableTx,
+		block: u64,
+	) -> Result<bool, DbError> {
 		let claims: Vec<DurableTxId> = stored.dependencies.iter().map(|claim| claim.id).collect();
 		let read = self.db.read(move |conn| {
 			claims.into_iter().map(|claim| durable::status(conn, claim)).collect()
 		});
 		let statuses: Vec<_> = read.await?;
-		Ok(statuses.into_iter().flatten().all(|status| status.is_final()))
+		let is_visible = |status: &DurableTxStatus| {
+			status.success_block().is_none_or(|success| success.number <= block)
+		};
+		let mut statuses = statuses.into_iter().flatten();
+		Ok(statuses.all(|status| status.is_final() && is_visible(&status)))
 	}
 }
 

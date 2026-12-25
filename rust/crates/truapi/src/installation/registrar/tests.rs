@@ -1,3 +1,5 @@
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use futures::executor::block_on;
 use subxt::utils::AccountId32;
 
@@ -13,6 +15,7 @@ use crate::{
 	test_support::{next, session_info, wait_until},
 	time::ManualTimer,
 };
+use truapi::latest::GenericError;
 
 mod live;
 
@@ -30,6 +33,9 @@ struct Setup {
 	host: Arc<TestInstallation>,
 	session_state: Arc<SessionState>,
 	timer: Arc<ManualTimer>,
+	spawner: Spawner,
+	/// How many of the started jobs have ended.
+	ended_jobs: Arc<AtomicUsize>,
 }
 
 impl Setup {
@@ -39,20 +45,26 @@ impl Setup {
 		let host = Arc::new(TestInstallation::active(ID));
 		let engine = registry_engine(db.clone(), writer.clone(), host.clone());
 		let (session_state, timer) = (signed_in_session(), Arc::default());
-		Self { db, engine, writer, host, session_state, timer }
+		let (spawner, ended_jobs) = Spawner::counting();
+		Self { db, engine, writer, host, session_state, timer, spawner, ended_jobs }
 	}
 
 	/// Starts the registrar, as each start of the core does.
 	fn start(&self) -> InstallationIdRegistrar {
+		self.start_on(self.host.clone())
+	}
+
+	/// Starts the registrar on a phone whose status `host` reports.
+	fn start_on(&self, host: Arc<dyn InstallationProvider>) -> InstallationIdRegistrar {
 		let deps = RegistrationDeps {
 			contract: CONTRACT,
 			engine: self.engine.clone(),
 			claims: self.claims(),
 			writer: self.writer.clone(),
-			host: self.host.clone(),
+			host,
 			session_state: self.session_state.clone(),
 			timer: self.timer.clone(),
-			spawner: Spawner::for_test(),
+			spawner: self.spawner.clone(),
 		};
 		let start = InstallationIdRegistrar::start(self.db.clone(), ID, Some(deps), FIRST_START);
 		block_on(start).unwrap()
@@ -69,6 +81,11 @@ impl Setup {
 
 	fn wait_for_write(&self) {
 		wait_until(|| !self.writes().is_empty(), "the write is stored");
+	}
+
+	/// Waits until `count` of the started jobs have ended.
+	fn wait_for_ended_jobs(&self, count: usize) {
+		wait_until(|| self.ended_jobs.load(Ordering::SeqCst) == count, "the jobs end");
 	}
 
 	/// Waits until the job sleeps after its first failed try.
@@ -94,10 +111,34 @@ fn signed_in_session() -> Arc<SessionState> {
 	session_state
 }
 
-/// Lets the background tasks run, so that a test can check that something did not
-/// happen.
-fn settle() {
-	std::thread::sleep(Duration::from_millis(50));
+/// A phone that reports some statuses, and is active after them.
+struct ActiveLater<OnRejected> {
+	first: Vec<InstallationStatus>,
+	/// Called when the job asks for another status, so it has rejected every one of
+	/// `first`.
+	on_rejected: OnRejected,
+}
+
+#[async_trait::async_trait]
+impl<OnRejected: Fn() + Clone + Send + Sync + 'static> InstallationProvider
+	for ActiveLater<OnRejected>
+{
+	async fn current_installation(&self) -> Result<InstallationId, GenericError> {
+		Ok(ID)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		InstallationStatus::Active
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		let on_rejected = self.on_rejected.clone();
+		let active = async move {
+			on_rejected();
+			InstallationStatus::Active
+		};
+		stream::iter(self.first.clone()).chain(stream::once(active)).boxed()
+	}
 }
 
 #[test]
@@ -154,26 +195,29 @@ fn a_failed_funding_read_is_asked_again() {
 #[test]
 fn a_phone_that_is_not_active_registers_nothing() {
 	let setup = Setup::with_funds(Funds::Enough);
-	setup.host.report(InstallationStatus::Unknown);
-	let _registrar = setup.start();
-	setup.host.report(InstallationStatus::Inactive { active: None });
-	settle();
-	assert_eq!(setup.writes(), Vec::new());
+	let was_rejected = Arc::new(AtomicBool::new(false));
+	let rejected = was_rejected.clone();
+	let first = vec![InstallationStatus::Unknown, InstallationStatus::Inactive { active: None }];
+	let on_rejected = move || rejected.store(true, Ordering::SeqCst);
 
-	setup.host.report(InstallationStatus::Active);
+	let _registrar = setup.start_on(Arc::new(ActiveLater { first, on_rejected }));
 	setup.wait_for_write();
+
+	assert!(was_rejected.load(Ordering::SeqCst), "the write was stored on an inactive phone");
 }
 
 #[test]
 fn nothing_is_registered_before_a_user_signs_in() {
 	let setup = Setup::with_funds(Funds::Enough);
 	setup.session_state.clear_session();
-	let _registrar = setup.start();
-	settle();
-	assert_eq!(setup.writes(), Vec::new());
+	let session_state = setup.session_state.clone();
+	let on_rejected = move || session_state.set_session(session_info());
+	let first = vec![InstallationStatus::Active];
 
-	setup.session_state.set_session(session_info());
+	let _registrar = setup.start_on(Arc::new(ActiveLater { first, on_rejected }));
 	setup.wait_for_write();
+
+	assert!(setup.session_state.current().is_some(), "the write was stored without a user");
 }
 
 /// Each write costs a deposit and a fee, so the user would pay twice.
@@ -181,14 +225,14 @@ fn nothing_is_registered_before_a_user_signs_in() {
 fn a_stored_write_is_not_registered_twice() {
 	let setup = Setup::with_funds(Funds::Enough);
 	let _first_start = setup.start();
-	setup.wait_for_write();
+	setup.wait_for_ended_jobs(1);
 	let _start_while_open = setup.start();
-	settle();
+	setup.wait_for_ended_jobs(2);
 	assert_eq!(setup.writes().len(), 1);
 
 	set_status(&setup.db, setup.writes()[0].0, "FINALIZED_SUCCESS", None);
 	let _start_after_success = setup.start();
-	settle();
+	setup.wait_for_ended_jobs(3);
 	assert_eq!(setup.writes().len(), 1);
 }
 
@@ -198,9 +242,8 @@ fn a_stored_write_is_not_registered_twice() {
 fn a_write_that_ended_is_registered_again_at_the_next_start() {
 	let setup = Setup::with_funds(Funds::Enough);
 	let registrar = setup.start();
-	setup.wait_for_write();
+	setup.wait_for_ended_jobs(1);
 	set_status(&setup.db, setup.writes()[0].0, "FAILURE", Some("ABANDONED"));
-	settle();
 	assert_eq!(setup.writes().len(), 1);
 	drop(registrar);
 
@@ -219,7 +262,7 @@ fn dropping_the_registrar_cancels_its_job() {
 	drop(registrar);
 	setup.writer.set_funds(Funds::Enough);
 	setup.timer.advance(Duration::from_secs(5));
-	settle();
+	setup.wait_for_ended_jobs(1);
 
 	assert_eq!(setup.writes(), Vec::new());
 }

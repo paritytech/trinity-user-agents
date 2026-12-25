@@ -136,6 +136,45 @@ fn an_unpaid_write_ends_only_once_its_claim_is_final() {
 	assert_eq!(finalized, Preparation::GiveUp(GiveUpReason::default()));
 }
 
+/// The app closed after the claim was final, and opens on a node that still syncs.
+/// The balance from before the claim must not end the write, because nothing is
+/// built without it until the next app start.
+#[test]
+fn an_unpaid_write_waits_until_the_node_shows_the_block_of_its_claim() {
+	let db = open_memory_core_db();
+	let writer = FakeRegistryWriter::with_funds(Funds::TooLittle);
+	let engine = registry_engine(db.clone(), writer.clone(), Arc::new(active()));
+	let claims = PgasClaims::new(engine);
+	let claim = block_on(claims.claim(PAYER, PgasClaimRetryTimeout::Indefinite)).unwrap();
+	set_status(&db, claim, "FINALIZED_SUCCESS", None);
+	let policy = RegistryWritePolicy::new(db, writer.clone(), Arc::new(active()));
+
+	let block_of_claim = 1;
+	writer.set_block(block_of_claim - 1);
+	assert_eq!(answer(&policy, waiting(0, &[claim])), still_waiting());
+	writer.set_block(block_of_claim);
+	let given_up = Preparation::GiveUp(GiveUpReason::default());
+	assert_eq!(answer(&policy, waiting(0, &[claim])), given_up);
+}
+
+/// A reorganisation can still drop a write that only a best block holds. Coins
+/// that were built on it could not be found after a reinstall.
+#[test]
+fn a_write_in_a_best_block_is_not_a_registration_yet() {
+	let db = open_memory_core_db();
+	let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
+	let engine = registry_engine(db.clone(), writer, Arc::new(active()));
+	let write = registry_write(INSTALLATION);
+	block_on(store_write(&engine, write, None)).unwrap();
+	let registered_with_status = |status| {
+		set_status(&db, stored_writes(&db, write)[0].0, status, None);
+		block_on(db.read(|conn| is_registered(conn, INSTALLATION, CONTRACT))).unwrap()
+	};
+
+	assert!(!registered_with_status("PENDING_SUCCESS"));
+	assert!(registered_with_status("FINALIZED_SUCCESS"));
+}
+
 /// A phone that was replaced while its write waited must not add itself to the
 /// list again.
 #[test]

@@ -9,7 +9,7 @@ use super::*;
 use crate::{
 	chain::{ExecReturnValue, ExtrinsicService, RawDispatchError, V4OnlyHost},
 	installation_registry::testing::{
-		CONTRACT, DEPOSIT, PlainRecords, asset_hub_metadata, scripted_asset_hub, simulation_output,
+		BEST_BLOCK, CONTRACT, DEPOSIT, PlainRecords, asset_hub_metadata, scripted_asset_hub, simulation_output,
 	},
 };
 
@@ -29,7 +29,7 @@ fn is_funded(
 ) -> bool {
 	let keys: Arc<dyn DataStoreKeys> = Arc::new(PlainRecords);
 	let writer = writer_with_balance(balance, simulation, &keys);
-	block_on(writer.is_funded(CONTRACT, INSTALLATION)).unwrap()
+	block_on(writer.read_funds(CONTRACT, INSTALLATION)).unwrap().covers_write
 }
 
 fn writer_with_balance(
@@ -74,6 +74,18 @@ fn a_payer_needs_the_deposit_its_margin_and_the_fee() {
 fn a_payer_whose_call_cannot_be_simulated_is_not_funded() {
 	assert!(!is_funded(None, succeeds));
 	assert!(!is_funded(Some(1), cannot_reserve_the_deposit));
+}
+
+/// A node that still syncs shows the balance of an old block. Whoever judges the
+/// balance has to know that.
+#[test]
+fn the_funds_name_the_best_block_of_the_node() {
+	let keys: Arc<dyn DataStoreKeys> = Arc::new(PlainRecords);
+	let writer = writer_with_balance(None, succeeds, &keys);
+
+	let funds = block_on(writer.read_funds(CONTRACT, INSTALLATION)).unwrap();
+
+	assert_eq!(funds, PayerFunds { covers_write: false, block: BEST_BLOCK });
 }
 
 /// Other accounts write to the contract between the simulation and the block. A

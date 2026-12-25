@@ -4,6 +4,7 @@
 use std::sync::Weak;
 
 use alloy_sol_types::SolCall;
+use anyhow::Context;
 use subxt::{tx::Signer, utils::AccountId32};
 
 use super::{DataStoreKeys, upgrade_data_store_keys};
@@ -24,6 +25,15 @@ alloy_sol_types::sol! {
 /// simulation and the block that includes the write.
 const LIMIT_MARGIN_PERCENT: u32 = 20;
 
+/// Whether an account can pay for a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayerFunds {
+	/// Whether its balance covers the write.
+	pub covers_write: bool,
+	/// The number of a block that the balance is not older than.
+	pub block: u64,
+}
+
 /// Writes installations into the contract's list, paid by the account that owns
 /// the list.
 #[async_trait::async_trait]
@@ -33,11 +43,11 @@ pub trait RegistryWriter: Send + Sync {
 
 	/// Whether the payer can pay now for writing `installation` into the list
 	/// that `contract` keeps.
-	async fn is_funded(
+	async fn read_funds(
 		&self,
 		contract: [u8; 20],
 		installation: InstallationId,
-	) -> anyhow::Result<bool>;
+	) -> anyhow::Result<PayerFunds>;
 
 	/// Builds the write of `installation` into the list that `contract` keeps.
 	/// Fails while the call would fail on chain.
@@ -60,6 +70,13 @@ pub struct ContractRegistryWriter {
 }
 
 impl ContractRegistryWriter {
+	/// The number of the best block of Asset Hub.
+	async fn read_best_block(&self) -> anyhow::Result<u64> {
+		let connection = self.asset_hub.legacy_connection().await?;
+		let header = connection.methods.chain_get_header(None).await?;
+		Ok(header.context("the node has no best block")?.number)
+	}
+
 	/// The PGAS that `payer` holds now.
 	async fn read_balance(&self, payer: &AccountId32) -> anyhow::Result<u128> {
 		let connection = self.asset_hub.legacy_connection().await?;
@@ -67,6 +84,27 @@ impl ContractRegistryWriter {
 		let metadata = statement_allowance::fetch_metadata(&rpc).await?;
 		let balance = read_pgas_balance(&rpc, &metadata, &payer.0).await?;
 		Ok(balance.unwrap_or(0))
+	}
+
+	/// Whether the balance of the payer covers the write of `installation` now.
+	async fn covers_write(
+		&self,
+		contract: [u8; 20],
+		installation: InstallationId,
+	) -> anyhow::Result<bool> {
+		let signer = upgrade_data_store_keys(&self.keys)?.data_store_signer()?;
+		let balance = self.read_balance(&signer.account_id()).await?;
+		if balance == 0 {
+			return Ok(false);
+		}
+		let prepared = match self.prepare_write(&signer, contract, installation).await {
+			Ok(prepared) => prepared,
+			// The simulation reserves the storage deposit from the payer, so it
+			// ends in a dispatch error when the balance does not cover it.
+			Err(WriteError::Contract(EvmContractError::Dispatch { .. })) => return Ok(false),
+			Err(error) => return Err(error.into()),
+		};
+		Ok(balance >= prepared.required_balance().await?)
 	}
 
 	/// The simulated call that writes `installation`, with its limits raised by
@@ -102,24 +140,15 @@ impl RegistryWriter for ContractRegistryWriter {
 		Ok(upgrade_data_store_keys(&self.keys)?.data_store_signer()?.account_id())
 	}
 
-	async fn is_funded(
+	async fn read_funds(
 		&self,
 		contract: [u8; 20],
 		installation: InstallationId,
-	) -> anyhow::Result<bool> {
-		let signer = upgrade_data_store_keys(&self.keys)?.data_store_signer()?;
-		let balance = self.read_balance(&signer.account_id()).await?;
-		if balance == 0 {
-			return Ok(false);
-		}
-		let prepared = match self.prepare_write(&signer, contract, installation).await {
-			Ok(prepared) => prepared,
-			// The simulation reserves the storage deposit from the payer, so it
-			// ends in a dispatch error when the balance does not cover it.
-			Err(WriteError::Contract(EvmContractError::Dispatch { .. })) => return Ok(false),
-			Err(error) => return Err(error.into()),
-		};
-		Ok(balance >= prepared.required_balance().await?)
+	) -> anyhow::Result<PayerFunds> {
+		// Read before the balance, which is then at least as new.
+		let block = self.read_best_block().await?;
+		let covers_write = self.covers_write(contract, installation).await?;
+		Ok(PayerFunds { covers_write, block })
 	}
 
 	async fn build_write(

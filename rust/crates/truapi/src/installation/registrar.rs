@@ -193,8 +193,8 @@ impl RegistrationJob {
 			return Ok(());
 		}
 		let RegistryWrite { installation, contract } = write;
-		let is_funded = self.deps.writer.is_funded(contract, installation).await?;
-		let claim = if is_funded { None } else { Some(self.new_or_active_claim().await?) };
+		let funds = self.deps.writer.read_funds(contract, installation).await?;
+		let claim = if funds.covers_write { None } else { Some(self.new_or_active_claim().await?) };
 		match store_write(&self.deps.engine, write, claim).await {
 			Err(RegistrationError::Hook(StoreWriteError::AlreadyStored)) => Ok(()),
 			stored => Ok(stored?),
