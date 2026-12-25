@@ -3,9 +3,8 @@ import Coinage
 import AsyncExtensions
 @preconcurrency import Keystore_iOS
 
-/// App-side implementation of ``CoinageRecyclingStrategyProviding`` backed by `StackSettingsManager`.
-/// One per stack (not per-account), so a choice on one never changes how coins are spent on another. Defaults to
-/// ``RecyclingStrategyType/balanced``.
+/// App-side implementation of ``CoinageRecyclingStrategyProviding`` backed by `SettingsManager`.
+/// App-wide (not per-account), defaulting to ``RecyclingStrategyType/balanced``.
 final class CoinageRecyclingStrategyStore: CoinageRecyclingStrategyProviding {
     /// Shared instance so the Settings chooser and the running evaluator observe the same change
     /// subject — a strategy change made in Settings re-gates the wallet immediately.
@@ -14,7 +13,7 @@ final class CoinageRecyclingStrategyStore: CoinageRecyclingStrategyProviding {
     private let settingsManager: SettingsManagerProtocol
     private let subject: AsyncCurrentValueSubject<RecyclingStrategyType>
 
-    init(settingsManager: SettingsManagerProtocol = StackSettingsManager.shared) {
+    init(settingsManager: SettingsManagerProtocol = SettingsManager.shared) {
         self.settingsManager = settingsManager
 
         let stored = settingsManager.string(for: .coinageRecyclingStrategy)
