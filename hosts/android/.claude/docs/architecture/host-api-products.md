@@ -112,11 +112,24 @@ per product connection, and the Android side mirrors that split:
 
 - `TrUAPIHostRuntimeProvider` (`@Singleton`) builds the runtime lazily on first
   use from `HostRuntimeConfig` (host identity, the Trinity stack the build
-  bundles, the local session) and keeps it for the process. Its runtime-level
+  bundles, the local session) and the core's Remote Config store, and keeps it
+  for the process. It waits for `RemoteConfigService.awaitActivatedValues()`
+  first, so the core's first Remote Config read sees the values an earlier
+  launch left on the device. Its runtime-level
   `HostBridge` serves only what the signing runtime asks for — core storage,
   auth state, signing-side chain access, and the confirmations SSO raises.
   Product-scoped calls have no product there and fail closed, as on iOS. It
   re-activates the local session when the wallet account changes.
+- `ProductsModule` provides one `CoreRemoteConfigStore` per process. Debug builds
+  pass `EncryptedHostCoreStorage.forRemoteConfig`, a synchronous view of the host's
+  encrypted preferences. Rust restores the override map before the first
+  read. Builds without a debug menu pass `null` and skip override storage.
+  Consumers inject `dagger.Lazy` so the first decryption runs off the main
+  thread. `RealRemoteConfigService` (`tools/remoteconfig/impl`) forwards
+  activated strings for the keys Rust declares at the times listed in
+  `docs/DEPLOYMENT.md` §4.1. The debug screen observes changes to the store.
+  The runtime opens its own database at boot and can retry a failed open
+  without rebuilding Remote Config.
 - `ProductTrUAPIHostBridge` (`feature/products/impl/.../domain/truapi/`) opens
   one execution per product WebView with a product-scoped `HostBridge` and
   delegates every wired callback to `HostApiInteractor`. Do not reimplement
@@ -212,10 +225,15 @@ host would promise a chain `chainConnect` then refuses.
 
 ### Storage
 
-`EncryptedHostStorage` (product-scoped) and `EncryptedHostCoreStorage` (core
-auth / pairing state) back the core's storage callbacks, encrypted at rest and
-namespaced per product. Don't bypass them. The `Prefs*` pair in the binding's
-`androidTest` source set is the diagnostics test double, not a production path.
+`EncryptedHostStorage` scopes each product's data to that product.
+`EncryptedHostCoreStorage` keeps auth, pairing, permissions and debug overrides
+in the host-wide `truapi/core` namespace. Both use encrypted preferences.
+Rust adapts the synchronous `EncryptedHostCoreStorage` backend to the
+runtime's async storage API. `forRuntime` checks writes by reading the value
+back. `forRemoteConfig` requires a disk commit for writes and clears and
+reports a read failure if a stored value cannot be decoded, so an edit
+cannot overwrite other overrides. The `Prefs*` pair in the binding's
+`androidTest` source set is the diagnostics test double.
 
 ---
 
@@ -290,8 +308,8 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
   `RendererNode`, with the same 64-level bound the render stream carries, `RendererNodeMapping` turns that (or a
   streamed tree) into `JsWidget`, `JsWidgetRenderer` (`api/presentation/widget`) draws it.
 - Materials: each face with a `Materials` node carries a `MaterialsResolution` in `PocketFace`. The Remote Config
-  switch `materials_enabled` (`RemoteConfigMaterialsSwitch`, passed as `HostRuntimeConfig.materialsEnabled` when the
-  runtime starts) decides whether its nodes can draw; with it off the core settles every node `Unsupported`. A face
+  key `materials_enabled`, which the core reads from the store its runtime is built on (see Runtime and executions),
+  decides whether its nodes can draw; with it off the core settles every node `Unsupported`. A face
   the product drew resolves on the execution that drew it, so the product hears of its fallbacks; a kept face resolves
   on the runtime and reports to no product, and it shows plain until the runtime answers. `RealPocketFaceSource`
   closes a resolution when the next face replaces it. The layers draw on OpenGL ES 3.0 through `MaterialsSurface`
