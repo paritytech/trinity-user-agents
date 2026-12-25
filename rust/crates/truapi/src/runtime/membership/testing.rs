@@ -94,24 +94,24 @@ pub fn included_member_in_collection(
 	member: RingVrfPublicKey,
 	ring_index: u32,
 ) -> RawEntry {
-	member_at_place(collection, member, RingPlace { ring_index, page: 0, position: 0 })
+	member_at_position(collection, member, RingPosition { ring_index, page: 0, position: 0 })
 }
 
-/// A place in a ring.
+/// The position of a key in a ring.
 #[derive(Clone, Copy)]
-pub struct RingPlace {
+pub struct RingPosition {
 	pub ring_index: u32,
 	pub page: u32,
 	pub position: u32,
 }
 
-/// The `Members.Members` entry putting `member` of `collection` at `place`.
-pub fn member_at_place(
+/// The `Members.Members` entry putting `member` of `collection` at `position_in_ring`.
+pub fn member_at_position(
 	collection: RingCollectionId,
 	member: RingVrfPublicKey,
-	place: RingPlace,
+	position_in_ring: RingPosition,
 ) -> RawEntry {
-	let RingPlace { ring_index, page, position } = place;
+	let RingPosition { ring_index, page, position } = position_in_ring;
 	(member_key(collection, member), (1u8, ring_index, page, position).encode())
 }
 

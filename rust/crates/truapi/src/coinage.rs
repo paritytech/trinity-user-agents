@@ -32,6 +32,6 @@ pub use ledger::{Asset, Snapshot};
 pub use namespace::{CoinSecret, PeerCoin, PurseId};
 pub use params::{ChainConfig, ChainParams};
 pub use policy::{
-	HeldBackSpend, Initiator, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, ReadinessThresholds,
-	ReadyRule, RecycleAge,
+	HeldBackSpend, Initiator, PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds,
+	ReadinessThresholds, ReadyRule, RecycleAge,
 };

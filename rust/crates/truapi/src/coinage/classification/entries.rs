@@ -147,7 +147,12 @@ fn readiness(
 ) -> Readiness {
 	let EntryOnChain { included, unloaded, .. } = *place;
 	let ring = RingOccupancy { size: params.ring_size(), included, unloaded };
-	let shortest_wait = policy.ready_when.iter().filter_map(|rule| rule.waiting_time(&ring)).min();
+	let shortest_wait = policy
+		.values()
+		.ready_when
+		.iter()
+		.filter_map(|rule| rule.waiting_time(&ring))
+		.min();
 	let Some(wait) = shortest_wait else { return Readiness::BelowEveryRule };
 	if included_at.is_some_and(|at| at.saturating_add(wait.as_secs()) <= now) {
 		Readiness::Ready

@@ -1,7 +1,7 @@
 //! A1 · Denominations: a coin of exponent `e` is worth `2^e` cents, and an
 //! amount is a whole number of cents.
 
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Decode, Encode, Error, Input};
 
 use super::ChainParams;
 
@@ -10,13 +10,20 @@ use super::ChainParams;
 /// Every exponent is below 64, so its value fits a `u64` amount. An exponent
 /// read from the chain becomes one only through [`Exponent::from_chain`],
 /// which also checks it against the legal range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode)]
 pub struct Exponent(u8);
 
 uniffi::custom_type!(Exponent, u8, {
 	lower: |exponent| exponent.0,
 	try_lift: |raw| Exponent::new(raw).ok_or_else(|| uniffi::deps::anyhow::anyhow!("{raw} is not a legal exponent")),
 });
+
+impl Decode for Exponent {
+	fn decode<Source: Input>(input: &mut Source) -> Result<Self, Error> {
+		let raw = u8::decode(input)?;
+		Self::new(raw).ok_or_else(|| Error::from("an exponent is below 64").chain(raw.to_string()))
+	}
+}
 
 impl Exponent {
 	/// The exponent `raw`, or none if `2^raw` cents does not fit a `u64`.
