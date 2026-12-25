@@ -157,9 +157,8 @@ release unit tests in CI set it to `stacks/release.build.json`.
 The config selects the core's stack, and the iOS app takes its chains from it. Two files in the apps have to agree with
 the config:
 
-- On iOS, `SupportedAssets.swift` has the payment asset's id on People for each Xcode configuration, and the config's
-  `paymentAssetIds` has to give the same id. `TrUAPIBundledStackTests` compares the two, but only for the configuration
-  it is built with, which in CI is DevCI.
+- On iOS, `SupportedAssets.swift` gives the payment asset the id 1 on People in every build, and the config's
+  `paymentAssetIds` has to give the same id. The "Bundle Trinity stacks" build phase checks that.
 - On Android, `KnownChains.kt` picks the chains for each Gradle build type, and the config has to name the stack those
   chains belong to. Nothing checks this. [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904) has a
   task to take Android's chains by role from the core, and `KnownChains.kt` then no longer has to match.
@@ -178,9 +177,9 @@ On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONF
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
 `stack.build.json` and its descriptor as `stack.json`. It copies the stack's `chain-facts/` file as
 `stack.chain-facts.json`, and fails when that file is missing or names no payment asset, or when the config's
-`paymentAssetIds` has no id for `People`. `TrUAPIBundledStack` passes the bytes of all three to the core. If the core
-refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it reads from the
-bundled stack.
+`paymentAssetIds` does not give the asset the id 1 on `People`. `TrUAPIBundledStack` passes the bytes of all three to
+the core. If the core refuses the config, the app stops at launch, because the wallet derives its keys under the TLD it
+reads from the bundled stack.
 
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.

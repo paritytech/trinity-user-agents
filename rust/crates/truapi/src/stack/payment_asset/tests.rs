@@ -47,9 +47,8 @@ fn asset(asset_id: u32) -> PaymentAsset {
 	}
 }
 
-/// The apps store payments and balances under the asset's id on People, which
-/// differs between builds: 1, or 65 in the previewnet build. So the asset
-/// keeps the id its build config lists.
+/// The apps store payments and balances under the asset's id on People, so the
+/// asset keeps the id its build config lists.
 #[test]
 fn the_asset_keeps_the_id_its_build_config_lists() {
 	let descriptor = descriptor(|_| {});

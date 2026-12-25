@@ -239,8 +239,8 @@ has the ones the app uses, and `SupportedAssets` names each asset it expects by 
 `assetId`. A fork that ships its own stack gives the payment asset the same id in its config's
 `paymentAssetIds`, so `SupportedAssets` needs no change.
 
-A chain's native token has `assetId` `0`. The payment asset, which the app pays in on People, has the one the
-config's `paymentAssetIds` gives for that chain: `1`, or `65` in `UNSTABLE`.
+A chain's native token has `assetId` `0`. The payment asset, which the app pays in on People, has `assetId` `1` in
+every environment.
 
 ---
 
@@ -265,10 +265,10 @@ that check. A fork's pipeline needs the same step with its own two files.
 The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
 config. A fork writes that file for its own stack with
 `truapi-host stack chain-facts --config <config> --out <directory>/chain-facts/<name>.json`. The build fails when the
-file is missing or names no payment asset, or when the config's `paymentAssetIds` has no id for `People`. Chats, the
-Wallet and payments all need that asset when the app opens, and until the core has read the stack's chains, a new
-install knows it only from this file. To check that the file describes the config's stack, which the build does not do,
-run `truapi-host stack verify --config <config> --chain-facts <file>`.
+file is missing or names no payment asset, or when the config's `paymentAssetIds` does not give that asset the id
+`1` on `People`. Chats, the Wallet and payments all need that asset when the app opens, and until the core has read the
+stack's chains, a new install knows it only from this file. To check that the file describes the config's stack, which
+the build does not do, run `truapi-host stack verify --config <config> --chain-facts <file>`.
 
 Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim `<tld>.li` for the
 TLD of the stack they ship. Build settings are fixed when the build starts, so no build phase can set that TLD. The

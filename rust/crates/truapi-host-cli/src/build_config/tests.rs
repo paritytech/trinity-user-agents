@@ -65,9 +65,9 @@ fn committed_configs() -> Vec<PathBuf> {
 /// stack its build already runs. The daily refresh rewrites the copies from
 /// the links in `known-stacks.json`, and a config repeats its stack's link, so
 /// the two must not drift apart: a build would then fetch newer copies from
-/// another URL than the one its copy came from. Every config gives the id the
-/// apps keep the payment asset under on People, which `SupportedAssets` in the
-/// iOS app names. `expiresAt` is left out, or every pull request would fail on
+/// another URL than the one its copy came from. Every config gives the payment
+/// asset the id 1 on People, which `SupportedAssets` in the iOS app names in
+/// every build. `expiresAt` is left out, or every pull request would fail on
 /// the day a copy expires.
 #[test]
 fn test_stacks_build_configs() {
@@ -79,14 +79,13 @@ fn test_stacks_build_configs() {
 		})
 		.collect();
 
-	let payment_asset_ids =
-		|people: u32| -> BTreeMap<String, u32> { BTreeMap::from([("People".to_owned(), people)]) };
 	let expected = [
-		("nightly.build.json", "paseo-next-v2", payment_asset_ids(1)),
-		("preview.build.json", "previewnet", payment_asset_ids(65)),
-		("release.build.json", "polkadot", payment_asset_ids(1)),
+		("nightly.build.json", "paseo-next-v2"),
+		("preview.build.json", "previewnet"),
+		("release.build.json", "polkadot"),
 	]
-	.map(|(file, stack, payment_asset_ids)| {
+	.map(|(file, stack)| {
+		let payment_asset_ids = BTreeMap::from([("People".to_owned(), 1)]);
 		(file.to_owned(), Ok(Known { stack: stack.to_owned(), payment_asset_ids }))
 	});
 	assert_eq!(checked, expected);
