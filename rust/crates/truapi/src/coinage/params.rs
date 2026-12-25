@@ -5,7 +5,6 @@
 //! No component takes a chain limit from anywhere but [`ChainParams`], so a
 //! runtime change can break only this module.
 
-mod constants;
 mod limits;
 mod origins;
 
@@ -13,13 +12,12 @@ use core::time::Duration;
 
 use subxt::{Metadata, metadata::PalletMetadata, utils::H256};
 
-use self::{
-	constants::PalletConstants,
-	limits::{PalletLimits, ring_size},
-	origins::check_origins,
-};
+use self::{limits::PalletLimits, origins::check_origins};
 use super::{Exponent, chain};
-use crate::{durable::MAX_REBUILD_COOLDOWN, stack::POLKADOT_PEOPLE_GENESIS};
+use crate::{
+	durable::MAX_REBUILD_COOLDOWN, runtime::membership::RingExponent,
+	stack::POLKADOT_PEOPLE_GENESIS,
+};
 
 /// The configuration of one network, fixed when the layer is constructed. It
 /// names the coinage instance the layer serves and gives every limit the
@@ -137,12 +135,11 @@ impl ChainParams {
 
 	/// How many members a recycler ring of any exponent holds.
 	pub fn ring_size(&self) -> u32 {
-		ring_size(self.limits.ring_exponent)
+		self.limits.ring_exponent.ring_capacity()
 	}
 
-	/// The exponent `x` of a recycler ring's size class: `2^x − 257`
-	/// members, proved in a ring-VRF domain of size `2^(x + 2)`.
-	pub fn ring_exponent(&self) -> u8 {
+	/// The size class of a recycler ring, which is the same for every exponent.
+	pub fn ring_exponent(&self) -> RingExponent {
 		self.limits.ring_exponent
 	}
 
@@ -205,8 +202,7 @@ pub fn validate(
 	check_entry_points(&pallet)?;
 	let extension_version = require_extension_version(extension_version)?;
 	check_origins(runtime, extension_version)?;
-	let constants = PalletConstants::new(runtime, pallet);
-	let limits = PalletLimits::read(&constants)?;
+	let limits = PalletLimits::read(runtime)?;
 	let instance = instance
 		.cloned()
 		.ok_or_else(|| UnsupportedRuntime::new(format!("no instance {}", config.instance)))?;
