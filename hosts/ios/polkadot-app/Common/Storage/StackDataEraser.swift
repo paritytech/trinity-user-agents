@@ -1,8 +1,10 @@
 #if TESTNET_FEATURE
     import Foundation
+    import Products
     import WebKit
 
-    /// Deletes what every stack keeps in files and in its products' web storage, for the factory reset.
+    /// Deletes what every stack keeps in files, in its cache of content hashes and in its products' web storage, for the
+    /// factory reset. Logs what it could not delete and goes on.
     struct StackDataEraser {
         struct Container {
             let url: URL
@@ -17,92 +19,100 @@
         static let containers = [
             Container(
                 url: .applicationSupportDirectory,
-                directories: ["truapi", "DotNsContent", "Products", "ChatUploads", "ChatDownloads"],
-                openDirectories: ["truapi"]
+                directories: [
+                    TrUAPIHostRuntimeProvider.coreDatabaseDirectoryName,
+                    DotNsContentStorage.directoryName,
+                    FileChatScriptStorage.directoryName,
+                    AttachmentStore.uploadsDirectoryName,
+                    AttachmentStore.downloadsDirectoryName
+                ],
+                openDirectories: [TrUAPIHostRuntimeProvider.coreDatabaseDirectoryName]
             ),
             Container(
                 url: SharedContainerGroup.containerURL,
-                directories: ["CoreData"],
-                openDirectories: ["CoreData"]
+                directories: [StackStorage.coreDataDirectoryName],
+                openDirectories: [StackStorage.coreDataDirectoryName]
             ),
-            Container(url: .cachesDirectory, directories: ["runtime"], openDirectories: ["runtime"])
+            Container(
+                url: .cachesDirectory,
+                directories: [ChainRegistryFactory.runtimeDirectoryName],
+                openDirectories: [ChainRegistryFactory.runtimeDirectoryName]
+            )
         ]
 
         private let containers: [Container]
         private let running: StackStorage
+        private let logger: LoggerProtocol
 
-        init(containers: [Container] = Self.containers, running: StackStorage = .current) {
+        init(containers: [Container] = Self.containers, running: StackStorage = .current, logger: LoggerProtocol) {
             self.containers = containers
             self.running = running
+            self.logger = logger
         }
 
-        /// Every stack but the bundled one that has files in `container`.
-        static func named(in container: URL = .applicationSupportDirectory) throws -> [StackStorage] {
+        /// The bundled stack, the running one and every other one with files in `container`.
+        func stacks(in container: URL = .applicationSupportDirectory) -> Set<StackStorage> {
+            var stacks: Set<StackStorage> = [.bundled, running]
             do {
-                return try FileManager.default
-                    .contentsOfDirectory(
-                        at: StackStorage.stacksDirectory(in: container),
-                        includingPropertiesForKeys: nil
-                    )
-                    .map { StackStorage(name: $0.lastPathComponent) }
+                let directories = try FileManager.default.contentsOfDirectory(
+                    at: StackStorage.stacksDirectory(in: container),
+                    includingPropertiesForKeys: nil
+                )
+                stacks.formUnion(directories.map { StackStorage(name: $0.lastPathComponent) })
             } catch CocoaError.fileReadNoSuchFile {
                 // There is no directory until a second stack has run.
-                return []
+            } catch {
+                logger.error("Failed to list the stacks to reset: \(error)")
+            }
+            return stacks
+        }
+
+        /// Goes before ``eraseFiles()``, which deletes the directories that name the other stacks.
+        func eraseContentHashes() {
+            for stack in stacks() {
+                ContentHashCache(stack: stack).clearAll()
             }
         }
 
-        /// Goes on past a failure and returns what it could not delete.
-        func eraseFiles() -> [Error] {
-            containers.flatMap { container in
-                var errors: [Error] = []
-                var others: [URL] = []
-                do {
-                    others = try Self.named(in: container.url)
-                        .filter { $0 != running }
-                        .map { $0.directory(in: container.url) }
-                } catch {
-                    errors.append(error)
+        func eraseFiles() {
+            for container in containers {
+                for directory in stacks(in: container.url).flatMap({ directories(of: $0, in: container) })
+                    where FileManager.default.fileExists(atPath: directory.path) {
+                    do {
+                        try FileManager.default.removeItem(at: directory)
+                    } catch {
+                        logger.error("Failed to delete a stack's files: \(error)")
+                    }
                 }
-                let known = Set([.bundled, running]).flatMap { stack in
-                    container.directories
-                        .filter { stack != running || !container.openDirectories.contains($0) }
-                        .map { stack.directory(in: container.url).appendingPathComponent($0) }
-                }
-
-                return errors + (others + known).compactMap(Self.remove)
             }
         }
 
-        /// Goes on past a failure and returns what it could not delete.
         @MainActor
-        func eraseWebsiteData() async -> [Error] {
+        func eraseWebsiteData() async {
             for store in Set([WKWebsiteDataStore.default(), running.websiteDataStore]) {
                 await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
             }
 
-            var errors: [Error] = []
             for identifier in await WKWebsiteDataStore.allDataStoreIdentifiers
                 where identifier != running.websiteDataStoreId {
                 do {
                     try await WKWebsiteDataStore.remove(forIdentifier: identifier)
                 } catch {
-                    errors.append(error)
+                    logger.error("Failed to delete a stack's web storage: \(error)")
                 }
             }
-            return errors
         }
     }
 
     private extension StackDataEraser {
-        static func remove(_ url: URL) -> Error? {
-            do {
-                try FileManager.default.removeItem(at: url)
-                return nil
-            } catch CocoaError.fileNoSuchFile {
-                return nil
-            } catch {
-                return error
-            }
+        /// A stack that is neither bundled nor running loses its whole directory.
+        func directories(of stack: StackStorage, in container: Container) -> [URL] {
+            let directory = stack.directory(in: container.url)
+            guard stack == .bundled || stack == running else { return [directory] }
+
+            return container.directories
+                .filter { stack != running || !container.openDirectories.contains($0) }
+                .map { directory.appendingPathComponent($0) }
         }
     }
 #endif

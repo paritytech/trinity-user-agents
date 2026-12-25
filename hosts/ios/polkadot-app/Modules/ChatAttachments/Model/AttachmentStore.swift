@@ -31,18 +31,21 @@ final class AttachmentStore: @unchecked Sendable {
 }
 
 extension AttachmentStore {
-    static func uploads(fileManager: FileManager = .default) -> AttachmentStoring {
-        attachmentsInDocument(directory: "ChatUploads", fileManager: fileManager)
+    static let uploadsDirectoryName = "ChatUploads"
+    static let downloadsDirectoryName = "ChatDownloads"
+
+    static func uploads(stack: StackStorage = .current, fileManager: FileManager = .default) -> AttachmentStoring {
+        attachmentsInDocument(directory: uploadsDirectoryName, stack: stack, fileManager: fileManager)
     }
 
-    static func dowloads(fileManager: FileManager = .default) -> AttachmentStoring {
-        attachmentsInDocument(directory: "ChatDownloads", fileManager: fileManager)
+    static func dowloads(stack: StackStorage = .current, fileManager: FileManager = .default) -> AttachmentStoring {
+        attachmentsInDocument(directory: downloadsDirectoryName, stack: stack, fileManager: fileManager)
     }
 
     static func attachmentsInDocument(
         directory: String,
-        stack: StackStorage = .current,
-        fileManager: FileManager = .default
+        stack: StackStorage,
+        fileManager: FileManager
     ) -> AttachmentStoring {
         AttachmentStore(
             fileManager: fileManager,

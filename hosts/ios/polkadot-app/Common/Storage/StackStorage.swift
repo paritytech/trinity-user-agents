@@ -35,13 +35,15 @@ struct StackStorage: Hashable {
 }
 
 extension StackStorage {
+    static let coreDataDirectoryName = "CoreData"
+
     var applicationSupportDirectory: URL {
         directory(in: .applicationSupportDirectory)
     }
 
     /// Both Core Data stores and the chat message counter, which the app shares with the notification extension.
     var coreDataDirectory: URL {
-        directory(in: SharedContainerGroup.containerURL).appendingPathComponent("CoreData")
+        directory(in: SharedContainerGroup.containerURL).appendingPathComponent(Self.coreDataDirectoryName)
     }
 }
 

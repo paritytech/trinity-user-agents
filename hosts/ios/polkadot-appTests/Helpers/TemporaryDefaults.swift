@@ -1,10 +1,16 @@
 import Foundation
 import Testing
 
-/// Runs `body` on a fresh defaults suite, removed again when it returns.
-func withTemporaryDefaults(_ body: (UserDefaults) async throws -> Void) async throws {
-    let suiteName = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
-    try await body(defaults)
+/// A fresh defaults suite, removed again with this object. A test suite keeps it in a stored property.
+final class TemporaryDefaults {
+    let defaults: UserDefaults
+    private let suiteName = UUID().uuidString
+
+    init() throws {
+        defaults = try #require(UserDefaults(suiteName: suiteName))
+    }
+
+    deinit {
+        defaults.removePersistentDomain(forName: suiteName)
+    }
 }

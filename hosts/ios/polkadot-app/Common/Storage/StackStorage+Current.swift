@@ -1,6 +1,6 @@
-import CryptoKit
 import Foundation
 import Products
+import SubstrateSdkExt
 import WebKit
 
 extension StackStorage {
@@ -16,7 +16,7 @@ extension StackStorage {
 
     /// Identifies the `WKWebsiteDataStore` with the web storage of the stack's products. `nil` is the default store.
     var websiteDataStoreId: UUID? {
-        name.map { NSUUID(uuidBytes: Array(SHA256.hash(data: Data($0.utf8)))) as UUID }
+        name.map { NSUUID(uuidBytes: Array(Data($0.utf8).sha256())) as UUID }
     }
 
     @MainActor
@@ -26,5 +26,21 @@ extension StackStorage {
 }
 
 extension ContentHashCache {
-    static let shared = ContentHashCache(suiteName: StackStorage.current.key(suiteName))
+    static let shared = ContentHashCache(stack: .current)
+
+    convenience init(stack: StackStorage) {
+        self.init(suiteName: stack.key(Self.suiteName))
+    }
+}
+
+extension DotNsContentStorage {
+    convenience init(stack: StackStorage = .current) {
+        self.init(applicationSupport: stack.applicationSupportDirectory)
+    }
+}
+
+extension FileChatScriptStorage {
+    convenience init(stack: StackStorage = .current) {
+        self.init(applicationSupport: stack.applicationSupportDirectory)
+    }
 }

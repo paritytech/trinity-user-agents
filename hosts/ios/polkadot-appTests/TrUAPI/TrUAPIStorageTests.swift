@@ -3,19 +3,12 @@ import Foundation
 import Testing
 @testable import polkadot_app
 
-/// Class suite: a fresh instance per test gives each test its own defaults
-/// suite (safe under parallel execution); deinit removes the domain.
-final class TrUAPIStorageTests {
-    private let defaults: UserDefaults
-    private let suiteName: String
+struct TrUAPIStorageTests {
+    private let temporaryDefaults: TemporaryDefaults
+    private var defaults: UserDefaults { temporaryDefaults.defaults }
 
     init() throws {
-        suiteName = "io.polkadotapp.tests.truapi-storage.\(UUID().uuidString)"
-        defaults = try #require(UserDefaults(suiteName: suiteName))
-    }
-
-    deinit {
-        defaults.removePersistentDomain(forName: suiteName)
+        temporaryDefaults = try TemporaryDefaults()
     }
 
     @Test func productStorageRoundTrip() throws {

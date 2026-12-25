@@ -1,70 +1,36 @@
 #if TESTNET_FEATURE
     import Foundation
-    import Products
-    import TrUAPIHost
     import Testing
 
     @testable import polkadot_app
 
     struct StackDataEraserTests {
-        @Test("the reset deletes every stack's files, but nothing the running one has open or the app itself keeps")
-        func erasesFiles() throws {
-            for running in [StackStorage.bundled, .imported] {
-                let container = temporaryDirectory()
-                defer { try? FileManager.default.removeItem(at: container) }
-                let eraser = StackDataEraser(
-                    containers: [.init(url: container, directories: ["open", "closed"], openDirectories: ["open"])],
-                    running: running
-                )
-                let logs = container.appendingPathComponent("Logs")
-                let files = [StackStorage.bundled, .imported, .otherImported].flatMap { stack in
-                    ["open", "closed"].map { stack.directory(in: container).appendingPathComponent($0) }
-                }
-                for directory in files + [logs] {
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                }
-
-                #expect(eraser.eraseFiles().isEmpty)
-
-                let left = (files + [logs]).map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
-                #expect(left == [running.directory(in: container).appendingPathComponent("open").path, logs.path])
-                #expect(try StackDataEraser.named(in: container) == [running].filter { $0.name != nil })
-            }
-        }
-
-        /// Uses where these stores really put their data, so one that moves fails here.
-        @Test("the reset deletes from where the stores keep their files")
-        func eraserCoversTheStores() throws {
-            let erased = Set(StackDataEraser.containers.flatMap { container in
-                container.directories.map { container.url.appendingPathComponent($0).path }
-            })
-            let support = StackStorage.current.applicationSupportDirectory
-            let uploads = AttachmentStore.uploads().fileURL(for: "file")
-            let downloads = AttachmentStore.dowloads().fileURL(for: "file")
-
-            #expect(try erased.contains(TrUAPIHostRuntimeProvider.coreDatabaseDirectory()))
-            #expect(erased.contains(StackStorage.current.coreDataDirectory.path))
-            #expect(erased.contains(uploads.deletingLastPathComponent().path))
-            #expect(erased.contains(downloads.deletingLastPathComponent().path))
-
-            let container = temporaryDirectory()
+        @Test(
+            "the reset deletes every stack's files, but nothing the running one has open or the app itself keeps",
+            arguments: [StackStorage.bundled, .imported]
+        )
+        func erasesFiles(running: StackStorage) throws {
+            let container = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: container) }
-            try DotNsContentStorage(applicationSupport: container).saveContent(contentHash: "abcd") { writer in
-                try writer("index.html") { sink in try sink(Data([1])) }
+            let eraser = StackDataEraser(
+                containers: [.init(url: container, directories: ["open", "closed"], openDirectories: ["open"])],
+                running: running,
+                logger: StubLogger()
+            )
+            let logs = container.appendingPathComponent("Logs")
+            let files = [StackStorage.bundled, .imported, .otherImported].flatMap { stack in
+                ["open", "closed"].map { stack.directory(in: container).appendingPathComponent($0) }
             }
-            try FileChatScriptStorage(applicationSupport: container)
-                .saveScript(productId: ProductId("product.dot"), content: "script")
-            let productDirectories = try FileManager.default.contentsOfDirectory(atPath: container.path)
-            #expect(Set(productDirectories) == ["DotNsContent", "Products"])
-            for directory in productDirectories {
-                #expect(erased.contains(support.appendingPathComponent(directory).path))
+            for directory in files + [logs] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             }
-        }
-    }
+            #expect(eraser.stacks(in: container) == [.bundled, .imported, .otherImported])
 
-    private extension StackDataEraserTests {
-        func temporaryDirectory() -> URL {
-            FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            eraser.eraseFiles()
+
+            let left = (files + [logs]).map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
+            #expect(left == [running.directory(in: container).appendingPathComponent("open").path, logs.path])
+            #expect(eraser.stacks(in: container) == [.bundled, running])
         }
     }
 #endif

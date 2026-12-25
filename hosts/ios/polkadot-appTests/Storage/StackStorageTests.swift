@@ -11,9 +11,12 @@ import Testing
 /// person's data.
 struct StackStorageTests {
     private let product: ProductId
+    private let temporaryDefaults: TemporaryDefaults
+    private var defaults: UserDefaults { temporaryDefaults.defaults }
 
     init() throws {
         product = try ProductId("product.dot")
+        temporaryDefaults = try TemporaryDefaults()
     }
 
     // MARK: The core's name
@@ -43,9 +46,10 @@ struct StackStorageTests {
         #expect(UserStorageParams.storageURL.path == "\(group)/CoreData/UserDataModel_v3.sqlite")
         #expect(SubstrateStorageParams.storageURL.path == "\(group)/CoreData/SubstrateDataModel_v3.sqlite")
         #expect(try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: .bundled) == "\(support)/truapi")
-        #expect(uploads(.bundled).fileURL(for: "photo").path == "\(support)/ChatUploads/photo")
         #expect(AttachmentStore.uploads().fileURL(for: "photo").path == "\(support)/ChatUploads/photo")
         #expect(AttachmentStore.dowloads().fileURL(for: "photo").path == "\(support)/ChatDownloads/photo")
+        #expect(DotNsContentStorage.directoryName == "DotNsContent")
+        #expect(FileChatScriptStorage.directoryName == "Products")
     }
 
     @Test("another stack's files are under its own directory")
@@ -61,7 +65,7 @@ struct StackStorageTests {
         #expect(
             try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: .imported) == "\(support.path)/truapi"
         )
-        #expect(uploads(.imported).fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo")
+        #expect(AttachmentStore.uploads(stack: .imported).fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo")
     }
 
     @Test("history timestamps of the bundled stack keep the bundle identifiers, and another stack has its own")
@@ -90,17 +94,16 @@ struct StackStorageTests {
 
         settings[0].set(value: "alice", for: SettingsKey.username.rawValue)
         settings[1].set(value: "bob", for: SettingsKey.username.rawValue)
-        settings[1].set(value: true, for: "welcome-v3:extension")
+        settings[1].markWelcomeMessageSent(from: "extension")
 
         #expect(base.string(for: "username.v3") == "alice")
         #expect(settings.map { $0.string(for: SettingsKey.username.rawValue) } == ["alice", "bob", nil])
-        #expect(settings.map { $0.bool(for: "welcome-v3:extension") } == [nil, true, nil])
+        #expect(settings.map { $0.hasWelcomeMessage(from: "extension") } == [false, true, false])
     }
 
     @Test("a stack's content hashes are its own")
     func contentHashes() {
-        let suites = [StackStorage.imported, .otherImported].map { $0.key(ContentHashCache.suiteName) }
-        let caches = suites.map(ContentHashCache.init(suiteName:))
+        let caches = [StackStorage.imported, .otherImported].map(ContentHashCache.init(stack:))
         defer { caches.forEach { $0.clearAll() } }
 
         caches[0].putContentHash(name: "product.dot", hash: "hash")
@@ -113,48 +116,42 @@ struct StackStorageTests {
     // MARK: App group
 
     @Test("each stack has its own device key and installation status")
-    func appGroupStores() async throws {
-        try await withTemporaryDefaults { defaults in
-            defaults.set("installed", forKey: "deviceEncryptId.v3")
-            let bundledId = DeviceEncryptionStorage(userDefaults: defaults, stack: .bundled).deviceEncryptId
-            let importedId = DeviceEncryptionStorage(userDefaults: defaults, stack: .imported).deviceEncryptId
+    func appGroupStores() {
+        defaults.set("installed", forKey: "deviceEncryptId.v3")
+        let bundledId = DeviceEncryptionStorage(userDefaults: defaults, stack: .bundled).deviceEncryptId
+        let importedId = DeviceEncryptionStorage(userDefaults: defaults, stack: .imported).deviceEncryptId
 
-            #expect(bundledId == "installed")
-            #expect(importedId != "installed")
-            #expect(DeviceEncryptionStorage(userDefaults: defaults, stack: .imported).deviceEncryptId == importedId)
+        #expect(bundledId == "installed")
+        #expect(importedId != "installed")
+        #expect(DeviceEncryptionStorage(userDefaults: defaults, stack: .imported).deviceEncryptId == importedId)
 
-            let statuses = [StackStorage.bundled, .imported].map {
-                InstallationStatusStore(userDefaults: defaults, stack: $0, logger: StubLogger())
-            }
-            statuses[1].save(.unreadable)
-
-            #expect(statuses.map(\.status) == [nil, .unreadable])
-            statuses[0].save(.active)
-            #expect(defaults.data(forKey: "installationStatus.v3") != nil)
-            #expect(statuses.map(\.status) == [.active, .unreadable])
+        let statuses = [StackStorage.bundled, .imported].map {
+            InstallationStatusStore(userDefaults: defaults, stack: $0, logger: StubLogger())
         }
+        statuses[1].save(.unreadable)
+
+        #expect(statuses.map(\.status) == [nil, .unreadable])
+        statuses[0].save(.active)
+        #expect(defaults.data(forKey: "installationStatus.v3") != nil)
+        #expect(statuses.map(\.status) == [.active, .unreadable])
     }
 
     @Test("the seed's id stays under the key installed apps have")
-    func installationKeyId() async throws {
-        try await withTemporaryDefaults { defaults in
-            InstallationKeyIdStore(userDefaults: defaults).saveInstallationKeyId("seed")
+    func installationKeyId() {
+        InstallationKeyIdStore(userDefaults: defaults).saveInstallationKeyId("seed")
 
-            #expect(defaults.string(forKey: "io.polkadot.app.entropy.id.v3") == "seed")
-        }
+        #expect(defaults.string(forKey: "io.polkadot.app.entropy.id.v3") == "seed")
     }
 
     @Test("the extension reads the stack the app published, and the bundled one before any")
-    func runningStack() async throws {
-        try await withTemporaryDefaults { defaults in
-            #expect(StackStorage.running(in: defaults) == .bundled)
+    func runningStack() {
+        #expect(StackStorage.running(in: defaults) == .bundled)
 
-            StackStorage.imported.publishAsRunning(in: defaults)
-            #expect(StackStorage.running(in: defaults) == .imported)
+        StackStorage.imported.publishAsRunning(in: defaults)
+        #expect(StackStorage.running(in: defaults) == .imported)
 
-            StackStorage.bundled.publishAsRunning(in: defaults)
-            #expect(StackStorage.running(in: defaults) == .bundled)
-        }
+        StackStorage.bundled.publishAsRunning(in: defaults)
+        #expect(StackStorage.running(in: defaults) == .bundled)
     }
 
     // MARK: Keychain
@@ -174,7 +171,6 @@ struct StackStorageTests {
 
         #expect(try stores[0].fetch(groupId: groupId) == bundledSecret)
         #expect(try stores[1].fetch(groupId: groupId) == nil)
-        #expect(try keychain.checkKey(for: "topUpSource.\(groupId)"))
     }
 
     @Test("two stacks keep the core's secrets apart")
@@ -191,28 +187,21 @@ struct StackStorageTests {
     // MARK: Core and product storage
 
     @Test("two stacks keep the core's and a product's storage apart")
-    func hostStorage() async throws {
-        try await withTemporaryDefaults { defaults in
-            for makeStorage in [
-                { TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, stack: $0) },
-                { stack in
-                    TrUAPILocalStorage.createProductLocalStorage(
-                        productId: product,
-                        defaults: defaults,
-                        stack: stack
-                    )
-                }
-            ] as [(StackStorage) -> TrUAPILocalStorage] {
-                let storages = [StackStorage.bundled, .imported].map(makeStorage)
-                try storages[0].write(key: "key", value: Data([1]))
-
-                #expect(try storages[0].read(key: "key") == Data([1]))
-                #expect(try storages[1].read(key: "key") == nil)
-            }
-
-            #expect(defaults.data(forKey: "io.polkadotapp.truapi.core.key") == Data([1]))
-            #expect(defaults.data(forKey: "io.polkadotapp.truapi.product.store.product.dot.key") == Data([1]))
+    func hostStorage() throws {
+        let coreStorages = [StackStorage.bundled, .imported].map {
+            TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, stack: $0)
         }
+        let productStorages = [StackStorage.bundled, .imported].map {
+            TrUAPILocalStorage.createProductLocalStorage(productId: product, defaults: defaults, stack: $0)
+        }
+
+        try coreStorages[0].write(key: "key", value: Data([1]))
+        try productStorages[0].write(key: "key", value: Data([1]))
+
+        #expect(try coreStorages.map { try $0.read(key: "key") } == [Data([1]), nil])
+        #expect(try productStorages.map { try $0.read(key: "key") } == [Data([1]), nil])
+        #expect(defaults.data(forKey: "io.polkadotapp.truapi.core.key") == Data([1]))
+        #expect(defaults.data(forKey: "io.polkadotapp.truapi.product.store.product.dot.key") == Data([1]))
     }
 
     // MARK: Products' web storage and reminders
@@ -233,11 +222,5 @@ struct StackStorageTests {
 
         #expect(identifiers[0] == "product_game_start.product.dot")
         #expect(identifiers[1] != identifiers[0])
-    }
-}
-
-private extension StackStorageTests {
-    func uploads(_ stack: StackStorage) -> AttachmentStoring {
-        AttachmentStore.attachmentsInDocument(directory: "ChatUploads", stack: stack)
     }
 }

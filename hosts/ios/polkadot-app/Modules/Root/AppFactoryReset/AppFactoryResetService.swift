@@ -112,27 +112,19 @@
         func eraseAllUserDefaults() {
             SettingsManager.shared.removeAll()
 
-            var stacks: Set<StackStorage> = [.bundled, .current]
-            do {
-                try stacks.formUnion(StackDataEraser.named())
-            } catch {
-                logger.error("Failed to list the stacks to reset: \(error)")
-            }
-            for suiteName in [SharedContainerGroup.name] + stacks.map({ $0.key(ContentHashCache.suiteName) }) {
-                let defaults = UserDefaults(suiteName: suiteName)
-                defaults?.removePersistentDomain(forName: suiteName)
-                defaults?.synchronize()
-            }
+            let sharedDefaults = SharedContainerGroup.userDefaults
+            sharedDefaults.removePersistentDomain(forName: SharedContainerGroup.name)
+            sharedDefaults.synchronize()
 
             // The process keeps running this stack, and the notification extension has to stay on it too.
             StackStorage.current.publishAsRunning()
         }
 
         func eraseStackData() async {
-            let eraser = StackDataEraser()
-            for error in await eraser.eraseFiles() + eraser.eraseWebsiteData() {
-                logger.error("Failed to delete a stack's data: \(error)")
-            }
+            let eraser = StackDataEraser(logger: logger)
+            eraser.eraseContentHashes()
+            eraser.eraseFiles()
+            await eraser.eraseWebsiteData()
         }
 
         /// Both stores share one directory and drop() deletes the whole directory, so every store is closed

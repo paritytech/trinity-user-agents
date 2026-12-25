@@ -17,12 +17,14 @@ public extension ChatScriptStorageProtocol {
 }
 
 public final class FileChatScriptStorage: ChatScriptStorageProtocol {
+    public static let directoryName = "Products"
+
     private let fileManager: FileManager
     private let baseDirectory: URL
 
     public init(applicationSupport: URL, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        baseDirectory = applicationSupport.appendingPathComponent("Products")
+        baseDirectory = applicationSupport.appendingPathComponent(Self.directoryName)
     }
 
     public func saveScript(productId: ProductId, content: String) throws {

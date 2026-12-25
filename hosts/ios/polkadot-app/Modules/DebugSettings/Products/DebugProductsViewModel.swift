@@ -20,9 +20,7 @@ final class DebugProductsViewModel {
         productRepository: AnyDataProviderRepository<Product>,
         chatRepositoryFactory: ChatRepositoryMaking,
         scriptDownloader: ProductScriptDownloaderProtocol = HTTPProductScriptDownloader(),
-        scriptStorage: ChatScriptStorageProtocol = FileChatScriptStorage(
-            applicationSupport: StackStorage.current.applicationSupportDirectory
-        ),
+        scriptStorage: ChatScriptStorageProtocol = FileChatScriptStorage(),
         notificationScheduler: ProductNotificationScheduling = ProductNotificationScheduler.shared,
         stack: Stack = TrUAPIBundledStack.stack
     ) {

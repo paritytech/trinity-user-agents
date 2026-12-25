@@ -273,6 +273,8 @@ extension TrUAPIHostRuntimeProvider {
         )
     }
 
+    static let coreDatabaseDirectoryName = "truapi"
+
     /// The stack's core database directory under Application Support, created if
     /// needed and excluded from backup: a durable-transaction ledger restored
     /// onto another device would act on transactions that already settled.
@@ -281,7 +283,7 @@ extension TrUAPIHostRuntimeProvider {
         fileManager: FileManager = .default
     ) throws -> String {
         var directory = stack.applicationSupportDirectory
-            .appendingPathComponent("truapi", isDirectory: true)
+            .appendingPathComponent(coreDatabaseDirectoryName, isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true

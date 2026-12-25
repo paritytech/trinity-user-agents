@@ -11,8 +11,7 @@ enum PocketArchiveCache {
     static let onDisk: @Sendable (ProductId) -> URL? = { productId in
         guard let hash = ContentHashCache.shared.getContentHash(name: productId.rawValue) else { return nil }
 
-        return DotNsContentStorage(applicationSupport: StackStorage.current.applicationSupportDirectory)
-            .getContentDirectory(contentHash: hash)
+        return DotNsContentStorage().getContentDirectory(contentHash: hash)
     }
 }
 
