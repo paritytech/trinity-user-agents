@@ -1,4 +1,3 @@
-import AssetsManagement
 import ChainRegistry
 import Foundation
 import SubstrateSdk
@@ -16,10 +15,11 @@ struct CoinageDataStorePgasProviderTests {
         let chainRegistry = MockChainRegistry()
         chainRegistry.runtimeProviders = ["AssetHub": runtimeProvider]
         let pgas = ChainAssetId(chainId: "AssetHub", assetId: 2_000_000_000)
-        let balanceService = RecordingBalanceService()
+        let balanceService = MockBalanceQueryService()
+        balanceService.freeInPlank = 7
         let provider = CoinageDataStorePgasProvider(chainResource: chainRegistry, balanceService: balanceService)
 
-        let balance = try await provider.transferableBalance(of: Data(repeating: 1, count: 32))
+        let balance = try await provider.transferableBalance(of: Data.randomOrError(of: 32))
 
         #expect(balance == 7)
         #expect(balanceService.queries == [.init(chainAssetId: pgas, assetId: "2000000000")])
@@ -58,33 +58,6 @@ private extension CoinageDataStorePgasProviderTests {
             specVersion: item.version,
             txVersion: item.txVersion,
             metadata: types.runtimeMetadata
-        )
-    }
-}
-
-private final class RecordingBalanceService: BalanceQueryServicing, @unchecked Sendable {
-    struct Query: Equatable {
-        let chainAssetId: ChainAssetId
-        let assetId: String
-    }
-
-    private(set) var queries: [Query] = []
-
-    func queryBalance(
-        for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        assetId: String
-    ) async throws -> AssetBalance {
-        queries.append(Query(chainAssetId: chainAssetId, assetId: assetId))
-        return AssetBalance(
-            chainAssetId: chainAssetId,
-            accountId: accountId,
-            freeInPlank: 7,
-            reservedInPlank: 0,
-            frozenInPlank: 0,
-            edCountMode: .basedOnFree,
-            transferrableMode: .regular,
-            blocked: false
         )
     }
 }
