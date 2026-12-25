@@ -46,7 +46,7 @@ struct TrUAPIBundledStackTests {
 
         let facts = try services.chainFacts(
             databaseDirectory: directory.path,
-            bundled: TrUAPIBundledStack.chainFacts()
+            bundled: TrUAPIBundledStack.loadedChainFacts.get()
         )
 
         let mainAsset = AppConfig.Assets.mainAsset

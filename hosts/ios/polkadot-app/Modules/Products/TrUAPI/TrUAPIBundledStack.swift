@@ -19,6 +19,9 @@ enum TrUAPIBundledStack {
     /// The stack in the app's own bundle, read on first use, or why it cannot be read.
     static let loaded = Result { try load() }
 
+    /// The chain facts in the app's own bundle, read on first use, or why they cannot be read.
+    static let loadedChainFacts = Result { try chainFacts() }
+
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
     /// when the bundled copy is missing, unreadable or refused. The copy and the

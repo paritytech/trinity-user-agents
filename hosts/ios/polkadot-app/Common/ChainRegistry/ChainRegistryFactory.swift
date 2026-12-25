@@ -101,7 +101,7 @@ enum ChainRegistryFactory {
                 }
                 return try services.chainFacts(
                     databaseDirectory: directory,
-                    bundled: TrUAPIBundledStack.chainFacts()
+                    bundled: TrUAPIBundledStack.loadedChainFacts.get()
                 )
             }
         )
