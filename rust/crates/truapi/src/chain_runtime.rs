@@ -94,9 +94,11 @@ pub use genesis_check::{GenesisCheck, GenesisHashes};
 
 mod runtime_call_cache;
 mod runtime_call_client;
+mod storage_read_client;
 
 use runtime_call_cache::RuntimeCallCache;
 use runtime_call_client::RuntimeCallClient;
+use storage_read_client::StorageReadClient;
 
 const FOLLOW_METHOD: &str = "remote_chain_head_follow";
 const CONNECT_METHOD: &str = "remote_chain_connect";
@@ -769,6 +771,13 @@ impl ChainRuntime {
 	}
 
 	/// Start a chainHead_v1_storage operation.
+	///
+	/// The operation answers every item. Items the node could not start at
+	/// once, for want of free operation slots on the follow, are started as
+	/// those slots free up, and their results arrive under the same operation
+	/// id. The operation ends with one `OperationStorageDone` once every item
+	/// is answered, or with `OperationError` or `OperationInaccessible` when a
+	/// part fails.
 	#[instrument(skip_all, fields(runtime.method = "chain_runtime.storage"))]
 	pub async fn remote_chain_head_storage(
 		&self,
@@ -1421,7 +1430,9 @@ struct ChainConnection {
 	/// The same client, with the runtime calls every connection to the chain
 	/// makes alike answered from the shared cache.
 	runtime_call_client: RuntimeCallClient,
-	/// Typed `chainHead_v1` calls over `runtime_call_client`.
+	/// Typed `chainHead_v1` calls through a `StorageReadClient` over
+	/// `runtime_call_client`, so every storage read made through them answers
+	/// every item or ends with an error.
 	methods: ChainHeadRpcMethods<TruapiRpcConfig>,
 	spawner: Spawner,
 	/// Paces the Subxt backend's follow retries.
@@ -1471,7 +1482,9 @@ impl ChainConnection {
 		let rpc_client = HostRpcClient::new(rpc, spawner.clone());
 		let runtime_call_client =
 			RuntimeCallClient::new(rpc_client.clone(), genesis_hash.clone(), runtime_calls);
-		let methods = ChainHeadRpcMethods::new(RpcClient::new(runtime_call_client.clone()));
+		let methods = ChainHeadRpcMethods::new(RpcClient::new(StorageReadClient::new(
+			runtime_call_client.clone(),
+		)));
 		Arc::new(Self {
 			rpc_client,
 			runtime_call_client,
