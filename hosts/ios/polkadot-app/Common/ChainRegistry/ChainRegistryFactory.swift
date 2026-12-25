@@ -6,27 +6,9 @@ import EventCenter
 import SubstrateSdk
 
 enum ChainRegistryFactory {
-    ///  Creates chain registry with on-disk database manager. This function must be used by the application
-    ///  by default.
-    ///
-    ///  - Returns: new instance conforming to `ChainRegistryProtocol`.
-
-    static func createDefaultRegistry() -> ChainRegistryProtocol {
-        let repositoryFacade = SubstrateDataStorageFacade.shared
-        return createDefaultRegistry(from: repositoryFacade)
-    }
-
-    ///  Creates chain registry with provided database manager. This function must be used when
-    ///  there is a need to override `createDefaultRegistry()` behavior that stores database on disk.
-    ///  For example, in tests it is more conveinent to use in-memory database.
-    ///
-    ///  - Parameters:
-    ///      - repositoryFacade: Database manager to use for chain registry.
-    ///
-    ///  - Returns: new instance conforming to `ChainRegistryProtocol`.
     static func createDefaultRegistry(
-        from repositoryFacade: StorageFacadeProtocol
-    ) -> ChainRegistryProtocol {
+        from repositoryFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared
+    ) -> (registry: ChainRegistryProtocol, chainSync: ChainSyncService) {
         let runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem> =
             repositoryFacade.createRepository()
 
@@ -74,7 +56,7 @@ enum ChainRegistryFactory {
         let chainProvider = createChainProvider(from: repositoryFacade, chainRepository: chainRepository)
 
         let chainSyncService = ChainSyncService(
-            remoteConfigManager: FirebaseFacade.shared,
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
             eventCenter: EventCenter.shared,
@@ -87,7 +69,7 @@ enum ChainRegistryFactory {
             logger: Logger.shared
         )
 
-        return ChainRegistry(
+        let registry = ChainRegistry(
             runtimeProviderPool: runtimeProviderPool,
             connectionPool: connectionPool,
             chainSyncService: chainSyncService,
@@ -97,6 +79,7 @@ enum ChainRegistryFactory {
             specVersionSubscriptionFactory: specVersionSubscriptionFactory,
             logger: Logger.shared
         )
+        return (registry, chainSyncService)
     }
 
     private static func createFilesOperationFactory() -> RuntimeFilesOperationFactoryProtocol {
