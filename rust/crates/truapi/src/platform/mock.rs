@@ -923,6 +923,7 @@ fn core_key(key: &CoreStorageKey) -> String {
 		CoreStorageKey::UnscopedProductStorageOwner => {
 			"core:unscoped-product-storage-owner".to_string()
 		},
+		CoreStorageKey::RemoteConfigOverrides => "core:remote-config-overrides".to_string(),
 	}
 }
 
