@@ -686,7 +686,8 @@ that key's Firebase value. An override stays in effect until you clear it.
 On iOS, the chain registry takes its chains from the stack, and their
 names, icons and assets from `chains_v2`, after the app applies its first
 valid configuration. It syncs again when `chains_v2` changes, including
-when you edit or clear an override. A factory
+when you edit or clear an override, and when the core learns something new
+about the stack's chains. A factory
 reset waits for pending chain writes and rebuilds the list after the
 next valid fetch, even if the chain data is unchanged.
 
