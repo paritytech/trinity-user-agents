@@ -125,8 +125,6 @@ pub struct SigningHostConfig {
 	/// `NetworkSuffix.NetworkSuffix`. For a stack a [`StackRefresh`] handed out
 	/// the core reports a difference in [`StackStatus::mismatches`].
 	pub stack: Stack,
-	/// Whether the host draws materials. Off by default: `new` leaves it off.
-	pub materials_enabled: bool,
 }
 
 /// Product identity attached to one product-facing TrUAPI connection.
@@ -222,11 +220,7 @@ impl SigningHostConfig {
 		platform_info: PlatformInfo,
 		stack: Stack,
 	) -> Result<Self, RuntimeConfigValidationError> {
-		Ok(Self {
-			host: HostIdentity::new(host_info, platform_info)?,
-			stack,
-			materials_enabled: false,
-		})
+		Ok(Self { host: HostIdentity::new(host_info, platform_info)?, stack })
 	}
 }
 
@@ -1887,6 +1881,9 @@ pub enum CoreStorageKey {
 	/// user too.
 	#[codec(index = 21)]
 	UnscopedProductStorageOwner,
+	/// Device overrides set by a native debug menu, keyed by Remote Config name.
+	#[codec(index = 22)]
+	RemoteConfigOverrides,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -2010,6 +2007,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 		CoreStorageKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
+		CoreStorageKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

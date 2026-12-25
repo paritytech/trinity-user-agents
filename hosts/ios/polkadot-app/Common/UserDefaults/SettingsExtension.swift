@@ -30,7 +30,6 @@ enum SettingsKey: String {
     case debugPocketCards
     case issueReportGitHubUsername
     case stackChainCacheKeys
-    case remoteConfigFlagOverrides
     case runningStack
     #if TESTNET_FEATURE
         case tipsResetPending
@@ -54,8 +53,7 @@ extension SettingsKey {
              .localNetworkPermissionRequested,
              .showTransferStrategyDebug,
              .hostPlacementEnabled,
-             .issueReportGitHubUsername,
-             .remoteConfigFlagOverrides:
+             .issueReportGitHubUsername:
             true
         case .username,
              .usernameClaimed,

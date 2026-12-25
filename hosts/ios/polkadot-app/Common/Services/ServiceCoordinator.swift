@@ -253,6 +253,7 @@ extension ServiceCoordinator {
             confirmationRouterFacade: confirmationRouter,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             remoteConfig: FirebaseFacade.shared,
             launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackNotices.statuses,

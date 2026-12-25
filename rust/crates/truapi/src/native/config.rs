@@ -52,10 +52,6 @@ pub struct HostRuntimeConfig {
 	/// with
 	/// [`NativeTrUApiHostRuntime::notify_installation_status_changed`](super::NativeTrUApiHostRuntime::notify_installation_status_changed).
 	pub installation_status: InstallationStatus,
-	/// Whether the host draws materials. Off by default, which draws every
-	/// `Materials` node plain and answers no to products that ask.
-	#[uniffi(default)]
-	pub materials_enabled: bool,
 	/// Optional local signing-host secret material (raw BIP-39 entropy).
 	#[uniffi(default)]
 	pub local_session_secret: Option<Vec<u8>>,
@@ -329,8 +325,6 @@ pub struct NativeResolvedHostRuntimeConfig {
 	/// The stack the host runs. The runtime resolves it when it is built,
 	/// and refreshes it while it runs.
 	pub stack: BundledStack,
-	/// Whether the host draws materials.
-	pub materials_enabled: bool,
 	/// Entropy to activate a local signing session with at construction.
 	pub local_session_secret: Option<Vec<u8>>,
 	/// Lite username attached to that local session.
@@ -472,7 +466,6 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 		Ok(Self {
 			host,
 			stack: config.stack,
-			materials_enabled: config.materials_enabled,
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,

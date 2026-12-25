@@ -7,11 +7,14 @@
     import Operation_iOS
     import AlarmKit
     import Products
+    import TrUAPIHost
 
     /// The scene restart that follows keeps the process, so in-memory state derived from the wiped data
     /// (the applied remote config) is torn down here alongside the storage.
     final class AppFactoryResetService {
         private let remoteConfig: AppliedConfigDiscarding
+        private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
+        private let chainSync: ChainSyncService
         private let initializer: AppSharedInitializing
         private let mnemonicBackupHelper: MnemonicBackupHelperProtocol
         private let notificationCenter: UNUserNotificationCenter
@@ -19,12 +22,16 @@
 
         init(
             remoteConfig: AppliedConfigDiscarding,
+            coreRemoteConfig: CoreRemoteConfigStoreProtocol,
+            chainSync: ChainSyncService,
             initializer: AppSharedInitializing,
             mnemonicBackupHelper: MnemonicBackupHelperProtocol,
             notificationCenter: UNUserNotificationCenter = .current(),
             logger: LoggerProtocol
         ) {
             self.remoteConfig = remoteConfig
+            self.coreRemoteConfig = coreRemoteConfig
+            self.chainSync = chainSync
             self.initializer = initializer
             self.mnemonicBackupHelper = mnemonicBackupHelper
             self.notificationCenter = notificationCenter
@@ -41,6 +48,12 @@
             deleteAllKeychainItems()
             eraseAllUserDefaults()
             await remoteConfig.discardAppliedConfig()
+            await chainSync.waitForPendingWrites()
+            do {
+                try coreRemoteConfig.clearOverrides()
+            } catch {
+                logger.error("Failed to clear Remote Config overrides: \(error)")
+            }
             clearAllNotifications()
             deleteCloudBackup()
             deleteCoreDataDatabases()
