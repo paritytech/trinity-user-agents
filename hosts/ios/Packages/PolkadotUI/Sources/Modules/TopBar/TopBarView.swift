@@ -5,6 +5,9 @@ import WebKit
 
 internal import SnapKit
 
+/// A screen, such as a camera, over which the theme's colour must not show behind the system status bar.
+public protocol TopBarThemeWashHiding: AnyObject {}
+
 /// The app's bar, from the top edge of the screen to the content below it. It is clear, so the content shows between
 /// its controls. Only the system status bar has a tint behind it: the top scroll edge effect of the bound scroll view
 /// on iOS 26 and later, or a wash before that.
@@ -82,6 +85,7 @@ public final class TopBarView: UIView {
     public func bindScrollEdge(toContentOf controller: UIViewController?) {
         let content = (controller as? UINavigationController)?.topViewController ?? controller
         bindScrollEdge(to: content?.contentScrollView(for: .top))
+        themeWash.isHidden = !Self.needsThemeWash || content is TopBarThemeWashHiding
     }
 
     public func bindScrollEdge(to scrollView: UIScrollView?) {

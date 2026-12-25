@@ -439,6 +439,7 @@ The left-edge swipe works on these screens although the system navigation bar is
 - The stack makes its bar in `viewWillAppear`, because only then is it known how the stack is presented. Set `modalPresentationStyle` and `bar` before presenting it. The insets of screens pushed earlier are corrected at the same time, before the first layout.
 - A first screen with no title, buttons or Close has no bar and no inset. The start of onboarding is such a screen.
 - The content fades with a push or a pop, and crossfades under the finger during a back swipe. A cancelled swipe restores it.
+- A scanner's stack comes from `AppNavigationController.scanner(root:title:)`, which keeps the bar dark over the camera in every theme. Before iOS 26 its status bar has no wash.
 - A flow that turns off the back swipe calls `setSystemBackSwipesEnabled(false)`, which also covers the iOS 26 swipe on the content.
 - In funding every way back goes through the screen's presenter, because Back can do more than pop, such as stop a session that has not started. `FundingScreenController` runs the presenter's `back` from the bar, and the back swipes are off. SwiftUI's `navigationTitle` and `toolbar` do not reach the bar.
 

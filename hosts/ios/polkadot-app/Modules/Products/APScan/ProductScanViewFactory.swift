@@ -28,7 +28,6 @@ enum ProductScanViewFactory {
         )
 
         let view = QRScannerViewController(presenter: presenter)
-        view.title = String(localized: .Products.scanTitle(productId: productId.rawValue))
         view.messageVisibilityDuration = 2
         // Nothing of the product shows through before the camera starts.
         view.rootView.backgroundColor = .black
@@ -36,10 +35,10 @@ enum ProductScanViewFactory {
         view.rootView.titleLabel.numberOfLines = 1
         presenter.view = view
 
-        let navigationController = AppNavigationController(rootViewController: view)
-        navigationController.barSettings = .scannerSettings
-        // The title sits on the camera's black whatever the app's theme.
-        navigationController.overrideUserInterfaceStyle = .dark
+        let navigationController = AppNavigationController.scanner(
+            root: view,
+            title: String(localized: .Products.scanTitle(productId: productId.rawValue))
+        )
         navigationController.modalPresentationStyle = .fullScreen
         return navigationController
     }

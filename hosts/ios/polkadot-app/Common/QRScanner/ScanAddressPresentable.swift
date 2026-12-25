@@ -23,21 +23,7 @@ extension ScanAddressPresentable {
             return
         }
 
-        let navigationController = AppNavigationController(rootViewController: scanView.controller)
-        navigationController.barSettings = .init(
-            style: NavigationBarStyle(
-                backgroundColor: nil,
-                shadow: nil,
-                shadowColor: nil,
-                tintColor: .fgPrimary,
-                backImage: nil,
-                backgroundEffect: nil,
-                titleAttributes: nil,
-                largeTitleAttributes: nil
-            ),
-            shouldSetCloseButton: true
-        )
-
+        let navigationController = AppNavigationController.scanner(root: scanView.controller)
         navigationController.modalPresentationStyle = .fullScreen
 
         view?.controller.present(navigationController, animated: true, completion: nil)

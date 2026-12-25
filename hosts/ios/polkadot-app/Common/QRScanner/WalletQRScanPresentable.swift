@@ -13,10 +13,7 @@ extension WalletQRScanPresentable {
             return
         }
 
-        let navigationController = AppNavigationController(rootViewController: scanView.controller)
-
-        navigationController.barSettings = .scannerSettings
-
+        let navigationController = AppNavigationController.scanner(root: scanView.controller)
         view?.controller.present(navigationController, animated: true)
     }
 

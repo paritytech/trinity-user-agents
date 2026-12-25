@@ -3,6 +3,7 @@ import AVFoundation
 import UIKit_iOS
 import Foundation_iOS
 import FoundationExt
+import PolkadotUI
 
 class QRScannerViewController: UIViewController, ViewHolder {
     typealias RootViewType = QRScannerViewLayout
@@ -26,6 +27,10 @@ class QRScannerViewController: UIViewController, ViewHolder {
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        .lightContent
     }
 
     override func loadView() {
@@ -96,6 +101,8 @@ class QRScannerViewController: UIViewController, ViewHolder {
         messageDissmissAnimator.animate(block: block, completionBlock: nil)
     }
 }
+
+extension QRScannerViewController: TopBarThemeWashHiding {}
 
 extension QRScannerViewController: QRScannerViewProtocol {
     var isCoveredByModal: Bool {
