@@ -81,7 +81,7 @@ pub enum EntryLocal {
 	/// Its creating transaction failed.
 	Void,
 	/// The chain marks it as unloaded, and no transaction of this layer
-	/// unloaded it: another device did.
+	/// unloaded it. Another device did.
 	UnloadedElsewhere,
 }
 

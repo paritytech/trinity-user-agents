@@ -3,7 +3,7 @@
 //!
 //! Every holding is in exactly one bucket. *Held back* is value the user
 //! could have now by choosing a different policy; *arriving* is value no
-//! choice makes available sooner. The free unload tokens play no part here: an
+//! choice makes available sooner. The free unload tokens play no part here. An
 //! operation that finds too few of them is refused when it starts (D1).
 
 use super::{
@@ -107,8 +107,8 @@ fn build_holding(
 	}
 }
 
-/// The entry whose ring gives `asset` its quality: an entry itself, or for a
-/// coin the first input of the unload it comes from.
+/// The entry whose ring gives `asset` its quality. That is an entry itself, or
+/// for a coin the first input of the unload it comes from.
 ///
 /// The way back goes through splits, transfers and reclaims, so the change of a
 /// payment keeps the quality of the coin that paid. None for a coin that comes

@@ -97,8 +97,8 @@ uniffi::custom_type!(CoinSecret, Vec<u8>, {
 #[display("the coin secret is not a canonical sr25519 key")]
 pub struct InvalidCoinSecret;
 
-/// A coin that a peer handed over: its secret, and the account the secret
-/// controls.
+/// A coin that a peer handed over, with its secret and the account that the
+/// secret controls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerCoin {
 	account: [u8; 32],

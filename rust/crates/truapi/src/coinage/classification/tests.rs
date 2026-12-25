@@ -174,7 +174,7 @@ fn recycling_admits_the_oldest_coins_while_the_share_allows() {
 	let old = wallet.coin(1, 3);
 	let view = block_on(wallet.db.read(snapshot)).unwrap();
 	// Total 14 cents; the cap is 2.8: the first coin takes the unavailable value to 2, the second to 4.
-	assert_eq!(recycle_due(&view, PurseId::MAIN, NOW, &chain_params()), [oldest, older]);
+	assert_eq!(coins_due_for_recycling(&view, PurseId::MAIN, NOW, &chain_params()), [oldest, older]);
 	assert_eq!(wallet.state(&oldest).selectability, Selectability::HeldBack(HeldBack::RecycleDue));
 	assert_eq!(wallet.state(&old).selectability, Selectability::Now, "the cap holds it back from recycling");
 	assert_eq!(wallet.state(&young).selectability, Selectability::Now);
@@ -251,7 +251,7 @@ fn a_coin_that_no_block_has_shown_is_still_arriving() {
 }
 
 /// Without the first sight, the voucher would stay in the arriving balance for
-/// good: its ring is cleaned up, but no block ever showed it included.
+/// good. Its ring is cleaned up, but no block ever showed it included.
 #[test]
 fn an_entry_whose_ring_was_cleaned_up_counts_nowhere() {
 	let mut wallet = Wallet::new(PrivacyPolicy::fastest());
@@ -284,7 +284,7 @@ fn value_that_left_the_wallet_does_not_raise_the_recycling_budget() {
 	let spent_elsewhere = wallet.coin(6, 0);
 	wallet.record_observations(spent_elsewhere, ReadOutcome::Coin(CoinRead::Absent), NOW);
 	let view = block_on(wallet.db.read(snapshot)).unwrap();
-	assert_eq!(recycle_due(&view, PurseId::MAIN, NOW, &chain_params()), [older]);
+	assert_eq!(coins_due_for_recycling(&view, PurseId::MAIN, NOW, &chain_params()), [older]);
 	assert_eq!(wallet.state(&old).selectability, Selectability::Now);
 }
 

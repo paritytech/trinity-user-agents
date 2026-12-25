@@ -288,7 +288,7 @@ impl Observation {
 		}
 	}
 
-	/// This observation after a read failed: the stored value stays.
+	/// This observation after a read failed. The stored value stays.
 	fn with_failed_read(self) -> Self {
 		let observed = match self.observed {
 			Observed::Never => Observed::Never,

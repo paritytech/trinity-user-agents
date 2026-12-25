@@ -1,4 +1,4 @@
-//! The ledger's settings: one value under each name.
+//! The ledger's settings, one value under each name.
 
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
