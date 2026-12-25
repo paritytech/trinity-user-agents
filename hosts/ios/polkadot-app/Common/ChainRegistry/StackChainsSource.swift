@@ -4,7 +4,8 @@ import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    func chains() throws -> [StackChain]
+    /// The stack's chains, with the looks `chainList` gives them. `chainList` is Remote Config's `chains_v2`.
+    func chains(chainList: String) throws -> [StackChain]
 }
 
 /// A chain of the stack, as the core gives it and as the registry takes it.
@@ -19,26 +20,22 @@ struct StackChain: Equatable {
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
 /// Remote Config has under a chain's id says how the chain looks, such as its name and assets.
 final class StackChainsSource: StackChainsSourceProtocol {
-    // The facade holds the chain registry that holds this source.
-    private unowned let remoteConfig: RemoteConfigManaging
     private let launchServices: () -> StackServices?
     private let logger: LoggerProtocol
 
     init(
-        remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
         logger: LoggerProtocol
     ) {
-        self.remoteConfig = remoteConfig
         self.launchServices = launchServices
         self.logger = logger
     }
 
-    func chains() throws -> [StackChain] {
+    func chains(chainList: String) throws -> [StackChain] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
-        let entries = try readableEntries()
+        let entries = try readableEntries(of: chainList)
         return services.chains.map { chain in
             let entry = entries.first { $0.chainId == chain.chainId }
             warnIfEntryIsOfAnotherChain(entry, than: chain)
@@ -52,10 +49,10 @@ final class StackChainsSource: StackChainsSourceProtocol {
 }
 
 private extension StackChainsSource {
-    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, so only its own
+    /// The entries of `chainList` the app can read. One it cannot read is skipped, so only its own
     /// chain goes without.
-    func readableEntries() throws -> [RemoteChainModel] {
-        let entries = try JSONDecoder().decode([ChainEntry].self, from: remoteConfig.syncedChainConfig())
+    func readableEntries(of chainList: String) throws -> [RemoteChainModel] {
+        let entries = try JSONDecoder().decode([ChainEntry].self, from: Data(chainList.utf8))
         return entries.compactMap { entry in
             switch entry.chain {
             case let .success(chain):

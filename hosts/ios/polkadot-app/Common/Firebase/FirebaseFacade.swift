@@ -19,10 +19,11 @@ final class FirebaseFacade {
 
     static let shared = FirebaseFacade()
 
-    private let firebaseService = FirebaseApplicationService.shared
-    private let appConfigProvider: AppConfigProvider = .shared
+    private let firebaseService: FirebaseApplicationService
+    private let appConfigProvider: AppConfigProvider
+    private let activationQueue = SerialOperationQueue()
     private let logger: LoggerProtocol?
-    private var chainRegistry: ChainRegistryProtocol?
+    @Published private(set) var hasAppliedConfig = false
     private let pathMonitor: NetworkPathMonitoring
 
     private let remoteConfigSubject = AsyncCurrentValueSubject<RemoteConfigOutcome?>(nil)
@@ -34,22 +35,23 @@ final class FirebaseFacade {
     private var fetchTask: Task<Void, Never>?
     private var requiresFreshFetch = false
 
-    private init(
+    init(
+        firebaseService: FirebaseApplicationService = .shared,
+        appConfigProvider: AppConfigProvider = .shared,
         logger: LoggerProtocol? = Logger.shared,
         pathMonitor: NetworkPathMonitoring = NetworkPathMonitor()
     ) {
+        self.firebaseService = firebaseService
+        self.appConfigProvider = appConfigProvider
         self.logger = logger
         self.pathMonitor = pathMonitor
         firebaseService.delegate = self
 
         startForegroundRefresh()
-        firebaseService.listenForAppUpdateChanges { [weak self] in
-            Task { @MainActor in self?.scheduleRemoteFetch() }
-        }
     }
 
-    func set(chainRegistry registry: ChainRegistryProtocol) {
-        chainRegistry = registry
+    deinit {
+        foregroundTask?.cancel()
     }
 
     /// Waits for cached or fetched Remote Config before reading the reporting credentials.
@@ -59,7 +61,7 @@ final class FirebaseFacade {
     }
 }
 
-extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
+extension FirebaseFacade: RemoteConfigManaging {
     func fetchRemoteConfigValues() {
         if requiresFreshFetch {
             clearPreviousFailure()
@@ -67,14 +69,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
             applyCachedConfigIfValid()
         }
         scheduleRemoteFetch()
-    }
-
-    func syncedChainConfig() -> Data {
-        firebaseService.syncedChainConfig()
-    }
-
-    func syncedCollectiblesEnabled() -> Bool {
-        firebaseService.syncedCollectiblesEnabled()
     }
 
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
@@ -110,7 +104,10 @@ extension FirebaseFacade: RemoteConfigObserving {
 
 extension FirebaseFacade: AppliedConfigDiscarding {
     func discardAppliedConfig() {
+        fetchTask?.cancel()
+        fetchTask = nil
         requiresFreshFetch = true
+        hasAppliedConfig = false
         remoteConfigSubject.send(nil)
     }
 }
@@ -147,7 +144,7 @@ private extension FirebaseFacade {
 
         lastRemoteFetchAt = Date()
 
-        fetchTask = Task { @MainActor [unowned self] in
+        fetchTask = Task { @MainActor [self] in
             do {
                 try await withRetry(
                     maxAttempts: Constants.fetchMaxAttempts,
@@ -155,8 +152,10 @@ private extension FirebaseFacade {
                     shouldRetry: { !$0.isRemoteConfigThrottled },
                     operation: { [self] in try await performFetchAttempt() }
                 )
+                try Task.checkCancellation()
                 handleFetchSuccess()
             } catch {
+                guard !Task.isCancelled else { return }
                 handleFetchFailure(error)
             }
             fetchTask = nil
@@ -185,15 +184,34 @@ private extension FirebaseFacade {
 
     func applyConfig(_ config: RemoteAppConfig) {
         appConfigProvider.apply(config)
-        chainRegistry?.syncUp()
+        hasAppliedConfig = true
         remoteConfigSubject.send(.valid(config))
+    }
+
+    @MainActor
+    func activateUpdate() async {
+        guard !requiresFreshFetch else { return }
+        do {
+            guard try await firebaseService.activateRemoteConfig(), !requiresFreshFetch else { return }
+        } catch {
+            logger?.warning("Remote Config activation failed: \(error.localizedDescription)")
+            return
+        }
+
+        let config = firebaseService.syncedAppConfig()
+        guard config.isValid else { return }
+        if case let .valid(applied) = remoteConfigSubject.value, applied == config { return }
+        applyConfig(config)
     }
 
     func performFetchAttempt() async throws {
         try await waitUntilPathSatisfied()
+        try Task.checkCancellation()
 
         do {
-            try await firebaseService.fetchAndActivateRemoteConfig()
+            try await activationQueue.run { [firebaseService] in
+                try await firebaseService.fetchAndActivateRemoteConfig()
+            }
         } catch {
             logger?.warning("Remote config fetch attempt failed: \(error.localizedDescription)")
             throw error
@@ -202,6 +220,10 @@ private extension FirebaseFacade {
 
     func handleFetchSuccess() {
         requiresFreshFetch = false
+        firebaseService.listenForUpdates { [weak self] in
+            guard let self else { return }
+            await activationQueue.run { await self.activateUpdate() }
+        }
 
         let config = firebaseService.syncedAppConfig()
         if config.isValid {

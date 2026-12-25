@@ -15,10 +15,10 @@ struct StackChainsSourceTests {
     func theListIsTheStacksChainsWithTheLooksOfTheirEntries() throws {
         let people = ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "People", options: ["testnet"])
         let hydration = ChainMock.makeRemoteChain(id: "hydration", name: "Hydration")
-        let remoteConfig = Self.remoteConfig(listing: [people, hydration])
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
+        let chainList = try Self.chainList([people, hydration])
+        let source = Self.source(stackChains: [Self.stackPeople])
 
-        let chains = try source.chains()
+        let chains = try source.chains(chainList: chainList)
 
         let model = Self.remoteChain(
             Self.stackPeople,
@@ -35,10 +35,10 @@ struct StackChainsSourceTests {
     @Test
     func aStackChainWithoutAnEntryIsListed() throws {
         let storage = Self.chain(role: "Web3Storage", chainId: "previewnet/Web3Storage")
-        let remoteConfig = Self.remoteConfig(listing: [])
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [storage])
+        let chainList = try Self.chainList([])
+        let source = Self.source(stackChains: [storage])
 
-        let chains = try source.chains()
+        let chains = try source.chains(chainList: chainList)
 
         let model = Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)
         #expect(chains == [StackChain(hostChain: storage, model: model, hasEntry: false)])
@@ -49,12 +49,11 @@ struct StackChainsSourceTests {
     @Test
     func anEntryThatCannotBeReadIsSkipped() throws {
         let people = ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "Polkadot People")
-        let remoteConfig = MockRemoteConfigManager()
-        remoteConfig.chainConfigToReturn = try Data(#"[{"chainId":"hydration"},"#.utf8)
-            + JSONEncoder().encode(people) + Data("]".utf8)
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
+        let entry = try String(decoding: JSONEncoder().encode(people), as: UTF8.self)
+        let chainList = #"[{"chainId":"hydration"},\#(entry)]"#
+        let source = Self.source(stackChains: [Self.stackPeople])
 
-        let chains = try source.chains()
+        let chains = try source.chains(chainList: chainList)
 
         #expect(chains.map(\.model.name) == ["Polkadot People"])
     }
@@ -65,14 +64,14 @@ struct StackChainsSourceTests {
     func anEntryWithAnotherGenesisHashIsLoggedAndStillUsed() throws {
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let otherGenesis = String(repeating: "cd", count: 32)
-        let remoteConfig = Self.remoteConfig(listing: [
+        let chainList = try Self.chainList([
             ChainMock.makeRemoteChain(id: Self.stackPeople.chainId, name: "Other People", genesisHash: otherGenesis),
             ChainMock.makeRemoteChain(id: bulletin.chainId, name: "Bulletin", genesisHash: bulletin.genesisHash.toHex())
         ])
         let logger = RecordingLogger()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople, bulletin], logger: logger)
+        let source = Self.source(stackChains: [Self.stackPeople, bulletin], logger: logger)
 
-        let chains = try source.chains()
+        let chains = try source.chains(chainList: chainList)
 
         #expect(chains.map(\.model.name) == ["Other People", "Bulletin"])
         #expect(logger.lines == [
@@ -88,14 +87,13 @@ struct StackChainsSourceTests {
     func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() throws {
         let relay = Self.chain(role: "Relay", chainId: AppConfig.Chains.relayChain)
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
-        let remoteConfig = Self.remoteConfig(listing: [])
+        let chainList = try Self.chainList([])
         let source = Self.source(
-            remoteConfig: remoteConfig,
             stackChains: [relay, Self.stackPeople, bulletin],
             hopNodes: ["wss://hop.stack.example"]
         )
 
-        let chains = try source.chains()
+        let chains = try source.chains(chainList: chainList)
 
         let hop = try RemoteChainExternalApiSet(
             transactionHistory: nil,
@@ -108,23 +106,23 @@ struct StackChainsSourceTests {
     /// An app that cannot read its stack does not know its chains. The read fails, so the sync keeps the chains it has.
     @Test
     func withoutStackServicesTheReadFails() throws {
-        let remoteConfig = Self.remoteConfig(listing: [ChainMock.makeRemoteChain(name: "People")])
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: nil)
+        let chainList = try Self.chainList([ChainMock.makeRemoteChain(name: "People")])
+        let source = Self.source(stackChains: nil)
 
         #expect(throws: StackChainsSourceError.noStackServices) {
-            try source.chains()
+            try source.chains(chainList: chainList)
         }
     }
 
-    /// Remote Config gives empty bytes for a key it does not hold. The read fails, so the sync keeps the chains it has.
+    /// The core gives an empty text when Remote Config does not hold the list. The read fails, so the sync
+    /// keeps the chains it has.
     @Test
     func aListThatCannotBeReadFailsTheRead() throws {
-        let remoteConfig = Self.remoteConfig(listing: [])
-        remoteConfig.chainConfigToReturn = Data()
-        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople])
+        let chainList = ""
+        let source = Self.source(stackChains: [Self.stackPeople])
 
         #expect(throws: DecodingError.self) {
-            try source.chains()
+            try source.chains(chainList: chainList)
         }
     }
 }
@@ -168,15 +166,11 @@ private extension StackChainsSourceTests {
         )
     }
 
-    static func remoteConfig(listing chains: [RemoteChainModel]) -> MockRemoteConfigManager {
-        let remoteConfig = MockRemoteConfigManager()
-        remoteConfig.chainsToReturn = chains
-        return remoteConfig
+    static func chainList(_ chains: [RemoteChainModel]) throws -> String {
+        try String(decoding: JSONEncoder().encode(chains), as: UTF8.self)
     }
 
-    /// The source holds `remoteConfig` unowned, so the test keeps it.
     static func source(
-        remoteConfig: MockRemoteConfigManager,
         stackChains: [HostChain]?,
         hopNodes: [String] = [],
         logger: LoggerProtocol = StubLogger()
@@ -188,7 +182,6 @@ private extension StackChainsSourceTests {
             return services
         }
         return StackChainsSource(
-            remoteConfig: remoteConfig,
             launchServices: { services },
             logger: logger
         )

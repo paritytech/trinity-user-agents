@@ -12,7 +12,7 @@ extension ChainRegistryFacade {
         let chainRegistry = ChainRegistryFactory.createDefaultRegistry(
             from: storageFacade,
             settings: InMemorySettingsManager()
-        )
+        ).registry
         chainRegistry.syncUp()
 
         let target = NSObject()

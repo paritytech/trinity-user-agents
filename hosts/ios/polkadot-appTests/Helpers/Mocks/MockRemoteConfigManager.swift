@@ -4,11 +4,7 @@ import ChainRegistry
 @testable import polkadot_app
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
-    var chainsToReturn: [RemoteChainModel] = []
-    /// Bytes `syncedChainConfig` returns in place of `chainsToReturn` as JSON.
-    var chainConfigToReturn: Data?
     var errorToThrow: Error?
-    var collectiblesEnabled = false
     var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
     var hangs = false
     private(set) var fetchCallCount = 0
@@ -33,15 +29,7 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         return remoteConfig
     }
 
-    func syncedCollectiblesEnabled() -> Bool {
-        collectiblesEnabled
-    }
-
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
         txExtensionVersions
-    }
-
-    func syncedChainConfig() -> Data {
-        chainConfigToReturn ?? (try? JSONEncoder().encode(chainsToReturn)) ?? Data()
     }
 }
