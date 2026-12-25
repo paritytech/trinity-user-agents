@@ -154,7 +154,7 @@ The setting and its default config in each build system:
 Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
 release unit tests in CI set it to `stacks/release.build.json`.
 
-The config selects the core's stack, and the iOS app takes its chains from it. Two files in the apps have to agree with
+The config selects the core's stack, and the iOS app takes its chains from it. Some files in the apps have to agree with
 the config:
 
 - On iOS, `SupportedAssets.swift` gives the payment asset the id 1 on People in every build, and the config's
