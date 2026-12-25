@@ -30,7 +30,8 @@ pub async fn assign_tokens(
 		return Vec::new();
 	};
 	let paid = unloads.into_iter().zip(tokens);
-	paid.map(|(unload, token)| unload.paid_by(holder.clone(), token)).collect()
+	paid.map(|(unload, token)| unload.pay_with_token(holder.clone(), token))
+		.collect()
 }
 
 /// The free tokens of the current period: those that no sent or settled record

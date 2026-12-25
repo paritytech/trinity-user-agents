@@ -120,7 +120,7 @@ impl Round {
 		let reads = self.read_inputs(facts, params.call, term).await;
 		let mut inputs = judge_inputs(&facts.assets.inputs, &reads, self.now, self.params());
 		let ring = first_ring(&facts.assets.inputs, &reads);
-		mark_entries_outside(ring, &mut inputs, &reads);
+		mark_entries_in_other_rings(ring, &mut inputs, &reads);
 		match input_verdict(&inputs, term, self.now) {
 			InputVerdict::End(reason) => self.give_up(facts, reason),
 			InputVerdict::WaitFor(input) => Decision::wait_for(CoinageWaitTag::Input(input)),
@@ -251,7 +251,7 @@ fn included_ring(read: &ReadOutcome) -> Option<u32> {
 /// Marks each entry of `inputs` that is in another ring than `ring` as absent.
 /// One unload proves all its entries in one ring, so it can never be built once
 /// they are apart, and has to end at its deadline.
-fn mark_entries_outside(
+fn mark_entries_in_other_rings(
 	ring: Option<u32>,
 	inputs: &mut [(Asset, InputState)],
 	reads: &HashMap<Asset, ReadOutcome>,

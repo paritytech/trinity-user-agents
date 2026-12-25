@@ -34,7 +34,7 @@ fn nothing_is_built_before_the_layer_started_or_while_the_runtime_check_fails() 
 	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
 	let not_started = CoinageDeps { running: Running::new(), ..bench.deps() };
 
-	assert_eq!(bench.answers_of(not_started, &[claim]), [asks_again()]);
+	assert_eq!(bench.answers_with_deps(not_started, &[claim]), [asks_again()]);
 	bench.running.update(|state| state.check_failed = true);
 	assert_eq!(bench.answer(claim), asks_again());
 	bench.running.update(|state| state.check_failed = false);
@@ -63,7 +63,7 @@ fn without_a_registry_nothing_waits_for_a_registration() {
 	bench.observe(Asset::PeerCoin(coin.account()), coin_read(2));
 	let deps = CoinageDeps { contract: None, ..bench.deps() };
 
-	assert!(is_built(&bench.answers_of(deps, &[claim])[0]));
+	assert!(is_built(&bench.answers_with_deps(deps, &[claim])[0]));
 }
 
 /// The coin is not on the chain of a node that still syncs. After the deadline
@@ -404,7 +404,7 @@ fn the_builds_of_a_batch_run_side_by_side() {
 	});
 	let deps = CoinageDeps { spawner, ..bench.deps() };
 
-	let answers = bench.answers_of(deps, &claims.map(|(claim, _)| claim));
+	let answers = bench.answers_with_deps(deps, &claims.map(|(claim, _)| claim));
 
 	assert!(answers.iter().all(is_built), "each build waited for the other to start");
 }

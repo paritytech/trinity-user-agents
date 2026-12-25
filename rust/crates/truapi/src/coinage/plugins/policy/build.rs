@@ -63,7 +63,7 @@ pub struct EntryRing {
 impl PlannedUnload {
 	/// The build of the unload with `token` of `holder`, which the attempt is stored
 	/// with.
-	pub fn paid_by(self, holder: TokenHolder, token: TokenId) -> PlannedBuild {
+	pub fn pay_with_token(self, holder: TokenHolder, token: TokenId) -> PlannedBuild {
 		let Self { record, tx, params, ring } = self;
 		let params = RecordParams { token: UnloadToken::Picked(token), ..params };
 		PlannedBuild { record, tx, params, source: BuildSource::Unload { ring, holder, token } }
@@ -124,7 +124,8 @@ pub async fn run_builds(
 	let (deps, birth) = (&round.deps, round.heads.finalized);
 	let (keys, params) = (round.keys.clone(), round.params().clone());
 	let assembler =
-		Assembler::born_at(birth, &deps.extrinsics, deps.people_genesis, keys, params).await;
+		Assembler::with_birth_block(birth, &deps.extrinsics, deps.people_genesis, keys, params)
+			.await;
 	let assembler = match assembler {
 		Ok(assembler) => assembler,
 		Err(error) => {

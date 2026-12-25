@@ -44,12 +44,12 @@ pub async fn read_token_guards(
 			None => {},
 		}
 	}
-	guards.extend(guards_of_tokens(deps, &presented, now, finalized).await);
+	guards.extend(read_presented_token_guards(deps, &presented, now, finalized).await);
 	guards
 }
 
 /// Whether each token of `presented` is unused, by the record that presents it.
-async fn guards_of_tokens(
+async fn read_presented_token_guards(
 	deps: &CoinageDeps,
 	presented: &[(DurableTxId, TokenId)],
 	now: u64,

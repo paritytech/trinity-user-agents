@@ -6,7 +6,7 @@ use crate::{
 	coinage::testing::set_status,
 	host_logic::session::SessionState,
 	installation_registry::testing::{
-		CONTRACT, FakeRegistryWriter, Funds, PAYER, registry_engine, stored_writes, write_of,
+		CONTRACT, FakeRegistryWriter, Funds, PAYER, registry_engine, registry_write, stored_writes,
 	},
 	nft::TestInstallation,
 	store::open_memory_core_db,
@@ -38,7 +38,7 @@ impl Setup {
 		let writer = FakeRegistryWriter::with_funds(funds);
 		let host = Arc::new(TestInstallation::active(ID));
 		let engine = registry_engine(db.clone(), writer.clone(), host.clone());
-		let (session_state, timer) = (signed_in(), Arc::default());
+		let (session_state, timer) = (signed_in_session(), Arc::default());
 		Self { db, engine, writer, host, session_state, timer }
 	}
 
@@ -64,7 +64,7 @@ impl Setup {
 
 	/// The stored writes of the installation, each with the claim it waits for.
 	fn writes(&self) -> Vec<(DurableTxId, Option<DurableTxId>)> {
-		stored_writes(&self.db, write_of(ID))
+		stored_writes(&self.db, registry_write(ID))
 	}
 
 	fn wait_for_write(&self) {
@@ -88,7 +88,7 @@ impl Setup {
 }
 
 /// The state of a user who is signed in.
-fn signed_in() -> Arc<SessionState> {
+fn signed_in_session() -> Arc<SessionState> {
 	let session_state = SessionState::new();
 	session_state.set_session(session_info());
 	session_state

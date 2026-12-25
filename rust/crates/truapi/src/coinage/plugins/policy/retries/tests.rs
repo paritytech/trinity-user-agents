@@ -46,7 +46,7 @@ fn clock() -> ChainClock {
 
 /// A reclaim, requested at `from`, of a coin whose mint has `status`. `coin` is
 /// what a block showed 100 seconds before [`NOW`].
-fn term_of_reclaim(
+fn reclaim_term_after_mint(
 	from: u64,
 	coin: ReadOutcome,
 	status: &'static str,
@@ -56,10 +56,10 @@ fn term_of_reclaim(
 	let coin = wallet.hold(PurseId::MAIN, AssetKind::Coin, 2, coin);
 	let mint = RecordAssets { inputs: Vec::new(), outputs: vec![coin] };
 	register_with_status(&wallet.db, 1, mint, status, failure);
-	term_of(&wallet, from, RecordAssets { inputs: vec![coin], outputs: Vec::new() })
+	waiting_reclaim_term(&wallet, from, RecordAssets { inputs: vec![coin], outputs: Vec::new() })
 }
 
-fn term_of(wallet: &TestWallet, from: u64, reclaim: RecordAssets) -> Term {
+fn waiting_reclaim_term(wallet: &TestWallet, from: u64, reclaim: RecordAssets) -> Term {
 	let reclaim: DurableTxId =
 		register_with_status(&wallet.db, 2, reclaim, "PENDING_SUBMISSION", None);
 	let view = wallet.view();
@@ -75,7 +75,7 @@ fn absent() -> ReadOutcome {
 /// would then be left to the payee.
 #[test]
 fn the_minutes_of_a_reclaim_do_not_run_while_its_mint_is_open() {
-	let term = |status| term_of_reclaim(NOW - 5_000, absent(), status, None);
+	let term = |status| reclaim_term_after_mint(NOW - 5_000, absent(), status, None);
 	assert_eq!(term("PENDING_SUBMISSION"), Term::NotStarted);
 	assert_eq!(term("PENDING"), Term::NotStarted);
 	assert_eq!(term("PENDING_SUCCESS"), Term::NotStarted);
@@ -83,7 +83,7 @@ fn the_minutes_of_a_reclaim_do_not_run_while_its_mint_is_open() {
 
 #[test]
 fn a_reclaim_whose_mint_failed_has_no_coin_to_wait_for() {
-	let term = term_of_reclaim(NOW, absent(), "FAILURE", Some("EXPIRED"));
+	let term = reclaim_term_after_mint(NOW, absent(), "FAILURE", Some("EXPIRED"));
 	assert_eq!(term, Term::MintFailed);
 }
 
@@ -91,7 +91,7 @@ fn a_reclaim_whose_mint_failed_has_no_coin_to_wait_for() {
 /// earlier or later.
 #[test]
 fn the_minutes_of_a_reclaim_start_with_its_coin_or_with_a_later_request() {
-	let term = |from| term_of_reclaim(from, coin_read(2), "FINALIZED_SUCCESS", None);
+	let term = |from| reclaim_term_after_mint(from, coin_read(2), "FINALIZED_SUCCESS", None);
 	assert_eq!(term(NOW - 5_000), Term::Until(NOW - 100 + FIVE_MINUTES));
 	assert_eq!(term(NOW - 40), Term::Until(NOW - 40 + FIVE_MINUTES));
 }
@@ -106,7 +106,7 @@ fn a_reclaim_of_a_coin_no_block_showed_counts_from_the_block_of_its_mint() {
 	let mint = RecordAssets { inputs: Vec::new(), outputs: vec![coin] };
 	register_with_status(&wallet.db, 1, mint, "FINALIZED_SUCCESS", None);
 	let reclaim = RecordAssets { inputs: vec![coin], outputs: Vec::new() };
-	assert_eq!(term_of(&wallet, 0, reclaim), Term::Until(NOW - 1_998 + FIVE_MINUTES));
+	assert_eq!(waiting_reclaim_term(&wallet, 0, reclaim), Term::Until(NOW - 1_998 + FIVE_MINUTES));
 }
 
 /// A coin that an import or a scan found has no known mint.
@@ -115,7 +115,7 @@ fn the_minutes_of_a_reclaim_start_at_once_without_a_known_mint() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let coin = wallet.coin(2);
 	let reclaim = RecordAssets { inputs: vec![coin], outputs: Vec::new() };
-	assert_eq!(term_of(&wallet, NOW, reclaim), Term::Until(NOW + FIVE_MINUTES));
+	assert_eq!(waiting_reclaim_term(&wallet, NOW, reclaim), Term::Until(NOW + FIVE_MINUTES));
 }
 
 /// The verdict on an attempt is written without a look at the ledger, so the

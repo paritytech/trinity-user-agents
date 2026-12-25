@@ -42,7 +42,7 @@ pub const CONTRACT: [u8; 20] = [0x58; 20];
 pub const PAYER: AccountId32 = AccountId32([0x77; 32]);
 
 /// The write of `installation` into [`CONTRACT`].
-pub fn write_of(installation: InstallationId) -> RegistryWrite {
+pub fn registry_write(installation: InstallationId) -> RegistryWrite {
 	RegistryWrite { installation, contract: CONTRACT }
 }
 

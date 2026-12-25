@@ -28,11 +28,11 @@ fn is_funded(
 	simulation: fn() -> Result<ExecReturnValue, RawDispatchError>,
 ) -> bool {
 	let keys: Arc<dyn DataStoreKeys> = Arc::new(PlainRecords);
-	let writer = writer_on(balance, simulation, &keys);
+	let writer = writer_with_balance(balance, simulation, &keys);
 	block_on(writer.is_funded(CONTRACT, INSTALLATION)).unwrap()
 }
 
-fn writer_on(
+fn writer_with_balance(
 	balance: Option<u128>,
 	simulation: fn() -> Result<ExecReturnValue, RawDispatchError>,
 	keys: &Arc<dyn DataStoreKeys>,
@@ -81,7 +81,7 @@ fn a_payer_whose_call_cannot_be_simulated_is_not_funded() {
 #[test]
 fn a_write_names_the_record_and_limits_20_percent_above_the_measured_ones() {
 	let keys: Arc<dyn DataStoreKeys> = Arc::new(PlainRecords);
-	let writer = writer_on(Some(REQUIRED), succeeds, &keys);
+	let writer = writer_with_balance(Some(REQUIRED), succeeds, &keys);
 
 	let write = block_on(writer.build_write(CONTRACT, INSTALLATION)).unwrap();
 

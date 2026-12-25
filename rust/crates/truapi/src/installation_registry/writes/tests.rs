@@ -13,7 +13,7 @@ use crate::{
 	installation::InstallationStatus,
 	installation_registry::testing::{
 		CONTRACT, FakeRegistryWriter, Funds, PAYER, registered_installations, registry_engine,
-		stored_writes, write_of,
+		registry_write, stored_writes,
 	},
 	nft::TestInstallation,
 	pgas_claims::{PgasClaimRetryTimeout, PgasClaims},
@@ -50,7 +50,7 @@ fn waiting(attempts: u32, claims: &[DurableTxId]) -> DeferredDurableTx {
 		id: DurableTxId(1),
 		domain: registry_domain(),
 		group: None,
-		plan: plan(write_of(INSTALLATION)),
+		plan: plan(registry_write(INSTALLATION)),
 		attempts,
 		dependencies: claims.iter().map(released).collect(),
 	}
@@ -83,8 +83,8 @@ fn the_list_proves_a_registration_whose_block_is_gone() {
 	let oracle = ContractListOracle::new(Arc::new(registered));
 	let block = HashAndNumber { hash: H256([1; 32]), number: 100 };
 	let writes = [
-		sent(write_of(INSTALLATION)),
-		sent(write_of(InstallationId([0xe1; 32]))),
+		sent(registry_write(INSTALLATION)),
+		sent(registry_write(InstallationId([0xe1; 32]))),
 		sent(RegistryWrite { installation: INSTALLATION, contract: [0x59; 20] }),
 	];
 
@@ -103,7 +103,8 @@ fn the_list_proves_a_registration_whose_block_is_gone() {
 #[test]
 fn a_write_with_a_failed_dispatch_is_built_again_by_its_policy() {
 	let policy = policy(open_memory_core_db(), Funds::Enough, active());
-	let (write, params) = (sent(write_of(INSTALLATION)), plan(write_of(INSTALLATION)).params);
+	let (write, params) =
+		(sent(registry_write(INSTALLATION)), plan(registry_write(INSTALLATION)).params);
 	let is_retried = |failure| policy.can_retry(&write, &params, failure);
 
 	assert!(is_retried(VerdictFailureKind::DispatchFailed));
@@ -153,7 +154,7 @@ fn a_new_contract_address_registers_again() {
 	let db = open_memory_core_db();
 	let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
 	let engine = registry_engine(db.clone(), writer, Arc::new(active()));
-	let old = write_of(INSTALLATION);
+	let old = registry_write(INSTALLATION);
 	let new = RegistryWrite { contract: [0x59; 20], ..old };
 	block_on(store_write(&engine, old, None)).unwrap();
 	set_status(&db, stored_writes(&db, old)[0].0, "FINALIZED_SUCCESS", None);

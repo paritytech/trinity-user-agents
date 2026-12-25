@@ -1163,13 +1163,13 @@ struct UnloadOrigin {            // what an unload presents besides its entries
     token: TokenId,
 }
 
-fn born_at(birth: BlockRef, keys: AssetKeys, params: ChainParams) -> Assembler;   // every build of one `prepare` starts at one block
+fn with_birth_block(birth: BlockRef, keys: AssetKeys, params: ChainParams) -> Assembler;   // every build of one `prepare` starts at one block
 fn assemble_coin_spend(tx: Transaction, secret: CoinSecret) -> Vec<u8>;           // split, transfer, recycle
 fn assemble_load(tx: Transaction, funding: Funding, nonce: u32, period: u32) -> Option<Vec<u8>>;   // None: the signer declined
 fn assemble_unload(tx: Transaction, origin: UnloadOrigin) -> Vec<u8>;
 ```
 
-- **`born_at`** reads the runtime at the birth block once, and holds the keys of the layer's own coins and entries (A2).
+- **`with_birth_block`** reads the runtime at the birth block once, and holds the keys of the layer's own coins and entries (A2).
 - **`assemble_coin_spend`**, **`assemble_load`** and **`assemble_unload`** build the bytes from their arguments alone, one for each kind of origin. The secret of a coin comes from the seed for the layer's own coins, or from an imported coin secret for a peer's coin (G1 invariant 5). The `Funding` capability signs a load (G1 invariant 6), and only it can decline.
 
 C2's `prepare` reads what the bytes need and the layer cannot compute, at the best block: the ring, the person's ring and the nonce (invariant 4). The ring comes from the core's `membership` module, which reads its members and its revision from one block, so a proof never combines the members of one revision with the number of another.
@@ -1233,7 +1233,7 @@ The registration is made in the domain `coinage` (§1). Step 1 refuses a `Load` 
 | Until a time | Rebuild while the inputs are on chain; past a time the caller sets, retry only an expiry, give up once an input is gone, and give a top-up's load up at once | An interactive send that the user expects to complete, or a claim due by a deadline whose coin may still arrive |
 | Until dispatched | As *until a time*, and a failed dispatch ends it at once | A rescue. Its deadline is a week away, and each failed dispatch spends one free token |
 | After the minting | As *until a time*, with a deadline five minutes after the coin's minting has succeeded finally (C2 invariant 5). `prepare` stores with each attempt when the minutes started, because `can_retry` reads no store | A reclaim, whose coin may still be being minted |
-| None | Fail on the first unsuccessful verdict, or when an input is absent at the first look | A flow whose caller prefers a quick failure to a wait |
+| None | Fail on the first unsuccessful verdict, or when an input is absent, or the payer of a load cannot pay, at the first look | A flow whose caller prefers a quick failure to a wait |
 
 **Every transaction that spends a coin or an entry has a deadline**, so none holds its inputs without a limit. Where no caller sets one, the layer does: five minutes for a reclaim, and one token period for a move between purses, for each drain of a purse deletion and for each transaction of an offload.
 

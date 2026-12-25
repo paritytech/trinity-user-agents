@@ -32,7 +32,7 @@ type KeyedEntry<'a> = (&'a Asset, &'a EntryKeys);
 
 impl ChainReads {
 	/// Reads the assets of `keys` at the block `at`.
-	pub async fn at(chain: &dyn CoinageChain, at: H256, keys: &ChainKeys) -> Self {
+	pub async fn read_at_block(chain: &dyn CoinageChain, at: H256, keys: &ChainKeys) -> Self {
 		Self {
 			coins: read_coins(chain, at, keys).await,
 			members: read_members(chain, at, keys).await,

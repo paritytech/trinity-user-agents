@@ -31,7 +31,7 @@ use crate::{
 	installation::{InstallationId, load_or_create_installation},
 	installation_registry::{
 		store_write,
-		testing::{FakeRegistryWriter, Funds, registry_engine, stored_writes, write_of},
+		testing::{FakeRegistryWriter, Funds, registry_engine, stored_writes, registry_write},
 	},
 	nft::TestInstallation,
 	platform::StackRun,
@@ -223,7 +223,7 @@ impl TestWallet {
 		let host = Arc::new(TestInstallation::active(INSTALLATION));
 		let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
 		let engine = registry_engine(self.db.clone(), writer, host);
-		let write = write_of(INSTALLATION);
+		let write = registry_write(INSTALLATION);
 		block_on(store_write(&engine, write, None)).expect("the write is stored once");
 		set_status(&self.db, stored_writes(&self.db, write)[0].0, "FINALIZED_SUCCESS", None);
 	}

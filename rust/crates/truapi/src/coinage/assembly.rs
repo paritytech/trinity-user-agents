@@ -104,7 +104,7 @@ pub struct Assembler {
 impl Assembler {
 	/// An assembler for the chain `genesis`, whose transactions are born at
 	/// `birth`. The runtime there is read once now.
-	pub async fn born_at(
+	pub async fn with_birth_block(
 		birth: HashAndNumber,
 		service: &ExtrinsicService,
 		genesis: H256,

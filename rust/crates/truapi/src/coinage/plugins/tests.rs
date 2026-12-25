@@ -170,10 +170,10 @@ impl Bench {
 	/// The policy's answer for each of `records`, asked in one batch with the
 	/// parameters they are registered with.
 	fn answers(&self, records: &[DurableTxId]) -> Vec<Preparation> {
-		self.answers_of(self.deps(), records)
+		self.answers_with_deps(self.deps(), records)
 	}
 
-	fn answers_of(&self, deps: CoinageDeps, records: &[DurableTxId]) -> Vec<Preparation> {
+	fn answers_with_deps(&self, deps: CoinageDeps, records: &[DurableTxId]) -> Vec<Preparation> {
 		let batch: Vec<_> = records.iter().map(|record| self.waiting(*record)).collect();
 		let policy = CoinagePolicy::new(Arc::new(deps));
 		let mut answers = block_on(policy.prepare(&batch)).unwrap();

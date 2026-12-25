@@ -137,7 +137,7 @@ fn new_wallet(stack: &Descriptor, person: &Arc<LivePerson>, db: Db) -> NewWallet
 		engine,
 		writer,
 		host,
-		session_state: signed_in(),
+		session_state: signed_in_session(),
 		timer: Arc::new(RealTimer),
 		spawner: tokio_spawner(),
 	};

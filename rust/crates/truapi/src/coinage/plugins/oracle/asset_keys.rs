@@ -39,7 +39,7 @@ impl ChainKeys {
 			.collect();
 		let (entries, coins): (Vec<Asset>, Vec<Asset>) =
 			assets.into_iter().partition(Asset::is_entry);
-		let account = |coin| Some((coin, account_of_coin(&coin, asset_keys)?));
+		let account = |coin| Some((coin, derive_coin_account(&coin, asset_keys)?));
 		let entry_keys = |entry| Some((entry, derive_entry_keys(&entry, view, asset_keys)?));
 		Self {
 			accounts: coins.into_iter().filter_map(account).collect(),
@@ -49,7 +49,7 @@ impl ChainKeys {
 }
 
 /// The account of `coin`. A peer's coin is named by its account.
-fn account_of_coin(coin: &Asset, asset_keys: &AssetKeys) -> Option<[u8; 32]> {
+fn derive_coin_account(coin: &Asset, asset_keys: &AssetKeys) -> Option<[u8; 32]> {
 	match coin {
 		Asset::PeerCoin(account) => Some(*account),
 		Asset::Coin { .. } | Asset::Entry { .. } => asset_keys.coin_account(coin).ok(),

@@ -53,7 +53,7 @@ fn keys() -> AssetKeys {
 fn assembler() -> Assembler {
 	let service = extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0);
 	let birth = HashAndNumber { hash: H256([4; 32]), number: 4 };
-	block_on(Assembler::born_at(birth, &service, GENESIS, keys(), chain_params())).unwrap()
+	block_on(Assembler::with_birth_block(birth, &service, GENESIS, keys(), chain_params())).unwrap()
 }
 
 /// `tx`, signed by the coin at index 0.
@@ -152,7 +152,7 @@ fn a_load_its_funding_signer_declines_builds_nothing() {
 const PERSON_ENTROPY: [u8; 32] = [6; 32];
 
 /// A person who is alone in ring 3 of `collection` at revision 4.
-fn person_in(collection: PersonhoodCollection) -> TokenHolder {
+fn person_in_collection(collection: PersonhoodCollection) -> TokenHolder {
 	let member = signer_with_entropy(PERSON_ENTROPY).member_key().unwrap();
 	let ring = RingSnapshot {
 		collection: collection.ring_collection(),
@@ -187,7 +187,7 @@ fn unload_presented(collection: PersonhoodCollection) -> UnloadOrigin {
 	UnloadOrigin {
 		ring: entry_ring(),
 		exponent: exponent(4),
-		holder: person_in(collection),
+		holder: person_in_collection(collection),
 		token: TokenId { collection, period: 9, slot: 2 },
 	}
 }
