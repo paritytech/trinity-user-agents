@@ -21,6 +21,8 @@ pub struct Holdings {
 	pub first_ripe_at: Option<u64>,
 	/// The entries that nobody can use yet, for example because no block shows them.
 	pub arriving_entries: u64,
+	/// Every entry that one of the three values above counts.
+	pub counted_entries: Vec<AssetRecord>,
 	/// The coins that can be recycled now.
 	pub recyclable_coins: Vec<AssetRecord>,
 	/// The coins that no block shows yet or that are locked.
@@ -44,6 +46,9 @@ impl Holdings {
 
 	fn add(&mut self, record: &AssetRecord, found: Use) {
 		let value = record.exponent.value();
+		if record.asset.is_entry() {
+			self.counted_entries.push(*record);
+		}
 		match found {
 			Use::UsableEntry => self.usable_entries += value,
 			Use::RipeningEntry { ready_at } => {
@@ -85,9 +90,21 @@ impl PlannedOffload<'_> {
 			Selectability::Now => Some(Use::UsableEntry),
 			Selectability::HeldBack(_) if self.takes_held_back() => Some(Use::UsableEntry),
 			Selectability::HeldBack(HeldBack::Dwell) => Some(self.dwelling_entry_use(entry)),
+			Selectability::HeldBack(HeldBack::RingBelowThreshold)
+				if self.is_unloaded_count_unknown(entry) =>
+			{
+				Some(Use::ArrivingEntry)
+			},
 			Selectability::Arriving(_) => Some(Use::ArrivingEntry),
 			Selectability::HeldBack(_) | Selectability::Never => None,
 		}
+	}
+
+	/// Whether nobody knows how many members of the entry's ring are unloaded. No rule
+	/// can tell then when the entry is ready. The offload waits for it, because the value
+	/// is there, and to count it as missing would end the offload.
+	fn is_unloaded_count_unknown(&self, entry: &Asset) -> bool {
+		self.view.entry_in_ring(entry).is_some_and(|entry| entry.unloaded.is_none())
 	}
 
 	/// Whether another operation holds the entry with this class. The entry may come

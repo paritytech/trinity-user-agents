@@ -132,6 +132,20 @@ fn insert_assets(
 	Ok(())
 }
 
+/// How many records `operation` has. None of them is ever deleted.
+pub fn count_operation_records(conn: &Connection, operation: &OpKey) -> Result<usize, DbError> {
+	let count = conn.query_row(
+		r#"
+			SELECT COUNT(*)
+			FROM coinage_record
+			WHERE operation = :operation
+		"#,
+		named_params! { ":operation": operation.encode() },
+		|row| row.get(0),
+	)?;
+	Ok(count)
+}
+
 /// Whether `asset` is an input of a transaction that has not failed: the
 /// layer's one form of mutual exclusion (invariant 2).
 pub fn is_held(conn: &Connection, asset: &Asset) -> Result<bool, DbError> {

@@ -6,10 +6,12 @@
 //! dependencies between its own transactions (invariant 2). The phase is read from
 //! the offload's records, so a restart resumes where they stand (invariant 4).
 
+mod begin;
 mod holdings;
 mod plan;
 mod progress;
 
+pub use begin::begin;
 pub use plan::{Phase, plan};
 pub use progress::{advance, resume_due};
 

@@ -28,7 +28,8 @@ fn started(wallet: &TestWallet, key: &OpKey, request: Request) -> Result<Registe
 	let engine = unbuilt_engine(wallet.db.clone());
 	let params = chain_params();
 	let context = StartContext { engine: &engine, params: &params, entropy: &ENTROPY };
-	block_on(start(&context, key, Retry::Until(NOW + 60), request, NOW))
+	let step = PlannedStep::new(&wallet.view(), key);
+	block_on(start(&context, &step, Retry::Until(NOW + 60), request, NOW))
 }
 
 fn pay(amount: u64, to: Destination) -> Request {
@@ -276,7 +277,8 @@ fn an_export_whose_keys_cannot_be_derived_writes_nothing() {
 	let no_phrase = StartContext { engine: &engine, params: &params, entropy: &[3; 15] };
 
 	let export = pay(4, Destination::Export(PurseId::MAIN));
-	let refused = block_on(start(&no_phrase, &key(1), Retry::Never, export, NOW));
+	let step = PlannedStep::new(&wallet.view(), &key(1));
+	let refused = block_on(start(&no_phrase, &step, Retry::Never, export, NOW));
 
 	assert!(matches!(refused, Err(StartError::InvalidEntropy(_))), "{refused:?}");
 	assert_eq!(wallet.view(), before);

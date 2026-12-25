@@ -1,6 +1,7 @@
+use core::pin::pin;
 use std::sync::Arc;
 
-use futures::executor::block_on;
+use futures::{channel::oneshot, executor::block_on, poll};
 
 use super::*;
 use crate::{
@@ -95,6 +96,32 @@ fn a_covered_top_up_is_loaded_at_once_until_its_deadline() {
 	bench.run_at(NOW + 60);
 	assert_eq!(bench.end(), Some(OperationEnd::Done));
 	assert_eq!(bench.loads(), [13], "nothing is loaded twice");
+}
+
+/// The caller runs the first step itself, and the next block runs every open top-up. The
+/// payer holds enough for both, and a load has no input that would refuse the second one.
+#[test]
+fn a_top_up_is_loaded_once_when_two_runs_plan_it_at_the_same_time() {
+	let bench = Bench::begin(13);
+	bench.set_funds(26);
+	let params = chain_params();
+	let context = StartContext { engine: &bench.engine, params: &params, entropy: &ENTROPY };
+	let (open_gate, gate) = oneshot::channel();
+	*bench.chain.next_funds_read_gate.lock() = Some(gate);
+
+	block_on(async {
+		let key = key();
+		let mut first = pin!(advance(&context, &bench.wallet.db, &bench.chain, &key, NOW));
+		while bench.chain.next_funds_read_gate.lock().is_some() {
+			assert!(poll!(first.as_mut()).is_pending(), "the step reads the funds");
+			std::thread::yield_now();
+		}
+		resume_due(&context, &bench.wallet.db, &bench.chain, NOW).await.unwrap();
+		open_gate.send(()).unwrap();
+		first.await.unwrap();
+	});
+
+	assert_eq!(bench.loads(), [13]);
 }
 
 /// The account is a little short. Both apps wait half a minute for a transfer that is

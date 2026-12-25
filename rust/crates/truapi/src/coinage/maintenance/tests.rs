@@ -12,8 +12,8 @@ use crate::{
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			ENTROPY, FakeChain, NOW, TestWallet, chain_params, entry_in_ring, peer_coin,
-			register_records, set_status, unbuilt_engine,
+			ENTROPY, FakeChain, NOW, TestWallet, chain_params, entry_in_ring, observe_allowance,
+			peer_coin, register_records, set_status, started_store, unbuilt_engine,
 		},
 		tokens::next_period_start,
 	},
@@ -89,6 +89,38 @@ fn a_rescue_that_failed_is_tried_again_in_the_next_token_period() {
 	let next_period = next_period_start(NOW, &params);
 	assert_eq!(same_period.call_again_within, Some(Duration::from_secs(next_period - NOW)));
 	assert_eq!(run_at(&wallet, next_period).started.len(), 1);
+}
+
+/// The tokens of the day are used up. Asked again at once, the host would call without a
+/// pause until the next day, and nothing could start before then.
+#[test]
+fn a_rescue_without_a_free_token_waits_for_the_next_token_period() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	for exponent in [3, 4] {
+		wallet.hold(PurseId::MAIN, AssetKind::Entry, exponent, expiring_entry(NOW + 5 * DAY));
+	}
+	block_on(wallet.db.write(|tx| observe_allowance(tx, 1))).unwrap();
+
+	let due = run(&wallet);
+
+	assert_eq!(due.started.len(), 1, "one unload for each denomination, and one token");
+	assert_eq!(due.cannot_tell, []);
+	let until_next_period = next_period_start(NOW, &chain_params()) - NOW;
+	assert_eq!(due.call_again_within, Some(Duration::from_secs(until_next_period)));
+}
+
+/// Before a block has shown how many tokens a day has, the next block can start the
+/// rescue.
+#[test]
+fn a_rescue_before_the_first_read_of_the_tokens_makes_the_sweep_say_it_cannot_tell() {
+	let wallet = TestWallet { db: started_store(PrivacyPolicy::fastest()) };
+	wallet.hold(PurseId::MAIN, AssetKind::Entry, 4, expiring_entry(NOW + DAY));
+
+	let due = run(&wallet);
+
+	assert_eq!(due.started, []);
+	assert_eq!(due.cannot_tell, [PurseId::MAIN]);
+	assert_eq!(due.call_again_within, Some(Duration::ZERO));
 }
 
 /// Only a rescue has one try a period. A payment that failed for its own reasons

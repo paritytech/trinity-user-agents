@@ -37,7 +37,7 @@ pub struct Due {
 	pub started: Vec<OpKey>,
 	/// The purses for which it cannot tell what is due: an asset never
 	/// observed, or observed with reads failing since, or a due rescue that
-	/// could not start (invariant 5).
+	/// could not start although a token is free (invariant 5).
 	pub cannot_tell: Vec<PurseId>,
 	/// How long the host may wait before calling again; zero while
 	/// `cannot_tell` is not empty.
