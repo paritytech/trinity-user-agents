@@ -14,7 +14,7 @@ struct StackChainsSourceTests {
     /// which a transaction would expire several times sooner than the app says.
     @Test
     func theListIsTheStacksChains() throws {
-        let storage = Self.chain(role: "Web3Storage")
+        let storage = ChainMock.makeHostChain(role: "Web3Storage")
         let source = Self.source(stackChains: [Self.stackPeople, storage])
 
         let chains = try source.chains(installed: [])
@@ -77,7 +77,7 @@ struct StackChainsSourceTests {
     /// format, which every wallet reads.
     @Test
     func theAddressPrefixIsTheOneTheChainDeclares() throws {
-        let bulletin = Self.chain(role: "Bulletin")
+        let bulletin = ChainMock.makeHostChain(role: "Bulletin")
         let source = Self.source(
             stackChains: [Self.stackPeople, bulletin],
             chainFacts: [Self.stackPeople.role: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
@@ -91,8 +91,8 @@ struct StackChainsSourceTests {
     /// The app looks for the HOP nodes on the Bulletin chain, and takes a chain without a parent for a relay chain.
     @Test
     func theBulletinChainHasTheHopNodesAndEveryParachainTheRelay() throws {
-        let relay = Self.chain(role: "Relay")
-        let bulletin = Self.chain(role: "Bulletin")
+        let relay = ChainMock.makeHostChain(role: "Relay")
+        let bulletin = ChainMock.makeHostChain(role: "Bulletin")
         let source = Self.source(
             stackChains: [relay, Self.stackPeople, bulletin],
             hopNodes: ["wss://hop.stack.example"]
@@ -134,7 +134,7 @@ struct StackChainsSourceTests {
 }
 
 private extension StackChainsSourceTests {
-    static let stackPeople = chain(role: "People")
+    static let stackPeople = ChainMock.makeHostChain(role: "People")
 
     /// pUSD as the core describes it on People.
     static let heldPusd = HeldAsset(
@@ -163,15 +163,6 @@ private extension StackChainsSourceTests {
             type: type,
             typeExtras: typeExtras,
             buyProviders: nil
-        )
-    }
-
-    static func chain(role: String) -> HostChain {
-        HostChain(
-            role: role,
-            genesisHash: Data(repeating: 0xAB, count: 32),
-            rpc: ["wss://\(role).stack.example"],
-            cacheKey: "0x4d43:1:abab"
         )
     }
 

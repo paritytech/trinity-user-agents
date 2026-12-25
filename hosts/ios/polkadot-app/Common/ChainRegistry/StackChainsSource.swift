@@ -90,13 +90,13 @@ private extension StackServices {
 
 private extension HostChain {
     var syncOptions: [String]? {
-        AppConfig.Chains.ownChains.contains(role) ? [RemoteOnlyChainOptions.fullSyncByDefault.rawValue] : nil
+        ChainConnectionTarget(chainId: role) == nil ? nil : [RemoteOnlyChainOptions.fullSyncByDefault.rawValue]
     }
 
     /// How long a transaction stays valid is counted in blocks, and the chains' runtimes do not say how long a block
     /// takes.
     var blockTime: JSON? {
-        guard let target = ChainConnectionTarget.allCases.first(where: { $0.chainId == role }) else {
+        guard let target = ChainConnectionTarget(chainId: role) else {
             return nil
         }
         let milliseconds = UInt64(target.blockTime / .milliseconds(1))

@@ -2,10 +2,17 @@ import Foundation
 import ChainRegistry
 import PolkadotUI
 
+/// The chains the app's own features read. The launch waits for them, and the app keeps their runtime metadata. To any
+/// other chain of the stack it keeps only a connection.
 enum ChainConnectionTarget: CaseIterable {
     case chat
     case assethub
     case bulletin
+
+    init?(chainId: ChainModel.Id) {
+        guard let target = Self.allCases.first(where: { $0.chainId == chainId }) else { return nil }
+        self = target
+    }
 
     var chainId: ChainModel.Id {
         switch self {

@@ -84,8 +84,7 @@ struct ChainSyncServiceTests {
     }
 
     private static func stackChain(_ model: RemoteChainModel) -> StackChain {
-        let hostChain = HostChain(role: model.chainId, genesisHash: Data(count: 32), rpc: [], cacheKey: "a")
-        return StackChain(hostChain: hostChain, model: model)
+        StackChain(hostChain: ChainMock.makeHostChain(role: model.chainId), model: model)
     }
 
     @Test("Only a fresh configuration can rebuild the same chains after factory reset")

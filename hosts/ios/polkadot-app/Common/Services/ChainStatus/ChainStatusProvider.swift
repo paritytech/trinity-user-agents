@@ -194,7 +194,7 @@ extension ChainStatusProvider {
         at date: Date
     ) -> [ChainConnectionStatusViewModel] {
         rows.map { row in
-            let owner = ChainConnectionTarget.allCases.first { $0.chainId == row.id }
+            let owner = ChainConnectionTarget(chainId: row.id)
             let targetLiveness = owner
                 .flatMap { liveness[$0]?.liveness(at: date) }
 

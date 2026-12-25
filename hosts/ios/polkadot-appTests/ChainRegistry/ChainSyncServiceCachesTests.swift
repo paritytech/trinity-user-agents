@@ -28,7 +28,7 @@ struct ChainSyncServiceCachesTests {
     @Test
     func onlyAMovedKeyDropsTheMetadata() async throws {
         let caches = Fixture()
-        let assetHub = Self.chain(role: "AssetHub", cacheKey: "a")
+        let assetHub = ChainMock.makeHostChain(role: "AssetHub", cacheKey: "a")
         await caches.sync([Self.people(cacheKey: "a"), assetHub])
         try await caches.seed(metadataFor: ["People", "AssetHub"])
 
@@ -46,7 +46,7 @@ struct ChainSyncServiceCachesTests {
     @Test
     func aRemovedChainLosesItsMetadata() async throws {
         let caches = Fixture()
-        let removed = Self.chain(role: "Removed", cacheKey: "a")
+        let removed = ChainMock.makeHostChain(role: "Removed", cacheKey: "a")
         await caches.sync([Self.people(cacheKey: "a"), removed])
         try await caches.seed(metadataFor: ["People", "Removed"])
 
@@ -207,10 +207,6 @@ private final class FailingRepository<Model: Operation_iOS.Identifiable>: DataPr
 
 private extension ChainSyncServiceCachesTests {
     static func people(cacheKey: String) -> HostChain {
-        chain(role: "People", cacheKey: cacheKey)
-    }
-
-    static func chain(role: String, cacheKey: String) -> HostChain {
-        HostChain(role: role, genesisHash: Data(count: 32), rpc: [], cacheKey: cacheKey)
+        ChainMock.makeHostChain(role: "People", cacheKey: cacheKey)
     }
 }

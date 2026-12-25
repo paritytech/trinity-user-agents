@@ -8,8 +8,5 @@ extension AppConfig {
         static let peopleChain: ChainModel.Id = "People"
         static let bulletInChain: ChainModel.Id = "Bulletin"
         static let assethubChain: ChainModel.Id = "AssetHub"
-        /// The chains the app's own features read. The launch waits for them, and the app keeps their runtime metadata.
-        /// To any other chain of the stack it keeps only a connection.
-        static let ownChains: Set<ChainModel.Id> = [peopleChain, bulletInChain, assethubChain]
     }
 }
