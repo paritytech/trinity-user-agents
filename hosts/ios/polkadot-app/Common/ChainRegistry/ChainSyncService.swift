@@ -129,7 +129,8 @@ final class ChainSyncService: BaseSyncService {
         let stackChains: [StackChain]
         do {
             stackChains = try chainsSource.chains(installed: localModels)
-        } catch {
+        } catch let error as StackChainsSourceError {
+            // Reading these again gives the same error. A failed read of the chain facts fails the sync and is retried.
             logger.error("[ChainSync] Keeping the local chains because the remote ones are unavailable: \(error)")
             return SyncModel(newOrUpdated: localModels, removed: [])
         }

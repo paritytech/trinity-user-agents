@@ -332,9 +332,9 @@ struct ChainSyncServiceTests {
         #expect(event is ChainSyncDidComplete)
     }
 
-    // MARK: - Remote Config Failure Fallback
+    // MARK: - Missing Stack Services
 
-    @Test("Falls back to local chains as newOrUpdated when remote fetch fails")
+    @Test("Falls back to local chains as newOrUpdated when the stack has no services")
     func fallbackToLocalOnRemoteError() async throws {
         let remote1 = ChainMock.makeRemoteChain(name: "Polkadot")
         let remote2 = ChainMock.makeRemoteChain(name: "Kusama")
@@ -344,13 +344,13 @@ struct ChainSyncServiceTests {
 
         let sut = try await makeSUT(
             localChains: [local1, local2],
-            remoteError: NSError(domain: "test", code: -1)
+            remoteError: StackChainsSourceError.noStackServices
         )
 
         sut.service.syncUpChains()
         let result = try await sut.awaitSyncComplete()
 
-        // When remote fails, mapping falls back to localModels as newOrUpdated
+        // Without them, mapping falls back to localModels as newOrUpdated
         #expect(result.newOrUpdatedChains.count == 2)
         #expect(result.removedChains.isEmpty)
 
@@ -431,6 +431,22 @@ struct ChainSyncServiceTests {
 
         _ = await sut.awaitSyncComplete(saving: after)
         #expect(try await sut.fetchAll().map(\.name) == [after.name])
+    }
+
+    /// Nothing else syncs the chains again, so without a retry a new install would stay at the setup error.
+    @Test("Retries after a failed read of the stack's chain facts")
+    func retriesAFailedChainFactsRead() async throws {
+        let chain = ChainMock.makeRemoteChain(name: "Polkadot")
+        let sut = try await makeSUT(remoteChains: [chain])
+        sut.source.errorToThrow = NSError(domain: "chain facts", code: 5)
+        sut.source.onRead = { [source = sut.source] in
+            source.onRead = { source.errorToThrow = nil }
+        }
+
+        sut.service.syncUpChains()
+
+        _ = await sut.awaitSyncComplete(saving: chain)
+        #expect(try await sut.fetchAll().map(\.name) == [chain.name])
     }
 }
 
