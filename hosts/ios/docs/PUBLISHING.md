@@ -223,15 +223,14 @@ value keep it until they read it again. The debug screen also shows the Firebase
 installation ID and the environment signal the build sends,
 which Remote Config conditions match on.
 
-**Chains.** The app lists the chains of the Trinity stack it launched on and no
-others, each named by its role in the stack. The nodes and the genesis hash come
-from the stack. The native token and the payment asset are what the core read
-from the chains, and until its first read they come from
-`stacks/chain-facts/<name>.json`, which the build ships beside its copy of the
-stack. While neither has a payment asset to give, such as right after the stack
-changes to another one, the app keeps the one it last saved under that chain's
-id. The address prefix always comes from the file, and is 42 when the file gives
-none.
+**Chains.** The app takes its chain list from its Trinity stack and names each
+chain by its role there. The nodes and the genesis hash also come from the
+stack. The core reads the native token and the payment asset from the chains.
+Until its first read, they come from `stacks/chain-facts/<name>.json`, which the
+build ships beside its copy of the stack. While neither gives a payment asset,
+such as right after the app moves to another stack, the app keeps the one it last
+saved under that chain's id. The address prefix always comes from the file, and
+is 42 when the file gives none.
 
 **Chain ids.** A chain's id is its role in the stack, such as `People`, `AssetHub`, `Bulletin` or
 `Relay`, the same in every environment. `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)

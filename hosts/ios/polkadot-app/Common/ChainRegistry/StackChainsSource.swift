@@ -15,8 +15,8 @@ struct StackChain: Equatable {
     let model: RemoteChainModel
 }
 
-/// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. What a chain
-/// says of itself, its native token, its address prefix and the payment asset, comes from the core.
+/// The stack's chains, each with the nodes the core uses for it. The core also gives each chain's native token and
+/// address prefix, and the payment asset.
 final class StackChainsSource: StackChainsSourceProtocol {
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
