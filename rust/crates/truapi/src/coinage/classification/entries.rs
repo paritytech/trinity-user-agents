@@ -38,11 +38,10 @@ struct RingPlace<'a> {
 	readiness: Readiness,
 }
 
-/// The state of `entry` at `now` under the effective policy `policy`.
+/// The state of `entry` at `now`.
 pub fn entry_state(
 	entry: &Asset,
 	view: &Snapshot,
-	policy: &PrivacyPolicy,
 	now: u64,
 	params: &ChainParams,
 ) -> EntryState {
@@ -50,7 +49,7 @@ pub fn entry_state(
 	let included_at = observation.and_then(|observation| observation.included_at);
 	let place = view.entry_in_ring(entry).map(|on_chain| RingPlace {
 		on_chain,
-		readiness: readiness(on_chain, included_at, policy, now, params),
+		readiness: readiness(on_chain, included_at, view.policy(), now, params),
 	});
 	let ring = match &place {
 		Some(place) => ring_axis(place, now),

@@ -6,10 +6,10 @@ use crate::{
 	coinage::{
 		PrivacyPolicy, PrivacyPreset, PrivacyThresholds,
 		ledger::{
-			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, Read, Subject, allocate,
-			observe, snapshot,
+			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject, allocate,
+			record_observations, snapshot,
 		},
-		registration::Rows,
+		registration::RecordAssets,
 		testing::{
 			chain_params, facts_at_block_one, observe_allowance, register_with_status, set_status,
 			started_store,
@@ -26,11 +26,11 @@ fn wallet() -> Db {
 	db
 }
 
-fn hold(db: &Db, kind: AssetKind, exponent: u8, read: Read) -> Asset {
+fn hold(db: &Db, kind: AssetKind, exponent: u8, read: ReadOutcome) -> Asset {
 	let outputs = [Exponent::new(exponent).unwrap()];
 	let asset = block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, kind, &outputs))).unwrap()[0];
 	let facts = facts_at_block_one(vec![(Subject::Asset(asset), read)]);
-	block_on(db.write(move |tx| observe(tx, &facts, NOW - 100, 255))).unwrap();
+	block_on(db.write(move |tx| record_observations(tx, &facts, NOW - 100, 255))).unwrap();
 	asset
 }
 
@@ -38,17 +38,17 @@ fn coin(db: &Db, exponent: u8) -> Asset {
 	hold(db, AssetKind::Coin, exponent, coin_read(exponent, None))
 }
 
-fn coin_read(exponent: u8, locked_until: Option<u64>) -> Read {
+fn coin_read(exponent: u8, locked_until: Option<u64>) -> ReadOutcome {
 	present_coin(exponent, 0, locked_until)
 }
 
-fn present_coin(exponent: u8, age: u32, locked_until: Option<u64>) -> Read {
+fn present_coin(exponent: u8, age: u32, locked_until: Option<u64>) -> ReadOutcome {
 	let exponent = Exponent::new(exponent).unwrap();
-	Read::Coin(CoinRead::Present(CoinOnChain { exponent, age, locked_until }))
+	ReadOutcome::Coin(CoinRead::Present(CoinOnChain { exponent, age, locked_until }))
 }
 
 fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
-	hold(db, AssetKind::Entry, exponent, Read::Entry(EntryRead::Included(place_in_ring(ring))))
+	hold(db, AssetKind::Entry, exponent, ReadOutcome::Entry(EntryRead::Included(place_in_ring(ring))))
 }
 
 fn place_in_ring(ring: u32) -> EntryOnChain {
@@ -154,7 +154,7 @@ fn a_voucher_that_is_not_ready_is_taken_only_with_held_back_value() {
 	let db = started_store(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
 	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
 	let place = EntryOnChain { unloaded: Some(2), ..place_in_ring(0) };
-	let waiting = hold(&db, AssetKind::Entry, 3, Read::Entry(EntryRead::Included(place)));
+	let waiting = hold(&db, AssetKind::Entry, 3, ReadOutcome::Entry(EntryRead::Included(place)));
 
 	let unconfirmed = request(Want::Amount(8));
 	let refused = Err(SelectError::InsufficientFunds { available: 0 });
@@ -182,7 +182,7 @@ fn a_coin_in_a_best_block_can_be_spent() {
 #[test]
 fn a_coin_still_being_minted_is_not_spent() {
 	let db = wallet();
-	let change = hold(&db, AssetKind::Coin, 3, Read::Coin(CoinRead::Absent));
+	let change = hold(&db, AssetKind::Coin, 3, ReadOutcome::Coin(CoinRead::Absent));
 	let split = register_with_status(&db, 1, minting_rows(change), "PENDING", None);
 	let refused = Err(SelectError::InsufficientFunds { available: 0 });
 	assert_eq!(select_on(&db, request(Want::Amount(8)), &chain_params()), refused);
@@ -191,8 +191,8 @@ fn a_coin_still_being_minted_is_not_spent() {
 	assert_eq!(select_on(&db, request(Want::Amount(8)), &chain_params()), refused);
 }
 
-fn minting_rows(output: Asset) -> Rows {
-	Rows { outputs: vec![output], ..Rows::default() }
+fn minting_rows(output: Asset) -> RecordAssets {
+	RecordAssets { outputs: vec![output], ..RecordAssets::default() }
 }
 
 #[test]

@@ -38,7 +38,7 @@ use truapi::{
 };
 
 use crate::{
-	Spawner, WorkerExecution,
+	CoreRemoteConfigTable, Spawner, WorkerExecution,
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
@@ -334,6 +334,15 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_contacts_platform"))]
 	pub fn set_contacts_platform(&self, platform: Arc<dyn ContactsPlatform>) -> bool {
 		self.services.install_contacts_platform(platform)
+	}
+
+	/// Install the core's Remote Config values.
+	///
+	/// The host fills the table and the core reads it. Set-once: returns
+	/// whether this call installed them. A host that installs none runs with
+	/// every key at its fallback.
+	pub fn set_remote_config(&self, remote_config: Arc<CoreRemoteConfigTable>) -> bool {
+		self.services.install_remote_config(remote_config)
 	}
 
 	/// The stack this host runs.
@@ -864,9 +873,6 @@ impl HostRuntime<SigningHost> {
 			chat_platform,
 			contacts_platform,
 		);
-		if config.materials_enabled {
-			services.enable_materials();
-		}
 		let signing_host = SigningHost::new(services.clone());
 		Self::from_role(services, signing_host)
 	}

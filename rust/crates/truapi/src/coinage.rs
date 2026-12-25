@@ -28,7 +28,7 @@ pub mod testing;
 
 pub use denominations::Exponent;
 pub use ledger::{Asset, Snapshot};
-pub use namespace::{CoinSecret, PurseId};
+pub use namespace::{CoinSecret, PeerCoin, PurseId};
 pub use params::{ChainConfig, ChainParams};
 pub use policy::{
 	HeldBackSpend, Initiator, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, ReadinessThresholds,

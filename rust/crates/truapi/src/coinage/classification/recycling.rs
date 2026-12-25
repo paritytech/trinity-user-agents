@@ -4,10 +4,7 @@
 use core::cmp::Reverse;
 
 use super::{CoinClass, Selectability, coin_class, entry_state};
-use crate::coinage::{
-	Asset, ChainParams, PrivacyPolicy, PurseId, RecycleAge, Snapshot, ledger::AssetRecord,
-	policy::effective, tokens,
-};
+use crate::coinage::{Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, tokens};
 
 /// The coins of `purse` the recycling sweep takes now, in the order it takes
 /// them: none while the token supply runs low; otherwise the available coins
@@ -17,10 +14,9 @@ pub fn recycle_due(view: &Snapshot, purse: PurseId, now: u64, params: &ChainPara
 	if tokens::is_running_low(&tokens::supply(now, view, params)) {
 		return Vec::new();
 	}
-	let policy = effective(view.policy(), params);
-	let RecycleAge::Age(recycle_at) = policy.recycle_at else { return Vec::new() };
-	let value = purse_value(view, purse, &policy, now, params);
-	let coins = find_coins_from_age(view, purse, recycle_at);
+	let policy = view.policy();
+	let value = purse_value(view, purse, now, params);
+	let coins = find_coins_from_age(view, purse, policy.recycle_age(params));
 	admit_coins(&coins, value, policy.max_unavailable_share)
 }
 
@@ -42,17 +38,11 @@ enum Share {
 	Uncounted,
 }
 
-fn purse_value(
-	view: &Snapshot,
-	purse: PurseId,
-	policy: &PrivacyPolicy,
-	now: u64,
-	params: &ChainParams,
-) -> PurseValue {
+fn purse_value(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> PurseValue {
 	let mut purse_value = PurseValue { total: 0, unavailable: 0 };
 	for record in view.assets(purse) {
 		let value = u128::from(record.exponent.value());
-		let share = asset_share(&record.asset, view, policy, now, params);
+		let share = asset_share(&record.asset, view, now, params);
 		if share != Share::Uncounted {
 			purse_value.total += value;
 		}
@@ -63,13 +53,7 @@ fn purse_value(
 	purse_value
 }
 
-fn asset_share(
-	asset: &Asset,
-	view: &Snapshot,
-	policy: &PrivacyPolicy,
-	now: u64,
-	params: &ChainParams,
-) -> Share {
+fn asset_share(asset: &Asset, view: &Snapshot, now: u64, params: &ChainParams) -> Share {
 	match asset {
 		Asset::Coin { .. } => match coin_class(asset, view) {
 			CoinClass::Available => Share::Available,
@@ -80,7 +64,7 @@ fn asset_share(
 			CoinClass::InUse(_) |
 			CoinClass::Gone => Share::Uncounted,
 		},
-		Asset::Entry { .. } => match entry_state(asset, view, policy, now, params).selectability {
+		Asset::Entry { .. } => match entry_state(asset, view, now, params).selectability {
 			Selectability::Now => Share::Available,
 			Selectability::HeldBack(_) | Selectability::Arriving(_) => Share::Unavailable,
 			Selectability::Never => Share::Uncounted,

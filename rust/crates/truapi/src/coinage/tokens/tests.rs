@@ -4,10 +4,10 @@ use super::*;
 use crate::{
 	coinage::{
 		Exponent, PrivacyPolicy, PurseId,
-		ledger::{AssetKind, allocate, observe, snapshot},
+		ledger::{AssetKind, allocate, record_observations, snapshot},
 		operation::{OpKey, Retry},
 		record_params::{Call, RecordParams, UnloadToken},
-		registration::{Admission, Rows},
+		registration::{Admission, RecordAssets},
 		testing::{
 			chain_params, facts_at_block_one, observe_allowance, register_records,
 			register_with_status, set_status,
@@ -36,7 +36,7 @@ fn present(db: &Db, id: u8, slot: u32) -> crate::durable::DurableTxId {
 	let operation = OpKey { scope: b"p".to_vec(), id: [id; 32] };
 	let picked = UnloadToken::Picked(token(slot));
 	let unload = RecordParams { call: Call::UnloadToCoins, retry: Retry::Never, token: picked };
-	let records = vec![(Rows::default(), unload.to_params())];
+	let records = vec![(RecordAssets::default(), unload.to_params())];
 	register_records(&engine, &operation, Admission::Ordinary, records).unwrap()[0]
 }
 
@@ -83,7 +83,7 @@ fn a_waiting_unload_holds_a_token() {
 	let voucher =
 		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &outputs)))
 			.unwrap()[0];
-	let unload = Rows { inputs: vec![voucher], ..Rows::default() };
+	let unload = RecordAssets { inputs: vec![voucher], ..RecordAssets::default() };
 	assert_eq!(free_for_new_send(&db), 20);
 
 	let record = register_with_status(&db, 1, unload, "PENDING_SUBMISSION", None);
@@ -108,8 +108,8 @@ fn a_token_stays_used_after_the_upgrade_to_people() {
 }
 
 fn observe_token(db: &Db, token: TokenId, consumed: bool) {
-	let facts = facts_at_block_one(vec![(Subject::Token(token), Read::Token { consumed })]);
-	block_on(db.write(move |tx| observe(tx, &facts, NOW, 255))).unwrap();
+	let facts = facts_at_block_one(vec![(Subject::Token(token), ReadOutcome::Token { consumed })]);
+	block_on(db.write(move |tx| record_observations(tx, &facts, NOW, 255))).unwrap();
 }
 
 #[test]

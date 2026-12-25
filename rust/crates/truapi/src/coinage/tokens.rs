@@ -10,7 +10,7 @@
 
 use super::{
 	Asset, ChainParams, Snapshot,
-	ledger::{Read, Subject, TokenId, UnloadAllowance},
+	ledger::{ReadOutcome, Subject, TokenId, UnloadAllowance},
 	registration::RecordFacts,
 };
 use crate::durable::{DurableTxFailureKind, DurableTxStatus};
@@ -62,7 +62,7 @@ pub fn token_period_number(now: u64, params: &ChainParams) -> u32 {
 pub fn token_state(token: TokenId, view: &Snapshot) -> TokenState {
 	let observed_consumed = matches!(
 		view.observation(&Subject::Token(token)).and_then(|observation| observation.value.as_ref()),
-		Some(Read::Token { consumed: true })
+		Some(ReadOutcome::Token { consumed: true })
 	);
 	if observed_consumed {
 		return TokenState::Applied;
@@ -111,7 +111,7 @@ pub fn free_for_new(now: u64, view: &Snapshot, params: &ChainParams) -> u32 {
 
 /// Whether a record will unload entries once an attempt is built for it.
 fn is_waiting_unload(facts: &RecordFacts) -> bool {
-	let unloads = facts.rows.inputs.iter().any(Asset::is_entry);
+	let unloads = facts.assets.inputs.iter().any(Asset::is_entry);
 	unloads && facts.state.status == DurableTxStatus::PendingSubmission
 }
 

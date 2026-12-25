@@ -7,15 +7,15 @@
 //! the rows and the record commit together or not at all (invariant 1), and
 //! they are never deleted.
 
+mod asset_checks;
 mod registrations;
-mod row_check;
 
 pub use registrations::{RecordFacts, Registrations, load};
 
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
-use self::row_check::RowCheck;
+use self::asset_checks::find_refusal;
 use super::{Asset, operation::OpKey, queries::decode};
 use crate::{
 	durable::{self, DomainId, DurableTxId, DurableTxState, DurableTxStatus},
@@ -35,7 +35,7 @@ pub fn registry_domain() -> DomainId {
 
 /// What one record's transaction consumes and creates.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct Rows {
+pub struct RecordAssets {
 	/// The assets it consumes.
 	pub inputs: Vec<Asset>,
 	/// The fresh assets it creates; never a peer's coin.
@@ -74,23 +74,20 @@ pub enum RegisterError {
 ///
 /// Runs in the registration callback, inside the durability layer's
 /// registration transaction, after the records are inserted; `records` pairs
-/// each record with its rows in the order they were planned.
+/// each record with its assets in the order they were planned.
 pub fn register(
 	tx: &Transaction<'_>,
 	domain: &DomainId,
 	operation: &OpKey,
 	admission: Admission,
-	records: &[(DurableTxId, Rows)],
+	records: &[(DurableTxId, RecordAssets)],
 ) -> Result<Result<(), RegisterError>, DbError> {
-	let mut check = RowCheck::new(tx, admission);
-	for (_, rows) in records {
-		if let Some(refusal) = check.find_refusal(rows)? {
-			return Ok(Err(refusal));
-		}
+	if let Some(refusal) = find_refusal(tx, admission, records)? {
+		return Ok(Err(refusal));
 	}
-	for (record, rows) in records {
+	for (record, assets) in records {
 		insert_record(tx, *record, domain, operation)?;
-		insert_rows(tx, *record, rows)?;
+		insert_assets(tx, *record, assets)?;
 	}
 	Ok(Ok(()))
 }
@@ -102,8 +99,10 @@ fn insert_record(
 	operation: &OpKey,
 ) -> Result<(), DbError> {
 	tx.execute(
-		"INSERT INTO coinage_record (record, domain, operation)
-		 VALUES (:record, :domain, :operation)",
+		r#"
+			INSERT INTO coinage_record (record, domain, operation)
+			VALUES (:record, :domain, :operation)
+		"#,
 		named_params! {
 			":record": record.0,
 			":domain": domain.as_str(),
@@ -113,16 +112,26 @@ fn insert_record(
 	Ok(())
 }
 
-fn insert_rows(tx: &Transaction<'_>, record: DurableTxId, rows: &Rows) -> Result<(), DbError> {
-	for input in &rows.inputs {
+fn insert_assets(
+	tx: &Transaction<'_>,
+	record: DurableTxId,
+	assets: &RecordAssets,
+) -> Result<(), DbError> {
+	for input in &assets.inputs {
 		tx.execute(
-			"INSERT INTO coinage_input (asset, record) VALUES (:asset, :record)",
+			r#"
+				INSERT INTO coinage_input (asset, record)
+				VALUES (:asset, :record)
+			"#,
 			named_params! { ":asset": input.encode(), ":record": record.0 },
 		)?;
 	}
-	for output in &rows.outputs {
+	for output in &assets.outputs {
 		tx.execute(
-			"INSERT INTO coinage_output (asset, record) VALUES (:asset, :record)",
+			r#"
+				INSERT INTO coinage_output (asset, record)
+				VALUES (:asset, :record)
+			"#,
 			named_params! { ":asset": output.encode(), ":record": record.0 },
 		)?;
 	}
@@ -140,7 +149,11 @@ pub fn is_held(conn: &Connection, asset: &Asset) -> Result<bool, DbError> {
 pub fn creator(conn: &Connection, asset: &Asset) -> Result<Option<DurableTxId>, DbError> {
 	let record: Option<i64> = conn
 		.query_row(
-			"SELECT record FROM coinage_output WHERE asset = :asset",
+			r#"
+				SELECT record
+				FROM coinage_output
+				WHERE asset = :asset
+			"#,
 			named_params! { ":asset": asset.encode() },
 			|row| row.get(0),
 		)
@@ -150,8 +163,12 @@ pub fn creator(conn: &Connection, asset: &Asset) -> Result<Option<DurableTxId>, 
 
 /// Every record that has `asset` as an input.
 fn consumer_records(conn: &Connection, asset: &Asset) -> Result<Vec<DurableTxId>, DbError> {
-	let mut statement =
-		conn.prepare_cached("SELECT record FROM coinage_input WHERE asset = :asset")?;
+	let query = r#"
+		SELECT record
+		FROM coinage_input
+		WHERE asset = :asset
+	"#;
+	let mut statement = conn.prepare_cached(query)?;
 	let rows = statement.query_map(named_params! { ":asset": asset.encode() }, |row| {
 		row.get::<_, i64>(0).map(DurableTxId)
 	})?;
@@ -175,7 +192,11 @@ fn any_not_failed(conn: &Connection, records: &[DurableTxId]) -> Result<bool, Db
 fn read_state(conn: &Connection, record: DurableTxId) -> Result<Option<DurableTxState>, DbError> {
 	let stored: Option<(String, OpKey)> = conn
 		.query_row(
-			"SELECT domain, operation FROM coinage_record WHERE record = :record",
+			r#"
+				SELECT domain, operation
+				FROM coinage_record
+				WHERE record = :record
+			"#,
 			named_params! { ":record": record.0 },
 			|row| Ok((row.get(0)?, decode(row, 1)?)),
 		)

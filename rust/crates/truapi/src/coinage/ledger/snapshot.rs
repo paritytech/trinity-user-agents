@@ -11,7 +11,8 @@ use super::{
 	first_start::started_at,
 	installations::{ScanProgress, learned_installations},
 	observations::{
-		CoinOnChain, EntryOnChain, Observation, Read, Subject, UnloadAllowance, all_observations,
+		CoinOnChain, EntryOnChain, Observation, ReadOutcome, Subject, UnloadAllowance,
+		all_observations,
 	},
 	purses::{PurseRecord, PurseState, all_purses},
 	stored_policy::read_policy,
@@ -114,7 +115,7 @@ impl Snapshot {
 	/// before the first read.
 	pub fn unload_allowance(&self) -> Option<UnloadAllowance> {
 		match self.observation(&Subject::UnloadAllowance)?.value {
-			Some(Read::UnloadAllowance(allowance)) => Some(allowance),
+			Some(ReadOutcome::UnloadAllowance(allowance)) => Some(allowance),
 			_ => None,
 		}
 	}

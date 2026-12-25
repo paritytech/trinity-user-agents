@@ -260,7 +260,7 @@ pub struct StackIdentity {
 /// reads. Both the generation and the hashes are compared, so a wipe is
 /// noticed when the operator changed either. The relay chain is left out: the
 /// core never reads it, so adding or removing it is not a wipe.
-#[derive(PartialEq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct StackRun {
 	stack_id: String,
 	generation: String,

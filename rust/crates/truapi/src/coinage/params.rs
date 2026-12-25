@@ -260,7 +260,10 @@ fn check_longest_window(config: &ChainConfig) -> Result<(), UnsupportedRuntime> 
 		)));
 	}
 	if window > config.max_claim_window {
-		return Err(UnsupportedRuntime::new("the longest validity window exceeds the maximum claim validity window"));
+		let maximum = config.max_claim_window;
+		return Err(UnsupportedRuntime::new(format!(
+			"the longest validity window is {window} blocks, above the maximum claim window of {maximum}"
+		)));
 	}
 	Ok(())
 }
@@ -272,15 +275,18 @@ fn check_configuration(
 	token_period: Duration,
 ) -> Result<(), UnsupportedRuntime> {
 	check_longest_window(config)?;
-	if config.reserve_share > 100 {
-		return Err(UnsupportedRuntime::new("the token reserve share is above 100 percent"));
+	let reserve_share = config.reserve_share;
+	if reserve_share > 100 {
+		let check = format!("the token reserve share is {reserve_share} percent, above 100");
+		return Err(UnsupportedRuntime::new(check));
 	}
 	let longest_wait =
 		token_period + config.block_time * config.longest_window + MAX_REBUILD_COOLDOWN;
-	if config.rescue_margin <= longest_wait {
-		return Err(UnsupportedRuntime::new(
-			"the rescue margin does not exceed a token period, the longest validity window and the longest rebuild wait",
-		));
+	let rescue_margin = config.rescue_margin;
+	if rescue_margin <= longest_wait {
+		return Err(UnsupportedRuntime::new(format!(
+			"the rescue margin is {rescue_margin:?}, not above {longest_wait:?}, which is a token period, the longest validity window and the longest rebuild wait"
+		)));
 	}
 	Ok(())
 }

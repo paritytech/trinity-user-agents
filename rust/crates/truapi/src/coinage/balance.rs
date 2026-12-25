@@ -121,7 +121,7 @@ fn find_source_entry(view: &Snapshot, asset: &Asset) -> Option<Asset> {
 
 /// The first input of the transaction that creates `asset`.
 fn first_input_of_creator(view: &Snapshot, asset: &Asset) -> Option<Asset> {
-	view.registrations().creator(asset)?.rows.inputs.first().copied()
+	view.registrations().creator(asset)?.assets.inputs.first().copied()
 }
 
 /// Whether `asset` is a coin that an unload of this layer creates.

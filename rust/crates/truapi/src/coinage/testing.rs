@@ -7,11 +7,14 @@ use parity_scale_codec::Decode;
 use subxt::{Metadata, utils::H256};
 
 use super::{
-	ChainConfig, ChainParams, PrivacyPolicy,
-	ledger::{self, BlockRef, Facts, Read, Subject, UnloadAllowance, record_first_start},
+	ChainConfig, ChainParams, CoinSecret, PeerCoin, PrivacyPolicy,
+	ledger::{
+		self, BlockReads, BlockRef, ReadOutcome, Subject, UnloadAllowance,
+		initialize_on_first_start,
+	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
-	registration::{Admission, RegisterError, Rows, coinage_domain, register, registry_domain},
+	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain},
 };
 use crate::{
 	durable::{
@@ -20,8 +23,10 @@ use crate::{
 		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
 	installation::{InstallationId, load_or_create_installation_id},
+	platform::StackRun,
 	runtime::personhood::PersonhoodCollection,
 	store::{Db, DbError, open_memory_core_db},
+	test_support::test_run,
 };
 
 /// Metadata of the Paseo Next People chain, which runs the coinage pallet.
@@ -67,13 +72,25 @@ pub fn chain_params() -> ChainParams {
 /// The installation that [`started_store`] allocates under.
 pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
 
+/// The run of the stack that tests observe their chain in.
+pub fn stack_run() -> StackRun {
+	test_run([0xcc; 32])
+}
+
+/// A coin that a peer handed over, whose key comes from `seed`.
+pub fn peer_coin(seed: u8) -> PeerCoin {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[seed; 32]).expect("32 bytes are a seed");
+	let key = seed.expand(schnorrkel::ExpansionMode::Ed25519);
+	PeerCoin::try_from(CoinSecret::from(key.to_bytes())).expect("an expanded key is canonical")
+}
+
 /// A store that names [`INSTALLATION`] and on which the layer has started with
 /// `policy`, at time 0.
 pub fn started_store(policy: PrivacyPolicy) -> Db {
 	let db = open_memory_core_db();
 	let started = db.write(move |tx| {
 		load_or_create_installation_id(tx, INSTALLATION)?;
-		record_first_start(tx, &policy, None, 0)
+		initialize_on_first_start(tx, &policy, None, 0)
 	});
 	block_on(started)
 		.expect("the store is writable")
@@ -111,7 +128,7 @@ pub fn register_rows(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
 	admission: Admission,
-	rows: Vec<Rows>,
+	rows: Vec<RecordAssets>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
 	let records = rows.into_iter().map(|rows| (rows, PolicyParams(Vec::new()))).collect();
 	register_records(engine, operation, admission, records)
@@ -122,7 +139,7 @@ pub fn register_rows(
 pub fn register_with_status(
 	db: &Db,
 	id: u8,
-	rows: Rows,
+	rows: RecordAssets,
 	status: &'static str,
 	failure: Option<&'static str>,
 ) -> DurableTxId {
@@ -140,9 +157,9 @@ pub fn register_records(
 	engine: &Arc<DurableTxEngine>,
 	operation: &OpKey,
 	admission: Admission,
-	records: Vec<(Rows, PolicyParams)>,
+	records: Vec<(RecordAssets, PolicyParams)>,
 ) -> Result<Vec<DurableTxId>, RegisterError> {
-	let (rows, params): (Vec<Rows>, Vec<PolicyParams>) = records.into_iter().unzip();
+	let (rows, params): (Vec<RecordAssets>, Vec<PolicyParams>) = records.into_iter().unzip();
 	let request = DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
 		Ok(params.into_iter().map(DeferredSubmission::independent).collect())
 	});
@@ -184,11 +201,11 @@ pub fn set_status(db: &Db, record: DurableTxId, status: &'static str, failure: O
 /// as the wallet of a member of People holds it once its chain was observed.
 pub fn observe_allowance(tx: &rusqlite::Transaction<'_>, tokens: u32) -> Result<(), DbError> {
 	let allowance = UnloadAllowance { collection: PersonhoodCollection::People, tokens };
-	let read = (Subject::UnloadAllowance, Read::UnloadAllowance(allowance));
-	ledger::observe(tx, &facts_at_block_one(vec![read]), 0, 255)
+	let read = (Subject::UnloadAllowance, ReadOutcome::UnloadAllowance(allowance));
+	ledger::record_observations(tx, &facts_at_block_one(vec![read]), 0, 255)
 }
 
 /// `reads` as made at the best block 1 while the genesis block is finalized.
-pub fn facts_at_block_one(reads: Vec<(Subject, Read)>) -> Facts {
-	Facts { at: BlockRef { number: 1, hash: [1; 32] }, finalized: 0, reads }
+pub fn facts_at_block_one(reads: Vec<(Subject, ReadOutcome)>) -> BlockReads {
+	BlockReads { at: BlockRef { number: 1, hash: [1; 32] }, finalized: 0, reads }
 }

@@ -10,6 +10,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
 
 /**
  * The durable engine through the shipped `.so`: the host learns whether
@@ -31,7 +32,8 @@ class DurableRecoveryTest {
         directory.mkdirs()
         val reported = LinkedBlockingQueue<Boolean>()
         val bridge = InertHostBridge(context, onDurableWork = reported::put)
-        val runtime = TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+        val runtime = TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), remoteConfig, NoWorkers)
 
         runtime.use {
             assertEquals(false, reported.poll(5, TimeUnit.SECONDS))

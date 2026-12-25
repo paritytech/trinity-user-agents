@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.CoreRemoteConfig
 
 // The core reads the names, dropping repeats and the ones that are not product ids; this only takes them out of the JSON.
 class RemoteConfigFundingProvidersConfigTest {
@@ -37,6 +38,6 @@ class RemoteConfigFundingProvidersConfigTest {
     }
 
     private fun remoteConfigEmits(vararg values: String) {
-        every { remoteConfig.observeString("funding_config") } returns flowOf(*values)
+        every { remoteConfig.observeString(CoreRemoteConfig.FUNDING_CONFIG) } returns flowOf(*values)
     }
 }

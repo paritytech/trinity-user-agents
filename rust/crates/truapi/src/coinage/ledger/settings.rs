@@ -9,7 +9,11 @@ use crate::{coinage::queries::decode, store::DbError};
 pub fn read_setting<T: Decode>(conn: &Connection, name: &str) -> Result<Option<T>, DbError> {
 	let stored = conn
 		.query_row(
-			"SELECT value FROM coinage_setting WHERE name = :name",
+			r#"
+				SELECT value
+				FROM coinage_setting
+				WHERE name = :name
+			"#,
 			named_params! { ":name": name },
 			|row| decode(row, 0),
 		)
@@ -20,8 +24,12 @@ pub fn read_setting<T: Decode>(conn: &Connection, name: &str) -> Result<Option<T
 /// Stores `value` under `name`, in place of any earlier one.
 pub fn write_setting(tx: &Transaction<'_>, name: &str, value: &impl Encode) -> Result<(), DbError> {
 	tx.execute(
-		"INSERT INTO coinage_setting (name, value) VALUES (:name, :value)
-		 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+		r#"
+			INSERT INTO coinage_setting (name, value)
+			VALUES (:name, :value)
+			ON CONFLICT (name) DO UPDATE
+			SET value = excluded.value
+		"#,
 		named_params! { ":name": name, ":value": value.encode() },
 	)?;
 	Ok(())
