@@ -35,11 +35,13 @@ fn pusd_with(symbol: &[u8], decimals: u8) -> Vec<u8> {
 /// Asset Hub served by a scripted node running its fixture, with `metadata`
 /// as what it holds for pUSD and nothing for any other key or chain. The first
 /// `unanswered` reads of a finalized block fail, as they do while the chain is
-/// unreachable.
+/// unreachable, and the first `unreadable` reads of a key give a value that
+/// does not decode.
 struct AssetHub {
 	chain: ChainRuntime,
 	metadata: Option<Vec<u8>>,
 	unanswered: Mutex<usize>,
+	unreadable: Mutex<usize>,
 	timer: RecordingTimer,
 }
 
@@ -52,9 +54,18 @@ impl AssetHub {
 			chain,
 			metadata,
 			unanswered: Mutex::new(unanswered),
+			unreadable: Mutex::new(0),
 			timer: RecordingTimer::default(),
 		}
 	}
+}
+
+/// Whether any of `remaining` was left, using one up.
+fn use_up(remaining: &Mutex<usize>) -> bool {
+	let mut remaining = remaining.lock().unwrap();
+	let was_left = *remaining > 0;
+	*remaining = remaining.saturating_sub(1);
+	was_left
 }
 
 #[async_trait::async_trait]
@@ -64,12 +75,8 @@ impl ChainHeads for AssetHub {
 	}
 
 	async fn finalized_block(&self, genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
-		{
-			let mut unanswered = self.unanswered.lock().unwrap();
-			if *unanswered > 0 {
-				*unanswered -= 1;
-				return Err(RuntimeFailure::host_failure("test", "the chain is unreachable"));
-			}
+		if use_up(&self.unanswered) {
+			return Err(RuntimeFailure::host_failure("test", "the chain is unreachable"));
 		}
 		self.chain.finalized_block(genesis).await
 	}
@@ -123,6 +130,7 @@ impl WatchedStorage for AssetHub {
 					.filter(|_| genesis.0 == fixtures::ASSET_HUB && key == pusd)
 			})
 			.collect();
+		let value = if use_up(&self.unreadable) { vec![Some(vec![0x01])] } else { value };
 		let at = HashAndNumber { hash: at, number: 3 };
 		Ok(DecodableAtBlock { at, metadata: asset_hub_fixture_metadata(), value })
 	}
@@ -150,24 +158,6 @@ fn read(asset_hub: &AssetHub) -> Result<PaymentAssetFacts, PaymentAssetReadError
 #[test]
 fn the_facts_come_from_the_chain_that_issues_the_asset() {
 	assert_eq!(read(&AssetHub::new(Some(pusd()), 0)).expect("Asset Hub holds pUSD"), pusd_facts());
-}
-
-/// A value that does not decode as the entry's type fails the same way on
-/// the next try, since the chain still runs the same runtime. The read gives
-/// up at once, so it does not try again every thirty seconds for the rest of
-/// the session.
-#[test]
-fn a_value_that_does_not_decode_is_not_retried() {
-	let error =
-		read(&AssetHub::new(Some(vec![0x01]), 0)).expect_err("the metadata does not decode");
-
-	assert_eq!(
-		(
-			matches!(error, PaymentAssetReadError::Chain(StorageWatchError::Decode { .. })),
-			error.is_permanent()
-		),
-		(true, true)
-	);
 }
 
 /// The app shows the symbol and reads amounts with the decimals, and an
@@ -312,6 +302,21 @@ fn a_read_tries_again_until_the_chain_answers_and_tells_the_host() {
 	assert_eq!(
 		run(AssetHub::new(Some(pusd()), 2), &db),
 		Run { waits: vec![RETRY_DELAY, RETRY_DELAY], stored: Some(pusd_facts()), host_told: true }
+	);
+}
+
+/// One node's unreadable answer says nothing of the asset, so the read tries
+/// again and the facts from an earlier launch stay. Dropping them would send
+/// the app back to what its own config says of the asset until the next launch.
+#[test]
+fn an_unreadable_answer_is_read_again_and_drops_nothing() {
+	let db = open_memory_core_db();
+	run(AssetHub::new(Some(pusd()), 0), &db);
+	let asset_hub = AssetHub { unreadable: Mutex::new(1), ..AssetHub::new(Some(pusd()), 0) };
+
+	assert_eq!(
+		run(asset_hub, &db),
+		Run { waits: vec![RETRY_DELAY], stored: Some(pusd_facts()), host_told: false }
 	);
 }
 
