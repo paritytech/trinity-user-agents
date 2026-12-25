@@ -5,8 +5,8 @@ mod live;
 mod testing;
 
 pub use live::LivePerson;
-pub use testing::{BuildCall, FakeClaimBuilder, TEST_DAY, destination};
-use testing::{ClaimsHarness, transient};
+use testing::ClaimsHarness;
+pub use testing::{BuildCall, FakeClaimBuilder, TEST_DAY, destination, in_ten_minutes, transient};
 
 /// A caller finds its claim again by the destination alone, so the claim
 /// lives in that destination's group.
@@ -32,7 +32,7 @@ fn a_second_claim_into_a_destination_with_an_active_one_is_refused_with_its_id()
 	let active = harness.claim_into(destination(7));
 
 	let refused =
-		futures::executor::block_on(harness.claims().claim(destination(7)));
+		futures::executor::block_on(harness.claims().claim(destination(7), in_ten_minutes()));
 
 	std::assert_matches!(
 		refused, Err(RegistrationError::Hook(PgasClaimError::AlreadyClaiming(id))) if id == active,
@@ -46,7 +46,8 @@ fn an_active_claim_into_another_destination_does_not_refuse_a_claim() {
 	let harness = ClaimsHarness::new(FakeClaimBuilder::failing_with(transient));
 	harness.claim_into(destination(7));
 
-	let other = futures::executor::block_on(harness.claims().claim(destination(8)));
+	let other =
+		futures::executor::block_on(harness.claims().claim(destination(8), in_ten_minutes()));
 
 	assert!(other.is_ok(), "{other:?}");
 }
@@ -58,7 +59,8 @@ fn a_claim_seen_in_a_best_block_no_longer_refuses_a_new_one() {
 	let harness = ClaimsHarness::new(FakeClaimBuilder::building());
 	let delivered = harness.claim_seen_in_best_block(destination(7));
 
-	let next = futures::executor::block_on(harness.claims().claim(destination(7)));
+	let next =
+		futures::executor::block_on(harness.claims().claim(destination(7), in_ten_minutes()));
 
 	assert!(next.is_ok_and(|id| id != delivered));
 }
@@ -71,7 +73,8 @@ fn a_failed_claim_no_longer_refuses_a_new_one() {
 	let failed = harness.claim_into(destination(7));
 	harness.wait_for(failed, DurableTxStatus::Failure(DurableTxFailureKind::Abandoned));
 
-	let next = futures::executor::block_on(harness.claims().claim(destination(7)));
+	let next =
+		futures::executor::block_on(harness.claims().claim(destination(7), in_ten_minutes()));
 
 	assert!(next.is_ok_and(|id| id != failed));
 }

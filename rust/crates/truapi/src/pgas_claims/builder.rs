@@ -24,11 +24,12 @@ pub enum ClaimBuildError {
 	/// No session is signed in. The claim waits for one until its deadline.
 	#[error("no wallet session is signed in to build a PGAS claim")]
 	NoSession,
-	/// The signed-in account is in no personhood ring. The claim can never be
-	/// built.
+	/// The signed-in account is in no personhood ring. Only a claim without a
+	/// deadline waits for one.
 	#[error("the signed-in account is in no personhood ring, so it cannot claim PGAS")]
 	NoPersonhood,
-	/// Every slot of the day is claimed. The claim can never be built.
+	/// Every slot of the day is claimed. Only a claim without a deadline waits
+	/// for the next day.
 	#[error("no free PGAS slot on day {day}, all {max} are claimed")]
 	NoFreeSlot {
 		/// The day scanned.
