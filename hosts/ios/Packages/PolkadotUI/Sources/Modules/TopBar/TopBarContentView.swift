@@ -70,6 +70,8 @@ private extension TopBarContentView {
         /// How far the name moves over to make room for Back.
         static let backReach = TopBarButton.height + spacing
         static let pillLeadingAfterBack = sideMargin + backReach
+        /// How far a name that appears slides in. Shorter than `backReach`, so it does not cover Back.
+        static let nameReach: CGFloat = 16
     }
 
     static let backGlyph = UIImage(resource: .iconChevronRight).withHorizontallyFlippedOrientation()
@@ -168,7 +170,8 @@ private extension TopBarContentView {
     }
 
     /// Back slides and fades while the name slides beside it. The name is laid out in its final place and moves by a
-    /// transform, so its glass follows only the width. With Reduce Motion both fade in place.
+    /// transform, so its glass follows only the width. A name that appears slides in from the left. With Reduce Motion
+    /// both fade in place.
     ///
     /// `previousPillX` is nil when the name keeps its place.
     func animateControls(movingPillFrom previousPillX: CGFloat?, duration: TimeInterval) {
@@ -183,6 +186,7 @@ private extension TopBarContentView {
             if showsName, namePill.isHidden {
                 namePill.isHidden = false
                 namePill.alpha = 0
+                namePill.transform = slides ? CGAffineTransform(translationX: -Constants.nameReach, y: 0) : .identity
             }
             if showsBack, backButton.isHidden {
                 backButton.isHidden = false

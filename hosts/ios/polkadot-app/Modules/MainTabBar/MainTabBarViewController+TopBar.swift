@@ -39,7 +39,11 @@ extension MainTabBarViewController {
     /// Follows the changes `screen` makes to its item while it is open.
     func observeTopBarItem(of screen: UIViewController) {
         (screen as? TopBarItemProviding)?.onTopBarItemChanged = { [weak self] in
-            self?.refreshTopBar()
+            // The end of a transition binds the item again, so a change does not animate over the running one.
+            guard let self, topBarTransitionID == nil else {
+                return
+            }
+            refreshTopBar()
         }
     }
 }
