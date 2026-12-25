@@ -21,12 +21,14 @@ extension SPAPresenterProtocol {
             self?.didTapRefresh()
         })
 
-        elements.append(UIAction(
-            title: String(localized: .spaActionShare),
-            image: UIImage(systemName: "square.and.arrow.up")
-        ) { [weak self] _ in
-            self?.didTapShare()
-        })
+        if hasShareLink() {
+            elements.append(UIAction(
+                title: String(localized: .spaActionShare),
+                image: UIImage(systemName: "square.and.arrow.up")
+            ) { [weak self] _ in
+                self?.didTapShare()
+            })
+        }
 
         let closeApp = UIAction(
             title: String(localized: .spaActionCloseApp),
