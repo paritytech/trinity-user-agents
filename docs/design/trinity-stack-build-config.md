@@ -154,13 +154,15 @@ The setting and its default config in each build system:
 Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
 release unit tests in CI set it to `stacks/release.build.json`.
 
-The config selects the core's stack, and the iOS app takes its chains from that stack. Two files in the apps still have
-to match the config. `SupportedAssets.swift` names the payment asset's id on People for each Xcode configuration, and
-`paymentAssetIds` has to give the same one. `TrUAPIBundledStackTests` checks that for the configuration it is built
-with, which in CI is DevCI. `KnownChains.kt` picks Android's chains for each Gradle build type, so the config has to
-name the stack those chains belong to, and nothing checks that.
-Taking Android's chains by role from the core removes that requirement and is a task in
-[#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
+The config selects the core's stack, and the iOS app takes its chains from it. Two files in the apps have to agree with
+the config:
+
+- On iOS, `SupportedAssets.swift` has the payment asset's id on People for each Xcode configuration, and the config's
+  `paymentAssetIds` has to give the same id. `TrUAPIBundledStackTests` compares the two, but only for the configuration
+  it is built with, which in CI is DevCI.
+- On Android, `KnownChains.kt` picks the chains for each Gradle build type, and the config has to name the stack those
+  chains belong to. Nothing checks this. [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904) has a
+  task to take Android's chains by role from the core, and `KnownChains.kt` then no longer has to match.
 
 PCF keeps its own `production.build.json` outside this repository, with `polkadot.json` next to it, and passes its path
 through the same setting. It refreshes `polkadot.json` in its own pipeline with `truapi-host stack bundle`. Whether that
