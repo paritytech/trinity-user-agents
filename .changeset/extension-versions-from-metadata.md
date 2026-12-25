@@ -11,4 +11,5 @@ A Swift or Kotlin host that builds its own transactions can ask the core for the
 transaction, a `HostTransaction` such as a PGAS claim, and passes the chain's metadata to its `extrinsicVersion` method.
 
 Breaking: web and Node hosts remove `extrinsicVersion` from their callbacks. Swift and Kotlin hosts remove
-`transactionExtensionVersions()` from their `HostBridge`.
+`transactionExtensionVersions()` from their `HostBridge`. The types `ExtensionVersionMap` and `ChainExtensionVersion`
+are gone on every host, and so is `ExtrinsicVersionHost` on web and Node.

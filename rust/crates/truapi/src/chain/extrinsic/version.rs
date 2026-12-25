@@ -114,11 +114,14 @@ pub fn choose_extrinsic_version(
 
 /// Runtime metadata from either form [`runtime_metadata_bytes`] takes.
 fn decode_runtime_metadata(bytes: &[u8]) -> Result<Metadata, ExtrinsicVersionError> {
+	use parity_scale_codec::Decode;
+
 	let unreadable = |reason: String| ExtrinsicVersionError::Metadata { reason };
 	let prefixed = runtime_metadata_bytes(bytes)
 		.map_err(|error| unreadable(error.to_string()))?
 		.ok_or_else(|| unreadable("the runtime has no metadata at that version".to_string()))?;
-	Metadata::decode_from(&prefixed[..]).map_err(|error| unreadable(error.to_string()))
+	// Not `Metadata::decode_from`, which recurses without end on some bytes, such as `[4]`.
+	Metadata::decode(&mut &prefixed[..]).map_err(|error| unreadable(error.to_string()))
 }
 
 /// The `RuntimeMetadataPrefixed` bytes inside runtime metadata in either form.

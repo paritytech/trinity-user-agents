@@ -607,10 +607,12 @@ fn both_forms_of_stored_metadata_give_the_same_version() {
 }
 
 /// Bytes that are not metadata are refused, so a host never builds with a
-/// version nothing chose.
+/// version nothing chose. A node serves them, so `[4]` must not take the app
+/// down: it reads as an `OpaqueMetadata` of its own length, which
+/// `Metadata::decode_from` decodes again without end.
 #[test]
 fn bytes_that_are_not_metadata_are_refused() {
-	for bytes in [None::<Vec<u8>>.encode(), b"not metadata".to_vec()] {
+	for bytes in [None::<Vec<u8>>.encode(), b"not metadata".to_vec(), Some(vec![4_u8]).encode()] {
 		std::assert_matches!(
 			version::for_metadata(&bytes, &[], TransactionSigning::Never),
 			Err(ExtrinsicVersionError::Metadata { .. })
