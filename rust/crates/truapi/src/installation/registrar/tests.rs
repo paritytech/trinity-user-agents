@@ -38,9 +38,8 @@ impl Setup {
 		let writer = FakeRegistryWriter::with_funds(funds);
 		let host = Arc::new(TestInstallation::active(ID));
 		let engine = registry_engine(db.clone(), writer.clone(), host.clone());
-		let session_state = SessionState::new();
-		session_state.set_session(session_info());
-		Self { db, engine, writer, host, session_state, timer: Arc::default() }
+		let (session_state, timer) = (signed_in(), Arc::default());
+		Self { db, engine, writer, host, session_state, timer }
 	}
 
 	/// Starts the registrar, as each start of the core does.
@@ -86,6 +85,13 @@ impl Setup {
 			_ => None,
 		}
 	}
+}
+
+/// The state of a user who is signed in.
+fn signed_in() -> Arc<SessionState> {
+	let session_state = SessionState::new();
+	session_state.set_session(session_info());
+	session_state
 }
 
 /// Lets the background tasks run, so that a test can check that something did not

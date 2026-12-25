@@ -103,6 +103,47 @@ async fn a_fresh_account_cannot_pay_for_its_registration() {
 	assert!(refused.to_string().contains("ReviveApi_call dispatch failed"), "{refused:?}");
 }
 
+/// A new wallet whose PGAS `person` claims, and what its registrar runs on.
+struct NewWallet {
+	id: InstallationId,
+	db: Db,
+	deps: RegistrationDeps,
+	registered: Arc<RegisteredInstallations>,
+	/// The keys, which the writer and the reader only borrow.
+	_keys: Arc<dyn DataStoreKeys>,
+}
+
+fn new_wallet(stack: &Descriptor, person: &Arc<LivePerson>, db: Db) -> NewWallet {
+	let (id, contract) = (InstallationId(rand::random()), contract(stack));
+	let asset_hub = ChainAccess::new(person.chain.clone(), person.genesis);
+	let account = FreshAccount::generate();
+	let writer: Arc<dyn RegistryWriter> = Arc::new(live_writer(&asset_hub, &account));
+	let keys: Arc<dyn DataStoreKeys> = account;
+	let registered = RegisteredInstallations::new(asset_hub, contract, Arc::downgrade(&keys));
+	let (registered, host) = (Arc::new(registered), Arc::new(TestInstallation::active(id)));
+	let claims = with_pgas_claims(DurableRegistry::new(), person.genesis, person.clone());
+	let domain = RegistryDomainDeps {
+		db: db.clone(),
+		genesis: person.genesis,
+		writer: writer.clone(),
+		registered: registered.clone(),
+		host: host.clone(),
+	};
+	let served = with_installation_registry(claims, domain);
+	let engine = live_engine(&person.chain, db.clone(), served);
+	let deps = RegistrationDeps {
+		contract,
+		claims: PgasClaims::new(engine.clone()),
+		engine,
+		writer,
+		host,
+		session_state: signed_in(),
+		timer: Arc::new(RealTimer),
+		spawner: tokio_spawner(),
+	};
+	NewWallet { id, db, deps, registered, _keys: keys }
+}
+
 /// The whole registration of a new wallet: a claim of PGAS into its account, the
 /// write that waits for it, and the contract's list.
 #[tokio::test(flavor = "multi_thread")]
@@ -115,44 +156,12 @@ async fn a_new_installation_is_registered_in_the_live_contract() {
 	let entropy = RootEntropy::new(bip39::Mnemonic::parse(mnemonic.trim()).unwrap().to_entropy());
 	let stack = bundled_paseo_next_v2();
 	let person = Arc::new(LivePerson::connect(&stack, entropy).await);
-	let asset_hub = ChainAccess::new(person.chain.clone(), person.genesis);
-	let (contract, keys) = (contract(&stack), FreshAccount::generate());
-	let id = InstallationId(rand::random());
-	let registered = {
-		let keys: Arc<dyn DataStoreKeys> = keys.clone();
-		RegisteredInstallations::new(asset_hub.clone(), contract, Arc::downgrade(&keys))
-	};
-	let registered = Arc::new(registered);
-	let writer: Arc<dyn RegistryWriter> = Arc::new(live_writer(&asset_hub, &keys));
-	let host = Arc::new(TestInstallation::active(id));
 	let (_dir, db) = open_temporary_core_db();
-	let registry = with_pgas_claims(DurableRegistry::new(), person.genesis, person.clone());
-	let domain = RegistryDomainDeps {
-		db: db.clone(),
-		genesis: person.genesis,
-		writer: writer.clone(),
-		registered: registered.clone(),
-		host: host.clone(),
-	};
-	let engine =
-		live_engine(&person.chain, db.clone(), with_installation_registry(registry, domain));
-	let session_state = SessionState::new();
-	session_state.set_session(session_info());
-	let deps = RegistrationDeps {
-		contract,
-		claims: PgasClaims::new(engine.clone()),
-		engine,
-		writer,
-		host,
-		session_state,
-		timer: Arc::new(RealTimer),
-		spawner: tokio_spawner(),
-	};
+	let NewWallet { id, db, deps, registered, _keys } = new_wallet(&stack, &person, db);
 
 	let registrar = InstallationIdRegistrar::start(db, id, Some(deps), 0).await.unwrap();
-	let mut states = registrar
-		.registration()
-		.filter(|state| future::ready(*state == RegistrationState::Registered));
+	let is_registered = |state: &RegistrationState| *state == RegistrationState::Registered;
+	let mut states = registrar.registration().filter(|state| future::ready(is_registered(state)));
 	let settled = tokio::time::timeout(Duration::from_mins(5), states.next()).await;
 
 	assert_eq!(settled.expect("registered in time"), Some(RegistrationState::Registered));

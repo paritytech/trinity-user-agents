@@ -22,7 +22,7 @@ mod fee;
 mod revive_call;
 
 use fee::estimate_fee;
-use revive_call::ReviveCallArgs;
+use revive_call::{ReviveApiCallArgs, ReviveCallArgs};
 
 const REVIVE_PALLET: &str = "Revive";
 
@@ -433,36 +433,6 @@ pub struct ContractResult {
 	pub _gas_consumed: u128,
 	/// What the contract returned, or why the runtime rejected the call.
 	pub result: Result<ExecReturnValue, RawDispatchError>,
-}
-
-/// Arguments of the `ReviveApi_call` runtime API.
-#[derive(Encode)]
-struct ReviveApiCallArgs<'a> {
-	/// Account the call is simulated from.
-	origin: [u8; 32],
-	/// Contract the call is sent to.
-	dest: [u8; 20],
-	/// Balance sent with the call.
-	value: u128,
-	/// Weight limit; `None` leaves it for the node to estimate.
-	gas_limit: Option<Weight>,
-	/// Storage deposit limit; `None` leaves it for the node to estimate.
-	storage_deposit_limit: Option<u128>,
-	/// ABI-encoded call data.
-	input_data: &'a [u8],
-}
-
-impl<'a> ReviveApiCallArgs<'a> {
-	fn new(origin: &[u8; 32], contract: &[u8; 20], input: &'a [u8]) -> Self {
-		Self {
-			origin: *origin,
-			dest: *contract,
-			value: 0,
-			gas_limit: None,
-			storage_deposit_limit: None,
-			input_data: input,
-		}
-	}
 }
 
 /// What a contract call would do if its origin sent it now: its return data

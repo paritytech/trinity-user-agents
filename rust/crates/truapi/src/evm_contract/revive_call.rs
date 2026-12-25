@@ -1,8 +1,41 @@
-//! [`ReviveCallArgs`]: the arguments of a contract write.
+//! The arguments of contract calls: [`ReviveApiCallArgs`] of a simulated one and
+//! [`ReviveCallArgs`] of a signed one.
 
+use parity_scale_codec::Encode;
 use subxt::ext::scale_encode::EncodeAsType;
 
 use super::Weight;
+
+/// Arguments of the `ReviveApi_call` runtime API.
+#[derive(Encode)]
+pub struct ReviveApiCallArgs<'a> {
+	/// Account the call is simulated from.
+	origin: [u8; 32],
+	/// Contract the call is sent to.
+	dest: [u8; 20],
+	/// Balance sent with the call.
+	value: u128,
+	/// Weight limit; `None` leaves it for the node to estimate.
+	gas_limit: Option<Weight>,
+	/// Storage deposit limit; `None` leaves it for the node to estimate.
+	storage_deposit_limit: Option<u128>,
+	/// ABI-encoded call data.
+	input_data: &'a [u8],
+}
+
+impl<'a> ReviveApiCallArgs<'a> {
+	/// A call of `contract` with `input` from `origin`, without a value or limits.
+	pub fn new(origin: &[u8; 32], contract: &[u8; 20], input: &'a [u8]) -> Self {
+		Self {
+			origin: *origin,
+			dest: *contract,
+			value: 0,
+			gas_limit: None,
+			storage_deposit_limit: None,
+			input_data: input,
+		}
+	}
+}
 
 /// Arguments of the `Revive.call` extrinsic.
 #[derive(Clone, EncodeAsType)]

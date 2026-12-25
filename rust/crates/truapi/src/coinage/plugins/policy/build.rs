@@ -175,25 +175,32 @@ impl Workshop {
 	/// The signed bytes of `planned`, or none when its payer declined to sign.
 	async fn build(&self, planned: &PlannedBuild) -> Result<Option<MortalExtrinsic>, BuildError> {
 		let tx = &planned.tx;
-		let built = match &planned.source {
-			BuildSource::Coin(secret) => self.assembler.assemble_coin_spend(tx, secret).await?,
+		match &planned.source {
+			BuildSource::Coin(secret) => {
+				Ok(Some(self.assembler.assemble_coin_spend(tx, secret).await?))
+			},
 			BuildSource::Load { funding, nonce, period } => {
-				return Ok(self
-					.assembler
-					.assemble_load(tx, funding.clone(), *nonce, *period)
-					.await?);
+				let load = self.assembler.assemble_load(tx, funding.clone(), *nonce, *period);
+				Ok(load.await?)
 			},
-			BuildSource::Unload { ring: EntryRing { exponent, ring }, holder, token } => {
-				let ring = self.people.ring_at(self.best, chain_exponent(*exponent), *ring).await?;
-				let origin = UnloadOrigin {
-					ring,
-					exponent: *exponent,
-					holder: holder.clone(),
-					token: *token,
-				};
-				self.assembler.assemble_unload(tx, &origin).await?
+			BuildSource::Unload { ring, holder, token } => {
+				Ok(Some(self.build_unload(tx, *ring, holder.clone(), *token).await?))
 			},
-		};
-		Ok(Some(built))
+		}
+	}
+
+	/// The bytes of the unload `tx` of entries in `ring`, which `holder` pays for
+	/// with `token`.
+	async fn build_unload(
+		&self,
+		tx: &Transaction,
+		ring: EntryRing,
+		holder: TokenHolder,
+		token: TokenId,
+	) -> Result<MortalExtrinsic, BuildError> {
+		let EntryRing { exponent, ring } = ring;
+		let ring = self.people.ring_at(self.best, chain_exponent(exponent), ring).await?;
+		let origin = UnloadOrigin { ring, exponent, holder, token };
+		Ok(self.assembler.assemble_unload(tx, &origin).await?)
 	}
 }

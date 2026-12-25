@@ -65,7 +65,6 @@ impl CompletionOracle for CoinageOracle {
 			.filter_map(|entry| view.registrations().record(entry.id))
 			.collect();
 		let windows = read_mint_windows(&deps.store, &records, &view).await;
-		let mint_windows = MintWindows { windows, finalized: heads.finalized.number };
 		let keys = ChainKeys::derive(&records, &view, &asset_keys);
 		let evidence = PassEvidence {
 			view: &view,
@@ -73,7 +72,7 @@ impl CompletionOracle for CoinageOracle {
 			best: ChainReads::at(&*deps.people, heads.best.hash, &keys).await,
 			token_guards: read_token_guards(deps, &records, now, heads.finalized.hash).await,
 			keys,
-			mint_windows,
+			mint_windows: MintWindows { windows, finalized: heads.finalized.number },
 			now,
 		};
 		let proofs = records.iter().map(|facts| (facts.record, evidence.judge(facts)));
