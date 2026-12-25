@@ -28,8 +28,10 @@ impl PalletLimits {
 	/// Reads the limits from `constants` and checks the relations between them
 	/// (invariant 3).
 	pub fn read(constants: &PalletConstants<'_>) -> Result<Self, UnsupportedRuntime> {
+		check_smallest_exponent(constants.number(chain::MINIMUM_EXPONENT)?)?;
 		let largest_exponent = read_largest_exponent(constants)?;
-		let max_split_outputs = read_max_split_outputs(constants, largest_exponent)?;
+		let max_split_outputs = constants.count(chain::MAX_SPLIT_OUTPUTS)?;
+		check_split_outputs(max_split_outputs, largest_exponent)?;
 		let ring_exponent = constants.ring_exponent(chain::RECYCLER_RING_EXPONENT)?;
 		let max_consolidation = constants.count(chain::MAX_CONSOLIDATION)?;
 		Ok(Self {
@@ -49,32 +51,35 @@ pub fn ring_size(ring_exponent: u8) -> u32 {
 	(1u32 << ring_exponent) - 257
 }
 
-/// The largest legal exponent, once the smallest one is known to be at most 0.
 fn read_largest_exponent(constants: &PalletConstants<'_>) -> Result<Exponent, UnsupportedRuntime> {
-	let smallest = constants.number(chain::MINIMUM_EXPONENT)?;
 	let largest = constants.number(chain::MAXIMUM_EXPONENT)?;
-	if smallest > 0 {
-		return Err(UnsupportedRuntime::new("the smallest legal exponent is above 0"));
-	}
-	u8::try_from(largest)
-		.ok()
-		.and_then(Exponent::new)
-		.ok_or_else(|| UnsupportedRuntime::new("the largest legal exponent is out of range"))
+	u8::try_from(largest).ok().and_then(Exponent::new).ok_or_else(|| {
+		UnsupportedRuntime::new(format!("the largest legal exponent is {largest}, not 0 to 63"))
+	})
 }
 
-/// The most coins one split may create, which has to exceed the exponent range.
+/// Checks that a coin of one cent, which has exponent 0, is legal.
+fn check_smallest_exponent(smallest: i128) -> Result<(), UnsupportedRuntime> {
+	if smallest > 0 {
+		let check = format!("the smallest legal exponent is {smallest}, which is above 0");
+		return Err(UnsupportedRuntime::new(check));
+	}
+	Ok(())
+}
+
+/// Checks that the per-split output cap exceeds the exponent range.
 ///
 /// The pallet caps a reload with the same constant, so this check also gives
 /// the reload a cap of at least the number of legal exponents.
-fn read_max_split_outputs(
-	constants: &PalletConstants<'_>,
+fn check_split_outputs(
+	max_split_outputs: u32,
 	largest_exponent: Exponent,
-) -> Result<u32, UnsupportedRuntime> {
-	let max_split_outputs = constants.count(chain::MAX_SPLIT_OUTPUTS)?;
-	if max_split_outputs <= u32::from(largest_exponent.get()) {
-		return Err(UnsupportedRuntime::new(
-			"the per-split output cap does not exceed the exponent range",
-		));
+) -> Result<(), UnsupportedRuntime> {
+	let largest = largest_exponent.get();
+	if max_split_outputs <= u32::from(largest) {
+		return Err(UnsupportedRuntime::new(format!(
+			"the per-split output cap is {max_split_outputs}, not above the largest exponent {largest}"
+		)));
 	}
-	Ok(max_split_outputs)
+	Ok(())
 }
