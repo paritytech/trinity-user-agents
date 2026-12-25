@@ -1,13 +1,14 @@
 use core::time::Duration;
 
 use scale_info::TypeDef;
+use subxt::constants::Address;
 use trinity_stack::Document;
 
 use super::*;
 use crate::{
 	chain::{HashAndNumber, Heads},
 	coinage::{
-		chain::constants::max_split_outputs_constant,
+		chain::constants::{max_split_outputs_constant, recycler_ring_exponent_constant},
 		testing::{
 			PEOPLE_EXTENSION_VERSION, chain_config, chain_params, changed_people_metadata,
 			coinage_pallet, decode_metadata, instance_record, people_metadata,
@@ -128,6 +129,42 @@ fn a_split_limit_below_the_number_of_exponents_fails_validation() {
 
 	assert_eq!(check, "the per-split output cap is 14, not above the largest exponent 14");
 	assert!(validate_with(15).is_ok(), "15 outputs are enough for exponent 14");
+}
+
+/// The People runtime whose recycler rings have the size class `size`.
+fn people_metadata_with_ring_size(size: &str) -> Metadata {
+	changed_people_metadata(|runtime| {
+		let name = recycler_ring_exponent_constant().constant_name().to_owned();
+		let mut constants = coinage_pallet(runtime).constants.iter();
+		let constant = constants.find(|constant| constant.name == name).expect("the constant");
+		let (class, current) = (constant.ty.id, constant.value[0]);
+		let mut types = runtime.types.types.iter_mut();
+		let class = types.find(|registered| registered.id == class).expect("it has a type");
+		let TypeDef::Variant(classes) = &mut class.ty.type_def else {
+			panic!("the size class is an enum");
+		};
+		let mut variants = classes.variants.iter_mut();
+		let variant = variants.find(|variant| variant.index == current).expect("its own class");
+		variant.name = size.to_owned();
+	})
+}
+
+/// The core can make ring proofs only in rings of 2^9, 2^10 and 2^14 keys. In a ring
+/// of another size no entry could be unloaded, so the money loaded into it would be
+/// stuck.
+#[test]
+fn a_recycler_ring_of_a_size_without_proofs_fails_validation() {
+	let validate_with = |size: &str| {
+		let metadata = people_metadata_with_ring_size(size);
+		let record = instance_record();
+		validate(&metadata, Some(&record), Some(16), PEOPLE_EXTENSION_VERSION, chain_config())
+	};
+
+	for size in ["R2e9", "R2e10", "R2e14"] {
+		assert!(validate_with(size).is_ok(), "{size} has proofs");
+	}
+	let check = refusal(validate_with("R2e12"));
+	assert!(check.starts_with("constant RecyclerRingExponent: "), "{check}");
 }
 
 /// The People runtime carries the coinage origins in extension pipeline 1, not
