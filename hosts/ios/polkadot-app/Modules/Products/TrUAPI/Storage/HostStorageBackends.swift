@@ -29,10 +29,9 @@ final class ProductStorageBackend: HostStorageBackend, @unchecked Sendable {
     }
 }
 
-/// Adapts the host-global core ``TrUAPILocalStoring`` to
-/// `HostCoreStorageBackend`. Core keys are SCALE-encoded `Data`; they are
-/// hex-encoded for the underlying String-keyed store. Plain Swift errors
-/// surface as `HostRejection`.
+/// Adapts the host-global runtime store to `HostCoreStorageBackend`.
+/// Core keys are SCALE-encoded `Data`; they are hex-encoded for the
+/// underlying String-keyed store. Plain Swift errors surface as `HostRejection`.
 final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     private let storage: TrUAPILocalStoring
     var storageIdentifier: String { storage.storageIdentifier }
@@ -69,6 +68,28 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
             object: nil,
             userInfo: ["productId": productId]
         )
+    }
+}
+
+/// Synchronous storage for `CoreRemoteConfigStore.open(storage:)`, separate
+/// from the scoped runtime callbacks and their permission observations.
+final class RemoteConfigStorageBackend: HostCoreStorage, @unchecked Sendable {
+    private let storage: TrUAPILocalStoring
+
+    init(storage: TrUAPILocalStoring) {
+        self.storage = storage
+    }
+
+    func read(key: Data) throws -> Data? {
+        try withHostRejection { try storage.read(key: key.toHex()) }
+    }
+
+    func write(key: Data, value: Data) throws {
+        try withHostRejection { try storage.write(key: key.toHex(), value: value) }
+    }
+
+    func clear(key: Data) throws {
+        try withHostRejection { try storage.clear(key: key.toHex()) }
     }
 }
 

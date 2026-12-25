@@ -32,8 +32,8 @@ internal fun createFakeTokenStore(): JWTTokenStore {
         override fun putEncryptedStringCommitted(field: String, value: String) { storage[field] = value }
         override fun removeKeyCommitted(field: String) { storage.remove(field) }
         override fun putEncryptedString(field: String, value: String) { storage[field] = value }
-        override fun putEncryptedStringNow(field: String, value: String): Boolean {
-            storage[field] = value
+        override fun putEncryptedStringNow(field: String, value: String?): Boolean {
+            if (value == null) removeKey(field) else putEncryptedString(field, value)
             return true
         }
         override fun getDecryptedString(field: String): String? = storage[field]

@@ -29,6 +29,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
@@ -73,7 +74,8 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             databaseDirectory = createTempDirectory("truapi").toString(),
             installationStatus = InstallationStatus.Active,
         )
-        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+        TrUAPIHostRuntime(bridge, config, remoteConfig, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
@@ -158,6 +160,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
             override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
             override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }
+            override suspend fun keys(): List<ByteArray> = values.keys.map { it.toByteArray() }
         }
         override suspend fun navigateTo(url: String) = Unit
         override suspend fun featureSupported(request: HostFeatureSupportedRequest) = false

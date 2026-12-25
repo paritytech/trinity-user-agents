@@ -22,6 +22,7 @@ import io.paritytech.polkadotapp.feature_sso_impl.data.encryption.SsoDerivationD
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
@@ -73,6 +74,7 @@ class SsoTransportIdentityTest {
                 installationStatus = InstallationStatus.Active,
                 localSessionSecret = mnemonic.entropy,
             ),
+            CoreRemoteConfigStore.open(storage = null),
             NoWorkers,
         )
     }

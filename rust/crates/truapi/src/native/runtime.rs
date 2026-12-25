@@ -58,6 +58,7 @@ use super::{
 	config::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError, open_core_db,
 	},
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
@@ -132,6 +133,7 @@ impl NativeTrUApiHostRuntime {
 	fn from_resolved(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: NativeResolvedHostRuntimeConfig,
+		remote_config: &CoreRemoteConfigStore,
 		native_wallet: Option<Arc<dyn NativeCoinageCallbacks>>,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
@@ -179,7 +181,6 @@ impl NativeTrUApiHostRuntime {
 		let signing = SigningHostConfig {
 			host: runtime_config.host,
 			stack,
-			materials_enabled: runtime_config.materials_enabled,
 			coinage_instance_id: runtime_config.coinage_instance_id,
 		};
 		let events = Arc::new(NativeEventBus::default());
@@ -215,6 +216,10 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.set_device_pairing_observer(platform.clone()),
 			"a freshly built runtime installs its device pairing observer once"
+		);
+		assert!(
+			remote_config.install_in(&runtime),
+			"a freshly built runtime installs its Remote Config values once"
 		);
 		assert!(
 			runtime.set_core_db(core_db),
@@ -259,7 +264,7 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			database_directory: runtime_config.database_directory.clone(),
+			database_directory: runtime_config.database_directory,
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -463,17 +468,20 @@ pub struct NativeAnnouncedPairing {
 impl NativeTrUApiHostRuntime {
 	/// Construct one host-level runtime and optionally activate its local session.
 	///
+	/// The runtime shares the host's live `remote_config` values and opens its
+	/// database in [`HostRuntimeConfig::database_directory`] on each attempt.
 	/// Omitting native custody selects the built-in Rust wallet. The worker
 	/// engine's start callback can run before this constructor returns.
 	#[uniffi::constructor]
 	pub fn with_runtime_config(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: HostRuntimeConfig,
+		remote_config: Arc<CoreRemoteConfigStore>,
 		native_wallet: Option<Arc<dyn NativeCoinageCallbacks>>,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
-		Self::from_resolved(callbacks, runtime_config, native_wallet, worker_engine)
+		Self::from_resolved(callbacks, runtime_config, &remote_config, native_wallet, worker_engine)
 	}
 
 	/// Enumerate durable receiving registrations, including synchronized ones.

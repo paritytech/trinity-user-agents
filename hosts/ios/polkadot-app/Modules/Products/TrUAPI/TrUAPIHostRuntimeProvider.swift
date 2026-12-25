@@ -39,6 +39,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let workerEngine: any WorkerEngine
     private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let fundingHandler: FundingCoreEventHandling
+    private let coreRemoteConfig: CoreRemoteConfigStore
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
@@ -65,6 +66,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
         workerEngine: any WorkerEngine,
         fundingHandler: FundingCoreEventHandling,
+        coreRemoteConfig: CoreRemoteConfigStore,
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
@@ -80,6 +82,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.confirmationRouterFacade = confirmationRouterFacade
         self.workerEngine = workerEngine
         self.fundingHandler = fundingHandler
+        self.coreRemoteConfig = coreRemoteConfig
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
@@ -163,7 +166,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
                 deviceEncryptionKey: handedOverKey
             ),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
             launchServices: launchServices
         )
 
@@ -186,6 +188,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: runtimeConfig,
+            remoteConfig: coreRemoteConfig,
             workerEngine: workerEngine,
             storageScope: storageScope
         )
@@ -247,12 +250,9 @@ extension TrUAPIHostRuntimeProvider {
     /// Assemble the immutable host-wide config. Every chain fact the core uses
     /// comes from the stack ``TrUAPIBundledStack`` bundles: the copy this build
     /// ships, or a newer one the core fetched and stored.
-    /// `materialsEnabled` holds for the whole launch: with false the core draws
-    /// every Materials node Plain.
     static func makeRuntimeConfig(
         session: LocalSession,
         databaseDirectory: String,
-        materialsEnabled: Bool,
         launchServices: StackServices?
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
@@ -269,7 +269,6 @@ extension TrUAPIHostRuntimeProvider {
             databaseDirectory: databaseDirectory,
             // The app does not report its installation status to the core yet. Any other status would block purse calls.
             installationStatus: .active,
-            materialsEnabled: materialsEnabled,
             localSessionSecret: session.secret,
             localSessionLiteUsername: session.liteUsername,
             deviceEncryptionKey: session.deviceEncryptionKey,

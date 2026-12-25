@@ -11,6 +11,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.NativeRuntimeConfigException
 
 /**
@@ -31,20 +32,26 @@ class CoreDatabaseTest {
     @Test
     fun theCoreDatabaseOpensInTheConfiguredDirectory() {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), remoteConfig, NoWorkers)
 
         val status = runtime.use { runBlocking { it.coreDatabaseStatus() } }
 
         val file = File(directory, "core.sqlite3")
-        assertEquals(file.canonicalPath to 1u, status.path to status.schemaVersion)
+        assertEquals(file.canonicalPath to 23u, status.path to status.schemaVersion)
         assertTrue("SQLite ${status.sqliteVersion} is not 3.x", status.sqliteVersion.startsWith("3."))
         assertTrue("database file was not created", file.exists())
     }
 
     @Test
-    fun aMissingDirectoryStopsTheRuntimeFromStarting() {
-        assertThrows(NativeRuntimeConfigException.DatabaseUnavailable::class.java) {
-            TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
-        }
+    fun aFailedOpenCanRetryWithTheSameRemoteConfigStore() {
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+
+        fun open() = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), remoteConfig, NoWorkers)
+        assertThrows(NativeRuntimeConfigException.DatabaseUnavailable::class.java) { open() }
+
+        directory.mkdirs()
+        val status = open().use { runBlocking { it.coreDatabaseStatus() } }
+        assertEquals(File(directory, "core.sqlite3").canonicalPath, status.path)
     }
 }

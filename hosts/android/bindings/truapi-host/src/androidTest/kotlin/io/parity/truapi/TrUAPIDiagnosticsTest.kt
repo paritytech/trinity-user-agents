@@ -11,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.AuthState
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.RemotePermission
@@ -116,7 +117,8 @@ class TrUAPIDiagnosticsTest {
             localSessionLiteUsername = "android-diag",
         )
 
-        val runtime = TrUAPIHostRuntime(bridge, config, NoWorkers)
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+        val runtime = TrUAPIHostRuntime(bridge, config, remoteConfig, NoWorkers)
         val execution = runtime.openAppExecution(
             bridge = bridge,
             productId = ProductId.parse("dotli.testnet").getOrThrow(),

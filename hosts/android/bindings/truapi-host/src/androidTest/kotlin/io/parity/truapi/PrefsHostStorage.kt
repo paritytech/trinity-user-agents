@@ -50,6 +50,9 @@ class PrefsHostCoreStorage(
             throw HostRejection.Rejected("failed to clear core storage key")
         }
     }
+    override suspend fun keys(): List<ByteArray> = prefs.all.keys.map { key ->
+        decodeOrNull(key) ?: throw HostRejection.Rejected("corrupt core storage key")
+    }
 }
 
 private fun storageFailure(reason: String): HostLocalStorageReadException =

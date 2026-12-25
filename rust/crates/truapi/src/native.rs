@@ -18,6 +18,8 @@
 
 mod callbacks;
 mod config;
+mod core_remote_config_store;
+mod core_storage;
 mod engine_follow;
 mod errors;
 mod events;
@@ -56,9 +58,11 @@ pub use callbacks::{
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
+pub use core_remote_config_store::{CoreRemoteConfigStore, NativeRemoteConfigObserver};
+pub use core_storage::HostCoreStorage;
 pub use errors::{
 	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
-	NativeRendererError,
+	NativeRemoteConfigOverrideError, NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};

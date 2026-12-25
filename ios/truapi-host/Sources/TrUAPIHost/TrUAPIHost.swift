@@ -226,7 +226,7 @@ private final class CoreStorageCoordinator: @unchecked Sendable {
 ///   * ``remotePermission(product:request:)`` handles per-product capability
 ///     bundles.
 ///
-/// The Rust core invokes callbacks on its shared background bridge executor.
+/// Callbacks can run on the shared background bridge executor.
 /// Async callbacks must suspend while waiting for a decision; blocking their
 /// thread stalls other TrUAPI traffic. Synchronous callbacks must return promptly.
 /// Run UI work on the main actor, for example with `await MainActor.run { ... }`.
@@ -442,8 +442,8 @@ public protocol HostBridge: NativeChatFilesHost {
     /// Scoped key-value storage for the Rust core.
     var storage: HostStorageBackend { get }
 
-    /// Core-owned host-private storage for auth session, pairing identity,
-    /// and persisted permission decisions.
+    /// Host-wide runtime storage for sessions, pairing and permissions.
+    /// Return an existing backend; fetching it must not perform I/O.
     var coreStorage: HostCoreStorageBackend { get }
 
     /// Invalidates native settings and legacy permission consumers.
@@ -1709,6 +1709,7 @@ public struct TrUAPICoreStorageScope: Sendable {
 
 /// Process-owned Rust host runtime. Product executables open independent
 /// connections from this object and share its authentication and core services.
+/// It shares the host's in-memory Remote Config store and opens its database at runtime startup.
 public final class TrUAPIHostRuntime: @unchecked Sendable {
     private let inner: NativeTrUApiHostRuntime
     private let callbackRetainer: HostCallbacks
@@ -1728,6 +1729,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public convenience init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
+        remoteConfig: CoreRemoteConfigStore,
         nativeWallet: NativeCoinageHost? = nil,
         workerEngine: WorkerEngine,
         storageScope: TrUAPICoreStorageScope = TrUAPICoreStorageScope()
@@ -1735,6 +1737,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try self.init(
             bridge: bridge,
             runtimeConfig: runtimeConfig,
+            remoteConfig: remoteConfig,
             nativeWallet: nativeWallet,
             notificationCenter: .default,
             workerEngine: workerEngine,
@@ -1745,6 +1748,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
+        remoteConfig: CoreRemoteConfigStore,
         nativeWallet: NativeCoinageHost? = nil,
         notificationCenter: NotificationCenter,
         workerEngine: WorkerEngine,
@@ -1758,6 +1762,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         let inner = try NativeTrUApiHostRuntime.withRuntimeConfig(
             callbacks: adapter,
             runtimeConfig: runtimeConfig,
+            remoteConfig: remoteConfig,
             nativeWallet: walletAdapter,
             workerEngine: workerEngine
         )

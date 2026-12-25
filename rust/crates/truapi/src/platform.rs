@@ -135,8 +135,6 @@ pub struct SigningHostConfig {
 	/// `NetworkSuffix.NetworkSuffix`. For a stack a [`StackRefresh`] handed out
 	/// the core reports a difference in [`StackStatus::mismatches`].
 	pub stack: Stack,
-	/// Whether the host draws materials. Off by default: `new` leaves it off.
-	pub materials_enabled: bool,
 	/// Trusted Coinage asset instance for runtimes with instance-scoped assets.
 	/// Required by those runtimes; `None` preserves the legacy Coinage ABI.
 	/// This is not a purse derivation identifier.
@@ -240,7 +238,6 @@ impl SigningHostConfig {
 		Ok(Self {
 			host: HostIdentity::new(host_info, platform_info)?,
 			stack,
-			materials_enabled: false,
 			coinage_instance_id: None,
 		})
 	}
@@ -2504,6 +2501,9 @@ pub enum CoreStorageKey {
 	/// user too.
 	#[codec(index = 29)]
 	UnscopedProductStorageOwner,
+	/// Device overrides set by a native debug menu, keyed by Remote Config name.
+	#[codec(index = 30)]
+	RemoteConfigOverrides,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -2746,6 +2746,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 		CoreStorageKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
+		CoreStorageKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
 	};
 	Ok(CoreStorageKeyDescription { kind: kind.to_string(), owner, permission_request })
 }

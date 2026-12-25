@@ -192,6 +192,43 @@ runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 `BundledStack.chainId(role:)` gives the id of a role's chain before the app reads its launch services. Both are documented in
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) and config.rs.
 
+`CoreRemoteConfigStore.open(storage:)` creates an in-memory store before runtime
+startup. In builds with a debug menu, pass a synchronous `HostCoreStorage`
+adapter for override persistence. Keep it separate from `HostBridge.coreStorage`,
+which uses `HostCoreStorageBackend` for the runtime's scoped callbacks.
+Rust restores the override map from one host-global slot before the first read.
+An unreadable slot leaves Firebase values and defaults available. Pass `nil` in
+other builds to skip storage and reject edits. Forward activated Firebase values
+at launch, then pass the same store as `remoteConfig` to `TrUAPIHostRuntime`.
+
+The runtime opens its database in `HostRuntimeConfig.databaseDirectory`, an
+existing writable directory excluded from backups. Start it off the main thread.
+After a failed open, retry runtime creation with the same Remote Config store.
+
+Each `CoreRemoteConfig` case names a Firebase key in snake case. Its
+`CoreRemoteConfigValue` is a `.bool`, `.number` or `.text`.
+
+- `value(key:)` answers what a key reads, from any thread:
+  its override, else the value Firebase holds, else its fallback (off, 0 or
+  empty text). Reads wait while the store saves an override.
+- `setRemoteValues(values:)` takes the string Remote Config holds for each key
+  `states()` lists, at each launch and after each activation. It replaces what
+  the store held. Leave out a key Firebase lacks. A string that is not of its
+  key's type is dropped.
+- `states()` lists each key with its Firebase value, its override, what it
+  reads and whether it is sensitive, for a debug menu.
+- Call `observeChanges(observer:)` before the first `states()` read. Read again
+  when `onChange()` signals a change to a key's Firebase value or override.
+  Keep the returned subscription until the screen closes, then call `cancel()`.
+- `clearOverrides()` clears the host storage slot and every in-memory override.
+  It keeps the activated Firebase values. The iOS app also calls it during factory reset.
+- `setOverride(key:value:)` stores an override that wins over Firebase
+  until an edit returns the key to the value it has without one. A value that
+  is not of the key's type throws `NativeRemoteConfigOverrideError.WrongType`.
+  A failed save or clear throws `NativeRemoteConfigOverrideError.NotStored`
+  and leaves the visible values unchanged. With no storage, edits throw
+  `NativeRemoteConfigOverrideError.NotAccepted`.
+
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
 ```bash
@@ -337,7 +374,7 @@ card has one to show while its worker is down and at cold start.
 
 ## Materials
 
-With `HostRuntimeConfig.materialsEnabled`, the core resolves the `Materials`
+With the `materialsEnabled` key on, the core resolves the `Materials`
 nodes of any tree: for each, in order, whether it loads, draws its layers (each with
 its Metal shaders and where each value and texture goes) or draws plain and
 why. Pass the execution that drew a worker body so the runtime can report material
@@ -749,14 +786,15 @@ An account id must be exactly 32 bytes. Anything else is rejected where the bind
 
 ## Example
 
-> **Threading:** the Rust core invokes every `HostCallbacks` method on a background thread it owns, never the main
-> thread. Hop to the main thread (`MainActor` / `DispatchQueue.main`) before touching UIKit, WebKit, or the `WKWebView`.
-> The `async` callbacks (`navigateTo`, `pushNotification`, `devicePermission`, `remotePermission`, `featureSupported`,
-> `confirmUserAction`, `confirmPermission`, `lookupPreimage`) are awaited by the core, so an implementation may suspend
-> for as long as the user takes to decide (e.g. `await MainActor.run { ... }` or an `withCheckedContinuation` around a
-> prompt); other TrUAPI traffic keeps flowing while you wait. The remaining sync callbacks (auth state, storage, core
-> storage, chain, theme, `cancelNotification`) run inline on the dispatcher thread and must return promptly without
-> blocking.
+> **Threading.** The runtime and each product execution fetch `HostBridge.coreStorage`
+> during creation. Return an existing backend without doing I/O. The separate
+> Remote Config storage callbacks run synchronously on the thread that calls the
+> store and must not re-enter it.
+>
+> Bridge callbacks can run on background threads. Use `MainActor` or
+> `DispatchQueue.main` before touching UIKit or WebKit. An async callback
+> can suspend while a prompt is open. Synchronous callbacks such as
+> `authStateChanged` must return promptly.
 
 Core storage backends declare a stable `storageIdentifier` for their physical
 store and namespace. Reuse that identifier across adapters and independent host
@@ -919,7 +957,10 @@ let runtimeConfig = HostRuntimeConfig(
     databaseDirectory: databaseDirectory, // existing app-private directory, excluded from backups
     installationStatus: savedInstallationStatus
 )
-let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: NoWorkers())
+let remoteConfig = CoreRemoteConfigStore.open(storage: nil)
+let runtime = try TrUAPIHostRuntime(
+    bridge: bridge, runtimeConfig: runtimeConfig, remoteConfig: remoteConfig, workerEngine: NoWorkers()
+)
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
 let execution = try runtime.openAppExecution(
     bridge: bridge,

@@ -281,10 +281,15 @@ private struct NetworkTestProduct {
     ) async throws -> NetworkTestProduct {
         let server = try await NetworkTestServer.start()
         do {
-            let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: HostRuntimeConfig(
-                hostName: "network-tests", stack: previewnetStack(),
-                databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
-            ), workerEngine: NoWorkers())
+            let runtime = try TrUAPIHostRuntime(
+                bridge: bridge,
+                runtimeConfig: HostRuntimeConfig(
+                    hostName: "network-tests", stack: previewnetStack(),
+                    databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
+                ),
+                remoteConfig: CoreRemoteConfigStore.open(storage: nil),
+                workerEngine: NoWorkers()
+            )
             let execution = try runtime.openAppExecution(
                 bridge: bridge,
                 productId: ProductId("network.testnet")

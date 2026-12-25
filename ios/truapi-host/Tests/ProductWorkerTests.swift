@@ -95,6 +95,7 @@ struct ProductWorkerTests {
                 hostName: "worker-test", stack: previewnetStack(), databaseDirectory: temporaryDatabaseDirectory(),
                 installationStatus: .active
             ),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: host,
             storageScope: storageScope
         )

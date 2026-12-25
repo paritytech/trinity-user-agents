@@ -50,10 +50,15 @@ struct HostBridgeDefaultsTests {
     @Test
     func processPermissionAdministrationListsImportsAndClosesOnlyRevokedExecutions() async throws {
         let bridge = StubHostBridge()
-        let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: HostRuntimeConfig(
-            hostName: "permission-tests", stack: previewnetStack(),
-            databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
-        ), workerEngine: NoWorkers())
+        let runtime = try TrUAPIHostRuntime(
+            bridge: bridge,
+            runtimeConfig: HostRuntimeConfig(
+                hostName: "permission-tests", stack: previewnetStack(),
+                databaseDirectory: temporaryDatabaseDirectory(), installationStatus: .active
+            ),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
+            workerEngine: NoWorkers()
+        )
         let productId = try ProductId("demo.testnet")
         let product = try runtime.openAppExecution(bridge: bridge, productId: productId)
         let other = try runtime.openAppExecution(bridge: bridge, productId: ProductId("other.testnet"))

@@ -92,6 +92,7 @@ import uniffi.truapi.PermissionDecision
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.DbStatus
 import uniffi.truapi.CoreAttribute
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.NativeChatCallbacks
@@ -228,10 +229,12 @@ interface HostStorage {
 }
 
 /**
- * Core-owned key-value storage the host backs with its own persistence. The
- * core writes auth session, pairing identity, and persisted permission
- * decisions here; [key] is a SCALE-encoded `CoreStorageKey`. Throws
- * [HostRejection] on failure.
+ * Core-owned asynchronous storage for the runtime. The core writes auth
+ * sessions, pairing identity, and persisted permission decisions here; keys
+ * are SCALE-encoded `CoreStorageKey` values. Throws [HostRejection] on failure.
+ *
+ * This is separate from the synchronous `uniffi.truapi.HostCoreStorage`
+ * passed to [CoreRemoteConfigStore.open] for Remote Config overrides.
  */
 interface HostCoreStorage {
     /**
@@ -315,7 +318,7 @@ interface NativeCoinageHost {
  * Embedders render the typed request values in their own UI, then report the
  * user's decision as a `PermissionDecision`.
  *
- * The Rust core invokes callbacks on its shared background bridge executor.
+ * Callbacks can run on the shared background bridge executor.
  * Suspend callbacks while waiting for a decision; blocking their thread stalls
  * other TrUAPI traffic. Synchronous callbacks must return promptly. Run UI work
  * on the main thread, for example with `withContext(Dispatchers.Main) { ... }`.
@@ -654,7 +657,10 @@ interface HostBridge : NativeChatFilesHost {
     /** Product-scoped key-value storage for the Rust core. */
     val storage: HostStorage
 
-    /** Core-owned key-value storage for auth session / pairing identity / permission decisions. */
+    /**
+     * Host-wide storage for sessions, pairing and permissions. Return an existing
+     * backend without I/O or exceptions. The caller may be on the main thread.
+     */
     val coreStorage: HostCoreStorage
 }
 
@@ -1046,7 +1052,7 @@ private class HostCallbackAdapter(
     }
 
     override suspend fun coreStorageKeys(): List<ByteArray> =
-        withHostRejection { bridge.coreStorage.keys() }
+        withHostRejection { coreStorage.keys() }
 
     override fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }
@@ -1618,11 +1624,13 @@ object LocalhostBridgeBootstrap {
 /**
  * Process-owned Rust host runtime. Product executables open independent
  * connections from this object and share its authentication and core services.
+ * It reads [remoteConfig] from launch and opens the core database in [HostRuntimeConfig.databaseDirectory].
  * [workerEngine] runs the products' workers. A host that runs them in WebViews passes its WebView host.
  */
 class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(
     bridge: HostBridge,
     runtimeConfig: HostRuntimeConfig,
+    remoteConfig: CoreRemoteConfigStore,
     workerEngine: WorkerEngine,
     nativeWallet: NativeCoinageHost? = null,
 ) : AutoCloseable {
@@ -1634,7 +1642,11 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         nativeWallet?.let(::NativeCoinageCallbackAdapter)
     private val closed = AtomicBoolean(false)
     private val inner = NativeTrUApiHostRuntime.withRuntimeConfig(
-        callbackRetainer, runtimeConfig, nativeWalletRetainer, workerEngine.withStorageGroup(storageGroup),
+        callbackRetainer,
+        runtimeConfig,
+        remoteConfig,
+        nativeWalletRetainer,
+        workerEngine.withStorageGroup(storageGroup),
     )
 
     // Co-owns the contacts adapter for as long as the runtime holds it.

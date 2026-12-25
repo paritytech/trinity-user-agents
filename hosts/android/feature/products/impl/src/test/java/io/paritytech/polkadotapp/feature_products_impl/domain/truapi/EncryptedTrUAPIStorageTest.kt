@@ -1,6 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.mockk.every
+import io.mockk.mockk
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -8,6 +11,8 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.HostLocalStorageReadException
@@ -100,12 +105,95 @@ class EncryptedTrUAPIStorageTest {
     }
 
     @Test
+    fun `override storage cannot access an async runtime slot with the same key`() = runTest {
+        val runtime = EncryptedHostCoreStorage(prefs)
+        val overrides = EncryptedRemoteConfigStorage { prefs }
+        val key = byteArrayOf(0x15, -1)
+
+        runtime.write(key, byteArrayOf(42, -1))
+        assertNull(overrides.read(key))
+        overrides.write(key, ByteArray(0))
+        assertArrayEquals(ByteArray(0), overrides.read(key))
+        assertArrayEquals(byteArrayOf(42, -1), runtime.read(key))
+        assertArrayEquals(key, runtime.keys().single())
+        overrides.clear(key)
+        assertNull(overrides.read(key))
+        assertArrayEquals(byteArrayOf(42, -1), runtime.read(key))
+    }
+
+    @Test
+    fun `runtime key enumeration excludes overrides stored without a runtime slot`() = runTest {
+        EncryptedRemoteConfigStorage { prefs }.write(byteArrayOf(1), byteArrayOf(42))
+
+        assertTrue(EncryptedHostCoreStorage(prefs).keys().isEmpty())
+    }
+
+    @Test
+    fun `an unreadable override map is not mistaken for an empty map`() {
+        val overrides = EncryptedRemoteConfigStorage { prefs }
+        val key = byteArrayOf(1)
+        overrides.write(key, byteArrayOf(1))
+        prefs.corrupt()
+
+        assertThrows(HostRejection::class.java) { overrides.read(key) }
+    }
+
+    @Test
+    fun `a missing override slot needs no decryption`() {
+        val storage = mockk<EncryptedPreferences> {
+            every { hasKey(any()) } returns false
+            every { getDecryptedString(any()) } throws IllegalStateException("decryption unavailable")
+        }
+
+        assertNull(EncryptedRemoteConfigStorage { storage }.read(byteArrayOf(1)))
+    }
+
+    @Test
+    fun `runtime storage propagates cancellation while a synchronous read reports a host rejection`() = runTest {
+        val cancelled = CancellationException()
+        val storage = mockk<EncryptedPreferences> {
+            every { hasKey(any()) } returns true
+            every { getDecryptedString(any()) } throws cancelled
+        }
+        val runtime = EncryptedHostCoreStorage(storage)
+        val overrides = EncryptedRemoteConfigStorage { storage }
+        val key = byteArrayOf(1)
+
+        assertSame(cancelled, runCatching { runtime.read(key) }.exceptionOrNull())
+        assertThrows(HostRejection::class.java) { overrides.read(key) }
+    }
+
+    @Test
+    fun `runtime and overrides each reject writes and clears that do not commit`() = runTest {
+        val storage = prefs.failingCommits()
+        val runtime = EncryptedHostCoreStorage(storage)
+        val overrides = EncryptedRemoteConfigStorage { storage }
+        val key = byteArrayOf(1)
+
+        assertTrue(runCatching { runtime.write(key, byteArrayOf(1)) }.exceptionOrNull() is HostRejection)
+        assertTrue(runCatching { runtime.clear(key) }.exceptionOrNull() is HostRejection)
+        assertThrows(HostRejection::class.java) { overrides.write(key, byteArrayOf(1)) }
+        assertThrows(HostRejection::class.java) { overrides.clear(key) }
+    }
+
+    @Test
+    fun `a runtime write must still detect a swallowed encryption failure`() = runTest {
+        val runtime = EncryptedHostCoreStorage(prefs.swallowingWrites())
+
+        val failure = runCatching { runtime.write(byteArrayOf(1), byteArrayOf(42)) }.exceptionOrNull()
+
+        assertTrue(failure is HostRejection)
+    }
+
+    @Test
     fun `core storage is shared across products by design`() = runTest {
         val first = EncryptedHostCoreStorage(prefs)
+        val second = EncryptedHostCoreStorage(prefs)
         first.write(byteArrayOf(1), byteArrayOf(42))
 
-        assertArrayEquals(byteArrayOf(42), EncryptedHostCoreStorage(prefs).read(byteArrayOf(1)))
-        assertArrayEquals(byteArrayOf(1), EncryptedHostCoreStorage(prefs).keys().single())
+        assertEquals(first.storageIdentifier, second.storageIdentifier)
+        assertArrayEquals(byteArrayOf(42), second.read(byteArrayOf(1)))
+        assertArrayEquals(byteArrayOf(1), second.keys().single())
     }
 
     /** The core asks the user again when a decision is missing, and cannot when reading it fails. */
@@ -195,16 +283,16 @@ private class FakeEncryptedPreferences(
     override val storageIdentifier = "test-encrypted-${java.util.UUID.randomUUID()}"
 
     override fun putEncryptedStringCommitted(field: String, value: String) {
-        check(!dropWrites) { "Commit failed" }
-        values[field] = value
+        check(putEncryptedStringNow(field, value)) { "Commit failed" }
     }
 
-    override fun removeKeyCommitted(field: String) { values.remove(field) }
+    override fun removeKeyCommitted(field: String) {
+        check(putEncryptedStringNow(field, null)) { "Commit failed" }
+    }
 
     /** Mirrors EncryptionUtil storing "" when it cannot encrypt. */
     fun swallowingWrites() = FakeEncryptedPreferences(dropWrites = true)
 
-    /** Keeps values in memory, as `apply()` does, but never reaches the disk. */
     fun failingCommits() = FakeEncryptedPreferences(failCommits = true)
 
     fun corrupt() = values.keys.forEach { values[it] = "" }
@@ -213,9 +301,10 @@ private class FakeEncryptedPreferences(
         values[field] = if (dropWrites) "" else value
     }
 
-    override fun putEncryptedStringNow(field: String, value: String): Boolean {
-        putEncryptedString(field, value)
-        return !failCommits
+    override fun putEncryptedStringNow(field: String, value: String?): Boolean {
+        if (failCommits || (dropWrites && value != null)) return false
+        if (value == null) removeKey(field) else putEncryptedString(field, value)
+        return true
     }
 
     override fun getDecryptedString(field: String): String? = values[field]

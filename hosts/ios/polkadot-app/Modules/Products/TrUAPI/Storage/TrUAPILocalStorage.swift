@@ -17,6 +17,7 @@ protocol TrUAPILocalStoring: AnyObject, Sendable {
 final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
     private static let productKeyPrefix = "io.polkadotapp.truapi.product.store"
     private static let coreKeyPrefix = "io.polkadotapp.truapi.core"
+    private static let remoteConfigKeyPrefix = "io.polkadotapp.truapi.remote-config"
 
     private enum StorageFailure: Error {
         case invalidValue
@@ -68,6 +69,14 @@ final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
 
     static func createCoreLocalStorage(defaults: UserDefaults, storageDomain: String) -> TrUAPILocalStorage {
         TrUAPILocalStorage(keyPrefix: coreKeyPrefix, defaults: defaults, storageDomain: storageDomain)
+    }
+
+    static func createRemoteConfigLocalStorage() -> TrUAPILocalStorage {
+        createRemoteConfigLocalStorage(defaults: .standard, storageDomain: "UserDefaults.standard")
+    }
+
+    static func createRemoteConfigLocalStorage(defaults: UserDefaults, storageDomain: String) -> TrUAPILocalStorage {
+        TrUAPILocalStorage(keyPrefix: remoteConfigKeyPrefix, defaults: defaults, storageDomain: storageDomain)
     }
 
     func keys() -> [String] {

@@ -2,6 +2,7 @@ use super::*;
 use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
 	collections::{BTreeMap, HashMap},
+	path::Path,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
 
@@ -19,7 +20,7 @@ use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	PairedSsoPeer, PairingProposal,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
 	installation::InstallationStatus,
 	markers::{
@@ -35,6 +36,7 @@ use super::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig, native_host_platform,
 	},
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
@@ -106,12 +108,14 @@ pub fn text_chat_action(text: &str) -> v01::HostChatActionSubscribeItem {
 /// Claim a product's worker and take the attempt its engine was asked to start.
 pub fn claimed_attempt(
 	config: HostRuntimeConfig,
+	remote_config: Arc<CoreRemoteConfigStore>,
 	product: &str,
 ) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<WorkerAttempt>) {
 	let (starts, attempts) = mpsc::channel();
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		config,
+		remote_config,
 		None,
 		Arc::new(starts),
 	)
@@ -123,11 +127,12 @@ pub fn claimed_attempt(
 /// Open a worker through the attempt for its claim, with the product's own callbacks.
 pub fn claimed_worker(
 	config: HostRuntimeConfig,
+	remote_config: Arc<CoreRemoteConfigStore>,
 	product: &str,
 	callbacks: Arc<EventCallbacks>,
 	chat: Option<Arc<dyn NativeChatCallbacks>>,
 ) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
-	let (host, claim, attempt) = claimed_attempt(config, product);
+	let (host, claim, attempt) = claimed_attempt(config, remote_config, product);
 	let worker = attempt
 		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None, media: None })
 		.unwrap();
@@ -936,7 +941,6 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		// OS to clean so the fixture can stay a plain value.
 		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
 		installation_status: InstallationStatus::Active,
-		materials_enabled: false,
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
@@ -969,13 +973,29 @@ pub fn native_bundled_stack(
 	crate::native::BundledStack { config, descriptor }
 }
 
+/// A Remote Config store whose host draws materials, as Firebase turns them on.
+pub fn materials_remote_config_store() -> Arc<CoreRemoteConfigStore> {
+	let remote_config = CoreRemoteConfigStore::open(None);
+	remote_config.set_remote_values(vec![CoreRemoteConfigRawValue::new(
+		CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
+	remote_config
+}
+
 /// A host runtime on `config` that reports to `callbacks` and starts no worker.
 pub fn native_host_runtime(
 	callbacks: Arc<dyn HostCallbacks>,
 	config: HostRuntimeConfig,
 ) -> Arc<NativeTrUApiHostRuntime> {
-	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config, None, no_workers())
-		.expect("host runtime config should be valid")
+	NativeTrUApiHostRuntime::with_runtime_config(
+		callbacks,
+		config,
+		CoreRemoteConfigStore::open(None),
+		None,
+		no_workers(),
+	)
+	.expect("host runtime config should be valid")
 }
 
 /// An App execution of `product_id` on `host`, with no Chat or game adapter.
@@ -1281,8 +1301,11 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 
 #[test]
 fn publishing_chat_actions_requires_a_chat_adapter() {
-	let (_host, _claim, attempt) =
-		claimed_attempt(native_host_runtime_config(), "chat-product.dot");
+	let (_host, _claim, attempt) = claimed_attempt(
+		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
+		"chat-product.dot",
+	);
 	let _owner = attempt
 		.open_execution(ExecutionCallbacks {
 			host: Arc::new(EventCallbacks::new()),
@@ -2945,7 +2968,7 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 	};
 	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
 	rusqlite::Connection::open(
-		std::path::Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
+		Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
 	)
 	.and_then(|db| {
 		db.execute_batch(
@@ -2993,6 +3016,7 @@ fn build_runtime(
 			local_session_lite_username: None,
 			..config
 		},
+		CoreRemoteConfigStore::open(None),
 		None,
 		no_workers(),
 	)
@@ -3941,6 +3965,7 @@ fn a_failed_host_start_leaves_the_running_host_logging() {
 	let failed = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		doomed,
+		CoreRemoteConfigStore::open(None),
 		None,
 		no_workers(),
 	);
@@ -4028,6 +4053,7 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 	let chat_host = Arc::new(EventCallbacks::new());
 	let (host, _claim, chat) = claimed_worker(
 		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
 		"shared.dot",
 		chat_host.clone(),
 		Some(chat_host),
@@ -4292,8 +4318,13 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 	] {
 		let callbacks =
 			Arc::new(EventCallbacks { remote_permission_result: answer, ..EventCallbacks::new() });
-		let (_host, _claim, execution) =
-			claimed_worker(native_host_runtime_config(), "fetch.dot", callbacks.clone(), None);
+		let (_host, _claim, execution) = claimed_worker(
+			native_host_runtime_config(),
+			CoreRemoteConfigStore::open(None),
+			"fetch.dot",
+			callbacks.clone(),
+			None,
+		);
 		let request = truapi::latest::RemotePermissionRequest {
 			permission: truapi::latest::RemotePermission::Remote {
 				domains: vec!["api.example.com".to_string()],
@@ -4316,11 +4347,12 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 			PermissionDecision::AllowAlways,
 			PermissionDecision::Deny,
 		] {
+			let callbacks = Arc::new(EventCallbacks {
+				permission_confirmation_result: decision,
+				..EventCallbacks::new()
+			});
 			let platform = CallbackPlatform {
-				callbacks: Arc::new(EventCallbacks {
-					permission_confirmation_result: decision,
-					..EventCallbacks::new()
-				}),
+				callbacks,
 				events: Arc::default(),
 				storage_events: Arc::default(),
 				permission_callbacks: Arc::new(EventCallbacks::new()),
@@ -4949,7 +4981,8 @@ fn worker_bridge() -> WorkerBridge {
 		local_session_lite_username: None,
 		..native_host_runtime_config()
 	};
-	let (host, claim, attempt) = claimed_attempt(config, "draw.dot");
+	let (host, claim, attempt) =
+		claimed_attempt(config, CoreRemoteConfigStore::open(None), "draw.dot");
 	let execution = attempt
 		.open_execution(ExecutionCallbacks {
 			host: callbacks.clone(),

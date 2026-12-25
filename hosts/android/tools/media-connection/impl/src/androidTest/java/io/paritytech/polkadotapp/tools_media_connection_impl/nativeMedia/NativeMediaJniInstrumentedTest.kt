@@ -55,6 +55,7 @@ import uniffi.truapi.MediaBackendCapabilities
 import uniffi.truapi.MediaBackendResponse
 import uniffi.truapi.NativeMediaCallbacks
 import uniffi.truapi.BundledStack
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.InstallationStatus
 import uniffi.truapi.ProductExecutionConfig
@@ -83,6 +84,7 @@ class NativeMediaJniInstrumentedTest {
                 override suspend fun read(key: String) = values[key]?.copyOf()
                 override suspend fun write(key: String, value: ByteArray) { values[key] = value.copyOf() }
                 override suspend fun clear(key: String) { values.remove(key) }
+                override suspend fun keys(prefix: String): List<String> = values.keys.filter { it.startsWith(prefix) }
             }
             override val coreStorage = object : HostCoreStorage {
                 override val storageIdentifier = "media-jni-regression-${UUID.randomUUID()}"
@@ -91,6 +93,7 @@ class NativeMediaJniInstrumentedTest {
                 override suspend fun read(key: ByteArray) = values[encodedKey(key)]?.copyOf()
                 override suspend fun write(key: ByteArray, value: ByteArray) { values[encodedKey(key)] = value.copyOf() }
                 override suspend fun clear(key: ByteArray) { values.remove(encodedKey(key)) }
+                override suspend fun keys(): List<ByteArray> = values.keys.map { Base64.decode(it, Base64.NO_WRAP) }
             }
             override suspend fun navigateTo(url: String): Unit = unavailable("navigation")
             override suspend fun pushNotification(request: HostPushNotificationRequest): UInt = unavailable("push notification")
@@ -138,6 +141,7 @@ class NativeMediaJniInstrumentedTest {
                 databaseDirectory = createTempDirectory("truapi").toString(),
                 installationStatus = InstallationStatus.Active,
             ),
+            remoteConfig = CoreRemoteConfigStore.open(storage = null),
             workerEngine = object : WorkerEngine, WorkerLaunch {
                 override fun start(attempt: WorkerAttempt): WorkerLaunch {
                     forbidden.add("worker startup")

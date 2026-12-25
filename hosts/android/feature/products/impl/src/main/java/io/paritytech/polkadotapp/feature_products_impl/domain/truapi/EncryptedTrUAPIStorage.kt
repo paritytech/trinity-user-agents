@@ -1,8 +1,10 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import dagger.Lazy
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -12,6 +14,7 @@ import uniffi.truapi.HostRejection
 import uniffi.truapi.ProductId
 import uniffi.truapi.nativeDescribeCoreStorageKey
 import uniffi.truapi.productStorageKeyOwner
+import uniffi.truapi.HostCoreStorage as RemoteConfigHostStorage
 
 /**
  * Product-scoped storage for the Rust core, encrypted at rest.
@@ -46,8 +49,7 @@ class EncryptedHostStorage(
 }
 
 /**
- * Core-owned storage: auth session, pairing identity, and persisted permission
- * decisions.
+ * Core-owned storage for auth sessions, pairing identity and permissions.
  *
  * Deliberately *not* product-scoped. The pairing identity belongs to the user,
  * not to a product, and scoping it per product would make every product demand
@@ -73,7 +75,7 @@ class EncryptedHostCoreStorage(
     }
 
     override suspend fun write(key: ByteArray, value: ByteArray) = coreCall {
-        preferences.putEncryptedStringCommitted(qualify(key), VALUE_TAG + value.toHex())
+        preferences.putEncryptedStringCommitted(qualify(key), value.tagged())
         changes.update { it + 1 }
     }
 
@@ -93,6 +95,8 @@ class EncryptedHostCoreStorage(
 
     private inline fun <T> coreCall(block: () -> T): T = try {
         block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (error: Exception) {
         throw HostRejection.Rejected("Private host storage unavailable")
     }
@@ -112,6 +116,31 @@ class EncryptedHostCoreStorage(
         private val changes = MutableStateFlow(0L)
         val storageChanges = changes.asStateFlow()
     }
+}
+
+/** Synchronous debug override storage for the Rust Remote Config store, outside the runtime's slots. */
+internal class EncryptedRemoteConfigStorage(
+    private val preferences: Lazy<EncryptedPreferences>,
+) : RemoteConfigHostStorage {
+    override fun read(key: ByteArray): ByteArray? {
+        val field = qualify(key)
+        // An unreadable map is not absent: the next edit must not overwrite its other entries.
+        return runCatching {
+            val storage = preferences.get()
+            if (storage.hasKey(field)) checkNotNull(readValue(storage, field)) else null
+        }.getOrElse { throw HostRejection.Rejected("failed to read Remote Config overrides") }
+    }
+
+    override fun write(key: ByteArray, value: ByteArray) = commit(qualify(key), value.tagged())
+
+    override fun clear(key: ByteArray) = commit(qualify(key), null)
+
+    private fun commit(field: String, tagged: String?) {
+        val saved = runCatching { preferences.get().putEncryptedStringNow(field, tagged) }.getOrDefault(false)
+        if (!saved) throw HostRejection.Rejected("failed to persist Remote Config overrides")
+    }
+
+    private fun qualify(key: ByteArray) = "truapi/remote-config/${key.toHex()}"
 }
 
 /**
@@ -168,6 +197,8 @@ fun productStorageNamespace(productId: ProductId): String = "truapi/product/$pro
  */
 private const val VALUE_TAG = "v1:"
 
+private fun ByteArray.tagged() = VALUE_TAG + toHex()
+
 private fun readValue(preferences: EncryptedPreferences, key: String): ByteArray? {
     val stored = preferences.getDecryptedString(key) ?: return null
     if (!stored.startsWith(VALUE_TAG)) return null
@@ -181,7 +212,7 @@ private fun writeValue(
     value: ByteArray,
     persist: (String, String) -> Unit = preferences::putEncryptedString,
 ): String? {
-    val tagged = VALUE_TAG + value.toHex()
+    val tagged = value.tagged()
     val failure = runCatching { persist(key, tagged) }.exceptionOrNull()
     if (failure != null) return "failed to persist $key: ${failure.message}"
 

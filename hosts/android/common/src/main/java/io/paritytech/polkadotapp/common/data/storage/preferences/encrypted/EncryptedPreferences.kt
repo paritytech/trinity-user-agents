@@ -17,7 +17,7 @@ interface EncryptedPreferences {
 
     fun putEncryptedStringNow(
         field: String,
-        value: String,
+        value: String?,
     ): Boolean
 
     fun getDecryptedString(field: String): String?

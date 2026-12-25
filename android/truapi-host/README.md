@@ -112,13 +112,14 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 
 - `HostBridge` - callback bundle the embedding app implements. Splits device permissions, remote permissions, navigation, push, feature support, action and permission confirmations, and both storage backends.
 - `HostStorage` - product-scoped read/write/clear/keys interface the host backs with its own persistence. Its methods suspend, so a backend can await disk or keystore work.
-- `HostCoreStorage` - core-owned read/write/clear interface for auth session, pairing identity, and persisted permission decisions (`key` is a SCALE-encoded `CoreStorageKey`). Its methods suspend, like `HostStorage`'s.
+- `io.parity.truapi.HostCoreStorage` - suspending core-owned read/write/clear/keys interface for auth sessions, pairing identity and persisted permission decisions. Runtime and execution bridges that share physical storage use the same `storageIdentifier`.
 - `LocalhostBridgeBootstrap` - supplies the private WebSocket endpoint to the container.
 - `ContainerScriptBundle` - loads the bundled browser container for installation at document start.
 - `TrUAPIHostRuntime` - process-owned runtime whose product executions share one authentication session. Open a connection per executable with `openAppExecution` or `openWidgetExecution`, which return a `TrUAPIProductExecution` holding its own token on the runtime's shared WS bridge, permission authorization and theme/preimage/chain notifications.
+- `CoreRemoteConfigStore` (generated, `uniffi.truapi`) holds the typed [Remote Config](#remote-config) values shared by the app and the runtime.
 - `ChatHostBridge` - native Chat storage and UI, implemented by hosts that serve the Chat modality and passed to `openAppExecution` or `openWidgetExecution`. Hosts without it pass nothing and Chat calls answer unsupported.
 - Pocket - the core keeps the collection in its database: the cards in the Pocket and the newest face of each. The runtime pins the privileged products' cards on its stack's network (the `Pocket` usages of `Stack.privilegedProducts()` list them), and the host follows the collection with `pocketCards()` (pinned first, after every change), and calls `addPocketCard`, `removePocketCard` (returning `PocketCardRemoval.REMOVED`, `ABSENT` or `PRIVILEGED`) and `pocketCardFace` on the runtime. The core keeps the newest face from every Pocket card render. Like Chat, Pocket is reachable only from a Worker execution with an active session, so without `activateLocalSession` every Pocket call answers `Denied`.
-- Materials - with `HostRuntimeConfig.materialsEnabled`, `resolveMaterials(tree, context, floatFilterable)` on the runtime (a saved face or a preview), or `resolveWorkerMaterials(execution, tree, context, floatFilterable)` for a body its worker rendered (whose failures also reach the worker) returns `MaterialsResolution`: the newest materials as a `StateFlow` (`resolved`), with each `Materials` node loading, ready with its GLSL ES shaders, or plain with a reason, and `report(node, material, reason)` for a shader that did not compile or an image argument `checkMaterialImage` refused. `materialNoise(seed)` makes the body's noise image. Start resolving a new tree before closing the old one, so shared materials keep their fetch.
+- Materials - with the `MATERIALS_ENABLED` key on, `resolveMaterials(tree, context, floatFilterable)` on the runtime (a saved face or a preview), or `resolveWorkerMaterials(execution, tree, context, floatFilterable)` for a body its worker rendered (whose failures also reach the worker) returns `MaterialsResolution`: the newest materials as a `StateFlow` (`resolved`), with each `Materials` node loading, ready with its GLSL ES shaders, or plain with a reason, and `report(node, material, reason)` for a shader that did not compile or an image argument `checkMaterialImage` refused. `materialNoise(seed)` makes the body's noise image. Start resolving a new tree before closing the old one, so shared materials keep their fetch.
 - `GameHostBridge` - the game-reminder surface of the host, implemented by hosts that can hold reminders and passed as `game` to `openAppExecution` or `openWidgetExecution`. The host holds one reminder per product: a `scheduleReminder` replaces the reminder the same product already holds. The core asks for no per-product consent. On every schedule the host asks the OS for the permission that delivers the reminder on that device and then for the calendar, adds the game to the calendar whatever the lead time, keeps the reminder across app kill and reboot, and drops it once the game starts. When the OS refuses the calendar or the permission that delivers the reminder, the host drops the reminder the product held and throws. The reasons are `notifications are not allowed`, `alarms are turned off` and `calendar access is turned off`, and `the app is not open to ask for alarms` when the app cannot show the exact alarm prompt. A `scheduleReminder` that throws reaches the product as a host failure carrying its reason, and one that returns gives a `HostRemindNextGameResponse` saying what the OS answered for the alarm, notifications and the calendar. Hosts without the bridge pass nothing and Game calls answer unsupported, as they do for every product but the game product, `dim2`.
 - `FundingHostBridge` - the host's funding overlay, installed once with `TrUAPIHostRuntime.setFunding` before any execution opens. `presentFunding` shows the overlay for a session and answers `STARTED` or `DISMISSED`; the session stays open in the core while it suspends. The overlay reports the user's rail, asset, network and country with `selectFundingOptions`, asks for quotes of an amount with `getFundingQuote`, and hands the session over with `selectFundingProvider`, or `startFundingWhenQuoted` to start on the best quote once every provider answered. A provider asking for a screen arrives as `providerFrameRequested`; the core holds it until the host calls `openProviderFrame`, at once while the user looks at that session or once the user taps a notice, and `fundingFrameWaiting` says whether one still waits after a redraw. `presentProviderFrame` then shows the provider's App route or an external https page, answering `Returned` once it reaches its return URL; `closeProviderFrame` closes it once the provider is done, answering it `Closed`. `detectedCountry` answers the country quotes go by, without asking for a permission. The core tells the host what changed with `fundingChanged(intent, kind)`, and the host reads it back: `fundingSession`, `fundingProgress`, `fundingOptions`, `fundingQuotes`, `fundingEntries`, `fundingSummary`, `fundingHistory`, and `fundingAvailable` for `PROVIDERS`. `cancelFunding` answers what the cancel did: once money has moved it is a request, answered by an offer on the session's `cancel` that the host answers with `confirmFundingCancel`. Call `acknowledgeFundingSession` once the user has been told how a session ended. Without the bridge, Funding calls answer unsupported.
 - `TopUpHostBridge`, `PaymentHostBridge`, `BalanceHostBridge` - the host's top-up, payment and balance engines, installed once on the runtime with `setTopUp`, `setPayments` and `setBalance` before any execution opens. The core checks the session, amounts, source keys and balance access, and hashes the product into every id it passes. It calls `followTopUp`, `followPayment` and `followBalance` for what it follows, and the host pushes what its engine reports through `notifyTopUpStatus`, `notifyPaymentStatus` and `notifyBalance` until the call returns or is cancelled. `requestPayment` answers `InsufficientBalance` whenever the balance is short, and the core turns that into `Rejected` for a product without balance access. A runtime without a bridge answers those calls unsupported.
@@ -132,6 +133,32 @@ supplies this contract, not an Android native Coinage service implementation. Re
 together when updating it.
 
 `HostBridge.currentLocale` includes the system BCP 47 language tag and actual time-zone identifier. Its default `localizeTimestamps` implementation uses `java.time` to format each instant in the requested language and zone, including daylight-saving transitions; grouping keys are Gregorian `YYYY-MM-DD`. Embeddings can observe app-language and `ACTION_TIMEZONE_CHANGED` updates and call `execution.notifyLocaleChanged`, unregistering observers on teardown. Custom language selectors must also override `currentLocale`. Direct users of generated callbacks must implement `localizeTimestamps`, either supplying a formatter or throwing `HostRejection.Rejected` when conversion is unavailable.
+
+## Remote Config
+
+Open one `CoreRemoteConfigStore` before starting the runtime. In builds with a debug menu, call
+`CoreRemoteConfigStore.open(storage)` off the main thread. This storage implements the synchronous
+`uniffi.truapi.HostCoreStorage` interface; it is not the suspending `io.parity.truapi.HostCoreStorage`
+provided by `HostBridge`. Use a separate namespace so the same key bytes cannot address the runtime's slots.
+Rust reads one map of device overrides from the `RemoteConfigOverrides` slot. An unreadable slot leaves Firebase
+values and defaults available. Build variants without a debug menu pass `storage = null` to skip storage
+and reject edits with `NativeRemoteConfigOverrideException.NotAccepted`.
+
+Before the first read and after each activation, pass the activated Firebase strings for the keys
+in `states()` to `setRemoteValues(values)`. Omit missing keys. Rust replaces the Firebase values,
+ignores invalid entries and returns the override, activated value or default, in that order.
+`value(key)` reads a `Bool`, `Number` or `Text` synchronously. Reads wait for a save in progress.
+
+Subscribe with `observeChanges(observer)` before reading the initial list. On `onChange()`, read
+`states()` again for each key's Firebase value, override, effective value and sensitivity. Cancel
+and close the subscription when collection ends. `setOverride(key, value)` rejects a type mismatch
+with `WrongType`. Saving the Firebase value or fallback removes that override. `clearOverrides()`
+clears all overrides and preserves activated values. A storage error returns `NotStored` and
+leaves the live values unchanged.
+
+Pass this store to `TrUAPIHostRuntime` as `remoteConfig`. The runtime opens its database in
+`HostRuntimeConfig.databaseDirectory`, a writable directory excluded from backups. If the open
+fails, retry runtime creation with the same store.
 
 ## Shared product workers
 
@@ -213,6 +240,7 @@ val runtime = TrUAPIHostRuntime(
         databaseDirectory = context.noBackupFilesDir.resolve("truapi").apply { mkdirs() }.absolutePath,
         installationStatus = savedInstallationStatus,
     ),
+    remoteConfig = remoteConfig,
     workerEngine = workers,
 )
 // Chat needs an active session; without one every Chat call answers `Denied`.
@@ -452,18 +480,19 @@ An account id must be exactly 32 bytes. Anything else is rejected where the bind
 
 ## Example
 
-> **Threading:** the Rust core invokes every `HostBridge` callback on a background thread it owns, never the UI thread.
-> Marshal any UI work (navigation, prompts, notifications, touching the `WebView`) onto the main thread with
-> `Handler(Looper.getMainLooper())` or a `Dispatchers.Main` `CoroutineScope`. The `suspend` callbacks (`navigateTo`,
-> `pushNotification`, `devicePermission`, `remotePermission`, `featureSupported`, `confirmUserAction`,
-> `confirmPermission`, `lookupPreimage`) are awaited by the core, so an implementation may suspend for as long as the
-> user takes to decide (e.g. `withContext(Dispatchers.Main)` around a prompt); other TrUAPI traffic keeps flowing while
-> you wait. The remaining callbacks (auth state, storage, core storage, chain, theme, and `cancelNotification`) run
-> inline on the dispatcher thread and must return promptly without blocking.
+> **Threading.** The runtime and each product execution read `HostBridge.coreStorage`
+> when they are created, possibly on the UI thread. Return an existing backend without
+> I/O or exceptions. Product and runtime core storage methods suspend. Open the
+> separate Remote Config store and save overrides off the UI thread.
+>
+> Bridge callbacks can run on background threads. Use `Dispatchers.Main` or a main-thread `Handler` for
+> navigation, prompts and `WebView` access. A suspending callback can wait for a user's decision while
+> other TrUAPI traffic keeps flowing. Synchronous callbacks such as `authStateChanged` must return promptly.
 
 ```kt
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -473,6 +502,7 @@ import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
 import uniffi.truapi.BundledStack
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
@@ -508,10 +538,11 @@ class MyCoreStorage : HostCoreStorage {
     private companion object {
         val map = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
     }
-    private fun k(key: ByteArray) = key.joinToString("") { "%02x".format(it) }
+    private fun k(key: ByteArray) = Base64.encodeToString(key, Base64.NO_WRAP)
     override suspend fun read(key: ByteArray) = map[k(key)]
     override suspend fun write(key: ByteArray, value: ByteArray) { map[k(key)] = value }
     override suspend fun clear(key: ByteArray) { map.remove(k(key)) }
+    override suspend fun keys() = map.keys.map { Base64.decode(it, Base64.NO_WRAP) }
 }
 
 class MyBridge(private val webView: WebView) : HostBridge {
@@ -600,7 +631,8 @@ val runtimeConfig = HostRuntimeConfig(
     // (no SSO pairing). Omit for the QR pairing flow.
     localSessionSecret = null,
 )
-val runtime = TrUAPIHostRuntime(bridge, runtimeConfig, workerEngine = workers)
+val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+val runtime = TrUAPIHostRuntime(bridge, runtimeConfig, remoteConfig, workerEngine = workers)
 check(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
     "WebView lacks DOCUMENT_START_SCRIPT"
 }

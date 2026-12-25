@@ -9,6 +9,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: StubHostBridge(),
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: NoWorkers()
         )
         defer { withExtendedLifetime(runtime) {} }
@@ -42,6 +43,7 @@ struct TrUAPIWsBridgeTests {
             let runtime = try TrUAPIHostRuntime(
                 bridge: bridge,
                 runtimeConfig: Self.makeHostRuntimeConfig(),
+                remoteConfig: CoreRemoteConfigStore.open(storage: nil),
                 workerEngine: NoWorkers()
             )
             let seen = withExtendedLifetime(runtime) { bridge.coreLogs }
@@ -59,6 +61,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -94,6 +97,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             workerEngine: NoWorkers()
         )
         let execution = try runtime.openAppExecution(
@@ -129,6 +133,7 @@ struct TrUAPIWsBridgeTests {
         let runtime = try TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
+            remoteConfig: CoreRemoteConfigStore.open(storage: nil),
             notificationCenter: notifications,
             workerEngine: NoWorkers()
         )

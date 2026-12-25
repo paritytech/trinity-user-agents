@@ -583,7 +583,7 @@ impl ProductStorage for CallbackPlatform {
 	}
 }
 
-#[async_trait::async_trait]
+#[async_trait]
 impl CoreStorage for CallbackPlatform {
 	async fn read_core_storage(
 		&self,

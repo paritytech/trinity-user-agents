@@ -585,7 +585,11 @@ export type CoreStorageKey =
    * state. A host that keeps product storage per user keeps this slot per
    * user too.
    */
-  | { tag: "UnscopedProductStorageOwner"; value?: undefined };
+  | { tag: "UnscopedProductStorageOwner"; value?: undefined }
+  /**
+   * Device overrides set by a native debug menu, keyed by Remote Config name.
+   */
+  | { tag: "RemoteConfigOverrides"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -2822,6 +2826,7 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       PendingSessionRotation: [27, S._void] as const,
       UndeliveredGrants: [28, S._void] as const,
       UnscopedProductStorageOwner: [29, S._void] as const,
+      RemoteConfigOverrides: [30, S._void] as const,
     }),
 );
 

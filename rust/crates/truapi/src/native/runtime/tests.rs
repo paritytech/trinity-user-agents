@@ -3,7 +3,7 @@ mod workers;
 
 use super::*;
 use crate::{
-	PairedSsoPeer,
+	CoreRemoteConfig, CoreRemoteConfigValue, PairedSsoPeer,
 	native::tests::*,
 	nft::PurseId,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
@@ -62,6 +62,7 @@ fn native_wallet_dependency_survives_failure_and_product_replacement() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
 		Some(wallet.clone()),
 		Arc::new(starts),
 	)
@@ -154,7 +155,13 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let (host, _claim, worker) = claimed_worker(config, "myapp.dot", callbacks.clone(), None);
+	let (host, _claim, worker) = claimed_worker(
+		config,
+		CoreRemoteConfigStore::open(None),
+		"myapp.dot",
+		callbacks.clone(),
+		None,
+	);
 	let screen = open_app(&host, callbacks.clone(), "myapp.dot");
 
 	let key = "myapp.dot/progress".to_string();
@@ -220,6 +227,7 @@ fn the_native_runtime_installs_the_pairing_observer() {
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let (_host, _claim, execution) = claimed_worker(
 		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
 		"chat.dot",
 		Arc::new(EventCallbacks::new()),
 		None,
@@ -261,9 +269,13 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 
 fn materials_worker()
 -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
-	let mut config = native_host_runtime_config();
-	config.materials_enabled = true;
-	claimed_worker(config, "cards.dot", Arc::new(EventCallbacks::new()), None)
+	claimed_worker(
+		native_host_runtime_config(),
+		materials_remote_config_store(),
+		"cards.dot",
+		Arc::new(EventCallbacks::new()),
+		None,
+	)
 }
 
 /// A shut execution's products hear of no more failures.
@@ -537,23 +549,48 @@ fn durable_recovery_returns_once_nothing_is_live() {
 }
 
 #[test]
-fn a_missing_database_directory_fails_runtime_creation() {
-	// A wrong directory must stop the host at startup, not surface later
-	// as durable work that cannot be recorded.
+fn runtime_creation_retries_a_failed_database_open_with_the_same_remote_config() {
 	let dir = tempfile::tempdir().unwrap();
 	let missing = dir.path().join("absent");
-
-	let result = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		HostRuntimeConfig {
-			database_directory: missing.to_string_lossy().into_owned(),
-			..native_host_runtime_config()
-		},
-		None,
-		no_workers(),
+	let remote_config = materials_remote_config_store();
+	let config = HostRuntimeConfig {
+		database_directory: missing.to_string_lossy().into_owned(),
+		..native_host_runtime_config()
+	};
+	let start = || {
+		NativeTrUApiHostRuntime::with_runtime_config(
+			Arc::new(EventCallbacks::new()),
+			config.clone(),
+			remote_config.clone(),
+			None,
+			no_workers(),
+		)
+	};
+	let Err(NativeRuntimeConfigError::DatabaseUnavailable { reason }) = start().map(drop) else {
+		panic!("a runtime started without its database");
+	};
+	assert!(
+		reason.starts_with(&config.database_directory),
+		"the host reads which directory failed from the reason, which was: {reason}"
+	);
+	assert_eq!(
+		remote_config.value(CoreRemoteConfig::MaterialsEnabled),
+		CoreRemoteConfigValue::Bool(true)
 	);
 
-	assert!(matches!(result, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
+	std::fs::create_dir(&missing).unwrap();
+	let host =
+		start().expect("the next boot reopens the database without recreating Remote Config");
+	let keep = || {
+		let text = b"// @material 1\nvec4 material(vec2 uv) {\n  return texture(r_input, uv);\n}\n";
+		futures::executor::block_on(host.runtime.keep_material(text.to_vec()))
+	};
+	keep().expect("the reopened database accepts a material");
+	remote_config.set_remote_values(Vec::new());
+	assert!(matches!(
+		keep(),
+		Err(crate::KeepMaterialError::Refused(truapi::latest::MaterialFailure::Unsupported))
+	));
 }
 
 /// A host opens an execution only under an id its stack serves, so the host
@@ -618,6 +655,7 @@ fn a_worker_claim_for_an_unserved_product_starts_nothing() {
 			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
 			..native_host_runtime_config()
 		},
+		CoreRemoteConfigStore::open(None),
 		None,
 		Arc::new(starts),
 	)

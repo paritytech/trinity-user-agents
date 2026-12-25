@@ -19,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.RemotePermission
@@ -68,10 +69,11 @@ class ContainerHttpAuthorizationTest {
             databaseDirectory = createTempDirectory("truapi").toString(),
             installationStatus = InstallationStatus.Active,
         )
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
 
         val product = ProductId.parse("http-policy.testnet").getOrThrow()
         val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null
-        TrUAPIHostRuntime(bridge, config, workers ?: NoWorkers).use { runtime ->
+        TrUAPIHostRuntime(bridge, config, remoteConfig, workers ?: NoWorkers).use { runtime ->
             val claim = workers?.let { requireNotNull(runtime.claimWorker(product)) }
             val attempt = workers?.awaitStart()
             val opened = attempt?.openExecution(bridge)
@@ -193,15 +195,16 @@ class ContainerHttpAuthorizationTest {
 
     private class MemoryStorage : HostStorage, HostCoreStorage {
         override val storageIdentifier = "http-policy-${java.util.UUID.randomUUID()}"
-        private val values = ConcurrentHashMap<Any, ByteArray>()
-        override suspend fun read(key: String): ByteArray? = values[key]
-        override suspend fun write(key: String, value: ByteArray) { values[key] = value }
-        override suspend fun clear(key: String) { values.remove(key) }
-        override suspend fun keys(prefix: String): List<String> =
-            values.keys.filterIsInstance<String>().filter { it.startsWith(prefix) }
-        override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
-        override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
-        override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }
+        private val productValues = ConcurrentHashMap<String, ByteArray>()
+        private val coreValues = ConcurrentHashMap<List<Byte>, ByteArray>()
+        override suspend fun read(key: String): ByteArray? = productValues[key]
+        override suspend fun write(key: String, value: ByteArray) { productValues[key] = value }
+        override suspend fun clear(key: String) { productValues.remove(key) }
+        override suspend fun keys(prefix: String): List<String> = productValues.keys.filter { it.startsWith(prefix) }
+        override suspend fun read(key: ByteArray): ByteArray? = coreValues[key.toList()]
+        override suspend fun write(key: ByteArray, value: ByteArray) { coreValues[key.toList()] = value }
+        override suspend fun clear(key: ByteArray) { coreValues.remove(key.toList()) }
+        override suspend fun keys(): List<ByteArray> = coreValues.keys.map { it.toByteArray() }
     }
 
     private class Reports {
