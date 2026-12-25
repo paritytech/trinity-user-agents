@@ -154,11 +154,15 @@ private extension StackChainsSourceTests {
     ) -> RemoteAssetModel {
         RemoteAssetModel(
             assetId: id,
+            icon: nil,
+            name: nil,
             symbol: symbol,
             precision: precision,
             priceId: priceId,
+            staking: nil,
             type: type,
-            typeExtras: typeExtras
+            typeExtras: typeExtras,
+            buyProviders: nil
         )
     }
 
@@ -186,8 +190,11 @@ private extension StackChainsSourceTests {
             nodeSelectionStrategy: "uniform",
             addressPrefix: 42,
             genesisHash: chain.genesisHash.toHex(),
+            types: nil,
+            icon: nil,
             options: options,
             externalApi: nil,
+            explorers: nil,
             additional: additional
         )
     }

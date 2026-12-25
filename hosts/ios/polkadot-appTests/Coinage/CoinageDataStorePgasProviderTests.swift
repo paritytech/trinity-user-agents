@@ -48,6 +48,7 @@ private extension CoinageDataStorePgasProviderTests {
         .createForMetadataAndDefaultTyping(
             chain: RuntimeProviderChain(
                 chainId: "AssetHub",
+                typesUsage: .none,
                 name: "AssetHub",
                 isEthereumBased: false
             ),

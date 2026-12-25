@@ -9,7 +9,8 @@ extension AssetModel {
             assetPrecision: Int16(bitPattern: precision),
             symbol: symbol,
             symbolValueSeparator: " ",
-            symbolPosition: .suffix
+            symbolPosition: .suffix,
+            icon: icon
         )
     }
 
@@ -19,7 +20,8 @@ extension AssetModel {
             assetPrecision: Int16(bitPattern: precision),
             symbol: PaymentAssetSymbol.current,
             symbolValueSeparator: " ",
-            symbolPosition: .suffix
+            symbolPosition: .suffix,
+            icon: nil
         )
     }
 }
@@ -43,7 +45,8 @@ extension AssetBalanceDisplayInfo {
             assetPrecision: assetPrecision,
             symbol: AppConfig.Brand.fiatSymbol,
             symbolValueSeparator: "",
-            symbolPosition: .prefix
+            symbolPosition: .prefix,
+            icon: nil
         )
     }
 }
@@ -59,7 +62,8 @@ extension AssetBalanceDisplayInfo {
             assetPrecision: 2,
             symbol: AppConfig.Brand.fiatSymbol,
             symbolValueSeparator: "",
-            symbolPosition: .prefix
+            symbolPosition: .prefix,
+            icon: nil
         )
     }
 
@@ -69,7 +73,8 @@ extension AssetBalanceDisplayInfo {
             assetPrecision: assetPrecision,
             symbol: AppConfig.Brand.fiatSymbol,
             symbolValueSeparator: "",
-            symbolPosition: .prefix
+            symbolPosition: .prefix,
+            icon: icon
         )
     }
 
@@ -79,7 +84,8 @@ extension AssetBalanceDisplayInfo {
             assetPrecision: assetPrecision,
             symbol: "",
             symbolValueSeparator: symbolValueSeparator,
-            symbolPosition: symbolPosition
+            symbolPosition: symbolPosition,
+            icon: icon
         )
     }
 }

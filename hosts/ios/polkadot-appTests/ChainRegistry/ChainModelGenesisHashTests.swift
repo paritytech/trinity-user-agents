@@ -17,8 +17,11 @@ struct ChainModelGenesisHashTests {
             nodeSelectionStrategy: nil,
             addressPrefix: 42,
             genesisHash: storedGenesis,
+            types: nil,
+            icon: nil,
             options: nil,
             externalApi: nil,
+            explorers: nil,
             additional: nil
         )
 

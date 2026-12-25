@@ -25,8 +25,11 @@ enum ChainMock {
             nodeSelectionStrategy: nil,
             addressPrefix: 42,
             genesisHash: genesisHash,
+            types: nil,
+            icon: nil,
             options: options,
             externalApi: nil,
+            explorers: nil,
             additional: nil
         )
     }
@@ -41,8 +44,11 @@ enum ChainMock {
             nodeSwitchStrategy: .roundRobin,
             addressPrefix: 0,
             explicitGenesisHash: nil,
+            types: nil,
+            icon: nil,
             options: nil,
             externalApis: nil,
+            explorers: nil,
             order: 0,
             additional: nil,
             syncMode: .full
@@ -56,11 +62,15 @@ enum ChainMock {
     ) -> RemoteAssetModel {
         RemoteAssetModel(
             assetId: id,
+            icon: nil,
+            name: "DOT",
             symbol: symbol,
             precision: precision,
             priceId: nil,
+            staking: nil,
             type: nil,
-            typeExtras: nil
+            typeExtras: nil,
+            buyProviders: nil
         )
     }
 

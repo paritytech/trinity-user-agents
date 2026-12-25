@@ -1,27 +1,43 @@
 import Foundation
 import SubstrateSdk
 import Operation_iOS
+import SubstrateSdkExt
 
 public extension RuntimeSyncService {
-    func performSync(for chainId: ChainModel.Id, newVersion: RuntimeVersion) {
-        guard let connection = knownChains[chainId] else {
+    func performSync(
+        for chainId: ChainModel.Id,
+        shouldSyncTypes: Bool,
+        newVersion: RuntimeVersion? = nil
+    ) {
+        guard let syncInfo = knownChains[chainId] else {
             return
         }
 
-        let metadataSyncWrapper = createMetadataSyncOperation(
-            for: chainId,
-            runtimeVersion: newVersion,
-            connection: connection,
-            runtimeFetchFactory: runtimeFetchFactory,
-            runtimeLocalMigrator: runtimeLocalMigrator
-        )
+        let chainTypesSyncWrapper = shouldSyncTypes ? syncInfo.typesURL.map {
+            createChainTypesSyncOperation(chainId, hasher: dataHasher, url: $0)
+        } : nil
 
-        let dependencies = metadataSyncWrapper.allOperations
+        let metadataSyncWrapper = newVersion.map {
+            createMetadataSyncOperation(
+                for: chainId,
+                runtimeVersion: $0,
+                connection: syncInfo.connection,
+                runtimeFetchFactory: runtimeFetchFactory,
+                runtimeLocalMigrator: runtimeLocalMigrator
+            )
+        }
+
+        if chainTypesSyncWrapper == nil, metadataSyncWrapper == nil {
+            return
+        }
+
+        let dependencies = (chainTypesSyncWrapper?.allOperations ?? []) + (metadataSyncWrapper?.allOperations ?? [])
 
         let processingOperation = ClosureOperation<SyncResult> {
             SyncResult(
                 chainId: chainId,
-                metadataSyncResult: metadataSyncWrapper.targetOperation.result,
+                typesSyncResult: chainTypesSyncWrapper?.targetOperation.result,
+                metadataSyncResult: metadataSyncWrapper?.targetOperation.result,
                 runtimeVersion: newVersion
             )
         }
@@ -38,6 +54,7 @@ public extension RuntimeSyncService {
                 } catch {
                     let result = SyncResult(
                         chainId: chainId,
+                        typesSyncResult: .failure(error),
                         metadataSyncResult: .failure(error),
                         runtimeVersion: newVersion
                     )
@@ -71,12 +88,28 @@ public extension RuntimeSyncService {
     }
 
     private func addRetryRequestIfNeeded(for result: SyncResult) {
-        if case .failure = result.metadataSyncResult {
+        let shouldSyncTypes =
+            if case .failure = result.typesSyncResult {
+                true
+            } else {
+                false
+            }
+
+        let runtimeSyncVersion: RuntimeVersion? =
+            if let version = result.runtimeVersion,
+            case .failure = result.metadataSyncResult {
+                version
+            } else {
+                nil
+            }
+
+        if shouldSyncTypes || (runtimeSyncVersion != nil) {
             let nextAttempt = retryAttempts[result.chainId].map { $0.attempt + 1 } ?? 1
 
             let retryAttempt = RetryAttempt(
                 chainId: result.chainId,
-                runtimeVersion: result.runtimeVersion,
+                shouldSyncTypes: shouldSyncTypes,
+                runtimeVersion: runtimeSyncVersion,
                 attempt: nextAttempt
             )
 
@@ -107,12 +140,48 @@ public extension RuntimeSyncService {
     private func notifyCompletion(for result: SyncResult) {
         logger?.debug("Did complete sync \(result)")
 
-        if case .success = result.metadataSyncResult {
-            logger?.debug("Did sync metadata: \(result.chainId)")
+        if case let .success(fileHash) = result.typesSyncResult {
+            logger?.debug("Did sync chain type: \(result.chainId)")
 
-            let event = RuntimeMetadataSyncCompleted(chainId: result.chainId, version: result.runtimeVersion)
+            let event = RuntimeChainTypesSyncCompleted(chainId: result.chainId, fileHash: fileHash)
             eventCenter.notify(with: event)
         }
+
+        if case .success = result.metadataSyncResult, let version = result.runtimeVersion {
+            logger?.debug("Did sync metadata: \(result.chainId)")
+
+            let event = RuntimeMetadataSyncCompleted(chainId: result.chainId, version: version)
+            eventCenter.notify(with: event)
+        }
+    }
+
+    private func createChainTypesSyncOperation(
+        _ chainId: ChainModel.Id,
+        hasher: StorageHasher,
+        url: URL
+    ) -> CompoundOperationWrapper<String> {
+        let remoteFileOperation = dataOperationFactory.fetchData(from: url)
+
+        let fileSaveWrapper = filesOperationFactory.saveChainTypesOperation(for: chainId) {
+            try remoteFileOperation.extractNoCancellableResultData()
+        }
+
+        fileSaveWrapper.addDependency(operations: [remoteFileOperation])
+
+        let mapOperation = ClosureOperation<String> {
+            _ = try fileSaveWrapper.targetOperation.extractNoCancellableResultData()
+            let data = try remoteFileOperation.extractNoCancellableResultData()
+
+            return try hasher.hash(data: data).toHex()
+        }
+
+        mapOperation.addDependency(fileSaveWrapper.targetOperation)
+        mapOperation.addDependency(remoteFileOperation)
+
+        return CompoundOperationWrapper(
+            targetOperation: mapOperation,
+            dependencies: [remoteFileOperation] + fileSaveWrapper.allOperations
+        )
     }
 
     private func createMetadataSyncOperation(

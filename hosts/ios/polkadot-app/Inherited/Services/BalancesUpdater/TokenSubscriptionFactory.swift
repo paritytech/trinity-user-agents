@@ -5,11 +5,17 @@ import SubstrateStorageSubscription
 import ChainRegistry
 import SubstrateSdkExt
 
+protocol OrmlTokenSubscriptionFactoryProtocol {
+    func createOrmlAccountSubscription(remoteStorageKey: Data, localStorageKey: String) -> StorageChildSubscribing
+}
+
 protocol NativeTokenSubscriptionFactoryProtocol {
     func createAccountInfoSubscription(remoteStorageKey: Data, localStorageKey: String) -> StorageChildSubscribing
 }
 
-final class TokenSubscriptionFactory {
+// MARK: - OrmlTokenSubscriptionFactoryProtocol
+
+final class TokenSubscriptionFactory: OrmlTokenSubscriptionFactoryProtocol {
     let chainAssetId: ChainAssetId
     let accountId: AccountId
     let chainRegistry: ChainRegistryProtocol
@@ -31,6 +37,18 @@ final class TokenSubscriptionFactory {
         self.balanceUpdateProcessor = balanceUpdateProcessor
         self.operationQueue = operationQueue
         self.logger = logger
+    }
+
+    func createOrmlAccountSubscription(remoteStorageKey: Data, localStorageKey _: String) -> StorageChildSubscribing {
+        OrmlAccountSubscription(
+            chainAssetId: chainAssetId,
+            accountId: accountId,
+            chainRegistry: chainRegistry,
+            remoteStorageKey: remoteStorageKey,
+            balanceUpdateProcessor: balanceUpdateProcessor,
+            operationQueue: operationQueue,
+            logger: logger
+        )
     }
 }
 

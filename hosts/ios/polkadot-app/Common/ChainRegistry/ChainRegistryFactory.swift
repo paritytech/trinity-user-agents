@@ -16,17 +16,25 @@ enum ChainRegistryFactory {
         let runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem> =
             repositoryFacade.createRepository()
 
+        let dataFetchOperationFactory = DataOperationFactory()
+
+        let filesOperationFactory = createFilesOperationFactory()
+
         let runtimeSyncService = RuntimeSyncService(
             repository: AnyDataProviderRepository(runtimeMetadataRepository),
             runtimeFetchFactory: RuntimeFetchOperationFactory(operationQueue: OperationManagerFacade.runtimeSyncQueue),
             runtimeLocalMigrator: RuntimeLocalMigrator.createLatest(),
+            filesOperationFactory: filesOperationFactory,
+            dataOperationFactory: dataFetchOperationFactory,
             eventCenter: EventCenter.shared,
             operationQueue: OperationManagerFacade.runtimeSyncQueue,
             logger: Logger.shared
         )
 
         let runtimeProviderFactory = RuntimeProviderFactory(
+            fileOperationFactory: filesOperationFactory,
             repository: AnyDataProviderRepository(runtimeMetadataRepository),
+            dataOperationFactory: dataFetchOperationFactory,
             signedExtensionCodersFactory: CompoundTxExtensionFactory(),
             eventCenter: EventCenter.shared,
             operationQueue: OperationManagerFacade.runtimeSyncQueue,
@@ -72,6 +80,7 @@ enum ChainRegistryFactory {
             connectionPool: connectionPool,
             chainSyncService: chainSyncService,
             runtimeSyncService: runtimeSyncService,
+            commonTypesSyncService: nil,
             chainProvider: chainProvider,
             specVersionSubscriptionFactory: specVersionSubscriptionFactory,
             logger: Logger.shared
@@ -95,6 +104,16 @@ enum ChainRegistryFactory {
                     bundled: TrUAPIBundledStack.loadedChainFacts.get()
                 )
             }
+        )
+    }
+
+    private static func createFilesOperationFactory() -> RuntimeFilesOperationFactoryProtocol {
+        let topDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ??
+            FileManager.default.temporaryDirectory
+        let runtimeDirectory = topDirectory.appendingPathComponent("runtime").path
+        return RuntimeFilesOperationFactory(
+            repository: FileRepository(),
+            directoryPath: runtimeDirectory
         )
     }
 

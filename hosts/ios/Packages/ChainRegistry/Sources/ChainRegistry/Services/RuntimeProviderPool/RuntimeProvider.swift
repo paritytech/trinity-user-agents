@@ -55,6 +55,7 @@ public final class RuntimeProvider {
     ) {
         chain = RuntimeProviderChain(
             chainId: chainModel.chainId,
+            typesUsage: chainModel.typesUsage,
             name: chainModel.name,
             isEthereumBased: chainModel.isEthereumBased
         )
@@ -224,6 +225,7 @@ extension RuntimeProvider: RuntimeProviderProtocol {
 
         let runtimeChain = RuntimeProviderChain(
             chainId: chain.chainId,
+            typesUsage: chain.typesUsage,
             name: chain.name,
             isEthereumBased: chain.isEthereumBased
         )
@@ -257,6 +259,29 @@ extension RuntimeProvider: RuntimeProviderProtocol {
 }
 
 extension RuntimeProvider: ChainRegistryEventVisiting {
+    public func processRuntimeChainTypesSyncCompleted(event: RuntimeChainTypesSyncCompleted) {
+        guard event.chainId == chainId else {
+            return
+        }
+
+        mutex.lock()
+
+        defer {
+            mutex.unlock()
+        }
+
+        guard snapshot?.localChainHash != event.fileHash else {
+            return
+        }
+
+        currentWrapper?.cancel()
+        currentWrapper = nil
+
+        logger.debug("Will start building snapshot after chain types update for \(chainId)")
+
+        buildSnapshot(with: chain)
+    }
+
     public func processRuntimeChainMetadataSyncCompleted(event: RuntimeMetadataSyncCompleted) {
         guard event.chainId == chainId else {
             return
@@ -272,6 +297,29 @@ extension RuntimeProvider: ChainRegistryEventVisiting {
         currentWrapper = nil
 
         logger.debug("Will start building snapshot after metadata update for \(chainId)")
+
+        buildSnapshot(with: chain)
+    }
+
+    public func processRuntimeCommonTypesSyncCompleted(event: RuntimeCommonTypesSyncCompleted) {
+        guard chain.typesUsage != .onlyOwn else {
+            return
+        }
+
+        mutex.lock()
+
+        defer {
+            mutex.unlock()
+        }
+
+        guard snapshot?.localCommonHash != event.fileHash else {
+            return
+        }
+
+        currentWrapper?.cancel()
+        currentWrapper = nil
+
+        logger.debug("Will start building snapshot after common types update for \(chainId)")
 
         buildSnapshot(with: chain)
     }

@@ -13,6 +13,11 @@ extension RuntimeSyncServiceProtocol where Self == RuntimeSyncService {
             repository: AnyDataProviderRepository(repository),
             runtimeFetchFactory: RuntimeFetchOperationFactory(operationQueue: operationQueue),
             runtimeLocalMigrator: RuntimeLocalMigrator.createLatest(),
+            filesOperationFactory: RuntimeFilesOperationFactory(
+                repository: FileRepository(),
+                directoryPath: NSTemporaryDirectory()
+            ),
+            dataOperationFactory: DataOperationFactory(),
             eventCenter: MockEventCenter(),
             operationQueue: operationQueue
         )

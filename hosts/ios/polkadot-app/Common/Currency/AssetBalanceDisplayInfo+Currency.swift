@@ -7,7 +7,8 @@ extension AssetBalanceDisplayInfo {
             assetPrecision: 2,
             symbol: currency.symbol ?? currency.code,
             symbolValueSeparator: (currency.symbol != nil) ? "" : " ",
-            symbolPosition: (currency.symbol != nil) ? .prefix : .suffix
+            symbolPosition: (currency.symbol != nil) ? .prefix : .suffix,
+            icon: nil
         )
     }
 
@@ -22,7 +23,8 @@ extension AssetBalanceDisplayInfo {
                 assetPrecision: decimals,
                 symbol: code,
                 symbolValueSeparator: " ",
-                symbolPosition: .suffix
+                symbolPosition: .suffix,
+                icon: nil
             )
         }
 
@@ -32,7 +34,8 @@ extension AssetBalanceDisplayInfo {
             assetPrecision: decimals,
             symbol: info.symbol,
             symbolValueSeparator: info.symbolValueSeparator,
-            symbolPosition: info.symbolPosition
+            symbolPosition: info.symbolPosition,
+            icon: nil
         )
     }
 }

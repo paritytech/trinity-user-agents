@@ -40,8 +40,11 @@ private func makeUniformChain(nodeUrls: [String]) -> ChainModel {
         nodeSwitchStrategy: .uniform,
         addressPrefix: 0,
         explicitGenesisHash: nil,
+        types: nil,
+        icon: nil,
         options: nil,
         externalApis: nil,
+        explorers: nil,
         order: 0,
         additional: nil,
         syncMode: .full

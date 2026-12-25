@@ -24,7 +24,15 @@ extension ChainModelMapper: CoreDataMapperProtocol {
 
         let nodeSwitchStrategy = ChainModel.NodeSwitchStrategy(rawStrategy: entity.nodeSwitchStrategy)
 
+        let types: ChainModel.TypesSettings? =
+            if entity.types != nil || entity.typesOverrideCommon != nil {
+                .init(url: entity.types, overridesCommon: entity.typesOverrideCommon?.boolValue ?? false)
+            } else {
+                nil
+            }
+
         let externalApiSet = createExternalApis(from: entity.externalApis)
+        let explorers = createExplorers(from: entity)
 
         let options = createChainOptions(from: entity)
 
@@ -45,8 +53,11 @@ extension ChainModelMapper: CoreDataMapperProtocol {
             nodeSwitchStrategy: nodeSwitchStrategy,
             addressPrefix: UInt16(bitPattern: entity.addressPrefix),
             explicitGenesisHash: entity.genesisHash,
+            types: types,
+            icon: entity.icon,
             options: options,
             externalApis: externalApiSet,
+            explorers: explorers,
             order: entity.order,
             additional: additional,
             syncMode: syncMode
@@ -61,8 +72,11 @@ extension ChainModelMapper: CoreDataMapperProtocol {
         entity.chainId = model.chainId
         entity.parentId = model.parentId
         entity.name = model.name
+        entity.types = model.types?.url
+        entity.typesOverrideCommon = model.types.map { NSNumber(value: $0.overridesCommon) }
 
         entity.addressPrefix = Int16(bitPattern: model.addressPrefix)
+        entity.icon = model.icon
         entity.isEthereumBased = model.isEthereumBased
         entity.isTestnet = model.isTestnet
         entity.hasCrowdloans = model.hasCrowdloans
@@ -86,5 +100,7 @@ extension ChainModelMapper: CoreDataMapperProtocol {
         try updateEntityNodes(for: entity, from: model, context: context)
 
         try updateExternalApis(for: entity, from: model, context: context)
+
+        updateExplorers(for: entity, from: model.explorers)
     }
 }

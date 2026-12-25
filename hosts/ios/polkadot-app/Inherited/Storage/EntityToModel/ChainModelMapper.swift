@@ -27,6 +27,21 @@ final class ChainModelMapper {
         try model.flatMap { try jsonEncoder.encode($0) }
     }
 
+    func createStakings(from entity: CDAsset) throws -> [StakingType]? {
+        guard let staking = entity.staking else {
+            return nil
+        }
+
+        let rawStakings = staking.split(by: String.Separator.comma)
+
+        return rawStakings.map { StakingType(rawType: $0) }
+    }
+
+    func updateStakings(on entity: CDAsset, newStakings: [StakingType]?) throws {
+        let rawStakings = newStakings?.map(\.rawValue).joined(with: String.Separator.comma)
+        entity.staking = rawStakings
+    }
+
     func createAsset(from entity: CDAsset) throws -> AssetModel {
         let typeExtras: JSON? =
             if let data = entity.typeExtras {
@@ -35,15 +50,28 @@ final class ChainModelMapper {
                 nil
             }
 
+        let buyProviders: JSON? =
+            if let data = entity.buyProviders {
+                try jsonDecoder.decode(JSON.self, from: data)
+            } else {
+                nil
+            }
+
         let source = AssetModel.Source(rawValue: entity.source!) ?? .remote
+
+        let stakings = try createStakings(from: entity)
 
         return AssetModel(
             assetId: UInt64(bitPattern: entity.assetId),
+            icon: entity.icon,
+            name: entity.name,
             symbol: entity.symbol!,
             precision: UInt16(bitPattern: entity.precision),
             priceId: entity.priceId,
+            stakings: stakings,
             type: entity.type,
             typeExtras: typeExtras,
+            buyProviders: buyProviders,
             enabled: entity.enabled,
             source: source
         )
@@ -79,17 +107,27 @@ final class ChainModelMapper {
             }
 
             assetEntity.assetId = assetEntityId
+            assetEntity.name = asset.name
             assetEntity.precision = Int16(bitPattern: asset.precision)
+            assetEntity.icon = asset.icon
             assetEntity.symbol = asset.symbol
             assetEntity.priceId = asset.priceId
             assetEntity.type = asset.type
             assetEntity.enabled = asset.enabled
             assetEntity.source = asset.source.rawValue
 
+            try updateStakings(on: assetEntity, newStakings: asset.stakings)
+
             if let json = asset.typeExtras {
                 assetEntity.typeExtras = try jsonEncoder.encode(json)
             } else {
                 assetEntity.typeExtras = nil
+            }
+
+            if let json = asset.buyProviders {
+                assetEntity.buyProviders = try jsonEncoder.encode(json)
+            } else {
+                assetEntity.buyProviders = nil
             }
 
             return assetEntity
@@ -140,6 +178,22 @@ final class ChainModelMapper {
         }
 
         entity.nodes = NSSet(array: nodeEntities)
+    }
+
+    func createExplorers(from chain: CDChain) -> [ChainModel.Explorer]? {
+        guard let data = chain.explorers else {
+            return nil
+        }
+
+        return try? JSONDecoder().decode([ChainModel.Explorer].self, from: data)
+    }
+
+    func updateExplorers(for entity: CDChain, from explorers: [ChainModel.Explorer]?) {
+        if let explorers {
+            entity.explorers = try? JSONEncoder().encode(explorers)
+        } else {
+            entity.explorers = nil
+        }
     }
 
     func createExternalApis(from entityApis: NSSet?) -> LocalChainExternalApiSet? {
