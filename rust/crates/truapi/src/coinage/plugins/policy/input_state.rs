@@ -8,7 +8,7 @@ use crate::{
 	coinage::{
 		Asset, ChainParams, Snapshot,
 		assembly::{AssetKeys, chain_exponent},
-		asset_reads::{RingReads, coin_read, entry_read},
+		asset_reads::RingReads,
 		chain::AliasState,
 		ledger::{CoinRead, EntryRead, ReadOutcome, Subject},
 		plugins::CoinageDeps,
@@ -137,7 +137,9 @@ impl InputReader<'_> {
 		};
 		let accounts: Vec<[u8; 32]> = coins.iter().map(account).collect::<Option<_>>()?;
 		let found = self.deps.people.coins_at(self.at, &accounts).await.ok()?;
-		let reads = found.into_iter().map(|coin| ReadOutcome::Coin(coin_read(coin, self.params)));
+		let reads = found
+			.into_iter()
+			.map(|coin| ReadOutcome::Coin(CoinRead::from_chain_data(coin, self.params)));
 		Some(coins.iter().copied().zip(reads).collect())
 	}
 
@@ -168,7 +170,8 @@ impl InputReader<'_> {
 		let aliases = self.read_aliases(exponent, entries, &inclusions).await?;
 		let read = |(entry, inclusion): (&EntryKeys, Option<MemberInclusion>)| {
 			let ring = RingReads { alias: aliases.get(&entry.alias).copied(), unloaded: None };
-			(entry.asset, ReadOutcome::Entry(entry_read(inclusion, ring, self.params)))
+			let read = EntryRead::from_chain_data(inclusion, ring, self.params);
+			(entry.asset, ReadOutcome::Entry(read))
 		};
 		Some(entries.iter().zip(inclusions).map(read).collect())
 	}

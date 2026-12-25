@@ -14,14 +14,14 @@ fn a_coin_the_layer_cannot_use_reads_as_one_of_another_instance() {
 	let params = chain_params();
 	let usable =
 		CoinOnChain { exponent: Exponent::new(3).unwrap(), age: 2, locked_until: Some(50) };
-	assert_eq!(coin_read(None, &params), CoinRead::Absent);
-	assert_eq!(coin_read(coin(0, 3), &params), CoinRead::Present(usable));
-	assert_eq!(coin_read(coin(1, 3), &params), CoinRead::OtherInstance);
-	assert_eq!(coin_read(coin(0, -1), &params), CoinRead::OtherInstance);
+	assert_eq!(CoinRead::from_chain_data(None, &params), CoinRead::Absent);
+	assert_eq!(CoinRead::from_chain_data(coin(0, 3), &params), CoinRead::Present(usable));
+	assert_eq!(CoinRead::from_chain_data(coin(1, 3), &params), CoinRead::OtherInstance);
+	assert_eq!(CoinRead::from_chain_data(coin(0, -1), &params), CoinRead::OtherInstance);
 }
 
 #[test]
-fn an_entry_reads_with_its_place_its_lock_and_the_end_of_its_ring() {
+fn an_entry_reads_with_its_position_its_lock_and_the_end_of_its_ring() {
 	let params = chain_params();
 	let ring = RingState {
 		ring_index: 7,
@@ -43,7 +43,9 @@ fn an_entry_reads_with_its_place_its_lock_and_the_end_of_its_ring() {
 		locked_until: None,
 		unloaded: Some(3),
 	};
-	let read = |alias| entry_read(inclusion, RingReads { alias, unloaded: Some(3) }, &params);
+	let read = |alias| {
+		EntryRead::from_chain_data(inclusion, RingReads { alias, unloaded: Some(3) }, &params)
+	};
 	let locked = EntryOnChain { locked_until: Some(60), ..entry };
 
 	assert_eq!(read(None), EntryRead::Included(entry));
