@@ -32,6 +32,7 @@ final class FundingWebPageController: UIViewController {
         self.completion = completion
 
         let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = StackStorage.current.websiteDataStore
         configuration.allowsInlineMediaPlayback = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         webView = WKWebView(frame: .zero, configuration: configuration)

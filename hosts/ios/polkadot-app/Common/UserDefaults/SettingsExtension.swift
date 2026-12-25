@@ -30,6 +30,7 @@ enum SettingsKey: String {
     case debugPocketCards
     case issueReportGitHubUsername
     case stackChainCacheKeys
+    case runningStack
     #if TESTNET_FEATURE
         case tipsResetPending
     #endif

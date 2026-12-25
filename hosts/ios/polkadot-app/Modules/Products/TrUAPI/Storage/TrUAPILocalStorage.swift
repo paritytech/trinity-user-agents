@@ -11,7 +11,7 @@ protocol TrUAPILocalStoring: AnyObject, Sendable {
 /// UserDefaults-backed KV store for the TrUAPI core; values are stored as
 /// raw `Data`. Product storage is product-scoped; core storage is
 /// host-GLOBAL — its prefix must NOT include a product id, the auth-session
-/// slot is shared across product cores.
+/// slot is shared across product cores. Each stack has its own of both.
 final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
     private static let productKeyPrefix = "io.polkadotapp.truapi.product.store"
     private static let coreKeyPrefix = "io.polkadotapp.truapi.core"
@@ -39,20 +39,23 @@ final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
     /// listings stay in `productId`'s store.
     static func createProductLocalStorage(
         productId: ProductId,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        stack: StackStorage = .current
     ) -> TrUAPILocalStorage {
-        let ownPrefix = "\(productKeyPrefix).\(productId)"
+        let storePrefix = stack.key(productKeyPrefix)
+        let ownPrefix = "\(storePrefix).\(productId)"
         let ownId = productId
         return TrUAPILocalStorage(keyPrefix: ownPrefix, defaults: defaults) { key in
             guard let owner = productStorageKeyOwner(key: key), owner != ownId else { return ownPrefix }
-            return "\(productKeyPrefix).\(owner)"
+            return "\(storePrefix).\(owner)"
         }
     }
 
     static func createCoreLocalStorage(
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        stack: StackStorage = .current
     ) -> TrUAPILocalStorage {
-        TrUAPILocalStorage(keyPrefix: coreKeyPrefix, defaults: defaults)
+        TrUAPILocalStorage(keyPrefix: stack.key(coreKeyPrefix), defaults: defaults)
     }
 
     func read(key: String) throws -> Data? {

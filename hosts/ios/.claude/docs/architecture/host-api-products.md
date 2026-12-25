@@ -147,8 +147,9 @@ Rules:
    `probe(timeout:)`s each and only silent ones close (`.livenessTimeout`).
 9. **Remote Config values are read from the core's store.** `FirebaseApplicationService.shared`
    owns one `CoreRemoteConfigStore`. In builds with a debug menu it passes a `CoreStorageBackend`
-   over `TrUAPILocalStorage.createCoreLocalStorage()` to Rust. Rust restores the override map
-   from a host-global slot in UserDefaults. Other builds pass `nil` and skip override storage.
+   over the bundled stack's core storage to Rust, so every stack has the same overrides. Rust
+   restores the override map from a host-global slot in UserDefaults. Other builds pass `nil` and
+   skip override storage.
    Firebase forwards its activated values before the service returns and after each activation.
    It sends only the keys in `states()` that Firebase holds. Hosted unit tests skip the initial
    forward because the Swift Testing pool can starve the thread loading the Firebase cache.
