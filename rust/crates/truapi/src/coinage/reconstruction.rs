@@ -15,6 +15,7 @@ use core::{iter, num::NonZeroU32};
 use std::sync::Arc;
 
 use parity_scale_codec::{Decode, Encode};
+use rusqlite::Connection;
 use subxt::utils::H256;
 
 use self::{asset_lookup::AssetsAtBlock, recovered_assets::RecoveredAssets};
@@ -22,7 +23,10 @@ use super::{
 	ChainParams, PurseId, Snapshot,
 	assembly::AssetKeys,
 	chain::CoinageChain,
-	ledger::{self, add_installations, highest_finalized, is_node_behind, mark_first_scan_done},
+	ledger::{
+		self, add_installations, first_observed_at, highest_finalized, is_node_behind,
+		mark_first_scan_done,
+	},
 	plugins::Seed,
 };
 use crate::{
@@ -71,11 +75,11 @@ impl ScanConfig {
 /// Which purses a reconstruction scans. The main purse is always the first.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Purses {
-	/// Only the main purse.
-	MainOnly,
+	/// The main purse and those the store knows, as in a deep search that the user starts.
+	Known,
 	/// The main purse and these.
 	These(Vec<PurseId>),
-	/// The main purse, those the store knows, and then the identifiers from zero
+	/// The purses of [`Self::Known`], and then the identifiers from zero
 	/// upwards until [`ScanConfig::purse_gap`] purses in a row are empty.
 	Walk,
 }
@@ -135,7 +139,7 @@ pub enum ReconstructError {
 	/// The registry could not be read.
 	#[display("the installations of the seed could not be read: {_0}")]
 	Registry(RegistryReadError),
-	/// The chain's heads could not be read.
+	/// The chain's heads, or the time of the finalized one, could not be read.
 	#[display("the chain's heads could not be read: {_0}")]
 	Heads(StorageWatchError),
 	/// The node's finalized block is below one that observation has seen. The node
@@ -147,6 +151,16 @@ pub enum ReconstructError {
 		finalized: u64,
 		/// The highest finalized block that observation has seen.
 		highest_seen: u32,
+	},
+	/// The node's finalized block is too old. The node still syncs, or a transaction from
+	/// before a reinstall can still land.
+	#[display("the finalized block is from {block_time}, and a scan needs one from {needed}")]
+	#[from(skip)]
+	BlockTooOld {
+		/// The time of the finalized block, in Unix seconds.
+		block_time: u64,
+		/// The time that the finalized block has to reach, in Unix seconds.
+		needed: u64,
 	},
 	/// A purse could not be scanned.
 	Scan(PurseScanError),
@@ -225,8 +239,8 @@ impl Reconstruction<'_> {
 		if installations.is_empty() {
 			return Ok(());
 		}
-		tracing::info!(installations = installations.len(), ?scope, "coinage reconstruction scans");
 		let scanner = self.open_scanner(scope.depth, installations.clone()).await?;
+		tracing::info!(installations = installations.len(), ?scope, "coinage reconstruction scans");
 		scanner.scan_purse_passes(&self.scan_passes(&scope.purses)).await?;
 		if scope.purses == Purses::Walk {
 			mark_first_scans_done(&self.deps.store, installations).await?;
@@ -242,7 +256,7 @@ impl Reconstruction<'_> {
 		installations: Vec<InstallationId>,
 	) -> Result<PurseScanner<AssetKeys, AssetsAtBlock, RecoveredAssets>, ReconstructError> {
 		let Self { deps, params, now, .. } = *self;
-		let block = choose_block(deps).await?;
+		let block = choose_block(deps, params, now).await?;
 		let keys = load_keys(deps).await?;
 		let lookup = AssetsAtBlock::new(deps, block.hash, keys.clone(), params.clone());
 		let page_size = params.config().ring_page_size;
@@ -258,9 +272,8 @@ impl Reconstruction<'_> {
 	/// then the walk. The scanner skips a purse that an earlier pass scanned.
 	fn scan_passes(&self, purses: &Purses) -> Vec<PurseScanPass<PurseId>> {
 		let named = match purses {
-			Purses::MainOnly => Vec::new(),
 			Purses::These(listed) => listed.clone(),
-			Purses::Walk => self.view.purses().map(|purse| purse.id).collect(),
+			Purses::Known | Purses::Walk => self.view.purses().map(|purse| purse.id).collect(),
 		};
 		let main_first = iter::once(PurseId::MAIN).chain(named).collect();
 		let named_pass = PurseScanPass {
@@ -276,15 +289,43 @@ impl Reconstruction<'_> {
 }
 
 /// The finalized block to scan at. Fails on a node that observation has seen a higher
-/// finalized block than.
-async fn choose_block(deps: &ReconstructionDeps) -> Result<HashAndNumber, ReconstructError> {
+/// finalized block than, and on one whose finalized block is too old.
+async fn choose_block(
+	deps: &ReconstructionDeps,
+	params: &ChainParams,
+	now: u64,
+) -> Result<HashAndNumber, ReconstructError> {
 	let run = deps.stack_run.clone();
-	let highest_seen = deps.store.read(move |conn| highest_finalized(conn, &run)).await?;
+	let read = move |conn: &Connection| {
+		Ok((highest_finalized(conn, &run)?, first_observed_at(conn, &run)?))
+	};
+	let (highest_seen, first_observed_at) = deps.store.read(read).await?;
 	let block = deps.chain.heads().await?.finalized;
 	if is_node_behind(block.number, highest_seen) {
 		return Err(ReconstructError::NodeBehind { finalized: block.number, highest_seen });
 	}
+	let needed = find_earliest_block_time(first_observed_at, now, params);
+	let block_time = deps.chain.time_at(block.hash).await?;
+	if block_time < needed {
+		return Err(ReconstructError::BlockTooOld { block_time, needed });
+	}
 	Ok(block)
+}
+
+/// The time that a finalized block has to reach before a scan reads at it, in Unix
+/// seconds. No later scan reads the same keys again, so what an older block does not show
+/// yet would be lost.
+///
+/// The block may lag behind the clock by the longest validity of a transaction, which is
+/// much more than finality takes. A node that still syncs lags more. The block also has to
+/// be that much newer than the first observation of this store, because until then a
+/// transaction from before a reinstall can land. The number of blocks since then does not
+/// tell when the first one came from a node that was far behind.
+fn find_earliest_block_time(first_observed_at: Option<u64>, now: u64, params: &ChainParams) -> u64 {
+	let longest_validity = params.config().longest_validity().as_secs();
+	let oldest_recent = now.saturating_sub(longest_validity);
+	let after_old_transactions = first_observed_at.map_or(0, |at| at + longest_validity);
+	oldest_recent.max(after_old_transactions)
 }
 
 async fn load_keys(deps: &ReconstructionDeps) -> Result<AssetKeys, ReconstructError> {

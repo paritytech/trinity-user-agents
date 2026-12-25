@@ -161,15 +161,15 @@ fn a_deep_scan_reads_past_where_the_last_scan_stopped() {
 	assert_eq!(bench.assets(PurseId::MAIN), [near, far], "the next one goes on from there");
 }
 
-/// Only the walk looks for product purses. If a deep scan of the main purse counted as the
-/// first scan, nothing would find them later.
+/// Only the walk looks for unknown product purses. If a deep scan of the known ones counted
+/// as the first scan, nothing would find the others later.
 #[test]
 fn a_scan_of_some_purses_does_not_count_as_the_first_scan() {
 	let bench = Bench::listing(&[EARLIER]);
 	bench.put_coin(earlier_coin(PurseId(0), 0));
 	bench.put_coin(earlier_coin(PurseId(1), 0));
 
-	for purses in [Purses::MainOnly, Purses::These(vec![PurseId(1)])] {
+	for purses in [Purses::Known, Purses::These(vec![PurseId(1)])] {
 		let scope = ReconstructionScope { purses, depth: ScanDepth::Deep };
 		bench.reconstruct(&scope).unwrap();
 	}
@@ -196,13 +196,7 @@ fn a_scan_reads_the_finalized_block() {
 #[test]
 fn a_node_that_is_behind_is_not_scanned() {
 	let bench = Bench::listing(&[EARLIER]);
-	let at = ledger::BlockRef { number: 40, hash: [1; 32] };
-	let reads = ledger::BlockReads { at, finalized: 30, run: stack_run(), reads: Vec::new() };
-	let observed = bench
-		.wallet
-		.db
-		.write(move |tx| ledger::record_observations(tx, &reads, NOW, 255));
-	block_on(observed).unwrap();
+	bench.observe_heads(40, 30, NOW);
 	*bench.chain.finalized.lock() = Some(29);
 
 	let refused = bench.reconstruct(&ReconstructionScope::FIRST_SCAN);
@@ -212,5 +206,47 @@ fn a_node_that_is_behind_is_not_scanned() {
 		Err(ReconstructError::NodeBehind { finalized: 29, highest_seen: 30 })
 	);
 	*bench.chain.finalized.lock() = Some(30);
+	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
+}
+
+/// Right after a reinstall no higher block was seen yet, so only the time of its block tells
+/// that the node is hours behind. Newer coins would look absent, and no later scan reads
+/// their keys again. A finalized block of a node that is up to date is some minutes old at
+/// most.
+#[test]
+fn a_node_that_still_syncs_is_not_scanned() {
+	let bench = Bench::listing(&[EARLIER]);
+	bench.put_coin(earlier_coin(PurseId::MAIN, 0));
+	*bench.chain.time.lock() = Some(NOW - 3_600);
+
+	let refused = bench.reconstruct(&ReconstructionScope::FIRST_SCAN);
+
+	std::assert_matches!(refused, Err(ReconstructError::BlockTooOld { .. }));
+	assert!(!bench.is_first_scan_done(EARLIER));
+	*bench.chain.time.lock() = Some(NOW - 300);
+	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
+	assert_eq!(bench.assets(PurseId::MAIN), [earlier_coin(PurseId::MAIN, 0)]);
+}
+
+/// The first head came from a node that was a day behind. It caught up within a minute, so
+/// hundreds of blocks were finalized since. A payment from right before the reinstall can
+/// still land for some minutes.
+#[test]
+fn a_node_that_caught_up_quickly_does_not_shorten_the_wait_for_old_transactions() {
+	let wallet = TestWallet { db: started_store(PrivacyPolicy::fastest()) };
+	let bench = Bench::over(wallet, &[EARLIER]);
+	bench.observe_heads(1_000, 990, NOW - 60);
+	bench.observe_heads(44_000, 43_990, NOW);
+	*bench.chain.finalized.lock() = Some(43_990);
+	let longest_validity = chain_params().config().longest_validity().as_secs();
+
+	let refused = bench.reconstruct(&ReconstructionScope::FIRST_SCAN);
+
+	let needed = NOW - 60 + longest_validity;
+	std::assert_matches!(
+		refused,
+		Err(ReconstructError::BlockTooOld { block_time: NOW, needed: found }) if found == needed
+	);
+	*bench.chain.time.lock() = Some(needed);
 	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
 }

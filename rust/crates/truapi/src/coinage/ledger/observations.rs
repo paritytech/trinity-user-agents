@@ -326,6 +326,8 @@ struct ObservedHeads {
 	run: StackRun,
 	/// The number of the first best block observed.
 	first_best: u32,
+	/// The clock at the first observation, in Unix seconds.
+	first_observed_at: u64,
 	/// The highest finalized number seen.
 	highest_finalized: u32,
 }
@@ -344,7 +346,7 @@ pub fn record_observations(
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
-	let highest_finalized = record_heads(tx, reads)?;
+	let highest_finalized = record_heads(tx, reads, now)?;
 	let is_node_behind = is_node_behind(u64::from(reads.at.number), highest_finalized);
 	for (subject, read) in &reads.reads {
 		let stored = read_observation(tx, subject)?;
@@ -363,12 +365,14 @@ pub fn record_observations(
 /// Blocks of another run do not count. After a wipe a chain starts again at
 /// block zero, and its reads would count as failed until it passes the old
 /// height.
-fn record_heads(tx: &Transaction<'_>, reads: &BlockReads) -> Result<u32, DbError> {
+fn record_heads(tx: &Transaction<'_>, reads: &BlockReads, now: u64) -> Result<u32, DbError> {
 	let stored = read_heads(tx, &reads.run)?;
 	let first_best = stored.as_ref().map_or(reads.at.number, |heads| heads.first_best);
+	let first_observed_at = stored.as_ref().map_or(now, |heads| heads.first_observed_at);
 	let highest_finalized =
 		stored.map_or(reads.finalized, |heads| heads.highest_finalized.max(reads.finalized));
-	let heads = ObservedHeads { run: reads.run.clone(), first_best, highest_finalized };
+	let run = reads.run.clone();
+	let heads = ObservedHeads { run, first_best, first_observed_at, highest_finalized };
 	write_setting(tx, OBSERVED_HEADS, &heads)?;
 	Ok(highest_finalized)
 }
@@ -390,6 +394,11 @@ pub fn is_node_behind(best: u64, highest_finalized: u32) -> bool {
 /// See [`is_node_behind`].
 pub fn highest_finalized(conn: &Connection, run: &StackRun) -> Result<u32, DbError> {
 	Ok(read_heads(conn, run)?.map_or(0, |heads| heads.highest_finalized))
+}
+
+/// When F1 first observed `run`, by the clock and in Unix seconds. None before that.
+pub fn first_observed_at(conn: &Connection, run: &StackRun) -> Result<Option<u64>, DbError> {
+	Ok(read_heads(conn, run)?.map(|heads| heads.first_observed_at))
 }
 
 /// How many blocks were finalized after the first best block that F1 observed, in

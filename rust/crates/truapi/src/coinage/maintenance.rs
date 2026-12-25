@@ -77,7 +77,8 @@ pub async fn run_due(
 /// head this store observed. Every transaction from before a reinstall has landed or
 /// died by then. A scan that reads a key before the transaction lands misses its
 /// value, because no later scan reads the key again. The time counts the blocks that
-/// are left, so it is a guess until it is zero.
+/// are left, so it is a guess until it is zero. The reconstruction still refuses a node
+/// whose finalized block is old, and is tried again at the next block.
 pub fn time_until_default_reconstruction(
 	view: &Snapshot,
 	params: &ChainParams,

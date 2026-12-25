@@ -90,7 +90,7 @@ async fn completion(id: [u8; 32]) -> Result<Option<Completion>, Error>;
 async fn cancel(id: [u8; 32]) -> Result<(), Error>;
 
 // ---- Recovery and privacy ----
-async fn reconstruct(id: [u8; 32], deep: bool) -> Result<Started, Error>;   // Purses::MainOnly, Retry::Never
+async fn reconstruct(id: [u8; 32], deep: bool) -> Result<Started, Error>;   // Purses::Known, Retry::Never
 async fn set_privacy(preset: PrivacyPreset) -> Result<(), Error>;  // A4
 fn observe_recovery(observer: NativeRecoveryObserver) -> NativeSubscription;   // the state of the first scan (layer 1, F4)
 

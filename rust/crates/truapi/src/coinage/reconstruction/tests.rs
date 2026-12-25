@@ -102,6 +102,15 @@ impl Bench {
 		*self.chain.failing_account.lock() = Some(self.account(coin));
 	}
 
+	/// Observes nothing but the heads, at the time `now`.
+	fn observe_heads(&self, best: u32, finalized: u32, now: u64) {
+		let at = ledger::BlockRef { number: best, hash: [1; 32] };
+		let reads = ledger::BlockReads { at, finalized, run: stack_run(), reads: Vec::new() };
+		let store = &self.wallet.db;
+		let observed = store.write(move |tx| ledger::record_observations(tx, &reads, now, 255));
+		block_on(observed).unwrap();
+	}
+
 	fn reconstruct(&self, scope: &ReconstructionScope) -> Result<(), ReconstructError> {
 		block_on(reconstruct(&self.deps, scope, &chain_params(), NOW))
 	}

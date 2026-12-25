@@ -31,8 +31,8 @@ pub use installations::{
 };
 pub use observations::{
 	BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, FirstSeen, Observation,
-	Observed, ReadOutcome, RingRevision, Subject, TokenId, UnloadAllowance, highest_finalized,
-	is_node_behind, record_observations,
+	Observed, ReadOutcome, RingRevision, Subject, TokenId, UnloadAllowance, first_observed_at,
+	highest_finalized, is_node_behind, record_observations,
 };
 pub use peer_secrets::{
 	delete_peer_secrets, read_peer_secret, store_peer_secrets, stored_peer_claims,

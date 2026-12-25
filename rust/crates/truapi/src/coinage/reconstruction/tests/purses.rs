@@ -93,6 +93,22 @@ fn a_purse_the_backup_names_is_scanned_behind_empty_ones() {
 	assert_eq!(bench.assets(PurseId(3)), [coin]);
 }
 
+/// The user starts a deep search for money that the first scan missed. A walk over unknown
+/// purses would take minutes for each installation.
+#[test]
+fn a_deep_search_covers_the_known_purses_and_no_other() {
+	let bench = Bench::over(wallet_from_backup(|_, _| Ok(())), &[EARLIER]);
+	let coins = [PurseId::MAIN, PurseId(0), PurseId(1)].map(|purse| earlier_coin(purse, 5));
+	coins.into_iter().for_each(|coin| bench.put_coin(coin));
+
+	let deep_search = ReconstructionScope { purses: Purses::Known, depth: ScanDepth::Deep };
+	bench.reconstruct(&deep_search).unwrap();
+
+	assert_eq!(bench.assets(PurseId::MAIN), [coins[0]]);
+	assert_eq!(bench.assets(PurseId(0)), [coins[1]]);
+	assert_eq!(bench.assets(PurseId(1)), []);
+}
+
 /// A new wallet that restores the purse backup of an old one. The old wallet has the
 /// purse 0 of a product, and `change` ran on it before the backup.
 fn wallet_from_backup(

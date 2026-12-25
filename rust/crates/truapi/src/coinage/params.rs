@@ -108,6 +108,13 @@ pub struct ChainParams {
 	instance: InstanceRecord,
 }
 
+impl ChainConfig {
+	/// How long a transaction with the longest validity window can still land.
+	pub fn longest_validity(&self) -> Duration {
+		self.block_time * self.longest_window
+	}
+}
+
 impl ChainParams {
 	/// The configuration the parameters were validated against.
 	pub fn config(&self) -> &ChainConfig {
