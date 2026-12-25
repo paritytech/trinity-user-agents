@@ -2,7 +2,6 @@ import Foundation
 import SubstrateSdk
 
 public protocol ChainResourceProtocol: AnyObject {
-    func getChainInterface(for chainId: ChainId) -> ChainProtocol?
     func getChainInterfaceByGenesis(_ genesisHash: ChainId) -> ChainProtocol?
     func getRpcConnection(for chainId: ChainId) -> JSONRPCEngine?
     func getRuntimeCodingService(for chainId: ChainId) -> RuntimeCodingServiceProtocol?
