@@ -4,6 +4,7 @@
 // these interfaces so the worker can name it in a statically analysable import.
 
 import type { ProductId } from "@parity/truapi";
+import type { BundledStack, StackImport } from "./runtime.js";
 import type { PermissionAuthorizationRuntime } from "./worker-permission-authorization.js";
 
 /** Cancellable handle on one live render stream inside the core. */
@@ -166,6 +167,16 @@ export interface WasmModuleShape {
     ): Promise<WorkerProductRuntime>;
   };
   setLogLevel?: (level: string) => void;
+  /**
+   * Import the stack `stack.imported` links to, before a runtime first runs it.
+   * `callbacks` are the callbacks a runtime takes: `fetchStackDescriptor`
+   * fetches the descriptor and core storage keeps it. Rejects with a
+   * `StackImportError`.
+   */
+  importStack: (
+    callbacks: unknown,
+    stack: BundledStack,
+  ) => Promise<StackImport>;
   /**
    * Derive a product account public key from that product's hard-subtree
    * public key and a SCALE-encoded `DerivationIndex`. Pure: no runtime or

@@ -10,8 +10,9 @@ use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
-	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
-	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackImport,
+	StackImportError, StackRefreshOutcome, StackServices, StackStatus, ThemeHost, UserConfirmation,
+	UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -841,7 +842,7 @@ pub fn native_bundled_stack(
 		reserved_values,
 		&crate::stack::AppIds::default(),
 	);
-	crate::native::BundledStack { config, descriptor }
+	crate::native::BundledStack { config, descriptor, imported: None }
 }
 
 /// A Remote Config store whose host draws materials, as Firebase turns them on.
@@ -2660,6 +2661,7 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 			&app_ids,
 		),
 		descriptor: signed,
+		imported: None,
 	};
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let launched = stack
@@ -2715,6 +2717,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 				&app_ids,
 			),
 			descriptor: signed_bundled,
+			imported: None,
 		},
 		local_session_secret: None,
 		local_session_lite_username: None,
@@ -2776,7 +2779,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
 		let descriptor: Descriptor =
 			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
-		HostChain::of_stack(&pointer.stack_id(), &descriptor, app_ids.chains())
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, &app_ids)
 	};
 	let bundled_services = StackServices {
 		chains: chains_of(&bundled),
@@ -2966,6 +2969,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 				&app_ids,
 			),
 			descriptor: signed_bundled,
+			imported: None,
 		},
 		local_session_secret: None,
 		local_session_lite_username: None,
@@ -3070,6 +3074,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 					&crate::stack::AppIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+				imported: None,
 			},
 			..native_host_runtime_config()
 		})
@@ -5065,10 +5070,10 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 			crate::test_support::test_descriptor(tld, [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 		descriptor["services"] =
 			serde_json::json!([{ "kind": "web-gateway", "urls": [format!("https://{tld}.li/")] }]);
-		Stack::open_bundled(native_bundled_stack(
-			&descriptor,
-			serde_json::json!({ "allowed": false }),
-		))
+		Stack::open_bundled(
+			native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
+			None,
+		)
 	};
 
 	let fork = open("fork").expect("a fork's stack opens");
@@ -5421,6 +5426,285 @@ fn privileged_products_are_named_under_the_stack_tld() {
 		.collect();
 	assert_eq!(product_ids, ["peopl.testnet", "dim2.testnet", "stash.testnet"]);
 	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
+}
+
+/// A host's HTTP client that serves `served`, a descriptor as served, for
+/// every fetch.
+struct ImportHost {
+	served: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl super::callbacks::NativeStackFetcher for ImportHost {
+	async fn fetch_stack_descriptor(
+		&self,
+		_request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Ok(StackFetchAnswer { status: 200, etag: None, location: None, body: self.served.clone() })
+	}
+}
+
+/// The stack an importing build bundles.
+fn bundled_test_stack() -> BundledStack {
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	let descriptor = crate::test_support::with_host_services(descriptor);
+	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
+}
+
+/// [`bundled_test_stack`] running the stack at `imported` when given, in a
+/// build whose config sets `imports` to `accepts_imports`. The config keeps
+/// People under `nightly-people` and the payment asset under 65 there.
+fn importing_stack(accepts_imports: bool, imported: Option<String>) -> BundledStack {
+	let bundled = bundled_test_stack();
+	let mut config: serde_json::Value =
+		serde_json::from_slice(&bundled.config).expect("the test config is JSON");
+	config["imports"] = accepts_imports.into();
+	config["chainIds"] = serde_json::json!({ "People": "nightly-people" });
+	config["paymentAssetIds"] = serde_json::json!({ "People": 65 });
+	let config = serde_json::to_vec(&config).expect("a JSON value serialises");
+	BundledStack { config, imported, ..bundled }
+}
+
+/// The unsigned link [`ImportHost`] answers for, at the test stack's URL.
+fn unsigned_link() -> String {
+	crate::test_support::test_stack_link(None)
+}
+
+/// The descriptor of a stack on `tld` that an app can launch on.
+fn importable_descriptor(tld: &str) -> serde_json::Value {
+	let descriptor = crate::test_support::test_descriptor(tld, [0xa3; 32], [0xbd; 32], [0xce; 32]);
+	crate::test_support::with_host_services(descriptor)
+}
+
+/// Imports `stack` into `directory`, its stack server serving `served`, an
+/// unsigned descriptor.
+fn import(
+	stack: BundledStack,
+	directory: &std::path::Path,
+	served: serde_json::Value,
+) -> Result<StackImport, StackImportError> {
+	import_served(stack, directory, serde_json::to_vec(&served).expect("a JSON value serialises"))
+}
+
+/// Imports `stack` into `directory`, its stack server serving `served`.
+fn import_served(
+	stack: BundledStack,
+	directory: &std::path::Path,
+	served: Vec<u8>,
+) -> Result<StackImport, StackImportError> {
+	let directory = directory.to_string_lossy().into_owned();
+	let fetcher = Arc::new(ImportHost { served });
+	futures::executor::block_on(stack.import_stack(directory, fetcher))
+}
+
+/// A link a person scans decides what the host runs. A link to the build's own
+/// stack needs no prompt and stores nothing. Any other stack, signed or not,
+/// needs a build that accepts imports and a person who confirms the prompt. A
+/// stack that expired or that the app could not launch on is refused before the
+/// prompt, and leaves no record a later start could open.
+#[test]
+fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
+	use crate::platform::StackImportPrompt;
+
+	let runnable = importable_descriptor("paseo");
+	let mut without_services = runnable.clone();
+	without_services["services"] = serde_json::json!([]);
+	let mut expired = runnable.clone();
+	expired["expiresAt"] = 1.into();
+	let (signed_link, signed) = crate::test_support::sign_test_descriptor_with(
+		&runnable,
+		&crate::test_support::IMPORTED_STACK_SECRET,
+	);
+	let own_link = BuildConfig::parse(&bundled_test_stack().config)
+		.expect("the test config parses")
+		.pointer()
+		.to_link("https://dot.li/stack");
+	let unused = tempfile::tempdir().expect("a temporary directory");
+	let never_created = unused.path().join("never-created");
+	let refused = tempfile::tempdir().expect("a temporary directory");
+	let expired_into = tempfile::tempdir().expect("a temporary directory");
+	let imported_into = tempfile::tempdir().expect("a temporary directory");
+	let signed_into = tempfile::tempdir().expect("a temporary directory");
+
+	let outcomes = [
+		import(importing_stack(false, Some(own_link)), &never_created, runnable.clone()),
+		import(importing_stack(false, Some(unsigned_link())), unused.path(), runnable.clone()),
+		import(importing_stack(true, Some(unsigned_link())), refused.path(), without_services),
+		import(importing_stack(true, Some(unsigned_link())), expired_into.path(), expired),
+		import(importing_stack(true, Some(unsigned_link())), imported_into.path(), runnable),
+		import_served(importing_stack(true, Some(signed_link)), signed_into.path(), signed),
+	];
+	let after_the_refusal = Stack::open_bundled(
+		importing_stack(true, Some(unsigned_link())),
+		Some(refused.path().to_string_lossy().into_owned()),
+	)
+	.err();
+
+	assert_eq!(
+		(outcomes, never_created.exists(), after_the_refusal),
+		(
+			[
+				Ok(StackImport::Bundled),
+				Err(StackImportError::ImportsNotAccepted),
+				Err(StackImportError::Refused {
+					reason: "stack descriptor names no dub service together with a turn service"
+						.to_owned(),
+				}),
+				Err(StackImportError::Expired),
+				Ok(StackImport::Imported {
+					prompt: StackImportPrompt {
+						name: "Test".to_owned(),
+						unsigned: true,
+						local_unencrypted: false,
+						shares_bundled_tld: true,
+					},
+				}),
+				Ok(StackImport::Imported {
+					prompt: StackImportPrompt {
+						name: "Test".to_owned(),
+						unsigned: false,
+						local_unencrypted: false,
+						shares_bundled_tld: true,
+					},
+				}),
+			],
+			false,
+			Some(NativeRuntimeConfigError::NotImported),
+		)
+	);
+}
+
+/// A host passes an imported stack to every entry point, and each has to run
+/// that stack.
+///
+/// Its chain ids come from its own id, so the apps never mix its chains with the
+/// bundled stack's, and are safe as file names. The storage name depends on the
+/// link alone, so a build that stopped accepting imports can still find the
+/// storage to delete. A start in that build fails on that alone, so the host
+/// knows to run its bundled stack.
+#[test]
+fn an_imported_stack_is_what_every_entry_point_runs() {
+	let mut descriptor = importable_descriptor("testnet");
+	descriptor["generation"] = "imported".into();
+	let stack = importing_stack(true, Some(unsigned_link()));
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let database_directory = directory.path().to_string_lossy().into_owned();
+	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
+	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
+	let people_chain_id = crate::platform::stack_storage_name(&format!("{stack_id}\0People"));
+
+	let runtime = build_runtime(HostRuntimeConfig {
+		stack: stack.clone(),
+		database_directory: database_directory.clone(),
+		..native_host_runtime_config()
+	})
+	.expect("the imported stack runs");
+	let launched_people = stack
+		.launch_services(Some(database_directory.clone()))
+		.expect("the imported stack gives launch services")
+		.chains
+		.into_iter()
+		.find(|chain| chain.role == "People")
+		.map(|chain| chain.chain_id);
+	let opened = Stack::open_bundled(stack.clone(), Some(database_directory))
+		.expect("the imported stack opens from its database");
+	let without_a_directory = Stack::open_bundled(stack.clone(), None).err();
+	let services_without_a_directory = stack.launch_services(None).err();
+	let once_imports_stop = importing_stack(false, Some(unsigned_link()));
+
+	assert_eq!(
+		(
+			runtime.stack_status().generation,
+			stack
+				.chain_id(truapi::latest::ChainIdentifier::People)
+				.expect("the config parses"),
+			launched_people,
+			opened.tld().to_owned(),
+			without_a_directory,
+			services_without_a_directory,
+			stack.storage_name().expect("the config parses"),
+			once_imports_stop.storage_name().expect("the link reads"),
+			once_imports_stop.launch_services(None).err(),
+			importing_stack(true, None).storage_name().expect("the config parses"),
+			importing_stack(true, None)
+				.chain_id(truapi::latest::ChainIdentifier::People)
+				.expect("the config parses"),
+		),
+		(
+			"imported".to_owned(),
+			people_chain_id.clone(),
+			Some(people_chain_id),
+			"testnet".to_owned(),
+			Some(NativeRuntimeConfigError::no_database_directory()),
+			Some(NativeRuntimeConfigError::no_database_directory()),
+			Some(crate::platform::stack_storage_name(&stack_id)),
+			Some(crate::platform::stack_storage_name(&stack_id)),
+			Some(NativeRuntimeConfigError::ImportsNotAccepted),
+			None,
+			"nightly-people".to_owned(),
+		)
+	);
+}
+
+/// An app opens its wallet and pays only with the stack's payment asset. An
+/// imported stack names its own. The app keeps it on that stack's chains, under
+/// the id its build config gives, so it never mixes with the bundled stack's.
+#[test]
+fn an_imported_stack_pays_in_its_own_asset() {
+	use crate::platform::PaymentAsset;
+
+	let mut descriptor = importable_descriptor("testnet");
+	descriptor["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
+	]);
+	let stack = importing_stack(true, Some(unsigned_link()));
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
+	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
+
+	let services = stack
+		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
+		.expect("the imported stack gives launch services");
+
+	assert_eq!(
+		services.payment_asset,
+		Some(PaymentAsset {
+			chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0People")),
+			asset_id: 65,
+			issuer_chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0AssetHub")),
+			issuer_para_id: 1000,
+			pallet: "Assets".to_owned(),
+			id: 1984,
+		})
+	);
+}
+
+/// A record the core database cannot read does not say whether the person
+/// imported the stack. The host is therefore told that the database failed, and
+/// does not ask for another import. A broken build is the host's fault, so an
+/// import there is invalid rather than refused.
+#[test]
+fn a_host_tells_a_broken_database_or_build_from_a_stack_to_import() {
+	let unreadable = crate::platform::StackError::RecordUnreadable { reason: "corrupt".to_owned() };
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let a_file = directory.path().join("file");
+	std::fs::write(&a_file, "").expect("the file is written");
+	let stack = importing_stack(true, Some(unsigned_link()));
+	let broken_build = BundledStack { descriptor: b"{}".to_vec(), ..stack.clone() };
+
+	std::assert_matches!(
+		(
+			NativeRuntimeConfigError::from(unreadable),
+			import(stack, &a_file, serde_json::json!({})),
+			import(broken_build, directory.path(), serde_json::json!({})),
+		),
+		(
+			NativeRuntimeConfigError::DatabaseUnavailable { .. },
+			Err(StackImportError::StorageUnavailable { .. }),
+			Err(StackImportError::Invalid { .. }),
+		)
+	);
 }
 
 #[test]

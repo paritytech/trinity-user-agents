@@ -423,6 +423,7 @@ cfg_select! {
 		mod chain_runtime;
 		mod core_remote_config;
 		mod dispatcher;
+		mod display_text;
 		mod dotns_views;
 		mod dynamic_vrf;
 		mod evm_contract;

@@ -7,7 +7,7 @@ use crate::test_support::{
 	TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
 	redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
 	sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
-	without_bulletin,
+	with_host_services, without_bulletin,
 };
 
 const START: i64 = 1_800_000_000;
@@ -1175,20 +1175,6 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 	);
 }
 
-/// `descriptor` naming every service and contract a native host's own
-/// features take at launch.
-fn with_services(mut descriptor: serde_json::Value) -> serde_json::Value {
-	descriptor["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-	]);
-	descriptor["dotns"] =
-		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xd2; 20])) });
-	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	descriptor
-}
-
 /// A copy that only changes the payment asset runs at once, like one that
 /// only moves a chain's endpoints, because the core reads the asset only for
 /// a native host's own features, from the services they took at launch. That
@@ -1198,7 +1184,7 @@ fn with_services(mut descriptor: serde_json::Value) -> serde_json::Value {
 fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_restart() {
 	let paying_in = |sequence, asset_id: u32| {
 		let mut descriptor =
-			with_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
+			with_host_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
 		descriptor["assets"] = serde_json::json!([
 			{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": asset_id },
 		]);
@@ -1241,10 +1227,10 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 /// call that holds the host to it.
 #[test]
 fn a_moved_endpoint_asks_only_a_host_held_to_its_launch_chains_to_restart() {
-	let bundled = with_services(published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
+	let bundled = with_host_services(published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
 	let people_at = |sequence, rpc: &[&str]| {
 		let mut descriptor =
-			with_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
+			with_host_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
 		test_chain(&mut descriptor, "People")["rpc"] = serde_json::json!(rpc);
 		descriptor
 	};

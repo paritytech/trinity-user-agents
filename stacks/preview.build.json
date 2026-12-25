@@ -5,6 +5,7 @@
   "reservedValues": {
     "allowed": false
   },
+  "imports": true,
   "chainIds": {
     "Relay": "preview-relay",
     "AssetHub": "preview-ah",
