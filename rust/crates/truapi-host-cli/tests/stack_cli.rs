@@ -316,19 +316,25 @@ fn verify_config_reads_the_copy_beside_the_config() {
 /// write again. Facts passed with a stack in place of a config are refused too, since they would
 /// go unchecked.
 #[test]
-fn verify_config_refuses_the_chain_facts_of_another_stack() {
+fn verify_config_refuses_a_file_that_is_not_the_stacks_chain_facts() {
 	let stacks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../stacks");
 	let config = stacks.join("nightly.build.json");
 	let facts = stacks.join("chain-facts/previewnet.json");
 	let (config, facts) = (config.to_str().unwrap(), facts.to_str().unwrap());
 
-	let output = stack(&["verify", "--config", config, "--chain-facts", facts]);
+	let [another_stacks, no_facts] = [facts, config].map(|file| {
+		let output = stack(&["verify", "--config", config, "--chain-facts", file]);
+		assert!(!output.status.success());
+		stderr(&output)
+	});
 
-	assert!(!output.status.success());
-	let reported = stderr(&output);
 	assert!(
-		reported.contains(facts) && reported.contains("nothing of the Relay chain"),
-		"{reported}"
+		another_stacks.contains(facts) && another_stacks.contains("nothing of the Relay chain"),
+		"{another_stacks}"
+	);
+	assert!(
+		no_facts.contains(&format!("{config} is not a file `stack chain-facts` writes")),
+		"{no_facts}"
 	);
 	let copy = stacks.join("previewnet.json");
 	let without_config = stack(&["verify", copy.to_str().unwrap(), "--chain-facts", facts]);

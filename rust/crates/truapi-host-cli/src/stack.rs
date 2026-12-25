@@ -268,7 +268,10 @@ fn verify_config(path: &Path, chain_facts: Option<&Path>) -> Result<()> {
 	if let Some(facts_path) = chain_facts {
 		let file =
 			fs::read(facts_path).with_context(|| format!("read {}", facts_path.display()))?;
-		build_config::check_chain_facts(&config, &copy, &file)
+		let facts = BundledChainFacts::parse(&file).with_context(|| {
+			format!("{} is not a file `stack chain-facts` writes", facts_path.display())
+		})?;
+		build_config::check_chain_facts(&config, &copy, &facts)
 			.with_context(|| format!("check {}", facts_path.display()))?;
 	}
 	print_report(&copy_path.display().to_string(), config.pointer(), &copy)

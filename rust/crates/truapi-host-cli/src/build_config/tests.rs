@@ -108,9 +108,9 @@ fn test_stacks_chain_facts() {
 				path.display()
 			)
 		});
-		check_chain_facts(&config, &copy, &file).expect("a build can ship the file");
-		let bundled = BundledChainFacts::parse(&file);
-		let facts = bundled.expect("the facts file parses").facts_of(&services);
+		let bundled = BundledChainFacts::parse(&file).expect("the facts file parses");
+		check_chain_facts(&config, &copy, &bundled).expect("a build can ship the file");
+		let facts = bundled.facts_of(&services);
 
 		let undescribed: Vec<&str> = ["Relay", "AssetHub", "People", "Bulletin"]
 			.into_iter()
@@ -143,10 +143,10 @@ fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
 	without_asset.as_object_mut().expect("an object").remove("paymentAsset");
 	let previewnet: Value = serde_json::from_slice(PREVIEWNET_FACTS).expect("the facts are JSON");
 
-	let files = [own, previewnet, without_people, of_another_asset, without_asset, json!({})];
+	let files = [own, previewnet, without_people, of_another_asset, without_asset];
 	let checked = files.map(|file| {
-		check_chain_facts(&config, PASEO_NEXT_V2, file.to_string().as_bytes())
-			.map_err(|error| error.to_string())
+		let bundled = BundledChainFacts::parse(file.to_string().as_bytes()).expect("they parse");
+		check_chain_facts(&config, PASEO_NEXT_V2, &bundled).map_err(|error| error.to_string())
 	});
 
 	let silent_on = |subject: &str| {
@@ -163,7 +163,6 @@ fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
 			silent_on("the People chain of paseo-next-v2.json"),
 			silent_on_pusd(),
 			silent_on_pusd(),
-			Err("the chain facts are not a file `stack chain-facts` writes".to_owned()),
 		]
 	);
 }

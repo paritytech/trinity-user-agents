@@ -88,19 +88,21 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	Ok(())
 }
 
-/// Checks that a build can ship `file`, the bytes of a chain facts file, beside
-/// `copy`, the bytes of `config`'s descriptor copy.
+/// Checks that a build can ship `bundled` beside `copy`, the bytes of
+/// `config`'s descriptor copy.
 ///
-/// Fails when the core refuses the config and copy together, when the file does
-/// not parse, or when it says nothing of one of the copy's chains or of the
-/// asset the stack pays in, as with a file written for another stack. A new
-/// install would then lack a token or the payment asset until the core has read
-/// the chains, and never get that chain's address prefix.
-pub fn check_chain_facts(config: &BuildConfig, copy: &[u8], file: &[u8]) -> Result<()> {
+/// Fails when the core refuses the config and copy together, or when the facts
+/// say nothing of one of the copy's chains or of the asset the stack pays in,
+/// as another stack's facts do. A new install would then lack a token or the
+/// payment asset until the core has read the chains, and never get that chain's
+/// address prefix.
+pub fn check_chain_facts(
+	config: &BuildConfig,
+	copy: &[u8],
+	bundled: &BundledChainFacts,
+) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
 	let services = launch_services(config, copy)?;
-	let bundled = BundledChainFacts::parse(file)
-		.context("the chain facts are not a file `stack chain-facts` writes")?;
 	let facts = bundled.facts_of(&services);
 	if let Some(chain) = services.chains.iter().find(|chain| !facts.contains_key(&chain.role)) {
 		bail!(
