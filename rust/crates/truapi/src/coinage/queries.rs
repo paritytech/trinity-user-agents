@@ -1,5 +1,5 @@
-//! Helpers that the queries of the layer's tables share: rows, and columns that
-//! hold SCALE-encoded values.
+//! Helpers that the queries of the layer's tables share. They read rows, and
+//! columns that hold SCALE-encoded values.
 
 use parity_scale_codec::Decode;
 use rusqlite::{Connection, types::Type};
