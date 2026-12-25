@@ -3,8 +3,8 @@
 //! outputs it creates and where.
 //!
 //! Planning is deterministic (invariant 5): outputs are listed in a fixed
-//! order, and over-cap unload groups are cut at a fixed size. No plan names an
-//! unload token. It only says how many tokens it needs
+//! order, and a spend's entries are always divided into the same unloads. No
+//! plan names an unload token. It only says how many tokens it needs
 //! ([`Plan::tokens_needed`]), and each build of an unload picks its own.
 
 mod spend;
@@ -14,7 +14,7 @@ use parity_scale_codec::{Decode, Encode};
 
 use self::spend::plan_spend;
 use super::{
-	Asset, ChainParams, CoinSecret, Exponent, PurseId, Snapshot, denominations::denominations,
+	Asset, ChainParams, Exponent, PeerCoin, PurseId, Snapshot, denominations::denominations,
 	ledger::AssetKind, record_params::Call, selection::Selection,
 };
 use crate::installation::InstallationId;
@@ -42,8 +42,8 @@ pub enum PlanInput {
 	},
 	/// Claim peer coins, each named by the account its secret controls.
 	Import {
-		/// The coins' secrets.
-		coins: Vec<CoinSecret>,
+		/// The coins.
+		coins: Vec<PeerCoin>,
 		/// The purse that receives them.
 		into: PurseId,
 	},
@@ -90,7 +90,7 @@ pub struct Output {
 
 /// One planned transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Planned {
+pub struct PlannedTransaction {
 	/// Its call.
 	pub call: Call,
 	/// What it consumes.
@@ -99,7 +99,7 @@ pub struct Planned {
 	pub outputs: Vec<Output>,
 }
 
-impl Planned {
+impl PlannedTransaction {
 	/// A transfer of `coin` into a fresh account of `into`.
 	fn transfer(coin: Asset, exponent: Exponent, into: PurseId) -> Self {
 		let output = Output { kind: AssetKind::Coin, purse: into, exponent, delivered: true };
@@ -123,7 +123,7 @@ impl Planned {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
 	/// The transactions, in order.
-	pub transactions: Vec<Planned>,
+	pub transactions: Vec<PlannedTransaction>,
 	/// The coins an export hands out unchanged.
 	pub handed_out: Vec<Asset>,
 }
@@ -146,10 +146,10 @@ pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 	let transactions = match input {
 		PlanInput::Spend { selection, to } => return plan_spend(selection, *to, view, params),
 		PlanInput::Import { coins, into } => plan_import(coins, *into, view),
-		PlanInput::Reclaim { coins, into } => plan_moves(coins, *into, view, Planned::transfer),
-		PlanInput::Recycle { coins, into } => plan_moves(coins, *into, view, Planned::recycle),
+		PlanInput::Reclaim { coins, into } => plan_moves(coins, *into, view, PlannedTransaction::transfer),
+		PlanInput::Recycle { coins, into } => plan_moves(coins, *into, view, PlannedTransaction::recycle),
 		PlanInput::Load { from, amount, into } => plan_load(*from, *amount, *into, params),
-		PlanInput::RegisterInstallation(installation) => vec![Planned {
+		PlanInput::RegisterInstallation(installation) => vec![PlannedTransaction {
 			call: Call::AppendRegistryRecord(*installation),
 			inputs: Vec::new(),
 			outputs: Vec::new(),
@@ -158,16 +158,22 @@ pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 	Plan { transactions, handed_out: Vec::new() }
 }
 
+/// The largest top-up, in cents: a million dollars.
+///
+/// A load creates a fixed number of entries of the largest denomination, so the
+/// number of transactions grows with the amount. A product chooses the amount,
+/// and an unlimited one would exhaust the memory of the device.
+pub const LARGEST_LOAD: u64 = 100_000_000;
+
 /// One transfer per peer coin. A coin that no block has shown yet counts as the
 /// smallest denomination until F1 sees it (B1).
-fn plan_import(coins: &[CoinSecret], into: PurseId, view: &Snapshot) -> Vec<Planned> {
+fn plan_import(coins: &[PeerCoin], into: PurseId, view: &Snapshot) -> Vec<PlannedTransaction> {
 	coins
 		.iter()
-		.filter_map(|secret| {
-			let coin = Asset::PeerCoin(coin_account(secret)?);
+		.map(|coin| {
+			let coin = Asset::PeerCoin(coin.account());
 			let observed = view.coin_on_chain(&coin).map(|coin| coin.exponent);
-			let exponent = observed.or(Exponent::new(0))?;
-			Some(Planned::transfer(coin, exponent, into))
+			PlannedTransaction::transfer(coin, observed.unwrap_or(Exponent::SMALLEST), into)
 		})
 		.collect()
 }
@@ -177,8 +183,8 @@ fn plan_moves(
 	coins: &[Asset],
 	into: PurseId,
 	view: &Snapshot,
-	build: fn(Asset, Exponent, PurseId) -> Planned,
-) -> Vec<Planned> {
+	build: fn(Asset, Exponent, PurseId) -> PlannedTransaction,
+) -> Vec<PlannedTransaction> {
 	coins
 		.iter()
 		.filter_map(|coin| view.asset(coin))
@@ -188,7 +194,7 @@ fn plan_moves(
 
 /// The loads that turn `amount` cents of `from` into entries, cut at the cap of
 /// one load.
-fn plan_load(from: [u8; 32], amount: u64, into: PurseId, params: &ChainParams) -> Vec<Planned> {
+fn plan_load(from: [u8; 32], amount: u64, into: PurseId, params: &ChainParams) -> Vec<PlannedTransaction> {
 	let entry = |exponent: &Exponent| Output {
 		kind: AssetKind::Entry,
 		purse: into,
@@ -198,18 +204,12 @@ fn plan_load(from: [u8; 32], amount: u64, into: PurseId, params: &ChainParams) -
 	let cap = params.max_load_entries().max(1) as usize;
 	denominations(amount, params)
 		.chunks(cap)
-		.map(|chunk| Planned {
+		.map(|chunk| PlannedTransaction {
 			call: Call::Load(from),
 			inputs: Vec::new(),
 			outputs: chunk.iter().map(entry).collect(),
 		})
 		.collect()
-}
-
-/// The account a coin secret controls; none for a secret that is not a
-/// canonical sr25519 key, which G1 refuses before planning.
-pub fn coin_account(secret: &CoinSecret) -> Option<[u8; 32]> {
-	schnorrkel::SecretKey::from_bytes(secret.as_bytes()).ok().map(|key| key.to_public().to_bytes())
 }
 
 #[cfg(test)]

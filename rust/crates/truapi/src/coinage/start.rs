@@ -8,25 +8,27 @@
 
 mod prepare;
 mod refusal;
+mod spend_selection;
 
 pub use refusal::StartError;
 
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Transaction;
+use zeroize::Zeroizing;
 
 use self::{
-	prepare::{Prepared, prepare, select_request},
+	prepare::{PreparedStart, prepare},
 	refusal::Refusal,
+	spend_selection::{SpendSelection, select_for_spend},
 };
 use super::{
-	Asset, ChainParams, CoinSecret, Exponent, HeldBackSpend, Initiator, PurseId, Snapshot,
-	namespace::coin_key,
-	operation::{self, Begun, OpKey, OpKind, Retry},
+	Asset, ChainParams, CoinSecret, Exponent, Initiator, PurseId, Snapshot,
+	ledger::AssetRecord,
+	namespace::{InvalidEntropy, coin_key},
+	operation::{self, Begun, OpKey, OpKind, OperationError, Retry},
 	planning::{Destination, PlanInput},
-	policy::effective,
 	registration::{coinage_domain, registry_domain},
-	selection::{SelectError, SelectRequest, select},
 };
 use crate::durable::{DomainId, DurableRequest, DurableTxEngine, DurableTxId};
 
@@ -34,21 +36,25 @@ use crate::durable::{DomainId, DurableRequest, DurableTxEngine, DurableTxId};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
 	/// B3 chooses the inputs.
-	Select {
-		/// The purse, already resolved.
-		from: PurseId,
-		/// How many cents.
-		amount: u64,
-		/// Where they go.
-		to: Destination,
-		/// Who asked, for held-back spending; none for a rebalance.
-		initiator: Option<Initiator>,
-		/// The user confirmed spending held-back value.
-		confirmed: bool,
-	},
+	Select(SpendRequest),
 	/// The caller chose: a sweep, an offload phase, a claim, a load, the
 	/// registry.
 	Given(PlanInput),
+}
+
+/// A spend of an amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpendRequest {
+	/// The purse, already resolved.
+	pub from: PurseId,
+	/// How many cents.
+	pub amount: u64,
+	/// Where they go.
+	pub to: Destination,
+	/// Who asked, for held-back spending; none for a rebalance.
+	pub initiator: Option<Initiator>,
+	/// The user confirmed spending held-back value.
+	pub confirmed: bool,
 }
 
 /// A coin an export hands to its payee.
@@ -73,7 +79,7 @@ pub struct Registered {
 }
 
 /// What starting an operation runs on.
-pub struct Launcher<'a> {
+pub struct StartContext<'a> {
 	/// The durability layer the records are registered with.
 	pub engine: &'a Arc<DurableTxEngine>,
 	/// The parameters of the last runtime check that passed.
@@ -84,7 +90,7 @@ pub struct Launcher<'a> {
 
 /// A new operation, recorded in B4 in the same store transaction that
 /// registers its records.
-pub struct Begin {
+pub struct NewOperation {
 	/// What it does.
 	pub kind: OpKind,
 	/// The SCALE encoding of the arguments it was started with.
@@ -93,7 +99,7 @@ pub struct Begin {
 
 /// What [`begin_and_start`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Launched {
+pub enum StartOutcome {
 	/// The key was new: the operation is recorded and its records registered.
 	New(Registered),
 	/// The key names an operation with the same kind and arguments; nothing
@@ -104,18 +110,17 @@ pub enum Launched {
 /// Starts `request` as a further step of the operation `key`, which is
 /// already recorded, whose records retry by `retry`.
 pub async fn start(
-	launcher: &Launcher<'_>,
+	context: &StartContext<'_>,
 	key: &OpKey,
 	retry: Retry,
 	request: Request,
 	now: u64,
 ) -> Result<Registered, StartError> {
-	let params = launcher.params.clone();
-	let step = Step { key: key.clone(), begin: None, retry, request, now, params };
-	match launch(launcher, step).await? {
-		Launched::New(registered) => Ok(registered),
-		// Only a start that begins the operation can find it existing.
-		Launched::Existing => Err(StartError::Nothing),
+	let params = context.params.clone();
+	let step = Step { key: key.clone(), new_operation: None, retry, request, now, params };
+	match register_step(context, step).await? {
+		StartOutcome::New(registered) => Ok(registered),
+		StartOutcome::Existing => unreachable!("only a start of a new operation looks for one"),
 	}
 }
 
@@ -123,23 +128,24 @@ pub async fn start(
 /// transaction, so a start that is refused records no operation; finds the
 /// operation instead when `key` already names it (B4 `begin`).
 pub async fn begin_and_start(
-	launcher: &Launcher<'_>,
+	context: &StartContext<'_>,
 	key: &OpKey,
-	begin: Begin,
+	operation: NewOperation,
 	retry: Retry,
 	request: Request,
 	now: u64,
-) -> Result<Launched, StartError> {
-	let params = launcher.params.clone();
-	let step = Step { key: key.clone(), begin: Some(begin), retry, request, now, params };
-	launch(launcher, step).await
+) -> Result<StartOutcome, StartError> {
+	let params = context.params.clone();
+	let new_operation = Some(operation);
+	let step = Step { key: key.clone(), new_operation, retry, request, now, params };
+	register_step(context, step).await
 }
 
 /// What one start does, on its own so that the plan callback can own it.
 struct Step {
 	key: OpKey,
 	/// Set when the start also records the operation.
-	begin: Option<Begin>,
+	new_operation: Option<NewOperation>,
 	retry: Retry,
 	request: Request,
 	now: u64,
@@ -148,51 +154,74 @@ struct Step {
 
 impl Step {
 	/// The plan callback: records a new operation, then prepares the step.
-	fn plan(&self, tx: &Transaction<'_>) -> Result<Prepared, Refusal> {
-		if let Some(begin) = &self.begin {
-			begin_operation(tx, &self.key, begin)?;
+	fn plan(&self, tx: &Transaction<'_>) -> Result<PreparedStart, Refusal> {
+		if let Some(operation) = &self.new_operation {
+			begin_operation(tx, &self.key, operation)?;
 		}
 		prepare(tx, &self.key, &self.request, self.now, &self.params)
 	}
 }
 
-async fn launch(launcher: &Launcher<'_>, step: Step) -> Result<Launched, StartError> {
+/// Registers the records of `step`. The keys of an export's coins are derived
+/// before the commit, so an export is never recorded without them.
+async fn register_step(
+	context: &StartContext<'_>,
+	step: Step,
+) -> Result<StartOutcome, StartError> {
 	let (domain, key) = (serving_domain(&step.request), step.key.clone());
-	let prepared: Arc<Mutex<Option<Prepared>>> = Arc::default();
-	let planned = prepared.clone();
-	let request = DurableRequest::deferred_in(domain.clone(), Some(key.group()), move |tx| {
-		let ready = step.plan(tx)?;
-		let submissions = ready.submissions(step.retry);
-		*planned.lock().expect("no holder of the plan panics") = Some(ready);
-		Ok(submissions)
-	});
-	let registered = launcher.engine.execute_with(request, move |tx, ids| {
-		let ready = prepared.lock().expect("no holder of the plan panics").take();
-		ready.ok_or(Refusal::Nothing)?.register(tx, &domain, &key, ids)
+	let entropy = Zeroizing::new(context.entropy.to_vec());
+	let prepared: Arc<Mutex<Option<PreparedStart>>> = Arc::default();
+	let request = deferred_request(step, domain.clone(), prepared.clone());
+	let registered = context.engine.execute_with(request, move |tx, ids| {
+		let prepared = prepared.lock().expect("no holder of the plan panics").take();
+		let prepared = prepared.expect("the plan callback runs before this one");
+		let exported = prepared.register(tx, &domain, &key, ids)?;
+		exported_coins(&entropy, &exported).map_err(Refusal::from)
 	});
 	match registered.await.map_err(Refusal::from) {
-		Ok((records, coins)) => {
-			let exported = exported_coins(launcher.entropy, &coins);
-			Ok(Launched::New(Registered { records, exported }))
-		},
-		Err(refusal) => refusal.into_launched(),
+		Ok((records, exported)) => Ok(StartOutcome::New(Registered { records, exported })),
+		Err(Refusal::Existing) => Ok(StartOutcome::Existing),
+		Err(Refusal::Failed(error)) => Err(error),
 	}
+}
+
+/// The request whose plan callback plans `step` and leaves the result in
+/// `prepared`.
+fn deferred_request(
+	step: Step,
+	domain: DomainId,
+	prepared: Arc<Mutex<Option<PreparedStart>>>,
+) -> DurableRequest<Refusal> {
+	let group = step.key.group();
+	DurableRequest::deferred_in(domain, Some(group), move |tx| {
+		let planned = step.plan(tx)?;
+		let submissions = planned.submissions(step.retry);
+		*prepared.lock().expect("no holder of the plan panics") = Some(planned);
+		Ok(submissions)
+	})
 }
 
 /// The domain that serves the transactions of `request`.
 fn serving_domain(request: &Request) -> DomainId {
 	match request {
 		Request::Given(PlanInput::RegisterInstallation(_)) => registry_domain(),
-		Request::Given(_) | Request::Select { .. } => coinage_domain(),
+		Request::Given(_) | Request::Select(_) => coinage_domain(),
 	}
 }
 
 /// Records the new operation `key`, or refuses when the key is known.
-fn begin_operation(tx: &Transaction<'_>, key: &OpKey, begin: &Begin) -> Result<(), Refusal> {
-	match operation::begin(tx, key, begin.kind, &begin.arguments)? {
+fn begin_operation(
+	tx: &Transaction<'_>,
+	key: &OpKey,
+	operation: &NewOperation,
+) -> Result<(), Refusal> {
+	match operation::begin(tx, key, operation.kind, &operation.arguments)? {
 		Ok(Begun::New) => Ok(()),
 		Ok(Begun::Existing) => Err(Refusal::Existing),
-		Err(_) => Err(Refusal::KeyReused),
+		Err(OperationError::KeyReused) => Err(StartError::KeyReused.into()),
+		Err(error @ (OperationError::NotCancellable | OperationError::UnknownOperation)) => {
+			unreachable!("beginning an operation cancels and reads none: {error}")
+		},
 	}
 }
 
@@ -205,32 +234,25 @@ pub fn needs_confirmation(
 	now: u64,
 	params: &ChainParams,
 ) -> bool {
-	let Request::Select { from, amount, initiator: Some(initiator), confirmed: false, .. } =
-		request
-	else {
-		return false;
-	};
-	let policy = effective(view.policy(), params);
-	if policy.held_back_for(*initiator) != HeldBackSpend::AfterConfirmation {
-		return false;
-	}
-	let ready_only = select_request(*from, *amount, Some(*initiator));
-	let with_held_back = SelectRequest { held_back: true, ..ready_only };
-	let ready_selection = select(view, ready_only, now, params);
-	matches!(ready_selection, Err(SelectError::InsufficientFunds { .. })) &&
-		select(view, with_held_back, now, params).is_ok()
+	let Request::Select(spend) = request else { return false };
+	let selection = select_for_spend(spend, view, now, params);
+	matches!(selection, Ok(SpendSelection::AwaitsConfirmation { .. }))
 }
 
-/// The secrets of an export's coins, derived from the seed.
-pub fn exported_coins(entropy: &[u8], coins: &[(Asset, Exponent)]) -> Vec<ExportedCoin> {
-	coins
-		.iter()
-		.filter_map(|(coin, exponent)| {
-			let Asset::Coin { purse, installation, index } = coin else { return None };
-			let (secret, account) = coin_key(entropy, *purse, *installation, *index).ok()?;
-			Some(ExportedCoin { account, secret, exponent: *exponent })
-		})
-		.collect()
+/// The coins of an export with their secrets, derived from the seed.
+pub fn exported_coins(
+	entropy: &[u8],
+	coins: &[AssetRecord],
+) -> Result<Vec<ExportedCoin>, InvalidEntropy> {
+	coins.iter().map(|coin| exported_coin(entropy, coin)).collect()
+}
+
+fn exported_coin(entropy: &[u8], coin: &AssetRecord) -> Result<ExportedCoin, InvalidEntropy> {
+	let Asset::Coin { purse, installation, index } = coin.asset else {
+		unreachable!("an export hands out coins of this layer, not {:?}", coin.asset)
+	};
+	let (secret, account) = coin_key(entropy, purse, installation, index)?;
+	Ok(ExportedCoin { account, secret, exponent: coin.exponent })
 }
 
 #[cfg(test)]

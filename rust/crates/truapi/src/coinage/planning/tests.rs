@@ -22,7 +22,7 @@ fn value_of(wallet: &TestWallet, assets: &[Asset]) -> u64 {
 	assets.iter().filter_map(|asset| view.asset(asset)).map(|record| record.exponent.value()).sum()
 }
 
-fn outputs_value(planned: &Planned) -> u64 {
+fn outputs_value(planned: &PlannedTransaction) -> u64 {
 	planned.outputs.iter().map(|output| output.exponent.value()).sum()
 }
 

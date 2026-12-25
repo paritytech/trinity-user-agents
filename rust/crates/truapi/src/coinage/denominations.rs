@@ -19,6 +19,9 @@ uniffi::custom_type!(Exponent, u8, {
 });
 
 impl Exponent {
+	/// The exponent of a coin worth one cent, the smallest one the layer uses.
+	pub const SMALLEST: Self = Self(0);
+
 	/// The exponent `raw`, or none if `2^raw` cents does not fit a `u64`.
 	pub const fn new(raw: u8) -> Option<Self> {
 		if raw < 64 { Some(Self(raw)) } else { None }

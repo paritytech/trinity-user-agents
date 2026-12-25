@@ -1,13 +1,15 @@
 //! Why an operation did not start.
 
-use super::Launched;
 use crate::{
-	coinage::{registration::RegisterError, selection::SelectError},
+	coinage::{
+		namespace::InvalidEntropy, registration::RegisterError, selection::SelectError,
+	},
 	durable::RegistrationError,
 	store::DbError,
 };
 
 /// Why nothing was started. Nothing was written.
+#[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
 pub enum StartError {
 	/// The purse does not cover the request (B3 invariant 4).
@@ -20,9 +22,18 @@ pub enum StartError {
 	/// unloads (D1 invariant 1).
 	#[display("no unload token is free")]
 	NoUnloadToken,
+	/// The amount of a top-up is too large to be split into transactions.
+	#[display("a top-up of {amount} cents is above the largest one of {largest} cents")]
+	AmountTooLarge {
+		/// The requested amount, in cents.
+		amount: u64,
+		/// The largest amount one top-up may have, in cents.
+		largest: u64,
+	},
 	/// C1 refused the rows: another registration took an input the caller
 	/// chose first, or an input is disclosed (C1).
 	#[display("the registration was refused: {_0}")]
+	#[from]
 	Refused(#[error(not(source))] RegisterError),
 	/// The request has nothing to do.
 	#[display("the request has nothing to do")]
@@ -33,74 +44,43 @@ pub enum StartError {
 	/// The key names an operation with a different kind or arguments (B4).
 	#[display("the key names an operation with different arguments")]
 	KeyReused,
+	/// The recovery phrase's entropy gives no key for an exported coin.
+	#[from]
+	InvalidEntropy(InvalidEntropy),
 	/// The store failed.
+	#[from]
 	Db(DbError),
 }
 
-/// Why the registration was refused inside its store transaction.
-#[derive(Debug, derive_more::From)]
-pub enum Refusal {
-	/// Selection failed.
-	Select(SelectError),
-	/// Too few tokens are free for the plan.
-	NoUnloadToken,
-	/// C1 refused the rows.
-	Register(RegisterError),
-	/// The plan is empty.
-	Nothing,
-	/// The key names an operation with the same kind and arguments.
-	Existing,
-	/// The key names an operation with a different kind or arguments.
-	KeyReused,
-	/// The durability layer does not serve the domain.
-	NotServed,
-	/// The store failed.
-	Db(DbError),
-}
-
-impl Refusal {
-	/// What the start answers: an operation that is known already is no error.
-	pub fn into_launched(self) -> Result<Launched, StartError> {
-		match self {
-			Self::Existing => Ok(Launched::Existing),
-			refusal => Err(refusal.into()),
+impl From<SelectError> for StartError {
+	fn from(error: SelectError) -> Self {
+		match error {
+			SelectError::InsufficientFunds { available } => Self::InsufficientFunds { available },
+			SelectError::NoUnloadToken => Self::NoUnloadToken,
 		}
 	}
 }
 
-impl From<rusqlite::Error> for Refusal {
-	fn from(error: rusqlite::Error) -> Self {
-		Self::Db(error.into())
-	}
+/// What ends a start inside its store transaction, which is then rolled back.
+#[derive(Debug, derive_more::From)]
+pub enum Refusal {
+	/// The key names an operation with the same kind and arguments, which is no
+	/// error for the caller.
+	Existing,
+	/// The start failed.
+	#[from(StartError, RegisterError, InvalidEntropy, DbError)]
+	Failed(StartError),
 }
 
 impl From<RegistrationError<Refusal>> for Refusal {
 	fn from(error: RegistrationError<Refusal>) -> Self {
 		match error {
 			RegistrationError::Hook(refusal) => refusal,
-			RegistrationError::Db(error) => Self::Db(error),
+			RegistrationError::Db(error) => error.into(),
 			RegistrationError::UnknownDomain(_) |
 			RegistrationError::UnknownDependency(_) |
 			RegistrationError::DependencyOnOtherChain { .. } |
-			RegistrationError::DependencyInUnservedDomain { .. } => Self::NotServed,
-		}
-	}
-}
-
-impl From<Refusal> for StartError {
-	fn from(refusal: Refusal) -> Self {
-		match refusal {
-			Refusal::Select(SelectError::InsufficientFunds { available }) => {
-				Self::InsufficientFunds { available }
-			},
-			Refusal::Select(SelectError::NoUnloadToken) | Refusal::NoUnloadToken => {
-				Self::NoUnloadToken
-			},
-			Refusal::Register(error) => Self::Refused(error),
-			Refusal::Nothing | Refusal::Existing => Self::Nothing,
-			Refusal::KeyReused => Self::KeyReused,
-			Refusal::NotServed => Self::NotServed,
-			Refusal::Db(error) => Self::Db(error),
+			RegistrationError::DependencyInUnservedDomain { .. } => StartError::NotServed.into(),
 		}
 	}
 }
