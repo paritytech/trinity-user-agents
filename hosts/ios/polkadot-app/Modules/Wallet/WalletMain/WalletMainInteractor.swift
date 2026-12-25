@@ -8,7 +8,7 @@ final class WalletMainInteractor {
     private let pocket: ProductPocketService?
     private let stack: Stack?
     private let hostProvider: ProductHostProviding
-    private let remoteConfig: RemoteConfigManaging
+    private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
     private var resolutionTask: Task<Void, Never>?
     private var pocketTask: Task<Void, Never>?
 
@@ -16,12 +16,12 @@ final class WalletMainInteractor {
         pocket: ProductPocketService?,
         stack: Stack?,
         hostProvider: ProductHostProviding,
-        remoteConfig: RemoteConfigManaging
+        coreRemoteConfig: CoreRemoteConfigStoreProtocol
     ) {
         self.pocket = pocket
         self.stack = stack
         self.hostProvider = hostProvider
-        self.remoteConfig = remoteConfig
+        self.coreRemoteConfig = coreRemoteConfig
     }
 
     deinit {
@@ -52,7 +52,7 @@ extension WalletMainInteractor: WalletMainInteractorInputProtocol {
 private extension WalletMainInteractor {
     /// The collectibles page is the stash product on the stack's network.
     func showCollectibles() {
-        guard remoteConfig.syncedCollectiblesEnabled() else { return }
+        guard coreRemoteConfig.isOn(.collectiblesEnabled) else { return }
 
         resolutionTask = Task { [weak presenter, stack, hostProvider] in
             guard
