@@ -159,8 +159,8 @@ pub trait CoinageChain: Send + Sync {
 		ring: u32,
 		aliases: &[[u8; 32]],
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError>;
-	/// Ring `ring` of `exponent` as its root commits to it: the members and
-	/// the revision a proof needs, from one block.
+	/// Ring `ring` of `exponent` as its root commits to it. It has the members
+	/// and the revision that a proof needs, both from one block.
 	///
 	/// Fails with [`MembersReadError::RingNotFound`] for a ring without a
 	/// root, and with [`MembersReadError::IncompleteRing`] when the chain lists

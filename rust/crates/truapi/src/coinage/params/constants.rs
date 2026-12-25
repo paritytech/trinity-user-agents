@@ -41,7 +41,7 @@ impl<'runtime> PalletConstants<'runtime> {
 		Ok(Duration::from_secs(seconds))
 	}
 
-	/// The exponent `x` of the ring size that the constant `name` holds: a ring
+	/// The exponent `x` of the ring size that the constant `name` holds. A ring
 	/// of that size has `2^x − 257` members.
 	pub fn ring_exponent(&self, name: &str) -> Result<u8, UnsupportedRuntime> {
 		let constant = self.constant(name)?;
