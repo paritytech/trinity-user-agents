@@ -309,7 +309,11 @@ fn an_entry_records_when_its_key_was_first_seen_included() {
 		let read = ReadOutcome::Entry(EntryRead::Included(in_ring(included)));
 		report(&db, block(at), now, Subject::Asset(entry), read).included_at
 	};
-	assert_eq!(included_at(1, 100, 4), None, "position 3 of page 1 is place 258, not yet included");
+	assert_eq!(
+		included_at(1, 100, 4),
+		None,
+		"position 3 of page 1 has index 258, not yet included"
+	);
 	assert_eq!(included_at(2, 200, 259), Some(200));
 	assert_eq!(included_at(3, 300, 300), Some(200), "the first inclusion instant stays");
 }
@@ -375,6 +379,40 @@ fn earlier_installations_count_toward_the_main_purse() {
 	let known: Vec<_> = snapshot.installations().iter().map(|(id, _)| *id).collect();
 	assert_eq!(known, [earlier]);
 	assert_eq!(snapshot.current_installation(), Some(INSTALLATION));
+}
+
+/// A claim reserves its outputs before a block shows what the peer's coins are
+/// worth. Only the output that turned out different may change.
+#[test]
+fn the_output_of_an_import_takes_the_denomination_the_chain_shows() {
+	let db = ledger();
+	let (corrected, other) = (allocate_coin(&db, 2), allocate_coin(&db, 2));
+
+	block_on(db.write(move |tx| set_import_output_exponent(tx, corrected, exponent(5)))).unwrap();
+
+	let stored = view(&db);
+	let exponent_of = |coin| stored.asset(&coin).map(|record| record.exponent);
+	assert_eq!(exponent_of(corrected), Some(exponent(5)));
+	assert_eq!(exponent_of(other), Some(exponent(2)));
+}
+
+/// A scan goes on after a restart where it stopped. The list of installations is
+/// read again on each start, so learning one twice must not lose its progress.
+#[test]
+fn each_installation_keeps_the_progress_of_its_own_scan() {
+	let db = ledger();
+	let (scanned, new) = (InstallationId([1; 32]), InstallationId([2; 32]));
+	let progress = ScanProgress { first_scan_done: true, resume: vec![7, 8] };
+	let recorded = progress.clone();
+	block_on(db.write(move |tx| {
+		add_installations(tx, &[scanned, new])?;
+		record_scan(tx, scanned, &recorded)?;
+		add_installations(tx, &[scanned, new])
+	}))
+	.unwrap();
+
+	let expected = [(scanned, progress), (new, ScanProgress::default())];
+	assert_eq!(view(&db).installations(), expected);
 }
 
 #[test]
