@@ -8,7 +8,7 @@ use subxt::utils::H256;
 use super::{ask_again, round::Round};
 use crate::{
 	Spawner,
-	chain::MortalExtrinsic,
+	chain::{ExtrinsicBuildError, MortalExtrinsic},
 	coinage::{
 		CoinSecret, Exponent,
 		assembly::{
@@ -110,10 +110,7 @@ struct Workshop {
 }
 
 /// The answer for each of `builds`. A transaction that could not be built keeps
-/// waiting.
-///
-/// Every transaction is born at the finalized block, so a reorganisation cannot
-/// drop the block that its validity window starts at.
+/// waiting, and is missing from the answers when nothing could be built.
 pub async fn run_builds(
 	builds: Vec<PlannedBuild>,
 	round: &Round,
@@ -121,27 +118,31 @@ pub async fn run_builds(
 	if builds.is_empty() {
 		return HashMap::new();
 	}
-	let (deps, birth) = (&round.deps, round.heads.finalized);
-	let (keys, params) = (round.keys.clone(), round.params().clone());
-	let assembler =
-		Assembler::with_birth_block(birth, &deps.extrinsics, deps.people_genesis, keys, params)
-			.await;
-	let assembler = match assembler {
-		Ok(assembler) => assembler,
+	let workshop = match Workshop::open(round).await {
+		Ok(workshop) => Arc::new(workshop),
 		Err(error) => {
 			tracing::warn!(%error, "the runtime for coinage transactions could not be read");
 			return HashMap::new();
 		},
 	};
-	let best = round.heads.best.hash;
-	let workshop = Arc::new(Workshop { assembler, people: deps.people.clone(), best });
-	let running = stream::iter(builds)
-		.map(|planned| workshop.clone().build_off_thread(planned, &deps.spawner))
+	let answers = stream::iter(builds)
+		.map(|planned| workshop.clone().build_off_thread(planned, &round.deps.spawner))
 		.buffer_unordered(MAX_PARALLEL_BUILDS);
-	running.collect().await
+	answers.collect().await
 }
 
 impl Workshop {
+	/// What the builds of `round` share. Every transaction is born at the finalized
+	/// block, so a reorganisation cannot drop the block that its validity window
+	/// starts at.
+	async fn open(round: &Round) -> Result<Self, ExtrinsicBuildError> {
+		let (deps, birth) = (&round.deps, round.heads.finalized);
+		let (keys, params) = (round.keys.clone(), round.params().clone());
+		let (service, genesis) = (&deps.extrinsics, deps.people_genesis);
+		let assembler = Assembler::with_birth_block(birth, service, genesis, keys, params).await?;
+		Ok(Self { assembler, people: deps.people.clone(), best: round.heads.best.hash })
+	}
+
 	/// The answer for `planned`, computed where it holds up no other task.
 	async fn build_off_thread(
 		self: Arc<Self>,
