@@ -35,4 +35,8 @@ final class StubProductHostProvider: ProductHostProviding, @unchecked Sendable {
         lastLabel = label
         return labelHost
     }
+
+    func shareURL(for _: ProductHost) -> URL? {
+        nil
+    }
 }

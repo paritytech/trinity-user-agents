@@ -9,8 +9,8 @@ use subxt::{ext::scale_encode::EncodeAsType, utils::H256};
 
 use super::StatementAllowanceError;
 use crate::chain::{
-	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService,
-	InheritedImplication, TransactionExtension,
+	AS_PGAS, AS_RESOURCES, ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicOrigin,
+	ExtrinsicService, InheritedImplication, TransactionExtension,
 };
 
 /// The core's extrinsic service and the chain an allowance extrinsic is built
@@ -87,7 +87,7 @@ impl TransactionExtension for AsResourcesExtension<'_> {
 	type Explicit = Option<AsResourcesInfo>;
 
 	fn name(&self) -> &str {
-		"AsResources"
+		AS_RESOURCES
 	}
 
 	fn implicit(&self) {}
@@ -157,7 +157,7 @@ impl TransactionExtension for AsPgasExtension<'_> {
 	type Explicit = Option<AsPgasInfo>;
 
 	fn name(&self) -> &str {
-		"AsPgas"
+		AS_PGAS
 	}
 
 	fn implicit(&self) {}
