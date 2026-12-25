@@ -184,10 +184,13 @@ pub fn product_share_host(stack: &Stack) -> Option<String> {
 /// `https://browse.dot.li/` for `browse.dot` and `https://dot.li/app.dim2`
 /// for `app.dim2.dot` on a `dot` stack. `None` for a localhost id, a product
 /// the stack does not serve, an id with a label no URL host takes, such as
-/// `xn--a.dot`, and a stack that names no gateway.
+/// `xn--a.dot`, an id whose link the gateway opens as another product, such as
+/// `app.dot.paseo`, and a stack that names no gateway.
 pub fn product_share_url(stack: &Stack, product_id: &ProductId) -> Option<String> {
 	let served = stack.served_id(product_id).ok().filter(|served| !served.is_localhost())?;
-	stack.web_gateway()?.url(served.as_str()).ok()
+	let url = stack.web_gateway()?.url(served.as_str()).ok()?;
+	let opened = ProductLink::parse_served(&url, stack)?.identifier;
+	(opened == served).then_some(url)
 }
 
 fn join_url(scheme: &str, host: &str, path: &str) -> String {

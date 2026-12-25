@@ -172,7 +172,8 @@ impl Stack {
 	/// `app.dim2.dot` as `https://dot.li/app.dim2`, since the gateway's
 	/// certificate covers one label. `None` for a localhost id, a product this
 	/// stack does not serve, an id with a label no URL host takes, such as
-	/// `xn--a.dot`, and a stack that names no gateway.
+	/// `xn--a.dot`, an id whose link the gateway opens as another product, such
+	/// as `app.dot.paseo`, and a stack that names no gateway.
 	pub fn product_share_url(&self, product_id: ProductId) -> Option<String> {
 		dotns::product_share_url(self, &product_id)
 	}

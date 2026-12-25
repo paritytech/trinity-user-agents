@@ -12,8 +12,8 @@ public protocol ProductHostProviding: Sendable {
     /// Builds the host for a bare label ("browse") under the stack's TLD.
     func host(label: String) -> ProductHost?
 
-    /// The link that shares `host` on the stack's web gateway. Nil for a development product and on a stack that
-    /// names no gateway.
+    /// The link that shares `host` on the stack's web gateway. Nil when `Stack.productShareUrl` gives none, such as
+    /// for a development product and on a stack that names no gateway.
     func shareURL(for host: ProductHost) -> URL?
 }
 

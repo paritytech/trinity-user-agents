@@ -122,16 +122,12 @@ fn a_share_url_is_on_the_stack_gateway() {
 		(&dot, "localhost:3000", None),
 		(&dot, "xn--a.dot", None),
 		(&paseo, "browse.dot", Some("https://browse.paseo.li/")),
+		(&paseo, "app.dot.paseo", None),
 		(&previewnet, "browse.testnet", Some("https://browse.testnet.li/?network=previewnet")),
 		(&stack("dot"), "browse.dot", None),
 	] {
-		let product = ProductId::for_test(product);
-		let url = product_share_url(stack, &product);
+		let url = product_share_url(stack, &ProductId::for_test(product));
 		assert_eq!(url.as_deref(), expected, "{product}");
-		if let Some(url) = url {
-			let opened = ProductLink::parse_served(&url, stack).map(|link| link.identifier);
-			assert_eq!(opened, stack.served_id(&product).ok(), "{url} opens what was shared");
-		}
 	}
 }
 
@@ -185,6 +181,7 @@ fn a_product_link_names_the_product_the_stack_serves() {
 	let fork = gateway_stack("fork", "https://fork.li/");
 	let devnet = gateway_stack("dot", "https://dev-dot.li/");
 	let previewnet = gateway_stack("testnet", "https://testnet.li/?network=previewnet");
+	let paseo = gateway_stack("paseo", "https://paseo.li/");
 	for (input, stack, served_as) in [
 		("https://game.fork.li/play?x=1", &fork, Some("game.fork")),
 		("https://game.dot.li/play?x=1", &fork, None),
@@ -192,6 +189,7 @@ fn a_product_link_names_the_product_the_stack_serves() {
 		("https://game.dot.li/play?x=1", &dot, Some("game.dot")),
 		("https://dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
 		("https://dot.li/browse.dot/play?x=1", &dot, Some("browse.dot")),
+		("https://paseo.li/browse.dot/play?x=1", &paseo, Some("browse.paseo")),
 		("http://dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
 		("dot.li/app.dim2/play?x=1", &dot, Some("app.dim2.dot")),
 		("https://dot.li/pay?x=1", &dot, None),

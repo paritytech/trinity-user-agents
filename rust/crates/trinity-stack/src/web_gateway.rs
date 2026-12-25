@@ -67,6 +67,9 @@ impl WebGateway {
 	/// refused rather than opened as a subname under `dot`, and so is `xn--a`, which no host
 	/// takes. A one-label name goes in front of the gateway's host,
 	/// the only level its wildcard certificate covers, and a longer one after its path.
+	///
+	/// Gateways open the link of a name under a second-level `dot`, such as `app.dot.testnet`, as
+	/// `app.testnet`, and [`Self::page`] reads it so too.
 	pub fn url(&self, name: &str) -> Result<String, Error> {
 		let bare = bare_name(name, &self.tld)?;
 		let mut url = self.url.clone();
@@ -85,10 +88,10 @@ impl WebGateway {
 	/// The name `link` opens and the page within it, when `link` is a URL [`Self::url`] gives.
 	///
 	/// Either form counts: one label in front of the gateway's host, or several in the first path
-	/// segment after the gateway's path. That segment may also end in the stack's TLD, as gateways
-	/// accept, so `https://dot.li/browse.dot` opens `browse.dot`. `None` for any other URL,
-	/// including the gateway's own pages, such as `https://dot.li/pay`, whose first segment is one
-	/// label.
+	/// segment after the gateway's path. Gateways read that segment in any case and drop a `.dot`
+	/// at its end whatever the stack's TLD is, and no other TLD, so `https://paseo.li/Browse.dot`
+	/// opens `browse.paseo`. `None` for any other URL, including one whose first segment is one
+	/// label, such as `https://dot.li/pay`, which hosts keep for themselves.
 	///
 	/// The link must carry every pair of the gateway's query, which picks the stack the gateway
 	/// serves, so a link for another stack on the same gateway is refused. An `http` link to an
@@ -106,11 +109,12 @@ impl WebGateway {
 		let after_gateway = link.path().strip_prefix(self.url.path())?;
 		let (bare, page) = if link.host_str()? == self.host() {
 			let (segment, page) = after_gateway.split_once('/').unwrap_or((after_gateway, ""));
-			let bare = without_tld(segment, &self.tld).unwrap_or(segment);
-			(segment.contains('.').then_some(bare)?, page)
+			let segment = segment.to_ascii_lowercase();
+			let bare = without_tld(&segment, "dot").unwrap_or(&segment);
+			(segment.contains('.').then(|| bare.to_owned())?, page)
 		} else {
 			let label = link.host_str()?.strip_suffix(self.host())?.strip_suffix('.')?;
-			(is_name_label(label).then_some(label)?, after_gateway)
+			(is_name_label(label).then(|| label.to_owned())?, after_gateway)
 		};
 		if !bare.split('.').all(is_name_label) {
 			return None;

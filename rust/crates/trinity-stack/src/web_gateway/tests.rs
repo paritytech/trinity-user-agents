@@ -15,10 +15,10 @@ fn page(name: &str, path: &str) -> Option<WebPage> {
 	Some(WebPage { name: name.to_owned(), path: path.to_owned() })
 }
 
-/// A shared link opens the product it was shared for: every URL a gateway gives reads back as
-/// its name, in both forms, with the gateway's path, port and query.
+/// A shared link opens the product it was shared for: the URL a gateway gives for a name reads
+/// back as that name, in both forms, with the gateway's path, port and query.
 #[test]
-fn a_gateway_reads_back_every_url_it_gives() {
+fn a_gateway_reads_back_the_urls_it_gives() {
 	let gateways = [
 		"https://testnet.li/",
 		"https://testnet.li/?network=previewnet",
@@ -41,8 +41,9 @@ fn a_gateway_reads_back_every_url_it_gives() {
 }
 
 /// The page a link names reaches the product, without the gateway's own query, which only picks
-/// the stack. A link opens what the gateway opens in a browser, so a path name written with the
-/// TLD and a link typed without a scheme, which comes back as `http`, open the same product.
+/// the stack. A link opens what the gateway opens in a browser, so a path name is read in any
+/// case and loses a final `.dot` but not the stack's own TLD, and a link typed without a scheme,
+/// which comes back as `http`, opens the same product.
 #[test]
 fn a_gateway_page_keeps_the_route_without_the_gateway_query() {
 	let gateway = gateway("https://testnet.li/?network=previewnet");
@@ -54,8 +55,9 @@ fn a_gateway_page_keeps_the_route_without_the_gateway_query() {
 		),
 		("https://my-app.testnet.li/x?q=1&network=previewnet", "my-app", "/x?q=1"),
 		("https://testnet.li/sub.my-app/?network=previewnet", "sub.my-app", "/"),
-		("https://testnet.li/my-app.testnet/x?network=previewnet", "my-app", "/x"),
-		("https://testnet.li/sub.my-app.testnet?network=previewnet", "sub.my-app", "/"),
+		("https://testnet.li/My-App.Dot/X?network=previewnet", "my-app", "/X"),
+		("https://testnet.li/sub.my-app.dot?network=previewnet", "sub.my-app", "/"),
+		("https://testnet.li/my-app.testnet?network=previewnet", "my-app.testnet", "/"),
 		("http://my-app.testnet.li/?network=previewnet", "my-app", "/"),
 		("http://testnet.li/sub.my-app?network=previewnet", "sub.my-app", "/"),
 	];
@@ -64,8 +66,8 @@ fn a_gateway_page_keeps_the_route_without_the_gateway_query() {
 	}
 }
 
-/// Only the two forms of this gateway name a product. The gateway's own pages, such as
-/// `/pay`, stay the host's, and a link for another stack on the same gateway is refused.
+/// Only the two forms of this gateway name a product. A path of one label, such as `/pay`,
+/// stays the host's, and a link for another stack on the same gateway is refused.
 #[test]
 fn a_gateway_refuses_links_it_does_not_give() {
 	let gateway = gateway("https://testnet.li/?network=previewnet");
@@ -78,7 +80,6 @@ fn a_gateway_refuses_links_it_does_not_give() {
 		"https://user@my-app.testnet.li/?network=previewnet",
 		"https://sub.my-app.testnet.li/?network=previewnet",
 		"https://my-app.dot.li/?network=previewnet",
-		"https://testnet.li/My-App.x?network=previewnet",
 		"https://testnet.li/a..b?network=previewnet",
 		"https://testnet.li/xn--a.b?network=previewnet",
 	];
