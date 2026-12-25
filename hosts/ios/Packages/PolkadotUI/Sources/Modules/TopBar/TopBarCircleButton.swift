@@ -3,7 +3,7 @@ import UIKit
 
 internal import SnapKit
 
-/// A glyph on a glass circle: Back, or a button of the item.
+/// A glyph on a glass circle: Back, Close, or a button of the item.
 final class TopBarCircleButton: TopBarButton {
     private let glyphView = UIImageView()
     private var action: (() -> Void)?
@@ -19,9 +19,11 @@ final class TopBarCircleButton: TopBarButton {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func bind(_ button: TopBarItem.Button) {
+    /// A new glyph fades in over `fadeDuration`, or shows at once when it is zero.
+    func bind(_ button: TopBarItem.Button, fadeDuration: TimeInterval = 0) {
         action = button.action
-        glyphView.image = button.image.withRenderingMode(.alwaysTemplate)
+        // The glyph view holds a template copy, so only the large content image compares with the new one.
+        showGlyph(button.image, fadeDuration: button.image == largeContentImage ? 0 : fadeDuration)
         accessibilityLabel = button.accessibilityLabel
         accessibilityId(button.accessibilityId)
         largeContentTitle = button.accessibilityLabel
@@ -30,6 +32,21 @@ final class TopBarCircleButton: TopBarButton {
 }
 
 private extension TopBarCircleButton {
+    func showGlyph(_ image: UIImage, fadeDuration: TimeInterval) {
+        let glyph = image.withRenderingMode(.alwaysTemplate)
+        guard fadeDuration > 0 else {
+            glyphView.image = glyph
+            return
+        }
+        UIView.transition(
+            with: glyphView,
+            duration: fadeDuration,
+            options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]
+        ) { [glyphView] in
+            glyphView.image = glyph
+        }
+    }
+
     func setupGlyph(size: CGFloat) {
         snp.makeConstraints { make in
             make.width.equalTo(Self.height)

@@ -50,6 +50,8 @@ final class SecretPhraseMnemonicViewController: UIViewController, ViewHolder {
     }
 
     private func configureController() {
+        title = String(localized: .backupCellSecretPhrase)
+
         rootView.titleLabel.text = String(localized: .secretRecoveryTitle)
         rootView.subtitleLabel.text = String(localized: .secretRecoverySubtitle)
 

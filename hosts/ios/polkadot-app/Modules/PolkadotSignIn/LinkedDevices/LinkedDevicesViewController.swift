@@ -7,12 +7,8 @@ final class LinkedDevicesViewController: UIViewController, ViewHolder {
 
     let presenter: LinkedDevicesPresenterProtocol
 
-    private lazy var addBarButtonItem = UIBarButtonItem(
-        image: .linkedDevicesAdd,
-        style: .plain,
-        target: self,
-        action: #selector(actionAddDevice)
-    )
+    var onTopBarItemChanged: (() -> Void)?
+    private var hasDevices = false
 
     init(presenter: LinkedDevicesPresenterProtocol) {
         self.presenter = presenter
@@ -30,7 +26,6 @@ final class LinkedDevicesViewController: UIViewController, ViewHolder {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        navigationItem.title = String(localized: .linkedDevicesTitle)
         setupHandlers()
         presenter.setup()
     }
@@ -39,24 +34,30 @@ final class LinkedDevicesViewController: UIViewController, ViewHolder {
 extension LinkedDevicesViewController: LinkedDevicesViewProtocol {
     func didReceive(viewModel: LinkedDevicesViewLayout.ViewModel) {
         rootView.bind(viewModel: viewModel)
-        setupNavigationItems(for: viewModel)
+        hasDevices = if case .devices = viewModel { true } else { false }
+        onTopBarItemChanged?()
+    }
+}
+
+// MARK: - TopBarItemProviding
+
+extension LinkedDevicesViewController: TopBarItemProviding {
+    var topBarItem: TopBarItem {
+        let addButton = TopBarItem.Button(
+            image: .linkedDevicesAdd,
+            accessibilityLabel: String(localized: .linkedDevicesEmptyTitle)
+        ) { [weak self] in
+            self?.presenter.scanQRCode()
+        }
+        return TopBarItem(
+            title: String(localized: .linkedDevicesTitle),
+            back: topBarBack,
+            buttons: hasDevices ? [addButton] : []
+        )
     }
 }
 
 private extension LinkedDevicesViewController {
-    func setupNavigationItems(for viewModel: LinkedDevicesViewLayout.ViewModel) {
-        switch viewModel {
-        case .empty:
-            navigationItem.rightBarButtonItem = nil
-        case .devices:
-            navigationItem.rightBarButtonItem = addBarButtonItem
-        }
-    }
-
-    @objc func actionAddDevice() {
-        presenter.scanQRCode()
-    }
-
     func setupHandlers() {
         rootView.bind(scanAction: { [weak self] in
             self?.presenter.scanQRCode()

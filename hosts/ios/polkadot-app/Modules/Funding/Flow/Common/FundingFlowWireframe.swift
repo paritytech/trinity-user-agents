@@ -2,6 +2,7 @@ import Foundation
 import SubstrateSdk
 import TrUAPIHost
 import UIKit
+import UIKitExt
 
 /// What a funding flow needs from the app around it.
 @MainActor
@@ -46,12 +47,12 @@ final class FundingFlowWireframe {
 
     /// The sheet with `root` at the bottom and `pushed` over it, the last
     /// one showing. Every way back goes through a screen's presenter, so the
-    /// edge swipe is off.
+    /// back swipes are off.
     func makeSheet(_ root: FundingFlowScreen, pushing pushed: [FundingFlowScreen] = []) -> UIViewController {
         let rootScreen = makeScreen(root)
         let sheet = AppNavigationController.pageSheet(root: rootScreen, background: .bgSurfaceContainer)
         sheet.setViewControllers([rootScreen] + pushed.map(makeScreen), animated: false)
-        sheet.interactivePopGestureRecognizer?.isEnabled = false
+        sheet.setSystemBackSwipesEnabled(false)
         sheet.onDismiss = { [weak self] in self?.didLeave() }
         navigation = sheet
         return sheet

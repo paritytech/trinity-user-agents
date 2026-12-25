@@ -327,7 +327,7 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
                 return
             }
             navigation.transitionObserver = self
-            navigation.topBarSafeAreaHeight = TopBarView.safeAreaHeight
+            navigation.bar = .containerTopBar
         }
 
         tabs = content.map(\.item)

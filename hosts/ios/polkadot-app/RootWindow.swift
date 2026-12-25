@@ -49,6 +49,7 @@ final class RootWindow: PresentationReportingWindow, ProductPresentationQueuePro
                 return
             }
             let navigationController = AppNavigationController(rootViewController: debugView.controller)
+            navigationController.bar = .system
             rootViewController?.present(navigationController, animated: true)
         }
     #endif

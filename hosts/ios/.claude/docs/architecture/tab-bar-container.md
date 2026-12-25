@@ -393,11 +393,11 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 
 **Layout.** The bar is 44 pt tall, with 40 pt controls and 10 pt side margins. The name pill is at the leading end, 8 pt after the Back button when there is one. The Status button is at the trailing end, as the bar's `accessoryView`, and the item's buttons sit before it, 8 pt apart. A long name ends in an ellipsis at least 8 pt before the first of them. The buttons keep their width.
 
-**Which screens have it.** `UIViewController.showsSystemNavigationBar` (`AppNavigationController.swift`) decides. It is false for a screen whose `NavigationBarHiding.hidesNavigationBar` is true, and such a screen has the Top bar. The navigation controller reads the same property to show or hide its own bar. A Mounted product always has the Top bar.
+**Which screens have it.** `AppNavigationController.bar` decides for every screen of a stack. The container sets it to `containerTopBar` on each tab's stack. The default, `stackTopBar`, gives the stack a Top bar of its own. `system` keeps the system navigation bar and is for debug stacks. A screen has no say in it. `UIViewController.showsSystemNavigationBar` is true only in a `system` stack. A Mounted product always has the Top bar.
 
 **Safe area.** Each screen with the Top bar carries the inset in its own `additionalSafeAreaInsets.top`: `TopBarView.safeAreaHeight`, 52 pt, the bar and an 8 pt gap. The container has no inset of its own. A push or a pop shows two screens at once, and each keeps the inset it had.
 
-- `AppNavigationController.topBarSafeAreaHeight` puts the inset on the screens of its stack that have the Top bar, before they load. `show(slots:selecting:)` sets it on each tab's stack. It is zero in every other stack, such as the Settings sheet.
+- `AppNavigationController.applyTopBarSafeArea(to:)` puts the inset on the screens of a stack as they are pushed or set, before they load. In a page sheet the inset is 62 pt, because the bar starts 10 pt lower. In a `system` stack it is zero.
 - `mountSPA(for:)` puts it on a product. The product reads it through `env(safe-area-inset-top)`.
 - `chromeController` always has it, so an open panel ends below the Top bar. On a screen without the Top bar the panel ends below the system navigation bar, which is about as tall, so the panel's room never changes during a transition.
 
@@ -410,7 +410,7 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 - A Pocket item shows Back and its title. Back pops the item with its own close animation, and does nothing while a transition runs. The title is text, as on a Tab.
 - The message requests list has the default item, so it shows Back and its title. `topBarBack` pops the screen, and does nothing while a transition runs or when the screen is not on top. It is nil for the first screen of a stack.
 - Send Payment shows Back, its title and the Scan button, which opens the scanner.
-- The amount screen shows Back and its title. While a payment is being sent it has no Back and both system back swipes are off. It turns them off again in `viewDidAppear`, because the stack turns them on when the user returns to the Tab. As the first screen of a presented stack it keeps the system navigation bar.
+- The amount screen shows Back and its title. While a payment is being sent it has no Back and both system back swipes are off. It turns them off again in `viewDidAppear`, because the stack turns them on when the user returns to the Tab. As the first screen of a presented stack it has Close in place of Back, and neither while a payment is being sent.
 - An open chat shows Back, the avatar and name, then Video and Call when the chat supports them. `ChatViewController` builds the item from the view models its presenter gives it. A tap on the name opens the contact menu. A chat without a menu shows plain text. During the push only Back shows. The name and buttons fade in after the push ends and the chat's data loads.
 
 **Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. While the bar is hidden or fades as a whole, the title changes at once. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. A name that appears where none was shown slides in from the left as it fades. With Reduce Motion they fade in place. Buttons fade in place. An avatar that loads under the same name replaces its letter without a fade of the pill. An item change during a push or a pop waits for the end of the transition, which binds the item again.
@@ -430,6 +430,16 @@ The left-edge swipe works on these screens although the system navigation bar is
 **Background.** `TopBarView` holds its controls in a `TopBarControlsView`, internal to `PolkadotUI`, and is clear, so content shows between the controls. The scroll edge effect, or a wash before iOS 26, tints the system status bar and the first 20 pt of the bar. The effect grows to cover everything in the view of its interaction, so it has a view of its own without the controls in it. iOS 26 draws the effect only around labels, images and controls, so there that view holds a blank label. Over a product page it samples the page's colour. The bar turns light or dark with that colour, and elsewhere it follows the theme. From iOS 26 the web view takes the colour as its background, which tints the edge effect. Before that the wash has the theme's colour. Over a page that is dark in a light theme, or light in a dark one, the wash takes the page's colour and the bar's controller sets the system status bar's style to match.
 
 **Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
+
+**Stacks outside the container.** A sheet or a full-screen flow covers the container, so its `AppNavigationController` owns a `StackTopBar` (`AppNavigationController+TopBar.swift`). It is the same `TopBarView` without the Status button.
+
+- A screen needs only its title. It supplies an item through `TopBarItemProviding` for buttons, a title that changes while it is open, or its own way out.
+- The first screen of a presented stack has Close where deeper screens have Back. Close is a `TopBarItem.Back` with the `close` style, and it dismisses the stack.
+- In a page sheet the bar starts 10 pt below the top of the sheet and has no tint behind it. In a full-screen stack it sits as on a Tab.
+- The stack makes its bar in `viewWillAppear`, because only then is it known how the stack is presented. Set `modalPresentationStyle` and `bar` before presenting it. The insets of screens pushed earlier are corrected at the same time, before the first layout.
+- A first screen with no title, buttons or Close has no bar and no inset. The start of onboarding is such a screen.
+- The content fades with a push or a pop, and crossfades under the finger during a back swipe. A cancelled swipe restores it.
+- A flow that turns off the back swipe calls `setSystemBackSwipesEnabled(false)`, which also covers the iOS 26 swipe on the content.
 
 **Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView`. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
 

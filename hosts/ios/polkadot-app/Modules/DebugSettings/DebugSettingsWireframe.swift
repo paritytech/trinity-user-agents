@@ -66,6 +66,7 @@ final class DebugSettingsWireframe: DebugSettingsWireframeProtocol {
             let navigationController = AppNavigationController(
                 rootViewController: playgroundView.controller
             )
+            navigationController.bar = .system
             navigationController.modalPresentationStyle = .fullScreen
 
             view?.controller.present(navigationController, animated: true)

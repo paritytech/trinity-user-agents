@@ -3,12 +3,19 @@ import UIKit
 
 /// What a screen puts in the Top bar.
 public struct TopBarItem {
-    /// The way back from the screen, which shows the Back button.
+    /// The way out of the screen, at the start of the bar.
     public struct Back {
+        public enum Style {
+            case back
+            case close
+        }
+
+        public let style: Style
         public let accessibilityLabel: String
         public let action: () -> Void
 
-        public init(accessibilityLabel: String, action: @escaping () -> Void) {
+        public init(style: Style = .back, accessibilityLabel: String, action: @escaping () -> Void) {
+            self.style = style
             self.accessibilityLabel = accessibilityLabel
             self.action = action
         }
