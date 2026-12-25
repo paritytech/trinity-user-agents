@@ -19,7 +19,8 @@ use crate::{
 	stack::{ChainFacts, HeldAsset},
 	store::CORE_DB_FILE,
 	test_support::{
-		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, local_node, test_chain, test_descriptor_chain,
+		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, local_node, test_chain, test_chains,
+		test_descriptor_chain,
 	},
 };
 
@@ -250,7 +251,7 @@ fn an_import_moves_on_from_nodes_that_are_down() {
 fn only_a_chain_the_app_needs_can_stop_an_import() {
 	let mut descriptor = paying_descriptor();
 	let tools = test_descriptor_chain("Web3Storage", [0x3b; 32], Some(3000));
-	descriptor["chains"].as_array_mut().expect("chains is an array").push(tools);
+	test_chains(&mut descriptor).push(tools);
 	let descriptor = ["Relay", "Web3Storage"]
 		.into_iter()
 		.fold(descriptor, |descriptor, role| with_nodes(descriptor, role, vec![refusing_url()]));
