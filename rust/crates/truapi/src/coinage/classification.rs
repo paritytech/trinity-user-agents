@@ -12,7 +12,7 @@ mod entries;
 mod recycling;
 mod usage;
 
-pub use recycling::recycle_due;
+pub use recycling::coins_due_for_recycling;
 
 use self::{
 	coins::{coin_class, coin_selectability, export_status},

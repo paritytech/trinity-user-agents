@@ -1,4 +1,3 @@
-
 use futures::executor::block_on;
 
 use super::*;
@@ -12,9 +11,8 @@ use crate::{
 		operation::OpKey,
 		registration::{Admission, RecordAssets},
 		testing::{
-			chain_params, facts_at_block_one, observe_allowance, register_rows,
-			register_with_status, set_status,
-			started_store, unbuilt_engine,
+			chain_params, observe_allowance, place_in_ring, reads_at_block_one, register_rows,
+			register_with_status, set_status, started_store, unbuilt_engine,
 		},
 	},
 	store::Db,
@@ -36,8 +34,8 @@ fn holding(db: &Db, purse: PurseId, kind: AssetKind, exponent: u8, read: ReadOut
 }
 
 fn observe_asset(db: &Db, asset: Asset, read: ReadOutcome) {
-	let facts = facts_at_block_one(vec![(Subject::Asset(asset), read)]);
-	block_on(db.write(move |tx| record_observations(tx, &facts, NOW - 100, 255))).unwrap();
+	let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
+	block_on(db.write(move |tx| record_observations(tx, &reads, NOW - 100, 255))).unwrap();
 }
 
 fn coin(exponent: u8, age: u32, locked_until: Option<u64>) -> ReadOutcome {
@@ -51,21 +49,6 @@ fn entry(ring: u32) -> ReadOutcome {
 
 fn unloaded_entry(ring: u32) -> ReadOutcome {
 	ReadOutcome::Entry(EntryRead::Unloaded(place_in_ring(ring)))
-}
-
-fn place_in_ring(ring: u32) -> EntryOnChain {
-	EntryOnChain {
-		ring,
-		revision: 1,
-		page: 0,
-		position: 0,
-		members: 10,
-		included: 10,
-		closed: false,
-		expires_at: None,
-		locked_until: None,
-		unloaded: None,
-	}
 }
 
 #[test]
@@ -83,7 +66,7 @@ fn every_holding_falls_in_exactly_one_bucket() {
 /// that then showed less would tell the user that money is gone, so the payment
 /// that needs a token is refused instead.
 #[test]
-fn a_ready_voucher_counts_as_spendable_without_a_free_token() {
+fn a_ready_entry_counts_as_spendable_without_a_free_token() {
 	let db = wallet();
 	block_on(db.write(|tx| observe_allowance(tx, 0))).unwrap();
 	holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
@@ -117,11 +100,11 @@ fn a_coin_another_device_spent_leaves_the_balance() {
 }
 
 #[test]
-fn a_voucher_unloaded_elsewhere_counts_nowhere() {
+fn an_entry_unloaded_elsewhere_counts_nowhere() {
 	let db = wallet();
-	let voucher = holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
+	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
 	assert_eq!(balance_of_main(&db).spendable, 16);
-	observe_asset(&db, voucher, unloaded_entry(0));
+	observe_asset(&db, unloaded, unloaded_entry(0));
 	assert_eq!(balance_of_main(&db), Balance::default());
 }
 

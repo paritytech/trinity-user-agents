@@ -88,6 +88,11 @@ pub struct AssetRecord {
 	pub exponent: Exponent,
 }
 
+/// What `records` are worth together, in cents.
+pub fn total_value<'a>(records: impl IntoIterator<Item = &'a AssetRecord>) -> u64 {
+	records.into_iter().map(|record| record.exponent.value()).sum()
+}
+
 /// Every coin and entry the layer knows, by asset.
 pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbError> {
 	let query = r#"

@@ -9,7 +9,7 @@ use crate::{
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			chain_params, facts_at_block_one, observe_allowance, register_records,
+			chain_params, reads_at_block_one, observe_allowance, register_records,
 			register_with_status, set_status,
 			started_store, unbuilt_engine,
 		},
@@ -69,7 +69,7 @@ fn a_token_the_chain_shows_consumed_is_applied() {
 	assert_eq!(token_state(token(2), &view(&db)), TokenState::Applied);
 }
 
-fn free_for_new_send(db: &Db) -> u32 {
+fn tokens_for_new_send(db: &Db) -> u32 {
 	free_for_new(NOW, &view(db), &chain_params())
 }
 
@@ -84,13 +84,13 @@ fn a_waiting_unload_holds_a_token() {
 		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, AssetKind::Entry, &outputs)))
 			.unwrap()[0];
 	let unload = RecordAssets { inputs: vec![voucher], ..RecordAssets::default() };
-	assert_eq!(free_for_new_send(&db), 20);
+	assert_eq!(tokens_for_new_send(&db), 20);
 
 	let record = register_with_status(&db, 1, unload, "PENDING_SUBMISSION", None);
-	assert_eq!(free_for_new_send(&db), 19);
+	assert_eq!(tokens_for_new_send(&db), 19);
 
 	set_status(&db, record, "FAILURE", Some("ABANDONED"));
-	assert_eq!(free_for_new_send(&db), 20);
+	assert_eq!(tokens_for_new_send(&db), 20);
 }
 
 /// Each collection has its own tokens. When the new collection's token of the
@@ -104,12 +104,12 @@ fn a_token_stays_used_after_the_upgrade_to_people() {
 	observe_token(&db, token(0), false);
 	assert_eq!(token_state(as_lite_person, &view(&db)), TokenState::Applied);
 	assert_eq!(token_state(token(0), &view(&db)), TokenState::NotApplied);
-	assert_eq!(free_for_new_send(&db), 20);
+	assert_eq!(tokens_for_new_send(&db), 20);
 }
 
 fn observe_token(db: &Db, token: TokenId, consumed: bool) {
-	let facts = facts_at_block_one(vec![(Subject::Token(token), ReadOutcome::Token { consumed })]);
-	block_on(db.write(move |tx| record_observations(tx, &facts, NOW, 255))).unwrap();
+	let reads = reads_at_block_one(vec![(Subject::Token(token), ReadOutcome::Token { consumed })]);
+	block_on(db.write(move |tx| record_observations(tx, &reads, NOW, 255))).unwrap();
 }
 
 #[test]
@@ -147,6 +147,6 @@ fn an_allowance_not_yet_read_gives_no_token_and_is_not_running_low() {
 	let db = started_store(PrivacyPolicy::fastest());
 	let unknown = supply(NOW, &view(&db), &chain_params());
 	assert_eq!(unknown.allowance, None);
-	assert_eq!(free_for_new_send(&db), 0);
+	assert_eq!(tokens_for_new_send(&db), 0);
 	assert!(!is_running_low(&unknown));
 }

@@ -2,8 +2,9 @@
 //! of it once it was handed out.
 
 use super::{
-	Arriving, CoinClass, ExportStatus, HeldBack, Selectability, is_never_observed, recycle_due,
-	usage::{Presence, Usage, has_failed, has_finally_succeeded, presence, usage},
+	Arriving, CoinClass, ExportStatus, HeldBack, Selectability, coins_due_for_recycling,
+	is_never_observed,
+	usage::{Presence, Usage, presence, usage},
 };
 use crate::{
 	coinage::{
@@ -44,9 +45,10 @@ pub fn coin_selectability(
 	if let Some(arriving) = arriving_coin(asset, view, now, params) {
 		return Selectability::Arriving(arriving);
 	}
-	let is_recycle_due =
-		asset.purse().is_some_and(|purse| recycle_due(view, purse, now, params).contains(asset));
-	if is_recycle_due { Selectability::HeldBack(HeldBack::RecycleDue) } else { Selectability::Now }
+	let is_due_for_recycling = view
+		.holding_purse(asset)
+		.is_some_and(|purse| coins_due_for_recycling(view, purse, now, params).contains(asset));
+	if is_due_for_recycling { Selectability::HeldBack(HeldBack::RecycleDue) } else { Selectability::Now }
 }
 
 /// Why a coin that nothing consumes is unavailable whatever the policy says, if
@@ -71,10 +73,10 @@ fn arriving_coin(
 pub fn export_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	let registrations = view.registrations();
 	let creator = registrations.creator(coin);
-	if creator.is_some_and(has_failed) {
+	if creator.is_some_and(RecordFacts::has_failed) {
 		return ExportStatus::NeverMinted;
 	}
-	if creator.is_some_and(|facts| !has_finally_succeeded(facts)) {
+	if creator.is_some_and(|facts| !facts.has_finally_succeeded()) {
 		return ExportStatus::NotYetMinted;
 	}
 	if let Some(status) =

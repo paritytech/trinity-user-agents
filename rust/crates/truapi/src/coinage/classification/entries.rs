@@ -7,7 +7,7 @@ use super::{
 };
 use crate::coinage::{
 	Asset, ChainParams, Snapshot,
-	ledger::{EntryOnChain, Subject},
+	ledger::{EntryOnChain, Observation, Subject},
 	policy::{PrivacyPolicy, RingOccupancy},
 };
 
@@ -46,24 +46,34 @@ pub fn entry_state(
 	params: &ChainParams,
 ) -> EntryState {
 	let observation = view.observation(&Subject::Asset(*entry));
-	let included_at = observation.and_then(|observation| observation.included_at);
-	let place = view.entry_in_ring(entry).map(|on_chain| RingPlace {
-		on_chain,
-		readiness: readiness(on_chain, included_at, view.policy(), now, params),
-	});
+	let place = observation.and_then(|observation| find_ring_place(observation, view, now, params));
 	let ring = match &place {
 		Some(place) => ring_axis(place, now),
 		None if presence(entry, view) == Presence::Gone => RingAxis::Expired,
 		None => RingAxis::Missing,
 	};
 	let local = entry_local(entry, view);
-	let selectability = match &place {
-		_ if ring == RingAxis::Expired || !is_free(&local) => Selectability::Never,
-		_ if is_never_observed(observation) => Selectability::Arriving(Arriving::NeverObserved),
-		Some(place) => selectability_in_ring(place, now, params),
-		None => Selectability::Arriving(Arriving::Minting),
+	let selectability = if ring == RingAxis::Expired || !is_free(&local) {
+		Selectability::Never
+	} else if is_never_observed(observation) {
+		Selectability::Arriving(Arriving::NeverObserved)
+	} else {
+		free_entry_selectability(place.as_ref(), now, params)
 	};
 	EntryState { ring, local, selectability }
+}
+
+/// The place in a ring that `observation` shows for an entry; none when its key
+/// is in no ring.
+fn find_ring_place<'a>(
+	observation: &'a Observation,
+	view: &Snapshot,
+	now: u64,
+	params: &ChainParams,
+) -> Option<RingPlace<'a>> {
+	let on_chain = observation.entry_in_ring()?;
+	let readiness = readiness(on_chain, observation.included_at, view.policy(), now, params);
+	Some(RingPlace { on_chain, readiness })
 }
 
 /// The ring axis of an entry whose key is in a ring.
@@ -96,9 +106,15 @@ fn is_free(local: &EntryLocal) -> bool {
 	matches!(local, EntryLocal::Minting | EntryLocal::Available)
 }
 
-/// The selectability of a free entry in a ring that has not expired: the first
-/// condition that fails, the arriving ones before the held-back ones.
-fn selectability_in_ring(place: &RingPlace<'_>, now: u64, params: &ChainParams) -> Selectability {
+/// The selectability of a free entry whose ring has not expired: the first
+/// condition that fails, the arriving ones before the held-back ones. `place` is
+/// none while its key is in no ring.
+fn free_entry_selectability(
+	place: Option<&RingPlace<'_>>,
+	now: u64,
+	params: &ChainParams,
+) -> Selectability {
+	let Some(place) = place else { return Selectability::Arriving(Arriving::Minting) };
 	if let Some(arriving) = arriving_in_ring(place.on_chain, now, params) {
 		return Selectability::Arriving(arriving);
 	}

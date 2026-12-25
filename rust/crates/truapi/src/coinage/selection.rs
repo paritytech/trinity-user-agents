@@ -16,12 +16,12 @@ mod candidates;
 mod strategies;
 
 use self::{
-	candidates::{Candidate, find_candidates, total_value},
-	strategies::{Outcome, Pool},
+	candidates::{Candidate, candidates_value, find_candidates},
+	strategies::{Outcome, Pool, UnloadLimits},
 };
 use super::{
 	Asset, ChainParams, Exponent, Initiator, PurseId, Snapshot, denominations::denominations,
-	tokens::free_for_new,
+	tokens::count_tokens_for_new_operation, unload_groups::UnloadTarget,
 };
 
 /// How much to select.
@@ -29,7 +29,7 @@ use super::{
 pub enum Want {
 	/// This many cents.
 	Amount(u64),
-	/// Every asset the purse holds that is not `Never`: a drain.
+	/// Every asset of the purse that the request may take: a drain.
 	Everything,
 }
 
@@ -40,6 +40,16 @@ pub enum Forms {
 	Any,
 	/// Entries only: an offload's offboarding phase.
 	EntriesOnly,
+}
+
+impl Forms {
+	/// What the unloads of such a selection turn the entries into.
+	fn unload_target(self) -> UnloadTarget {
+		match self {
+			Self::Any => UnloadTarget::Coins,
+			Self::EntriesOnly => UnloadTarget::ExternalAsset,
+		}
+	}
 }
 
 /// What to select from.
@@ -107,14 +117,19 @@ pub fn select(
 	let Want::Amount(amount) = request.want else {
 		return Ok(drain(request.purse, &all, params));
 	};
-	let available = total_value(&all);
+	let available = candidates_value(&all);
 	let mut refusal = SelectError::InsufficientFunds { available };
 	if available < amount {
 		return Err(refusal);
 	}
-	let free_tokens = free_for_new(now, view, params) as usize;
+	let unload_limits = UnloadLimits {
+		free_tokens: count_tokens_for_new_operation(now, view, params) as usize,
+		target: request.forms.unload_target(),
+		view,
+		params,
+	};
 	for candidates in [candidates.usable_now, all] {
-		match Pool::new(candidates, free_tokens, params).cover(amount, request.initiator) {
+		match Pool::new(candidates, unload_limits).cover(amount, request.initiator) {
 			Outcome::Selected(choice) => return Ok(choice.into_selection(request.purse)),
 			Outcome::ShortOfTokens => refusal = SelectError::NoUnloadToken,
 			Outcome::Uncovered => {},
@@ -127,13 +142,13 @@ pub fn select(
 /// unloaded into the fewest coins of their value.
 fn drain(purse: PurseId, all: &[Candidate], params: &ChainParams) -> Selection {
 	let (entries, coins): (Vec<Candidate>, Vec<Candidate>) =
-		all.iter().copied().partition(|candidate| candidate.asset.is_entry());
-	let unloaded = denominations(total_value(&entries), params);
+		all.iter().copied().partition(|candidate| candidate.record.asset.is_entry());
+	let unloaded = denominations(candidates_value(&entries), params);
 	Selection {
 		purse,
-		inputs: all.iter().map(|candidate| candidate.asset).collect(),
+		inputs: all.iter().map(|candidate| candidate.record.asset).collect(),
 		splits: Vec::new(),
-		outputs: coins.iter().map(|coin| coin.exponent).chain(unloaded).collect(),
+		outputs: coins.iter().map(|coin| coin.record.exponent).chain(unloaded).collect(),
 	}
 }
 

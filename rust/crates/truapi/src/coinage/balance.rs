@@ -16,7 +16,7 @@ use super::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[derive(uniffi::Record)]
 pub struct Balance {
-	/// Selectable now, under the effective policy.
+	/// Selectable now, under the stored policy.
 	pub spendable: u64,
 	/// Unavailable on purpose, to gain privacy.
 	pub held_back: u64,

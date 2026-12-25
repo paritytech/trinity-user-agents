@@ -9,7 +9,7 @@ use subxt::{Metadata, utils::H256};
 use super::{
 	ChainConfig, ChainParams, CoinSecret, PeerCoin, PrivacyPolicy,
 	ledger::{
-		self, BlockReads, BlockRef, ReadOutcome, Subject, UnloadAllowance,
+		self, BlockReads, BlockRef, EntryOnChain, ReadOutcome, Subject, UnloadAllowance,
 		initialize_on_first_start,
 	},
 	operation::OpKey,
@@ -202,10 +202,27 @@ pub fn set_status(db: &Db, record: DurableTxId, status: &'static str, failure: O
 pub fn observe_allowance(tx: &rusqlite::Transaction<'_>, tokens: u32) -> Result<(), DbError> {
 	let allowance = UnloadAllowance { collection: PersonhoodCollection::People, tokens };
 	let read = (Subject::UnloadAllowance, ReadOutcome::UnloadAllowance(allowance));
-	ledger::record_observations(tx, &facts_at_block_one(vec![read]), 0, 255)
+	ledger::record_observations(tx, &reads_at_block_one(vec![read]), 0, 255)
+}
+
+/// The place of an entry in `ring`, whose root includes its key.
+pub fn place_in_ring(ring: u32) -> EntryOnChain {
+	EntryOnChain {
+		ring,
+		revision: 1,
+		page: 0,
+		position: 0,
+		members: 10,
+		included: 10,
+		closed: false,
+		expires_at: None,
+		locked_until: None,
+		unloaded: None,
+	}
 }
 
 /// `reads` as made at the best block 1 while the genesis block is finalized.
-pub fn facts_at_block_one(reads: Vec<(Subject, ReadOutcome)>) -> BlockReads {
-	BlockReads { at: BlockRef { number: 1, hash: [1; 32] }, finalized: 0, reads }
+pub fn reads_at_block_one(reads: Vec<(Subject, ReadOutcome)>) -> BlockReads {
+	let at = BlockRef { number: 1, hash: [1; 32] };
+	BlockReads { at, finalized: 0, run: stack_run(), reads }
 }

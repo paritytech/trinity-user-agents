@@ -18,7 +18,9 @@ mod snapshot;
 mod stored_policy;
 
 pub use allocation::allocate;
-pub use assets::{Asset, AssetKind, AssetRecord, record_found_assets, set_import_output_exponent};
+pub use assets::{
+	Asset, AssetKind, AssetRecord, record_found_assets, set_import_output_exponent, total_value,
+};
 pub use disclosure_marks::{
 	Mark, commit_marks, delete_uncommitted_marks, mark_disclosed, read_mark, record_final_claims,
 	uncommitted_assets,
@@ -27,7 +29,7 @@ pub use first_start::{UndecodableBackup, has_started, initialize_on_first_start}
 pub use installations::{ScanProgress, add_installations, record_scan};
 pub use observations::{
 	BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, FirstSeen, Observation,
-	Observed, ReadOutcome, Subject, TokenId, UnloadAllowance, record_observations,
+	Observed, ReadOutcome, RingRevision, Subject, TokenId, UnloadAllowance, record_observations,
 };
 pub use peer_secrets::{delete_peer_secrets, read_peer_secret, store_peer_secrets};
 pub use purses::{
