@@ -162,6 +162,8 @@ the config:
 - On Android, `KnownChains.kt` picks the chains for each Gradle build type, and the config has to name the stack those
   chains belong to. Nothing checks this. [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904) has a
   task to take Android's chains by role from the core, and `KnownChains.kt` then no longer has to match.
+  `RealDigitalDollarChainAssetProvider.kt` looks the payment asset up in Firebase's chain list, which has it under 65
+  for Previewnet. Once Android takes the asset from the core, that id has to be the config's 1.
 
 PCF keeps its own `production.build.json` outside this repository, with `polkadot.json` next to it, and passes its path
 through the same setting. It refreshes `polkadot.json` in its own pipeline with `truapi-host stack bundle`. Whether that
