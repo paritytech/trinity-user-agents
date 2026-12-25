@@ -13,8 +13,8 @@ decides where that stack keeps it:
 - The bundled stack has no storage name and uses the plain paths and keys. Never change them, installed apps have their
   data there.
 - Any other stack's files go under `Stacks/<name>/` in the same container, and its keys start with `<name>.`.
-- The name is the core's `BundledStack.storageName()`. Never tell stacks apart by chain id or genesis hash, a fork has
-  the same ones as its source.
+- The name is the core's `BundledStack.storageName()`. Never tell stacks apart by their chains, a fork has the same
+  genesis hashes as its source.
 
 | New store | How it stays on its stack |
 |---|---|
