@@ -175,7 +175,7 @@ private extension StackChainsSourceTests {
         )
     }
 
-    /// `chain` as the registry takes it, when nothing is known of it and it has no parent and no HOP nodes.
+    /// The parachain `chain` as the registry takes it, when nothing is known of it and it has no HOP nodes.
     static func remoteChain(
         _ chain: HostChain,
         options: [String]? = nil,
@@ -183,7 +183,7 @@ private extension StackChainsSourceTests {
     ) -> RemoteChainModel {
         RemoteChainModel(
             chainId: chain.role,
-            parentId: nil,
+            parentId: "Relay",
             name: chain.role,
             assets: [],
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },

@@ -58,10 +58,10 @@ private extension StackServices {
         describedBy facts: ChainFacts?,
         installed: ChainModel?
     ) -> RemoteChainModel {
-        let relayId = chains.map(\.role).first { $0 == AppConfig.Chains.relayChain }
-        return RemoteChainModel(
+        RemoteChainModel(
             chainId: chain.role,
-            parentId: chain.role == relayId ? nil : relayId,
+            // The app takes a chain without a parent for a relay chain.
+            parentId: chain.role == AppConfig.Chains.relayChain ? nil : AppConfig.Chains.relayChain,
             name: chain.role,
             assets: [facts?.remoteNativeToken, facts?.remotePaymentAsset ?? installed?.remotePaymentAsset]
                 .compactMap { $0 },
