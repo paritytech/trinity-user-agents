@@ -44,15 +44,6 @@ public protocol HostStorageBackend: AnyObject, Sendable {
     func keys(prefix: String) throws -> [String]
 }
 
-/// Core-owned host-private storage backend. Keys are SCALE-encoded
-/// `truapi::platform::CoreStorageKey` values, so embedders can persist them
-/// opaquely or decode them to choose a secure backing store per slot.
-public protocol HostCoreStorageBackend: AnyObject, Sendable {
-    func read(key: Data) throws -> Data?
-    func write(key: Data, value: Data) throws
-    func clear(key: Data) throws
-}
-
 /// Host-side callback bundle that the Rust core invokes for capabilities the
 /// native shell owns. The permission split mirrors the Rust `Permissions`
 /// trait:
@@ -62,7 +53,7 @@ public protocol HostCoreStorageBackend: AnyObject, Sendable {
 ///   * ``remotePermission(product:request:)`` handles per-product capability
 ///     bundles.
 ///
-/// The Rust core invokes callbacks on its shared background bridge executor.
+/// Callbacks can run on the shared background bridge executor.
 /// Async callbacks must suspend while waiting for a decision; blocking their
 /// thread stalls other TrUAPI traffic. Synchronous callbacks must return promptly.
 /// Run UI work on the main actor, for example with `await MainActor.run { ... }`.
@@ -240,9 +231,9 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Scoped key-value storage for the Rust core.
     var storage: HostStorageBackend { get }
 
-    /// Core-owned host-private storage for auth session, pairing identity,
-    /// and persisted permission decisions.
-    var coreStorage: HostCoreStorageBackend { get }
+    /// Host-wide storage for sessions, pairing and permissions. Return an
+    /// existing backend without I/O. The caller may be on the main thread.
+    var coreStorage: HostCoreStorage { get }
 
 }
 
@@ -1093,22 +1084,8 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.authStateChanged(state: state)
     }
 
-    func coreStorageRead(key: Data) throws -> Data? {
-        try withHostRejection {
-            try bridge.coreStorage.read(key: key)
-        }
-    }
-
-    func coreStorageWrite(key: Data, value: Data) throws {
-        try withHostRejection {
-            try bridge.coreStorage.write(key: key, value: value)
-        }
-    }
-
-    func coreStorageClear(key: Data) throws {
-        try withHostRejection {
-            try bridge.coreStorage.clear(key: key)
-        }
+    func coreStorage() -> HostCoreStorage {
+        bridge.coreStorage
     }
 
     func chainConnect(genesisHash: Data) throws -> UInt32? {
@@ -1228,6 +1205,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
 /// Process-owned Rust host runtime. Product executables open independent
 /// connections from this object and share its authentication and core services.
+/// It shares the host's in-memory Remote Config store and opens its database at runtime startup.
 public final class TrUAPIHostRuntime: @unchecked Sendable {
     private let inner: NativeTrUApiHostRuntime
     private let callbackRetainer: HostCallbacks
@@ -1243,23 +1221,29 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public convenience init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
+        remoteConfig: CoreRemoteConfigStore,
         workerEngine: WorkerEngine
     ) throws {
         try self.init(
-            bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default, workerEngine: workerEngine
+            bridge: bridge,
+            runtimeConfig: runtimeConfig,
+            remoteConfig: remoteConfig,
+            notificationCenter: .default,
+            workerEngine: workerEngine
         )
     }
 
     init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
+        remoteConfig: CoreRemoteConfigStore,
         notificationCenter: NotificationCenter,
         workerEngine: WorkerEngine
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
         let inner = try NativeTrUApiHostRuntime.withRuntimeConfig(
-            callbacks: adapter, runtimeConfig: runtimeConfig, workerEngine: workerEngine
+            callbacks: adapter, runtimeConfig: runtimeConfig, remoteConfig: remoteConfig, workerEngine: workerEngine
         )
         self.inner = inner
         self.notificationCenter = notificationCenter

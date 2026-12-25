@@ -1,24 +1,26 @@
 use super::*;
 use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
+	path::Path,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
 
 use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
+	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
+	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
 	ProductStorageScope, ProviderError, StackFetchAnswer, StackFetchRequest, StackRefreshOutcome,
 	StackServices, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
+use trinity_stack::{Descriptor, Pointer};
 use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
 use crate::{
-	PairedSsoPeer, PairingProposal,
+	CoreRemoteConfig, CoreRemoteConfigRawValue, PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationStatus},
 	reported_value::ReportedValue,
@@ -34,6 +36,7 @@ use super::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig, native_host_platform,
 	},
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::HostRejection,
 	events::NativeEventBus,
 	platform::{CallbackPlatform, ChatCallbackPlatform, GameCallbackPlatform},
@@ -105,12 +108,14 @@ pub fn text_chat_action(text: &str) -> v01::HostChatActionSubscribeItem {
 /// Claim a product's worker and take the attempt its engine was asked to start.
 pub fn claimed_attempt(
 	config: HostRuntimeConfig,
+	remote_config: Arc<CoreRemoteConfigStore>,
 	product: &str,
 ) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<WorkerAttempt>) {
 	let (starts, attempts) = mpsc::channel();
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		config,
+		remote_config,
 		Arc::new(starts),
 	)
 	.unwrap();
@@ -121,11 +126,12 @@ pub fn claimed_attempt(
 /// Open a worker through the attempt for its claim, with the product's own callbacks.
 pub fn claimed_worker(
 	config: HostRuntimeConfig,
+	remote_config: Arc<CoreRemoteConfigStore>,
 	product: &str,
 	callbacks: Arc<EventCallbacks>,
 	chat: Option<Arc<dyn NativeChatCallbacks>>,
 ) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
-	let (host, claim, attempt) = claimed_attempt(config, product);
+	let (host, claim, attempt) = claimed_attempt(config, remote_config, product);
 	let worker = attempt
 		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None })
 		.unwrap();
@@ -167,6 +173,25 @@ impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
 	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
 		let _ = self.send(attempt);
 		Arc::new(|| {})
+	}
+}
+
+#[derive(Default)]
+struct TestCoreStorage(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
+
+impl HostCoreStorage for TestCoreStorage {
+	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		Ok(self.0.lock().unwrap().get(&key).cloned())
+	}
+
+	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
+		self.0.lock().unwrap().insert(key, value);
+		Ok(())
+	}
+
+	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		self.0.lock().unwrap().remove(&key);
+		Ok(())
 	}
 }
 
@@ -220,7 +245,7 @@ pub struct EventCallbacks {
 	pub remote_permission_reply: Mutex<
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
-	pub core_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	pub core_storage: Arc<dyn HostCoreStorage>,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
@@ -288,7 +313,7 @@ impl EventCallbacks {
 			os_refused: None,
 			remote_permission_result: Ok(PermissionDecision::Deny),
 			remote_permission_reply: Mutex::new(None),
-			core_storage: Mutex::default(),
+			core_storage: Arc::new(TestCoreStorage::default()),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -410,16 +435,8 @@ impl HostCallbacks for EventCallbacks {
 	fn auth_state_changed(&self, state: AuthState) {
 		self.auth_states.lock().expect("auth state mutex poisoned").push(state);
 	}
-	async fn core_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-		Ok(self.core_storage.lock().unwrap().get(&key).cloned())
-	}
-	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.lock().unwrap().insert(key, value);
-		Ok(())
-	}
-	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
-		self.core_storage.lock().unwrap().remove(&key);
-		Ok(())
+	fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
+		self.core_storage.clone()
 	}
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
 		self.chain_connects
@@ -711,6 +728,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 	let events = Arc::new(NativeEventBus::default());
 	let platform = CallbackPlatform {
 		callbacks: callbacks.clone(),
+		core_storage: callbacks.core_storage(),
 		events: events.clone(),
 		storage_events: events.clone(),
 		installation_status: active_installation(),
@@ -783,7 +801,6 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		// OS to clean so the fixture can stay a plain value.
 		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
 		installation_status: InstallationStatus::Active,
-		materials_enabled: false,
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
@@ -807,8 +824,22 @@ pub fn native_bundled_stack(
 	reserved_values: serde_json::Value,
 ) -> crate::native::BundledStack {
 	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	let config = crate::test_support::test_build_config(&link, reserved_values);
+	let config = crate::test_support::test_build_config(
+		&link,
+		reserved_values,
+		&crate::stack::AppIds::default(),
+	);
 	crate::native::BundledStack { config, descriptor }
+}
+
+/// A Remote Config store whose host draws materials, as Firebase turns them on.
+pub fn materials_remote_config_store() -> Arc<CoreRemoteConfigStore> {
+	let remote_config = CoreRemoteConfigStore::open(None);
+	remote_config.set_remote_values(vec![CoreRemoteConfigRawValue::new(
+		CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
+	remote_config
 }
 
 /// A host runtime on `config` that reports to `callbacks` and starts no worker.
@@ -816,8 +847,13 @@ pub fn native_host_runtime(
 	callbacks: Arc<dyn HostCallbacks>,
 	config: HostRuntimeConfig,
 ) -> Arc<NativeTrUApiHostRuntime> {
-	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config, no_workers())
-		.expect("host runtime config should be valid")
+	NativeTrUApiHostRuntime::with_runtime_config(
+		callbacks,
+		config,
+		CoreRemoteConfigStore::open(None),
+		no_workers(),
+	)
+	.expect("host runtime config should be valid")
 }
 
 /// An App execution of `product_id` on `host`, with no Chat or game adapter.
@@ -1121,8 +1157,11 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 
 #[test]
 fn publishing_chat_actions_requires_a_chat_adapter() {
-	let (_host, _claim, attempt) =
-		claimed_attempt(native_host_runtime_config(), "chat-product.dot");
+	let (_host, _claim, attempt) = claimed_attempt(
+		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
+		"chat-product.dot",
+	);
 	let _owner = attempt
 		.open_execution(ExecutionCallbacks {
 			host: Arc::new(EventCallbacks::new()),
@@ -2576,13 +2615,64 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
+/// A host keeps a chain's data under the id it reads by role, before it reads
+/// its launch services, so that id is the one the launch services give the
+/// chain: the build config's for a role the config lists, and one with the
+/// stack's id in it for a role it does not.
+#[test]
+fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
+	let mut descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.invalid/ipfs/"] },
+	]);
+	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
+	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
+	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
+	let stack = BundledStack {
+		config: crate::test_support::test_build_config(
+			&link,
+			serde_json::json!({ "allowed": false }),
+			&app_ids,
+		),
+		descriptor: signed,
+	};
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let launched = stack
+		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
+		.expect("the bundled stack gives launch services")
+		.chains;
+
+	let by_role: Vec<(String, String)> = launched
+		.iter()
+		.map(|chain| {
+			let role: truapi::latest::ChainIdentifier =
+				chain.role.parse().expect("the test stack's roles are chain identifiers");
+			let chain_id = stack.chain_id(role).expect("the build config parses");
+			(chain.role.clone(), chain_id)
+		})
+		.collect();
+	let launched_ids: Vec<(String, String)> =
+		launched.into_iter().map(|chain| (chain.role, chain.chain_id)).collect();
+	assert_eq!(by_role, launched_ids);
+}
+
 /// The app's own features start before its runtime and must use the stack it
 /// will run. After a wipe the runtime starts from the stored copy, so the app
 /// must too, or it would call the old DUB while the core runs the new chains.
 /// Gaps still come from the bundled copy, and a database that does not open
 /// or a host without a database directory gets the bundled services so the
 /// app can start. A second runtime in the same process that starts from a copy
-/// with other services asks for a restart.
+/// with other services asks for a restart. Every copy keeps the build config's
+/// chain ids, or the app would be told to restart on every launch.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2595,8 +2685,21 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
+		"People".to_owned(),
+		"nightly-people".to_owned(),
+	)]))
+	.expect("one role has one id");
+	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
-		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		stack: BundledStack {
+			config: crate::test_support::test_build_config(
+				&link,
+				serde_json::json!({ "allowed": false }),
+				&app_ids,
+			),
+			descriptor: signed_bundled,
+		},
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -2652,7 +2755,16 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
 	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
 
+	let chains_of = |descriptor: &serde_json::Value| {
+		let (link, _) = crate::test_support::sign_test_descriptor(descriptor);
+		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
+		let descriptor: Descriptor =
+			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, app_ids.chains())
+	};
 	let bundled_services = StackServices {
+		chains: chains_of(&bundled),
+		hop_nodes: Vec::new(),
 		dub: "https://dub.bundled.invalid/".to_owned(),
 		turn: "https://turn.bundled.invalid/".to_owned(),
 		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
@@ -2673,6 +2785,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		(
 			bundled_services.clone(),
 			StackServices {
+				chains: chains_of(&wiped),
 				dub: "https://dub.wiped.invalid/".to_owned(),
 				turn: "https://turn.wiped.invalid/".to_owned(),
 				..bundled_services.clone()
@@ -2704,7 +2817,7 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 	};
 	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
 	rusqlite::Connection::open(
-		std::path::Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
+		Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
 	)
 	.and_then(|db| {
 		db.execute_batch(
@@ -2752,6 +2865,7 @@ fn build_runtime(
 			local_session_lite_username: None,
 			..config
 		},
+		CoreRemoteConfigStore::open(None),
 		no_workers(),
 	)
 }
@@ -2769,6 +2883,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
+					&crate::stack::AppIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 			},
@@ -2993,18 +3108,8 @@ fn start_ws_bridge_twice_returns_already_running() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		async fn core_storage_read(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		async fn core_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn core_storage_clear(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-			Ok(())
+		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
+			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
 			Ok(None)
@@ -3182,18 +3287,8 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			Ok(PermissionDecision::Deny)
 		}
 		fn auth_state_changed(&self, _state: AuthState) {}
-		async fn core_storage_read(&self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-			Ok(None)
-		}
-		async fn core_storage_write(
-			&self,
-			_key: Vec<u8>,
-			_value: Vec<u8>,
-		) -> Result<(), HostRejection> {
-			Ok(())
-		}
-		async fn core_storage_clear(&self, _key: Vec<u8>) -> Result<(), HostRejection> {
-			Ok(())
+		fn core_storage(&self) -> Arc<dyn HostCoreStorage> {
+			Arc::new(TestCoreStorage::default())
 		}
 		fn chain_connect(&self, _genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
 			Ok(None)
@@ -3457,6 +3552,7 @@ fn a_failed_host_start_leaves_the_running_host_logging() {
 	let failed = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		doomed,
+		CoreRemoteConfigStore::open(None),
 		no_workers(),
 	);
 	assert!(failed.is_err(), "the probe config was supposed to fail");
@@ -3543,6 +3639,7 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 	let chat_host = Arc::new(EventCallbacks::new());
 	let (host, _claim, chat) = claimed_worker(
 		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
 		"shared.dot",
 		chat_host.clone(),
 		Some(chat_host),
@@ -3807,8 +3904,13 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 	] {
 		let callbacks =
 			Arc::new(EventCallbacks { remote_permission_result: answer, ..EventCallbacks::new() });
-		let (_host, _claim, execution) =
-			claimed_worker(native_host_runtime_config(), "fetch.dot", callbacks.clone(), None);
+		let (_host, _claim, execution) = claimed_worker(
+			native_host_runtime_config(),
+			CoreRemoteConfigStore::open(None),
+			"fetch.dot",
+			callbacks.clone(),
+			None,
+		);
 		let request = truapi::latest::RemotePermissionRequest {
 			permission: truapi::latest::RemotePermission::Remote {
 				domains: vec!["api.example.com".to_string()],
@@ -3831,11 +3933,13 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 			PermissionDecision::AllowAlways,
 			PermissionDecision::Deny,
 		] {
+			let callbacks = Arc::new(EventCallbacks {
+				permission_confirmation_result: decision,
+				..EventCallbacks::new()
+			});
 			let platform = CallbackPlatform {
-				callbacks: Arc::new(EventCallbacks {
-					permission_confirmation_result: decision,
-					..EventCallbacks::new()
-				}),
+				core_storage: callbacks.core_storage(),
+				callbacks,
 				events: Arc::default(),
 				storage_events: Arc::default(),
 				installation_status: active_installation(),
@@ -4464,7 +4568,8 @@ fn worker_bridge() -> WorkerBridge {
 		local_session_lite_username: None,
 		..native_host_runtime_config()
 	};
-	let (host, claim, attempt) = claimed_attempt(config, "draw.dot");
+	let (host, claim, attempt) =
+		claimed_attempt(config, CoreRemoteConfigStore::open(None), "draw.dot");
 	let execution = attempt
 		.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
 		.expect("open worker execution");
@@ -5147,4 +5252,25 @@ fn privileged_products_are_named_under_the_stack_tld() {
 		.collect();
 	assert_eq!(product_ids, ["peopl.testnet", "dim2.testnet", "stash.testnet"]);
 	assert_eq!(stack.personhood_product_id(), ProductId::for_test("peopl.testnet"));
+}
+
+#[test]
+fn the_runtime_and_config_store_share_the_native_backend() {
+	use crate::CoreRemoteConfigValue;
+	use crate::platform::{CoreStorage, CoreStorageKey};
+
+	let (callbacks, _, platform) = event_platform();
+	let storage: Arc<dyn HostCoreStorage> = callbacks.core_storage();
+	let store = CoreRemoteConfigStore::open(Some(storage.clone()));
+	let key = CoreStorageKey::RemoteConfigOverrides;
+
+	store.set_override(CoreRemoteConfig::MaterialsEnabled, CoreRemoteConfigValue::Bool(true)).unwrap();
+	futures::executor::block_on(async {
+		let saved = platform.read_core_storage(key.clone()).await.unwrap().unwrap();
+		storage.clear_core_storage(key.clone()).await.unwrap();
+		assert_eq!(platform.read_core_storage(key.clone()).await.unwrap(), None);
+		platform.write_core_storage(key, saved).await.unwrap();
+	});
+	let reopened = CoreRemoteConfigStore::open(Some(storage));
+	assert_eq!(reopened.value(CoreRemoteConfig::MaterialsEnabled), CoreRemoteConfigValue::Bool(true));
 }

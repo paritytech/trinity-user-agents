@@ -1,9 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import android.content.Context
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
-import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LightClient
 import io.parity.truapi.CoreChainConnections
@@ -16,10 +16,10 @@ import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
-import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WebViewWorkerHost
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
+import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -38,6 +38,8 @@ import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
+import uniffi.truapi.CoreRemoteConfigStore
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocalStorageReadException
@@ -79,7 +81,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val installations: CurrentInstallationProvider,
     private val coreEventLogger: CoreEventLogger,
     private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
-    private val materialsSwitch: RemoteConfigMaterialsSwitch,
+    private val remoteConfigStore: Lazy<CoreRemoteConfigStore>,
+    private val remoteConfigService: RemoteConfigService,
     private val webViewWorkerHost: Provider<WebViewWorkerHost>,
     private val workerCrashes: WorkerCrashes,
     dispatchers: CoroutineDispatchers,
@@ -127,7 +130,9 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        TrUAPIHostRuntime(HostRuntimeBridge(), config, webViewWorkerHost.get()).also {
+        // The core reads Remote Config from the store from its first call on.
+        remoteConfigService.awaitActivatedValues()
+        TrUAPIHostRuntime(HostRuntimeBridge(), config, remoteConfigStore.get(), webViewWorkerHost.get()).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
         }
     }
@@ -168,7 +173,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             // The app does not report its installation status to the core yet. Any other status would block purse calls.
             installationStatus = InstallationStatus.Active,
             deviceEncryptionKey = deviceEncryptionKey,
-            materialsEnabled = materialsSwitch.isOn(),
         )
     }
 
@@ -220,7 +224,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private inner class HostRuntimeBridge : HostBridge {
         override val storage: HostStorage = HostLevelStorage
 
-        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage(encryptedPreferences)
+        override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage.forRuntime(encryptedPreferences)
 
         private val encryptedStorage = EncryptedHostValues(encryptedPreferences)
 

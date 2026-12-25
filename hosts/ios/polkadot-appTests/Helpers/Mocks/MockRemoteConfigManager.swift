@@ -1,13 +1,9 @@
 import Foundation
-import Operation_iOS
-import ChainRegistry
 
 @testable import polkadot_app
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
-    var chainsToReturn: [RemoteChainModel] = []
     var errorToThrow: Error?
-    var collectiblesEnabled = false
     var hangs = false
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
@@ -29,16 +25,5 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
             throw error
         }
         return remoteConfig
-    }
-
-    func syncedCollectiblesEnabled() -> Bool {
-        collectiblesEnabled
-    }
-
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
-        if let error = errorToThrow {
-            return CompoundOperationWrapper.createWithError(error)
-        }
-        return CompoundOperationWrapper.createWithResult(chainsToReturn)
     }
 }

@@ -30,10 +30,10 @@ final class ProductStorageBackend: HostStorageBackend, @unchecked Sendable {
 }
 
 /// Adapts the host-global core ``TrUAPILocalStoring`` to
-/// `HostCoreStorageBackend`. Core keys are SCALE-encoded `Data`; they are
+/// `HostCoreStorage`. Core keys are SCALE-encoded `Data`; they are
 /// hex-encoded for the underlying String-keyed store. Plain Swift errors
 /// surface as `HostRejection`.
-final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
+final class CoreStorageBackend: HostCoreStorage, @unchecked Sendable {
     private let storage: TrUAPILocalStoring
 
     init(storage: TrUAPILocalStoring) {

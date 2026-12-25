@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-	stack::ReservedValuesPolicy,
+	stack::{AppIds, ReservedValuesPolicy},
 	test_support::{
 		MemoryCoreStorage, on_testnet, published_test_descriptor_at,
 		redeployed_reserved_test_descriptor, reserved_test_descriptor, sign_test_descriptor,
@@ -22,7 +22,8 @@ fn bundled_rules() -> CopyRules {
 fn rules_of(bundled: &serde_json::Value, reserved_values: ReservedValuesPolicy) -> CopyRules {
 	let (link, bundled) = sign_test_descriptor(bundled);
 	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link reads");
-	CopyRules::new(pointer, &bundled, reserved_values).expect("bundled copy is valid")
+	CopyRules::new(pointer, &bundled, reserved_values, AppIds::default())
+		.expect("bundled copy is valid")
 }
 
 /// Two runtimes can refresh at once while a host rebuilds its runtime. The
