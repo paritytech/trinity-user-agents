@@ -21,6 +21,8 @@ pub mod selection;
 pub mod split;
 pub mod tokens;
 
+mod queries;
+
 #[cfg(test)]
 pub mod testing;
 

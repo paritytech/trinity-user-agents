@@ -6,11 +6,14 @@ use std::collections::HashMap;
 use parity_scale_codec::Encode;
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
-use super::{
-	Asset,
-	queries::{decode, rows},
+use super::Asset;
+use crate::{
+	coinage::{
+		queries::{decode, rows},
+		registration,
+	},
+	store::DbError,
 };
-use crate::{coinage::registration, store::DbError};
 
 /// A disclosure mark's phase (invariant 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,10 +60,8 @@ pub fn mark_disclosed(
 	tx: &Transaction<'_>,
 	assets: &[Asset],
 ) -> Result<Result<(), Asset>, DbError> {
-	for asset in assets {
-		if mark(tx, asset)?.is_some() || registration::held(tx, asset)? {
-			return Ok(Err(*asset));
-		}
+	if let Some(taken) = find_marked_or_held(tx, assets)? {
+		return Ok(Err(taken));
 	}
 	for asset in assets {
 		tx.execute(
@@ -69,6 +70,16 @@ pub fn mark_disclosed(
 		)?;
 	}
 	Ok(Ok(()))
+}
+
+/// The first of `assets` that is already marked or held as an input.
+fn find_marked_or_held(conn: &Connection, assets: &[Asset]) -> Result<Option<Asset>, DbError> {
+	for asset in assets {
+		if mark(conn, asset)?.is_some() || registration::is_held(conn, asset)? {
+			return Ok(Some(*asset));
+		}
+	}
+	Ok(None)
 }
 
 /// Makes disclosure marks committed.
@@ -106,7 +117,7 @@ pub fn record_final_claims(tx: &Transaction<'_>, coins: &[Asset], now: u64) -> R
 }
 
 /// Every asset with an uncommitted disclosure mark.
-pub fn uncommitted(conn: &Connection) -> Result<Vec<Asset>, DbError> {
+pub fn uncommitted_assets(conn: &Connection) -> Result<Vec<Asset>, DbError> {
 	rows(conn, "SELECT asset FROM coinage_mark WHERE committed = 0", |row| decode::<Asset>(row, 0))
 }
 
