@@ -1,5 +1,5 @@
-//! The value a spend takes: value that is not held back, and held-back value
-//! only when the rest does not cover the amount and the policy allows it (A4).
+//! The value a spend takes. It takes held-back value only when the rest does not
+//! cover the amount and the policy allows it (A4).
 
 use super::SpendRequest;
 use crate::coinage::{
@@ -22,8 +22,9 @@ pub enum SpendSelection {
 /// Chooses the inputs of `spend`.
 ///
 /// Held-back value is offered also while change is still being minted that would
-/// cover the amount, as in both shipped wallets. Fails with the reason that would
-/// remain after a confirmation, so the user is not asked for nothing.
+/// cover the amount, as in both shipped wallets. Fails also without a
+/// confirmation when the spend would fail after one, so the user is not asked in
+/// vain.
 pub fn select_for_spend(
 	spend: &SpendRequest,
 	view: &Snapshot,

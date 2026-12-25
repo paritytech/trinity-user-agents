@@ -59,7 +59,7 @@ impl PreparedStart {
 	}
 }
 
-/// Step 1 of a start: plans `request` on the state of `tx`, and writes the
+/// Step 1 of a start. It plans `request` on the state of `tx`, and writes the
 /// planned outputs, an import's secrets and an export's marks.
 pub fn prepare(
 	tx: &Transaction<'_>,

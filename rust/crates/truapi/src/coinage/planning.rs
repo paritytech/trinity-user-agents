@@ -158,7 +158,7 @@ pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 	Plan { transactions, handed_out: Vec::new() }
 }
 
-/// The largest top-up, in cents: a million dollars.
+/// The largest top-up, in cents. It is a million dollars.
 ///
 /// A load creates a fixed number of entries of the largest denomination, so the
 /// number of transactions grows with the amount. A product chooses the amount,
