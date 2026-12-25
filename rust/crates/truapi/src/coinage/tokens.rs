@@ -60,11 +60,7 @@ pub fn token_period_number(now: u64, params: &ChainParams) -> u32 {
 /// A token identity's state, from the records that present it, their
 /// statuses, and F1's observation.
 pub fn token_state(token: TokenId, view: &Snapshot) -> TokenState {
-	let observed_consumed = matches!(
-		view.observation(&Subject::Token(token)).and_then(|observation| observation.value.as_ref()),
-		Some(ReadOutcome::Token { consumed: true })
-	);
-	if observed_consumed {
+	if is_observed_consumed(token, view) {
 		return TokenState::Applied;
 	}
 	let mut state = TokenState::NotApplied;
@@ -80,6 +76,14 @@ pub fn token_state(token: TokenId, view: &Snapshot) -> TokenState {
 		}
 	}
 	state
+}
+
+/// Whether the last value read shows that the chain records the token as
+/// consumed.
+fn is_observed_consumed(token: TokenId, view: &Snapshot) -> bool {
+	let observation = view.observation(&Subject::Token(token));
+	let value = observation.and_then(|observation| observation.value.as_ref());
+	matches!(value, Some(ReadOutcome::Token { consumed: true }))
 }
 
 /// The supply of the period that contains `now`.
