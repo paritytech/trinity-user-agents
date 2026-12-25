@@ -1,5 +1,8 @@
 //! [`MembersStorage`]: the members pallet of any chain, read at one block.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod inclusions;
+
 use std::sync::Arc;
 
 use futures::future::try_join3;
@@ -116,7 +119,7 @@ impl MembersStorage {
 	) -> Result<Option<u32>, MembersReadError> {
 		let key = (collection.0, member.0);
 		let position = self.read_one(chain, at, &member_position_entry(), key).await?;
-		Ok(position.and_then(MemberPosition::included_ring_index))
+		Ok(position.as_ref().and_then(MemberPosition::included_ring_index))
 	}
 
 	/// Ring `ring_index` of `collection` as its root commits to it, read at

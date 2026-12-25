@@ -30,7 +30,7 @@ pub use testing::{
 pub use dao::{LIVE_STATUSES, STATUS_COLUMNS, group, group_exists, undecided_entries};
 pub use engine::{
 	DeferredSubmission, DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine,
-	DurableWorkObserver, EmptyRequest, RecoveryError, RegistrationError,
+	DurableWorkObserver, EmptyRequest, MAX_REBUILD_COOLDOWN, RecoveryError, RegistrationError,
 };
 pub use model::{
 	DeferredDurableTx, DependencyStatus, DependencyStatusRecord, DomainId, DurableTxEntry,

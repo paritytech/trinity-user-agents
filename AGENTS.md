@@ -60,6 +60,8 @@ rust/crates/
                          products hand over through `Signing`, on Asset Hub and People,
                          signed and retried with a product account's key, or tracked as signed,
                          under each product's group and key;
+                         its `coinage` module is the coinage layer, one submodule per
+                         component of docs/design/coinage/;
                          its `public_profile` domain resolves and caches
                          profile records, and its `image_loader` reads the images they name
                          from Bulletin by CID and checks them; its `materials` module keeps
