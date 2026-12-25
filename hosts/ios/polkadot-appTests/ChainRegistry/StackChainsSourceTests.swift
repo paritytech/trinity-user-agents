@@ -49,6 +49,7 @@ struct StackChainsSourceTests {
             id: 1,
             symbol: "pUSD",
             precision: 6,
+            priceId: "tether",
             type: "statemine",
             typeExtras: .dictionaryValue([
                 "assetId": .stringValue("0x010300711704320576c8eb0b"),
@@ -147,6 +148,7 @@ private extension StackChainsSourceTests {
         id: RemoteAssetModel.Id,
         symbol: String,
         precision: UInt16,
+        priceId: String? = nil,
         type: String? = nil,
         typeExtras: JSON? = nil
     ) -> RemoteAssetModel {
@@ -154,7 +156,7 @@ private extension StackChainsSourceTests {
             assetId: id,
             symbol: symbol,
             precision: precision,
-            priceId: nil,
+            priceId: priceId,
             type: type,
             typeExtras: typeExtras
         )
