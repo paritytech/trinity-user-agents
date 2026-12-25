@@ -33,7 +33,9 @@ pub fn plan_splits(amount: u64, counts: &[(Exponent, u32)], params: &ChainParams
 		return None;
 	}
 	let forced = forced_exponents(amount, &held);
-	Some(runs(&forced).map(|(lowest, highest)| run_split(lowest, highest)).collect())
+	let splits =
+		consecutive_runs(&forced).map(|(lowest, highest)| split_for_run(lowest, highest));
+	Some(splits.collect())
 }
 
 /// How many coins `counts` holds of each exponent, by exponent from 0 to
@@ -74,7 +76,7 @@ fn remainder_for_smaller_coins(amount: u64, exponent: u8) -> u64 {
 
 /// The maximal runs of consecutive exponents in `forced`, which is ascending,
 /// as their lowest and highest exponent.
-fn runs(forced: &[u8]) -> impl Iterator<Item = (u8, u8)> + '_ {
+fn consecutive_runs(forced: &[u8]) -> impl Iterator<Item = (u8, u8)> + '_ {
 	forced
 		.chunk_by(|lower, upper| lower + 1 == *upper)
 		.map(|run| (run[0], run[run.len() - 1]))
@@ -83,7 +85,7 @@ fn runs(forced: &[u8]) -> impl Iterator<Item = (u8, u8)> + '_ {
 /// The split for the run from `lowest` to `highest`: one coin of `highest`
 /// into two coins of `lowest - 1` and one of each exponent from `lowest` to
 /// `highest - 1`.
-fn run_split(lowest: u8, highest: u8) -> Split {
+fn split_for_run(lowest: u8, highest: u8) -> Split {
 	let exponent = |raw: u8| Exponent::new(raw).expect("a run lies within the legal exponents");
 	let produce = core::iter::once(lowest - 1)
 		.chain(lowest - 1..highest)

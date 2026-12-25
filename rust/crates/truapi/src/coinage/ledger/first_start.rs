@@ -4,9 +4,9 @@ use parity_scale_codec::Decode;
 use rusqlite::{Connection, Transaction};
 
 use super::{
-	LedgerError, PurseRecord,
-	queries::{read_setting, write_setting},
-	read_purse, set_policy, write_purse,
+	purses::{LedgerError, PurseRecord, read_purse, write_purse},
+	settings::{read_setting, write_setting},
+	stored_policy::set_policy,
 };
 use crate::{coinage::PrivacyPolicy, store::DbError};
 

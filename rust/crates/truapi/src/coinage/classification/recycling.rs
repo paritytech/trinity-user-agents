@@ -14,7 +14,7 @@ use crate::coinage::{
 /// old enough to recycle, oldest first, admitted while the purse's
 /// unavailable value is below the policy's share of its total.
 pub fn recycle_due(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> Vec<Asset> {
-	if tokens::running_low(&tokens::supply(now, view, params)) {
+	if tokens::is_running_low(&tokens::supply(now, view, params)) {
 		return Vec::new();
 	}
 	let policy = effective(view.policy(), params);
@@ -34,6 +34,7 @@ struct PurseValue {
 }
 
 /// How an asset counts for the recycling budget.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Share {
 	Available,
 	Unavailable,
@@ -51,13 +52,12 @@ fn purse_value(
 	let mut purse_value = PurseValue { total: 0, unavailable: 0 };
 	for record in view.assets(purse) {
 		let value = u128::from(record.exponent.value());
-		match asset_share(&record.asset, view, policy, now, params) {
-			Share::Available => purse_value.total += value,
-			Share::Unavailable => {
-				purse_value.total += value;
-				purse_value.unavailable += value;
-			},
-			Share::Uncounted => {},
+		let share = asset_share(&record.asset, view, policy, now, params);
+		if share != Share::Uncounted {
+			purse_value.total += value;
+		}
+		if share == Share::Unavailable {
+			purse_value.unavailable += value;
 		}
 	}
 	purse_value

@@ -133,10 +133,10 @@ fn the_supply_runs_low_at_the_reserve() {
 		set_status(&db, record, "FINALIZED_SUCCESS", None);
 	}
 	let five_free = supply(NOW, &view(&db), &chain_params());
-	assert!(!running_low(&five_free));
+	assert!(!is_running_low(&five_free));
 	let record = present(&db, 99, 15);
 	set_status(&db, record, "FINALIZED_SUCCESS", None);
-	assert!(running_low(&supply(NOW, &view(&db), &chain_params())), "four free tokens are the reserve");
+	assert!(is_running_low(&supply(NOW, &view(&db), &chain_params())), "four free tokens are the reserve");
 }
 
 /// Before the chain is read, the layer cannot know which tokens exist, so it
@@ -148,5 +148,5 @@ fn an_allowance_not_yet_read_gives_no_token_and_is_not_running_low() {
 	let unknown = supply(NOW, &view(&db), &chain_params());
 	assert_eq!(unknown.allowance, None);
 	assert_eq!(free_for_new_send(&db), 0);
-	assert!(!running_low(&unknown));
+	assert!(!is_running_low(&unknown));
 }

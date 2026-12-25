@@ -22,12 +22,12 @@ pub enum Usage {
 /// consume it.
 pub fn usage(asset: &Asset, view: &Snapshot) -> Usage {
 	let registrations = view.registrations();
-	if registrations.creator(asset).is_some_and(failed) {
+	if registrations.creator(asset).is_some_and(has_failed) {
 		return Usage::Void;
 	}
 	let consumers: Vec<&RecordFacts> =
-		registrations.consumers(asset).filter(|facts| !failed(facts)).collect();
-	if consumers.iter().any(|facts| finally_succeeded(facts)) {
+		registrations.consumers(asset).filter(|facts| !has_failed(facts)).collect();
+	if consumers.iter().any(|facts| has_finally_succeeded(facts)) {
 		return Usage::Consumed;
 	}
 	consumers.first().map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
@@ -61,7 +61,7 @@ pub fn presence(asset: &Asset, view: &Snapshot) -> Presence {
 	}
 	match view.registrations().creator(asset) {
 		None => Presence::Gone,
-		Some(facts) if finally_succeeded(facts) && observation.first_seen.is_some() => {
+		Some(facts) if has_finally_succeeded(facts) && observation.first_seen.is_some() => {
 			Presence::Gone
 		},
 		Some(_) => Presence::Expected,
@@ -69,11 +69,11 @@ pub fn presence(asset: &Asset, view: &Snapshot) -> Presence {
 }
 
 /// Whether a record's transaction succeeded finally.
-pub fn finally_succeeded(facts: &RecordFacts) -> bool {
+pub fn has_finally_succeeded(facts: &RecordFacts) -> bool {
 	matches!(facts.state.status, DurableTxStatus::FinalizedSuccess { .. })
 }
 
 /// Whether a record's transaction failed.
-pub fn failed(facts: &RecordFacts) -> bool {
+pub fn has_failed(facts: &RecordFacts) -> bool {
 	matches!(facts.state.status, DurableTxStatus::Failure(_))
 }

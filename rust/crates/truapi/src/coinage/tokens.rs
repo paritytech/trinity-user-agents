@@ -52,7 +52,7 @@ impl Supply {
 }
 
 /// The period that contains `now`, in Unix seconds.
-pub fn period_of(now: u64, params: &ChainParams) -> u32 {
+pub fn token_period_number(now: u64, params: &ChainParams) -> u32 {
 	let length = params.token_period().as_secs().max(1);
 	u32::try_from(now / length).unwrap_or(u32::MAX)
 }
@@ -84,7 +84,7 @@ pub fn token_state(token: TokenId, view: &Snapshot) -> TokenState {
 
 /// The supply of the period that contains `now`.
 pub fn supply(now: u64, view: &Snapshot, params: &ChainParams) -> Supply {
-	let period = period_of(now, params);
+	let period = token_period_number(now, params);
 	let allowance = view.unload_allowance();
 	let slots = allowance.map_or(0, |allowance| allowance.tokens);
 	let reserve = slots * u32::from(params.config().reserve_share) / 100;
@@ -118,7 +118,7 @@ fn is_waiting_unload(facts: &RecordFacts) -> bool {
 /// Whether the free tokens are no more than the reserve, which stops the
 /// recycling the policy asks for (invariant 2). An allowance not yet read
 /// is not evidence of an exhausted one, so it is not running low.
-pub fn running_low(supply: &Supply) -> bool {
+pub fn is_running_low(supply: &Supply) -> bool {
 	supply.allowance.is_some() && supply.free_count() <= supply.reserve as usize
 }
 

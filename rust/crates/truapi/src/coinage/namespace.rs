@@ -141,14 +141,12 @@ pub fn coin_key(
 	installation: InstallationId,
 	item: u32,
 ) -> Result<(CoinSecret, [u8; 32]), InvalidEntropy> {
-	let parent = hard_path(
-		root(entropy)?,
-		&[
-			Junction::Name(COINS),
-			Junction::Number(u64::from(purse.0)),
-			Junction::Installation(installation),
-		],
-	);
+	let junctions = [
+		Junction::Name(COINS),
+		Junction::Number(u64::from(purse.0)),
+		Junction::Installation(installation),
+	];
+	let parent = derive_hard_path(root_keypair(entropy)?, &junctions);
 	let code = ChainCode(Junction::Number(u64::from(item)).chain_code());
 	let (coin, _) = parent.derived_key_simple(code, []);
 	Ok((CoinSecret::from(coin.secret.to_bytes()), coin.public.to_bytes()))
@@ -158,7 +156,7 @@ pub fn coin_key(
 /// registry's appends: its secret, in the layout of [`CoinSecret`], and its
 /// account.
 pub fn datastore_key(entropy: &[u8]) -> Result<(CoinSecret, [u8; 32]), InvalidEntropy> {
-	let keypair = hard_path(root(entropy)?, &[Junction::Name(DATASTORE)]);
+	let keypair = derive_hard_path(root_keypair(entropy)?, &[Junction::Name(DATASTORE)]);
 	Ok((CoinSecret::from(keypair.secret.to_bytes()), keypair.public.to_bytes()))
 }
 
@@ -194,13 +192,13 @@ pub fn entry_key(
 }
 
 /// The root key of the recovery phrase whose entropy is `entropy`.
-fn root(entropy: &[u8]) -> Result<Keypair, InvalidEntropy> {
+fn root_keypair(entropy: &[u8]) -> Result<Keypair, InvalidEntropy> {
 	let mini_secret = substrate_bip39::mini_secret_from_entropy(entropy, "").map_err(|_| InvalidEntropy)?;
 	Ok(mini_secret.expand_to_keypair(ExpansionMode::Ed25519))
 }
 
 /// `keypair` derived along hard junctions.
-fn hard_path(mut keypair: Keypair, junctions: &[Junction<'_>]) -> Keypair {
+fn derive_hard_path(mut keypair: Keypair, junctions: &[Junction<'_>]) -> Keypair {
 	for junction in junctions {
 		let code = ChainCode(junction.chain_code());
 		let (mini_secret, _) = keypair.secret.hard_derive_mini_secret_key(Some(code), b"");

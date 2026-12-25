@@ -23,6 +23,8 @@ pub mod split;
 pub mod start;
 pub mod tokens;
 
+mod queries;
+
 #[cfg(test)]
 pub mod testing;
 

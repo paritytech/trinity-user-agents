@@ -11,7 +11,10 @@ use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 use sp_crypto_hashing::blake2_256;
 
-use super::{Asset, Exponent, PurseId};
+use super::{
+	Asset, Exponent, PurseId,
+	queries::{decode, decode_optional, rows},
+};
 use crate::{durable::GroupId, store::DbError};
 
 /// Names one operation: an identifier the caller chose, within a scope that
@@ -246,9 +249,7 @@ pub fn record_exported(tx: &Transaction<'_>, export: &OpKey, coins: &[(Asset, Ex
 
 /// Every operation, for a snapshot.
 pub fn all(conn: &Connection) -> Result<Vec<OperationRecord>, DbError> {
-	let mut statement = conn.prepare_cached(&format!("{SELECT} FROM coinage_operation"))?;
-	let rows = statement.query_map([], record)?;
-	Ok(rows.collect::<Result<_, _>>()?)
+	rows(conn, &format!("{SELECT} FROM coinage_operation"), operation_record)
 }
 
 const SELECT: &str =
@@ -260,7 +261,7 @@ pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, D
 		.query_row(
 			&format!("{SELECT} FROM coinage_operation WHERE scope = :scope AND id = :id"),
 			named_params! { ":scope": key.scope, ":id": key.id.as_slice() },
-			record,
+			operation_record,
 		)
 		.optional()?;
 	Ok(found)
@@ -275,35 +276,18 @@ fn update(tx: &Transaction<'_>, key: &OpKey, assignment: &str, value: Option<Vec
 	Ok(())
 }
 
-fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
-	let id: Vec<u8> = row.get(1)?;
-	let id = <[u8; 32]>::try_from(id.as_slice()).map_err(|_| unreadable(1, "an operation id is 32 bytes".into()))?;
+/// The operation in the columns of [`SELECT`].
+fn operation_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
 	Ok(OperationRecord {
-		key: OpKey { scope: row.get(0)?, id },
-		kind: decoded(row, 2)?,
+		key: OpKey { scope: row.get(0)?, id: row.get(1)? },
+		kind: decode(row, 2)?,
 		arguments: row.get(3)?,
 		cancel_requested: row.get(4)?,
 		released: row.get(5)?,
-		offload_wait: optional_decoded(row, 6)?,
-		end: optional_decoded(row, 7)?,
-		exported: optional_decoded(row, 8)?.unwrap_or_default(),
+		offload_wait: decode_optional(row, 6)?,
+		end: decode_optional(row, 7)?,
+		exported: decode_optional(row, 8)?.unwrap_or_default(),
 	})
-}
-
-fn decoded<T: Decode>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
-	let bytes: Vec<u8> = row.get(index)?;
-	T::decode(&mut bytes.as_slice()).map_err(|error| unreadable(index, Box::new(error)))
-}
-
-fn optional_decoded<T: Decode>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<T>> {
-	let bytes: Option<Vec<u8>> = row.get(index)?;
-	bytes
-		.map(|bytes| T::decode(&mut bytes.as_slice()).map_err(|error| unreadable(index, Box::new(error))))
-		.transpose()
-}
-
-fn unreadable(index: usize, reason: Box<dyn std::error::Error + Send + Sync>) -> rusqlite::Error {
-	rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Blob, reason)
 }
 
 #[cfg(test)]
