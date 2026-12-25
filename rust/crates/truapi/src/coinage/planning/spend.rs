@@ -51,7 +51,7 @@ pub fn plan_spend(
 ) -> Plan {
 	let route = Route { source: selection.purse, to };
 	let coins = whole_coins(selection, view);
-	let mut transactions = plan_splits(selection, &coins, &route);
+	let mut transactions = plan_selected_splits(selection, &coins, &route);
 	let delivered_by_coins = delivered_value(&transactions) + records_value(&coins);
 	let requested: u64 = selection.outputs.iter().map(|exponent| exponent.value()).sum();
 	let owed_by_entries = requested.saturating_sub(delivered_by_coins);
@@ -99,7 +99,11 @@ fn delivered_value(transactions: &[Planned]) -> u64 {
 /// One transaction per split of `selection`. A coin it creates is delivered
 /// when the requested outputs still need its exponent after the `whole` coins,
 /// and is change otherwise.
-fn plan_splits(selection: &Selection, whole: &[AssetRecord], route: &Route) -> Vec<Planned> {
+fn plan_selected_splits(
+	selection: &Selection,
+	whole: &[AssetRecord],
+	route: &Route,
+) -> Vec<Planned> {
 	let mut wanted = Wanted::new(&selection.outputs);
 	for coin in whole {
 		wanted.take(coin.exponent);

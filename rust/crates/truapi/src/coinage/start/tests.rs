@@ -6,7 +6,7 @@ use crate::{
 		PrivacyPolicy, PrivacyPreset, PrivacyThresholds, RecycleAge,
 		classification::{Class, CoinClass, classify},
 		ledger::{self, Mark},
-		planning::account_of,
+		planning::coin_account,
 		record_params::{Call, RecordParams},
 		registration::{RegisterError, Rows},
 		selection::Selection,
@@ -136,7 +136,7 @@ fn a_send_with_too_few_tokens_is_refused_and_writes_nothing() {
 fn an_import_keeps_the_keys_of_its_coins_under_its_operation() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let secret = peer_coin_secret();
-	let account = account_of(&secret).unwrap();
+	let account = coin_account(&secret).unwrap();
 	let import = PlanInput::Import { coins: vec![secret.clone()], into: PurseId::MAIN };
 	started(&wallet, &key(1), Request::Given(import)).unwrap();
 	let stored = |operation: u8| {

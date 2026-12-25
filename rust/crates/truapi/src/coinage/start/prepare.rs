@@ -9,7 +9,7 @@ use crate::{
 		Asset, ChainParams, CoinSecret, Exponent, HeldBackSpend, Initiator, PurseId, Snapshot,
 		ledger,
 		operation::{self, OpKey, Retry},
-		planning::{Destination, Plan, PlanInput, Planned, account_of, plan},
+		planning::{Destination, Plan, PlanInput, Planned, coin_account, plan},
 		policy::effective,
 		record_params::RecordParams,
 		registration::{Admission, RegisterError, Rows, register},
@@ -81,7 +81,7 @@ pub fn prepare(
 	if let PlanInput::Import { coins, .. } = &input {
 		ledger::keep_secrets(tx, operation, &secrets_by_account(coins))?;
 	}
-	Ok(Prepared { plan, rows, admission: admission_of(&input), exported })
+	Ok(Prepared { plan, rows, admission: required_admission(&input), exported })
 }
 
 /// What `request` asks to do. For [`Request::Select`] B3 chooses the inputs,
@@ -183,11 +183,11 @@ fn mark_exported(tx: &Transaction<'_>, exported: &[(Asset, Exponent)]) -> Result
 
 /// The secrets of an import's coins, each with the account it controls.
 fn secrets_by_account(coins: &[CoinSecret]) -> Vec<([u8; 32], CoinSecret)> {
-	coins.iter().filter_map(|secret| Some((account_of(secret)?, secret.clone()))).collect()
+	coins.iter().filter_map(|secret| Some((coin_account(secret)?, secret.clone()))).collect()
 }
 
 /// Which disclosed inputs the registration may take (C1 invariant 4).
-fn admission_of(input: &PlanInput) -> Admission {
+fn required_admission(input: &PlanInput) -> Admission {
 	match input {
 		PlanInput::Import { .. } => Admission::Import,
 		PlanInput::Reclaim { .. } => Admission::Reclaim,

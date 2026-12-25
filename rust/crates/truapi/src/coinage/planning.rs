@@ -164,7 +164,7 @@ fn plan_import(coins: &[CoinSecret], into: PurseId, view: &Snapshot) -> Vec<Plan
 	coins
 		.iter()
 		.filter_map(|secret| {
-			let coin = Asset::PeerCoin(account_of(secret)?);
+			let coin = Asset::PeerCoin(coin_account(secret)?);
 			let observed = view.coin_on_chain(&coin).map(|coin| coin.exponent);
 			let exponent = observed.or(Exponent::new(0))?;
 			Some(Planned::transfer(coin, exponent, into))
@@ -208,7 +208,7 @@ fn plan_load(from: [u8; 32], amount: u64, into: PurseId, params: &ChainParams) -
 
 /// The account a coin secret controls; none for a secret that is not a
 /// canonical sr25519 key, which G1 refuses before planning.
-pub fn account_of(secret: &CoinSecret) -> Option<[u8; 32]> {
+pub fn coin_account(secret: &CoinSecret) -> Option<[u8; 32]> {
 	schnorrkel::SecretKey::from_bytes(secret.as_bytes()).ok().map(|key| key.to_public().to_bytes())
 }
 

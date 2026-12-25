@@ -157,7 +157,7 @@ impl Step {
 }
 
 async fn launch(launcher: &Launcher<'_>, step: Step) -> Result<Launched, StartError> {
-	let (domain, key) = (domain_of(&step.request), step.key.clone());
+	let (domain, key) = (serving_domain(&step.request), step.key.clone());
 	let prepared: Arc<Mutex<Option<Prepared>>> = Arc::default();
 	let planned = prepared.clone();
 	let request = DurableRequest::deferred_in(domain.clone(), Some(key.group()), move |tx| {
@@ -180,7 +180,7 @@ async fn launch(launcher: &Launcher<'_>, step: Step) -> Result<Launched, StartEr
 }
 
 /// The domain that serves the transactions of `request`.
-fn domain_of(request: &Request) -> DomainId {
+fn serving_domain(request: &Request) -> DomainId {
 	match request {
 		Request::Given(PlanInput::RegisterInstallation(_)) => registry_domain(),
 		Request::Given(_) | Request::Select { .. } => coinage_domain(),
