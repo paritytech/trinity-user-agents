@@ -670,6 +670,50 @@ avatar metadata with `/profile [username]`. `/profile upload <image>` publishes 
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
 allocation and preimage methods directly.
 
+### Remote Config values
+
+Rust declares the 25 keys in `CoreRemoteConfig`. Each holds a boolean,
+a whole number or text. The iOS and Android apps open one in-memory
+`CoreRemoteConfigStore` before the runtime starts. Debug builds restore
+device overrides, then both apps forward the activated Firebase values.
+A synchronous read uses only Rust's in-memory table. It returns the override,
+the Firebase value or the key's default, in that order.
+
+After the first successful sync, both apps listen for Firebase updates.
+The SDK fetches the changes. Each app activates them and sends Rust all
+the declared keys that Firebase holds. A missing or malformed value clears
+that key's Firebase value. An override stays in effect until you clear it.
+
+On iOS, the chain registry reads `chains_v2` from Rust after the app
+applies its first valid configuration. It syncs again when the value it
+reads changes, including when you edit or clear an override. A factory
+reset waits for pending chain writes and rebuilds the list after the
+next valid fetch, even if the chain data is unchanged.
+
+Remote Config and the runtime use the same `HostCoreStorage` interface
+over UserDefaults on iOS and EncryptedPreferences on Android. Rust adapts
+it to the runtime's async `CoreStorage` trait. Remote Config reads the
+override map synchronously before the runtime starts. Builds without a
+debug menu skip that slot and reject edits.
+Both debug menus refresh when a known key's Firebase value or override
+changes. Opening the list does not fetch values.
+
+Use **Search keys** below the title to filter by part of a key name. Search ignores case and
+checks only names, so hidden values stay private. Clear the search to see
+device details again. Tap a number or text row to edit it. The editor for
+`issue_proxy_api_key` opens empty. **Save** stays disabled until you enter
+a character other than whitespace. If an override hides a Firebase value,
+you can still choose **Use Firebase value** without typing anything.
+Use **Back** on iOS or **Cancel** on Android to discard the draft, or **Save**
+to apply the override. The list keeps your filter. Clear the search to
+see **Clear all overrides** when any are set. Confirming removes the saved
+and in-memory overrides and keeps the activated Firebase values. An iOS
+factory reset also clears the overrides before fetching configuration again.
+
+The CLI enables materials locally for Pocket and
+`truapi-host materials resolve` without contacting Firebase. See
+[RUNTIME.md](rust/crates/truapi/RUNTIME.md#remote-config-values).
+
 ### Trinity stack descriptors
 
 A stack descriptor describes one deployment of chains and services, as

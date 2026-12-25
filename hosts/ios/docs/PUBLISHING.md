@@ -187,18 +187,43 @@ Optional — an absent key disables or degrades the feature it drives:
 | `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
 | `coinage_privacy_config` | JSON object | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable (`CoinagePrivacyConfigStore`). `ringFillPercent` (0–100) releases it once the ring holds that share of its capacity; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so 8 unclaimed members wait 10 min and 16 wait 5 min under the Balanced defaults. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts. Every field is optional: a missing or out-of-range field takes its own default, while a value of the wrong type (`7.5`, `"abc"`) drops the whole key to the defaults. A newly activated value applies at the next readiness evaluation, without a restart. Minimum privacy is not configurable. |
 | `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
-| `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. Read once at launch, from the config applied when the core runtime is built, and passed to the core. `false` draws every Materials node Plain from the next launch, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
+| `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. The core reads it each time it resolves Materials. `false` draws every Materials node Plain, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
 | `payment_asset_config` | JSON object | `{"symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg"}` — the payment asset's symbol and logos: a square mark for amounts and payment messages, a wide mark-plus-wordmark for the balance card, as absolute web URLs (SVG or PNG; an SVG must not set `fill="none"` on its root element, which the iOS renderer cannot draw). Each field is optional; anything missing or failing to load falls back to the bundled brand (`BRAND_CASH_SYMBOL` and the built-in mark). Logos are fetched as soon as the config is applied and kept cached by URL, so a change shows on the next config refresh without an app update; publish a changed logo under a new URL. Test assets live in `docs/assets/payment-asset/`. |
 | `app_sharing_url` | string | Download link included in the message the ID card's Share button composes ("Download it at {link} and add me – my username is {username}."). Without it the message is shared without the link sentence. |
 | `app_update_minimum_build_ios`, `app_update_latest_build_ios`, `app_update_url_ios` | number, number, string | The update prompt. A build whose `CFBundleVersion` is below the minimum has to update before it can be used, and one below the latest is offered the update. "Update" opens the link, and without a web link the prompt has no "Update" button. Absent or `0` shows no prompt. Android reads keys of its own, so the values can differ per platform under one condition. |
 | `funding_config` | JSON object | `{"providers": ["ramp.dot", …]}` — `providers` are the dotNS names of the funding providers the overlay offers; the host lists only these, and the core reads each one's manifest and Worker from dotNS. Names that are not product ids are skipped and logged; repeats count once. A config refresh relists them without a restart. Without it no published provider is offered (test builds still offer the providers they bundle). |
 
-**Feature flags on a device.** Debug, DevCI, nightly and safetynet builds have a
-Feature Flags screen in the debug menu, which a shake opens. It lists every
-value Remote Config serves as `true` or `false`. A flag switched there is saved
-on the device and read in place of the Firebase value until it is switched
-back. The screen also shows the Firebase installation ID and the environment
-signal the build sends, which Remote Config conditions match on.
+**How a value is read.** The Rust core declares every key in these tables
+(`CoreRemoteConfig`) with one type: on/off, whole number or text. A JSON value
+and a URL are text. `FirebaseApplicationService` hands the core the string
+Firebase holds for each declared key when it starts and after each activation,
+and the app reads every value back from the core. An on/off value counts only
+when it is written exactly as `true` or `false`, and a number only when it is a
+whole number. A value of the wrong type reads like an absent key: off, `0` or
+empty text.
+
+After the first successful sync, the app activates every update the Firebase
+SDK fetches in real time. For example, changing only `materials_enabled`
+updates the open debug list. A change to the minimum build reaches the
+update prompt. The app also fetches at launch and on returning to the
+foreground at least an hour after the last scheduled fetch.
+
+**Remote Config on a device.** Debug, DevCI, nightly and safetynet builds have a
+Remote Config screen in the debug menu, which a shake opens. It lists every key
+the core declares, including the ones only Android reads, with the value in
+effect. An on/off key has a switch, and a number or text key opens an editor.
+Rust keeps the overrides in one host storage entry in UserDefaults. It restores
+them before the first read, even when the runtime has not started. The row shows
+the Firebase value under an override, and the editor can restore that value.
+With search empty, **Clear all overrides** shows the override count and asks for
+confirmation. Clearing restores Firebase values or defaults on this device.
+A factory reset also clears saved and in-memory overrides.
+`issue_proxy_api_key` shows as dots and its editor starts empty. The list
+refreshes when the core reports a change to a key's Firebase value or override.
+It keeps the search and any text in an open editor. Other screens that cache a
+value keep it until they read it again. The debug screen also shows the Firebase
+installation ID and the environment signal the build sends,
+which Remote Config conditions match on.
 
 **Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
 hardcodes the `chainId` strings the app looks up in `chains_v2`, and
@@ -233,8 +258,8 @@ build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nigh
 Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
 `truapi-host stack verify --config stacks/release.build.json` before it builds, so a copy that expired after the last
-refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
-without the check. A fork's pipeline needs the same step with its own config.
+refresh fails the run. When the installed `truapi-host` cannot check a build config, or is too old to know one of its
+fields, the pipeline warns and builds without the check. A fork's pipeline needs the same step with its own config.
 
 A build claims only the share domain the app reads links on, the host of the `web-gateway` of the stack it ships.
 Debug, DevCI, Nightly and Safetynet claim that host, so on a Paseo build a `dot.li` link opens in the browser. Build
