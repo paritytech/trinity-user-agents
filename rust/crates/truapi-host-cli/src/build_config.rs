@@ -103,22 +103,10 @@ pub fn check_chain_facts(
 ) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
 	let services = launch_services(config, copy)?;
-	let facts = bundled.facts_of(&services);
-	if let Some(chain) = services.chains.iter().find(|chain| !facts.contains_key(&chain.role)) {
+	if !bundled.cover(&services) {
 		bail!(
-			"the chain facts say nothing of the {} chain of {copy_name}; write them again with \
-			 `stack chain-facts`",
-			chain.role
-		);
-	}
-	if let Some(asset) = &services.payment_asset &&
-		!bundled.describes(&services)
-	{
-		bail!(
-			"the chain facts say nothing of asset {} in {}, which {copy_name} pays in; write them \
-			 again with `stack chain-facts`",
-			asset.id,
-			asset.pallet
+			"the chain facts lack one of the chains of {copy_name} or the asset it pays in; write \
+			 them again with `stack chain-facts`"
 		);
 	}
 	Ok(())

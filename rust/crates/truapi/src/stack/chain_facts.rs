@@ -1,5 +1,5 @@
-//! What a stack's chains say of themselves, as the core read it from them or
-//! as the build ships it, for a host's own features.
+//! What a stack's chains say of themselves, as a running core or the stack's
+//! import read it from them or as the build ships it, for a host's own features.
 
 use std::collections::HashMap;
 
@@ -64,16 +64,17 @@ impl<'de> Deserialize<'de> for Token {
 
 /// What one of a stack's chains says of itself beyond the stack's descriptor.
 ///
-/// Each fact is what the core read from the chain, or else what the build
-/// ships, and `None` when neither has it. The address prefix always comes from
-/// the build, because the core does not read it.
+/// Each fact is what the running core read from the chain, or else what the
+/// build ships or the stack's import read, and `None` when none has it. The
+/// address prefix always comes from the build or the import, because a running
+/// core does not read it.
 #[derive(Default, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct ChainFacts {
 	/// The token the chain's balances are in, as its spec names it.
 	pub native_token: Option<Token>,
 	/// The prefix of the chain's SS58 addresses, as its runtime declared it when
-	/// the facts the build ships were written.
+	/// the facts the build ships were written or the stack was imported.
 	pub address_prefix: Option<u16>,
 	/// The stack's payment asset, on the chain that runs Coinage. `None` on the
 	/// others. The core reads it from the chain that issues it, and does not
@@ -109,23 +110,26 @@ pub struct HeldAsset {
 }
 
 impl StackServices {
-	/// What the core knows of these chains, by role: what `db` keeps, and what
-	/// `bundled` says where `db` keeps nothing.
+	/// What the core knows of these chains, by role: what a running core stored
+	/// in `db`, then what `bundled` says, then what the stack's import stored
+	/// there.
 	pub async fn known_chain_facts(
 		&self,
 		db: &Db,
 		bundled: Option<&BundledChainFacts>,
 	) -> Result<HashMap<String, ChainFacts>, DbError> {
 		let mut facts = self.stored_chain_facts(db).await?;
-		let bundled = bundled.map(|bundled| bundled.facts_of(self)).unwrap_or_default();
-		for (role, bundled) in bundled {
-			let stored = facts.remove(&role).unwrap_or_default();
-			facts.insert(role, stored.or(bundled));
+		let imported = BundledChainFacts::stored(db, self).await?;
+		for earlier in bundled.into_iter().chain(&imported) {
+			for (role, earlier) in earlier.facts_of(self) {
+				let newer = facts.remove(&role).unwrap_or_default();
+				facts.insert(role, newer.or(earlier));
+			}
 		}
 		Ok(facts)
 	}
 
-	/// What `db` keeps of these chains, by role.
+	/// What a running core stored in `db` of these chains, by role.
 	async fn stored_chain_facts(&self, db: &Db) -> Result<HashMap<String, ChainFacts>, DbError> {
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
 		for (role, token) in NativeToken::stored(db, &self.chains).await? {

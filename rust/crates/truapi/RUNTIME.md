@@ -236,9 +236,9 @@ While a chain is listed, the core fetches the descriptor every five minutes
 instead of every hour, since the operator publishes the new genesis hashes with
 the restart. Once the core holds a descriptor that changes a chain, it sets
 `restart_required` and fetches hourly again. It also fetches hourly again when
-the published descriptor changes a pinned field, because only a new build takes
-that descriptor. On a stack that is allowed reserved values the genesis hashes
-are pinned, so this is what happens after its chains restart.
+the published descriptor changes a pinned field, because the core refuses that
+descriptor each time. On a stack that is allowed reserved values the genesis
+hashes are pinned, so this is what happens after its chains restart.
 
 A host learns of a mismatch through its stack callbacks, and can read it from
 `stack_status`. truapi-host's `/web` and `/node` hosts run the core in a worker
@@ -254,8 +254,10 @@ off: the core keeps using People, so a host keeps People in service as well and
 shows the entry as a fault in the stack. The operator corrects it by setting
 People's suffix to the `tld`. A corrected descriptor on another TLD does not
 help a running build, and the entry stays listed. A host that fetches the
-descriptor sees that copy refused in `last_refresh`. Only a new host build that
-bundles that descriptor runs on its TLD.
+descriptor sees that copy refused in `last_refresh`. The bundled stack runs on
+the new TLD only in a new host build that bundles that descriptor. An imported
+stack needs its storage deleted, as
+[Importing a stack again](#importing-a-stack-again) says.
 
 The check has three limits:
 
@@ -293,29 +295,178 @@ a suffix.
 #### Storage per stack
 
 Apart from `StackRecord`, the core's storage keys do not say which stack they
-belong to, so the host has to keep stacks apart. A host that can run more than
-one stack gives each one its own `CoreStorage`, `ProductStorage`, encrypted
-store and core database directory, and chooses them before it starts the core.
+belong to, so the host has to keep stacks apart. Product storage keys name a
+wallet, but a wallet used on two stacks has the same key on both. A host that
+can run more than one stack gives each one its own `CoreStorage`,
+`ProductStorage`, encrypted store and core database directory, and chooses them
+before it starts the core.
 
 It chooses them by the stack's pointer. The descriptor cannot tell stacks
 apart: a fork has the same genesis hashes and TLD as its source, and its
 descriptor can declare any `id`, its source's included.
 
-The CLI keeps each stack's state in a directory of its own, as its
-[README](../truapi-host-cli/README.md#state-directory) describes. A native or
-browser shell hands the core its build config as bytes, and the core never
-gives the shell the pointer, only the URL in a fetch request once it has
-started, so a shell has no pointer to choose storage by yet.
+One stack can keep its data without a name, so nothing moves when a host that
+has run a single stack starts offering others. Every other stack's data goes
+under its own name:
+
+- In a native app the bundled stack is the one without a name.
+  `BundledStack::storage_name` returns `None` for it, and `stack_storage_name`
+  of the stack id for an imported stack.
+- A browser host can bundle several stacks. It puts a prefix on the storage keys
+  of every stack except the one without a name, as the
+  [`@parity/truapi-host` README](../../../js/packages/truapi-host/README.md)
+  describes.
+- The CLI gives every stack a directory. A built-in network's directory has the
+  network's name, and any other stack's has the name `stack_storage_name` gives,
+  as the [CLI README](../truapi-host-cli/README.md#state-directory) describes.
+
+#### Imported stacks
+
+A build whose config sets `imports` can also run a stack a person picks from a
+link. The host puts the link in `BundledStack::imported`, beside the build
+config and the bundled copy, and passes that value to every native entry point.
+A browser runtime takes it as `runtimeConfig.stack`.
+
+A build that accepts imports should never hold a production seed, because an
+imported stack's publisher decides, through the stack's dotNS, what its trusted
+products are. The core trusts `peopl`, `dim2` and `stash` on an imported stack
+too, so that a test stack behaves like the real one. They get every permission
+and other products' accounts without a prompt, and sign with product accounts
+without a review. A device permission still needs the OS grant.
+
+##### Importing a stack
+
+A host imports a stack before its first run:
+
+1. Call `BundledStack::import_stack` on native, or `importStack` in the browser
+   bundle. The core fetches the descriptor through the host, checks it and
+   stores it in that stack's own storage. A native import also
+   [reads the chains the app needs](#reading-the-chains-during-a-native-import).
+2. Show the prompt the import returns and ask the person to confirm.
+3. If they confirm, remember that they did, because importing the stack again
+   gives the same prompt.
+4. If they decline, delete the stack's storage, where a native import has
+   already created a core database. Keep it if they had confirmed the stack
+   before, because it holds what they did there.
+
+The import answers `Bundled` when there is no link or the link names the build's
+own stack, which every build runs without an import. A signed link names a stack
+by its key, an unsigned one by its URL. The host then drops the link and runs
+the bundled stack on its usual storage. On storage picked by the link, the
+person would look signed out.
+
+A refused import stores no record. `StackImportError` says why the import
+failed, and in the browser the error's `kind` does. Any text it quotes from the
+link, the descriptor or the server is filtered like the prompt's `name`, so a
+host can show it.
+
+The host keeps the prompt's `name` with the link so it can show the stack later.
+A native or browser host reads a running stack's name from
+`StackStatus::descriptor`, as the publisher wrote it. A Rust host reads
+`Stack::name`, which is cleaned as the prompt's is.
+
+A host pairs on an imported stack under the link it was imported by, as
+[Inter-host SSO](#inter-host-sso) describes.
+
+##### Reading the chains during a native import
+
+An app needs its chains' tokens and address prefixes and the payment asset's
+details when it first starts on a stack. For its own stack a build can ship them
+in a file. For an imported stack the import reads them from the chains and stores
+them in the stack's core database, where `StackServices::chain_facts` finds them
+before a core has run. The browser import does not, because `chain_facts` is
+native only.
+
+The import reads only the chains an app cannot run without: Asset Hub, People,
+Bulletin, and the chains that issue and hold the payment asset. It does not
+contact the relay or a chain that serves tools, such as `Web3Storage`, so one
+that is down does not stop the import. The app gets the native token of such a
+chain once a running core has read it, and never its address prefix.
+
+No runtime exists yet, so the core dials the RPC nodes the descriptor lists
+itself. This happens before the person confirms the prompt. The stack's nodes
+see the device's address, as the descriptor's server does. A descriptor can
+have the device dial `ws` nodes on private addresses, and a node can redirect it
+to any address.
+
+Each chain starts at a random node. When a node fails, that chain is read from
+its next one, and the others keep what they have read. A node also fails when it
+sends nothing for 30 seconds. When all nodes of a chain failed, they are asked
+again after a second, up to three times in all. If none of them can be read by
+then, or within 60 seconds, the import fails with `Unreachable`, whose `reason`
+says what went wrong, and trying again later may work. If every node of the
+chain that issues the payment asset answers and none has one the core can use,
+the import fails with `Refused` without asking again. It does not finish without
+the missing facts: without the payment asset, for example, the app would start
+without a wallet and nothing would say why. A stack whose descriptor and build
+config give no payment asset, as [`PaymentAsset::of_stack`](src/stack/payment_asset.rs)
+says, is imported without one.
+
+The facts are stored before the descriptor, so a first import that fails or is
+interrupted leaves no stack that starts without them.
+
+An import that fetched the descriptor reads the chains again. One that uses the
+stored copy reads them only if the database lacks the facts of one of these
+chains or of the payment asset. A descriptor refresh does not read them. If it
+brings another payment asset, or one on another chain, the app has no facts for
+it until a running core has read them, and no address prefix for that chain until
+the next import.
+
+The stored facts are used as a build's file is. They stay valid when the stack
+restarts its chains, and a token or payment asset that a running core has read
+is used in their place. A running core does not read address prefixes, so those
+stay as the import read them.
+
+##### Importing a stack again
+
+An import uses the stored copy without a fetch when the core can run it. If that
+copy expired or, on native, lacks a service the app needs, the core fetches the
+descriptor again. A newer copy without these problems replaces the stored one,
+on native once the core has again read the chains the app needs. Otherwise the
+stored copy stays and the import fails.
+
+If the newer copy is also expired or lacks a service, the error is about that
+copy. If the core got no newer copy it accepts, the error is about the stored
+one. Each try fetches again, so a host that shows `Expired` can offer to try
+again.
+
+Trying again does not help when the publisher moved the stack to another TLD.
+Accounts derive under the TLD, so the stored copy pins it and the core refuses a
+copy on another one. To get the new copy, the host has to delete the stack's
+storage and import the stack again, which loses what the person did there.
+
+##### Running an imported stack
+
+Later starts open the stored copy without a fetch, even past its `expiresAt`, so
+the person can finish or switch. While the stack runs, the core keeps the copy
+current as [Descriptor refresh](#descriptor-refresh) describes. When a native
+start fails, the error tells the host what to do:
+
+- `NotImported`: import the stack again.
+- `ImportsNotAccepted`: run the bundled stack, since this build runs no other.
+- `DatabaseUnavailable`: the stored copy could not be read, which does not say
+  whether the stack was imported.
+- `Invalid` from `launch_services`, for instance after an app update that needs
+  a service the stored copy lacks: import the stack again to fetch a newer copy,
+  or run the bundled stack.
+
+An imported stack may not name a reserved value, even in a build whose own stack
+may. Its payment asset keeps the `assetId` the config's `paymentAssetIds` gives.
+Its chains have the same roles as the bundled stack's, so a host that stores
+data by role keeps each stack's data apart under `BundledStack::storage_name`.
 
 #### Descriptor refresh
 
 The core starts from the bundled descriptor or the last one it verified,
 whichever has the higher `sequence`. The bundled descriptor has to be one the
-core can run under the build's policy even when the stored one is newer, so a
-build that refuses its own bundle fails on every device, not only on fresh
-installs. It never waits on the network to start,
-and waits a few seconds at most for the stored copy before it starts from the
-bundled one.
+core can run under the build's policy even when the stored one is newer. A build
+that refuses its own bundle can neither start its bundled stack nor import
+another, even on a device that stored a newer copy. A stack the person already
+imported still starts, since that start does not read the bundled copy.
+
+The core never waits on the network to start. It waits a few seconds at most for
+the stored copy, then starts from the bundled one. An imported stack has no
+bundled copy, so its start fails instead.
 
 The core has no HTTP client. A native host installs `NativeStackCallbacks` with
 `set_stack_callbacks` to send the `GET` and receive the stack's `StackStatus`,
@@ -345,6 +496,10 @@ the first it held), since accounts derive under the TLD. A stored descriptor it
 would refuse is ignored until the next one the core takes replaces it, whatever
 its `sequence`. After a refused or failed fetch, `last_refresh` reports that
 fetch even if writing the record fails.
+
+For a stack a native host imported, the refresh also refuses a descriptor that
+lacks a service the app needs, as the import does. An imported stack has no
+bundled copy to take that service from, so the next start would fail.
 
 On a stack whose build allows it reserved values the core pins more of the
 bundled copy, as `ReservedValuesPolicy` in [`src/stack.rs`](src/stack.rs)
@@ -380,10 +535,11 @@ those chains, each one's native token and the payment asset
 ([`src/stack/chain_facts.rs`](src/stack/chain_facts.rs)). What it has not read
 comes from the file a build can ship beside its copy of the stack
 ([`src/stack/bundled_chain_facts.rs`](src/stack/bundled_chain_facts.rs)), which
-is also the only source of each chain's address prefix. The core reads the
-tokens and the payment asset once per runtime, after the host installs its stack
-callbacks, and calls `NativeStackCallbacks::chain_facts_changed` when a read
-changes those facts.
+also gives each chain's address prefix. An imported stack takes nothing from
+that file, and its [import](#reading-the-chains-during-a-native-import) stored
+the same facts for the chains the app needs. The core reads the tokens and the
+payment asset once per runtime, after the host installs its stack callbacks, and
+calls `NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops.
 
@@ -713,6 +869,38 @@ request channel. The responder reads statements while it serves a request, so a
 a withdrawn request posts no response. See the
 [SSO request cancellation RFC](../../../docs/rfcs/sso-request-cancellation.md).
 
+The pairing handshake tells the signing host which stack the pairing host runs,
+bundled or imported. Its metadata carries the stack's id in a custom `stack`
+entry. The id comes from the link that opened the stack: the key in hex if the
+link has one, otherwise the normalised URL. A stack with no link, such as one
+read from a local descriptor file, adds no entry. Signing hosts that predate the
+entry ignore it.
+
+The signing host checks the handshake before it sends the pairing host anything,
+and refuses it if any `stack` entry differs from its own stack's id. If its own
+stack has no link, it refuses every handshake that names a stack. See
+[`VersionedHandshakeProposal::require_stack`](src/host_logic/sso/pairing.rs).
+
+The signing host, usually the phone, decides which stack its paired hosts run,
+so the pairing host has to switch. When the ids differ, the refusal gives the
+name and link of the signing host's stack. The person opens that link on the
+pairing host and scans its new code. This does not work in two cases:
+
+- The pairing host does not ship the stack and cannot import it. App and browser
+  builds never import a stack that names a
+  [reserved value](#running-an-imported-stack), such as the `dot` TLD. A CLI
+  pairing host opens one with `--allow-reserved-values`.
+- The signing host opened a signed stack by a link without its key, so its id
+  for the stack is the URL. A build that ships the stack uses the key, and so
+  does the CLI for its built-in networks. The ids then match only on a pairing
+  host that can import the stack from that link, which the CLI does not do for a
+  built-in network. On any other pairing host, the fix is to open the stack on
+  the signing host by the link with its key.
+
+A native host can run the same check before it prompts, with
+`Stack::check_pairing_deeplink`. A refusal arrives as
+`PairingError::StackRefused`, which carries the `PairingStackRefusal`.
+
 When a device finishes pairing, the signing host reports it to the embedder's
 [`DevicePairingObserver`](src/runtime/sso_responder_service.rs), installed
 once through `HostRuntime::<SigningHost>::set_device_pairing_observer`, and on a native
@@ -732,13 +920,13 @@ is called with afterwards.
 Two steps around those calls are the host's. The answer is signed by this
 host's own SSO statement identity, so the `WalletSso` target has to be
 allocated before `establish_pairing` runs, and the peer's device statement
-account has to be tracked alongside it for the peer to author into the session:
+account has to be tracked and allocated too, for the peer to author into the
+session:
 `parse_pairing_deeplink` reads that account out of the deeplink, and a pairing
 that then fails untracks it again unless the device was already paired. The
 core prompts for nothing on the way, so that prompt is the host's, and the same
-call carries the `PairingProposalMetadata` it names the peer by, trimmed and
-stripped of the control characters and bidirectional overrides that would
-otherwise rewrite the prompt's own text around it. Nothing signs that metadata,
+call carries the `PairingProposalMetadata` it names the peer by, without the
+characters that could change how the prompt reads. Nothing signs that metadata,
 so it says what the peer calls itself and not who it is. In process the same
 decoder is `PairingProposal::from_deeplink`. And
 `disconnect_paired_host` submits the notice and nothing more, so ending a

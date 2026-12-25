@@ -4,6 +4,32 @@
 
 Three persistence layers: CoreData (primary), UserDefaults (preferences), and iCloud (sync).
 
+## Data of each Trinity stack
+
+The app runs one Trinity stack per launch. The seed, the Remote Config overrides, the coin privacy choice
+(`CoinageRecyclingStrategyStore`) and the settings of the app or the device are the same on every stack. Everything else
+belongs to one stack, and `StackStorage` (`Common/Storage/`) decides where that stack keeps it:
+
+- The bundled stack has no storage name and uses the plain paths and keys. Never change them, installed apps have their
+  data there.
+- Any other stack's files go under `Stacks/<name>/` in the same container, and its keys start with `<name>.`.
+- The name is the core's `BundledStack.storageName()`. Never tell stacks apart by their chains, a fork has the same
+  genesis hashes as its source.
+
+| New store | How it stays on its stack |
+|---|---|
+| Setting | `StackSettingsManager.shared` |
+| File or database | `StackStorage.current.directory(in:)` for the container |
+| App group value, Keychain item or image cache key | `StackStorage.current.key(_:)`, unless the key is a URL, or already holds a content hash or an id that is random on each stack |
+| Web view with product pages | `StackStorage.current.websiteDataStore` |
+| Notification identifier with no random part | `StackStorage.current.key(_:)` |
+
+`SettingsManager.shared` is for the shared settings only.
+
+The app writes the running stack's name to the app group at launch, before it opens a store, and the notification
+extension opens the same stack's stores. The system can keep the extension's process through an app relaunch. When the
+name has changed since that process started, the extension shows the generic message and leaves the database alone.
+
 ## CoreData
 
 ### Two Separate Models
@@ -112,7 +138,8 @@ attributes need a `defaultValueString`. If lightweight isn't possible, add an
 
 ## UserDefaults
 
-- **Use `SettingsManager`** instead of direct UserDefaults access
+- **Use `StackSettingsManager`**, or `SettingsManager` for a setting every stack shares, instead of direct
+  UserDefaults access
 - Located in `Common/UserDefaults/`
 - For session data and user preferences
 - The **App Group suite** (`SharedContainerGroup.userDefaults`) holds the ids that index the Keychain:
@@ -124,9 +151,9 @@ attributes need a `defaultValueString`. If lightweight isn't possible, add an
 
 What an iOS device backup carries, and what the app does about it:
 
-- **Backed up**: standard UserDefaults, the App Group suite, the `io.products.dotns.cache` suite,
+- **Backed up**: standard UserDefaults, the App Group suite, each stack's `io.products.dotns.cache` suite,
   Documents and Application Support files (except the chat attachments directory).
-- **Not backed up**: the CoreData directory. Operation-iOS `CoreDataService` creates it with
+- **Not backed up**: each stack's CoreData directory. Operation-iOS `CoreDataService` creates it with
   `isExcludedFromBackup` (`CoreDataPersistentSettings.excludeFromiCloudBackup` defaults to `true`; both
   facades keep the default). Nothing else may create that directory first, or the flag is never set.
 - **Relied upon by coinage**: the current installation is a row in that directory (`CDCurrentInstallation`),
@@ -139,13 +166,15 @@ What an iOS device backup carries, and what the app does about it:
 - `RestoredBackupGuard` runs first in the serial launch chain built by `RootPresenterFactory`: when the
   installation key id is present but `hasRootEntropy()` is false — a backup restored onto another
   device — it calls `LocalStateEraser.eraseUserState()`, which removes only the previous wallet's identity
-  (`username`, `usernameClaimed`) and its progress (`backendSessionId`, `nextSyncUpdateId`) from the
-  standard suite. Nothing
+  (`username`, `usernameClaimed`) and its progress (`backendSessionId`, `nextSyncUpdateId`, the device
+  transfer checkpoint) from the
+  standard suite, for every stack. Nothing
   else is touched: the wallet gate already routes such a launch to onboarding or iCloud recovery, wallet
   creation writes a new key id, the CoreData directory was never in the backup, `deviceEncryptId` and the
   product resource store id index Keychain items that self-heal, and preferences belong to the device. A
   Keychain read error propagates and erases nothing. The TESTNET factory reset wipes every suite, the
-  Keychain and both (open) stores on its own.
+  Keychain, both (open) stores, and every stack's files and web storage on its own. The running stack's core database and
+  runtime cache stay, because the process still uses them. Add a new store's directory to `StackDataEraser`.
 - `LegacyOnrampStateCleanup` runs on every launch from `AppDelegate` and removes the on-ramp ids the removed
   Meld integration left (`fiatOnrampSessionIds`, `fiatOnrampTrackedTransactionIds`), so upgraded installs
   drop them too.
@@ -185,7 +214,7 @@ class SomeService {
 ## Hard Rules
 
 1. **Separate mappers for partial updates** — prevents race conditions
-2. **Use `SettingsManager`** — not direct UserDefaults
+2. **Use `StackSettingsManager`** (or `SettingsManager` for a shared setting), not direct UserDefaults
 3. **New CoreData version for schema changes** — never modify existing versions
 4. **Repository pattern for all data access** — `CoreDataRepository<T, U>` with typed mappers
 5. **Feature-specific entity naming** — prefix entity names with feature context

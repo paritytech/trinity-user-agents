@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::bail;
 use serde_json::{Value, json};
-use trinity_stack::{DEFAULT_LINK_BASE, known_stack};
+use trinity_stack::{DEFAULT_LINK_BASE, Pointer, known_stack};
 use truapi::platform::BundledChainFacts;
 
 use super::*;
@@ -31,6 +31,7 @@ fn parse(config: &Value) -> Result<BuildConfig> {
 #[derive(Debug, PartialEq)]
 struct Known {
 	stack: String,
+	accepts_imports: bool,
 	payment_asset_ids: BTreeMap<String, u32>,
 }
 
@@ -43,8 +44,11 @@ fn check_known(path: &Path) -> Result<Known> {
 		bail!("{name} is not a known stack with the link the config carries");
 	}
 	check(&config, &fs::read(path.with_file_name(config.descriptor_file_name()))?)?;
+	let another_stack = Pointer::new("https://another.test.invalid/stack.json", None)?;
+	let another_link = another_stack.to_link(DEFAULT_LINK_BASE);
 	Ok(Known {
 		stack: name.to_owned(),
+		accepts_imports: config.imported_pointer(Some(&another_link)).is_ok(),
 		payment_asset_ids: config.app_ids().payment_asset().clone(),
 	})
 }
@@ -67,8 +71,10 @@ fn committed_configs() -> Vec<PathBuf> {
 /// the two must not drift apart: a build would then fetch newer copies from
 /// another URL than the one its copy came from. Every config gives the payment
 /// asset the id 1 on People, which `SupportedAssets` in the iOS app names in
-/// every build. `expiresAt` is left out, or every pull request would fail on
-/// the day a copy expires.
+/// every build. Only the testnet builds accept imported stacks: a release build
+/// holds production seeds, and an imported stack's publisher decides what its
+/// trusted products are. `expiresAt` is left out, or every pull request would
+/// fail on the day a copy expires.
 #[test]
 fn test_stacks_build_configs() {
 	let checked: Vec<(String, Result<Known, String>)> = committed_configs()
@@ -80,13 +86,14 @@ fn test_stacks_build_configs() {
 		.collect();
 
 	let expected = [
-		("nightly.build.json", "paseo-next-v2"),
-		("preview.build.json", "previewnet"),
-		("release.build.json", "polkadot"),
+		("nightly.build.json", "paseo-next-v2", true),
+		("preview.build.json", "previewnet", true),
+		("release.build.json", "polkadot", false),
 	]
-	.map(|(file, stack)| {
+	.map(|(file, stack, accepts_imports)| {
 		let payment_asset_ids = BTreeMap::from([("People".to_owned(), 1)]);
-		(file.to_owned(), Ok(Known { stack: stack.to_owned(), payment_asset_ids }))
+		let stack = stack.to_owned();
+		(file.to_owned(), Ok(Known { stack, accepts_imports, payment_asset_ids }))
 	});
 	assert_eq!(checked, expected);
 }
@@ -144,27 +151,12 @@ fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
 	let previewnet: Value = serde_json::from_slice(PREVIEWNET_FACTS).expect("the facts are JSON");
 
 	let files = [own, previewnet, without_people, of_another_asset, without_asset];
-	let checked = files.map(|file| {
+	let is_accepted = files.map(|file| {
 		let bundled = BundledChainFacts::parse(file.to_string().as_bytes()).expect("they parse");
-		check_chain_facts(&config, PASEO_NEXT_V2, &bundled).map_err(|error| error.to_string())
+		check_chain_facts(&config, PASEO_NEXT_V2, &bundled).is_ok()
 	});
 
-	let silent_on = |subject: &str| {
-		Err(format!(
-			"the chain facts say nothing of {subject}; write them again with `stack chain-facts`"
-		))
-	};
-	let silent_on_pusd = || silent_on("asset 50000413 in Assets, which paseo-next-v2.json pays in");
-	assert_eq!(
-		checked,
-		[
-			Ok(()),
-			silent_on("the Relay chain of paseo-next-v2.json"),
-			silent_on("the People chain of paseo-next-v2.json"),
-			silent_on_pusd(),
-			silent_on_pusd(),
-		]
-	);
+	assert_eq!(is_accepted, [true, false, false, false, false]);
 }
 
 /// A config and copy the core would refuse together must fail before a build

@@ -21,14 +21,13 @@ use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
 	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
-	reject_undecodable_deeplink,
 	subscription::NativeSubscription,
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
 	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
-	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
-	WorkerEngine, WorkerManager,
+	PairingError, PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
+	WorkerAttempt, WorkerEngine, WorkerManager,
 	device_transfer::{CoreDeviceTransferBatch, CoreDeviceTransferEntityKey},
 	durable::RecoveryError,
 	host_internal::{
@@ -320,39 +319,6 @@ impl Drop for NativeTrUApiHostRuntime {
 	fn drop(&mut self) {
 		// An open execution can keep the shared manager alive after this native runtime.
 		self.workers().shutdown();
-	}
-}
-
-/// A refused pairing call on the signing host's responder side.
-///
-/// The two variants differ in what the host still owes the peer, which is why
-/// they are told apart here rather than by reading `reason`.
-#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
-pub enum NativePairingError {
-	/// The deeplink carries no pairing proposal.
-	///
-	/// Purely local: nothing was announced, no renewal target was tracked and
-	/// no peer is waiting, so there is nothing to undo and nobody to notify.
-	#[error("{reason}")]
-	UndecodableDeeplink {
-		/// Human-readable rejection reason.
-		reason: String,
-	},
-	/// The core refused a call it had already decoded the peer for.
-	///
-	/// A peer that was announced is still waiting on a
-	/// [`NativeTrUApiHostRuntime::notify_pairing_failed`], and a renewal
-	/// target tracked for it is still tracked.
-	#[error("{reason}")]
-	Rejected {
-		/// Human-readable rejection reason.
-		reason: String,
-	},
-}
-
-impl From<v01::GenericError> for NativePairingError {
-	fn from(error: v01::GenericError) -> Self {
-		Self::Rejected { reason: error.reason }
 	}
 }
 
@@ -818,26 +784,23 @@ impl NativeTrUApiHostRuntime {
 	/// Tell the pairing host behind `deeplink` that allowance allocation is
 	/// under way, so it leaves its QR screen while the allocation runs.
 	///
-	/// Answering at all needs this host's own statement-store allowance, so
-	/// register the `WalletSso` renewal target first. The peer's own device
-	/// statement account is the other target, read with
-	/// [`parse_pairing_deeplink`] and tracked before
-	/// [`Self::establish_pairing`] runs; the allocation this notice covers is
-	/// what that call waits on. The returned handle is owed a
-	/// [`Self::notify_pairing_failed`] if the pairing then fails: the peer has
-	/// dropped its QR and waits without a deadline of its own. No handle comes
-	/// back on [`NativePairingError::UndecodableDeeplink`], which is refused
-	/// before anything reaches the peer.
+	/// Register the `WalletSso` renewal target first, since the notice needs
+	/// this host's own statement-store allowance. [`Self::establish_pairing`]
+	/// names the other target. It does not wait for the allocation, so finish
+	/// that before calling it.
+	///
+	/// If the pairing then fails, pass the returned handle to
+	/// [`Self::notify_pairing_failed`]: the peer has dropped its QR and waits
+	/// without a deadline of its own. [`PairingError::UndecodableDeeplink`] and
+	/// [`PairingError::StackRefused`] come before anything reaches the peer.
 	pub async fn notify_pairing_allowance_allocation(
 		&self,
 		deeplink: String,
-	) -> Result<Arc<NativeAnnouncedPairing>, NativePairingError> {
-		reject_undecodable_deeplink(&deeplink)?;
+	) -> Result<Arc<NativeAnnouncedPairing>, PairingError> {
 		self.runtime
 			.notify_pairing_allowance_allocation(&deeplink)
 			.await
 			.map(|inner| Arc::new(NativeAnnouncedPairing { inner }))
-			.map_err(NativePairingError::from)
 	}
 
 	/// Tell a pairing host that already dropped its QR why pairing stopped.
@@ -849,38 +812,29 @@ impl NativeTrUApiHostRuntime {
 		&self,
 		announced: Arc<NativeAnnouncedPairing>,
 		reason: String,
-	) -> Result<(), NativePairingError> {
+	) -> Result<(), PairingError> {
 		self.runtime
 			.notify_pairing_failed(&announced.inner, reason)
 			.await
-			.map_err(NativePairingError::from)
+			.map_err(PairingError::from)
 	}
 
 	/// Answer a pairing host's handshake deeplink, without serving the session
 	/// it opens.
 	///
-	/// The answer is signed by this host's own SSO statement identity, so the
-	/// `WalletSso` renewal target has to be allocated for it to reach the
-	/// Statement Store at all. The peer's device statement account is the
-	/// other tracked target, since this host allocates the allowance the peer
-	/// authors its own session statements under; read it from the deeplink
-	/// with [`parse_pairing_deeplink`]. A pairing that fails after that leaves
-	/// the peer's target to untrack again, unless the device was already
-	/// paired and the target still carries a live pairing. That is what
-	/// [`NativePairingError::Rejected`] means here;
-	/// [`NativePairingError::UndecodableDeeplink`] never reached the peer and
-	/// leaves nothing tracked.
+	/// Two renewal targets come first. This host's `WalletSso` target has to be
+	/// allocated, or the answer never reaches the Statement Store. The peer's
+	/// device statement account, which [`parse_pairing_deeplink`] reads, has to
+	/// be tracked and allocated, so the peer can write its own session
+	/// statements. If the pairing then fails, untrack that account unless the
+	/// device was already paired. [`PairingError`] says what else each failure
+	/// leaves to do.
 	///
 	/// A device that pairs here is reported to
-	/// [`HostCallbacks::device_paired`]. Serving the session is
-	/// [`Self::resume_pairing`], which the host calls with the peer it
-	/// persisted.
-	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), NativePairingError> {
-		reject_undecodable_deeplink(&deeplink)?;
-		self.runtime
-			.establish_pairing(&deeplink)
-			.await
-			.map_err(NativePairingError::from)
+	/// [`HostCallbacks::device_paired`]. The host persists that peer and serves
+	/// the session with [`Self::resume_pairing`].
+	pub async fn establish_pairing(&self, deeplink: String) -> Result<(), PairingError> {
+		self.runtime.establish_pairing(&deeplink).await
 	}
 
 	/// Serve a paired host's SSO session until it ends.
@@ -889,14 +843,11 @@ impl NativeTrUApiHostRuntime {
 	/// thread. Only [`ResponderExit::PeerDisconnected`] authorizes dropping
 	/// the stored pairing; after [`ResponderExit::SubscriptionEnded`] or an
 	/// error the peer is still paired and the call can be made again.
-	pub async fn resume_pairing(
-		&self,
-		peer: PairedSsoPeer,
-	) -> Result<ResponderExit, NativePairingError> {
+	pub async fn resume_pairing(&self, peer: PairedSsoPeer) -> Result<ResponderExit, PairingError> {
 		self.runtime
 			.resume_pairing(peer)
 			.await
-			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
+			.map_err(|error| PairingError::Rejected { reason: error.to_string() })
 	}
 
 	/// Tell a paired host this signing host is ending their SSO session.
@@ -907,14 +858,8 @@ impl NativeTrUApiHostRuntime {
 	/// and untrack its device statement account, which otherwise keeps being
 	/// renewed every period. Dropping the stored pairing alone leaves both
 	/// running.
-	pub async fn disconnect_paired_host(
-		&self,
-		peer: PairedSsoPeer,
-	) -> Result<(), NativePairingError> {
-		self.runtime
-			.disconnect_paired_host(peer)
-			.await
-			.map_err(NativePairingError::from)
+	pub async fn disconnect_paired_host(&self, peer: PairedSsoPeer) -> Result<(), PairingError> {
+		self.runtime.disconnect_paired_host(peer).await.map_err(PairingError::from)
 	}
 
 	/// Core-owned logout for the process-wide authentication session.

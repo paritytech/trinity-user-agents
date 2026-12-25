@@ -1,16 +1,18 @@
 //! The Trinity stack a host runs, read from its descriptor.
 //!
-//! The core takes all of its chain configuration from the stack.
-//! [`StackRefresh::load`] starts a stack its build bundles, checked against the
-//! key in its link, when the link carries one, and the build's
-//! [`ReservedValuesPolicy`].
-//! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
-//! the descriptor current while the core runs, and refuses a copy that changes
-//! a field the first copy pins: the TLD on every stack, and more on a stack
-//! the policy allows reserved values. A runtime built on the resulting
-//! [`Stack`] checks the genesis hash of each chain it connects to and, on a
-//! signing host, People's `NetworkSuffix`, and the refresh reports what
-//! differs from the descriptor.
+//! The core takes all of its chain configuration from the stack. These start a
+//! stack that has a link, and keep its descriptor current while the core runs:
+//!
+//! - [`StackRefresh::load`] starts a stack its build bundles.
+//! - [`StackRefresh::import`] starts one the build ships no copy of, for a tool.
+//! - [`BuildConfig::import`] imports one a person picks from a link, and [`BuildConfig::open`]
+//!   opens it on each start.
+//!
+//! Each refuses a newer copy that changes a pinned field, which
+//! [`ReservedValuesPolicy`] lists. A runtime built on the resulting [`Stack`]
+//! checks the genesis hash of each chain it connects to and, on a signing host,
+//! People's `NetworkSuffix`, and the refresh reports what differs from the
+//! descriptor.
 
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,6 +24,7 @@ mod fetcher;
 mod fixtures;
 mod held;
 mod host_chain;
+mod import;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_token;
 #[cfg(not(target_arch = "wasm32"))]
@@ -34,6 +37,7 @@ mod records;
 mod refresh;
 mod services;
 mod source;
+mod storage_name;
 
 use parity_scale_codec::{Decode, Encode};
 use trinity_stack::{Chain, Descriptor, Pointer, WebGateway, open};
@@ -41,7 +45,9 @@ use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 };
 
-use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
+use crate::{
+	CallError, ProductId, display_text, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX,
+};
 
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,8 +56,9 @@ pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub use fixtures::pusd_metadata;
+pub use fixtures::{held_pusd, pusd_metadata, token};
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
+pub use import::{StackImport, StackImportError, StackImportPrompt};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_token_reads::NativeTokenReads;
 pub use payment_asset::PaymentAsset;
@@ -67,6 +74,7 @@ pub use source::{
 	StackAnswerError, StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackMismatch,
 	StackRefreshOutcome, StackStatus,
 };
+pub use storage_name::stack_storage_name;
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
 	0x91, 0xb1, 0x71, 0xbb, 0x15, 0x8e, 0x2d, 0x38, 0x48, 0xfa, 0x23, 0xa9, 0xf1, 0xc2, 0x51, 0x82,
@@ -147,32 +155,25 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// A host build's policy on reserved values for its stack.
 ///
 /// The core reserves Polkadot's genesis hashes and the `dot` TLD, and a build
-/// can reserve more. A stack that names a reserved value starts only with
-/// `allowed`. With it, the stack is pinned to its first copy, the bundled one
-/// or for an imported stack the first one the core held: a newer copy that
-/// changes its chain roles, genesis hashes, `assets`, `contracts`, `dotns` or
-/// `coinage` is refused. Any other stack would no longer follow a wipe, so a
-/// build sets `allowed` only on a stack that names a reserved value. The core
-/// also keeps each chain's `lightSpec` from the bundled copy, or from the
-/// copy an imported stack started from, because a light spec decides which
-/// chain a light client follows. Every stack also keeps its TLD, and nothing
-/// else is pinned. A newer copy can still change the RPC endpoints,
-/// `services` and `paraId`, so only reads through a light client are
-/// protected, and a host restarts for a service in [`StackServices`]. It can
-/// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
-/// `network` or `generation` makes the host restart, and a copy past
-/// `expiresAt` marks the stack expired. The core reads none of the other
-/// fields, such as `name`.
+/// can reserve more. A stack may name a reserved value only with `allowed`.
 ///
-/// The core refuses a policy that would reserve less than it says: `allowed`
-/// together with extra values, which the allowed stack may name anyway, and
-/// an extra TLD that no stack can have: one that is not a DNS label, or a
-/// TLD whose names already mean something else. It refuses the policy before
-/// it reads the stack.
+/// A stack's first copy, bundled or fetched, pins its TLD: the core refuses a
+/// newer copy that changes it. With `allowed` the first copy also pins the
+/// chain roles, genesis hashes, `assets`, `contracts`, `dotns` and `coinage`.
+/// Such a stack cannot follow a wipe, so a build sets `allowed` only on a stack
+/// that names a reserved value.
 ///
-/// The pins hold for a stack the core resolves with [`StackRefresh::load`] or
-/// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
-/// and fetches newer copies itself has to refuse such a copy itself.
+/// With `allowed` the core also ignores the light specs of newer copies, since
+/// a light spec decides which chain a light client follows. It keeps those of
+/// the bundled copy or, without one, of the copy it started from. A newer copy
+/// can still change every other field, the RPC endpoints included, so only
+/// reads through a light client are protected.
+///
+/// The core refuses a policy that sets `allowed` together with extra values, or
+/// reserves a TLD no stack can have.
+///
+/// A host that builds its stack with [`Stack::new`] and fetches newer copies
+/// itself has to check the pins itself.
 #[derive(Clone, Default)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
@@ -190,6 +191,16 @@ impl ReservedValuesPolicy {
 	/// Allows the stack every reserved value and reserves no extra ones.
 	pub const ALLOWED: Self =
 		Self { allowed: true, extra_genesis_hashes: Vec::new(), extra_tlds: Vec::new() };
+
+	/// The policy an imported stack runs under in a build with this one.
+	///
+	/// It never allows reserved values, and keeps the build's extra ones. If it
+	/// ever allowed them, the import would also have to refuse unsigned
+	/// pointers, as [`StackRefresh::load`] does.
+	#[must_use]
+	pub fn for_imports(&self) -> Self {
+		Self { allowed: false, ..self.clone() }
+	}
 
 	/// Refuses extra values that would reserve nothing: any at all when the
 	/// stack is allowed reserved values, and a TLD no stack can have.
@@ -247,10 +258,12 @@ impl ReservedValuesPolicy {
 /// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
-/// hands out also carries the checks of its chains, and a stack read from a
-/// descriptor carries its `web-gateway`. Equality ignores both: hosts share
-/// product links on the gateway of the copy their build bundles, so a newer
-/// copy that only moves the gateway needs no restart.
+/// hands out also carries the checks of its chains, a stack read through a
+/// pointer carries that pointer, and a stack read from a descriptor carries its
+/// `web-gateway`. Equality ignores all three, and the display name. Hosts share
+/// product links on the gateway of the copy they read at launch, the bundled
+/// one or an imported stack's stored one, so a newer copy that only moves the
+/// gateway needs no restart.
 #[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Stack {
@@ -260,6 +273,10 @@ pub struct Stack {
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
 	hop_nodes: Vec<String>,
+	#[partial_eq(skip)]
+	name: String,
+	#[partial_eq(skip)]
+	pointer: Option<Pointer>,
 	#[partial_eq(skip)]
 	web_gateway: Option<WebGateway>,
 	#[debug(skip)]
@@ -457,6 +474,22 @@ pub enum StackError {
 		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
+	/// A link names another stack than the build's own, and the build
+	/// config does not accept imported stacks.
+	#[display("this build does not accept imported stacks")]
+	ImportsNotAccepted,
+	/// An imported stack has no stored copy the core can run. A host imports
+	/// the stack before it first runs it.
+	#[display("the imported stack has no stored copy the core can run; import it first")]
+	NotImported,
+	/// A stack's record could not be read, or was not read within a few
+	/// seconds. For an imported stack the core then cannot tell whether it was
+	/// imported.
+	#[display("the stack's stored copy could not be read: {reason}")]
+	RecordUnreadable {
+		/// The store's error, or the wait that passed.
+		reason: String,
+	},
 	/// Neither the starting copy nor the bundled copy names a service or
 	/// contract the host needs.
 	#[display("stack descriptor names no {service}")]
@@ -486,7 +519,18 @@ impl Stack {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		reserved_values.refuse_unsigned(pointer)?;
 		let verified = open(descriptor, pointer).map_err(StackError::Descriptor)?;
-		Self::from_descriptor(pointer.stack_id(), &verified.descriptor, reserved_values)
+		Self::read_through(pointer, &verified.descriptor, reserved_values)
+	}
+
+	/// The stack `descriptor` names, read through `pointer`, which gives the
+	/// stack its id and is kept as [`Self::pointer`].
+	fn read_through(
+		pointer: &Pointer,
+		descriptor: &Descriptor,
+		reserved_values: &ReservedValuesPolicy,
+	) -> Result<Self, StackError> {
+		let stack = Self::from_descriptor(pointer.stack_id(), descriptor, reserved_values)?;
+		Ok(Self { pointer: Some(pointer.clone()), ..stack })
 	}
 
 	/// The stack a local descriptor file names, under `stack_id`, the tool's
@@ -534,6 +578,7 @@ impl Stack {
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
 			hop_nodes: hop_nodes_in(descriptor),
+			name: display_name(&descriptor.name),
 			web_gateway: descriptor.web_gateway().map_err(StackError::Descriptor)?,
 			..stack
 		})
@@ -590,12 +635,14 @@ impl Stack {
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
 		Ok(Self {
+			name: display_name(&identity.id),
 			identity,
 			network,
 			tld,
 			chains,
 			account_data_store: None,
 			hop_nodes: Vec::new(),
+			pointer: None,
 			web_gateway: None,
 			checks: None,
 		})
@@ -612,6 +659,25 @@ impl Stack {
 	/// The stack's identity. See [`StackIdentity::id`].
 	pub fn id(&self) -> &str {
 		&self.identity.id
+	}
+
+	/// The stack's display name, safe to show a person.
+	///
+	/// The descriptor's `name`, or the stack's id for a stack built from
+	/// genesis hashes, as with [`Self::new`]. It is cleaned and cut as
+	/// [`StackImportPrompt::name`] says, and empty when nothing visible
+	/// remains.
+	pub fn name(&self) -> &str {
+		&self.name
+	}
+
+	/// The pointer the stack was read through.
+	///
+	/// Its link names the stack to another host. `None` for a stack built from a
+	/// local file or from genesis hashes, as with [`Self::local`] and
+	/// [`Self::new`].
+	pub fn pointer(&self) -> Option<&Pointer> {
+		self.pointer.as_ref()
 	}
 
 	/// The descriptor's `generation`. See [`StackIdentity::generation`].
@@ -779,6 +845,15 @@ impl Stack {
 /// check the chains of a stack built any other way.
 pub fn checks(stack: &Stack) -> Option<&StackChecks> {
 	stack.checks.as_ref()
+}
+
+/// Longest stack name a host shows; the rest is dropped.
+const MAX_DISPLAY_NAME_CHARS: usize = 128;
+
+/// `name` as a host shows it to a person: safe to render, and empty when
+/// nothing visible remains.
+fn display_name(name: &str) -> String {
+	display_text::sanitize_for_display(name, MAX_DISPLAY_NAME_CHARS).unwrap_or_default()
 }
 
 /// The `AccountDataStore` address `descriptor` names, or `None` when it names

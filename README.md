@@ -731,7 +731,8 @@ conformance vectors. The plan for it and the tools on top of it is in
 [docs/design/trinity-stack-library.md](docs/design/trinity-stack-library.md).
 
 The core takes all of its chain configuration from one stack, and fetches newer copies of its descriptor through the
-host while it runs. It also gives a native host's own features the stack's chains, with their native tokens and address
+host while it runs. That is the stack the build ships or, in a build that accepts imports, one a person adds from a
+link. The core also gives a native host's own features the stack's chains, with their native tokens and address
 prefixes, and the payment asset. It reads each token's symbol and decimals from the chains, and takes the prefixes from
 a file the host ships beside its copy of the stack. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack) for both.

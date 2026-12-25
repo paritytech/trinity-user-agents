@@ -36,10 +36,10 @@ final class ProductGameReminderCenter: ProductGameReminderScheduling, ProductGam
         ProductGameReminderCenter(
             dependencies: Dependencies(
                 services: ProductGameReminderServicesFactory(
-                    settingsManager: SettingsManager.shared,
+                    settingsManager: StackSettingsManager.shared,
                     localNotificationService: UserNotificationService.shared
                 ),
-                settingsManager: SettingsManager.shared,
+                settingsManager: StackSettingsManager.shared,
                 applicationState: UIApplication.shared,
                 applicationStateStreams: ApplicationStateStreamFactory(),
                 productOpener: ProductOpener(),

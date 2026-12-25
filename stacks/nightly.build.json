@@ -5,6 +5,7 @@
   "reservedValues": {
     "allowed": false
   },
+  "imports": true,
   "paymentAssetIds": {
     "People": 1
   }

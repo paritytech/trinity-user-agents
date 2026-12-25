@@ -16,6 +16,7 @@ use std::time::Duration;
 use web_time::Duration;
 
 use crate::{
+	PairedSsoPeer,
 	chain_runtime::{GenesisCheck, GenesisHashes},
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	host_logic::{
@@ -57,6 +58,7 @@ mod assets_pallet;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
+mod memory_stack_records;
 mod scripted_chain;
 mod tests;
 
@@ -71,6 +73,7 @@ pub use dotns_usernames::{
 };
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
 pub use memory_core_storage::MemoryCoreStorage;
+pub use memory_stack_records::MemoryStackRecords;
 
 pub use scripted_chain::{
 	FollowRefusal, ScriptedChainHead, ScriptedProvider, extract_id, later_notification_sender,
@@ -512,7 +515,10 @@ pub fn paseo_test_stack() -> crate::platform::Stack {
 }
 
 /// The key [`sign_test_descriptor`] signs with.
-const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+pub const TEST_STACK_SECRET: [u8; 32] = [0x5e; 32];
+
+/// The secret of the stack a person imports, another than the bundled one.
+pub const IMPORTED_STACK_SECRET: [u8; 32] = [0x77; 32];
 
 /// A descriptor for a stack on `tld` over a relay and these chains, ready for
 /// [`sign_test_descriptor`]. Its `network` is always `paseo`; none of the TLD
@@ -604,6 +610,20 @@ pub fn published_test_descriptor_at(sequence: u32) -> serde_json::Value {
 	published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE)
 }
 
+/// `descriptor` naming every service and contract a native host's own
+/// features need.
+pub fn with_host_services(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+	]);
+	descriptor["dotns"] =
+		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xb2; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();
@@ -613,10 +633,7 @@ pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 /// `descriptor` without its Bulletin chain. It still passes the descriptor
 /// rules, but the core cannot run it.
 pub fn without_bulletin(mut descriptor: serde_json::Value) -> serde_json::Value {
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
-		.retain(|chain| chain["role"] != "Bulletin");
+	test_chains(&mut descriptor).retain(|chain| chain["role"] != "Bulletin");
 	descriptor
 }
 
@@ -668,17 +685,30 @@ pub fn refused_for_pinned(field: &str) -> Option<crate::platform::StackRefreshOu
 	})
 }
 
+/// The `chains` entries of `descriptor`.
+pub fn test_chains(descriptor: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+	descriptor["chains"].as_array_mut().expect("chains is an array")
+}
+
 /// The `chains` entry of `descriptor` with this role.
 pub fn test_chain<'a>(
 	descriptor: &'a mut serde_json::Value,
 	role: &str,
 ) -> &'a mut serde_json::Value {
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
+	test_chains(descriptor)
 		.iter_mut()
 		.find(|chain| chain["role"] == role)
 		.expect("the test descriptor has the role")
+}
+
+/// A listener on a free port of this machine for a test to answer as a node,
+/// and the node's URL. Connections wait while the test answers none, and are
+/// refused once the listener is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_node() -> (std::net::TcpListener, String) {
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+	let url = format!("ws://{}", listener.local_addr().expect("a bound address"));
+	(listener, url)
 }
 
 /// A `lightSpec` entry whose digest is 32 bytes of `digest`.
@@ -702,10 +732,7 @@ pub fn reserved_test_descriptor(sequence: u32) -> serde_json::Value {
 	test_chain(&mut descriptor, "Relay")["lightSpec"] = test_light_spec(0x5a);
 	let mut collectives = test_descriptor_chain("Collectives", [0xc0; 32], Some(1001));
 	collectives["lightSpec"] = test_light_spec(0xc5);
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
-		.insert(0, collectives);
+	test_chains(&mut descriptor).insert(0, collectives);
 	descriptor["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
 		{ "role": "fee", "chain": "AssetHub", "pallet": "Assets", "id": 1337 },
@@ -729,9 +756,17 @@ pub fn redeployed_reserved_test_descriptor(sequence: u32) -> serde_json::Value {
 /// `descriptor` signed with [`TEST_STACK_SECRET`], and the pointer link that
 /// verifies it.
 pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>) {
+	sign_test_descriptor_with(descriptor, &TEST_STACK_SECRET)
+}
+
+/// [`sign_test_descriptor`] with `secret` as the key.
+pub fn sign_test_descriptor_with(
+	descriptor: &serde_json::Value,
+	secret: &[u8; 32],
+) -> (String, Vec<u8>) {
 	let bytes = serde_json::to_vec(descriptor).expect("a JSON value serialises");
-	let signed = trinity_stack::sign(&bytes, &TEST_STACK_SECRET).expect("test descriptor is valid");
-	(test_stack_link(Some(&TEST_STACK_SECRET)), signed)
+	let signed = trinity_stack::sign(&bytes, secret).expect("test descriptor is valid");
+	(test_stack_link(Some(secret)), signed)
 }
 
 /// The build config a host build ships for the stack at `link`, with
@@ -760,9 +795,49 @@ pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
 
 /// The pointer [`test_stack_link`] writes.
 pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
+	test_stack_pointer_at("https://stack.test.invalid/stack.json", secret)
+}
+
+/// [`test_stack_pointer`] for a stack at `url`.
+pub fn test_stack_pointer_at(url: &str, secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 	let key = secret.map(|secret| format!("0x{}", hex::encode(trinity_stack::public_key(secret))));
-	trinity_stack::Pointer::new("https://stack.test.invalid/stack.json", key.as_deref())
-		.expect("test pointer is valid")
+	trinity_stack::Pointer::new(url, key.as_deref()).expect("test pointer is valid")
+}
+
+/// A `paseo` stack read through `pointer`, from a copy signed with
+/// [`TEST_STACK_SECRET`], which a keyless pointer reads as unsigned.
+pub fn test_stack_read_through(pointer: &trinity_stack::Pointer) -> crate::platform::Stack {
+	let descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	test_stack_reading(&descriptor, pointer)
+}
+
+/// [`test_stack_read_through`] for the signed pointer.
+pub fn signed_test_stack() -> crate::platform::Stack {
+	test_stack_read_through(&test_stack_pointer(Some(&TEST_STACK_SECRET)))
+}
+
+/// How a host on the test stack read through `pointer` refuses a pairing host
+/// on another stack: with the name and link to open there.
+pub fn test_stack_refusal(pointer: &trinity_stack::Pointer) -> pairing::PairingStackRefusal {
+	pairing::PairingStackRefusal::OtherStack {
+		name: "Test".to_owned(),
+		link: pointer.to_link(trinity_stack::DEFAULT_LINK_BASE),
+	}
+}
+
+/// The stack `descriptor` names, signed and read as [`test_stack_read_through`]
+/// does.
+pub fn test_stack_reading(
+	descriptor: &serde_json::Value,
+	pointer: &trinity_stack::Pointer,
+) -> crate::platform::Stack {
+	let (_, signed) = sign_test_descriptor(descriptor);
+	crate::platform::Stack::bundled(
+		pointer,
+		&signed,
+		&crate::platform::ReservedValuesPolicy::default(),
+	)
+	.expect("the test descriptor opens under the test pointers")
 }
 
 /// Runtime configuration used by platform-backed runtime tests.
@@ -1222,6 +1297,42 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 		.expect("handshake should decode");
 	let pairing::VersionedHandshakeProposal::V2(proposal) = decoded;
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
+}
+
+/// The handshake proposal that offers `peer` with `metadata`.
+pub fn pairing_proposal(
+	peer: PairedSsoPeer,
+	metadata: Vec<pairing::v2::MetadataEntry>,
+) -> pairing::VersionedHandshakeProposal {
+	pairing::VersionedHandshakeProposal::V2(pairing::v2::Proposal {
+		device: pairing::v2::Device {
+			statement_account_id: peer.statement_account_id,
+			encryption_public_key: peer.encryption_public_key,
+		},
+		metadata,
+	})
+}
+
+/// A deeplink carrying `peer` and `metadata`, the way a pairing host puts its
+/// QR together.
+pub fn proposal_deeplink(peer: PairedSsoPeer, metadata: Vec<pairing::v2::MetadataEntry>) -> String {
+	let proposal = pairing_proposal(peer, metadata);
+	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
+}
+
+/// The metadata that names each of `stack_ids` as the pairing host's stack.
+pub fn stack_entries(stack_ids: &[String]) -> Vec<pairing::v2::MetadataEntry> {
+	let entry = |stack_id: &String| {
+		let key = pairing::v2::MetadataKey::Custom(pairing::STACK_METADATA_KEY.to_owned());
+		pairing::v2::MetadataEntry(key, stack_id.clone())
+	};
+	stack_ids.iter().map(entry).collect()
+}
+
+/// A deeplink for `peer` whose handshake names each of `stack_ids` as its
+/// stack.
+pub fn deeplink_naming(peer: PairedSsoPeer, stack_ids: &[String]) -> String {
+	proposal_deeplink(peer, stack_entries(stack_ids))
 }
 
 /// Signed wallet handshake statement answering `deeplink` with pairing success.

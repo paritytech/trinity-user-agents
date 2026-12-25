@@ -85,11 +85,10 @@ export interface ReservedValuesPolicy {
 }
 
 /**
- * The Trinity stack a host build bundles: the bytes of its build config and
- * of the descriptor copy the config names, as the build ships them. The core
- * reads the stack's link and the build's policy on reserved values from the
- * config, and refuses a config it cannot read. `BuildConfig` in
- * `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ * The Trinity stack a host runs. `config` and `descriptor` are files the build
+ * ships, and `imported` is the link of a stack the person imported.
+ * `BuildConfig` in `rust/crates/truapi/src/stack/build_config.rs` has the
+ * config's format.
  */
 export interface BundledStack {
   /** The build config's bytes, a `*.build.json` file. */
@@ -99,13 +98,74 @@ export interface BundledStack {
    * a key, they are a signed envelope that verifies under it.
    */
   descriptor: Uint8Array;
+  /**
+   * The link of a stack the person imported, or absent to run the bundled
+   * stack. The runtime starts from the copy the module's `importStack` stored
+   * in core storage, and fails without one. A link to the build's own stack
+   * runs the bundled stack. Another stack's link is refused unless the config
+   * sets `imports`.
+   */
+  imported?: string;
+}
+
+/** What a host shows a person before it first runs a stack they imported. */
+export interface StackImportPrompt {
+  /**
+   * The descriptor's `name`, whatever the stack calls itself. Control
+   * characters, line breaks, bidirectional overrides, zero width spaces and tag
+   * characters are removed, and it is cut to 128 characters. Empty when nothing
+   * visible remains.
+   */
+  name: string;
+  /** The link carries no key, so whoever serves the descriptor decides it. */
+  unsigned: boolean;
+  /**
+   * The link or a URL the descriptor names is `http` or `ws`, so someone on the
+   * same network can read and change what it serves. For an unsigned stack
+   * behind an `http` link, that is the descriptor itself. A fork's source URL
+   * does not count, since it is another stack's descriptor.
+   */
+  localUnencrypted: boolean;
+  /** The stack is on the bundled stack's TLD, so it sees the same accounts. */
+  sharesBundledTld: boolean;
+}
+
+/**
+ * What `importStack` resolves to.
+ *
+ * - `bundled`: there is no link, or it names the build's own stack. The host
+ *   runs that stack with no prompt.
+ * - `imported`: the stack is stored. The host runs it once the person confirms
+ *   `prompt`. If they decline, the host deletes the stack's storage, unless
+ *   they had confirmed that stack before.
+ */
+export type StackImport =
+  | { kind: "bundled" }
+  | { kind: "imported"; prompt: StackImportPrompt };
+
+/** Why `importStack` rejected. The package README describes each kind. */
+export type StackImportErrorKind =
+  | "invalid"
+  | "invalidLink"
+  | "importsNotAccepted"
+  | "unreachable"
+  | "refused"
+  | "expired"
+  | "notStored"
+  | "storageUnavailable";
+
+/**
+ * The `Error` `importStack` rejects with. Its message starts `importStack:`.
+ */
+export interface StackImportError extends Error {
+  kind: StackImportErrorKind;
 }
 
 /** A fetch of the stack's descriptor for the host to make. */
 export interface StackFetchRequest {
   /** The descriptor's URL. Send a `GET` and do not follow redirects. */
   url: string;
-  /** The `ETag` to send as `If-None-Match`, when the core holds one. */
+  /** The `ETag` to send as `If-None-Match`, absent to fetch without one. */
   ifNoneMatch?: string;
   /**
    * The largest body the core takes. Stop reading once a body passes it: the
@@ -216,8 +276,8 @@ export interface StackStatus {
    * Asset Hub, People or Bulletin chain, the network, the generation, or a
    * service or contract a native host reads at launch. It runs that copy from
    * its next start, so build the runtime again to follow it. A copy that
-   * changes a field the bundled descriptor pins, such as the TLD, never sets
-   * it: the core refuses that copy.
+   * changes a field the first copy pins, such as the TLD, never sets it: the
+   * core refuses that copy.
    */
   restartRequired: boolean;
   /**
@@ -247,8 +307,8 @@ export interface StackStatus {
    * not listed may not have been read yet. While a chain is listed, a host
    * with `fetchStackDescriptor` is asked for the descriptor every five minutes
    * instead of every hour, until a newer copy that names another genesis hash
-   * for it waits for the next start or the published copy changes a pinned
-   * field, which only a new build takes. A light client answers from its own
+   * for it waits for the next start or the core refuses the published copy
+   * because it changes a pinned field. A light client answers from its own
    * chain spec, so it never lists a chain that restarted.
    */
   mismatches: StackMismatch[];
@@ -312,7 +372,7 @@ export interface ProductRuntimeConfig {
     version?: string;
   };
   /**
-   * The stack the host build runs. Every chain the core uses, the network
+   * The stack the host runs. Every chain the core uses, the network
    * `getChainInfo` reports and the TLD a signing host derives its identities
    * under come from it.
    */

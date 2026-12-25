@@ -64,7 +64,7 @@ use std::{
 };
 use truapi::personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
@@ -73,9 +73,9 @@ use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
 	AnnouncedPairing, CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink,
-	HostRuntime, PairedSsoPeer, PairingHost, PairingHostConfig, PairingProposal, ResponderExit,
-	ResumePairingError, SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget,
-	WsDebugSink,
+	HostRuntime, PairedSsoPeer, PairingError, PairingHost, PairingHostConfig, PairingProposal,
+	PairingStackRefusal, ResponderExit, ResumePairingError, SigningHost, SigningHostConfig,
+	Spawner, StatementRenewalTarget, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -1172,10 +1172,17 @@ fn host_info(name: &str) -> HostInfo {
 }
 
 fn platform_info() -> PlatformInfo {
-	PlatformInfo {
-		kind: Some("cli".to_string()),
-		version: Some(env!("CARGO_PKG_VERSION").to_string()),
-	}
+	PlatformInfo { kind: Some("cli".to_string()), version: None }
+}
+
+fn pairing_host_config(stack: truapi::platform::Stack) -> Result<PairingHostConfig> {
+	PairingHostConfig::new(
+		host_info("Headless Pairing Host"),
+		platform_info(),
+		stack,
+		DEEPLINK_SCHEME.to_string(),
+	)
+	.context("invalid pairing host config")
 }
 
 /// A `--debugger` switch as clap resolved it: the URL in play, and the spelling
@@ -1293,13 +1300,7 @@ async fn run_pairing_host(
 	);
 	// SSO runs over the real People chain. Usernames resolve from the dotNS
 	// contracts on Asset Hub.
-	let config = PairingHostConfig::new(
-		host_info("Headless Pairing Host"),
-		platform_info(),
-		stack,
-		DEEPLINK_SCHEME.to_string(),
-	)
-	.context("invalid pairing host config")?;
+	let config = pairing_host_config(stack)?;
 	let storage_platform = platform.clone();
 	let chat_host = args.execution_kind.chat_host();
 	let pocket_host = args.execution_kind.pocket_host();
@@ -1996,8 +1997,16 @@ where
 	result
 }
 
-fn paired_host_from_deeplink(deeplink: &str) -> Result<PairedHost> {
-	let proposal = PairingProposal::from_deeplink(deeplink).map_err(anyhow::Error::msg)?;
+/// The host `deeplink` proposes, refused when its handshake names a stack
+/// that `running`, this host's stack, cannot pair with.
+fn proposed_paired_host(running: &truapi::platform::Stack, deeplink: &str) -> Result<PairedHost> {
+	let proposal = PairingProposal::answerable_on(deeplink, running).map_err(|error| {
+		if matches!(error, PairingError::StackRefused { refusal: PairingStackRefusal::NoLink }) {
+			anyhow!("{error}; run it with --stack <link>")
+		} else {
+			anyhow!(error)
+		}
+	})?;
 	Ok(PairedHost::new(
 		proposal.peer.statement_account_id,
 		proposal.peer.encryption_public_key,
@@ -2497,8 +2506,7 @@ async fn announce_allowance_allocation(
 		Err(error) => {
 			terminal_ui::output_event(SystemEvent::SigningHostError {
 				reason: format!(
-					"failed to announce allowance allocation to the pairing host: {}",
-					error.reason
+					"failed to announce allowance allocation to the pairing host: {error}"
 				),
 			});
 			None
@@ -2605,7 +2613,7 @@ async fn establish_paired_host(
 	session: &mut SigningHostSession,
 	deeplink: &str,
 ) -> Result<PairedHost> {
-	let candidate = paired_host_from_deeplink(deeplink)?;
+	let candidate = proposed_paired_host(session.runtime.stack(), deeplink)?;
 	let existing = session
 		.profile
 		.as_ref()
@@ -2629,11 +2637,9 @@ async fn establish_paired_host(
 	}
 
 	let result = async {
-		session
-			.runtime
-			.establish_pairing(deeplink)
-			.await
-			.map_err(SessionOperationError::Pairing)?;
+		session.runtime.establish_pairing(deeplink).await.map_err(|error| {
+			SessionOperationError::Pairing(GenericError { reason: error.to_string() })
+		})?;
 		persist_paired_host(session, &candidate)
 	}
 	.await;

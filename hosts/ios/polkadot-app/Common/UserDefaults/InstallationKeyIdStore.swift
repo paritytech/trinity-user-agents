@@ -2,6 +2,7 @@ import Foundation
 import KeyDerivation
 
 /// Persists the installation key id in the App Group suite, where the Keychain-indexing ids live.
+/// Every stack uses the same one, because they share the seed it finds.
 /// `UserDefaults` is thread-safe, hence the unchecked conformance.
 final class InstallationKeyIdStore: InstallationKeyIdStoring, @unchecked Sendable {
     private static let key = SettingsKey.installationKeyId.rawValue

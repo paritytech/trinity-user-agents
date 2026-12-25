@@ -5,21 +5,21 @@ protocol DeviceEncryptionStoring {
 }
 
 final class DeviceEncryptionStorage: DeviceEncryptionStoring {
-    private static let key = SettingsKey.deviceEncryptId.rawValue
-
     private let userDefaults: UserDefaults
+    private let key: String
 
-    init(userDefaults: UserDefaults = SharedContainerGroup.userDefaults) {
+    init(userDefaults: UserDefaults = SharedContainerGroup.userDefaults, stack: StackStorage = .current) {
         self.userDefaults = userDefaults
+        key = stack.key(SettingsKey.deviceEncryptId.rawValue)
     }
 
     var deviceEncryptId: String {
-        if let existingId = userDefaults.string(forKey: Self.key) {
+        if let existingId = userDefaults.string(forKey: key) {
             return existingId
         }
 
         let newId = UUID().uuidString
-        userDefaults.set(newId, forKey: Self.key)
+        userDefaults.set(newId, forKey: key)
         return newId
     }
 }

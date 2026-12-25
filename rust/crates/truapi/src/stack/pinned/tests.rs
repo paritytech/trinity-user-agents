@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_support::{
 	TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, published_test_descriptor,
-	reserved_test_descriptor, test_chain, test_descriptor_chain, test_light_spec,
+	reserved_test_descriptor, test_chain, test_chains, test_descriptor_chain, test_light_spec,
 };
 
 fn descriptor(json: &serde_json::Value) -> Descriptor {
@@ -15,10 +15,6 @@ fn hex_of(byte: u8, length: usize) -> serde_json::Value {
 
 fn remove(object: &mut serde_json::Value, field: &str) {
 	object.as_object_mut().expect("a JSON object").remove(field);
-}
-
-fn chains(descriptor: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
-	descriptor["chains"].as_array_mut().expect("chains is an array")
 }
 
 /// The reserved stack's next copy with one `change` made to it.
@@ -39,11 +35,13 @@ struct PinnedChange {
 const PINNED_FIELD_CHANGES: [PinnedChange; 19] = [
 	PinnedChange { make: |copy| copy["tld"] = "paseo".into(), field: "tld" },
 	PinnedChange {
-		make: |copy| chains(copy).push(test_descriptor_chain("Coretime", [0xa9; 32], Some(1005))),
+		make: |copy| {
+			test_chains(copy).push(test_descriptor_chain("Coretime", [0xa9; 32], Some(1005)))
+		},
 		field: "the chain roles",
 	},
 	PinnedChange {
-		make: |copy| chains(copy).retain(|chain| chain["role"] != "Collectives"),
+		make: |copy| test_chains(copy).retain(|chain| chain["role"] != "Collectives"),
 		field: "the chain roles",
 	},
 	PinnedChange {
@@ -210,7 +208,7 @@ fn a_stack_allowed_reserved_values_follows_every_other_change() {
 	let allowed = ReservedValuesPolicy::ALLOWED;
 	let unpinned_changes: [fn(&mut serde_json::Value); 11] = [
 		|_unchanged| {},
-		|copy| chains(copy).reverse(),
+		|copy| test_chains(copy).reverse(),
 		|copy| copy["assets"].as_array_mut().expect("assets is an array").reverse(),
 		|copy| copy["generation"] = "second".into(),
 		|copy| copy["network"] = "polkadot-test".into(),

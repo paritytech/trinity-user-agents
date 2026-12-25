@@ -94,8 +94,9 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 `Package.resolved`; update it with File > Packages > Update in Xcode or
 `xcodebuild -resolvePackageDependencies` after the tag is published.
 
-`HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack` of two byte arrays, each a file the build ships as is:
+`HostRuntimeConfig.stack` is required. It is the Trinity stack the app runs,
+as a `BundledStack` of two byte arrays, each a file the build ships as is, and
+an optional link:
 
 - `config` is the build config, a `*.build.json` file. It names the stack's
   link, the build's policy on reserved values and the ids the app keeps the
@@ -107,12 +108,28 @@ as a `BundledStack` of two byte arrays, each a file the build ships as is:
   served. When the config's link carries a key, the core verifies the copy
   under it. Only a config that does not allow reserved values may name an
   unsigned stack.
+- `imported` is the link of a stack the person imported, or `nil` to run the
+  bundled stack. Only a build whose config sets `imports` runs another stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:remoteConfig:workerEngine:)` throw
-`NativeRuntimeConfigError.Invalid(reason:)`.
+`NativeRuntimeConfigError.Invalid(reason:)`. With `imported` set it throws
+`NotImported` when no copy of that stack is stored, and `ImportsNotAccepted`
+when the build does not accept imports.
+
+The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
+imported stack's first run. The call fetches the stack's descriptor through a
+`NativeStackFetcher`, reads the chains the app needs, saves both in that stack's
+database directory and returns what to show in the confirmation prompt. It can
+wait up to 60 seconds for chains that do not answer. If the import fails, the
+`StackImportError` says why.
+
+`BundledStack.storageName()` gives the directory's name. The app creates it
+before the import, and deletes it when the person declines a stack they never
+confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
+the import rules.
 
 `HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
 active phone can use NFT purses. Pass the status the app last saved, or `.unknown` if it saved none. Report each change with
@@ -155,8 +172,10 @@ from the stack's chains, each one's native token and the payment asset, as
 Pass the directory the runtime keeps its database in, and as `bundled` the file
 `truapi-host stack chain-facts` wrote for the build config the app ships. That
 file gives each chain's address prefix and fills in what the core has not read
-yet, or everything when its database does not open. When the facts change, the
-bridge's `chainFactsChanged()` asks the app to take them again.
+yet, or everything when its database does not open. An imported stack takes
+nothing from it, because the import saved the same facts for the chains the app
+needs. When the facts change, the bridge's `chainFactsChanged()` asks the app to
+take them again.
 `staleChainCaches(chains:record:)` names the chains whose cached data the app drops, as
 [host_chain.rs](../../rust/crates/truapi/src/stack/host_chain.rs) describes.
 
@@ -378,29 +397,53 @@ own task, and `disconnectPairedHost(peer:)` ends it. Only
 pairing. The host persists the peer between answering and serving, which is why
 those are separate calls.
 
-Two steps around them are the host's. `establishPairing` signs its answer with
-this host's own SSO statement identity, so `.walletSso` has to be allocated
-before it runs, and the peer's device statement account has to be tracked
-alongside it for the peer to author into the session:
-`parsePairingDeeplink(deeplink:)` reads that account out of the deeplink before
-any notice goes out, and a pairing that then fails untracks it again unless the
-device was already paired. `disconnectPairedHost` submits the notice and nothing more, so ending
-a pairing also means cancelling that peer's `resumePairing` task and untracking
-its renewal account; dropping the stored pairing alone leaves both running.
+The host does the rest of the work around these calls. To pair a device:
 
-Which undo a failure owes is the thrown case, not the message: `.rejected`
-means the peer may already have been reached and its target tracked, while
-`.undecodableDeeplink` is refused before either happens and leaves nothing to
-undo.
+1. Open the runtime's own `BundledStack` with
+   `Stack.openBundled(stack:databaseDirectory:)` and call
+   `checkPairingDeeplink(deeplink:)` on the result. An imported stack needs its
+   database directory here. If the check fails, there is nothing to undo.
+2. Read the peer with `parsePairingDeeplink(deeplink:)` and ask the user.
+3. Allocate `.walletSso`, the identity this host signs its answer with. Then
+   call `notifyPairingAllowanceAllocation(deeplink:)`, so the peer leaves its QR
+   screen while it waits.
+4. Track the peer's device statement account and allocate it, so the peer can
+   write to the session.
+   [Statement-store allowance renewal](#statement-store-allowance-renewal) shows
+   how to track and allocate both.
+5. Call `establishPairing(deeplink:)`. It does not wait for the allocation, so
+   finish step 4 first.
+
+If a step fails, this is what to undo:
+
+| What failed | Was the peer reached? | What to undo |
+| --- | --- | --- |
+| `.UndecodableDeeplink` | No | Nothing |
+| `.StackRefused` | No | Untrack the peer's account if it was tracked |
+| `.Rejected`, or an allocation | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
+
+Keep the account tracked if the device was already paired.
+
+When the `refusal` of a `.StackRefused` is `.otherStack(name:link:)`, show its
+`name` and `link`. They belong to this host's stack, and the user has to open
+the link on the pairing host.
+[Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) says which
+handshakes are refused, and when opening the link does not help.
+
+To end a pairing, call `disconnectPairedHost(peer:)`, which only sends the
+notice. Then cancel that peer's `resumePairing` task, untrack its account and
+drop the stored pairing. Dropping the stored pairing alone leaves the task and
+the account's renewal running.
 
 The core prompts for nothing along the way, so asking the user is the host's
 too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that
 prompt: the host name, version, icon and platform the peer put in its QR,
-trimmed and stripped of the control characters and bidirectional overrides that
-would otherwise rewrite the prompt's own text around them, capped at 512
-characters, and `nil` where nothing renderable was sent. Safe to render is not
-verified: nothing signs that metadata, so a prompt built from it says what the
-peer calls itself, never who it is.
+trimmed, capped at 512 characters, and `nil` where nothing visible was sent. The
+core strips control characters, bidirectional overrides, line and paragraph
+separators, zero width spaces and tag characters, which could rewrite the
+prompt's own text or make two different names look the same. Safe to render is
+not verified: nothing signs that metadata, so a prompt built from it says what
+the peer calls itself, never who it is.
 
 The handle `notifyPairingAllowanceAllocation` returns holds the responder
 statement secret its notice was signed with, and nothing consumes it, so drop

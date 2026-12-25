@@ -7,11 +7,13 @@ import SubstrateSdk
 import Keystore_iOS
 
 enum ChainRegistryFactory {
+    static let runtimeDirectoryName = "runtime"
+
     /// - Parameter settings: Where the registry keeps the cache keys of the stack's chains, which describe the caches in
     ///   `repositoryFacade`.
     static func createDefaultRegistry(
         from repositoryFacade: StorageFacadeProtocol = SubstrateDataStorageFacade.shared,
-        settings: SettingsManagerProtocol = SettingsManager.shared
+        settings: SettingsManagerProtocol = StackSettingsManager.shared
     ) -> (registry: ChainRegistryProtocol, chainSync: ChainSyncService) {
         let runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem> =
             repositoryFacade.createRepository()
@@ -110,7 +112,9 @@ enum ChainRegistryFactory {
     private static func createFilesOperationFactory() -> RuntimeFilesOperationFactoryProtocol {
         let topDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ??
             FileManager.default.temporaryDirectory
-        let runtimeDirectory = topDirectory.appendingPathComponent("runtime").path
+        let runtimeDirectory = StackStorage.current.directory(in: topDirectory)
+            .appendingPathComponent(runtimeDirectoryName)
+            .path
         return RuntimeFilesOperationFactory(
             repository: FileRepository(),
             directoryPath: runtimeDirectory

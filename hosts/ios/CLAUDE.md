@@ -129,7 +129,7 @@ Local Packages are located in the `Packages` director. AppDependecy is a root pa
 - **CoreData**: `SubstrateDataStorageFacade` (blockchain data), `UserDataStorageFacade` (user data)
 - Prefer StorageFacadeProtocol.subscribeSnapshot and StorageFacadeProtocol.subscribeSingle for creating subscription streams for Core Data items
 - **Repository pattern**: `CoreDataRepository<T, U>` with `CoreDataCodable` protocol
-- **UserDefaults**: session and preferences. Prefer to use SettingsManager instead of using UserDefauls directly.
+- **UserDefaults**: session and preferences. Prefer StackSettingsManager, or SettingsManager for a setting every Trinity stack shares, instead of using UserDefaults directly.
 - **iCloud**: CloudBackup module for data synchronization
 
 NOTES:

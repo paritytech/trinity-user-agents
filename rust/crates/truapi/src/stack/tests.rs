@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{
-	sign_test_descriptor, test_descriptor, test_descriptor_chain, test_stack_pointer,
+	sign_test_descriptor, test_chains, test_descriptor, test_descriptor_chain, test_stack_pointer,
 };
 
 const POLKADOT_PEOPLE: [u8; 32] = [
@@ -26,10 +26,11 @@ fn reserving_extras() -> ReservedValuesPolicy {
 /// never reads.
 fn with_an_unread_role(genesis_hash: [u8; 32]) -> serde_json::Value {
 	let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-	descriptor["chains"]
-		.as_array_mut()
-		.expect("chains is an array")
-		.push(test_descriptor_chain("Collectives", genesis_hash, Some(1001)));
+	test_chains(&mut descriptor).push(test_descriptor_chain(
+		"Collectives",
+		genesis_hash,
+		Some(1001),
+	));
 	descriptor
 }
 
@@ -129,10 +130,7 @@ fn a_copy_signed_by_another_key_is_refused() {
 fn a_stack_without_asset_hub_people_or_bulletin_is_refused() {
 	let without = |role: &str| {
 		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-		descriptor["chains"]
-			.as_array_mut()
-			.expect("chains is an array")
-			.retain(|chain| chain["role"] != role);
+		test_chains(&mut descriptor).retain(|chain| chain["role"] != role);
 		bundled(&descriptor, &ReservedValuesPolicy::default())
 	};
 
@@ -595,7 +593,7 @@ fn a_bundled_stack_is_identified_by_its_key_and_its_descriptors_generation() {
 	);
 }
 
-/// Hosts share links on the gateway of the copy their build bundles, so a
+/// Hosts share links on the gateway of the copy they read at launch, so a
 /// newer copy that only moves the gateway is the same stack and needs no
 /// restart.
 #[test]
@@ -654,6 +652,17 @@ fn stack_with_id(id: &str, generation: &str, chains: StackChains) -> Stack {
 		.expect("stack is valid")
 }
 
+/// A stack built from bare chains has no name of its own, so a host shows its
+/// id, which must be as safe to show as a descriptor's name. The id itself
+/// stays as given, since it keys what the core stores.
+#[test]
+fn a_stack_without_a_descriptor_is_shown_by_its_cleaned_id() {
+	let id = "my\u{202e}\nstack";
+	let stack = stack_with_id(id, "g1", stamp_test_chains());
+
+	assert_eq!((stack.name(), stack.id()), ("mystack", id));
+}
+
 /// The chains of the stamp tests.
 fn stamp_test_chains() -> StackChains {
 	StackChains { relay: None, asset_hub: [0xc3; 32], people: [0xa1; 32], bulletin: [0xb2; 32] }
@@ -690,7 +699,8 @@ fn a_stamped_value_is_read_back_in_its_own_run_only() {
 /// endpoints, keeps the stack and so the run its stored values carry. One that
 /// restarts the chains, by a new generation or a new genesis hash, waits for
 /// the next start and is another run, so that start ignores what the old run
-/// stored.
+/// stored. A new display name keeps both: it changes nothing the core runs on,
+/// so nobody has to restart the app for it.
 #[test]
 fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
 	let base = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
@@ -709,6 +719,7 @@ fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
 			descriptor["chains"][1]["rpc"] = serde_json::json!(["wss://other.test.invalid"]);
 		}),
 		edited(republished),
+		edited(|descriptor| descriptor["name"] = "Renamed".into()),
 		edited(|descriptor| descriptor["generation"] = "next".into()),
 		edited(|descriptor| {
 			descriptor["chains"][2]["genesisHash"] =
@@ -718,7 +729,7 @@ fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
 
 	assert_eq!(
 		refreshed.map(|stack| (stack == running, stack.run() == running.run())),
-		[(true, true), (true, true), (false, false), (false, false)]
+		[(true, true), (true, true), (true, true), (false, false), (false, false)]
 	);
 }
 
@@ -836,5 +847,56 @@ fn a_stack_without_its_relay_names_none() {
 	assert_eq!(
 		(stack.chains().relay.is_some(), stack.without_relay().chains().relay),
 		(true, None)
+	);
+}
+
+/// An imported stack never uses reserved values, whatever the build allows
+/// its own stack, so a link cannot make a host treat someone's chains as
+/// Polkadot. It is held to the build's extra values too, which no stack in
+/// that build may name.
+#[test]
+fn an_imported_stack_never_runs_on_reserved_values() {
+	let tld_refused = |descriptor: serde_json::Value, build: &ReservedValuesPolicy| {
+		let (link, bytes) = sign_test_descriptor(&descriptor);
+		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
+		Stack::bundled(&pointer, &bytes, &build.for_imports()).err()
+	};
+
+	assert_eq!(
+		[
+			tld_refused(
+				test_descriptor("dot", [0xa1; 32], [0xb2; 32], [0xc3; 32]),
+				&ReservedValuesPolicy::ALLOWED
+			),
+			tld_refused(
+				test_descriptor("testnet", [0xa1; 32], [0xb2; 32], [0xc3; 32]),
+				&reserving_extras()
+			),
+			tld_refused(
+				test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]),
+				&reserving_extras()
+			),
+		],
+		[
+			Some(StackError::ReservedTld { tld: "dot".to_string() }),
+			Some(StackError::ReservedTld { tld: "testnet".to_string() }),
+			None,
+		]
+	);
+}
+
+/// A host names a directory after each imported stack, so the name has to be a
+/// plain file name whatever the stack's id holds, such as the slashes and colon
+/// of a URL. It must also stay the same across releases, or a host would lose
+/// the data it kept for the stack. The CLI keeps the state of an imported stack
+/// under this name too.
+#[test]
+fn a_stacks_storage_name_is_a_fixed_file_name_for_any_id() {
+	assert_eq!(
+		[stack_storage_name("https://stack.test.invalid/stack.json"), stack_storage_name("abc")],
+		[
+			"stack-f3c80d5bebf0a4095681a31ceee4947e".to_string(),
+			"stack-ba7816bf8f01cfea414140de5dae2223".to_string(),
+		]
 	);
 }

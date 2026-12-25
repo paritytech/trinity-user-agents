@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::test_support::test_stack_link;
+use crate::test_support::{test_stack_link, test_stack_pointer_at};
 
 fn config() -> Value {
 	json!({
@@ -49,6 +49,8 @@ fn parse_refuses_a_config_outside_the_format() {
 				config["reservedValues"]["extraTlds"] = json!(["test"]);
 			}),
 		),
+		("accepting imports", refused(|config| config["imports"] = json!(true))),
+		("imports not a bool", refused(|config| config["imports"] = json!("yes"))),
 		(
 			"with payment asset ids",
 			refused(|config| config["paymentAssetIds"] = json!({ "People": 65 })),
@@ -102,6 +104,8 @@ fn parse_refuses_a_config_outside_the_format() {
 		[
 			("as written", None),
 			("with extra values", None),
+			("accepting imports", None),
+			("imports not a bool", Some("malformed")),
 			("with payment asset ids", None),
 			("payment asset under the native token's id", Some("native asset id")),
 			("payment asset id not a number", Some("malformed")),
@@ -157,5 +161,84 @@ fn parse_reads_the_policy_and_names_the_copy() {
 			vec!["test".to_owned()],
 			BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 65)]),
 		)
+	);
+}
+
+/// A build accepts imports only when its config says so, so a production build
+/// whose config leaves the field out never runs a stack from someone else's
+/// link.
+#[test]
+fn parse_reads_imports_as_false_unless_set() {
+	let accepts = |imports: Option<bool>| {
+		let mut written = config();
+		if let Some(imports) = imports {
+			written["imports"] = json!(imports);
+		}
+		BuildConfig::parse(written.to_string().as_bytes())
+			.expect("config reads")
+			.imported_pointer(Some(&test_stack_link(Some(&[0x22; 32]))))
+			.is_ok()
+	};
+
+	assert_eq!([accepts(None), accepts(Some(false)), accepts(Some(true))], [false, false, true]);
+}
+
+/// A link to the build's own stack opens it with no prompt in every build,
+/// including release builds. A signed stack is the same stack under its key at
+/// any URL, and an unsigned one is its URL. Any other link is an import, which
+/// only a build that accepts imports runs.
+#[test]
+fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
+	let build = |link: String, imports: bool| {
+		let mut written = config();
+		written["link"] = json!(link);
+		written["imports"] = json!(imports);
+		BuildConfig::parse(written.to_string().as_bytes()).expect("config reads")
+	};
+	let key = [0x11; 32];
+	let elsewhere = |secret: Option<&[u8; 32]>| {
+		test_stack_pointer_at("https://mirror.test.invalid/stack.json", secret)
+			.to_link(trinity_stack::DEFAULT_LINK_BASE)
+	};
+	let signed_elsewhere = elsewhere(Some(&key));
+	let other = test_stack_link(Some(&[0x22; 32]));
+	let unsigned_elsewhere = elsewhere(None);
+	let stack_id = |imported: Result<Option<Pointer>, StackError>| {
+		imported.map(|pointer| pointer.map(|pointer| pointer.stack_id()))
+	};
+
+	assert_eq!(
+		[
+			stack_id(
+				build(test_stack_link(Some(&key)), false).imported_pointer(Some(&signed_elsewhere))
+			),
+			stack_id(
+				build(test_stack_link(None), false).imported_pointer(Some(&test_stack_link(None)))
+			),
+			stack_id(
+				build(test_stack_link(None), false).imported_pointer(Some(&unsigned_elsewhere))
+			),
+			stack_id(
+				build(test_stack_link(None), true).imported_pointer(Some(&unsigned_elsewhere))
+			),
+			stack_id(build(test_stack_link(Some(&key)), false).imported_pointer(Some(&other))),
+			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer(Some(&other))),
+			stack_id(build(test_stack_link(Some(&key)), true).imported_pointer(Some("not a link"))),
+		],
+		[
+			Ok(None),
+			Ok(None),
+			Err(StackError::ImportsNotAccepted),
+			Ok(Some(
+				Pointer::from_link(&unsigned_elsewhere)
+					.expect("test link is a stack link")
+					.stack_id()
+			)),
+			Err(StackError::ImportsNotAccepted),
+			Ok(Some(Pointer::from_link(&other).expect("test link is a stack link").stack_id())),
+			Err(StackError::Pointer(trinity_stack::Error::InvalidLink(
+				"relative URL without a base".to_owned()
+			))),
+		]
 	);
 }

@@ -34,15 +34,11 @@ final class DownloadFileContextFactory {
 extension DownloadFileContextFactory {
     static func create(
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared
-    ) -> DownloadFileContextFactory? {
-        guard let attachmentsStore = AttachmentStore.dowloads() else {
-            return nil
-        }
-
+    ) -> DownloadFileContextFactory {
         let factory = MixnetDownloadRepositoryFactory(storageFacade: storageFacade)
 
         return DownloadFileContextFactory(
-            attachmentsStore: attachmentsStore,
+            attachmentsStore: AttachmentStore.dowloads(),
             repository: factory.createRepository(),
             chunkIndexRepository: factory.createChunkIndexRepository()
         )

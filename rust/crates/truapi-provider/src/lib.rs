@@ -35,7 +35,7 @@
 #![cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), allow(unsafe_code))]
 
 // Without a backend feature the crate carries only the `platform` interfaces,
-// which is how truapi depends on it.
+// which is how truapi's browser build depends on it.
 #[cfg(any(feature = "ws", feature = "smoldot"))]
 mod config;
 #[cfg(feature = "smoldot")]

@@ -2,6 +2,8 @@
 //!
 //! A [`HeldCopy`] is a copy that passed [`CopyRules`]. Start, fetch and the
 //! record store all ask the same rules, so they agree on which copies count.
+//! A fetch for a stack a native host imported asks one more: the copy has to
+//! name every service the host needs.
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
@@ -73,28 +75,30 @@ impl CopyRules {
 		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
 		Ok(Self {
 			bundled_services: Some(NamedServices::from(&bundled.descriptor)),
-			app_ids,
-			..Self::pinned_to(pointer, &bundled.descriptor, reserved_values)
+			..Self::pinned_to(pointer, &bundled.descriptor, reserved_values, app_ids)
 		})
 	}
 
-	/// The rules for `pointer`'s stack, pinned to `first`, the copy the core
-	/// first held of a stack its build ships no copy of, under
-	/// `reserved_values`, a policy already checked.
+	/// The rules for a stack its build ships no copy of, pinned to `first`.
 	///
-	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot
-	/// run it.
+	/// `first` is the copy of `pointer`'s stack the core held first, and
+	/// `reserved_values` a policy already checked. Each copy held keeps its
+	/// payment asset under `app_ids`.
+	///
+	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot run
+	/// it.
 	pub fn pinned_to(
 		pointer: Pointer,
 		first: &Descriptor,
 		reserved_values: ReservedValuesPolicy,
+		app_ids: AppIds,
 	) -> Self {
 		Self {
 			pointer,
 			reserved_values,
 			pinned: Pinned::new(first),
 			bundled_services: None,
-			app_ids: AppIds::default(),
+			app_ids,
 		}
 	}
 
@@ -107,11 +111,8 @@ impl CopyRules {
 	///
 	/// Fails with the rule it breaks.
 	pub fn hold(&self, verified: Verified) -> Result<HeldCopy, StackError> {
-		let stack = Stack::from_descriptor(
-			self.pointer.stack_id(),
-			&verified.descriptor,
-			&self.reserved_values,
-		)?;
+		let stack =
+			Stack::read_through(&self.pointer, &verified.descriptor, &self.reserved_values)?;
 		self.pinned.refuse_change(&verified.descriptor, &self.reserved_values)?;
 		let descriptor =
 			self.pinned.keep_first_light_specs(verified.descriptor, &self.reserved_values);

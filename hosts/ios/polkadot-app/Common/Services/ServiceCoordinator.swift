@@ -244,7 +244,7 @@ extension ServiceCoordinator {
         let truapiRuntimeProvider = TrUAPIHostRuntimeProvider(
             chainRegistry: ChainRegistryFacade.sharedRegistry,
             entropyManager: RootEntropyManager.shared,
-            settingsManager: SettingsManager.shared,
+            settingsManager: StackSettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: confirmationRouter,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
@@ -288,10 +288,6 @@ extension ServiceCoordinator {
             let ssoEncryptorFactory = try? ChatEncryptionManager().makeEncryptorFactory(
                 ownEncryptionKeyId: Chat.Contact.Own.sso().encryptionKeyId
             ),
-            let attachmentUploadService = createAttachmentUploadService(
-                bulletInManager: allowanceManagerFacade.bulletInManager
-            ),
-            let attachmentDownloadService = createAttachmentDownloadService(),
             let deviceSyncService = try? createDeviceSyncService(turnService: turnService, logger: logger),
             let notificationAllocator = try? createNotificationAllocator(
                 durable: coinageServices.durableTransactionEngine,
@@ -414,8 +410,10 @@ extension ServiceCoordinator {
             callCoordinator: callCoordinator,
             chatRequestCoordinator: chatRequestCoordinator,
             chatRequestCancelService: chatRequestServiceFactory,
-            attachmentUploadService: attachmentUploadService,
-            attachmentDownloadService: attachmentDownloadService,
+            attachmentUploadService: createAttachmentUploadService(
+                bulletInManager: allowanceManagerFacade.bulletInManager
+            ),
+            attachmentDownloadService: createAttachmentDownloadService(),
             coinageTransferMonitor: coinageServices.transferMonitor,
             durableTransactionEngine: coinageServices.durableTransactionEngine,
             w3sPaymentTracking: coinageServices.w3sPaymentTracking,

@@ -57,6 +57,7 @@
             clearAllNotifications()
             deleteCloudBackup()
             deleteCoreDataDatabases()
+            await eraseStackData()
             await clearSDKCaches()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.
             await initializer.refetchConfig()
@@ -111,11 +112,19 @@
         func eraseAllUserDefaults() {
             SettingsManager.shared.removeAll()
 
-            for suiteName in [SharedContainerGroup.name, ContentHashCache.suiteName] {
-                let defaults = UserDefaults(suiteName: suiteName)
-                defaults?.removePersistentDomain(forName: suiteName)
-                defaults?.synchronize()
-            }
+            let sharedDefaults = SharedContainerGroup.userDefaults
+            sharedDefaults.removePersistentDomain(forName: SharedContainerGroup.name)
+            sharedDefaults.synchronize()
+
+            // The process keeps running this stack, and the notification extension has to stay on it too.
+            StackStorage.current.publishAsRunning()
+        }
+
+        func eraseStackData() async {
+            let eraser = StackDataEraser(logger: logger)
+            eraser.eraseContentHashes()
+            eraser.eraseFiles()
+            await eraser.eraseWebsiteData()
         }
 
         /// Both stores share one directory and drop() deletes the whole directory, so every store is closed

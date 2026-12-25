@@ -1,21 +1,20 @@
-//! Host build configs: the stack a host build runs, the build's policy on
-//! reserved values and the ids its apps keep the stack's payment asset under,
-//! in a `*.build.json` file with the stack's descriptor copy beside it.
-//! [`BuildConfig::parse`] reads one.
+//! Host build configs: `*.build.json` files, each beside its stack's descriptor
+//! copy. [`BuildConfig::parse`] reads one.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
 
-use super::ReservedValuesPolicy;
+use super::{ReservedValuesPolicy, StackError};
 
 /// The format version this core reads.
 const VERSION: u32 = 1;
 
-/// A host build config: the stack the build runs, by its link and the file
-/// name of its descriptor copy, the build's policy on reserved values, and
-/// the [`AppIds`] its apps keep the stack's payment asset under.
+/// A host build config.
+///
+/// It holds the link of the stack the build runs, the build's policy on
+/// reserved values, whether it accepts imported stacks, and the [`AppIds`].
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -24,6 +23,7 @@ pub struct BuildConfig {
 	name: String,
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
+	accepts_imports: bool,
 	app_ids: AppIds,
 }
 
@@ -31,7 +31,7 @@ pub struct BuildConfig {
 /// chain's role in the descriptor.
 ///
 /// The apps keep them in their stored data. Empty without a build config, as
-/// for a stack its build ships no copy of.
+/// for a stack a tool runs from its link.
 #[derive(Clone, Default)]
 pub struct AppIds {
 	payment_asset: BTreeMap<String, u32>,
@@ -121,6 +121,8 @@ struct ConfigFile {
 	link: String,
 	reserved_values: ReservedValuesFile,
 	#[serde(default)]
+	imports: bool,
+	#[serde(default)]
 	payment_asset_ids: BTreeMap<String, u32>,
 }
 
@@ -164,7 +166,13 @@ impl BuildConfig {
 			extra_genesis_hashes,
 			extra_tlds: file.reserved_values.extra_tlds,
 		};
-		Ok(Self { name: file.name, pointer, reserved_values, app_ids })
+		Ok(Self {
+			name: file.name,
+			pointer,
+			reserved_values,
+			accepts_imports: file.imports,
+			app_ids,
+		})
 	}
 
 	/// The config's `name`: the file name of the descriptor copy without
@@ -181,6 +189,33 @@ impl BuildConfig {
 	/// The build's policy on reserved values.
 	pub fn reserved_values(&self) -> &ReservedValuesPolicy {
 		&self.reserved_values
+	}
+
+	/// The pointer of the stack `link` imports.
+	///
+	/// `None` when there is no `link` or it names the build's own stack, by its
+	/// key or, for an unsigned stack, by its URL. Every build runs its own stack,
+	/// even one that does not accept imports.
+	///
+	/// Fails with [`StackError::Pointer`] when `link` is not a stack link, and
+	/// with [`StackError::ImportsNotAccepted`] when it names another stack and
+	/// the build does not accept imports.
+	pub fn imported_pointer(&self, link: Option<&str>) -> Result<Option<Pointer>, StackError> {
+		let pointer = self.other_stack_pointer(link)?;
+		if pointer.is_some() && !self.accepts_imports {
+			return Err(StackError::ImportsNotAccepted);
+		}
+		Ok(pointer)
+	}
+
+	/// [`Self::imported_pointer`], whether or not the build accepts imports.
+	///
+	/// For a host that looks for the data it kept for the stack. Fails with
+	/// [`StackError::Pointer`] when `link` is not a stack link.
+	pub fn other_stack_pointer(&self, link: Option<&str>) -> Result<Option<Pointer>, StackError> {
+		let Some(link) = link else { return Ok(None) };
+		let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
+		Ok((!pointer.same_stack(&self.pointer)).then_some(pointer))
 	}
 
 	/// The ids the build's apps keep the stack's payment asset under.

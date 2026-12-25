@@ -329,7 +329,7 @@ fn verify_config_refuses_a_file_that_is_not_the_stacks_chain_facts() {
 	});
 
 	assert!(
-		another_stacks.contains(facts) && another_stacks.contains("nothing of the Relay chain"),
+		another_stacks.contains(facts) && another_stacks.contains("the chain facts lack"),
 		"{another_stacks}"
 	);
 	assert!(
