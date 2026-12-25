@@ -431,7 +431,7 @@ The left-edge swipe works on these screens although the system navigation bar is
 
 **Order.** `installTopBar()` runs before `installChromeController()`, so the Docklet and its panels stay above the Top bar. Mounted children insert at index 0, so they sit below it.
 
-**Stacks outside the container.** A sheet or a full-screen flow covers the container, so its `AppNavigationController` owns a `StackTopBar` (`AppNavigationController+TopBar.swift`). It is the same `TopBarView` without the Status button.
+**Stacks outside the container.** A sheet or a full-screen flow covers the container, so its `AppNavigationController` owns a `StackTopBar` (`AppNavigationController+TopBar.swift`). It is the same `TopBarView` without the Status button. An item change during a push or a pop waits for its end here too.
 
 - A screen needs only its title. It supplies an item through `TopBarItemProviding` for buttons, a title that changes while it is open, or its own way out.
 - The first screen of a presented stack has Close where deeper screens have Back. Close is a `TopBarItem.Back` with the `close` style, and it dismisses the stack.

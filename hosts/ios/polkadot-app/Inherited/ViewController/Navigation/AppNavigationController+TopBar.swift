@@ -128,7 +128,8 @@ private extension StackTopBar {
         // A title set as the view loads would otherwise change the bar at once, ahead of the transition.
         screen.loadViewIfNeeded()
         (screen as? TopBarItemProviding)?.onTopBarItemChanged = { [weak self] in
-            guard let self, let topScreen = stack?.topViewController else { return }
+            // The end of a transition binds the item again, so a change does not animate over the running one.
+            guard let self, transitionID == nil, let topScreen = stack?.topViewController else { return }
             show(topScreen)
         }
     }
