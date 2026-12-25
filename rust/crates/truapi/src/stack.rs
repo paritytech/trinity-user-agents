@@ -49,6 +49,8 @@ pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use fixtures::pusd_metadata;
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_token_reads::NativeTokenReads;
