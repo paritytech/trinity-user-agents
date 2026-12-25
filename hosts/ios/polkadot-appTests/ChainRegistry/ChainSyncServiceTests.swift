@@ -6,6 +6,7 @@ import ChainRegistry
 import EventCenter
 import Combine
 import Keystore_iOS
+import SubstrateSdk
 import TrUAPIHost
 
 @testable import polkadot_app
@@ -41,7 +42,8 @@ struct ChainSyncServiceTests {
     private func makeSUT(
         localChains: [ChainModel] = [],
         remoteChains: [RemoteChainModel]? = nil,
-        remoteError: Error? = nil
+        remoteError: Error? = nil,
+        retryStrategy: ReconnectionStrategyProtocol = ExponentialReconnection()
     ) async throws -> SUTModel {
         let storageFacade = SubstrateStorageTestFacade()
         let mapper = ChainModelMapper()
@@ -68,6 +70,7 @@ struct ChainSyncServiceTests {
             settings: InMemorySettingsManager(),
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
+            retryStrategy: retryStrategy,
             logger: logger
         )
 
@@ -446,6 +449,27 @@ struct ChainSyncServiceTests {
         sut.service.syncUpChains()
 
         _ = await sut.awaitSyncComplete(saving: chain)
+        #expect(try await sut.fetchAll().map(\.name) == [chain.name])
+    }
+
+    /// The Retry button of the setup error applies the config again, when the scheduled retry can be a minute away.
+    @Test("Syncs at once when the config is applied again after a failed sync")
+    func syncsWhenTheConfigIsAppliedAfterAFailedSync() async throws {
+        let chain = ChainMock.makeRemoteChain(name: "Polkadot")
+        let sut = try await makeSUT(
+            remoteChains: [chain],
+            remoteError: NSError(domain: "chain facts", code: 5),
+            retryStrategy: ExponentialReconnection(multiplier: 1_000)
+        )
+        let ready = CurrentValueSubject<Bool, Never>(true)
+        sut.service.observeConfig(ready)
+        await sut.service.waitForPendingWrites()
+        #expect(try await sut.fetchAll().isEmpty)
+        sut.source.errorToThrow = nil
+
+        ready.send(true)
+
+        await sut.service.waitForPendingWrites()
         #expect(try await sut.fetchAll().map(\.name) == [chain.name])
     }
 }

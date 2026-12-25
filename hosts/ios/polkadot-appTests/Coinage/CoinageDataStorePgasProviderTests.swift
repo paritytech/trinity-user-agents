@@ -19,8 +19,9 @@ struct CoinageDataStorePgasProviderTests {
         let balanceService = RecordingBalanceService()
         let provider = CoinageDataStorePgasProvider(chainResource: chainRegistry, balanceService: balanceService)
 
-        _ = try await provider.transferableBalance(of: Data(repeating: 1, count: 32))
+        let balance = try await provider.transferableBalance(of: Data(repeating: 1, count: 32))
 
+        #expect(balance == 7)
         #expect(balanceService.queries == [.init(chainAssetId: pgas, assetId: "2000000000")])
     }
 }
@@ -79,7 +80,7 @@ private final class RecordingBalanceService: BalanceQueryServicing, @unchecked S
         return AssetBalance(
             chainAssetId: chainAssetId,
             accountId: accountId,
-            freeInPlank: 0,
+            freeInPlank: 7,
             reservedInPlank: 0,
             frozenInPlank: 0,
             edCountMode: .basedOnFree,

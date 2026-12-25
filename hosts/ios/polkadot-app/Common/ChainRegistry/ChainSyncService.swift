@@ -204,6 +204,8 @@ final class ChainSyncService: BaseSyncService {
             let event = ChainSyncDidFail(error: error)
             eventCenter.notify(with: event)
 
+            // The next applied config syncs at once, without waiting for the scheduled retry.
+            mutex.withLock { needsSync = true }
             complete(error)
         }
     }
