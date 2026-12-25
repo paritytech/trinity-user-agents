@@ -4,8 +4,9 @@ import SubstrateSdkExt
 import TrUAPIHost
 
 protocol StackChainsSourceProtocol: AnyObject {
-    /// The stack's chains. One without an entry in Remote Config looks as it does in `installed`.
-    func chains(installed: [ChainModel]) throws -> [StackChain]
+    /// The stack's chains, with the looks `chainList` gives them. `chainList` is Remote Config's `chains_v2`. A chain
+    /// without an entry in it looks as it does in `installed`.
+    func chains(chainList: String, installed: [ChainModel]) throws -> [StackChain]
 }
 
 /// A chain of the stack, as the core gives it and as the registry takes it.
@@ -21,30 +22,26 @@ struct StackChain: Equatable {
 /// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of the
 /// chain, its native token, its address prefix and the payment asset, replaces what the entry says of it.
 final class StackChainsSource: StackChainsSourceProtocol {
-    // The facade holds the chain registry that holds this source.
-    private unowned let remoteConfig: RemoteConfigManaging
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
     private let logger: LoggerProtocol
 
     /// `chainFacts` gives what the stack's chains say of themselves, by chain id.
     init(
-        remoteConfig: RemoteConfigManaging,
         launchServices: @escaping () -> StackServices?,
         chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
         logger: LoggerProtocol
     ) {
-        self.remoteConfig = remoteConfig
         self.launchServices = launchServices
         self.chainFacts = chainFacts
         self.logger = logger
     }
 
-    func chains(installed: [ChainModel]) throws -> [StackChain] {
+    func chains(chainList: String, installed: [ChainModel]) throws -> [StackChain] {
         guard let services = launchServices() else {
             throw StackChainsSourceError.noStackServices
         }
-        let entries = try readableEntries()
+        let entries = try readableEntries(of: chainList)
         let facts = try chainFacts(services)
         return services.chains.map { chain in
             let entry = entries.first { $0.chainId == chain.chainId }
@@ -64,10 +61,10 @@ final class StackChainsSource: StackChainsSourceProtocol {
 }
 
 private extension StackChainsSource {
-    /// The entries of Remote Config's chain list the app can read. One it cannot read is skipped, so only its own
+    /// The entries of `chainList` the app can read. One it cannot read is skipped, so only its own
     /// chain goes without.
-    func readableEntries() throws -> [RemoteChainModel] {
-        let entries = try JSONDecoder().decode([ChainEntry].self, from: remoteConfig.syncedChainConfig())
+    func readableEntries(of chainList: String) throws -> [RemoteChainModel] {
+        let entries = try JSONDecoder().decode([ChainEntry].self, from: Data(chainList.utf8))
         return entries.compactMap { entry in
             switch entry.chain {
             case let .success(chain):

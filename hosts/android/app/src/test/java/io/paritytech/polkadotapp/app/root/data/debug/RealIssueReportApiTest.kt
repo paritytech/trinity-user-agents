@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mock
+import uniffi.truapi.CoreRemoteConfig
 import java.util.concurrent.TimeUnit
 
 class RealIssueReportApiTest {
@@ -43,8 +44,8 @@ class RealIssueReportApiTest {
         server.useHttps(serverCertificates.sslSocketFactory())
         server.start()
         whenever(dispatchers.io).thenReturn(Dispatchers.IO)
-        whenever(config.getSyncedString("issue_proxy_url")).thenReturn(Result.success(server.url("/v1/issues").toString()))
-        whenever(config.getSyncedString("issue_proxy_api_key")).thenReturn(Result.success("app-key"))
+        whenever(config.getSyncedString(CoreRemoteConfig.ISSUE_PROXY_URL)).thenReturn(Result.success(server.url("/v1/issues").toString()))
+        whenever(config.getSyncedString(CoreRemoteConfig.ISSUE_PROXY_API_KEY)).thenReturn(Result.success("app-key"))
         val builder = OkHttpClient.Builder()
             .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
             .addInterceptor { error("Reports must not reach shared request loggers") }
@@ -92,8 +93,8 @@ class RealIssueReportApiTest {
     fun `fails promptly without networking for missing or unsafe configuration`() = runBlocking<Unit> {
         val endpoint = server.url("/v1/issues").toString()
         for ((url, key) in listOf("" to "app-key", endpoint to "", "http://localhost/v1/issues" to "app-key", endpoint to "key\r\nX-Other: value")) {
-            whenever(config.getSyncedString("issue_proxy_url")).thenReturn(Result.success(url))
-            whenever(config.getSyncedString("issue_proxy_api_key")).thenReturn(Result.success(key))
+            whenever(config.getSyncedString(CoreRemoteConfig.ISSUE_PROXY_URL)).thenReturn(Result.success(url))
+            whenever(config.getSyncedString(CoreRemoteConfig.ISSUE_PROXY_API_KEY)).thenReturn(Result.success(key))
             assertEquals(IssueReportSubmissionError.NotConfigured, withTimeout(1_000) { sender.send(report) }.exceptionOrNull())
         }
         assertEquals(0, server.requestCount)

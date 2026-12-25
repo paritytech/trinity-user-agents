@@ -72,9 +72,10 @@ use clap::{
 use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, DebugSink, HostRuntime, PairedSsoPeer, PairingError, PairingHost,
-	PairingHostConfig, PairingProposal, PairingStackRefusal, ResponderExit, ResumePairingError,
-	SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget, WsDebugSink,
+	AnnouncedPairing, CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink,
+	HostRuntime, PairedSsoPeer, PairingError, PairingHost, PairingHostConfig, PairingProposal,
+	PairingStackRefusal, ResponderExit, ResumePairingError, SigningHost, SigningHostConfig,
+	Spawner, StatementRenewalTarget, WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -1159,6 +1160,16 @@ fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 	)
 }
 
+/// The CLI enables materials for Pocket and `materials resolve` without Firebase.
+fn cli_remote_config() -> Arc<CoreRemoteConfigTable> {
+	let remote_config = CoreRemoteConfigTable::default();
+	remote_config.set_remote_values(&[CoreRemoteConfigRawValue::new(
+		CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
+	Arc::new(remote_config)
+}
+
 fn host_info(name: &str) -> HostInfo {
 	HostInfo {
 		name: name.to_string(),
@@ -1855,15 +1866,12 @@ fn build_signing_runtime(
 		approval,
 		ui,
 	);
-	let mut config = SigningHostConfig::new(
+	let config = SigningHostConfig::new(
 		host_info("Headless Signing Host"),
 		platform_info(),
 		network.core_stack(),
 	)
 	.context("invalid signing host config")?;
-	// It draws nothing, but with a Pocket host it resolves the materials of every face its Worker
-	// renders, as a phone does.
-	config.materials_enabled = pocket.is_some();
 	let status_host = platform.clone() as Arc<dyn PermissionStatusHost>;
 	let runtime = Arc::new(HostRuntime::<SigningHost>::with_chat_platform(
 		platform.clone(),
@@ -1873,6 +1881,9 @@ fn build_signing_runtime(
 	));
 	runtime.set_permission_status_host(status_host);
 	if let Some(pocket) = pocket {
+		// It draws nothing, but with a Pocket host it resolves the materials of every face its
+		// Worker renders, as a phone does.
+		runtime.set_remote_config(cli_remote_config());
 		runtime.set_pocket_platform(pocket);
 	}
 	#[cfg(feature = "test-host")]
