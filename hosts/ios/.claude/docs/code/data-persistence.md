@@ -166,7 +166,8 @@ What an iOS device backup carries, and what the app does about it:
 - `RestoredBackupGuard` runs first in the serial launch chain built by `RootPresenterFactory`: when the
   installation key id is present but `hasRootEntropy()` is false — a backup restored onto another
   device — it calls `LocalStateEraser.eraseUserState()`, which removes only the previous wallet's identity
-  (`username`, `usernameClaimed`) and its progress (`backendSessionId`, `nextSyncUpdateId`) from the
+  (`username`, `usernameClaimed`) and its progress (`backendSessionId`, `nextSyncUpdateId`, the device
+  transfer checkpoint) from the
   standard suite, for every stack. Nothing
   else is touched: the wallet gate already routes such a launch to onboarding or iCloud recovery, wallet
   creation writes a new key id, the CoreData directory was never in the backup, `deviceEncryptId` and the

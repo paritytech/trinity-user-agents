@@ -3,8 +3,8 @@
     import Products
     import WebKit
 
-    /// Deletes what every stack keeps in files, in its cache of content hashes and in its products' web storage, for the
-    /// factory reset. Logs what it could not delete and goes on.
+    /// Deletes what every stack keeps in files, in its cache of content hashes and in its products' web storage, for
+    /// the factory reset. Logs what it could not delete and goes on.
     struct StackDataEraser {
         struct Container {
             let url: URL

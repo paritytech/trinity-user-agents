@@ -34,13 +34,19 @@ extension ContentHashCache {
 }
 
 extension DotNsContentStorage {
-    convenience init(stack: StackStorage = .current) {
-        self.init(applicationSupport: stack.applicationSupportDirectory)
+    convenience init() {
+        self.init(applicationSupport: StackStorage.current.applicationSupportDirectory)
+    }
+}
+
+extension ProductManifestFileStore {
+    convenience init() {
+        self.init(applicationSupport: StackStorage.current.applicationSupportDirectory)
     }
 }
 
 extension FileChatScriptStorage {
-    convenience init(stack: StackStorage = .current) {
-        self.init(applicationSupport: stack.applicationSupportDirectory)
+    convenience init() {
+        self.init(applicationSupport: StackStorage.current.applicationSupportDirectory)
     }
 }

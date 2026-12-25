@@ -65,7 +65,10 @@ struct StackStorageTests {
         #expect(
             try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: .imported) == "\(support.path)/truapi"
         )
-        #expect(AttachmentStore.uploads(stack: .imported).fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo")
+        #expect(
+            AttachmentStore.attachmentsInDocument(directory: "ChatUploads", stack: .imported)
+                .fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo"
+        )
     }
 
     @Test("history timestamps of the bundled stack keep the bundle identifiers, and another stack has its own")

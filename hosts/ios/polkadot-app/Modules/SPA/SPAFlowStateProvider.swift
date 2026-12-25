@@ -111,7 +111,7 @@ private extension SPAFlowStateProvider {
                 resolverFactory: resolverFactory
             ),
             cache: ProductContentCache(
-                store: ProductManifestFileStore(applicationSupport: StackStorage.current.applicationSupportDirectory),
+                store: ProductManifestFileStore(),
                 storage: storage,
                 stack: TrUAPIBundledStack.stack,
                 resolverFactory: resolverFactory,
