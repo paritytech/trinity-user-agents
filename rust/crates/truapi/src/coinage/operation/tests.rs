@@ -2,7 +2,7 @@ use futures::executor::block_on;
 
 use super::*;
 use crate::{
-	coinage::ledger::snapshot,
+	coinage::{Asset, Exponent, ledger::snapshot, testing::INSTALLATION},
 	store::{Db, open_memory_core_db},
 };
 
@@ -71,6 +71,26 @@ fn a_release_is_recorded() {
 	begin_on(&db, key(4), OpKind::Export, b"").unwrap();
 	block_on(db.write(|tx| record_release(tx, &key(4)))).unwrap();
 	assert!(stored(&db, &key(4)).released);
+}
+
+/// A repeated export call returns the same coins from the record. Without them, it
+/// would hand out other coins for the same payment.
+#[test]
+fn an_export_stores_the_coins_it_hands_out() {
+	let db = open_memory_core_db();
+	begin_on(&db, key(5), OpKind::Export, b"").unwrap();
+	begin_on(&db, key(6), OpKind::Export, b"").unwrap();
+	let coin = |index| AssetRecord {
+		asset: Asset::Coin { purse: PurseId::MAIN, installation: INSTALLATION, index },
+		exponent: Exponent::new(3).unwrap(),
+	};
+	let coins = vec![coin(0), coin(1)];
+	let handed_out = coins.clone();
+
+	block_on(db.write(move |tx| record_exported(tx, &key(5), &handed_out))).unwrap();
+
+	assert_eq!(stored(&db, &key(5)).exported, coins);
+	assert_eq!(stored(&db, &key(6)).exported, []);
 }
 
 #[test]

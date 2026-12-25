@@ -5,6 +5,14 @@ fn raw(exponents: &[Exponent]) -> Vec<u8> {
 	exponents.iter().map(|exponent| exponent.get()).collect()
 }
 
+/// The database holds exponents too. The value of one above 63 does not fit an
+/// amount, so reading it must fail instead of stopping the app later.
+#[test]
+fn an_exponent_too_large_for_an_amount_does_not_decode() {
+	assert_eq!(Exponent::decode(&mut [63].as_slice()).ok(), Exponent::new(63));
+	assert!(Exponent::decode(&mut [64].as_slice()).is_err(), "2^64 cents do not fit an amount");
+}
+
 #[test]
 fn denominations_sum_to_the_amount_with_the_fewest_coins() {
 	let params = chain_params();

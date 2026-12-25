@@ -3,7 +3,7 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy, PrivacyPreset, PrivacyThresholds, RecycleAge,
+		PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, RecycleAge,
 		classification::{Class, CoinClass, classify},
 		ledger::{self, AssetKind, CoinRead, EntryOnChain, EntryRead, Mark, ReadOutcome},
 		planning::LARGEST_LOAD,
@@ -11,7 +11,7 @@ use crate::{
 		registration::{RecordAssets, RegisterError},
 		selection::Selection,
 		testing::{
-			NOW, TestWallet, chain_params, observe_allowance, peer_coin, place_in_ring,
+			NOW, TestWallet, chain_params, entry_in_ring, observe_allowance, peer_coin,
 			register_with_status, unbuilt_engine,
 		},
 	},
@@ -116,12 +116,13 @@ fn an_input_a_caller_chose_is_refused_once_another_registration_took_it() {
 
 #[test]
 fn held_back_value_needs_the_users_confirmation_under_balanced() {
-	let policy = PrivacyPolicy {
+	let balanced = PrivacyPreset::Balanced.policy(&PrivacyThresholds::default());
+	let recycles_at_once = PolicyValues {
 		recycle_at: RecycleAge::Age(0),
 		max_unavailable_share: 100,
-		..PrivacyPreset::Balanced.policy(&PrivacyThresholds::default())
+		..balanced.values().clone()
 	};
-	let wallet = TestWallet::new(policy);
+	let wallet = TestWallet::new(PrivacyPolicy::new(recycles_at_once).unwrap());
 	wallet.coin(3);
 	let view = wallet.view();
 	let request = pay(8, Destination::Purse(PurseId(4)));
@@ -145,8 +146,8 @@ fn held_back_value_needs_the_users_confirmation_under_balanced() {
 /// A voucher of 8 cents that no readiness rule holds for yet. Its key was seen
 /// included a little before [`NOW`], among 8 members, which takes ten minutes.
 fn hold_waiting_voucher(wallet: &TestWallet) {
-	let place = EntryOnChain { unloaded: Some(2), ..place_in_ring(0) };
-	let read = ReadOutcome::Entry(EntryRead::Included(place));
+	let entry = EntryOnChain { unloaded: Some(2), ..entry_in_ring(0) };
+	let read = ReadOutcome::Entry(EntryRead::Included(entry));
 	wallet.hold(PurseId::MAIN, AssetKind::Entry, 3, read);
 }
 
