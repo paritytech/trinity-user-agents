@@ -1,23 +1,18 @@
 use core::time::Duration;
 
-use parity_scale_codec::Decode;
 use trinity_stack::Document;
 
 use super::*;
 use crate::{
 	coinage::testing::{
-		PEOPLE_EXTENSION_VERSION, chain_config, chain_params, instance_record, people_metadata,
+		PEOPLE_EXTENSION_VERSION, chain_config, chain_params, decode_metadata, instance_record,
+		people_metadata,
 	},
 	test_support::PEOPLE_METADATA_WITH_CLEAR,
 };
 
 fn refusal(result: Result<ChainParams, UnsupportedRuntime>) -> String {
 	result.expect_err("the check fails").check
-}
-
-fn decode_metadata(bytes: &[u8]) -> Metadata {
-	let prefixed = frame_metadata::RuntimeMetadataPrefixed::decode(&mut &bytes[..]).unwrap();
-	Metadata::try_from(prefixed).unwrap()
 }
 
 #[test]
