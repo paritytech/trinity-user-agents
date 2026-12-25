@@ -24,7 +24,7 @@ pub fn coins_due_for_recycling(
 	let policy = view.policy();
 	let value = purse_value(view, purse, now, params);
 	let coins = find_coins_from_age(view, purse, policy.recycle_age(params));
-	admit_coins(&coins, value, policy.max_unavailable_share)
+	admit_coins(&coins, value, policy.values().max_unavailable_share)
 }
 
 /// What a purse holds, in cents.

@@ -85,6 +85,8 @@ impl Bench {
 			seed: Arc::new(FixedSeed),
 			clock: Arc::new(move || clock.load(Ordering::SeqCst)),
 			people: self.chain.clone(),
+			members: self.chain.clone(),
+			instance: 0,
 			people_genesis: H256([0xab; 32]),
 			stack_run: stack_run(),
 			extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),

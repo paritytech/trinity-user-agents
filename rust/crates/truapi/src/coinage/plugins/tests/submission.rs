@@ -8,7 +8,7 @@ use crate::{
 	coinage::{
 		ledger::{CoinRead, EntryRead, TokenId, mark_disclosed},
 		operation::{self, OpKind},
-		testing::{coin_read, place_in_ring, set_status},
+		testing::{coin_read, entry_in_ring, set_status},
 	},
 	runtime::personhood::PersonhoodCollection,
 };
@@ -367,7 +367,7 @@ fn a_waiting_unload_leaves_an_entry_of_an_ending_ring_to_the_rescue() {
 	let bench = Bench::new();
 	let margin = chain_params().config().rescue_margin.as_secs();
 	let ending_at = |expiry| {
-		let place = ledger::EntryOnChain { expires_at: Some(expiry), ..place_in_ring(RING) };
+		let place = ledger::EntryOnChain { expires_at: Some(expiry), ..entry_in_ring(RING) };
 		ReadOutcome::Entry(EntryRead::Included(place))
 	};
 	let (unload, entry) = bench.unload(1);

@@ -49,7 +49,7 @@ pub enum CoinClass {
 	Gone,
 }
 
-/// An entry's place in its ring, as observed.
+/// How far an entry is in its ring, as observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RingAxis {
 	/// The key is in no ring yet.

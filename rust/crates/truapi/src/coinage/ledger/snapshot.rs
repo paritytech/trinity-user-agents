@@ -110,8 +110,8 @@ impl Snapshot {
 		self.observation(&Subject::Asset(*asset))?.coin_on_chain()
 	}
 
-	/// The place in a ring that the last block read shows for the entry
-	/// `asset`, unloaded or not.
+	/// The entry `asset` in its ring, as the last block read shows it, unloaded or
+	/// not.
 	pub fn entry_in_ring(&self, asset: &Asset) -> Option<&EntryOnChain> {
 		self.observation(&Subject::Asset(*asset))?.entry_in_ring()
 	}

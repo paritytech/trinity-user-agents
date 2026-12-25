@@ -68,8 +68,8 @@ impl CompletionOracle for CoinageOracle {
 		let keys = ChainKeys::derive(&records, &view, &asset_keys);
 		let evidence = PassEvidence {
 			view: &view,
-			finalized: ChainReads::read_at_block(&*deps.people, heads.finalized.hash, &keys).await,
-			best: ChainReads::read_at_block(&*deps.people, heads.best.hash, &keys).await,
+			finalized: ChainReads::read_at_block(deps, heads.finalized.hash, &keys).await,
+			best: ChainReads::read_at_block(deps, heads.best.hash, &keys).await,
 			token_guards: read_token_guards(deps, &records, now, heads.finalized.hash).await,
 			keys,
 			mint_windows: MintWindows { windows, finalized: heads.finalized.number },

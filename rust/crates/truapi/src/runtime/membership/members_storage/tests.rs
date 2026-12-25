@@ -6,8 +6,8 @@ use crate::{
 	runtime::membership::{
 		MemberInclusion, RingExponent, RingState,
 		testing::{
-			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, RingPlace,
-			distinct_keys, full_ring_without_root, included_member, member_at_place,
+			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, RingPosition,
+			distinct_keys, full_ring_without_root, included_member, member_at_position,
 			onboarding_member, ring, ring_header, ring_page, suspended_member,
 		},
 	},
@@ -130,13 +130,13 @@ fn store_one_member_in_each_ring(
 	open: RingVrfPublicKey,
 	full: RingVrfPublicKey,
 ) {
-	let open_place = RingPlace { ring_index: RING_INDEX, page: 1, position: 2 };
-	let full_place = RingPlace { ring_index: FULL_RING_INDEX, page: 0, position: 9 };
+	let open_position = RingPosition { ring_index: RING_INDEX, page: 1, position: 2 };
+	let full_position = RingPosition { ring_index: FULL_RING_INDEX, page: 0, position: 9 };
 	let mut entries = ring_header(RING_INDEX, 300, 290);
 	entries.extend([
 		full_ring_without_root(FULL_RING_INDEX, 767, FULL_RING_SINCE),
-		member_at_place(COLLECTION, open, open_place),
-		member_at_place(COLLECTION, full, full_place),
+		member_at_position(COLLECTION, open, open_position),
+		member_at_position(COLLECTION, full, full_position),
 	]);
 	chain.store(BEST_BLOCK, entries);
 }
@@ -144,7 +144,7 @@ fn store_one_member_in_each_ring(
 /// An entry is judged by where its key stands, so each key must come back with
 /// its own page and position and with the counts of its own ring.
 #[test]
-fn each_key_reads_as_its_own_place_in_the_order_asked() {
+fn each_key_reads_as_its_own_position_in_the_order_asked() {
 	let chain = MembersChain::empty();
 	let [open, full, onboarding, suspended, absent] = distinct_keys(5).try_into().unwrap();
 	store_one_member_in_each_ring(&chain, open, full);

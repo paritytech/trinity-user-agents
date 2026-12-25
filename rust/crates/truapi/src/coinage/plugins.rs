@@ -22,10 +22,20 @@ use subxt::utils::H256;
 use zeroize::Zeroizing;
 
 use self::{oracle::CoinageOracle, policy::CoinagePolicy};
-use super::{chain::CoinageChain, registration::coinage_domain};
+use super::{
+	chain::{CoinageChain, recycler_collection},
+	registration::coinage_domain,
+};
 use crate::{
-	Spawner, chain::ExtrinsicService, durable::DurableRegistry, platform::StackRun,
-	runtime::personhood::PersonhoodProver, store::Db,
+	Spawner,
+	chain::ExtrinsicService,
+	durable::DurableRegistry,
+	platform::StackRun,
+	runtime::{
+		membership::{MembersReader, RingCollectionId},
+		personhood::PersonhoodProver,
+	},
+	store::Db,
 };
 
 /// The recovery phrase's entropy, which derives every key the layer uses.
@@ -63,8 +73,13 @@ pub struct CoinageDeps {
 	pub seed: Arc<dyn Seed>,
 	/// The current time, in Unix seconds.
 	pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
-	/// Reads of the People chain, which runs the coinage pallet.
+	/// Reads of the coinage pallet, which the People chain runs.
 	pub people: Arc<dyn CoinageChain>,
+	/// Reads of the members pallet of the People chain, which holds the recycler
+	/// rings.
+	pub members: Arc<dyn MembersReader>,
+	/// The coinage instance the layer serves.
+	pub instance: u32,
 	/// The People chain's genesis.
 	pub people_genesis: H256,
 	/// The run of the stack that the People chain belongs to.
@@ -80,6 +95,13 @@ pub struct CoinageDeps {
 	pub contract: Option<[u8; 20]>,
 	/// Runs the builds of a batch side by side.
 	pub spawner: Spawner,
+}
+
+impl CoinageDeps {
+	/// The collection of the recycler rings of `exponent`.
+	fn recycler_collection(&self, exponent: i8) -> RingCollectionId {
+		recycler_collection(self.instance, exponent)
+	}
 }
 
 /// `list` with the layer's domain on the People chain.

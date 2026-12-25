@@ -8,6 +8,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod member_inclusion;
 mod members_entries;
+#[cfg(not(target_arch = "wasm32"))]
+mod members_reader;
 mod members_storage;
 mod membership_prover;
 mod ring_snapshot;
@@ -25,6 +27,8 @@ pub use testing::{
 pub use crate::runtime::vrf::RingVrfPublicKey;
 #[cfg(not(target_arch = "wasm32"))]
 pub use member_inclusion::{MemberInclusion, RingState};
+#[cfg(not(target_arch = "wasm32"))]
+pub use members_reader::MembersReader;
 pub use members_storage::{MembersReadError, MembersStorage};
 pub use membership_prover::{
 	MembershipProofError, MembershipProver, RingSelector, RingVrfMembershipProof,

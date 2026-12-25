@@ -15,12 +15,12 @@ use crate::{
 			Assembler, AssemblyError, Funding, TokenHolder, Transaction, UnloadOrigin,
 			chain_exponent,
 		},
-		chain::CoinageChain,
 		ledger::TokenId,
+		plugins::CoinageDeps,
 		record_params::{RecordParams, UnloadToken},
 	},
 	durable::{DurableTxId, GiveUpReason, Preparation},
-	runtime::membership::MembersReadError,
+	runtime::membership::{MembersReadError, RingSnapshot},
 };
 
 /// The most builds that run at the same time. Each proof of an unload keeps one
@@ -104,7 +104,7 @@ enum BuildError {
 /// What the builds of one round share.
 struct Workshop {
 	assembler: Assembler,
-	people: Arc<dyn CoinageChain>,
+	deps: Arc<CoinageDeps>,
 	/// The best block, which the rings are read at.
 	best: H256,
 }
@@ -140,7 +140,7 @@ impl Workshop {
 		let (keys, params) = (round.keys.clone(), round.params().clone());
 		let (service, genesis) = (&deps.extrinsics, deps.people_genesis);
 		let assembler = Assembler::with_birth_block(birth, service, genesis, keys, params).await?;
-		Ok(Self { assembler, people: deps.people.clone(), best: round.heads.best.hash })
+		Ok(Self { assembler, deps: deps.clone(), best: round.heads.best.hash })
 	}
 
 	/// The answer for `planned`, computed where it holds up no other task.
@@ -201,8 +201,20 @@ impl Workshop {
 		token: TokenId,
 	) -> Result<MortalExtrinsic, BuildError> {
 		let EntryRing { exponent, ring } = ring;
-		let ring = self.people.ring_at(self.best, chain_exponent(exponent), ring).await?;
+		let ring = self.read_ring(exponent, ring).await?;
 		let origin = UnloadOrigin { ring, exponent, holder, token };
 		Ok(self.assembler.assemble_unload(tx, &origin).await?)
+	}
+
+	/// The recycler ring `ring` of `exponent` at the best block.
+	async fn read_ring(
+		&self,
+		exponent: Exponent,
+		ring: u32,
+	) -> Result<RingSnapshot, MembersReadError> {
+		let deps = &self.deps;
+		let collection = deps.recycler_collection(chain_exponent(exponent));
+		let people = deps.people_genesis;
+		deps.members.read_ring_snapshot(people, self.best, collection, ring).await
 	}
 }

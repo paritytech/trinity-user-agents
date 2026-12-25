@@ -10,8 +10,9 @@ use crate::{
 	coinage::{
 		Asset,
 		chain::{AliasState, ChainCoin, CoinageChain},
+		plugins::CoinageDeps,
 	},
-	runtime::membership::MemberInclusion,
+	runtime::membership::{MemberInclusion, RingVrfPublicKey},
 };
 
 /// What the chain showed at one head; none where a read failed.
@@ -32,11 +33,11 @@ type KeyedEntry<'a> = (&'a Asset, &'a EntryKeys);
 
 impl ChainReads {
 	/// Reads the assets of `keys` at the block `at`.
-	pub async fn read_at_block(chain: &dyn CoinageChain, at: H256, keys: &ChainKeys) -> Self {
+	pub async fn read_at_block(deps: &CoinageDeps, at: H256, keys: &ChainKeys) -> Self {
 		Self {
-			coins: read_coins(chain, at, keys).await,
-			members: read_members(chain, at, keys).await,
-			unloaded: read_unloaded(chain, at, keys).await,
+			coins: read_coins(&*deps.people, at, keys).await,
+			members: read_members(&*deps.people, at, keys).await,
+			unloaded: read_unloaded(deps, at, keys).await,
 		}
 	}
 }
@@ -64,44 +65,45 @@ async fn read_members(
 
 /// Whether each entry's alias is unloaded at `at`, for the entries the chain
 /// answers for (see [`ChainReads`]).
-async fn read_unloaded(
-	chain: &dyn CoinageChain,
-	at: H256,
-	keys: &ChainKeys,
-) -> HashMap<Asset, bool> {
+async fn read_unloaded(deps: &CoinageDeps, at: H256, keys: &ChainKeys) -> HashMap<Asset, bool> {
 	let by_exponent = keys.entries.iter().into_group_map_by(|(_, keys)| keys.exponent);
 	let mut unloaded = HashMap::new();
 	for (exponent, entries) in by_exponent {
-		let places = read_places(chain, at, exponent, &entries).await.unwrap_or_default();
-		let onboarding = places.iter().filter(|(_, place)| *place == MemberInclusion::Onboarding);
+		let inclusions = read_inclusions(deps, at, exponent, &entries).await.unwrap_or_default();
+		let onboarding = inclusions
+			.iter()
+			.filter(|(_, inclusion)| *inclusion == MemberInclusion::Onboarding);
 		unloaded.extend(onboarding.map(|((entry, _), _)| (**entry, false)));
-		for (ring, entries) in group_by_ring(places) {
-			let states = read_unloaded_in_ring(chain, at, (exponent, ring), &entries).await;
+		for (ring, entries) in group_by_ring(inclusions) {
+			let states = read_unloaded_in_ring(&*deps.people, at, (exponent, ring), &entries).await;
 			unloaded.extend(states.unwrap_or_default());
 		}
 	}
 	unloaded
 }
 
-/// Where each of `entries` that is a member stands, all of `exponent`. None when
+/// Whether and where each of `entries` that is a member is in a ring, all of
+/// `exponent`. None when
 /// the read failed.
-async fn read_places<'a>(
-	chain: &dyn CoinageChain,
+async fn read_inclusions<'a>(
+	deps: &CoinageDeps,
 	at: H256,
 	exponent: i8,
 	entries: &[KeyedEntry<'a>],
 ) -> Option<Vec<(KeyedEntry<'a>, MemberInclusion)>> {
-	let members: Vec<[u8; 32]> = entries.iter().map(|(_, keys)| keys.member).collect();
-	let places = chain.places_at(at, exponent, &members).await.ok()?;
-	let placed = entries.iter().copied().zip(places);
-	Some(placed.filter_map(|(entry, place)| Some((entry, place?))).collect())
+	let members: Vec<RingVrfPublicKey> =
+		entries.iter().map(|(_, keys)| RingVrfPublicKey(keys.member)).collect();
+	let (people, collection) = (deps.people_genesis, deps.recycler_collection(exponent));
+	let read = deps.members.member_inclusions(people, at, collection, &members);
+	let found = entries.iter().copied().zip(read.await.ok()?);
+	Some(found.filter_map(|(entry, inclusion)| Some((entry, inclusion?))).collect())
 }
 
-/// The entries of `places` that are in a ring, by its index.
+/// The entries of `inclusions` that are in a ring, by its index.
 fn group_by_ring(
-	places: Vec<(KeyedEntry<'_>, MemberInclusion)>,
+	inclusions: Vec<(KeyedEntry<'_>, MemberInclusion)>,
 ) -> HashMap<u32, Vec<KeyedEntry<'_>>> {
-	let in_ring = places.into_iter().filter_map(|(entry, place)| match place {
+	let in_ring = inclusions.into_iter().filter_map(|(entry, inclusion)| match inclusion {
 		MemberInclusion::Included { ring, .. } => Some((ring.ring_index, entry)),
 		MemberInclusion::Onboarding | MemberInclusion::Suspended => None,
 	});

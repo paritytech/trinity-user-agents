@@ -8,8 +8,8 @@ pub enum MemberInclusion {
 	/// Suspended. The key no longer proves membership, and the pallet keeps no
 	/// ring index for it.
 	Suspended,
-	/// Placed in a ring. The ring's root commits to the key only once
-	/// [`RingState::included`] reaches the key's place.
+	/// Listed in a ring. The ring's root commits to the key only once
+	/// [`RingState::included`] counts it.
 	Included {
 		/// The page of the ring that lists the key.
 		page: u32,

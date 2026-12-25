@@ -3,7 +3,8 @@ use futures::executor::block_on;
 use super::*;
 use crate::{
 	coinage::{
-		Exponent, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId, RecycleAge,
+		Exponent, PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId,
+		RecycleAge,
 		ledger::{
 			AssetKind, AssetRecord, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead,
 			ReadOutcome, allocate, mark_disclosed, record_final_claims, record_found_assets,
@@ -69,6 +70,17 @@ impl Wallet {
 	fn state(&self, asset: &Asset) -> AssetState {
 		classify(asset, &block_on(self.db.read(snapshot)).unwrap(), NOW, &chain_params())
 	}
+}
+
+/// A policy that recycles a coin from age 2, while at most a fifth of the purse is
+/// unavailable.
+fn recycling_policy() -> PrivacyPolicy {
+	let values = PolicyValues {
+		recycle_at: RecycleAge::Age(2),
+		max_unavailable_share: 20,
+		..PrivacyPolicy::fastest().values().clone()
+	};
+	PrivacyPolicy::new(values).expect("a legal policy")
 }
 
 fn balanced() -> PrivacyPolicy {
@@ -192,12 +204,7 @@ fn a_coin_is_arriving_before_it_is_held_back() {
 
 #[test]
 fn recycling_admits_the_oldest_coins_while_the_share_allows() {
-	let policy = PrivacyPolicy {
-		recycle_at: RecycleAge::Age(2),
-		max_unavailable_share: 20,
-		..PrivacyPolicy::fastest()
-	};
-	let wallet = Wallet::new(policy);
+	let wallet = Wallet::new(recycling_policy());
 	let young = wallet.coin(3, 1);
 	let oldest = wallet.coin(1, 9);
 	let older = wallet.coin(1, 5);
@@ -324,12 +331,7 @@ fn an_entry_whose_ring_was_cleaned_up_counts_nowhere() {
 /// gone must not raise that share.
 #[test]
 fn value_that_left_the_wallet_does_not_raise_the_recycling_budget() {
-	let policy = PrivacyPolicy {
-		recycle_at: RecycleAge::Age(2),
-		max_unavailable_share: 20,
-		..PrivacyPolicy::fastest()
-	};
-	let wallet = Wallet::new(policy);
+	let wallet = Wallet::new(recycling_policy());
 	let older = wallet.coin(1, 9);
 	let old = wallet.coin(1, 3);
 	wallet.coin(2, 0);

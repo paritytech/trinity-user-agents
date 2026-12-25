@@ -14,17 +14,15 @@ use crate::{
 	chain_runtime::RuntimeFailure,
 	coinage::{
 		assembly::token_alias,
-		chain::{
-			AliasState, ChainCoin, CoinageChain, Emptying, FreeTokenLimits, recycler_collection,
-		},
+		chain::{AliasState, ChainCoin, CoinageChain, FreeTokenLimits, recycler_collection},
 		ledger::TokenId,
 		plugins::{PersonhoodSource, Seed},
 	},
 	runtime::{
 		membership::{
-			BEST_BLOCK, GENESIS, MemberInclusion, MembersChain, MembersReadError, RingExponent,
-			RingSnapshot, RingState, RingVrfPublicKey, RingVrfSigner,
-			included_member_in_collection, ring_in_collection, signer_with_entropy,
+			BEST_BLOCK, GENESIS, MemberInclusion, MembersChain, MembersReadError, MembersReader,
+			RingCollectionId, RingExponent, RingSnapshot, RingState, RingVrfPublicKey,
+			RingVrfSigner, included_member_in_collection, ring_in_collection, signer_with_entropy,
 		},
 		personhood::{
 			CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
@@ -96,6 +94,9 @@ impl PersonhoodSource for LonePerson {
 	}
 }
 
+/// The coinage instance that a [`FakeChain`] runs.
+const INSTANCE: u32 = 0;
+
 /// The finalized and the best block of a [`FakeChain`] that a test did not move.
 const FIRST_BLOCK: u64 = 10;
 
@@ -105,8 +106,8 @@ const FIRST_BLOCK: u64 = 10;
 pub struct FakeChain {
 	/// The coin at each account.
 	pub coins: Mutex<HashMap<[u8; 32], ChainCoin>>,
-	/// The exponent that each member key was loaded under, and where the key
-	/// stands.
+	/// The exponent that each member key was loaded under, and whether the key is in
+	/// a ring.
 	pub members: Mutex<HashMap<[u8; 32], (i8, MemberInclusion)>>,
 	/// The state of each alias that has one.
 	pub aliases: Mutex<HashMap<[u8; 32], AliasState>>,
@@ -138,13 +139,17 @@ impl FakeChain {
 		Ok(())
 	}
 
-	/// The keys that ring `ring` of `exponent` includes, in ring order, with the
+	/// The keys that ring `ring` of `collection` includes, in ring order, with the
 	/// state of the ring.
-	fn ring_members(&self, exponent: i8, ring: u32) -> Option<(RingState, Vec<RingVrfPublicKey>)> {
+	fn ring_members(
+		&self,
+		collection: RingCollectionId,
+		ring: u32,
+	) -> Option<(RingState, Vec<RingVrfPublicKey>)> {
 		let members = self.members.lock();
-		let mut placed: Vec<_> = members
+		let mut included: Vec<_> = members
 			.iter()
-			.filter(|(_, (loaded, _))| *loaded == exponent)
+			.filter(|(_, (exponent, _))| recycler_collection(INSTANCE, *exponent) == collection)
 			.filter_map(|(key, (_, inclusion))| match inclusion {
 				MemberInclusion::Included { page, position, ring } => {
 					Some(((*page, *position), *ring, *key))
@@ -153,9 +158,9 @@ impl FakeChain {
 			})
 			.filter(|(_, state, _)| state.ring_index == ring)
 			.collect();
-		placed.sort_by_key(|(place, _, _)| *place);
-		let (_, state, _) = *placed.first()?;
-		Some((state, placed.into_iter().map(|(_, _, key)| RingVrfPublicKey(key)).collect()))
+		included.sort_by_key(|(position, _, _)| *position);
+		let (_, state, _) = *included.first()?;
+		Some((state, included.into_iter().map(|(_, _, key)| RingVrfPublicKey(key)).collect()))
 	}
 }
 
@@ -185,22 +190,8 @@ impl CoinageChain for FakeChain {
 	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError> {
 		self.check()?;
 		let members = self.members.lock();
-		let loaded = |key| members.get(key).map(|(exponent, _)| (0, *exponent));
+		let loaded = |key| members.get(key).map(|(exponent, _)| (INSTANCE, *exponent));
 		Ok(keys.iter().map(loaded).collect())
-	}
-
-	async fn places_at(
-		&self,
-		_: H256,
-		_: i8,
-		keys: &[[u8; 32]],
-	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
-		self.check()?;
-		let members = self.members.lock();
-		Ok(keys
-			.iter()
-			.map(|key| members.get(key).map(|(_, inclusion)| *inclusion))
-			.collect())
 	}
 
 	async fn aliases_at(
@@ -213,21 +204,6 @@ impl CoinageChain for FakeChain {
 		self.check()?;
 		let states = self.aliases.lock();
 		Ok(aliases.iter().map(|alias| states.get(alias).copied()).collect())
-	}
-
-	async fn ring_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		ring: u32,
-	) -> Result<RingSnapshot, MembersReadError> {
-		self.check()?;
-		let collection = recycler_collection(0, exponent);
-		let (state, members) = self
-			.ring_members(exponent, ring)
-			.ok_or(MembersReadError::RingNotFound { collection, ring_index: ring })?;
-		let (revision, exponent) = (state.revision, RingExponent::R2e9);
-		Ok(RingSnapshot { collection, ring_index: ring, revision, exponent, members, at })
 	}
 
 	async fn unloaded_at(
@@ -270,13 +246,38 @@ impl CoinageChain for FakeChain {
 		self.check()?;
 		Ok(self.funds.lock().get(&account).copied().unwrap_or(0))
 	}
+}
 
-	async fn emptied_by(
+#[async_trait::async_trait]
+impl MembersReader for FakeChain {
+	async fn member_inclusions(
 		&self,
-		_: [u8; 32],
-		_: u64,
-		_: HashAndNumber,
-	) -> Result<Option<Emptying>, StorageWatchError> {
-		Ok(None)
+		_: H256,
+		_: H256,
+		collection: RingCollectionId,
+		keys: &[RingVrfPublicKey],
+	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
+		self.check()?;
+		let members = self.members.lock();
+		let inclusion = |key: &RingVrfPublicKey| {
+			let (exponent, inclusion) = members.get(&key.0)?;
+			(recycler_collection(INSTANCE, *exponent) == collection).then_some(*inclusion)
+		};
+		Ok(keys.iter().map(inclusion).collect())
+	}
+
+	async fn read_ring_snapshot(
+		&self,
+		_: H256,
+		at: H256,
+		collection: RingCollectionId,
+		ring_index: u32,
+	) -> Result<RingSnapshot, MembersReadError> {
+		self.check()?;
+		let (state, members) = self
+			.ring_members(collection, ring_index)
+			.ok_or(MembersReadError::RingNotFound { collection, ring_index })?;
+		let (revision, exponent) = (state.revision, RingExponent::R2e9);
+		Ok(RingSnapshot { collection, ring_index, revision, exponent, members, at })
 	}
 }

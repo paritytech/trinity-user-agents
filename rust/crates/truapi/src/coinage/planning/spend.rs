@@ -166,7 +166,7 @@ impl Wanted {
 /// when the value moves to another purse and the policy moves it through the
 /// recycler (A4).
 fn move_coins(coins: &[AssetRecord], route: &Route, view: &Snapshot) -> Vec<PlannedTransaction> {
-	let through_recycler = route.leaves_purse() && view.policy().move_through_recycler;
+	let through_recycler = route.leaves_purse() && view.policy().values().move_through_recycler;
 	let build =
 		if through_recycler { PlannedTransaction::recycle } else { PlannedTransaction::transfer };
 	coins

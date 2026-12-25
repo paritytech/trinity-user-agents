@@ -9,10 +9,11 @@ use crate::{
 		Asset, ChainParams, Snapshot,
 		assembly::{AssetKeys, chain_exponent},
 		asset_reads::{RingReads, coin_read, entry_read},
-		chain::{AliasState, CoinageChain},
+		chain::AliasState,
 		ledger::{CoinRead, EntryRead, ReadOutcome, Subject},
+		plugins::CoinageDeps,
 	},
-	runtime::membership::MemberInclusion,
+	runtime::membership::{MemberInclusion, RingVrfPublicKey},
 };
 
 /// Whether an input can be spent at the best block, ignoring that the
@@ -97,8 +98,8 @@ pub fn stored_reads(inputs: &[Asset], view: &Snapshot) -> HashMap<Asset, ReadOut
 
 /// Reads inputs at one best block.
 pub struct InputReader<'a> {
-	/// The People chain.
-	pub chain: &'a dyn CoinageChain,
+	/// Reads the People chain.
+	pub deps: &'a CoinageDeps,
 	/// The best block.
 	pub at: H256,
 	/// The keys of the layer's own assets.
@@ -135,7 +136,7 @@ impl InputReader<'_> {
 			Asset::Coin { .. } | Asset::Entry { .. } => self.keys.coin_account(coin).ok(),
 		};
 		let accounts: Vec<[u8; 32]> = coins.iter().map(account).collect::<Option<_>>()?;
-		let found = self.chain.coins_at(self.at, &accounts).await.ok()?;
+		let found = self.deps.people.coins_at(self.at, &accounts).await.ok()?;
 		let reads = found.into_iter().map(|coin| ReadOutcome::Coin(coin_read(coin, self.params)));
 		Some(coins.iter().copied().zip(reads).collect())
 	}
@@ -161,14 +162,27 @@ impl InputReader<'_> {
 		exponent: i8,
 		entries: &[EntryKeys],
 	) -> Option<Vec<(Asset, ReadOutcome)>> {
-		let members: Vec<[u8; 32]> = entries.iter().map(|entry| entry.member).collect();
-		let inclusions = self.chain.places_at(self.at, exponent, &members).await.ok()?;
+		let members: Vec<RingVrfPublicKey> =
+			entries.iter().map(|entry| RingVrfPublicKey(entry.member)).collect();
+		let inclusions = self.read_inclusions(exponent, &members).await?;
 		let aliases = self.read_aliases(exponent, entries, &inclusions).await?;
 		let read = |(entry, inclusion): (&EntryKeys, Option<MemberInclusion>)| {
 			let ring = RingReads { alias: aliases.get(&entry.alias).copied(), unloaded: None };
 			(entry.asset, ReadOutcome::Entry(entry_read(inclusion, ring, self.params)))
 		};
 		Some(entries.iter().zip(inclusions).map(read).collect())
+	}
+
+	/// Whether and where each of `members`, all of `exponent`, is in a ring. None
+	/// when the read failed.
+	async fn read_inclusions(
+		&self,
+		exponent: i8,
+		members: &[RingVrfPublicKey],
+	) -> Option<Vec<Option<MemberInclusion>>> {
+		let deps = self.deps;
+		let (people, collection) = (deps.people_genesis, deps.recycler_collection(exponent));
+		deps.members.member_inclusions(people, self.at, collection, members).await.ok()
 	}
 
 	/// The state of the alias of each of `entries` that is in a ring, by alias. A
@@ -187,7 +201,8 @@ impl InputReader<'_> {
 		}
 		let mut found = HashMap::new();
 		for (ring, aliases) in rings {
-			let states = self.chain.aliases_at(self.at, exponent, ring, &aliases).await.ok()?;
+			let states =
+				self.deps.people.aliases_at(self.at, exponent, ring, &aliases).await.ok()?;
 			let held = aliases.into_iter().zip(states);
 			found.extend(held.filter_map(|(alias, state)| Some((alias, state?))));
 		}

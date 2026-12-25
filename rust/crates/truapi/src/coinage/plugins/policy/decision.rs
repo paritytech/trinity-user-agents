@@ -168,7 +168,7 @@ impl Round {
 			return stored;
 		}
 		let reader = InputReader {
-			chain: &*self.deps.people,
+			deps: &self.deps,
 			at: self.heads.best.hash,
 			keys: &self.keys,
 			view: &self.view,

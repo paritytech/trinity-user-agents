@@ -10,7 +10,7 @@ use crate::{
 		},
 		registration::RecordAssets,
 		testing::{
-			chain_params, observe_allowance, place_in_ring, reads_at_block_one,
+			chain_params, entry_in_ring, observe_allowance, reads_at_block_one,
 			register_with_status, set_status, started_store,
 		},
 	},
@@ -52,7 +52,7 @@ fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
 		db,
 		AssetKind::Entry,
 		exponent,
-		ReadOutcome::Entry(EntryRead::Included(place_in_ring(ring))),
+		ReadOutcome::Entry(EntryRead::Included(entry_in_ring(ring))),
 	)
 }
 
@@ -157,8 +157,8 @@ fn selection_fails_only_for_lack_of_value_or_tokens() {
 fn an_entry_that_is_not_ready_is_taken_only_with_held_back_value() {
 	let db = started_store(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
 	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
-	let place = EntryOnChain { unloaded: Some(2), ..place_in_ring(0) };
-	let waiting = hold(&db, AssetKind::Entry, 3, ReadOutcome::Entry(EntryRead::Included(place)));
+	let entry = EntryOnChain { unloaded: Some(2), ..entry_in_ring(0) };
+	let waiting = hold(&db, AssetKind::Entry, 3, ReadOutcome::Entry(EntryRead::Included(entry)));
 
 	let unconfirmed = request(Want::Amount(8));
 	let refused = Err(SelectError::InsufficientFunds { available: 0 });
