@@ -48,6 +48,7 @@ final class SearchAccountViewController: UIViewController, ViewHolder {
     private lazy var dataSource = configureDataSource()
     private var statusMessage: String?
     private var isSelfTransferLoading = false
+    var onTopBarItemChanged: (() -> Void)?
 
     // MARK: Initial methods
 
@@ -70,7 +71,6 @@ final class SearchAccountViewController: UIViewController, ViewHolder {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        configureNavigationBar()
         configureLocalization()
         configureActions()
         configureTableView()
@@ -98,13 +98,7 @@ final class SearchAccountViewController: UIViewController, ViewHolder {
 
     // MARK: Private methods
 
-    private func configureNavigationBar() {
-        navigationItem.rightBarButtonItem = rootView.scanButton
-    }
-
     private func configureLocalization() {
-        navigationItem.title = String(localized: .transferSearchMainTitle)
-
         rootView.addressInputView.titleLabel.text = String(localized: .recipientInputTo)
         rootView.addressInputView.textInputServiceView.applyPasteTitle()
 
@@ -119,9 +113,6 @@ final class SearchAccountViewController: UIViewController, ViewHolder {
     }
 
     private func configureActions() {
-        rootView.scanButton.target = self
-        rootView.scanButton.action = #selector(didTapScanButton(_:))
-
         let textInputAction = UIAction { [unowned self] _ in
             presenter.searchAccount(rootView.addressInputView.inputValue)
         }
@@ -193,13 +184,6 @@ final class SearchAccountViewController: UIViewController, ViewHolder {
     private func applySnapshot(_ snapshot: Snapshot) {
         dataSource.apply(snapshot)
     }
-
-    // MARK: Actions
-
-    @objc
-    private func didTapScanButton(_: UIBarButtonItem) {
-        presenter.scanQRCode()
-    }
 }
 
 // MARK: - SearchAccountViewProtocol
@@ -236,6 +220,30 @@ extension SearchAccountViewController: SearchAccountViewProtocol {
     func didReceive(selfTransferLoading: Bool) {
         isSelfTransferLoading = selfTransferLoading
         applySnapshot(prepareData(viewModel.content))
+    }
+}
+
+// MARK: - NavigationBarHiding
+
+extension SearchAccountViewController: NavigationBarHiding {
+    var hidesNavigationBar: Bool { true }
+}
+
+// MARK: - TopBarItemProviding
+
+extension SearchAccountViewController: TopBarItemProviding {
+    var topBarItem: TopBarItem {
+        let scanButton = TopBarItem.Button(
+            image: .scanGlyph,
+            accessibilityLabel: String(localized: .tabScan)
+        ) { [weak presenter] in
+            presenter?.scanQRCode()
+        }
+        return TopBarItem(
+            title: String(localized: .transferSearchMainTitle),
+            back: topBarBack,
+            buttons: [scanButton]
+        )
     }
 }
 

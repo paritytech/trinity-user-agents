@@ -389,7 +389,7 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 
 ## Top Bar
 
-`TopBarView` sits right under the system status bar on every Tab, Mounted product, Pocket item and open chat, and on the message requests list. It is one view owned by the container, so it stays still while the screens under it change. It does not fold. A screen that shows the system navigation bar has no Top bar, so the two never show together.
+`TopBarView` sits right under the system status bar on every Tab, Mounted product, Pocket item and open chat, and on the message requests list, Send Payment and the amount screen. It is one view owned by the container, so it stays still while the screens under it change. It does not fold. A screen that shows the system navigation bar has no Top bar, so the two never show together.
 
 **Layout.** The bar is 44 pt tall, with 40 pt controls and 10 pt side margins. The name pill is at the leading end, 8 pt after the Back button when there is one. The Status button is at the trailing end, as the bar's `accessoryView`, and the item's buttons sit before it, 8 pt apart. A long name ends in an ellipsis at least 8 pt before the first of them. The buttons keep their width.
 
@@ -409,6 +409,8 @@ Adopters: `WalletMainViewController` and `ThemeSelectionHostingController` (Sett
 - A Mounted product shows the logo and its name. A tap opens its menu, and the pill stays lit while the menu is open.
 - A Pocket item shows Back and its title. Back pops the item with its own close animation, and does nothing while a transition runs. The title is text, as on a Tab.
 - The message requests list has the default item, so it shows Back and its title. `topBarBack` pops the screen, and does nothing while a transition runs or when the screen is not on top. It is nil for the first screen of a stack.
+- Send Payment shows Back, its title and the Scan button, which opens the scanner.
+- The amount screen shows Back and its title. While a payment is being sent it has no Back and both system back swipes are off. It turns them off again in `viewDidAppear`, because the stack turns them on when the user returns to the Tab. As the first screen of a presented stack it keeps the system navigation bar.
 - An open chat shows Back, the avatar and name, then Video and Call when the chat supports them. `ChatViewController` builds the item from the view models its presenter gives it. A tap on the name opens the contact menu. A chat without a menu shows plain text. During the push only Back shows. The name and buttons fade in after the push ends and the chat's data loads.
 
 **Title changes.** The title fades over 324 ms, or over the length of the transition for a timed push or pop. While the bar is hidden or fades as a whole, the title changes at once. The pill's glass follows the width of the new title. Back slides and fades in or out over the same time, and the pill moves over with it. A name that appears where none was shown slides in from the left as it fades. With Reduce Motion they fade in place. Buttons fade in place. An avatar that loads under the same name replaces its letter without a fade of the pill. An item change during a push or a pop waits for the end of the transition, which binds the item again.

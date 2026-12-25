@@ -7,4 +7,7 @@ public extension UIImage {
 
     /// The Collectibles book cover at its natural size, which the Pocket peek and the book screen both draw.
     static var collectiblesBook: UIImage { UIImage(resource: .imageCollectibles) }
+
+    /// The Scan glyph of a Top bar button.
+    static var scanGlyph: UIImage { UIImage(resource: .scan18) }
 }
