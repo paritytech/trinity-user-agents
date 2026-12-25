@@ -122,18 +122,22 @@ fn free_entry_selectability(
 
 /// Why an entry in a ring is unavailable whatever the policy says, if it is.
 fn arriving_in_ring(place: &EntryOnChain, now: u64, params: &ChainParams) -> Option<Arriving> {
-	let config = params.config();
-	let is_due_for_rescue =
-		|expiry: u64| expiry.saturating_sub(config.rescue_margin.as_secs()) <= now;
 	if place.locked_until.is_some_and(|until| until > now) {
 		Some(Arriving::Locked)
-	} else if !place.key_included(config.ring_page_size) {
+	} else if !place.key_included(params.config().ring_page_size) {
 		Some(Arriving::NotIncluded)
-	} else if place.expires_at.is_some_and(is_due_for_rescue) {
+	} else if is_left_to_rescue(place, now, params) {
 		Some(Arriving::RescueMargin)
 	} else {
 		None
 	}
+}
+
+/// Whether the ring of an entry ends so soon that only the rescue sweep unloads
+/// it (F2 invariant 1).
+pub fn is_left_to_rescue(place: &EntryOnChain, now: u64, params: &ChainParams) -> bool {
+	let margin = params.config().rescue_margin.as_secs();
+	place.expires_at.is_some_and(|expiry| expiry.saturating_sub(margin) <= now)
 }
 
 /// Compares the shortest waiting time that a rule of `policy` gives with the

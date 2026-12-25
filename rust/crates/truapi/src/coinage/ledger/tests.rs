@@ -8,7 +8,7 @@ use crate::{
 		operation::OpKey,
 		testing::{INSTALLATION, peer_coin, stack_run, started_store},
 	},
-	installation::{InstallationId, load_or_create_installation_id},
+	installation::{InstallationId, load_or_create_installation},
 	platform::StackRun,
 	runtime::personhood::PersonhoodCollection,
 	store::{Db, open_memory_core_db},

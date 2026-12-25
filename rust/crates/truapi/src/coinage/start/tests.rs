@@ -28,7 +28,7 @@ fn started(wallet: &TestWallet, key: &OpKey, request: Request) -> Result<Registe
 	let engine = unbuilt_engine(wallet.db.clone());
 	let params = chain_params();
 	let context = StartContext { engine: &engine, params: &params, entropy: &ENTROPY };
-	block_on(start(&context, key, Retry::ExpiryOnly, request, NOW))
+	block_on(start(&context, key, Retry::Until(NOW + 60), request, NOW))
 }
 
 fn pay(amount: u64, to: Destination) -> Request {
@@ -58,7 +58,7 @@ fn a_spend_registers_its_transactions_holding_their_inputs() {
 	let record = view.registrations().record(registered.records[0]).unwrap();
 	assert_eq!(record.assets.inputs, [coin]);
 	assert_eq!(record.state.status, DurableTxStatus::PendingSubmission);
-	assert_eq!(record.params(), Some(RecordParams::unbuilt(Call::Split, Retry::ExpiryOnly)));
+	assert_eq!(record.params(), Some(RecordParams::unbuilt(Call::Split, Retry::Until(NOW + 60))));
 	assert!(matches!(
 		classify(&coin, &view, NOW, &chain_params()).class,
 		Class::Coin(CoinClass::InUse(_))

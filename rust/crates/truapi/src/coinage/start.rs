@@ -28,17 +28,16 @@ use super::{
 	namespace::{InvalidEntropy, coin_key},
 	operation::{self, Begun, OpKey, OpKind, OperationError, Retry},
 	planning::{Destination, PlanInput},
-	registration::{coinage_domain, registry_domain},
+	registration::coinage_domain,
 };
-use crate::durable::{DomainId, DurableRequest, DurableTxEngine, DurableTxId};
+use crate::durable::{DurableRequest, DurableTxEngine, DurableTxId};
 
 /// What to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
 	/// B3 chooses the inputs.
 	Select(SpendRequest),
-	/// The caller chose: a sweep, an offload phase, a claim, a load, the
-	/// registry.
+	/// The caller chose: a sweep, an offload phase, a claim or a load.
 	Given(PlanInput),
 }
 
@@ -164,14 +163,14 @@ impl Step {
 /// Registers the records of `step`. The keys of an export's coins are derived
 /// before the commit, so an export is never recorded without them.
 async fn register_step(context: &StartContext<'_>, step: Step) -> Result<StartOutcome, StartError> {
-	let (domain, key) = (serving_domain(&step.request), step.key.clone());
+	let key = step.key.clone();
 	let entropy = Zeroizing::new(context.entropy.to_vec());
 	let prepared: Arc<Mutex<Option<PreparedStart>>> = Arc::default();
-	let request = deferred_request(step, domain.clone(), prepared.clone());
+	let request = deferred_request(step, prepared.clone());
 	let registered = context.engine.execute_with(request, move |tx, ids| {
 		let prepared = prepared.lock().expect("no holder of the plan panics").take();
 		let prepared = prepared.expect("the plan callback runs before this one");
-		let exported = prepared.register(tx, &domain, &key, ids)?;
+		let exported = prepared.register(tx, &key, ids)?;
 		exported_coins(&entropy, &exported).map_err(Refusal::from)
 	});
 	match registered.await.map_err(Refusal::from) {
@@ -185,24 +184,15 @@ async fn register_step(context: &StartContext<'_>, step: Step) -> Result<StartOu
 /// `prepared`.
 fn deferred_request(
 	step: Step,
-	domain: DomainId,
 	prepared: Arc<Mutex<Option<PreparedStart>>>,
 ) -> DurableRequest<Refusal> {
 	let group = step.key.group();
-	DurableRequest::deferred_in(domain, Some(group), move |tx| {
+	DurableRequest::deferred_in(coinage_domain(), Some(group), move |tx| {
 		let planned = step.plan(tx)?;
 		let submissions = planned.submissions(step.retry);
 		*prepared.lock().expect("no holder of the plan panics") = Some(planned);
 		Ok(submissions)
 	})
-}
-
-/// The domain that serves the transactions of `request`.
-fn serving_domain(request: &Request) -> DomainId {
-	match request {
-		Request::Given(PlanInput::RegisterInstallation(_)) => registry_domain(),
-		Request::Given(_) | Request::Select(_) => coinage_domain(),
-	}
 }
 
 /// Records the new operation `key`, or refuses when the key is known.

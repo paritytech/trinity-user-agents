@@ -6,7 +6,7 @@
 //! records that present it and from what F1 observed; nothing stores it.
 //!
 //! The start of an operation only counts tokens ([`count_tokens_for_new_operation`]). Each build
-//! of an unload picks its own.
+//! of an unload picks its own from [`Supply::free_tokens`].
 
 use super::{
 	Asset, ChainParams, Snapshot,
@@ -45,9 +45,19 @@ pub struct Supply {
 }
 
 impl Supply {
+	/// The free tokens, the lowest slot first.
+	pub fn free_tokens(&self) -> impl Iterator<Item = TokenId> {
+		let tokens = self
+			.allowance
+			.into_iter()
+			.flat_map(|allowance| tokens_of_period(allowance, self.period));
+		let is_free = |(_, state): &(TokenId, &TokenState)| **state == TokenState::NotApplied;
+		tokens.zip(&self.states).filter(is_free).map(|(token, _)| token)
+	}
+
 	/// How many slots are free.
 	pub fn free_count(&self) -> usize {
-		self.states.iter().filter(|state| **state == TokenState::NotApplied).count()
+		self.free_tokens().count()
 	}
 }
 

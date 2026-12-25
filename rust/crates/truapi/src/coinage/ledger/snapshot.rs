@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use parity_scale_codec::Encode;
 use rusqlite::Connection;
 
 use super::{
@@ -20,7 +19,7 @@ use super::{
 use crate::{
 	coinage::{
 		PrivacyPolicy, PurseId,
-		operation::{self, OpKey, OpKind, OperationRecord},
+		operation::{self, OpKey, OperationRecord},
 		registration::{self, Registrations},
 	},
 	installation::{InstallationId, stored_installation_id},
@@ -150,19 +149,6 @@ impl Snapshot {
 	/// When the layer first started on this store, in Unix seconds.
 	pub fn started_at(&self) -> Option<u64> {
 		self.started_at
-	}
-
-	/// Whether the current installation's registration has finally
-	/// succeeded: an operation registering it whose records all reached a
-	/// final success (G3 invariant 4).
-	pub fn installation_registered(&self) -> bool {
-		let Some(installation) = self.current_installation else { return false };
-		let arguments = installation.encode();
-		self.operations
-			.values()
-			.filter(|operation| operation.kind == OpKind::RegisterInstallation)
-			.filter(|operation| operation.arguments == arguments)
-			.any(|operation| self.registrations.has_final_success(&operation.key))
 	}
 
 	/// Every installation a reconstruction learned, in that order, with its

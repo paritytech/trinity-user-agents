@@ -7,7 +7,7 @@
 use parity_scale_codec::{Decode, Encode};
 
 use super::{ledger::TokenId, operation::Retry};
-use crate::{durable::PolicyParams, installation::InstallationId};
+use crate::durable::PolicyParams;
 
 /// The version of the policy-parameter layout this release writes.
 pub const PARAMS_VERSION: u8 = 1;
@@ -27,8 +27,13 @@ pub enum Call {
 	UnloadToExternal([u8; 32]),
 	/// Load entries from the external asset, paid by this account.
 	Load([u8; 32]),
-	/// Append the installation's record to the registry.
-	AppendRegistryRecord(InstallationId),
+}
+
+impl Call {
+	/// Whether it unloads entries, which costs one unload token.
+	pub fn is_unload(self) -> bool {
+		matches!(self, Self::UnloadToCoins | Self::UnloadToExternal(_))
+	}
 }
 
 /// The free unload token of a record's last attempt.

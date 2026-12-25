@@ -12,6 +12,7 @@ mod entries;
 mod recycling;
 mod usage;
 
+pub use entries::is_left_to_rescue;
 pub use recycling::coins_due_for_recycling;
 
 use self::{

@@ -7,6 +7,7 @@
 //! interfaces the design's section 1 lists.
 
 pub mod assembly;
+pub mod asset_reads;
 pub mod balance;
 pub mod chain;
 pub mod classification;

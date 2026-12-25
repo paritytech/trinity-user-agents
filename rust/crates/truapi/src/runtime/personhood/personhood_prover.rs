@@ -199,6 +199,12 @@ impl PersonhoodMembership<'_> {
 		&self.ring
 	}
 
+	/// [`Self::ring`] without the signer, for a caller that keeps the keys itself.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn into_ring(self) -> RingSnapshot {
+		self.ring
+	}
+
 	/// The signer of the key.
 	pub fn signer(&self) -> &dyn RingVrfSigner {
 		self.signer.as_ref()

@@ -10,8 +10,15 @@ use subxt::ext::{
 	scale_encode::{EncodeAsFields, EncodeAsType},
 };
 
-use super::super::*;
-use crate::coinage::{chain, testing::people_metadata};
+use super::super::{
+	calls::{
+		CodecPreservation, LoadWithCoinArgs, SplitArgs, SplitGroup, TransferArgs, UnloadArgs,
+		UnpaidBatchArgs, UnpaidLoadInput,
+	},
+	origin::{AsCoinageInfo, MembershipProof},
+	*,
+};
+use crate::{coinage::testing::people_metadata, runtime::personhood::PersonhoodCollection};
 
 const SPLIT: &str = "44000801081111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222202043333333333333333333333333333333333333333333333333333333333333333";
 const TRANSFER: &str = "44014444444444444444444444444444444444444444444444444444444444444444";
@@ -47,9 +54,19 @@ fn aliases() -> Vec<[u8; 32]> {
 	vec![[0xa1; 32], [0xa2; 32]]
 }
 
+/// The arguments that the unload vectors share.
+fn unload_args() -> UnloadArgs {
+	UnloadArgs { instance_id: 3, aliases: aliases(), value: 4, index: 9, revision: 6 }
+}
+
 #[test]
 fn a_split_encodes_as_the_wallet_does() {
-	let args = SplitArgs { split_into: vec![SplitGroup(1, vec![[0x11; 32], [0x22; 32]]), SplitGroup(2, vec![[0x33; 32]])] };
+	let args = SplitArgs {
+		split_into: vec![
+			SplitGroup(1, vec![[0x11; 32], [0x22; 32]]),
+			SplitGroup(2, vec![[0x33; 32]]),
+		],
+	};
 	assert_eq!(call(chain::SPLIT, &args), SPLIT);
 }
 
@@ -85,59 +102,60 @@ fn each_item_of_a_load_encodes_as_the_wallets_single_load() {
 
 #[test]
 fn an_unload_into_coins_encodes_as_the_wallet_does() {
-	let args = UnloadToCoinsArgs {
-		instance_id: 3,
-		aliases: aliases(),
-		value: 4,
-		index: 9,
-		revision: 6,
-		split_into: vec![SplitGroup(3, vec![[0x11; 32], [0x22; 32]]), SplitGroup(4, vec![[0x33; 32]])],
-		max_fee: 0,
-	};
+	let split_into =
+		vec![SplitGroup(3, vec![[0x11; 32], [0x22; 32]]), SplitGroup(4, vec![[0x33; 32]])];
+	let args = unload_args().into_coins(split_into);
 	assert_eq!(call(chain::UNLOAD_INTO_COINS, &args), UNLOAD_INTO_COINS);
 }
 
 #[test]
 fn an_unload_into_the_external_asset_encodes_as_the_wallet_does() {
-	let args =
-		UnloadToExternalArgs { instance_id: 3, aliases: aliases(), value: 4, index: 9, revision: 6, to: [0x88; 32], max_fee: 0 };
+	let args = unload_args().into_external([0x88; 32]);
 	assert_eq!(call(chain::UNLOAD_INTO_EXTERNAL, &args), UNLOAD_INTO_EXTERNAL);
 }
 
 #[test]
 fn an_unload_that_reloads_its_surplus_encodes_as_the_wallet_does() {
-	let args = UnloadToExternalAndLoadedArgs {
-		instance_id: 3,
-		aliases: aliases(),
-		value: 4,
-		index: 9,
-		revision: 6,
-		to: [0x88; 32],
-		external_asset_amount: 28,
-		loaded_coins: vec![(2, [0xbb; 32])],
-		max_fee: 0,
-	};
+	let args = unload_args().into_external_and_loaded([0x88; 32], 28, vec![(2, [0xbb; 32])]);
 	assert_eq!(call(chain::UNLOAD_INTO_EXTERNAL_AND_LOADED, &args), UNLOAD_AND_RELOAD);
 }
 
 #[test]
 fn the_coin_and_unpaid_origins_encode_as_the_wallet_does() {
-	assert_eq!([origin(AsCoinageInfo::AsCoin), origin(AsCoinageInfo::InfallibleUnpaidSigned { nonce: 5 })], [AS_COIN, UNPAID]);
+	assert_eq!(
+		[origin(AsCoinageInfo::AsCoin), origin(AsCoinageInfo::InfallibleUnpaidSigned { nonce: 5 })],
+		[AS_COIN, UNPAID]
+	);
 }
 
 #[test]
 fn the_token_origins_encode_as_the_wallet_does() {
 	let proof = || MembershipProof { proof: vec![0xc1; 70], ring: 11, revision: 12 };
 	let alias_proofs = || vec![vec![0xa7; 3], vec![0xa8; 3]];
-	let people =
-		AsCoinageInfo::AsUnloadTokenPeople { proof: proof(), period: 0x0102_0304, counter: 7, alias_proofs: alias_proofs() };
-	let lite_people =
-		AsCoinageInfo::AsUnloadTokenLitePeople { proof: proof(), period: 0x0102_0304, counter: 7, alias_proofs: alias_proofs() };
+	let people = AsCoinageInfo::AsUnloadTokenPeople {
+		proof: proof(),
+		period: 0x0102_0304,
+		counter: 7,
+		alias_proofs: alias_proofs(),
+	};
+	let lite_people = AsCoinageInfo::AsUnloadTokenLitePeople {
+		proof: proof(),
+		period: 0x0102_0304,
+		counter: 7,
+		alias_proofs: alias_proofs(),
+	};
 	assert_eq!([origin(people), origin(lite_people)], [TOKEN_PEOPLE, TOKEN_LITE_PEOPLE]);
 }
 
 #[test]
 fn the_proof_contexts_are_the_wallets() {
-	let free_token = free_token_context(TokenId { collection: PersonhoodCollection::People, period: 0x0102_0304, slot: 7 });
-	assert_eq!([hex::encode(UNLOADING_RECYCLER_CONTEXT), hex::encode(free_token)], [RECYCLER_CONTEXT, FREE_TOKEN_CONTEXT]);
+	let free_token = free_token_context(TokenId {
+		collection: PersonhoodCollection::People,
+		period: 0x0102_0304,
+		slot: 7,
+	});
+	assert_eq!(
+		[hex::encode(UNLOADING_RECYCLER_CONTEXT), hex::encode(free_token)],
+		[RECYCLER_CONTEXT, FREE_TOKEN_CONTEXT]
+	);
 }

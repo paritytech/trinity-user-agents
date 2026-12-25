@@ -48,15 +48,26 @@ impl OpKey {
 	}
 }
 
-/// When a failed attempt of an operation's transaction is built again (E3).
+/// When a failed attempt of an operation's transaction is built again, and how
+/// long the transaction waits for its inputs (E3).
+///
+/// An attempt that expired is built again at any time, while its inputs are on
+/// chain. The deadline is for any other failure and for a missing input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum Retry {
 	/// Until this time, in Unix seconds.
 	Until(u64),
-	/// After an attempt expired unincluded; never after a dispatch failure or
-	/// a rejection.
-	ExpiryOnly,
-	/// Never.
+	/// Until this time, and never after a dispatch failure. A rescue has days
+	/// until its deadline, and each failed dispatch of it spends a free token.
+	UntilDispatched(u64),
+	/// Until 5 minutes after the reclaimed coin was minted, or after `from` if
+	/// that is later. The minutes do not run while the mint is open, because the
+	/// payee could take a coin that is minted late.
+	AfterMint {
+		/// When the reclaim was requested, in Unix seconds.
+		from: u64,
+	},
+	/// Never. An input that is not there at the first look ends the transaction.
 	Never,
 }
 
@@ -83,8 +94,6 @@ pub enum OpKind {
 	Rescue,
 	/// Recycles a coin into entries.
 	Recycle,
-	/// Registers the current installation on chain.
-	RegisterInstallation,
 }
 
 /// How an offload or a reconstruction ended, which its records alone do not

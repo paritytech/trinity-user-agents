@@ -4,24 +4,31 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::collections::{HashMap, HashSet};
 
+use futures::executor::block_on;
 use parking_lot::Mutex;
 use subxt::utils::H256;
+use zeroize::Zeroizing;
 
 use crate::{
 	chain::{HashAndNumber, Heads, StorageWatchError},
 	chain_runtime::RuntimeFailure,
 	coinage::{
+		assembly::token_alias,
 		chain::{
 			AliasState, ChainCoin, CoinageChain, Emptying, FreeTokenLimits, recycler_collection,
 		},
+		ledger::TokenId,
 		plugins::{PersonhoodSource, Seed},
 	},
 	runtime::{
 		membership::{
-			MemberInclusion, MembersReadError, RingExponent, RingSnapshot, RingState,
-			RingVrfPublicKey,
+			BEST_BLOCK, GENESIS, MemberInclusion, MembersChain, MembersReadError, RingExponent,
+			RingSnapshot, RingState, RingVrfPublicKey, RingVrfSigner,
+			included_member_in_collection, ring_in_collection, signer_with_entropy,
 		},
-		personhood::PersonhoodProver,
+		personhood::{
+			CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
+		},
 	},
 };
 
@@ -32,8 +39,8 @@ pub const ENTROPY: [u8; 16] = [3; 16];
 pub struct FixedSeed;
 
 impl Seed for FixedSeed {
-	fn entropy(&self) -> Option<Vec<u8>> {
-		Some(ENTROPY.to_vec())
+	fn entropy(&self) -> Option<Zeroizing<Vec<u8>>> {
+		Some(Zeroizing::new(ENTROPY.to_vec()))
 	}
 }
 
@@ -44,6 +51,48 @@ pub struct NoPerson;
 impl PersonhoodSource for NoPerson {
 	async fn prover(&self) -> Option<PersonhoodProver<'static>> {
 		None
+	}
+}
+
+/// A person who is alone in ring 3 of People, on a chain of their own.
+pub struct LonePerson(MembersChain);
+
+/// The entropy of the key of [`LonePerson`].
+const PERSON_ENTROPY: [u8; 32] = [6; 32];
+
+/// The ring that holds [`LonePerson`].
+const PERSON_RING: u32 = 3;
+
+impl Default for LonePerson {
+	/// The person, once their chain runs.
+	fn default() -> Self {
+		let collection = PersonhoodCollection::People.ring_collection();
+		let member = signer_with_entropy(PERSON_ENTROPY).member_key().expect("a member key");
+		let mut entries = ring_in_collection(collection, PERSON_RING, &[member], 1);
+		entries.push(included_member_in_collection(collection, member, PERSON_RING));
+		let chain = MembersChain::empty();
+		chain.store(BEST_BLOCK, entries);
+		Self(chain)
+	}
+}
+
+impl LonePerson {
+	/// The alias that the chain lists once the person used `token`.
+	pub fn token_alias(&self, token: TokenId) -> [u8; 32] {
+		let prover = block_on(self.prover()).expect("the person's keys are fixed");
+		token_alias(&prover, token).expect("the person has a key in People")
+	}
+}
+
+#[async_trait::async_trait]
+impl PersonhoodSource for LonePerson {
+	async fn prover(&self) -> Option<PersonhoodProver<'static>> {
+		let candidate = CollectionCandidate {
+			collection: PersonhoodCollection::People,
+			entropy: PERSON_ENTROPY,
+		};
+		let keys = FixedPersonhoodKeys::load(vec![candidate]).await.expect("the keys load");
+		Some(PersonhoodProver::new(self.0.prover(), GENESIS, Box::new(keys)))
 	}
 }
 
@@ -148,7 +197,10 @@ impl CoinageChain for FakeChain {
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
 		self.check()?;
 		let members = self.members.lock();
-		Ok(keys.iter().map(|key| members.get(key).map(|(_, inclusion)| *inclusion)).collect())
+		Ok(keys
+			.iter()
+			.map(|key| members.get(key).map(|(_, inclusion)| *inclusion))
+			.collect())
 	}
 
 	async fn aliases_at(
@@ -203,7 +255,10 @@ impl CoinageChain for FakeChain {
 		_: HashAndNumber,
 	) -> Result<FreeTokenLimits, StorageWatchError> {
 		self.check()?;
-		Ok(self.free_tokens.lock().unwrap_or(FreeTokenLimits { people: 20, lite_people: 20 }))
+		Ok(self
+			.free_tokens
+			.lock()
+			.unwrap_or(FreeTokenLimits { people: 20, lite_people: 20 }))
 	}
 
 	async fn nonce_at(&self, _: H256, _: [u8; 32]) -> Result<u32, StorageWatchError> {

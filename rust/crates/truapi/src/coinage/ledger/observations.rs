@@ -345,11 +345,17 @@ fn raise_highest_finalized(
 	run: &StackRun,
 	finalized: u32,
 ) -> Result<u32, DbError> {
-	let stored: Option<FinalizedBlock> = read_setting(tx, HIGHEST_FINALIZED)?;
-	let earlier = stored.filter(|stored| stored.run == *run).map_or(0, |stored| stored.number);
-	let highest = FinalizedBlock { run: run.clone(), number: earlier.max(finalized) };
-	write_setting(tx, HIGHEST_FINALIZED, &highest)?;
-	Ok(highest.number)
+	let number = highest_finalized(tx, run)?.max(finalized);
+	write_setting(tx, HIGHEST_FINALIZED, &FinalizedBlock { run: run.clone(), number })?;
+	Ok(number)
+}
+
+/// The highest finalized block of `run` that F1 has seen; zero before the first.
+/// A node whose best block is below it is behind, so nothing it shows as absent
+/// is evidence.
+pub fn highest_finalized(conn: &Connection, run: &StackRun) -> Result<u32, DbError> {
+	let stored: Option<FinalizedBlock> = read_setting(conn, HIGHEST_FINALIZED)?;
+	Ok(stored.filter(|stored| stored.run == *run).map_or(0, |stored| stored.number))
 }
 
 /// Stores `read`, made at `block`, as the first observation of `asset`.

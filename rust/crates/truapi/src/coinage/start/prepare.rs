@@ -14,10 +14,10 @@ use crate::{
 		operation::{self, OpKey, Retry},
 		planning::{Destination, LARGEST_LOAD, Plan, PlanInput, PlannedTransaction, plan},
 		record_params::RecordParams,
-		registration::{Admission, RecordAssets, RegisterError, register},
+		registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
 		tokens::count_tokens_for_new_operation,
 	},
-	durable::{DeferredSubmission, DomainId, DurableTxId},
+	durable::{DeferredSubmission, DurableTxId},
 	store::DbError,
 };
 
@@ -45,13 +45,12 @@ impl PreparedStart {
 	pub fn register(
 		self,
 		tx: &Transaction<'_>,
-		domain: &DomainId,
 		operation: &OpKey,
 		ids: &[DurableTxId],
 	) -> Result<Vec<AssetRecord>, Refusal> {
 		let records: Vec<(DurableTxId, RecordAssets)> =
 			ids.iter().copied().zip(self.assets).collect();
-		register(tx, domain, operation, self.admission, &records)??;
+		register(tx, &coinage_domain(), operation, self.admission, &records)??;
 		if !self.exported.is_empty() {
 			operation::record_exported(tx, operation, &self.exported)?;
 		}
@@ -174,9 +173,8 @@ fn required_admission(input: &PlanInput) -> Admission {
 	match input {
 		PlanInput::Import { .. } => Admission::Import,
 		PlanInput::Reclaim { .. } => Admission::Reclaim,
-		PlanInput::Spend { .. } |
-		PlanInput::Load { .. } |
-		PlanInput::Recycle { .. } |
-		PlanInput::RegisterInstallation(_) => Admission::Ordinary,
+		PlanInput::Spend { .. } | PlanInput::Load { .. } | PlanInput::Recycle { .. } => {
+			Admission::Ordinary
+		},
 	}
 }

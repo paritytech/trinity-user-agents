@@ -1,259 +1,248 @@
-use std::collections::HashMap;
+//! Tests of the policy and the oracle over a wallet and a chain that a test sets
+//! the state of.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::{collections::HashMap, sync::Arc};
 
 use futures::executor::block_on;
+use subxt::utils::H256;
 
-use super::*;
+use super::{policy::CoinagePolicy, *};
 use crate::{
+	Spawner,
 	chain::extrinsic_service_serving,
 	coinage::{
-		PrivacyPolicy, PurseId,
-		ledger::AssetKind,
+		Asset, Exponent, PeerCoin, PrivacyPolicy, PurseId,
+		assembly::AssetKeys,
+		chain::{AliasState, ChainCoin},
+		ledger::{self, AssetKind, ReadOutcome, Subject},
+		operation::{OpKey, Retry},
+		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			ENTROPY, FakeChain, FixedSeed, NOW, NoPerson, PEOPLE_METADATA_BYTES, TestWallet, chain_params, coin_read,
-			register_rows, unbuilt_engine,
+			FakeChain, FixedSeed, LonePerson, NOW, PEOPLE_METADATA_BYTES, TestWallet, chain_params,
+			peer_coin, reads_at_block_one, register_records, stack_run, unbuilt_engine,
 		},
 	},
-	durable::{DurableTxStatus, SubmissionPlan, Window},
+	durable::{
+		DeferredDurableTx, DurableTxId, PolicyParams, Preparation, SubmissionPlan,
+		SubmissionPolicy, WaitCondition,
+	},
+	installation_registry::testing::CONTRACT,
+	runtime::{
+		load_vrf,
+		membership::{MemberInclusion, RingState},
+	},
 };
 
-fn deps(wallet: &TestWallet, chain: Arc<FakeChain>, running: Running) -> CoinageDeps {
-	CoinageDeps {
-		store: wallet.db.clone(),
-		seed: Arc::new(FixedSeed),
-		clock: Arc::new(|| NOW),
-		people: chain,
-		people_genesis: H256([0xab; 32]),
-		extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),
-		personhood: Arc::new(NoPerson),
-		running,
-		contract: Some([0x58; 20]),
+mod completion;
+mod submission;
+
+/// The deadline of the transactions here.
+const DEADLINE: u64 = NOW + 600;
+
+/// The ring that the entries of a [`Bench`] are in.
+const RING: u32 = 7;
+
+/// The exponent of the entries of a [`Bench`].
+const ENTRY_EXPONENT: u8 = 3;
+
+/// A registered wallet, its chain and the plug-ins over both, at a clock the test
+/// moves.
+struct Bench {
+	wallet: TestWallet,
+	chain: Arc<FakeChain>,
+	clock: Arc<AtomicU64>,
+	running: Running,
+	person: Arc<LonePerson>,
+}
+
+impl Bench {
+	fn new() -> Self {
+		let wallet = TestWallet::new(PrivacyPolicy::fastest());
+		wallet.register_installation();
+		Self::over(wallet)
+	}
+
+	/// The plug-ins over `wallet`, after the start sequence.
+	fn over(wallet: TestWallet) -> Self {
+		let running = Running::new();
+		running.open(open_state());
+		Self {
+			wallet,
+			chain: Arc::default(),
+			clock: Arc::new(AtomicU64::new(NOW)),
+			running,
+			person: Arc::default(),
+		}
+	}
+
+	fn deps(&self) -> CoinageDeps {
+		let clock = self.clock.clone();
+		CoinageDeps {
+			store: self.wallet.db.clone(),
+			seed: Arc::new(FixedSeed),
+			clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+			people: self.chain.clone(),
+			people_genesis: H256([0xab; 32]),
+			stack_run: stack_run(),
+			extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),
+			personhood: self.person.clone(),
+			running: self.running.clone(),
+			contract: Some(CONTRACT),
+			spawner: Spawner::for_test(),
+		}
+	}
+
+	fn set_clock(&self, now: u64) {
+		self.clock.store(now, Ordering::SeqCst);
+	}
+
+	/// Registers one waiting transaction with `params` as the operation `id`.
+	fn register(&self, id: u8, assets: RecordAssets, params: RecordParams) -> DurableTxId {
+		let engine = unbuilt_engine(self.wallet.db.clone());
+		let admission = match assets.inputs.first() {
+			Some(Asset::PeerCoin(_)) => Admission::Import,
+			_ => Admission::Ordinary,
+		};
+		let records = vec![(assets, params.to_params())];
+		register_records(&engine, &OpKey::own([id; 32]), admission, records).unwrap()[0]
+	}
+
+	/// A fresh coin that no block has shown.
+	fn fresh_coin(&self, exponent: u8) -> Asset {
+		let exponents = [Exponent::new(exponent).unwrap()];
+		let allocate = move |tx: &rusqlite::Transaction<'_>| {
+			ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &exponents)
+		};
+		block_on(self.wallet.db.write(allocate)).unwrap()[0]
+	}
+
+	/// Stores `read` as what the last observed block showed for `asset`.
+	fn observe(&self, asset: Asset, read: ReadOutcome) {
+		let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
+		let observe = move |tx: &rusqlite::Transaction<'_>| {
+			ledger::record_observations(tx, &reads, NOW - 100, 255)
+		};
+		block_on(self.wallet.db.write(observe)).unwrap();
+	}
+
+	/// A claim of a peer's coin that waits until [`DEADLINE`], as the operation `id`.
+	fn claim(&self, id: u8) -> (DurableTxId, PeerCoin) {
+		let coin = peer_coin(id);
+		let (stored, claim) = (coin.clone(), OpKey::own([id; 32]));
+		let store =
+			move |tx: &rusqlite::Transaction<'_>| ledger::store_peer_secrets(tx, &claim, &[stored]);
+		block_on(self.wallet.db.write(store)).unwrap();
+		let assets = RecordAssets {
+			inputs: vec![Asset::PeerCoin(coin.account())],
+			outputs: vec![self.fresh_coin(2)],
+		};
+		(self.register(id, assets, until_deadline(Call::Transfer)), coin)
+	}
+
+	/// Puts a coin of exponent 2 at `account`.
+	fn put_coin(&self, account: [u8; 32], coin: ChainCoin) {
+		self.chain.coins.lock().insert(account, coin);
+	}
+
+	/// An unload of a fresh entry in [`RING`] into a coin, as the operation `id`.
+	fn unload(&self, id: u8) -> (DurableTxId, Asset) {
+		let entry = self.wallet.entry(ENTRY_EXPONENT, RING);
+		self.place(entry, in_ring(RING, u32::from(id)));
+		let outputs = vec![self.fresh_coin(ENTRY_EXPONENT)];
+		let assets = RecordAssets { inputs: vec![entry], outputs };
+		(self.register(id, assets, until_deadline(Call::UnloadToCoins)), entry)
+	}
+
+	/// Puts the key of `entry` at `inclusion` on chain.
+	fn place(&self, entry: Asset, inclusion: MemberInclusion) {
+		let member = asset_keys().member(&entry).unwrap();
+		self.chain.members.lock().insert(member, (ENTRY_EXPONENT as i8, inclusion));
+	}
+
+	/// Sets the state of the alias of `entry` on chain.
+	fn set_alias(&self, entry: Asset, state: AliasState) {
+		self.chain.aliases.lock().insert(asset_keys().alias(&entry).unwrap(), state);
+	}
+
+	/// The policy's answer for each of `records`, asked in one batch with the
+	/// parameters they are registered with.
+	fn answers(&self, records: &[DurableTxId]) -> Vec<Preparation> {
+		self.answers_of(self.deps(), records)
+	}
+
+	fn answers_of(&self, deps: CoinageDeps, records: &[DurableTxId]) -> Vec<Preparation> {
+		let batch: Vec<_> = records.iter().map(|record| self.waiting(*record)).collect();
+		let policy = CoinagePolicy::new(Arc::new(deps));
+		let mut answers = block_on(policy.prepare(&batch)).unwrap();
+		let answer = |record| answers.remove(record).expect("every record gets an answer");
+		records.iter().map(answer).collect()
+	}
+
+	fn answer(&self, record: DurableTxId) -> Preparation {
+		self.answers(&[record]).remove(0)
+	}
+
+	fn waiting(&self, record: DurableTxId) -> DeferredDurableTx {
+		let view = self.wallet.view();
+		let facts = view.registrations().record(record).unwrap();
+		DeferredDurableTx {
+			id: record,
+			domain: coinage_domain(),
+			group: None,
+			plan: facts.state.plan.clone().unwrap(),
+			attempts: 0,
+			dependencies: Vec::new(),
+		}
 	}
 }
 
-fn account(index: u32) -> [u8; 32] {
-	coin_key(&ENTROPY, PurseId::MAIN, crate::installation::InstallationId([9; 32]), index).unwrap().1
+/// The state that the start sequence opens the plug-ins with.
+fn open_state() -> RunningState {
+	RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() }
 }
 
-fn entry_for(record: DurableTxId) -> DurableTxEntry {
-	DurableTxEntry {
-		id: record,
-		domain: coinage_domain(),
-		group: None,
-		tx_hash: H256::zero(),
-		window: Window { birth: 1, period: 64 },
-		status: DurableTxStatus::Pending,
-		scanned_to: None,
-		plan: None,
-	}
+fn until_deadline(call: Call) -> RecordParams {
+	RecordParams::unbuilt(call, Retry::Until(DEADLINE))
 }
 
-fn chain_coin(value: i8, locked_until: Option<u64>) -> ChainCoin {
-	ChainCoin { instance: 0, value, age: 0, locked_until }
+fn asset_keys() -> AssetKeys {
+	AssetKeys::new(FixedSeed.entropy().unwrap(), block_on(load_vrf()).unwrap())
 }
 
-/// A transfer of the coin at index 0 into the coin at index 1, registered
-/// and pending.
-fn transfer(wallet: &TestWallet) -> DurableTxId {
-	let input = wallet.coin(2);
-	let output = wallet.view().assets(PurseId::MAIN).count() as u32;
-	let outputs = [crate::coinage::Exponent::new(2).unwrap()];
-	let output_asset = block_on(wallet.db.write(move |tx| ledger::allocate(tx, PurseId::MAIN, AssetKind::Coin, &outputs))).unwrap()[0];
-	assert_eq!(output_asset, Asset::Coin { purse: PurseId::MAIN, installation: crate::installation::InstallationId([9; 32]), index: output });
-	let engine = unbuilt_engine(wallet.db.clone());
-	let operation = OpKey { scope: b"p".to_vec(), id: [1; 32] };
-	let rows = RecordAssets { inputs: vec![input], outputs: vec![output_asset] };
-	register_rows(&engine, &operation, Admission::Ordinary, vec![rows]).unwrap()[0]
+/// A free coin of exponent 2 of the layer's instance.
+fn chain_coin() -> ChainCoin {
+	ChainCoin { instance: 0, value: 2, age: 0, locked_until: None }
 }
 
-fn judged(wallet: &TestWallet, chain: Arc<FakeChain>, record: DurableTxId) -> (bool, bool) {
-	let oracle = CoinageOracle(Arc::new(deps(wallet, chain.clone(), Running::new())));
-	let heads = block_on(chain.heads()).unwrap();
-	let pass = block_on(oracle.open_pass(&[entry_for(record)], &heads)).ok().unwrap();
-	let entry = entry_for(record);
-	(pass.proven_completed(&entry, HeadKind::Finalized), pass.proven_not_completed(&entry, HeadKind::Finalized))
+/// The place `position` of ring `ring_index`, whose root includes it.
+fn in_ring(ring_index: u32, position: u32) -> MemberInclusion {
+	let ring =
+		RingState { ring_index, revision: 1, members: 10, included: 10, immutable_since: None };
+	MemberInclusion::Included { page: 0, position, ring }
 }
 
-#[test]
-fn a_present_output_proves_completion() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let record = transfer(&wallet);
-	let chain = Arc::new(FakeChain::default());
-	chain.coins.lock().insert(account(1), chain_coin(2, None));
-	assert_eq!(judged(&wallet, chain, record), (true, false));
-}
-
-#[test]
-fn an_available_input_proves_the_transfer_has_not_completed() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let record = transfer(&wallet);
-	let chain = Arc::new(FakeChain::default());
-	chain.coins.lock().insert(account(0), chain_coin(2, None));
-	assert_eq!(judged(&wallet, chain, record), (false, true));
-}
-
-#[test]
-fn a_locked_input_shows_a_failed_dispatch_so_nothing_is_claimed() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let record = transfer(&wallet);
-	let chain = Arc::new(FakeChain::default());
-	chain.coins.lock().insert(account(0), chain_coin(2, Some(NOW + 60)));
-	assert_eq!(judged(&wallet, chain, record), (false, false));
-}
-
-#[test]
-fn a_coin_of_another_value_at_an_output_account_proves_nothing() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let record = transfer(&wallet);
-	let chain = Arc::new(FakeChain::default());
-	chain.coins.lock().insert(account(1), chain_coin(5, None));
-	assert_eq!(judged(&wallet, chain, record), (false, false));
-}
-
-#[test]
-fn a_token_paid_unload_is_not_retried_after_its_dispatch_failed() {
-	let unload = RecordParams::unbuilt(Call::UnloadToCoins, Retry::Until(u64::MAX));
-	assert!(!retries(unload, VerdictFailureKind::DispatchFailed, NOW));
-	assert!(retries(unload, VerdictFailureKind::Expired, NOW));
-	let transfer = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly);
-	assert!(retries(transfer, VerdictFailureKind::Expired, NOW));
-	assert!(!retries(transfer, VerdictFailureKind::Rejected, NOW));
-	assert!(!retries(RecordParams { retry: Retry::Never, ..transfer }, VerdictFailureKind::Expired, NOW));
-}
-
-/// A failure that would repeat on the same inputs must end once the
-/// deadline has passed, or the record is built again without end; an expiry
-/// says nothing about the inputs, so it is built again while they last.
-#[test]
-fn past_its_deadline_a_record_is_built_again_only_after_an_expiry() {
-	let transfer = RecordParams::unbuilt(Call::Transfer, Retry::Until(NOW));
-	let retried = |failure, now| retries(transfer, failure, now);
-	assert_eq!(
-		[
-			retried(VerdictFailureKind::DispatchFailed, NOW),
-			retried(VerdictFailureKind::DispatchFailed, NOW + 1),
-			retried(VerdictFailureKind::Rejected, NOW + 1),
-			retried(VerdictFailureKind::Expired, NOW + 1),
-		],
-		[true, false, false, true]
-	);
-}
-
-#[test]
-fn an_until_deadline_shortens_the_window() {
-	let params = chain_params();
-	assert_eq!(window_period(&params, Retry::ExpiryOnly, NOW), 64);
-	assert_eq!(window_period(&params, Retry::Until(NOW + 6 * 20), NOW), 16);
-	assert_eq!(window_period(&params, Retry::Until(NOW), NOW), 4, "never below the shortest era");
-}
-
-#[test]
-fn nothing_is_built_before_running_opens() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let record = transfer(&wallet);
-	wallet.hold(PurseId::MAIN, AssetKind::Coin, 0, coin_read(0));
-	let running = Running::new();
-	let policy = CoinagePolicy(Arc::new(deps(&wallet, Arc::new(FakeChain::default()), running.clone())));
-	let params = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly).to_params();
-	let waiting = DeferredDurableTx {
-		id: record,
-		domain: coinage_domain(),
-		group: None,
-		plan: SubmissionPlan { params },
-		attempts: 0,
-		dependencies: Vec::new(),
+/// The token that the attempt `answer` was built with.
+fn picked_token(answer: &Preparation) -> UnloadToken {
+	let Preparation::Ready { params: Some(params), .. } = answer else {
+		panic!("the unload is built: {answer:?}")
 	};
-	let left_waiting = ask_again(core::slice::from_ref(&waiting));
-	assert_eq!(block_on(policy.prepare(core::slice::from_ref(&waiting))).unwrap(), left_waiting);
-	running.open(RunningState { params: chain_params(), check_failed: true, funding: HashMap::new() });
-	assert_eq!(block_on(policy.prepare(&[waiting])).unwrap(), left_waiting, "nor while the runtime check fails");
+	RecordParams::from_params(params).unwrap().token
 }
 
-/// Until the installation is in the registry, value placed under it could
-/// be found only through this store, so nothing is built (G3 invariant 4).
-#[test]
-fn nothing_is_built_before_the_installation_is_registered() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let record = transfer(&wallet);
-	let running = Running::new();
-	running.open(RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() });
-	let policy = CoinagePolicy(Arc::new(deps(&wallet, Arc::new(FakeChain::default()), running)));
-	let params = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly).to_params();
-	let waiting =
-		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0, dependencies: Vec::new() };
-	let batch = [waiting];
-	let answers = || block_on(policy.prepare(&batch)).unwrap();
-	assert_eq!(answers(), ask_again(&batch));
-	wallet.register_installation();
-	assert_ne!(answers(), ask_again(&batch), "once the registration landed, the record is decided");
+fn is_built(answer: &Preparation) -> bool {
+	matches!(answer, Preparation::Ready { .. })
 }
 
-/// A host that runs no registry has nothing to wait for, so its wallet is
-/// built at once, as NFT purses are, and stays unrecoverable from the seed.
-#[test]
-fn without_a_registry_nothing_waits_for_a_registration() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let record = transfer(&wallet);
-	let running = Running::new();
-	running.open(RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() });
-	let policy = CoinagePolicy(Arc::new(CoinageDeps { contract: None, ..deps(&wallet, Arc::new(FakeChain::default()), running) }));
-	let params = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly).to_params();
-	let waiting =
-		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0, dependencies: Vec::new() };
-	let batch = [waiting];
-	assert_ne!(block_on(policy.prepare(&batch)).unwrap(), ask_again(&batch));
+fn is_given_up(answer: &Preparation) -> bool {
+	matches!(answer, Preparation::GiveUp(_))
 }
 
-/// The chain checks an unload's aliases only at dispatch, where a failure
-/// would still spend the free token, so the policy checks them first.
-#[test]
-fn an_unload_is_given_up_once_an_alias_is_unloaded_and_waits_while_one_is_locked() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let entry = wallet.entry(3, 7);
-	let engine = unbuilt_engine(wallet.db.clone());
-	let key = OpKey::own([1; 32]);
-	let rows = vec![RecordAssets { inputs: vec![entry], outputs: Vec::new() }];
-	let record = register_rows(&engine, &key, Admission::Ordinary, rows).unwrap()[0];
-	let chain = Arc::new(FakeChain::default());
-	let deps = deps(&wallet, chain.clone(), Running::new());
-	let view = wallet.view();
-	let facts = view.registrations().record(record).unwrap().clone();
-	let round = BuildRound {
-		view,
-		heads: block_on(chain.heads()).unwrap(),
-		vrf: block_on(load_vrf()).unwrap(),
-		running: RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() },
-		entropy: ENTROPY.to_vec(),
-		now: NOW,
-	};
-	let Asset::Entry { purse, installation, index } = entry else { unreachable!("held as an entry") };
-	let alias = round.vrf.alias(entry_seed(&ENTROPY, purse, installation, index).as_bytes(), &assembly::UNLOADING_RECYCLER_CONTEXT).unwrap();
-	let check = || block_on(alias_check(&deps, &facts, (3, 7), &round));
-
-	assert!(matches!(check(), Some(AliasCheck::Clear)));
-	chain.aliases.lock().insert(alias, AliasState::Locked(NOW + 10));
-	assert!(check().is_none(), "a locked alias makes the record wait");
-	chain.aliases.lock().insert(alias, AliasState::Unloaded);
-	assert!(matches!(check(), Some(AliasCheck::Consumed)));
+fn waits_for(tag: CoinageWaitTag) -> Preparation {
+	Preparation::Wait(WaitCondition::Tag(tag.into()))
 }
 
-/// An onboarding entry was never in a ring, so no unload can have consumed
-/// it; a suspended one holds no ring index to read its alias under, and may
-/// have been unloaded before it left its ring (invariant 2).
-#[test]
-fn only_an_onboarding_entry_proves_its_alias_is_not_unloaded() {
-	let wallet = TestWallet::new(PrivacyPolicy::fastest());
-	let entry = wallet.entry(3, 7);
-	let engine = unbuilt_engine(wallet.db.clone());
-	let rows = vec![RecordAssets { inputs: vec![entry], outputs: Vec::new() }];
-	let record = register_rows(&engine, &OpKey::own([1; 32]), Admission::Ordinary, rows).unwrap()[0];
-	let vrf = block_on(load_vrf()).unwrap();
-	let Asset::Entry { purse, installation, index } = entry else { unreachable!("held as an entry") };
-	let member = vrf.member(entry_seed(&ENTROPY, purse, installation, index).as_bytes()).unwrap();
-	let judged_at = |position| {
-		let chain = Arc::new(FakeChain::default());
-		chain.members.lock().insert(member, (3, position));
-		judged(&wallet, chain, record)
-	};
-	assert_eq!([judged_at(MemberInclusion::Onboarding), judged_at(MemberInclusion::Suspended)], [(false, true), (false, false)]);
+fn asks_again() -> Preparation {
+	Preparation::Wait(WaitCondition::AskAgain)
 }

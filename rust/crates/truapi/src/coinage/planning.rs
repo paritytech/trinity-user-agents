@@ -17,7 +17,6 @@ use super::{
 	Asset, ChainParams, Exponent, PeerCoin, PurseId, Snapshot, denominations::denominations,
 	ledger::AssetKind, record_params::Call, selection::Selection,
 };
-use crate::installation::InstallationId;
 
 /// Where an operation delivers its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -70,8 +69,6 @@ pub enum PlanInput {
 		/// The purse that receives the entries.
 		into: PurseId,
 	},
-	/// Register the current installation on chain.
-	RegisterInstallation(InstallationId),
 }
 
 /// One output of a planned transaction: an asset the caller binds to a fresh
@@ -111,11 +108,6 @@ impl PlannedTransaction {
 		let output = Output { kind: AssetKind::Entry, purse: into, exponent, delivered: true };
 		Self { call: Call::Recycle, inputs: vec![coin], outputs: vec![output] }
 	}
-
-	/// Whether it unloads entries, which costs one unload token.
-	fn is_unload(&self) -> bool {
-		matches!(self.call, Call::UnloadToCoins | Call::UnloadToExternal(_))
-	}
 }
 
 /// An operation's transactions, and for an export the coins handed out as
@@ -131,7 +123,7 @@ pub struct Plan {
 impl Plan {
 	/// How many free unload tokens the plan needs: one per unload transaction.
 	pub fn tokens_needed(&self) -> u32 {
-		let unloads = self.transactions.iter().filter(|planned| planned.is_unload()).count();
+		let unloads = self.transactions.iter().filter(|planned| planned.call.is_unload()).count();
 		u32::try_from(unloads).unwrap_or(u32::MAX)
 	}
 
@@ -153,11 +145,6 @@ pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 			plan_moves(coins, *into, view, PlannedTransaction::recycle)
 		},
 		PlanInput::Load { from, amount, into } => plan_load(*from, *amount, *into, params),
-		PlanInput::RegisterInstallation(installation) => vec![PlannedTransaction {
-			call: Call::AppendRegistryRecord(*installation),
-			inputs: Vec::new(),
-			outputs: Vec::new(),
-		}],
 	};
 	Plan { transactions, handed_out: Vec::new() }
 }

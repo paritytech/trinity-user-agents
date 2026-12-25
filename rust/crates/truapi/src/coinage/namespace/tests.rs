@@ -29,10 +29,7 @@ fn an_entry_key_is_pinned_for_the_shipped_wallets() {
 		hex(seed.as_bytes()),
 		"7c9e2011ed19b98e95bd8d2bfcbbfb9cedca4617061d2388b58cf68ff0b96754"
 	);
-	assert_eq!(
-		hex(&member),
-		"a5bf72cafdadedc0bfff5cb777fc2b8e697b8fbb61cfda3abdb83647eadb2153"
-	);
+	assert_eq!(hex(&member), "a5bf72cafdadedc0bfff5cb777fc2b8e697b8fbb61cfda3abdb83647eadb2153");
 }
 
 #[test]
@@ -71,7 +68,10 @@ fn distinct_paths_give_distinct_keys() {
 				let (_, account) = coin_key(&entropy, purse, installation, item).unwrap();
 				assert!(accounts.insert(account), "coin {purse:?} {installation:?} {item}");
 				let (seed, member) = entry_key(&entropy, purse, installation, item, &vrf).unwrap();
-				assert!(seeds.insert(*seed.as_bytes()), "entry seed {purse:?} {installation:?} {item}");
+				assert!(
+					seeds.insert(*seed.as_bytes()),
+					"entry seed {purse:?} {installation:?} {item}"
+				);
 				assert!(members.insert(member), "entry member {purse:?} {installation:?} {item}");
 			}
 		}

@@ -7,6 +7,15 @@ use futures::executor::block_on;
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::twox_128;
 use subxt::utils::H256;
+use verifiable::{
+	GenerateVerifiable,
+	ring::{
+		RingDomainSize, StaticChunk,
+		ark_vrf::ring::SrsLookup,
+		bandersnatch::{BandersnatchSha512Ell2, BandersnatchVrfVerifiable},
+		ring_verifier_builder_params,
+	},
+};
 use zeroize::Zeroizing;
 
 use super::{
@@ -253,4 +262,36 @@ pub fn entropy_keys(seeds: &[u8]) -> Vec<RingVrfPublicKey> {
 		.iter()
 		.map(|seed| entropy_signer(*seed).member_key().expect("a member key"))
 		.collect()
+}
+
+/// The members commitment a verifier builds from `ring`, in `domain`.
+pub fn ring_members(
+	domain: RingDomainSize,
+	ring: &[RingVrfPublicKey],
+) -> <BandersnatchVrfVerifiable as GenerateVerifiable>::Members {
+	let builder = ring_verifier_builder_params::<BandersnatchSha512Ell2>(domain);
+	let lookup = |range: core::ops::Range<usize>| {
+		(&builder)
+			.lookup(range)
+			.map(|chunks| chunks.into_iter().map(StaticChunk).collect())
+			.ok_or(())
+	};
+	let mut members = BandersnatchVrfVerifiable::start_members(domain);
+	BandersnatchVrfVerifiable::push_members(&mut members, ring.iter().map(|key| key.0), lookup)
+		.expect("the ring fits the domain");
+	BandersnatchVrfVerifiable::finish_members(members)
+}
+
+/// The alias that `proof` reveals in `context`, once it verifies over `message`
+/// in a ring of the smallest size class with the keys of `ring`.
+pub fn verified_alias(
+	ring: &[RingVrfPublicKey],
+	context: &[u8; 32],
+	message: &[u8],
+	proof: &[u8],
+) -> Option<[u8; 32]> {
+	let domain = RingDomainSize::Domain11;
+	let members = ring_members(domain, ring);
+	let proof = proof.to_vec().try_into().expect("the proof fits its bound");
+	BandersnatchVrfVerifiable::validate(domain, &proof, &members, context, message).ok()
 }

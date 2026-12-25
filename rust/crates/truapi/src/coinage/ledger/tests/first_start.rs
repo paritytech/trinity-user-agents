@@ -98,7 +98,7 @@ fn a_stored_policy_with_an_unknown_setting_is_an_error() {
 #[test]
 fn the_first_start_stores_policy_and_backup_when_the_id_exists() {
 	let db = open_memory_core_db();
-	block_on(db.write(|tx| load_or_create_installation_id(tx, INSTALLATION))).unwrap();
+	block_on(db.write(|tx| load_or_create_installation(tx, INSTALLATION, 0))).unwrap();
 	let tickets = PurseRecord { id: PurseId(3), name: "tickets".into(), ..PurseRecord::main(7) };
 	assert!(!block_on(db.read(has_started)).unwrap());
 

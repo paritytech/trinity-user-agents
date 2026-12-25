@@ -19,6 +19,7 @@ mod testing;
 pub use testing::{
 	BEST_BLOCK, COLLECTION, GENESIS, MembersChain, RING_REVISION, RawEntry, entropy_signer,
 	included_member, included_member_in_collection, ring, ring_in_collection, signer_with_entropy,
+	verified_alias,
 };
 
 pub use crate::runtime::vrf::RingVrfPublicKey;

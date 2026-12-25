@@ -2,12 +2,12 @@
 
 mod plugin_doubles;
 
-pub use plugin_doubles::{ENTROPY, FakeChain, FixedSeed, NoPerson};
+pub use plugin_doubles::{ENTROPY, FakeChain, FixedSeed, LonePerson, NoPerson};
 
 use std::{collections::HashMap, sync::Arc};
 
 use futures::executor::block_on;
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::Decode;
 use subxt::{Metadata, utils::H256};
 
 use super::{
@@ -18,11 +18,9 @@ use super::{
 		ReadOutcome, Subject, UnloadAllowance, allocate, initialize_on_first_start,
 		record_observations, snapshot,
 	},
-	operation::{self, OpKey, OpKind},
+	operation::OpKey,
 	params::{InstanceRecord, validate},
-	registration::{
-		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
-	},
+	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
 };
 use crate::{
 	durable::{
@@ -30,7 +28,12 @@ use crate::{
 		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
 		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
 	},
-	installation::{InstallationId, load_or_create_installation_id},
+	installation::{InstallationId, load_or_create_installation},
+	installation_registry::{
+		store_write,
+		testing::{FakeRegistryWriter, Funds, registry_engine, stored_writes, write_of},
+	},
+	nft::TestInstallation,
 	platform::StackRun,
 	runtime::personhood::PersonhoodCollection,
 	store::{Db, DbError, open_memory_core_db},
@@ -101,7 +104,7 @@ pub fn peer_coin(seed: u8) -> PeerCoin {
 pub fn started_store(policy: PrivacyPolicy) -> Db {
 	let db = open_memory_core_db();
 	let started = db.write(move |tx| {
-		load_or_create_installation_id(tx, INSTALLATION)?;
+		load_or_create_installation(tx, INSTALLATION, 0)?;
 		initialize_on_first_start(tx, &policy, None, 0)
 	});
 	block_on(started)
@@ -110,17 +113,15 @@ pub fn started_store(policy: PrivacyPolicy) -> Db {
 	db
 }
 
-/// A durability engine over `db` that serves both coinage domains and never
+/// A durability engine over `db` that serves the coinage domain and never
 /// builds or decides anything, so records keep the status a test writes.
 pub fn unbuilt_engine(db: Db) -> Arc<DurableTxEngine> {
-	let registry = DurableRegistry::new()
-		.with_domain(coinage_domain(), H256::zero(), Arc::new(Unobservable), Arc::new(NeverBuilds))
-		.with_domain(
-			registry_domain(),
-			H256::zero(),
-			Arc::new(Unobservable),
-			Arc::new(NeverBuilds),
-		);
+	let registry = DurableRegistry::new().with_domain(
+		coinage_domain(),
+		H256::zero(),
+		Arc::new(Unobservable),
+		Arc::new(NeverBuilds),
+	);
 	crate::durable::engine_on(db, registry)
 }
 
@@ -216,19 +217,15 @@ impl TestWallet {
 		Self { db }
 	}
 
-	/// Records that the registration of the installation finally succeeded.
+	/// Records that [`INSTALLATION`] is registered for good in the contract that
+	/// `installation_registry::testing` names.
 	pub fn register_installation(&self) {
-		let key = OpKey::own([0xff; 32]);
-		let (begun, arguments) = (key.clone(), INSTALLATION.encode());
-		block_on(self.db.write(move |tx| {
-			operation::begin(tx, &begun, OpKind::RegisterInstallation, &arguments)
-		}))
-		.expect("the store is writable")
-		.expect("a fresh key");
-		let engine = unbuilt_engine(self.db.clone());
-		let rows = vec![RecordAssets::default()];
-		let records = register_rows(&engine, &key, Admission::Ordinary, rows).expect("registered");
-		set_status(&self.db, records[0], "FINALIZED_SUCCESS", None);
+		let host = Arc::new(TestInstallation::active(INSTALLATION));
+		let writer = FakeRegistryWriter::with_funds(Funds::Unreadable);
+		let engine = registry_engine(self.db.clone(), writer, host);
+		let write = write_of(INSTALLATION);
+		block_on(store_write(&engine, write, None)).expect("the write is stored once");
+		set_status(&self.db, stored_writes(&self.db, write)[0].0, "FINALIZED_SUCCESS", None);
 	}
 
 	/// An asset allocated in `purse`, observed as `read` a little before
