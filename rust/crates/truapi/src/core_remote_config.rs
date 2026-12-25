@@ -72,7 +72,8 @@ pub enum CoreRemoteConfig {
 	DotNsConfig,
 	/// The contract of the account data store.
 	AccountDataStoreConfig,
-	/// The transaction extension version of each chain.
+	/// The transaction extension version the Android app builds each chain's own
+	/// transactions with.
 	TransactionExtensionVersions,
 }
 
