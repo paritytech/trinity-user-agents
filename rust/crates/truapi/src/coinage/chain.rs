@@ -136,7 +136,7 @@ pub trait CoinageChain: Send + Sync {
 	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError>;
 	/// Whether and where each member key is in a ring of the recycler
 	/// collection of `exponent`; none for a key that is not a member.
-	async fn places_at(
+	async fn member_inclusions_at(
 		&self,
 		at: H256,
 		exponent: i8,

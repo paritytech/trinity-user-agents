@@ -84,8 +84,8 @@ impl MembersStorage {
 
 /// The ring of every included key in `positions`, each ring once.
 fn included_ring_indices(positions: &[Option<MemberPosition>]) -> Vec<u32> {
-	let placed = positions.iter().flatten();
-	placed.filter_map(MemberPosition::included_ring_index).unique().collect()
+	let members = positions.iter().flatten();
+	members.filter_map(MemberPosition::included_ring_index).unique().collect()
 }
 
 /// The error for a ring that reads as having no status. The pallet gives a ring

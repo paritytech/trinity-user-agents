@@ -28,37 +28,40 @@ async fn first_ring_with_members(coinage: &CoinageStorage, at: H256) -> (i8, Rin
 	panic!("no recycler ring of the live chain has a member")
 }
 
-/// An entry is spendable only when the place read for its key is its place in
+/// An entry is spendable only when the position read for its key is its position in
 /// the ring a proof is built over. The two reads must agree on a real ring.
 #[tokio::test]
 #[ignore = "needs network access to the live People chain"]
-async fn a_live_recycler_ring_lists_each_member_at_the_place_read_for_it() {
+async fn a_live_recycler_ring_lists_each_member_at_the_position_read_for_it() {
 	let stack = bundled_paseo_next_v2();
 	let people = stack.chain("People").expect("the stack has a People chain");
 	let coinage = live_coinage(live_chains([people]), H256(people.genesis()));
 	let at = coinage.heads().await.expect("the People heads").best.hash;
 	let (exponent, ring) = first_ring_with_members(&coinage, at).await;
-	let last_place = ring.members.len() - 1;
-	let keys = [ring.members[0].0, ring.members[last_place].0];
+	let last_index = ring.members.len() - 1;
+	let keys = [ring.members[0].0, ring.members[last_index].0];
 
-	let places = coinage.places_at(at, exponent, &keys).await.expect("the members' places");
+	let inclusions = coinage.member_inclusions_at(at, exponent, &keys).await;
 
-	let [Some(first), Some(last)] = places[..] else { panic!("both keys are members: {places:?}") };
-	let (first_ring, first_place) = included_place(first);
-	let (last_ring, place_of_last) = included_place(last);
+	let inclusions = inclusions.expect("the members' positions");
+	let [Some(first), Some(last)] = inclusions[..] else {
+		panic!("both keys are members: {inclusions:?}")
+	};
+	let (first_ring, index_of_first) = ring_and_index(first);
+	let (last_ring, index_of_last) = ring_and_index(last);
 	assert_eq!(first_ring.ring_index, 0);
 	assert_eq!(first_ring.revision, ring.revision);
 	assert_eq!(last_ring, first_ring);
-	assert_eq!(first_place, 0);
-	assert_eq!(place_of_last, last_place);
+	assert_eq!(index_of_first, 0);
+	assert_eq!(index_of_last, last_index);
 }
 
-/// The ring of an included key, and the key's place counted from the start of
-/// that ring, which lists 255 keys on each page.
-fn included_place(inclusion: MemberInclusion) -> (RingState, usize) {
+/// The ring of an included key, and the key's index from the start of that ring,
+/// which lists 255 keys on each page.
+fn ring_and_index(inclusion: MemberInclusion) -> (RingState, usize) {
 	let MemberInclusion::Included { page, position, ring } = inclusion else {
 		panic!("the key is in a ring: {inclusion:?}")
 	};
-	let place = usize::try_from(page * 255 + position).expect("a place fits in usize");
-	(ring, place)
+	let index = usize::try_from(page * 255 + position).expect("an index fits in usize");
+	(ring, index)
 }

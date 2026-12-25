@@ -114,7 +114,7 @@ impl CoinageChain for CoinageStorage {
 		self.read_values(at, loaded_member_entry(), &keys).await
 	}
 
-	async fn places_at(
+	async fn member_inclusions_at(
 		&self,
 		at: H256,
 		exponent: i8,
