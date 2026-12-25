@@ -8,7 +8,12 @@ final class FundingCountryViewController: FundingScreenController<FundingCountry
 
     init(presenter: FundingCountryPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .country, onLoad: presenter.setup, onBack: presenter.back)
+        super.init(
+            screen: .country,
+            title: String(localized: .Funding.countryTitle),
+            onLoad: presenter.setup,
+            onBack: presenter.back
+        )
     }
 
     @available(*, unavailable)

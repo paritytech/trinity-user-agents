@@ -23,5 +23,6 @@ final class FundingSummaryViewController: FundingScreenController<FundingSummary
 extension FundingSummaryViewController: FundingSummaryViewProtocol {
     func didReceive(viewModel: FundingSummaryViewModel) {
         rootView = FundingSummaryView(viewModel: viewModel, actions: actions)
+        topBarTitle = viewModel.title
     }
 }

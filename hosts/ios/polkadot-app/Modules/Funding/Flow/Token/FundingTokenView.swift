@@ -43,6 +43,5 @@ struct FundingTokenView: View {
             }
         }
         .fundingScreen()
-        .navigationTitle(String(localized: .Funding.tokenTitle))
     }
 }

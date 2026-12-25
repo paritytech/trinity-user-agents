@@ -42,7 +42,6 @@ struct FundingCountryView: View {
             .scrollDismissesKeyboard(.immediately)
         }
         .fundingScreen()
-        .navigationTitle(String(localized: .Funding.countryTitle))
     }
 }
 

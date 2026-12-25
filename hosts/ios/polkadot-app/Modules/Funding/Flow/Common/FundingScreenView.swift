@@ -1,24 +1,47 @@
 import DesignSystem
+import PolkadotUI
 import SwiftUI
 import UIKit
 
 /// Hosts one funding screen's SwiftUI view on the funding sheet's colours,
-/// under the sheet's navigation bar. Each screen's controller draws the view
+/// under the sheet's Top bar. Each screen's controller draws the view
 /// for every view model its presenter pushes; there is none before the
 /// presenter's setup, which runs as the view loads and pushes the first.
-/// The bar's back button runs `onBack`, so leaving a screen goes through its
+/// The bar's Back runs `onBack`, so leaving a screen goes through its
 /// presenter.
-class FundingScreenController<Content: View>: UIHostingController<Content?>, FundingFlowScreenTagged {
+class FundingScreenController<Content: View>: UIHostingController<Content?>, FundingFlowScreenTagged,
+    TopBarItemProviding {
     let screen: FundingFlowScreen
-    private let onLoad: () -> Void
-
-    init(screen: FundingFlowScreen, onLoad: @escaping () -> Void, onBack: (() -> Void)? = nil) {
-        self.screen = screen
-        self.onLoad = onLoad
-        super.init(rootView: nil)
-        if let onBack {
-            navigationItem.backAction = UIAction { _ in onBack() }
+    var onTopBarItemChanged: (() -> Void)?
+    var topBarTitle: String {
+        didSet {
+            guard topBarTitle != oldValue else { return }
+            onTopBarItemChanged?()
         }
+    }
+
+    private let onLoad: () -> Void
+    private let onBack: (() -> Void)?
+
+    var topBarButtons: [TopBarItem.Button] { [] }
+
+    var topBarItem: TopBarItem {
+        // The first view model, which can name the screen, comes as the view loads.
+        loadViewIfNeeded()
+        return TopBarItem(title: topBarTitle, back: onBack.map(makeBack) ?? topBarBack, buttons: topBarButtons)
+    }
+
+    init(
+        screen: FundingFlowScreen,
+        title: String = "",
+        onLoad: @escaping () -> Void,
+        onBack: (() -> Void)? = nil
+    ) {
+        self.screen = screen
+        topBarTitle = title
+        self.onLoad = onLoad
+        self.onBack = onBack
+        super.init(rootView: nil)
     }
 
     @available(*, unavailable)
@@ -30,6 +53,34 @@ class FundingScreenController<Content: View>: UIHostingController<Content?>, Fun
         super.viewDidLoad()
         view.backgroundColor = .bgSurfaceContainer
         onLoad()
+    }
+}
+
+private extension FundingScreenController {
+    func makeBack(running onBack: @escaping () -> Void) -> TopBarItem.Back {
+        TopBarItem.Back(accessibilityLabel: String(localized: .Common.back)) { [weak self] in
+            guard
+                let self,
+                let navigationController,
+                navigationController.transitionCoordinator == nil,
+                navigationController.topViewController === self
+            else {
+                return
+            }
+            onBack()
+        }
+    }
+}
+
+extension TopBarItem.Button {
+    /// Opens the funding history. The dot says that a payment is still running.
+    static func fundingHistory(isRunning: Bool = false, action: @escaping () -> Void) -> TopBarItem.Button {
+        TopBarItem.Button(
+            image: UIImage(systemName: "clock.arrow.circlepath") ?? UIImage(),
+            accessibilityLabel: String(localized: .Funding.historyTitle),
+            dotAccessibilityValue: isRunning ? String(localized: .Common.inProgress) : nil,
+            action: action
+        )
     }
 }
 

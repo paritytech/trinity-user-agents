@@ -28,5 +28,6 @@ final class FundingProgressViewController: FundingScreenController<FundingProgre
 extension FundingProgressViewController: FundingProgressViewProtocol {
     func didReceive(viewModel: FundingProgressViewModel) {
         rootView = FundingProgressView(viewModel: viewModel, actions: actions, branding: branding)
+        topBarTitle = viewModel.title
     }
 }

@@ -1,3 +1,4 @@
+import PolkadotUI
 import UIKit
 
 final class FundingAmountViewController: FundingScreenController<FundingAmountView> {
@@ -5,9 +6,22 @@ final class FundingAmountViewController: FundingScreenController<FundingAmountVi
     private lazy var actions = FundingAmountView.Actions(
         selectRail: presenter.selectRail,
         changeAmount: presenter.amountTextChanged,
-        proceed: presenter.continueFromAmount,
-        showHistory: presenter.showHistory
+        proceed: presenter.continueFromAmount
     )
+    private var history: FundingHistoryClock = .hidden {
+        didSet {
+            guard history != oldValue else { return }
+            onTopBarItemChanged?()
+        }
+    }
+
+    override var topBarButtons: [TopBarItem.Button] {
+        guard history != .hidden else { return [] }
+
+        return [.fundingHistory(isRunning: history == .running) { [weak self] in
+            self?.presenter.showHistory()
+        }]
+    }
 
     init(presenter: FundingAmountPresenterProtocol) {
         self.presenter = presenter
@@ -23,5 +37,7 @@ final class FundingAmountViewController: FundingScreenController<FundingAmountVi
 extension FundingAmountViewController: FundingAmountViewProtocol {
     func didReceive(viewModel: FundingAmountViewModel) {
         rootView = FundingAmountView(viewModel: viewModel, actions: actions)
+        topBarTitle = viewModel.title
+        history = viewModel.history
     }
 }

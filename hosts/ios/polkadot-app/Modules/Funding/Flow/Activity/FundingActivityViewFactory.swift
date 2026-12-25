@@ -1,4 +1,6 @@
+import PolkadotUI
 import SwiftUI
+import TrUAPIHost
 import UIKit
 
 @MainActor
@@ -29,13 +31,17 @@ enum FundingActivityViewFactory {
 
 /// A session list, on a sheet like a funding flow's.
 final class FundingActivityViewController: UIHostingController<AnyView>, FundingActivityViewProtocol {
+    var onTopBarItemChanged: (() -> Void)?
+
+    private let mode: FundingActivityMode
+    private let presenter: FundingActivityPresenterProtocol
     private let model: FundingActivityViewModel
-    private let onLoad: () -> Void
 
     init(mode: FundingActivityMode, presenter: FundingActivityPresenterProtocol) {
         let model = FundingActivityViewModel()
+        self.mode = mode
+        self.presenter = presenter
         self.model = model
-        onLoad = presenter.setup
         super.init(rootView: Self.content(mode: mode, model: model, actions: Self.actions(presenter)))
     }
 
@@ -47,7 +53,7 @@ final class FundingActivityViewController: UIHostingController<AnyView>, Funding
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .bgSurfaceContainer
-        onLoad()
+        presenter.setup()
     }
 
     func didReceive(state: FundingActivityState) {
@@ -55,11 +61,29 @@ final class FundingActivityViewController: UIHostingController<AnyView>, Funding
     }
 }
 
+extension FundingActivityViewController: TopBarItemProviding {
+    var topBarItem: TopBarItem {
+        switch mode {
+        case .history:
+            TopBarItem(title: String(localized: .Funding.historyTitle), back: topBarBack)
+        case let .pending(direction):
+            TopBarItem(
+                title: pendingTitle(for: direction),
+                back: topBarBack,
+                buttons: [.fundingHistory { [weak self] in self?.presenter.showHistory() }]
+            )
+        }
+    }
+}
+
 private extension FundingActivityViewController {
+    func pendingTitle(for direction: FundingDirection) -> String {
+        direction == .in ? String(localized: .Funding.activityToppingUp) : String(localized: .transferStatusSending)
+    }
+
     static func actions(_ presenter: FundingActivityPresenterProtocol) -> FundingHistoryView.Actions {
         FundingHistoryView.Actions(
             open: presenter.open,
-            showHistory: presenter.showHistory,
             startNew: presenter.startNew
         )
     }

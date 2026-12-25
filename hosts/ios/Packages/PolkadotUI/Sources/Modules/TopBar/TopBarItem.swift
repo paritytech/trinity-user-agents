@@ -34,17 +34,21 @@ public struct TopBarItem {
         public let image: UIImage
         public let accessibilityLabel: String
         public let accessibilityId: (any AccessibilityIdentifying)?
+        /// What the dot on the button means, for VoiceOver. Nil shows no dot.
+        public let dotAccessibilityValue: String?
         public let action: () -> Void
 
         public init(
             image: UIImage,
             accessibilityLabel: String,
             accessibilityId: (any AccessibilityIdentifying)? = nil,
+            dotAccessibilityValue: String? = nil,
             action: @escaping () -> Void
         ) {
             self.image = image
             self.accessibilityLabel = accessibilityLabel
             self.accessibilityId = accessibilityId
+            self.dotAccessibilityValue = dotAccessibilityValue
             self.action = action
         }
     }

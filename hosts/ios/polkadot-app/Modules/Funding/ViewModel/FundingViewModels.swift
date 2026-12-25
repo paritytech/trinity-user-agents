@@ -223,6 +223,7 @@ struct FundingProgressViewModel: Equatable {
         let rateNote: String?
     }
 
+    let title: String
     let figure: String?
     let symbol: String
     /// Retrying or delayed: the session's icon and current step turn amber.
@@ -250,6 +251,7 @@ struct FundingCancelConfirmViewModel: Equatable {
 }
 
 struct FundingEndedViewModel: Equatable {
+    let title: String
     /// The CASH that moved, signed once it did.
     let figure: String?
     let symbol: String

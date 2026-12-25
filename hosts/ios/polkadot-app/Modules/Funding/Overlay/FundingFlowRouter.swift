@@ -135,11 +135,13 @@ private extension FundingFlowRouter {
     func showEnded(_ entry: FundingEntry) {
         guard let ended = entry.ended else { return }
 
+        let viewModel = makeViewModelFactory().makeEndedViewModel(for: ended)
         let screen = UIHostingController(rootView: FundingEndedSheetView(
             ended: ended,
-            viewModel: makeViewModelFactory().makeEndedViewModel(for: ended),
+            viewModel: viewModel,
             branding: environment.branding
         ))
+        screen.navigationItem.title = viewModel.title
         let sheet = AppNavigationController.pageSheet(root: screen, background: .bgSurfaceContainer)
         screen.rootView.onClose = { [weak sheet] in sheet?.dismissIfPresented {} }
         screen.rootView.onStartOver = { [weak self, weak sheet] in

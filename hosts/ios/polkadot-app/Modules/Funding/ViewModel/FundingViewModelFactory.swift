@@ -285,6 +285,7 @@ extension FundingViewModelFactory: FundingViewModelFactoryProtocol {
         let refunded = Balance(units: ended.summary.refunded).map(cashLabel)
 
         return FundingEndedViewModel(
+            title: endedTitle(for: ended),
             figure: ended.cashAmount.map { amount in
                 ended.succeeded ? signedCashFigure(amount, direction: ended.direction) : cashFigure(amount)
             },
@@ -334,9 +335,23 @@ extension FundingViewModelFactory: FundingViewModelFactoryProtocol {
     }
 }
 
-private extension FundingViewModelFactory {
+extension FundingViewModelFactory {
     func summaryTitle(for model: FundingEntryModel) -> String {
-        switch (model.direction, model.rail) {
+        summaryTitle(direction: model.direction, rail: model.rail)
+    }
+}
+
+private extension FundingViewModelFactory {
+    func endedTitle(for ended: FundingEndedSession) -> String {
+        guard let rail = ended.rail else {
+            return String(localized: ended.direction == .in ? .Funding.amountAddTitle : .Funding.amountWithdrawTitle)
+        }
+
+        return summaryTitle(direction: ended.direction, rail: rail)
+    }
+
+    func summaryTitle(direction: FundingDirection, rail: FundingRail) -> String {
+        switch (direction, rail) {
         case (.in, .card): String(localized: .Funding.summaryCardTitle)
         case (.in, .bank): String(localized: .Funding.summaryBankTitle)
         case (.in, .crypto): String(localized: .Funding.summaryCryptoTitle)

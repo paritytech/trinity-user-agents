@@ -23,6 +23,11 @@ final class FundingDepositPresenter: FundingScreenPresenter {
         super.init(flowState: flowState, interactor: interactor)
     }
 
+    override func setup() {
+        flowState.hasShownDeposit = true
+        super.setup()
+    }
+
     override func render() {
         let viewModel = viewModelFactory.makeDepositViewModel(for: model)
         guard case let .crypto(deposit) = viewModel.content else {

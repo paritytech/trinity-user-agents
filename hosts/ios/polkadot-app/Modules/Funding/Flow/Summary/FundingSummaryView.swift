@@ -46,7 +46,6 @@ struct FundingSummaryView: View {
                 .disabled(!viewModel.hasQuote)
         }
         .fundingScreen()
-        .navigationTitle(viewModel.title)
     }
 }
 

@@ -45,7 +45,6 @@ struct FundingDepositView: View {
             if seen { actions.showProgress() }
         }
         .fundingScreen()
-        .navigationTitle(viewModel.title)
     }
 }
 

@@ -31,6 +31,9 @@ final class FundingFlowState {
     private(set) var icons: [FundingIconKey: UIImage] = [:]
     /// The session as the core last pushed it to any of the flow's screens.
     private(set) var latestEntry: FundingEntry
+    /// The flow has shown where to send a crypto top-up, so it does not open
+    /// by itself again.
+    var hasShownDeposit = false
 
     private var reportedSelection: FundingSelection?
     private var brandReads: [ProductId: Task<Void, Never>] = [:]

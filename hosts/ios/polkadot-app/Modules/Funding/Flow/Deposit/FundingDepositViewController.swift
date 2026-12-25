@@ -23,5 +23,6 @@ final class FundingDepositViewController: FundingScreenController<FundingDeposit
 extension FundingDepositViewController: FundingDepositViewProtocol {
     func didReceive(viewModel: FundingDepositViewModel, qrCode: UIImage?) {
         rootView = FundingDepositView(viewModel: viewModel, qrCode: qrCode, actions: actions)
+        topBarTitle = viewModel.title
     }
 }

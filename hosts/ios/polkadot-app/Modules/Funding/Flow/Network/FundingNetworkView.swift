@@ -30,7 +30,6 @@ struct FundingNetworkView: View {
             }
         }
         .fundingScreen()
-        .navigationTitle(String(localized: .Funding.networkTitle))
     }
 
     private func row(_ network: FundingNetworkViewModel.Row) -> some View {

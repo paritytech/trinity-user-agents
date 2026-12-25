@@ -440,6 +440,7 @@ The left-edge swipe works on these screens although the system navigation bar is
 - A first screen with no title, buttons or Close has no bar and no inset. The start of onboarding is such a screen.
 - The content fades with a push or a pop, and crossfades under the finger during a back swipe. A cancelled swipe restores it.
 - A flow that turns off the back swipe calls `setSystemBackSwipesEnabled(false)`, which also covers the iOS 26 swipe on the content.
+- In funding every way back goes through the screen's presenter, because Back can do more than pop, such as stop a session that has not started. `FundingScreenController` runs the presenter's `back` from the bar, and the back swipes are off. SwiftUI's `navigationTitle` and `toolbar` do not reach the bar.
 
 **Presented product.** A full-screen Presented product covers the container, so `SPASimplifiedViewController` holds a second `TopBarView`. It shows the same logo, name, menu and Status button as a Mounted product, and adds the same `TopBarView.safeAreaHeight` to its top safe area. Close app in the menu dismisses the product.
 
