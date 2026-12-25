@@ -392,6 +392,19 @@ impl crate::installation_registry::DataStoreKeys for SigningHost {
 	) -> Result<std::collections::HashSet<crate::installation::InstallationId>, AuthorityError> {
 		self.wallet.decrypt_installation_records(records)
 	}
+
+	fn encrypt_installation_record(
+		&self,
+		installation: crate::installation::InstallationId,
+	) -> Result<Vec<u8>, AuthorityError> {
+		self.wallet.encrypt_installation_record(installation)
+	}
+
+	fn data_store_signer(
+		&self,
+	) -> Result<crate::host_internal::extrinsic::Sr25519Signer, AuthorityError> {
+		self.wallet.data_store_signer()
+	}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
