@@ -1605,8 +1605,8 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Answering needs this host's own statement-store allowance, so register
     /// the `WalletSso` renewal target first. The peer's own device statement
     /// account is the other target, read with ``parsePairingDeeplink(deeplink:)``
-    /// and tracked before ``establishPairing(deeplink:)`` runs; the allocation
-    /// this notice covers is what that call waits on. The returned handle is
+    /// and tracked before ``establishPairing(deeplink:)`` runs. That call does
+    /// not wait for the allocation, so finish it first. The returned handle is
     /// owed a ``notifyPairingFailed(announced:reason:)`` if pairing then
     /// fails: the peer has dropped its QR and waits without a deadline of its
     /// own, and the handle holds the responder secret until it is released.
@@ -1632,18 +1632,17 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Answer a pairing host's handshake deeplink, without serving the session
     /// it opens.
     ///
-    /// The answer is signed by this host's own SSO statement identity, so the
-    /// `.walletSso` renewal target has to be allocated for it to reach the
-    /// Statement Store at all. The peer's device statement account is the
-    /// other tracked target, since this host allocates the allowance the peer
-    /// authors its own session statements under; read it from the deeplink
-    /// with ``parsePairingDeeplink(deeplink:)``. A pairing that fails after
-    /// that leaves the peer's target to untrack again, unless the device was
-    /// already paired and the target still carries a live pairing.
+    /// Two renewal targets come first. This host's `.walletSso` target has to
+    /// be allocated, or the answer never reaches the Statement Store. The
+    /// peer's device statement account, which
+    /// ``parsePairingDeeplink(deeplink:)`` reads, has to be tracked and
+    /// allocated, so the peer can write its own session statements. Before
+    /// tracking it, call `Stack.checkPairingDeeplink(deeplink:)` to refuse a
+    /// peer on another stack. If the pairing fails after that, untrack the
+    /// account unless the device was already paired.
     ///
     /// A device that pairs here reaches ``HostBridge/devicePaired(device:)``.
-    /// Serving the session is ``resumePairing(peer:)``, called with the peer
-    /// this host persisted.
+    /// Persist that peer and serve the session with ``resumePairing(peer:)``.
     public func establishPairing(deeplink: String) async throws {
         try await inner.establishPairing(deeplink: deeplink)
     }

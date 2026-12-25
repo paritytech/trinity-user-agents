@@ -264,7 +264,27 @@ unverified. Contextual output escaping is the host's job.
 
 The runtime answers other devices pairing with it: `notifyPairingAllowanceAllocation` and `notifyPairingFailed` are the two notices a peer gets before the answer, `establishPairing` is the answer, `resumePairing` serves the session for its whole life and belongs in its own coroutine, and `disconnectPairedHost` ends it. Only `ResponderExit.PEER_DISCONNECTED` from `resumePairing` authorises dropping the stored pairing. The host persists the peer between answering and serving, which is why those are separate calls.
 
-Two steps around them are the host's. `establishPairing` signs its answer with this host's own SSO statement identity, so `WalletSso` has to be allocated before it runs, and the peer's device statement account has to be tracked alongside it for the peer to author into the session: `parsePairingDeeplink` reads that account out of the deeplink before any notice goes out, and a pairing that then fails untracks it again unless the device was already paired. `disconnectPairedHost` submits the notice and nothing more, so ending a pairing also means cancelling that peer's `resumePairing` coroutine and untracking its renewal account; dropping the stored pairing alone leaves both running. Which undo a failure owes is the thrown case, not the message: `Rejected` means the peer may already have been reached and its target tracked, while `UndecodableDeeplink` is refused before either happens and leaves nothing to undo.
+The host does the rest of the work around these calls. To pair a device:
+
+1. Open the runtime's own `BundledStack` with `Stack.openBundled(stack, databaseDirectory)` and call `checkPairingDeeplink` on the result. An imported stack needs its database directory here. If the check fails, there is nothing to undo.
+2. Read the peer with `parsePairingDeeplink` and ask the user.
+3. Allocate `WalletSso`, the identity this host signs its answer with. Then call `notifyPairingAllowanceAllocation`, so the peer leaves its QR screen while it waits.
+4. Track the peer's device statement account and allocate it, so the peer can write to the session. [Statement-store allowance renewal](#statement-store-allowance-renewal) shows how to track and allocate both.
+5. Call `establishPairing`. It does not wait for the allocation, so finish step 4 first.
+
+If a step fails, this is what to undo:
+
+| What failed | Was the peer reached? | What to undo |
+| --- | --- | --- |
+| `UndecodableDeeplink` | No | Nothing |
+| `StackRefused` | No | Untrack the peer's account if it was tracked |
+| `Rejected`, or an allocation | Maybe | Untrack the peer's account if it was tracked, and call `notifyPairingFailed` if `notifyPairingAllowanceAllocation` returned a handle |
+
+Keep the account tracked if the device was already paired.
+
+When the `refusal` of a `StackRefused` is `PairingStackRefusal.OtherStack`, show its `name` and `link`. They belong to this host's stack, and the user has to open the link on the pairing host. [Inter-host SSO](../../rust/crates/truapi/RUNTIME.md#inter-host-sso) says which handshakes are refused, and when opening the link does not help.
+
+To end a pairing, call `disconnectPairedHost`, which only sends the notice. Then cancel that peer's `resumePairing` coroutine, untrack its account and drop the stored pairing. Dropping the stored pairing alone leaves the coroutine and the account's renewal running.
 
 The core prompts for nothing along the way, so asking the user is the host's too. `parsePairingDeeplink` returns the peer's `metadata` alongside it for that prompt: the host name, version, icon and platform the peer put in its QR, trimmed, capped at 512 characters, and null where nothing visible was sent. The core strips control characters, bidirectional overrides, line and paragraph separators, zero width spaces and tag characters, which could rewrite the prompt's own text or make two different names look the same. Safe to render is not verified: nothing signs that metadata, so a prompt built from it says what the peer calls itself, never who it is.
 
