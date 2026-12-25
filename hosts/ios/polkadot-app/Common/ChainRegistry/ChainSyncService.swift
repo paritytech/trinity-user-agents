@@ -58,7 +58,7 @@ final class ChainSyncService: BaseSyncService {
         eventCenter.add(observer: self, dispatchIn: nil)
     }
 
-    /// Syncs once the app has a valid configuration, and again only when the chains may have changed.
+    /// Syncs once the app has a valid configuration, and again only when the chains may have changed or a sync failed.
     func observeConfig(_ applied: some Publisher<Bool, Never>) {
         readiness = applied.sink { [weak self] ready in
             guard let self else { return }
