@@ -132,13 +132,6 @@ struct RustHostRuntimeBridgeTests {
 
 // MARK: - Runtime config
 
-private func makeDatabaseDirectory() throws -> String {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory.path
-}
-
 struct TrUAPIHostRuntimeProviderConfigTests {
     @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
         let provider = makeUnopenedProvider()
@@ -168,6 +161,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
+            coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
             eventCenter: MockEventCenter(),
@@ -179,13 +173,26 @@ struct TrUAPIHostRuntimeProviderConfigTests {
     /// under its link before it starts, so a stack the core refuses leaves the
     /// app with no runtime and no product can open.
     @Test func runtimeStartsFromTheAssembledConfig() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CoreRemoteConfigStore.open(storage: nil)
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             session: .init(secret: Data(repeating: 7, count: 32), liteUsername: nil, deviceEncryptionKey: nil),
-            databaseDirectory: makeDatabaseDirectory(),
-            materialsEnabled: true,
+            databaseDirectory: directory.path,
             launchServices: nil
         )
 
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: NoWorkerEngine())
+        func start() throws -> TrUAPIHostRuntime {
+            try TrUAPIHostRuntime(
+                bridge: makeHostBridge(),
+                runtimeConfig: config,
+                remoteConfig: store,
+                workerEngine: NoWorkerEngine()
+            )
+        }
+
+        #expect(throws: NativeRuntimeConfigError.self) { try start() }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = try start()
     }
 }

@@ -5,6 +5,7 @@ import CommonService
 import ChainRegistry
 import EventCenter
 import StructuredConcurrency
+import Combine
 @preconcurrency import Keystore_iOS
 import TrUAPIHost
 
@@ -19,19 +20,26 @@ final class ChainSyncService: BaseSyncService {
     // MARK: Properties
 
     private let chainsSource: StackChainsSourceProtocol
+    private let coreRemoteConfig: CoreRemoteConfigStoreProtocol
+    private var readiness: AnyCancellable?
+    private var subscription: NativeSubscription?
+    private var observationTask: Task<Void, Never>?
+    private var configApplied = true
+    private var lastChains: String?
+    private let pendingWrites = DispatchGroup()
     private let chainConverter: ChainModelConversionProtocol
     private let repository: AnyDataProviderRepository<ChainModel>
     private let runtimeSyncService: RuntimeSyncServiceProtocol
     private let settings: SettingsManagerProtocol
     private let eventCenter: EventCenterProtocol
     private let operationQueue: OperationQueue
-    private var resyncAfterCurrentSync = false
     private var syncTask: Task<Void, Never>?
 
     // MARK: Initial methods
 
     init(
         chainsSource: StackChainsSourceProtocol,
+        coreRemoteConfig: CoreRemoteConfigStoreProtocol,
         chainConverter: ChainModelConversionProtocol,
         repository: AnyDataProviderRepository<ChainModel>,
         runtimeSyncService: RuntimeSyncServiceProtocol,
@@ -42,6 +50,7 @@ final class ChainSyncService: BaseSyncService {
         logger: LoggerProtocol = Logger.shared
     ) {
         self.chainsSource = chainsSource
+        self.coreRemoteConfig = coreRemoteConfig
         self.chainConverter = chainConverter
         self.repository = repository
         self.runtimeSyncService = runtimeSyncService
@@ -54,14 +63,60 @@ final class ChainSyncService: BaseSyncService {
         eventCenter.add(observer: self, dispatchIn: nil)
     }
 
+    deinit {
+        subscription?.cancel()
+        observationTask?.cancel()
+    }
+
+    func observeConfig(_ applied: some Publisher<Bool, Never>) {
+        let changes = RemoteConfigChanges()
+        do {
+            subscription = try coreRemoteConfig.observeChanges(observer: changes)
+        } catch {
+            logger.error("Chain configuration updates unavailable: \(error)")
+        }
+        readiness = applied.sink { [weak self] ready in
+            guard let self else { return }
+            mutex.withLock {
+                self.configApplied = ready
+                if !ready { self.lastChains = nil }
+            }
+            if ready { syncIfChanged() }
+        }
+        observationTask = Task { [weak self, changes] in
+            for await _ in changes.updates.stream {
+                self?.syncIfChanged()
+            }
+        }
+    }
+
+    func waitForPendingWrites() async {
+        await withCheckedContinuation { continuation in
+            pendingWrites.notify(queue: .global()) { continuation.resume() }
+        }
+    }
+
     override func performSyncUp() {
+        guard configApplied else {
+            completeImmediate(nil)
+            return
+        }
+
+        let chains = coreRemoteConfig.text(.chainsV2)
+        guard lastChains != chains || retryAttempt > 0 else {
+            completeImmediate(nil)
+            return
+        }
+        lastChains = chains
         logger.debug("[ChainSync] Did start chains sync")
 
-        syncTask = Task { [weak self] in
+        pendingWrites.enter()
+        syncTask = Task { [weak self, pendingWrites] in
+            defer { pendingWrites.leave() }
             guard let self else { return }
 
             do {
-                let syncModel = try await fetchSyncModel()
+                let syncModel = try await fetchSyncModel(chainList: chains)
                 let removedIds = syncModel.removed.map(\.chainId)
                 try await repository.saveOperation({ syncModel.newOrUpdated }, { removedIds }).asyncExecute()
                 // Stored only once the chains are saved. If the save fails, the chains still in the database could fill
@@ -83,46 +138,54 @@ final class ChainSyncService: BaseSyncService {
     override func stopSyncUp() {
         syncTask?.cancel()
         syncTask = nil
+        // The stopped sync may have saved nothing, so the next one runs even if the list is the same.
+        lastChains = nil
     }
 
     // MARK: Private methods
 
-    private func fetchSyncModel() async throws -> SyncModel {
+    private func syncIfChanged() {
+        let shouldSync = mutex.withLock {
+            configApplied && !isSyncing && lastChains != coreRemoteConfig.text(.chainsV2)
+        }
+        if shouldSync { syncUpChains() }
+    }
+
+    private func fetchSyncModel(chainList: String) async throws -> SyncModel {
         let localModels = try await repository.fetchAllOperation(with: .init()).asyncExecute()
+        let stackChains: [StackChain]
         do {
-            let stackChains = try chainsSource.chains(installed: localModels)
-            let remoteModels = stackChains.map(\.model)
-
-            logger.debug("[ChainSync] remote chains found \(remoteModels.count)")
-
-            remoteModels.forEach { model in
-                logger.debug(
-                    "[ChainSync] remote chain id=\(model.chainId) name=\(model.name) nodes=\(model.nodes.map(\.url))"
-                )
-            }
-
-            let newOrUpdated = stackChains.enumerated().compactMap { index, chain in
-                updatedModel(
-                    of: chain,
-                    localModel: localModels.first(where: { $0.chainId == chain.model.chainId }),
-                    order: Int64(index)
-                )
-            }
-
-            let remoteIds = Set(remoteModels.map(\.chainId))
-            let chainsToRemove = localModels
-                .filter { !remoteIds.contains($0.chainId) }
-
-            // A failed drop keeps the local chains, which still match their caches.
-            let cacheRecord = try await dropStaleCaches(of: stackChains.map(\.hostChain))
-
-            return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove, cacheRecord: cacheRecord)
+            stackChains = try chainsSource.chains(chainList: chainList, installed: localModels)
         } catch {
-            try Task.checkCancellation()
-
             logger.error("[ChainSync] Keeping the local chains because the remote ones are unavailable: \(error)")
             return SyncModel(newOrUpdated: localModels, removed: [])
         }
+        let remoteModels = stackChains.map(\.model)
+
+        logger.debug("[ChainSync] remote chains found \(remoteModels.count)")
+
+        remoteModels.forEach { model in
+            logger.debug(
+                "[ChainSync] remote chain id=\(model.chainId) name=\(model.name) nodes=\(model.nodes.map(\.url))"
+            )
+        }
+
+        let newOrUpdated = stackChains.enumerated().compactMap { index, chain in
+            updatedModel(
+                of: chain,
+                localModel: localModels.first(where: { $0.chainId == chain.model.chainId }),
+                order: Int64(index)
+            )
+        }
+
+        let remoteIds = Set(remoteModels.map(\.chainId))
+        let chainsToRemove = localModels
+            .filter { !remoteIds.contains($0.chainId) }
+
+        // A failed drop fails the sync, which keeps the local chains, still matching their caches, and is retried.
+        let cacheRecord = try await dropStaleCaches(of: stackChains.map(\.hostChain))
+
+        return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove, cacheRecord: cacheRecord)
     }
 
     /// The model to save for `chain`, or `nil` when there is nothing to save.
@@ -153,6 +216,11 @@ final class ChainSyncService: BaseSyncService {
     }
 
     private func complete(result: Result<SyncModel, Error>) {
+        guard mutex.withLock({ configApplied }) else {
+            complete(nil)
+            return
+        }
+
         switch result {
         case let .success(syncModel):
             logger.debug("Sync newOrUpdated: \(syncModel.newOrUpdated.count)")
@@ -166,6 +234,8 @@ final class ChainSyncService: BaseSyncService {
             eventCenter.notify(with: event)
 
             complete(nil)
+            // BaseSyncService ignores requests during a sync. Pick up any change since the snapshot.
+            syncIfChanged()
         case let .failure(error):
             logger.error("Sync failed with error: \(error)")
 
@@ -173,19 +243,6 @@ final class ChainSyncService: BaseSyncService {
             eventCenter.notify(with: event)
 
             complete(error)
-        }
-
-        resyncIfAsked()
-    }
-
-    private func resyncIfAsked() {
-        let asked = mutex.withLock {
-            let asked = resyncAfterCurrentSync
-            resyncAfterCurrentSync = false
-            return asked
-        }
-        if asked {
-            syncUp()
         }
     }
 }
@@ -195,15 +252,11 @@ final class ChainSyncService: BaseSyncService {
 extension ChainSyncService: AppEventVisiting {
     /// A running sync may have read the chain facts before they changed, so the chains sync again once it ends.
     func processStackChainFactsChanged(event _: StackChainFactsChanged) {
-        let syncing = mutex.withLock {
-            if isSyncing {
-                resyncAfterCurrentSync = true
-            }
-            return isSyncing
+        let active = mutex.withLock {
+            lastChains = nil
+            return isActive
         }
-        if !syncing {
-            syncUp()
-        }
+        if active { syncIfChanged() }
     }
 }
 
@@ -225,8 +278,11 @@ extension ChainSyncService: ChainSyncServiceProtocol {
             mutex.unlock()
         }
 
-        let operation = repository.saveOperation({ [chain] }, { [] })
+        guard configApplied else { return }
 
+        let operation = repository.saveOperation({ [chain] }, { [] })
+        pendingWrites.enter()
+        operation.completionBlock = { [pendingWrites] in pendingWrites.leave() }
         operationQueue.addOperation(operation)
     }
 }
