@@ -7,15 +7,17 @@ import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresent
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.RemoteConfigRouter
-import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlag
 import io.paritytech.polkadotapp.tools_remoteconfig_impl.domain.featureFlags.FeatureFlagsInteractor
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import uniffi.truapi.CoreRemoteConfig
+import uniffi.truapi.CoreRemoteConfigValue
 import javax.inject.Inject
 
 @HiltViewModel
@@ -24,6 +26,7 @@ class FeatureFlagsViewModel @Inject constructor(
     private val router: RemoteConfigRouter,
     private val clipboardService: ClipboardService,
 ) : BaseViewModel(), FeatureFlagsContract {
+    private val query = MutableStateFlow("")
     private val firebaseInstallationId = flowOf {
         interactor.firebaseInstallationId()
             .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
@@ -33,12 +36,15 @@ class FeatureFlagsViewModel @Inject constructor(
 
     override val state: StateFlow<FeatureFlagsState> = combine(
         firebaseInstallationId,
-        interactor.flags()
-    ) { firebaseInstallationId, flags ->
+        interactor.flags(),
+        query
+    ) { firebaseInstallationId, flags, query ->
+        val search = query.trim()
         FeatureFlagsState(
             firebaseInstallationId = firebaseInstallationId,
             environment = interactor.environment,
-            flags = flags.toImmutableList(),
+            query = query,
+            flags = flags.filter { flag -> flag.name.contains(search, ignoreCase = true) }.toImmutableList(),
         )
     }.stateIn(
         this,
@@ -46,6 +52,7 @@ class FeatureFlagsViewModel @Inject constructor(
         FeatureFlagsState(
             firebaseInstallationId = "",
             environment = interactor.environment,
+            query = "",
             flags = persistentListOf(),
         )
     )
@@ -58,7 +65,17 @@ class FeatureFlagsViewModel @Inject constructor(
         clipboardService.setPrimaryClip(state.value.firebaseInstallationId)
     }
 
-    override fun onFlagToggled(flag: FeatureFlag, value: Boolean) = launchUnit {
-        interactor.setValue(flag, value)
+    override fun onQueryChanged(text: String) {
+        query.value = text
+    }
+
+    override fun onClearOverridesConfirmed() = launchUnit {
+        interactor.clearOverrides()
+            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
+    }
+
+    override fun onValueEdited(key: CoreRemoteConfig, value: CoreRemoteConfigValue) = launchUnit {
+        interactor.setValue(key, value)
+            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
     }
 }

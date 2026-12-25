@@ -4,6 +4,7 @@ import StructuredConcurrency
 import Testing
 import ChainRegistry
 import EventCenter
+import Combine
 import Keystore_iOS
 import TrUAPIHost
 
@@ -82,6 +83,27 @@ struct ChainSyncServiceTests {
     private static func stackChain(_ model: RemoteChainModel) -> StackChain {
         let hostChain = HostChain(role: model.chainId, genesisHash: Data(count: 32), rpc: [], cacheKey: "a")
         return StackChain(hostChain: hostChain, model: model)
+    }
+
+    @Test("Only a fresh configuration can rebuild the same chains after factory reset")
+    func resetDuringSync() async throws {
+        let chain = ChainMock.makeRemoteChain(name: "Initial")
+        let sut = try await makeSUT(remoteChains: [chain])
+        let ready = CurrentValueSubject<Bool, Never>(true)
+        sut.source.onRead = { ready.send(false) }
+        sut.service.observeConfig(ready)
+
+        await sut.service.waitForPendingWrites()
+        sut.source.onRead = {}
+        try await sut.repository.saveOperation({ [] }, { [chain.chainId] }).asyncExecute()
+        sut.service.syncUpChains()
+        #expect(!sut.service.getIsSyncing())
+        ready.send(true)
+        await sut.service.waitForPendingWrites()
+        #expect(try await sut.fetchAll().map(\.chainId) == [chain.chainId])
+
+        ready.send(true)
+        #expect(!sut.service.getIsSyncing())
     }
 
     // MARK: - Create (New Chains)

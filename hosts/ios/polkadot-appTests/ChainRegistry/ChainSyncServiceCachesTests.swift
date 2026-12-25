@@ -4,6 +4,7 @@ import Operation_iOS
 import StructuredConcurrency
 import Testing
 import ChainRegistry
+import EventCenter
 import TrUAPIHost
 
 @testable import polkadot_app
@@ -55,18 +56,19 @@ struct ChainSyncServiceCachesTests {
     }
 
     /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
-    /// id. So a failed delete keeps the chains as they are and stores no key, and the next sync drops again.
+    /// id. So a failed delete keeps the chains as they are and stores no key. The sync fails, so it is retried.
     @Test
     func aFailedDeleteKeepsTheChainsAndStoresNoKey() async throws {
         let caches = Fixture()
         try await caches.seed(metadataFor: ["People"])
         caches.runtimeMetadata.failsSaves = true
 
-        await caches.sync([Self.people(cacheKey: "a")])
+        let event = await caches.sync([Self.people(cacheKey: "a")])
         let savedAfterFailure = try await caches.savedChainIds()
         caches.runtimeMetadata.failsSaves = false
         await caches.sync([Self.people(cacheKey: "a")])
 
+        #expect(event is ChainSyncDidFail)
         #expect(savedAfterFailure == [])
         #expect(try await caches.savedChainIds() == ["People"])
         #expect(try await caches.cachedMetadata() == [])
@@ -108,7 +110,8 @@ private struct Fixture {
     private let settings = InMemorySettingsManager()
 
     /// Runs one sync of `stackChains` to its end, failed or not, and no retry.
-    func sync(_ stackChains: [HostChain]) async {
+    @discardableResult
+    func sync(_ stackChains: [HostChain]) async -> EventProtocol {
         source.chainsToReturn = stackChains.map { chain in
             StackChain(
                 hostChain: chain,
@@ -127,8 +130,9 @@ private struct Fixture {
             logger: MockLogger()
         )
         service.syncUpChains()
-        _ = await eventCenter.waitForEvent { $0 is ChainSyncDidComplete || $0 is ChainSyncDidFail }
+        let event = await eventCenter.waitForEvent { $0 is ChainSyncDidComplete || $0 is ChainSyncDidFail }
         service.throttle()
+        return event
     }
 
     func savedChainIds() async throws -> [String] {

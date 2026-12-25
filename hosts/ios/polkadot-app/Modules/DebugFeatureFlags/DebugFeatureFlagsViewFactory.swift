@@ -3,7 +3,10 @@ import Foundation
 @MainActor
 enum DebugFeatureFlagsViewFactory {
     static func createView() -> DebugFeatureFlagsViewProtocol {
-        let interactor = DebugFeatureFlagsInteractor(flagsManager: FirebaseApplicationService.shared)
+        let interactor = DebugFeatureFlagsInteractor(
+            coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
+            installationInfo: FirebaseApplicationService.shared
+        )
 
         let wireframe = DebugFeatureFlagsWireframe()
 

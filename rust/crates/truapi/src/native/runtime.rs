@@ -57,6 +57,7 @@ use super::{
 	config::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError, open_core_db,
 	},
+	core_remote_config_store::CoreRemoteConfigStore,
 	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
@@ -122,6 +123,7 @@ impl NativeTrUApiHostRuntime {
 	fn from_resolved(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: NativeResolvedHostRuntimeConfig,
+		remote_config: &CoreRemoteConfigStore,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		crate::logging::init();
@@ -165,15 +167,12 @@ impl NativeTrUApiHostRuntime {
 			.expect("a verified stack names a dotNS TLD; qed");
 		let pocket = futures::executor::block_on(PocketCards::open(core_db.clone(), pinned))
 			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))?;
-		let signing = SigningHostConfig {
-			host: runtime_config.host,
-			stack,
-			materials_enabled: runtime_config.materials_enabled,
-		};
+		let signing = SigningHostConfig { host: runtime_config.host, stack };
 		let events = Arc::new(NativeEventBus::default());
 		let installation_status = Arc::new(ReportedValue::new(runtime_config.installation_status));
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: events.clone(),
 			installation_status: installation_status.clone(),
@@ -192,6 +191,10 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.set_device_pairing_observer(platform.clone()),
 			"a freshly built runtime installs its device pairing observer once"
+		);
+		assert!(
+			remote_config.install_in(&runtime),
+			"a freshly built runtime installs its Remote Config values once"
 		);
 		assert!(
 			runtime.set_core_db(core_db),
@@ -234,7 +237,7 @@ impl NativeTrUApiHostRuntime {
 			pocket,
 			stack_refresh,
 			chain_read: OnceLock::new(),
-			database_directory: runtime_config.database_directory.clone(),
+			database_directory: runtime_config.database_directory,
 			_host_sink: host_sink,
 		});
 		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
@@ -256,6 +259,7 @@ impl NativeTrUApiHostRuntime {
 		let events = Arc::new(NativeEventBus::default());
 		let callback_platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
+			core_storage: callbacks.core_storage(),
 			events: events.clone(),
 			storage_events: self.events.clone(),
 			installation_status: self.installation_status.clone(),
@@ -654,16 +658,19 @@ impl NativeTrUApiHostRuntime {
 impl NativeTrUApiHostRuntime {
 	/// Construct one host-level runtime and optionally activate its local session.
 	///
+	/// The runtime shares the host's live `remote_config` values and opens its
+	/// database in [`HostRuntimeConfig::database_directory`] on each attempt.
 	/// `worker_engine` runs the runtime's workers for as long as it lives. Its
 	/// start callback can run on this thread before the constructor returns.
 	#[uniffi::constructor]
 	pub fn with_runtime_config(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: HostRuntimeConfig,
+		remote_config: Arc<CoreRemoteConfigStore>,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
-		Self::from_resolved(callbacks, runtime_config, worker_engine)
+		Self::from_resolved(callbacks, runtime_config, &remote_config, worker_engine)
 	}
 
 	/// Install the host's contacts adapter, which owns the contact list and

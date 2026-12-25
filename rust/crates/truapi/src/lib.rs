@@ -421,6 +421,7 @@ cfg_select! {
 		pub mod bootstrap;
 		pub mod chain;
 		mod chain_runtime;
+		mod core_remote_config;
 		mod dispatcher;
 		mod dotns_views;
 		mod dynamic_vrf;
@@ -513,6 +514,11 @@ cfg_select! {
 		pub use spawner::{BackgroundTask, Spawner};
 
 		pub use truapi_core::TrUApiCore;
+
+		pub use core_remote_config::{
+			CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigState,
+			CoreRemoteConfigTable, CoreRemoteConfigValue, WrongValueType,
+		};
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use bulletin_lookup::{BlobSource, BulletinLookup, SourceError};
