@@ -6,7 +6,8 @@ use super::*;
 use crate::{
 	chain::{ChainHeads, bundled_paseo_next_v2, live_chains},
 	runtime::membership::{
-		MemberInclusion, MembersReadError, MembersStorage, RingSnapshot, RingState,
+		CollectionMember, MemberInclusion, MembersReadError, MembersStorage, RingSnapshot,
+		RingState,
 	},
 };
 
@@ -38,9 +39,10 @@ async fn a_live_recycler_ring_lists_each_member_at_the_position_read_for_it() {
 	let members = MembersStorage::new(Arc::new(chain));
 	let ring = first_ring_with_members(&members, genesis, at).await;
 	let last_index = ring.members.len() - 1;
-	let keys = [ring.members[0], ring.members[last_index]];
+	let keys = [ring.members[0], ring.members[last_index]]
+		.map(|key| CollectionMember { collection: ring.collection, key });
 
-	let inclusions = members.member_inclusions(genesis, at, ring.collection, &keys).await;
+	let inclusions = members.member_inclusions(genesis, at, &keys).await;
 
 	let inclusions = inclusions.expect("the members' positions");
 	let [Some(first), Some(last)] = inclusions[..] else {

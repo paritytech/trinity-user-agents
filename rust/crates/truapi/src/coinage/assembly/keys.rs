@@ -1,13 +1,18 @@
 //! [`AssetKeys`]: the keys of the layer's own coins and entries.
 
+use std::sync::Arc;
+
 use parity_scale_codec::Encode;
 use zeroize::Zeroizing;
 
-use super::{AssemblyError, UNLOADING_RECYCLER_CONTEXT};
+use super::{
+	AssemblyError, UNLOADING_RECYCLER_CONTEXT,
+	derived_keys::{DerivedKeys, PublicKeyName},
+};
 use crate::{
 	coinage::{
 		Asset, CoinSecret,
-		namespace::{EntrySeed, coin_key, entry_seed},
+		namespace::{EntrySeed, coin_account, coin_key, coins_parent, entry_seed},
 	},
 	runtime::{Vrf, membership::EntropyRingVrfSigner},
 };
@@ -17,12 +22,19 @@ use crate::{
 pub struct AssetKeys {
 	entropy: Zeroizing<Vec<u8>>,
 	vrf: Vrf,
+	derived: Arc<DerivedKeys>,
 }
 
 impl AssetKeys {
 	/// The keys under `entropy`, the recovery phrase's.
 	pub fn new(entropy: Zeroizing<Vec<u8>>, vrf: Vrf) -> Self {
-		Self { entropy, vrf }
+		Self::with_derived(entropy, vrf, Arc::default())
+	}
+
+	/// The keys under `entropy`, of which `derived` remembers the public ones for the
+	/// next caller. It has to be used with the same entropy only.
+	pub fn with_derived(entropy: Zeroizing<Vec<u8>>, vrf: Vrf, derived: Arc<DerivedKeys>) -> Self {
+		Self { entropy, vrf, derived }
 	}
 
 	/// The secret and the account of the coin `asset`.
@@ -39,7 +51,18 @@ impl AssetKeys {
 
 	/// The account of the coin `asset`.
 	pub fn coin_account(&self, asset: &Asset) -> Result<[u8; 32], AssemblyError> {
-		Ok(self.coin(asset)?.1)
+		self.derived
+			.key(PublicKeyName::CoinAccount(*asset), || self.derive_coin_account(asset))
+	}
+
+	fn derive_coin_account(&self, asset: &Asset) -> Result<[u8; 32], AssemblyError> {
+		let Asset::Coin { purse, installation, index } = *asset else {
+			return Err(AssemblyError::Missing("a coin of this layer"));
+		};
+		let parent = self.derived.coin_parent(purse, installation, || {
+			Ok(coins_parent(&self.entropy, purse, installation)?.public)
+		})?;
+		Ok(coin_account(&parent, index))
 	}
 
 	/// The seed of the entry `asset`.
@@ -54,13 +77,17 @@ impl AssetKeys {
 
 	/// The key that a ring lists the entry `asset` by.
 	pub fn member(&self, asset: &Asset) -> Result<[u8; 32], AssemblyError> {
-		Ok(self.vrf.member(self.entry_seed(asset)?.as_bytes())?)
+		self.derived.key(PublicKeyName::Member(*asset), || {
+			Ok(self.vrf.member(self.entry_seed(asset)?.as_bytes())?)
+		})
 	}
 
 	/// The alias that the chain marks once the entry `asset` is unloaded.
 	pub fn alias(&self, asset: &Asset) -> Result<[u8; 32], AssemblyError> {
-		let seed = self.entry_seed(asset)?;
-		Ok(self.vrf.alias(seed.as_bytes(), &UNLOADING_RECYCLER_CONTEXT)?)
+		self.derived.key(PublicKeyName::UnloadAlias(*asset), || {
+			let seed = self.entry_seed(asset)?;
+			Ok(self.vrf.alias(seed.as_bytes(), &UNLOADING_RECYCLER_CONTEXT)?)
+		})
 	}
 
 	/// The key of the entry `asset`, and its signature over `account`, which

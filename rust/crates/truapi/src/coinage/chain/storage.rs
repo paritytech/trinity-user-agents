@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use futures::future::try_join;
 use subxt::{
 	ext::scale_value::Value,
 	storage::Address,
@@ -9,7 +10,7 @@ use subxt::{
 };
 
 use super::{
-	AliasState, ChainCoin, CoinageChain, FreeTokenLimits,
+	AliasState, ChainCoin, CoinageChain, FreeTokenLimits, RecyclerRing,
 	free_token_limits::read_free_token_limits,
 	storage_entries::{
 		account_entry, alias_state_entry, asset_account_entry, coin_entry, coin_lock_entry,
@@ -102,8 +103,9 @@ impl CoinageChain for CoinageStorage {
 	) -> Result<Vec<Option<ChainCoin>>, StorageWatchError> {
 		let owners: Vec<(AccountId32,)> =
 			accounts.iter().map(|account| (AccountId32(*account),)).collect();
-		let coins = self.read_values(at, coin_entry(), &owners).await?;
-		let locks = self.read_values(at, coin_lock_entry(), &owners).await?;
+		let read_coins = self.read_values(at, coin_entry(), &owners);
+		let read_locks = self.read_values(at, coin_lock_entry(), &owners);
+		let (coins, locks) = try_join(read_coins, read_locks).await?;
 		let coins_and_locks = coins.into_iter().zip(locks);
 		let coins =
 			coins_and_locks.map(|(coin, lock)| Some(ChainCoin::from_chain_data(coin?, lock)));
@@ -122,12 +124,12 @@ impl CoinageChain for CoinageStorage {
 	async fn aliases_at(
 		&self,
 		at: H256,
-		exponent: i8,
-		ring: u32,
-		aliases: &[[u8; 32]],
+		aliases: &[(RecyclerRing, [u8; 32])],
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError> {
-		let keys: Vec<(u32, i8, u32, [u8; 32])> =
-			aliases.iter().map(|alias| (self.instance, exponent, ring, *alias)).collect();
+		let keys: Vec<(u32, i8, u32, [u8; 32])> = aliases
+			.iter()
+			.map(|(ring, alias)| (self.instance, ring.exponent, ring.index, *alias))
+			.collect();
 		let states = self.read_values(at, alias_state_entry(), &keys).await?;
 		Ok(states.into_iter().map(|state| state.map(AliasState::from)).collect())
 	}
@@ -135,13 +137,13 @@ impl CoinageChain for CoinageStorage {
 	async fn unloaded_at(
 		&self,
 		at: H256,
-		exponent: i8,
-		ring: u32,
-	) -> Result<Option<u32>, StorageWatchError> {
-		let key = ((self.instance, exponent, ring),);
-		match self.read_value(at, unloaded_count_entry(), key).await {
-			Ok(count) => Ok(Some(count.unwrap_or(0))),
-			Err(StorageWatchError::Incompatible { .. }) => Ok(None),
+		rings: &[RecyclerRing],
+	) -> Result<Vec<Option<u32>>, StorageWatchError> {
+		let key = |ring: &RecyclerRing| ((self.instance, ring.exponent, ring.index),);
+		let keys: Vec<((u32, i8, u32),)> = rings.iter().map(key).collect();
+		match self.read_values(at, unloaded_count_entry(), &keys).await {
+			Ok(counts) => Ok(counts.into_iter().map(|count| Some(count.unwrap_or(0))).collect()),
+			Err(StorageWatchError::Incompatible { .. }) => Ok(vec![None; rings.len()]),
 			Err(error) => Err(error),
 		}
 	}

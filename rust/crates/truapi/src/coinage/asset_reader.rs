@@ -1,18 +1,26 @@
 //! [`AssetReader`]: what one block shows of coins and entries. F1 reads every
 //! asset with it, and C2 the inputs of a transaction it is about to decide.
+//!
+//! The number of reads does not depend on the number of assets, denominations or
+//! rings. Each kind of value is one read of many keys, and the reads that do not need
+//! each other's answers run side by side.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
+use futures::future::{join, try_join};
 use subxt::utils::H256;
 
 use super::{
 	Asset, ChainParams, Snapshot,
 	assembly::{AssetKeys, chain_exponent},
 	asset_reads::RingReads,
-	chain::{AliasState, CoinageChain, recycler_collection},
+	chain::{AliasState, CoinageChain, RecyclerRing, recycler_collection},
 	ledger::{CoinRead, EntryRead, ReadOutcome},
 };
-use crate::runtime::membership::{MemberInclusion, MembersReader, RingVrfPublicKey};
+use crate::{
+	chain::StorageWatchError,
+	runtime::membership::{CollectionMember, MemberInclusion, MembersReader, RingVrfPublicKey},
+};
 
 /// Whether to read how many aliases of each ring are unloaded. Only the
 /// readiness of an entry needs that count.
@@ -48,9 +56,14 @@ pub struct AssetReader<'a> {
 /// An entry that is read, with the keys the chain knows it by.
 struct EntryKeys {
 	asset: Asset,
+	/// Its exponent as the chain stores it.
+	exponent: i8,
 	member: [u8; 32],
 	alias: [u8; 32],
 }
+
+/// An entry with the place of its key.
+type PlacedEntry = (EntryKeys, Option<MemberInclusion>);
 
 impl AssetReader<'_> {
 	/// What the block shows for each of `assets`. An asset whose read failed is
@@ -58,132 +71,123 @@ impl AssetReader<'_> {
 	pub async fn read(&self, assets: &[Asset]) -> HashMap<Asset, ReadOutcome> {
 		let (entries, coins): (Vec<Asset>, Vec<Asset>) =
 			assets.iter().copied().partition(Asset::is_entry);
-		let mut reads = self.read_coins(&coins).await.unwrap_or_default();
-		for (exponent, entries) in self.derive_keys_by_exponent(&entries) {
-			reads.extend(self.read_entries(exponent, &entries).await.unwrap_or_default());
-		}
-		reads
+		let (coins, entries) = join(self.read_coins(&coins), self.read_entries(&entries)).await;
+		let log = |error: &StorageWatchError| {
+			tracing::debug!(%error, "coinage assets could not be read");
+		};
+		let coins = coins.inspect_err(log).unwrap_or_default();
+		let entries = entries.inspect_err(log).unwrap_or_default();
+		coins.into_iter().chain(entries).collect()
 	}
 
-	async fn read_coins(&self, coins: &[Asset]) -> Option<HashMap<Asset, ReadOutcome>> {
+	/// What the block shows at the account of each of `coins`. A coin without a key is
+	/// missing.
+	async fn read_coins(
+		&self,
+		coins: &[Asset],
+	) -> Result<Vec<(Asset, ReadOutcome)>, StorageWatchError> {
 		let account = |coin: &Asset| match coin {
-			Asset::PeerCoin(account) => Some(*account),
-			Asset::Coin { .. } | Asset::Entry { .. } => self.keys.coin_account(coin).ok(),
+			Asset::PeerCoin(account) => Some((*coin, *account)),
+			Asset::Coin { .. } | Asset::Entry { .. } => {
+				Some((*coin, self.keys.coin_account(coin).ok()?))
+			},
 		};
-		let accounts: Vec<[u8; 32]> = coins.iter().map(account).collect::<Option<_>>()?;
-		let found = self.chain.coins_at(self.at, &accounts).await.ok()?;
+		let (coins, accounts): (Vec<Asset>, Vec<[u8; 32]>) =
+			coins.iter().filter_map(account).unzip();
+		let found = self.chain.coins_at(self.at, &accounts).await?;
 		let reads = found
 			.into_iter()
 			.map(|coin| ReadOutcome::Coin(CoinRead::from_chain_data(coin, self.params)));
-		Some(coins.iter().copied().zip(reads).collect())
+		Ok(coins.into_iter().zip(reads).collect())
 	}
 
-	/// The keys of `entries`, by the exponent that the chain stores them under.
-	fn derive_keys_by_exponent(&self, entries: &[Asset]) -> BTreeMap<i8, Vec<EntryKeys>> {
-		let mut groups: BTreeMap<i8, Vec<EntryKeys>> = BTreeMap::new();
-		for entry in entries {
-			let exponent = self.view.asset(entry).map(|record| chain_exponent(record.exponent));
-			let keys = (self.keys.member(entry), self.keys.alias(entry));
-			if let (Some(exponent), (Ok(member), Ok(alias))) = (exponent, keys) {
-				let keys = EntryKeys { asset: *entry, member, alias };
-				groups.entry(exponent).or_default().push(keys);
-			}
-		}
-		groups
-	}
-
-	/// What the block shows for `entries`, all of `exponent`. None when a read
-	/// failed.
+	/// What the block shows for each of `entries`. An entry without a key is missing.
 	async fn read_entries(
 		&self,
-		exponent: i8,
-		entries: &[EntryKeys],
-	) -> Option<Vec<(Asset, ReadOutcome)>> {
-		let members: Vec<RingVrfPublicKey> =
-			entries.iter().map(|entry| RingVrfPublicKey(entry.member)).collect();
-		let inclusions = self.read_inclusions(exponent, &members).await?;
-		let rings = group_aliases_by_ring(entries, &inclusions);
-		let aliases = self.read_aliases(exponent, &rings).await?;
-		let unloaded = self.read_unloaded_counts(exponent, rings.keys()).await;
-		let read = |(entry, inclusion): (&EntryKeys, Option<MemberInclusion>)| {
+		entries: &[Asset],
+	) -> Result<Vec<(Asset, ReadOutcome)>, StorageWatchError> {
+		let keys = entries.iter().filter_map(|entry| self.derive_entry_keys(entry)).collect();
+		let placed = self.read_places(keys).await?;
+		let (aliases, unloaded) =
+			try_join(self.read_aliases(&placed), self.read_unloaded_counts(&placed)).await?;
+		let read = |(entry, inclusion): &PlacedEntry| {
 			let ring = RingReads {
 				alias: aliases.get(&entry.alias).copied(),
-				unloaded: ring_index(inclusion).and_then(|ring| unloaded.get(&ring).copied()),
+				unloaded: entry
+					.ring(*inclusion)
+					.and_then(|ring| unloaded.get(&ring).copied().flatten()),
 			};
-			let read = EntryRead::from_chain_data(inclusion, ring, self.params);
+			let read = EntryRead::from_chain_data(*inclusion, ring, self.params);
 			(entry.asset, ReadOutcome::Entry(read))
 		};
-		Some(entries.iter().zip(inclusions).map(read).collect())
+		Ok(placed.iter().map(read).collect())
 	}
 
-	/// Whether and where each of `members`, all of `exponent`, is in a ring. None
-	/// when the read failed.
-	async fn read_inclusions(
+	fn derive_entry_keys(&self, entry: &Asset) -> Option<EntryKeys> {
+		Some(EntryKeys {
+			asset: *entry,
+			exponent: chain_exponent(self.view.asset(entry)?.exponent),
+			member: self.keys.member(entry).ok()?,
+			alias: self.keys.alias(entry).ok()?,
+		})
+	}
+
+	/// Whether and where the key of each of `entries` is in a ring.
+	async fn read_places(
 		&self,
-		exponent: i8,
-		members: &[RingVrfPublicKey],
-	) -> Option<Vec<Option<MemberInclusion>>> {
-		let collection = recycler_collection(self.params.config().instance, exponent);
-		self.members
-			.member_inclusions(self.people_genesis, self.at, collection, members)
-			.await
-			.ok()
+		entries: Vec<EntryKeys>,
+	) -> Result<Vec<PlacedEntry>, StorageWatchError> {
+		let instance = self.params.config().instance;
+		let member = |entry: &EntryKeys| CollectionMember {
+			collection: recycler_collection(instance, entry.exponent),
+			key: RingVrfPublicKey(entry.member),
+		};
+		let members: Vec<CollectionMember> = entries.iter().map(member).collect();
+		let inclusions =
+			self.members.member_inclusions(self.people_genesis, self.at, &members).await?;
+		Ok(entries.into_iter().zip(inclusions).collect())
 	}
 
-	/// The state of each alias in `rings`, which lists the aliases of each ring of
-	/// `exponent`. A free alias is missing. None when a read failed.
+	/// The state of the alias of each of `entries` that is in a ring. A free alias is
+	/// missing.
 	async fn read_aliases(
 		&self,
-		exponent: i8,
-		rings: &BTreeMap<u32, Vec<[u8; 32]>>,
-	) -> Option<HashMap<[u8; 32], AliasState>> {
-		let mut found = HashMap::new();
-		for (ring, aliases) in rings {
-			let states = self.chain.aliases_at(self.at, exponent, *ring, aliases).await.ok()?;
-			let held = aliases.iter().zip(states);
-			found.extend(held.filter_map(|(alias, state)| Some((*alias, state?))));
-		}
-		Some(found)
+		entries: &[PlacedEntry],
+	) -> Result<HashMap<[u8; 32], AliasState>, StorageWatchError> {
+		let aliases: Vec<(RecyclerRing, [u8; 32])> = entries
+			.iter()
+			.filter_map(|(entry, inclusion)| Some((entry.ring(*inclusion)?, entry.alias)))
+			.collect();
+		let states = self.chain.aliases_at(self.at, &aliases).await?;
+		let held = aliases.into_iter().zip(states);
+		Ok(held.filter_map(|((_, alias), state)| Some((alias, state?))).collect())
 	}
 
-	/// How many aliases of each of `rings` of `exponent` are unloaded. A ring is
-	/// missing when the runtime keeps no count for it, when its read failed, and
-	/// when the counts are not asked for.
+	/// How many aliases of each ring of `entries` are unloaded; none when the runtime
+	/// keeps no count. Empty when the counts are not asked for.
 	async fn read_unloaded_counts(
 		&self,
-		exponent: i8,
-		rings: impl Iterator<Item = &u32>,
-	) -> HashMap<u32, u32> {
-		let mut counts = HashMap::new();
+		entries: &[PlacedEntry],
+	) -> Result<HashMap<RecyclerRing, Option<u32>>, StorageWatchError> {
 		if self.unloaded_counts == UnloadedCounts::Skip {
-			return counts;
+			return Ok(HashMap::new());
 		}
-		for ring in rings {
-			let count = self.chain.unloaded_at(self.at, exponent, *ring).await;
-			counts.extend(count.ok().flatten().map(|count| (*ring, count)));
-		}
-		counts
+		let rings: BTreeSet<RecyclerRing> =
+			entries.iter().filter_map(|(entry, inclusion)| entry.ring(*inclusion)).collect();
+		let rings: Vec<RecyclerRing> = rings.into_iter().collect();
+		let counts = self.chain.unloaded_at(self.at, &rings).await?;
+		Ok(rings.into_iter().zip(counts).collect())
 	}
 }
 
-/// The aliases of the `entries` that `inclusions` show in a ring, by ring.
-fn group_aliases_by_ring(
-	entries: &[EntryKeys],
-	inclusions: &[Option<MemberInclusion>],
-) -> BTreeMap<u32, Vec<[u8; 32]>> {
-	let mut rings: BTreeMap<u32, Vec<[u8; 32]>> = BTreeMap::new();
-	for (entry, inclusion) in entries.iter().zip(inclusions) {
-		if let Some(ring) = ring_index(*inclusion) {
-			rings.entry(ring).or_default().push(entry.alias);
+impl EntryKeys {
+	/// The ring that lists the key of the entry, whose place is `inclusion`.
+	fn ring(&self, inclusion: Option<MemberInclusion>) -> Option<RecyclerRing> {
+		match inclusion? {
+			MemberInclusion::Included { ring, .. } => {
+				Some(RecyclerRing { exponent: self.exponent, index: ring.ring_index })
+			},
+			MemberInclusion::Onboarding | MemberInclusion::Suspended => None,
 		}
-	}
-	rings
-}
-
-/// The index of the ring that lists the key.
-fn ring_index(inclusion: Option<MemberInclusion>) -> Option<u32> {
-	match inclusion? {
-		MemberInclusion::Included { ring, .. } => Some(ring.ring_index),
-		MemberInclusion::Onboarding | MemberInclusion::Suspended => None,
 	}
 }

@@ -26,6 +26,8 @@ use crate::{
 pub struct Round<'a> {
 	/// What observation runs on.
 	pub deps: &'a ObserverDeps,
+	/// The position of this read among the others, see `ReadOrder`.
+	pub position: u64,
 	/// The ledger.
 	pub view: Snapshot,
 	/// The finalized block, and the best block that the round reads at.
@@ -52,16 +54,17 @@ pub struct Findings {
 }
 
 impl<'a> Round<'a> {
-	/// Reads the ledger and chooses the block.
+	/// Reads the ledger and chooses the block of the read at `position`.
 	pub async fn open(
 		deps: &'a ObserverDeps,
+		position: u64,
 		now: u64,
 		params: &'a ChainParams,
 	) -> Result<Self, ObserveError> {
 		let (view, highest_finalized) = read_ledger(deps).await?;
 		let heads = deps.chain.heads().await.map_err(|_| ObserveError::Heads)?;
 		let is_node_behind = ledger::is_node_behind(heads.best.number, highest_finalized);
-		Ok(Self { deps, view, heads, is_node_behind, now, params })
+		Ok(Self { deps, position, view, heads, is_node_behind, now, params })
 	}
 
 	/// What the best block shows for each of `assets`. An asset whose read failed is

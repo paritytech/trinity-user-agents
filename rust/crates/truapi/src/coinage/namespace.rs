@@ -12,7 +12,7 @@
 
 use parity_scale_codec::{Decode, Encode, Error as CodecError, Input};
 use schnorrkel::{
-	ExpansionMode, Keypair, SecretKey,
+	ExpansionMode, Keypair, PublicKey, SecretKey,
 	derive::{ChainCode, Derivation},
 };
 
@@ -176,16 +176,37 @@ pub fn coin_key(
 	installation: InstallationId,
 	item: u32,
 ) -> Result<(CoinSecret, [u8; 32]), InvalidEntropy> {
+	let parent = coins_parent(entropy, purse, installation)?;
+	let (coin, _) = parent.derived_key_simple(item_code(item), []);
+	Ok((CoinSecret::from(coin.secret.to_bytes()), coin.public.to_bytes()))
+}
+
+/// The account of the coin at `item` below `parent`, the public key of a
+/// [`coins_parent`].
+pub fn coin_account(parent: &PublicKey, item: u32) -> [u8; 32] {
+	let (coin, _) = parent.derived_key_simple(item_code(item), []);
+	coin.to_bytes()
+}
+
+/// The key above the coins of `purse` under `installation`. Deriving it takes much longer
+/// than deriving a coin from it.
+pub fn coins_parent(
+	entropy: &[u8],
+	purse: PurseId,
+	installation: InstallationId,
+) -> Result<Keypair, InvalidEntropy> {
 	let junctions = [
 		Junction::Name(COINS),
 		Junction::Number(u64::from(purse.0)),
 		Junction::Installation(installation),
 	];
 	let root = RootEntropy::new(entropy).derive_root_keypair().map_err(|_| InvalidEntropy)?;
-	let parent = derive_hard_path(root, &junctions);
-	let code = ChainCode(Junction::Number(u64::from(item)).chain_code());
-	let (coin, _) = parent.derived_key_simple(code, []);
-	Ok((CoinSecret::from(coin.secret.to_bytes()), coin.public.to_bytes()))
+	Ok(derive_hard_path(root, &junctions))
+}
+
+/// The chain code of the soft junction of a coin's item.
+fn item_code(item: u32) -> ChainCode {
+	ChainCode(Junction::Number(u64::from(item)).chain_code())
 }
 
 /// The seed of the entry at `item` of `purse` under `installation`: the

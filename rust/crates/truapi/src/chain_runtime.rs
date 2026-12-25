@@ -49,6 +49,7 @@ use serde_json::Value;
 use subxt::{
 	OnlineClient,
 	backend::{ChainHeadBackend, LegacyBackend},
+	client::OnlineClientAtBlock,
 	config::{
 		RpcConfigFor,
 		substrate::{SubstrateConfig, SubstrateConfigBuilder},
@@ -74,6 +75,7 @@ use truapi::v01::{
 
 use crate::{
 	Spawner,
+	chain::HashAndNumber,
 	host_rpc_client::HostRpcClient,
 	time::{RealTimer, Timer},
 };
@@ -92,9 +94,11 @@ pub use current_block::CurrentBlockError;
 use follow_retry::{FollowReport, FollowRetryingRpcClient};
 pub use genesis_check::{GenesisCheck, GenesisHashes};
 
+mod recent_blocks;
 mod runtime_call_cache;
 mod runtime_call_client;
 
+use recent_blocks::RecentBlocks;
 use runtime_call_cache::RuntimeCallCache;
 use runtime_call_client::RuntimeCallClient;
 
@@ -209,6 +213,11 @@ pub struct LegacyConnection {
 	/// Raw JSON-RPC client, for legacy subscriptions neither of the above
 	/// offers, such as `state_subscribeStorage`.
 	pub raw_rpc_client: RpcClient,
+	/// The numbers of the last blocks read at.
+	pub block_numbers: Arc<RecentBlocks<H256, u64>>,
+	/// Clients at the last blocks read at. Opening one asks the node for the runtime
+	/// version of the block.
+	pub block_clients: Arc<RecentBlocks<HashAndNumber, OnlineClientAtBlock<SubstrateConfig>>>,
 }
 
 /// Classification of framework-level chain failures separate from JSON-RPC
@@ -1610,7 +1619,14 @@ impl ChainConnection {
 			.await
 			.map_err(|error| RuntimeFailure::host_failure(LEGACY_CONNECTION, error.to_string()))?;
 		let methods = LegacyRpcMethods::new(rpc.clone());
-		let built = LegacyConnection { client, backend, methods, raw_rpc_client: rpc };
+		let built = LegacyConnection {
+			client,
+			backend,
+			methods,
+			raw_rpc_client: rpc,
+			block_numbers: Arc::default(),
+			block_clients: Arc::default(),
+		};
 		Ok(self.legacy_connection.lock().unwrap().get_or_insert(built).clone())
 	}
 

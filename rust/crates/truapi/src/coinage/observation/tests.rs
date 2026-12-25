@@ -1,6 +1,6 @@
 use core::{pin::pin, sync::atomic::Ordering};
 
-use futures::{channel::oneshot, executor::block_on, future::join, poll};
+use futures::{channel::oneshot, executor::block_on, poll};
 
 use super::*;
 use crate::{
@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod final_claims;
+mod node_requests;
 mod token_supply;
 
 /// A wallet, its chain and the observer over both.
@@ -75,6 +76,20 @@ impl Bench {
 	fn put_coin(&self, account: [u8; 32], exponent: i8) {
 		let coin = ChainCoin { instance: 0, value: exponent, age: 0, locked_until: None };
 		self.chain.best_state.coins.lock().insert(account, coin);
+	}
+
+	/// Holds back the next read of coins until the returned gate opens.
+	fn hold_next_coin_read(&self) -> oneshot::Sender<()> {
+		let (open, gate) = oneshot::channel();
+		*self.chain.next_coin_read_gate.lock() = Some(gate);
+		open
+	}
+
+	/// Lists the key of `entry`, which has the exponent `exponent`, first in `ring`.
+	fn put_entry(&self, entry: &Asset, exponent: i8, ring: RingState) {
+		let inclusion = MemberInclusion::Included { page: 0, position: 0, ring };
+		let member = own_keys().member(entry).unwrap();
+		self.chain.best_state.members.lock().insert(member, (exponent, inclusion));
 	}
 
 	/// A coin of exponent 2 that no block has shown.
@@ -157,6 +172,27 @@ fn a_failed_read_never_reaches_the_ledger_as_absent() {
 	assert_eq!(observation.value, Some(coin_read(3)), "the last stored value stands");
 }
 
+/// The connection drops before the last read of a round. Stored as unknown, the count
+/// would keep a voucher from ever becoming ready by time, and a payment would count it
+/// as missing.
+#[test]
+fn a_failed_read_of_the_unloaded_counts_keeps_the_stored_count() {
+	let bench = Bench::new();
+	let entry = bench.wallet.hold(PurseId::MAIN, AssetKind::Entry, 4, entry_read(0));
+	let EntryOnChain { revision, members, included, .. } = entry_in_ring(3);
+	let ring = RingState { ring_index: 3, revision, members, included, immutable_since: None };
+	bench.put_entry(&entry, 4, ring);
+	bench.chain.best_state.unloaded.lock().insert((4, 3), 17);
+	bench.observe();
+	bench.chain.failing_unloaded_counts.store(true, Ordering::SeqCst);
+
+	bench.observe();
+
+	let counted = EntryOnChain { unloaded: Some(17), ..entry_in_ring(3) };
+	let read = ReadOutcome::Entry(EntryRead::Included(counted));
+	assert_eq!(bench.observation(entry).value, Some(read));
+}
+
 #[test]
 fn an_entry_is_observed_in_its_ring_with_its_expiry_and_the_unloaded_count() {
 	let bench = Bench::new();
@@ -221,43 +257,51 @@ async fn run_until_gate<Round: Future>(round: &mut core::pin::Pin<&mut Round>, c
 	}
 }
 
-/// Every caller that reads the chain for the ledger runs its round under one lock.
-/// Without it, the write of a slow round would come after the one of a newer round,
-/// and a coin that is there would look absent.
+/// A round over a large wallet takes a while, and the user waits for the import. The
+/// round stores its reads later than the import, but it made them at an older block. A
+/// coin that is there would look absent then.
 #[test]
-fn a_slow_read_does_not_replace_a_newer_one() {
+fn an_import_reads_its_coins_during_a_round_which_does_not_replace_them() {
 	let bench = Bench::new();
 	let (_, coin, _) = bench.claim(1);
 	let (accounts, params) = ([coin.account()], chain_params());
-	let hold_next_read = || {
-		let (open, gate) = oneshot::channel();
-		*bench.chain.next_coin_read_gate.lock() = Some(gate);
-		open
-	};
+	let peer_coin = Asset::PeerCoin(coin.account());
+	let open_gate = bench.hold_next_coin_read();
 
 	block_on(async {
-		let open_gate = hold_next_read();
-		let mut slow = pin!(bench.observer.observe(NOW, &params));
-		run_until_gate(&mut slow, &bench.chain).await;
-		assert!(bench.observer.running_round.try_lock().is_none(), "a round holds the lock");
+		let mut round = pin!(bench.observer.observe(NOW, &params));
+		run_until_gate(&mut round, &bench.chain).await;
 		bench.put_coin(coin.account(), 5);
 		*bench.chain.best.lock() = Some(13);
-		let newer = bench.observer.refresh_peer_coins(&accounts, NOW, &params);
+		bench.observer.refresh_peer_coins(&accounts, NOW, &params).await.unwrap();
+		let view = bench.wallet.db.read(ledger::snapshot).await.unwrap();
+		assert!(view.coin_on_chain(&peer_coin).is_some(), "the import did not wait");
 		open_gate.send(()).unwrap();
-		let (slow, newer) = join(slow, newer).await;
-		slow.unwrap();
-		newer.unwrap();
+		round.await.unwrap();
 	});
-	assert_eq!(bench.observation(Asset::PeerCoin(coin.account())).value, Some(coin_read(5)));
+
+	assert_eq!(bench.observation(peer_coin).value, Some(coin_read(5)));
+}
+
+/// The same with a slow import. The round that began after it has seen the newer block.
+#[test]
+fn a_slow_import_does_not_replace_what_a_later_round_stored() {
+	let bench = Bench::new();
+	let (_, coin, _) = bench.claim(1);
+	let (accounts, params) = ([coin.account()], chain_params());
+	let open_gate = bench.hold_next_coin_read();
 
 	block_on(async {
-		let open_gate = hold_next_read();
-		let mut refresh = pin!(bench.observer.refresh_peer_coins(&accounts, NOW, &params));
-		run_until_gate(&mut refresh, &bench.chain).await;
-		assert!(bench.observer.running_round.try_lock().is_none(), "so does an import");
+		let mut import = pin!(bench.observer.refresh_peer_coins(&accounts, NOW, &params));
+		run_until_gate(&mut import, &bench.chain).await;
+		bench.put_coin(coin.account(), 5);
+		*bench.chain.best.lock() = Some(13);
+		bench.observer.observe(NOW, &params).await.unwrap();
 		open_gate.send(()).unwrap();
-		refresh.await.unwrap();
+		import.await.unwrap();
 	});
+
+	assert_eq!(bench.observation(Asset::PeerCoin(coin.account())).value, Some(coin_read(5)));
 }
 
 /// The first block was read before the peer's coin arrived. Its claim must not keep

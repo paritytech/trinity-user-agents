@@ -8,10 +8,10 @@ use crate::coinage::{
 };
 
 /// A person with one key in both personhood collections.
-struct Person;
+pub struct Person;
 
 /// The secret of the key of [`Person`].
-const PERSON_ENTROPY: [u8; 32] = [6; 32];
+pub const PERSON_ENTROPY: [u8; 32] = [6; 32];
 
 #[async_trait::async_trait]
 impl PersonhoodSource for Person {

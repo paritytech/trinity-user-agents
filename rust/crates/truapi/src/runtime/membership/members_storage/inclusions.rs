@@ -1,13 +1,14 @@
-//! Where many keys of one collection stand, read at one block.
+//! Where many keys stand in their collections, read at one block.
 
 use std::collections::HashMap;
 
+use futures::future::try_join;
 use itertools::Itertools;
 use subxt::utils::H256;
 
 use super::{
 	super::{
-		MemberInclusion, RingCollectionId, RingState, RingVrfPublicKey,
+		CollectionMember, MemberInclusion, RingCollectionId, RingState,
 		members_entries::{
 			MEMBERS_PALLET, MemberPosition, RING_STATUS_ENTRY, RingRootRecord, RingStatusRecord,
 			member_position_entry, ring_root_entry, ring_status_entry,
@@ -17,75 +18,81 @@ use super::{
 };
 use crate::chain::{StorageEntryName, StorageWatchError};
 
-/// One collection of one chain, read at one block.
-#[derive(Clone, Copy)]
-struct CollectionAtBlock {
-	chain: H256,
-	at: H256,
+/// One ring among those of every collection.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RingInCollection {
 	collection: RingCollectionId,
+	ring_index: u32,
 }
 
 impl MembersStorage {
-	/// Whether and where each of `members` is in a ring of `collection`, in the
+	/// Whether and where each of `members` is in a ring of its collection, in the
 	/// order given, read at `at`.
 	///
-	/// `None` for a key the collection does not hold. Each ring is read once,
-	/// however many of the keys it holds.
+	/// `None` for a key that its collection does not hold. The keys of all collections
+	/// are read together, and each ring once, however many of the keys it holds.
 	pub async fn member_inclusions(
 		&self,
 		chain: H256,
 		at: H256,
-		collection: RingCollectionId,
-		members: &[RingVrfPublicKey],
+		members: &[CollectionMember],
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
-		let source = CollectionAtBlock { chain, at, collection };
-		let positions = self.read_positions(source, members).await?;
-		let rings = self.read_ring_states(source, &included_ring_indices(&positions)).await?;
-		let inclusions = positions
-			.into_iter()
-			.map(|position| Some(member_inclusion_from_position(position?, &rings)));
+		let positions = self.read_positions(chain, at, members).await?;
+		let places: Vec<Option<RingInCollection>> = members
+			.iter()
+			.zip(&positions)
+			.map(|(member, position)| ring_of_position(member.collection, position.as_ref()?))
+			.collect();
+		let rings: Vec<RingInCollection> = places.iter().flatten().copied().unique().collect();
+		let states = self.read_ring_states(chain, at, &rings).await?;
+		let inclusions = positions.into_iter().zip(places).map(|(position, ring)| {
+			let state = ring.and_then(|ring| states.get(&ring).copied());
+			Some(member_inclusion_from_position(position?, state))
+		});
 		Ok(inclusions.collect())
 	}
 
 	async fn read_positions(
 		&self,
-		source: CollectionAtBlock,
-		members: &[RingVrfPublicKey],
+		chain: H256,
+		at: H256,
+		members: &[CollectionMember],
 	) -> Result<Vec<Option<MemberPosition>>, StorageWatchError> {
-		let CollectionAtBlock { chain, at, collection } = source;
 		let keys: Vec<([u8; 32], [u8; 32])> =
-			members.iter().map(|member| (collection.0, member.0)).collect();
+			members.iter().map(|member| (member.collection.0, member.key.0)).collect();
 		self.storage.read_entries_at(chain, at, &member_position_entry(), &keys).await
 	}
 
-	/// The rings `ring_indices` names, by index.
+	/// The state of each of `rings`.
 	async fn read_ring_states(
 		&self,
-		source: CollectionAtBlock,
-		ring_indices: &[u32],
-	) -> Result<HashMap<u32, RingState>, StorageWatchError> {
-		if ring_indices.is_empty() {
-			return Ok(HashMap::new());
-		}
-		let CollectionAtBlock { chain, at, collection } = source;
+		chain: H256,
+		at: H256,
+		rings: &[RingInCollection],
+	) -> Result<HashMap<RingInCollection, RingState>, StorageWatchError> {
 		let keys: Vec<([u8; 32], u32)> =
-			ring_indices.iter().map(|ring_index| (collection.0, *ring_index)).collect();
-		let statuses = self.storage.read_entries_at(chain, at, &ring_status_entry(), &keys).await?;
-		let roots = self.storage.read_entries_at(chain, at, &ring_root_entry(), &keys).await?;
-		let rings = ring_indices.iter().zip(statuses).zip(roots);
-		rings
-			.map(|((ring_index, status), root)| {
+			rings.iter().map(|ring| (ring.collection.0, ring.ring_index)).collect();
+		let (status_entry, root_entry) = (ring_status_entry(), ring_root_entry());
+		let read_statuses = self.storage.read_entries_at(chain, at, &status_entry, &keys);
+		let read_roots = self.storage.read_entries_at(chain, at, &root_entry, &keys);
+		let (statuses, roots) = try_join(read_statuses, read_roots).await?;
+		let states = rings.iter().zip(statuses).zip(roots);
+		states
+			.map(|((ring, status), root)| {
 				let status = status.ok_or_else(missing_ring_status_error)?;
-				Ok((*ring_index, ring_state(*ring_index, status, root)))
+				Ok((*ring, ring_state(ring.ring_index, status, root)))
 			})
 			.collect()
 	}
 }
 
-/// The ring of every included key in `positions`, each ring once.
-fn included_ring_indices(positions: &[Option<MemberPosition>]) -> Vec<u32> {
-	let members = positions.iter().flatten();
-	members.filter_map(MemberPosition::included_ring_index).unique().collect()
+/// The ring of `collection` that lists the key at `position`.
+fn ring_of_position(
+	collection: RingCollectionId,
+	position: &MemberPosition,
+) -> Option<RingInCollection> {
+	let ring_index = position.included_ring_index()?;
+	Some(RingInCollection { collection, ring_index })
 }
 
 /// The error for a ring that reads as having no status. The pallet gives a ring
@@ -108,16 +115,16 @@ fn ring_state(
 	RingState { ring_index, revision, members: total, included, immutable_since }
 }
 
-/// `position` with the state of its ring, which `rings` holds.
+/// `position` with the state of its ring, which is given for every key in a ring.
 fn member_inclusion_from_position(
 	position: MemberPosition,
-	rings: &HashMap<u32, RingState>,
+	ring: Option<RingState>,
 ) -> MemberInclusion {
 	match position {
 		MemberPosition::Onboarding {} => MemberInclusion::Onboarding,
 		MemberPosition::Suspended => MemberInclusion::Suspended,
-		MemberPosition::Included { ring_index, ring_page, ring_position } => {
-			let ring = *rings.get(&ring_index).expect("the ring of every position was read");
+		MemberPosition::Included { ring_page, ring_position, .. } => {
+			let ring = ring.expect("the ring of every position was read");
 			MemberInclusion::Included { page: ring_page, position: ring_position, ring }
 		},
 	}

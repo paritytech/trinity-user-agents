@@ -4,11 +4,11 @@ use super::*;
 use crate::{
 	chain::{Node, serve},
 	runtime::membership::{
-		MemberInclusion, RingExponent, RingState,
+		CollectionMember, MemberInclusion, RingExponent, RingState,
 		testing::{
 			BEST_BLOCK, COLLECTION, GENESIS, MembersChain, PAGE_SIZE, RING_REVISION, RingPosition,
 			distinct_keys, full_ring_without_root, included_member, member_at_position,
-			onboarding_member, ring, ring_header, ring_page, suspended_member,
+			onboarding_member, ring, ring_header, ring_in_collection, ring_page, suspended_member,
 		},
 	},
 };
@@ -149,11 +149,12 @@ fn each_key_reads_as_its_own_position_in_the_order_asked() {
 	let [open, full, onboarding, suspended, absent] = distinct_keys(5).try_into().unwrap();
 	store_one_member_in_each_ring(&chain, open, full);
 	chain.store(BEST_BLOCK, vec![onboarding_member(onboarding), suspended_member(suspended)]);
-	let keys = [full, absent, open, suspended, onboarding];
+	let keys = [full, absent, open, suspended, onboarding]
+		.map(|key| CollectionMember { collection: COLLECTION, key });
 	let at = chain.block_hash(BEST_BLOCK);
 
 	let storage = chain.storage();
-	let inclusions = block_on(storage.member_inclusions(GENESIS, at, COLLECTION, &keys)).unwrap();
+	let inclusions = block_on(storage.member_inclusions(GENESIS, at, &keys)).unwrap();
 
 	let expected = vec![
 		Some(MemberInclusion::Included { page: 0, position: 9, ring: FULL_RING }),
@@ -163,6 +164,67 @@ fn each_key_reads_as_its_own_position_in_the_order_asked() {
 		Some(MemberInclusion::Onboarding),
 	];
 	assert_eq!(inclusions, expected);
+}
+
+/// Every collection counts its rings from zero. A reader that knows a ring only by its
+/// index would give an entry the state of another denomination's ring.
+#[test]
+fn keys_of_two_collections_get_the_state_of_their_own_ring() {
+	let chain = MembersChain::empty();
+	let other_collection = RingCollectionId([0xc1; 32]);
+	let key = distinct_keys(1)[0];
+	let place = RingPosition { ring_index: RING_INDEX, page: 0, position: 0 };
+	for (collection, included) in [(COLLECTION, 1), (other_collection, 0)] {
+		chain.store(BEST_BLOCK, ring_in_collection(collection, RING_INDEX, &[key], included));
+		chain.store(BEST_BLOCK, vec![member_at_position(collection, key, place)]);
+	}
+	let members =
+		[COLLECTION, other_collection].map(|collection| CollectionMember { collection, key });
+	let at = chain.block_hash(BEST_BLOCK);
+
+	let inclusions = block_on(chain.storage().member_inclusions(GENESIS, at, &members)).unwrap();
+
+	let ring = |included| RingState {
+		ring_index: RING_INDEX,
+		revision: RING_REVISION,
+		members: 1,
+		included,
+		immutable_since: None,
+	};
+	let included_in = |ring| Some(MemberInclusion::Included { page: 0, position: 0, ring });
+	assert_eq!(inclusions, vec![included_in(ring(1)), included_in(ring(0))]);
+	assert_eq!(chain.request_count("state_queryStorageAt"), 3, "positions, counts and roots");
+}
+
+/// A wallet can hold more keys than one request may name. The answers have to come back
+/// in the order of the keys, whatever request each was in.
+#[test]
+fn many_keys_are_read_in_several_requests_and_keep_their_order() {
+	let chain = MembersChain::empty();
+	let keys = distinct_keys(1_100);
+	let position_of = |index: usize| u32::try_from(index).unwrap();
+	let entries = keys.iter().enumerate().map(|(index, key)| {
+		let position = position_of(index);
+		member_at_position(COLLECTION, *key, RingPosition { ring_index: 0, page: 0, position })
+	});
+	chain.store(BEST_BLOCK, entries.collect());
+	let members: Vec<CollectionMember> = keys
+		.iter()
+		.map(|key| CollectionMember { collection: COLLECTION, key: *key })
+		.collect();
+	let at = chain.block_hash(BEST_BLOCK);
+
+	let inclusions = block_on(chain.storage().member_inclusions(GENESIS, at, &members)).unwrap();
+
+	let positions: Vec<u32> = inclusions
+		.into_iter()
+		.map(|inclusion| match inclusion {
+			Some(MemberInclusion::Included { position, .. }) => position,
+			other => panic!("every key is in the ring: {other:?}"),
+		})
+		.collect();
+	assert_eq!(positions, (0..1_100).collect::<Vec<u32>>());
+	assert_eq!(chain.request_count("state_queryStorageAt"), 5, "three for the keys");
 }
 
 /// A product names the members pallet by its index, which comes from the

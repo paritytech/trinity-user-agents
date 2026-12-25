@@ -17,16 +17,19 @@ use crate::{
 	chain_runtime::RuntimeFailure,
 	coinage::{
 		assembly::token_alias,
-		chain::{AliasState, ChainCoin, CoinageChain, FreeTokenLimits, recycler_collection},
+		chain::{
+			AliasState, ChainCoin, CoinageChain, FreeTokenLimits, RecyclerRing, recycler_collection,
+		},
 		ledger::TokenId,
 		plugins::{PersonhoodSource, Seed},
 		testing::NOW,
 	},
 	runtime::{
 		membership::{
-			BEST_BLOCK, GENESIS, MemberInclusion, MembersChain, MembersReadError, MembersReader,
-			RingCollectionId, RingExponent, RingSnapshot, RingState, RingVrfPublicKey,
-			RingVrfSigner, included_member_in_collection, ring_in_collection, signer_with_entropy,
+			BEST_BLOCK, CollectionMember, GENESIS, MemberInclusion, MembersChain, MembersReadError,
+			MembersReader, RingCollectionId, RingExponent, RingSnapshot, RingState,
+			RingVrfPublicKey, RingVrfSigner, included_member_in_collection, ring_in_collection,
+			signer_with_entropy,
 		},
 		personhood::{
 			CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
@@ -144,6 +147,11 @@ pub struct FakeChain {
 	/// Whether every read of the state fails. The heads and their time can still be
 	/// read.
 	pub failing: AtomicBool,
+	/// Whether the unloaded counts of rings cannot be read.
+	pub failing_unloaded_counts: AtomicBool,
+	/// When set, the next read of an account's funds takes it, and answers only once it
+	/// fires.
+	pub next_funds_read_gate: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 /// What a block of a [`FakeChain`] shows.
@@ -187,12 +195,17 @@ impl FakeChain {
 	}
 
 	fn check(&self) -> Result<(), StorageWatchError> {
-		if self.failing.load(Ordering::SeqCst) {
-			let failure = RuntimeFailure::host_failure("fake_chain", "the test fails every read");
-			return Err(StorageWatchError::Chain(failure));
-		}
-		Ok(())
+		fail_if(self.failing.load(Ordering::SeqCst))
 	}
+}
+
+/// An error when the test wants the read to fail.
+fn fail_if(is_failing: bool) -> Result<(), StorageWatchError> {
+	if is_failing {
+		let failure = RuntimeFailure::host_failure("fake_chain", "the test fails this read");
+		return Err(StorageWatchError::Chain(failure));
+	}
+	Ok(())
 }
 
 impl FakeState {
@@ -284,21 +297,23 @@ impl CoinageChain for FakeChain {
 	async fn aliases_at(
 		&self,
 		at: H256,
-		_: i8,
-		_: u32,
-		aliases: &[[u8; 32]],
+		aliases: &[(RecyclerRing, [u8; 32])],
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError> {
 		let states = self.state_at(at)?.aliases.lock();
-		Ok(aliases.iter().map(|alias| states.get(alias).copied()).collect())
+		Ok(aliases.iter().map(|(_, alias)| states.get(alias).copied()).collect())
 	}
 
 	async fn unloaded_at(
 		&self,
 		at: H256,
-		exponent: i8,
-		ring: u32,
-	) -> Result<Option<u32>, StorageWatchError> {
-		Ok(self.state_at(at)?.unloaded.lock().get(&(exponent, ring)).copied())
+		rings: &[RecyclerRing],
+	) -> Result<Vec<Option<u32>>, StorageWatchError> {
+		fail_if(self.failing_unloaded_counts.load(Ordering::SeqCst))?;
+		let counts = self.state_at(at)?.unloaded.lock();
+		Ok(rings
+			.iter()
+			.map(|ring| counts.get(&(ring.exponent, ring.index)).copied())
+			.collect())
 	}
 
 	async fn tokens_consumed_at(
@@ -326,7 +341,12 @@ impl CoinageChain for FakeChain {
 	}
 
 	async fn funds_at(&self, at: H256, account: [u8; 32]) -> Result<u128, StorageWatchError> {
-		Ok(self.state_at(at)?.funds.lock().get(&account).copied().unwrap_or(0))
+		let shown = self.state_at(at)?.funds.lock().get(&account).copied().unwrap_or(0);
+		let gate = self.next_funds_read_gate.lock().take();
+		if let Some(gate) = gate {
+			gate.await.expect("the test opens the gate");
+		}
+		Ok(shown)
 	}
 }
 
@@ -336,11 +356,13 @@ impl MembersReader for FakeChain {
 		&self,
 		_: H256,
 		at: H256,
-		collection: RingCollectionId,
-		keys: &[RingVrfPublicKey],
+		members: &[CollectionMember],
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
 		let state = self.state_at(at)?;
-		Ok(keys.iter().map(|key| state.inclusion(collection, *key)).collect())
+		Ok(members
+			.iter()
+			.map(|member| state.inclusion(member.collection, member.key))
+			.collect())
 	}
 
 	async fn read_ring_snapshot(

@@ -3,12 +3,12 @@
 use subxt::utils::H256;
 
 use super::{
-	MemberInclusion, MembersReadError, MembersStorage, RingCollectionId, RingSnapshot,
-	RingVrfPublicKey,
+	CollectionMember, MemberInclusion, MembersReadError, MembersStorage, RingCollectionId,
+	RingSnapshot,
 };
 use crate::chain::StorageWatchError;
 
-/// Reads where keys are in the rings of a collection, and whole rings to prove in.
+/// Reads where keys are in the rings of their collections, and whole rings to prove in.
 ///
 /// [`MembersStorage`] reads them from a chain. A test can answer from rings that
 /// exist only in the test.
@@ -19,8 +19,7 @@ pub trait MembersReader: Send + Sync {
 		&self,
 		chain: H256,
 		at: H256,
-		collection: RingCollectionId,
-		members: &[RingVrfPublicKey],
+		members: &[CollectionMember],
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError>;
 
 	/// See [`MembersStorage::read_ring_snapshot`].
@@ -39,10 +38,9 @@ impl MembersReader for MembersStorage {
 		&self,
 		chain: H256,
 		at: H256,
-		collection: RingCollectionId,
-		members: &[RingVrfPublicKey],
+		members: &[CollectionMember],
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
-		MembersStorage::member_inclusions(self, chain, at, collection, members).await
+		MembersStorage::member_inclusions(self, chain, at, members).await
 	}
 
 	async fn read_ring_snapshot(

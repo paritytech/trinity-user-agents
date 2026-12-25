@@ -9,19 +9,23 @@
 
 mod final_claims;
 mod import_outputs;
+mod read_order;
 mod round;
 mod token_supply;
 mod wait_tags;
 
 use std::{collections::HashMap, sync::Arc};
 
-use futures::lock::Mutex;
+use futures::{future::join, lock::Mutex};
 use subxt::utils::H256;
 
-use self::round::{Findings, Round};
+use self::{
+	read_order::ReadOrder,
+	round::{Findings, Round},
+};
 use super::{
 	Asset, ChainParams, Snapshot,
-	assembly::AssetKeys,
+	assembly::{AssetKeys, DerivedKeys},
 	chain::CoinageChain,
 	classification::is_settled,
 	ledger::{CoinRead, ReadOutcome, Subject},
@@ -71,17 +75,27 @@ pub enum ObserveError {
 
 /// Reads the chain for the ledger, one round at a time.
 ///
-/// The lock covers a round from the choice of its block to the write. So a slow
-/// round cannot replace what a newer block showed.
+/// An import does not wait for the running round. [`ReadOrder`] keeps a slow round from
+/// replacing what a newer block showed.
 pub struct Observer {
 	deps: ObserverDeps,
+	/// Held for a whole round.
 	running_round: Mutex<()>,
+	/// Held only while a read chooses its block, and while one is stored.
+	read_order: Mutex<ReadOrder>,
+	/// The public keys that the rounds have derived.
+	derived_keys: Arc<DerivedKeys>,
 }
 
 impl Observer {
-	/// An observer over `deps`. The layer has one, because each has its own lock.
+	/// An observer over `deps`. The layer has one, because each has its own locks.
 	pub fn new(deps: ObserverDeps) -> Self {
-		Self { deps, running_round: Mutex::new(()) }
+		Self {
+			deps,
+			running_round: Mutex::default(),
+			read_order: Mutex::default(),
+			derived_keys: Arc::default(),
+		}
 	}
 
 	/// Runs a round at the best block of this moment, and returns that block.
@@ -96,15 +110,17 @@ impl Observer {
 		params: &ChainParams,
 	) -> Result<HashAndNumber, ObserveError> {
 		let _running = self.running_round.lock().await;
-		let round = Round::open(&self.deps, now, params).await?;
-		let keys = load_keys(&self.deps).await?;
+		let round = self.open_round(now, params).await?;
+		let keys = self.load_keys().await?;
 		let assets = find_observed_assets(&round.view);
-		let found = round.read_assets(&assets, &keys).await;
+		let (found, token_supply) =
+			join(round.read_assets(&assets, &keys), round.read_token_supply(&self.derived_keys))
+				.await;
 		let final_claims = round.find_final_claims(&found, &keys).await;
 		let import_outputs = round.find_corrected_import_outputs(&found);
 		let mut reads = asset_reads(&assets, &found);
-		reads.extend(round.read_token_supply().await);
-		round.store(Findings { reads, final_claims, import_outputs }).await?;
+		reads.extend(token_supply);
+		self.store(&round, Findings { reads, final_claims, import_outputs }).await?;
 		round.fire_wait_tags(&found);
 		Ok(round.heads.best)
 	}
@@ -112,7 +128,7 @@ impl Observer {
 	/// Reads the peer coins at `accounts` once and stores what the best block shows.
 	/// An import calls it before it registers its claims. It then knows the
 	/// denomination of each coin that is there, and C2 can build the claims without
-	/// waiting for the next block.
+	/// waiting for the next block. It does not wait for a running round either.
 	///
 	/// A failed read stores nothing and is no error, because F1 reads the coins again
 	/// once their claims are registered.
@@ -122,8 +138,7 @@ impl Observer {
 		now: u64,
 		params: &ChainParams,
 	) -> Result<(), ObserveError> {
-		let _running = self.running_round.lock().await;
-		let round = match Round::open(&self.deps, now, params).await {
+		let round = match self.open_round(now, params).await {
 			Err(ObserveError::Heads) => return Ok(()),
 			opened => opened?,
 		};
@@ -134,14 +149,34 @@ impl Observer {
 			(Subject::Asset(Asset::PeerCoin(*account)), read)
 		};
 		let reads = accounts.iter().zip(coins).map(read).collect();
-		round.store(Findings { reads, ..Findings::default() }).await
+		self.store(&round, Findings { reads, ..Findings::default() }).await
 	}
-}
 
-async fn load_keys(deps: &ObserverDeps) -> Result<AssetKeys, ObserveError> {
-	let entropy = deps.seed.entropy().ok_or(ObserveError::Keys)?;
-	let vrf = load_vrf().await.map_err(|_| ObserveError::Keys)?;
-	Ok(AssetKeys::new(entropy, vrf))
+	/// Chooses the block of a round, after that of every read before it.
+	async fn open_round<'a>(
+		&'a self,
+		now: u64,
+		params: &'a ChainParams,
+	) -> Result<Round<'a>, ObserveError> {
+		let mut order = self.read_order.lock().await;
+		Round::open(&self.deps, order.open_next(), now, params).await
+	}
+
+	/// Stores what `round` found, except for what a later read has stored already.
+	async fn store(&self, round: &Round<'_>, findings: Findings) -> Result<(), ObserveError> {
+		let mut order = self.read_order.lock().await;
+		let reads = order.drop_outdated(round.position, findings.reads);
+		let subjects: Vec<Subject> = reads.iter().map(|(subject, _)| *subject).collect();
+		round.store(Findings { reads, ..findings }).await?;
+		order.record_stored(round.position, subjects);
+		Ok(())
+	}
+
+	async fn load_keys(&self) -> Result<AssetKeys, ObserveError> {
+		let entropy = self.deps.seed.entropy().ok_or(ObserveError::Keys)?;
+		let vrf = load_vrf().await.map_err(|_| ObserveError::Keys)?;
+		Ok(AssetKeys::with_derived(entropy, vrf, self.derived_keys.clone()))
+	}
 }
 
 /// The coins and entries of the layer that are not settled, and the peer coins

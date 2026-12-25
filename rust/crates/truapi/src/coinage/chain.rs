@@ -83,6 +83,15 @@ pub fn recycler_collection(instance: u32, exponent: i8) -> RingCollectionId {
 	RingCollectionId(identifier)
 }
 
+/// A recycler ring of the layer's coinage instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecyclerRing {
+	/// The exponent of its entries, signed as the pallet stores it.
+	pub exponent: i8,
+	/// Its index among the rings of that exponent.
+	pub index: u32,
+}
+
 /// A coin as the pallet stores it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainCoin {
@@ -139,24 +148,21 @@ pub trait CoinageChain: Send + Sync {
 		at: H256,
 		members: &[[u8; 32]],
 	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError>;
-	/// The state of each alias in ring `ring` of `exponent`, none for an
-	/// alias the pallet holds nothing for. A held value that is not an
-	/// `AliasState` fails the read, so it is never taken for a free alias.
+	/// The state of each alias in its ring, none for an alias the pallet holds
+	/// nothing for. A held value that is not an `AliasState` fails the read, so it is
+	/// never taken for a free alias.
 	async fn aliases_at(
 		&self,
 		at: H256,
-		exponent: i8,
-		ring: u32,
-		aliases: &[[u8; 32]],
+		aliases: &[(RecyclerRing, [u8; 32])],
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError>;
-	/// How many aliases an unload has marked in ring `ring` of `exponent`;
-	/// none when the runtime keeps no such count.
+	/// How many aliases an unload has marked in each of `rings`; none for all of
+	/// them when the runtime keeps no such count.
 	async fn unloaded_at(
 		&self,
 		at: H256,
-		exponent: i8,
-		ring: u32,
-	) -> Result<Option<u32>, StorageWatchError>;
+		rings: &[RecyclerRing],
+	) -> Result<Vec<Option<u32>>, StorageWatchError>;
 	/// Whether each free token identity, a period and the person's alias in
 	/// it, is recorded as consumed.
 	async fn tokens_consumed_at(

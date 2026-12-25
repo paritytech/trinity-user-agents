@@ -24,19 +24,25 @@ impl ChainRuntime {
 	}
 }
 
-/// Number of the block with `hash`, which the node must know.
+/// Number of the block with `hash`, which the node must know. The node is asked once
+/// for each of the last blocks.
 async fn numbered(
 	legacy: &LegacyConnection,
 	hash: H256,
 	method: &'static str,
 ) -> Result<HashAndNumber, RuntimeFailure> {
+	if let Some(number) = legacy.block_numbers.get(hash) {
+		return Ok(HashAndNumber { hash, number });
+	}
 	let header = legacy
 		.backend
 		.block_header(hash)
 		.await
 		.map_err(|error| failure(method, error))?
 		.ok_or_else(|| RuntimeFailure::host_failure(method, format!("unknown block {hash:?}")))?;
-	Ok(HashAndNumber { hash, number: header.number() })
+	let number = header.number();
+	legacy.block_numbers.insert(hash, number);
+	Ok(HashAndNumber { hash, number })
 }
 
 /// The best block, as the node sees it now.
