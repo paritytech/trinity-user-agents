@@ -32,13 +32,16 @@ pub struct Attempt {
 	id: DurableTxId,
 	genesis: H256,
 	tx_hash: H256,
+	/// The first block that can no longer include it.
+	death: u64,
 }
 
 impl Attempt {
 	/// The attempt `extrinsic` makes at transaction `id`, already owned, on
 	/// the chain with `genesis`.
 	pub fn new(id: DurableTxId, genesis: H256, extrinsic: &MortalExtrinsic) -> Self {
-		Self { id, genesis, tx_hash: extrinsic.extrinsic.hash() }
+		let (tx_hash, death) = (extrinsic.extrinsic.hash(), extrinsic.mortality.death());
+		Self { id, genesis, tx_hash, death }
 	}
 
 	fn id(&self) -> DurableTxId {
@@ -79,18 +82,35 @@ impl DurableTxEngine {
 	}
 
 	/// Whether the node may be sent `extrinsic`. A refusal fails the
-	/// transaction at once: nothing can ever include these bytes. A
-	/// validation that could not run lets it through, as Android does,
-	/// because the bytes are held nowhere else.
+	/// transaction at once, with the kind that [`Self::refusal_failure`]
+	/// gives: nothing can ever include these bytes. A validation that could
+	/// not run lets it through, as Android does, because the bytes are held
+	/// nowhere else.
 	async fn admitted(&self, attempt: Attempt, extrinsic: &EncodedExtrinsic) -> bool {
 		let validation = self.validator.validate(attempt.genesis, extrinsic).await;
 		let Ok(ValidationResult::Invalid(reason)) = validation else {
 			return true;
 		};
 		debug!(id = attempt.id().0, ?reason, "durable transaction refused before submission");
-		self.propose(attempt, VerdictStatus::Failure(VerdictFailureKind::Rejected).into())
-			.await;
+		if let Some(failure) = self.refusal_failure(attempt).await {
+			self.propose(attempt, VerdictStatus::Failure(failure).into()).await;
+		}
 		false
+	}
+
+	/// Why the attempt that the node refused has failed. Once its era has ended
+	/// it has expired, whatever reason the node gives. The runtime checks the
+	/// signature against another birth block then, and refuses it like a forged
+	/// one. `None` when the heads cannot be read, which leaves the attempt to recovery.
+	async fn refusal_failure(&self, attempt: Attempt) -> Option<VerdictFailureKind> {
+		let heads = self.heads.heads(attempt.genesis).await.ok()?;
+		let next_block = heads.best.number + 1;
+		let has_era_ended = next_block >= attempt.death;
+		Some(if has_era_ended {
+			VerdictFailureKind::Expired
+		} else {
+			VerdictFailureKind::Rejected
+		})
 	}
 
 	/// Follows `events` until a terminal one, the end of the stream, or
