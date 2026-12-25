@@ -1,7 +1,5 @@
 //! [`CoinageStorage`]: [`CoinageChain`] over the People chain.
 
-mod emptying;
-
 use std::sync::Arc;
 
 use subxt::{
@@ -11,22 +9,21 @@ use subxt::{
 };
 
 use super::{
-	AliasState, ChainCoin, CoinageChain, Emptying, FREE_TOKEN_INFO, FreeTokenLimits, PALLET,
+	AliasState, ChainCoin, CoinageChain, FREE_TOKEN_INFO, FreeTokenLimits, PALLET,
 	storage_entries::{
 		account_entry, alias_state_entry, asset_account_entry, coin_entry, coin_lock_entry,
 		consumed_token_entry, instance_entry, loaded_member_entry, unloaded_count_entry,
 	},
 };
 use crate::{
-	chain::{BlockBackend, ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage},
+	chain::{ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage},
 	chain_runtime::RuntimeFailure,
 };
 
-/// [`CoinageChain`] over the storage, heads and blocks of the People chain.
+/// [`CoinageChain`] over the storage and heads of the People chain.
 pub struct CoinageStorage {
 	storage: Arc<dyn WatchedStorage>,
 	heads: Arc<dyn ChainHeads>,
-	blocks: Arc<dyn BlockBackend>,
 	genesis: H256,
 	instance: u32,
 }
@@ -36,11 +33,10 @@ impl CoinageStorage {
 	pub fn new(
 		storage: Arc<dyn WatchedStorage>,
 		heads: Arc<dyn ChainHeads>,
-		blocks: Arc<dyn BlockBackend>,
 		genesis: H256,
 		instance: u32,
 	) -> Self {
-		Self { storage, heads, blocks, genesis, instance }
+		Self { storage, heads, genesis, instance }
 	}
 
 	/// The value of `entry` at `at` for each of `keys`.
@@ -169,14 +165,5 @@ impl CoinageChain for CoinageStorage {
 			RuntimeFailure::host_failure("coinage_free_token_limits", error.to_string())
 		})?;
 		Ok(FreeTokenLimits { people, lite_people })
-	}
-
-	async fn emptied_by(
-		&self,
-		account: [u8; 32],
-		since: u64,
-		at: HashAndNumber,
-	) -> Result<Option<Emptying>, StorageWatchError> {
-		self.find_emptying(account, since, at).await
 	}
 }

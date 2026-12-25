@@ -171,25 +171,6 @@ pub trait CoinageChain: Send + Sync {
 	/// What an account holds of the instance's external asset, in the
 	/// asset's units; zero for an account that holds none.
 	async fn funds_at(&self, at: H256, account: [u8; 32]) -> Result<u128, StorageWatchError>;
-	/// The hash of the transaction that emptied a coin's account, and the
-	/// number of the block that included it, given the account held the
-	/// coin at block `since` and is empty at `at`; none when no transaction
-	/// that coin signed is found there.
-	async fn emptied_by(
-		&self,
-		account: [u8; 32],
-		since: u64,
-		at: HashAndNumber,
-	) -> Result<Option<Emptying>, StorageWatchError>;
-}
-
-/// The transaction that emptied a coin's account.
-#[derive(Clone, Copy)]
-pub struct Emptying {
-	/// Its hash.
-	pub transaction: [u8; 32],
-	/// The number of the block that included it.
-	pub block: u64,
 }
 
 #[cfg(test)]
