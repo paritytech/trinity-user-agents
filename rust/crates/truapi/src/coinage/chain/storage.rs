@@ -96,7 +96,8 @@ impl CoinageChain for CoinageStorage {
 		let coins = self.read_values(at, coin_entry(), &owners).await?;
 		let locks = self.read_values(at, coin_lock_entry(), &owners).await?;
 		let coins_and_locks = coins.into_iter().zip(locks);
-		Ok(coins_and_locks.map(|(coin, lock)| Some(coin?.with_lock(lock))).collect())
+		let coins = coins_and_locks.map(|(coin, lock)| Some(ChainCoin::from_chain_data(coin?, lock)));
+		Ok(coins.collect())
 	}
 
 	async fn members_at(

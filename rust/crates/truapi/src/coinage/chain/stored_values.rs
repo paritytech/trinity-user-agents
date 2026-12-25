@@ -14,15 +14,12 @@ pub struct StoredCoin {
 	age: u16,
 }
 
-impl StoredCoin {
-	/// The coin with the lock that `Coinage.LockedCoins` stores for its owner.
-	pub fn with_lock(self, lock: Option<StoredLock>) -> ChainCoin {
-		ChainCoin {
-			instance: self.instance_id,
-			value: self.value,
-			age: self.age,
-			locked_until: lock.map(|lock| lock.until),
-		}
+impl ChainCoin {
+	/// The coin that `Coinage.CoinsByOwner` and `Coinage.LockedCoins` store for one
+	/// owner.
+	pub fn from_chain_data(coin: StoredCoin, lock: Option<StoredLock>) -> Self {
+		let StoredCoin { instance_id, value, age } = coin;
+		Self { instance: instance_id, value, age, locked_until: lock.map(|lock| lock.until) }
 	}
 }
 
