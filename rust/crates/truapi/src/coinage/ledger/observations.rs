@@ -21,8 +21,8 @@ use crate::{
 	store::DbError,
 };
 
-/// The setting that holds the [`FinalizedBlock`] with the highest number seen.
-const HIGHEST_FINALIZED: &str = "highest_finalized";
+/// The setting that holds the [`ObservedHeads`].
+const OBSERVED_HEADS: &str = "observed_heads";
 
 /// One unload-token identity: a slot of the allowance that a personhood
 /// collection has in a period (D1).
@@ -320,11 +320,14 @@ impl Observation {
 	}
 }
 
-/// A finalized block's number, and the run of the stack's chains it belongs to.
+/// What F1 has seen of the heads in one run of the stack's chains.
 #[derive(Encode, Decode)]
-struct FinalizedBlock {
+struct ObservedHeads {
 	run: StackRun,
-	number: u32,
+	/// The number of the first best block observed.
+	first_best: u32,
+	/// The highest finalized number seen.
+	highest_finalized: u32,
 }
 
 /// Stores what F1 read at `reads.at`, a best block.
@@ -341,7 +344,7 @@ pub fn record_observations(
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
-	let highest_finalized = raise_highest_finalized(tx, &reads.run, reads.finalized)?;
+	let highest_finalized = record_heads(tx, reads)?;
 	let is_node_behind = is_node_behind(u64::from(reads.at.number), highest_finalized);
 	for (subject, read) in &reads.reads {
 		let stored = read_observation(tx, subject)?;
@@ -355,20 +358,25 @@ pub fn record_observations(
 	Ok(())
 }
 
-/// Stores `finalized` as the highest finalized block of `run` unless a higher
-/// one is stored, and returns the highest one.
+/// Stores the heads of `reads` and returns the highest finalized block seen so far.
 ///
-/// A block of another run does not count. After a wipe a chain starts again at
+/// Blocks of another run do not count. After a wipe a chain starts again at
 /// block zero, and its reads would count as failed until it passes the old
 /// height.
-fn raise_highest_finalized(
-	tx: &Transaction<'_>,
-	run: &StackRun,
-	finalized: u32,
-) -> Result<u32, DbError> {
-	let number = highest_finalized(tx, run)?.max(finalized);
-	write_setting(tx, HIGHEST_FINALIZED, &FinalizedBlock { run: run.clone(), number })?;
-	Ok(number)
+fn record_heads(tx: &Transaction<'_>, reads: &BlockReads) -> Result<u32, DbError> {
+	let stored = read_heads(tx, &reads.run)?;
+	let first_best = stored.as_ref().map_or(reads.at.number, |heads| heads.first_best);
+	let highest_finalized =
+		stored.map_or(reads.finalized, |heads| heads.highest_finalized.max(reads.finalized));
+	let heads = ObservedHeads { run: reads.run.clone(), first_best, highest_finalized };
+	write_setting(tx, OBSERVED_HEADS, &heads)?;
+	Ok(highest_finalized)
+}
+
+/// The heads that F1 has seen in `run`.
+fn read_heads(conn: &Connection, run: &StackRun) -> Result<Option<ObservedHeads>, DbError> {
+	let stored: Option<ObservedHeads> = read_setting(conn, OBSERVED_HEADS)?;
+	Ok(stored.filter(|heads| heads.run == *run))
 }
 
 /// Whether a node with the best block `best` is behind the highest finalized block
@@ -381,8 +389,14 @@ pub fn is_node_behind(best: u64, highest_finalized: u32) -> bool {
 /// The highest finalized block of `run` that F1 has seen; zero before the first.
 /// See [`is_node_behind`].
 pub fn highest_finalized(conn: &Connection, run: &StackRun) -> Result<u32, DbError> {
-	let stored: Option<FinalizedBlock> = read_setting(conn, HIGHEST_FINALIZED)?;
-	Ok(stored.filter(|stored| stored.run == *run).map_or(0, |stored| stored.number))
+	Ok(read_heads(conn, run)?.map_or(0, |heads| heads.highest_finalized))
+}
+
+/// How many blocks were finalized after the first best block that F1 observed, in
+/// the run of the last observation. None before the first one.
+pub fn finalized_since_first_head(conn: &Connection) -> Result<Option<u32>, DbError> {
+	let stored: Option<ObservedHeads> = read_setting(conn, OBSERVED_HEADS)?;
+	Ok(stored.map(|heads| heads.highest_finalized.saturating_sub(heads.first_best)))
 }
 
 /// Stores `read`, made at `block`, as the first observation of `asset`.

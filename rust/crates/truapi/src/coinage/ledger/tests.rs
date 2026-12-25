@@ -257,6 +257,26 @@ fn a_chain_that_was_wiped_is_observed_from_its_first_blocks() {
 	assert_eq!(new_chain.value, Some(coin_read(2)));
 }
 
+/// The first scan of an earlier installation counts these blocks. After a restart of a
+/// test network the old first block is far above the new chain, and the scan would never
+/// start.
+#[test]
+fn the_blocks_since_the_first_head_are_counted_within_one_run() {
+	let db = ledger();
+	let coin = Subject::Asset(allocate_coin(&db, 2));
+	assert_eq!(view(&db).finalized_since_first_head(), None);
+	report_on_node(&db, block(1000), 990, 100, coin, coin_read(2));
+	assert_eq!(view(&db).finalized_since_first_head(), Some(0));
+	report_on_node(&db, block(1040), 1030, 200, coin, coin_read(2));
+	assert_eq!(view(&db).finalized_since_first_head(), Some(30));
+
+	let wiped = test_run([1; 32]);
+	report_in_run(&db, wiped.clone(), block(500), 490, 300, coin, coin_read(2));
+	assert_eq!(view(&db).finalized_since_first_head(), Some(0));
+	report_in_run(&db, wiped, block(520), 507, 400, coin, coin_read(2));
+	assert_eq!(view(&db).finalized_since_first_head(), Some(7));
+}
+
 /// Whether an absent coin is gone or has not arrived yet depends on whether a
 /// block has shown it before, so the first sight stays after the coin left.
 #[test]

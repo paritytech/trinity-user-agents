@@ -51,12 +51,8 @@ pub fn initialize_on_first_start(
 
 /// Whether the layer has started on this store.
 pub fn has_started(conn: &Connection) -> Result<bool, DbError> {
-	Ok(started_at(conn)?.is_some())
-}
-
-/// When the layer first started on this store, in Unix seconds.
-pub fn started_at(conn: &Connection) -> Result<Option<u64>, DbError> {
-	read_setting(conn, STARTED_AT)
+	let started_at: Option<u64> = read_setting(conn, STARTED_AT)?;
+	Ok(started_at.is_some())
 }
 
 /// `purse` as a restored backup brings it back. A deletion that was open when

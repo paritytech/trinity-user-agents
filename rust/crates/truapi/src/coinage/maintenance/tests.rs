@@ -5,19 +5,21 @@ use crate::{
 	coinage::{
 		Exponent, PeerCoin, PrivacyPolicy,
 		ledger::{
-			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, TokenId,
-			read_peer_secret, store_peer_secrets,
+			AssetKind, BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead,
+			ReadOutcome, TokenId, add_installations, mark_first_scan_done, read_peer_secret,
+			record_observations, store_peer_secrets,
 		},
 		operation::{self, OpKind, OperationRecord, Retry, StepWait},
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
 			ENTROPY, FakeChain, NOW, TestWallet, chain_params, entry_in_ring, peer_coin,
-			register_records, set_status, unbuilt_engine,
+			register_records, set_status, stack_run, unbuilt_engine,
 		},
 		tokens::next_period_start,
 	},
 	durable::DurableTxId,
+	installation::InstallationId,
 	runtime::personhood::PersonhoodCollection,
 };
 
@@ -175,6 +177,37 @@ fn an_entry_whose_creation_failed_does_not_count_as_unobserved() {
 	set_status(&wallet.db, load, "FAILURE", Some("EXPIRED"));
 
 	assert_eq!(run(&wallet), Due::default());
+}
+
+/// A payment that was sent right before a reinstall can land after the scan has read its
+/// key. No later scan reads that key again.
+#[test]
+fn the_first_scan_waits_until_older_transactions_have_landed_or_died() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	let until_scan = || time_until_default_reconstruction(&wallet.view(), &chain_params());
+	observe_heads(&wallet, 100, 90);
+	assert_eq!(until_scan(), None, "there is no earlier installation");
+
+	let earlier = InstallationId([4; 32]);
+	block_on(wallet.db.write(move |tx| add_installations(tx, &[earlier]))).unwrap();
+	let window = chain_params().config().longest_window;
+	observe_heads(&wallet, FIRST_HEAD + window + 5, FIRST_HEAD + window - 1);
+	assert_eq!(until_scan(), Some(Duration::from_secs(2)), "one block is left");
+	observe_heads(&wallet, FIRST_HEAD + window + 5, FIRST_HEAD + window);
+	assert_eq!(until_scan(), Some(Duration::ZERO));
+
+	block_on(wallet.db.write(move |tx| mark_first_scan_done(tx, earlier))).unwrap();
+	assert_eq!(until_scan(), None, "an installation is scanned once");
+}
+
+/// The first best block that a [`TestWallet`] has observed.
+const FIRST_HEAD: u32 = 1;
+
+/// Observes nothing but the heads.
+fn observe_heads(wallet: &TestWallet, best: u32, finalized: u32) {
+	let at = BlockRef { number: best, hash: [1; 32] };
+	let reads = BlockReads { at, finalized, run: stack_run(), reads: Vec::new() };
+	block_on(wallet.db.write(move |tx| record_observations(tx, &reads, NOW, 255))).unwrap();
 }
 
 /// An entry of the main purse that no block has shown.

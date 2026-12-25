@@ -7,11 +7,10 @@ use rusqlite::Connection;
 use super::{
 	assets::{Asset, AssetRecord, all_assets},
 	disclosure_marks::{Disclosure, Mark, all_disclosures},
-	first_start::started_at,
 	installations::{ScanProgress, learned_installations},
 	observations::{
 		CoinOnChain, EntryOnChain, Observation, ReadOutcome, Subject, UnloadAllowance,
-		all_observations,
+		all_observations, finalized_since_first_head,
 	},
 	purses::{PurseRecord, PurseState, all_purses, purses_created_here},
 	stored_policy::read_policy,
@@ -39,7 +38,7 @@ pub struct Snapshot {
 	policy: PrivacyPolicy,
 	installations: Vec<(InstallationId, ScanProgress)>,
 	current_installation: Option<InstallationId>,
-	started_at: Option<u64>,
+	finalized_since_first_head: Option<u32>,
 	operations: BTreeMap<OpKey, OperationRecord>,
 	registrations: Registrations,
 }
@@ -162,9 +161,10 @@ impl Snapshot {
 		self.current_installation
 	}
 
-	/// When the layer first started on this store, in Unix seconds.
-	pub fn started_at(&self) -> Option<u64> {
-		self.started_at
+	/// How many blocks were finalized after the first best block that F1 observed
+	/// on this store. None before the first observation.
+	pub fn finalized_since_first_head(&self) -> Option<u32> {
+		self.finalized_since_first_head
 	}
 
 	/// Every earlier installation of the seed that the registry listed, in the
@@ -212,7 +212,7 @@ fn load(conn: &Connection) -> Result<Snapshot, DbError> {
 		policy: read_policy(conn)?,
 		installations: learned_installations(conn)?,
 		current_installation: stored_installation_id(conn)?,
-		started_at: started_at(conn)?,
+		finalized_since_first_head: finalized_since_first_head(conn)?,
 		operations: operations_by_key(conn)?,
 		registrations: registration::load(conn)?,
 	})

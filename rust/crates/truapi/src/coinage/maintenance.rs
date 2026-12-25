@@ -70,29 +70,28 @@ pub async fn run_due(
 	Ok(Due { started: sweeps.into_started(), cannot_tell, call_again_within })
 }
 
-/// When the default reconstruction becomes due (F4 invariant 5), in Unix
-/// seconds; none when it is not needed. It is needed while the registry has
-/// not been read since the layer started (`registry_read`), since only a
-/// read tells whether it lists an installation not yet scanned, and while a
-/// known installation's first scan has not completed. It is due one longest
-/// validity window after the current installation was minted, so that every
-/// transaction from before a wipe has landed or died first.
-pub fn default_reconstruction_at(
+/// How long until the default reconstruction is due (F4 invariant 5): zero when it
+/// is due now, and none when every earlier installation has had its first scan.
+///
+/// It is due once a finalized block is one longest validity window past the first
+/// head this store observed. Every transaction from before a reinstall has landed or
+/// died by then. A scan that reads a key before the transaction lands misses its
+/// value, because no later scan reads the key again. The time counts the blocks that
+/// are left, so it is a guess until it is zero.
+pub fn time_until_default_reconstruction(
 	view: &Snapshot,
 	params: &ChainParams,
-	registry_read: bool,
-) -> Option<u64> {
-	let unscanned = view.installations().iter().any(|(_, progress)| !progress.first_scan_done);
-	if registry_read && !unscanned {
+) -> Option<Duration> {
+	let mut progress = view.installations().iter().map(|(_, progress)| progress);
+	if progress.all(|progress| progress.first_scan_done) {
 		return None;
 	}
 	let config = params.config();
-	let window = config.block_time.as_secs() * u64::from(config.longest_window);
-	Some(view.started_at().unwrap_or(0) + window)
+	let finalized = view.finalized_since_first_head().unwrap_or(0);
+	Some(config.block_time * config.longest_window.saturating_sub(finalized))
 }
 
-/// The open purse that a sweep of `asset` puts its outputs into. For an asset
-/// under an earlier installation it is the main purse (B2 invariant 5).
+/// The open purse that a sweep of `asset` puts its outputs into.
 fn owning_purse(view: &Snapshot, asset: &Asset) -> PurseId {
 	view.holding_purse(asset)
 		.map_or(PurseId::MAIN, |purse| view.resolve_purse(purse))
