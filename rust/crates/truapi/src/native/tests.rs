@@ -3003,6 +3003,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },
+		CoreRemoteConfigStore::open(None),
 		no_workers(),
 	)
 	.expect("host runtime config should be valid");
