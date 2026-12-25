@@ -23,11 +23,11 @@ use super::{
 	Asset, ChainParams, CoinSecret, Exponent,
 	ledger::TokenId,
 	namespace::{coin_key, entry_seed},
-	planning::Call,
+	record_params::Call,
 };
 use crate::{
 	chain::{
-		ExtensionError, ExtrinsicBuildError, ExtrinsicService, ExtrinsicVersion, HashAndNumber,
+		ExtensionError, ExtrinsicBuildError, ExtrinsicService, HashAndNumber,
 		InheritedImplication, MortalExtrinsic, TransactionExtension,
 	},
 	host_internal::extrinsic::Sr25519Signer,
@@ -65,7 +65,7 @@ pub struct Ring {
 	/// The revision the proofs are built against.
 	pub revision: u32,
 	/// Its members, in ring order, up to the revision's included count.
-	pub members: Vec<[u8; 32]>,
+	pub members: Vec<RingVrfPublicKey>,
 }
 
 /// What assembly needs and cannot compute, read once per transaction.
@@ -150,11 +150,9 @@ pub async fn assemble(
 ) -> Result<Option<MortalExtrinsic>, AssemblyError> {
 	let Build { service, genesis, birth, period } = *build;
 	let service = service.cache_runtime_at(genesis, birth).await?;
-	let version = ExtrinsicVersion::V5 { extension_version: params.config().extension_version };
 	let builder = service
 		.build_mortal_extrinsic(genesis)
-		.with_mortality_period(u64::from(period))
-		.with_extrinsic_version(version);
+		.with_mortality_period(u64::from(period));
 	let instance = params.config().instance;
 	match tx.call {
 		Call::Split | Call::Transfer | Call::Recycle => {
@@ -305,7 +303,7 @@ fn coin_signer(input: &Asset, keys: &Keys<'_>) -> Result<Sr25519Signer, Assembly
 		Asset::PeerCoin(_) => keys.imported.cloned().ok_or(AssemblyError::Missing("the peer coin's secret"))?,
 		Asset::Entry { .. } => return Err(AssemblyError::Missing("a coin input")),
 	};
-	Sr25519Signer::from_secret_bytes(&secret.0).map_err(AssemblyError::Key)
+	Sr25519Signer::from_secret_bytes(secret.as_bytes()).map_err(AssemblyError::Key)
 }
 
 fn coin_account_of(asset: &Asset, keys: &Keys<'_>) -> Result<[u8; 32], AssemblyError> {
@@ -317,7 +315,7 @@ fn coin_account_of(asset: &Asset, keys: &Keys<'_>) -> Result<[u8; 32], AssemblyE
 
 fn entry_seed_of(asset: &Asset, keys: &Keys<'_>) -> Result<[u8; 32], AssemblyError> {
 	match asset {
-		Asset::Entry { purse, installation, index } => Ok(entry_seed(keys.entropy, *purse, *installation, *index).0),
+		Asset::Entry { purse, installation, index } => Ok(*entry_seed(keys.entropy, *purse, *installation, *index).as_bytes()),
 		_ => Err(AssemblyError::Missing("an entry")),
 	}
 }
@@ -413,7 +411,6 @@ impl TransactionExtension for AsCoinageExtension<'_> {
 impl UnloadProofs<'_> {
 	fn origin(&self, implication: &InheritedImplication) -> Result<AsCoinageInfo, ExtensionError> {
 		let proven = implication.hash();
-		let members: Vec<_> = self.ring.members.iter().copied().map(RingVrfPublicKey).collect();
 		let alias_proofs = self
 			.seeds
 			.iter()
@@ -421,7 +418,7 @@ impl UnloadProofs<'_> {
 				let member = self.vrf.member(seed).map(RingVrfPublicKey).map_err(|error| ExtensionError::new(key_error(error)))?;
 				let (proof, _) = self
 					.vrf
-					.prove(seed, self.domain, &member, &members, &UNLOADING_RECYCLER_CONTEXT, &proven)
+					.prove(seed, self.domain, &member, &self.ring.members, &UNLOADING_RECYCLER_CONTEXT, &proven)
 					.map_err(|error| ExtensionError::new(key_error(error)))?;
 				Ok(proof)
 			})

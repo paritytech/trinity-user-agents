@@ -1,65 +1,54 @@
-
 use futures::executor::block_on;
 
 use super::*;
 use crate::{
 	coinage::{
 		PrivacyPolicy,
-		ledger::{AssetKind, BlockRef, CoinOnChain, EntryOnChain, Facts, allocate, create_purse, mint_installation, observe, snapshot},
+		ledger::{
+			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject,
+			allocate, record_observations, snapshot,
+		},
 		operation::OpKey,
-		registration::{Admission, Rows},
-		testing::{chain_params, observe_allowance, register_rows, set_status, unbuilt_engine},
+		registration::{Admission, RecordAssets},
+		testing::{
+			chain_params, observe_allowance, place_in_ring, reads_at_block_one, register_rows,
+			register_with_status, set_status, started_store, unbuilt_engine,
+		},
 	},
-	installation::InstallationId,
-	store::{Db, open_memory_core_db},
+	store::Db,
 };
 
 const NOW: u64 = 1_000_000;
 
 fn wallet() -> Db {
-	let db = open_memory_core_db();
-	block_on(db.write(|tx| {
-		mint_installation(tx, InstallationId([9; 32]), &PrivacyPolicy::fastest(), None, 0)?.unwrap();
-		observe_allowance(tx, 20)?;
-		Ok(())
-	}))
-	.unwrap();
+	let db = started_store(PrivacyPolicy::fastest());
+	block_on(db.write(|tx| observe_allowance(tx, 20))).unwrap();
 	db
 }
 
-fn holding(db: &Db, purse: PurseId, kind: AssetKind, exponent: u8, read: Read) -> Asset {
+fn holding(db: &Db, purse: PurseId, kind: AssetKind, exponent: u8, read: ReadOutcome) -> Asset {
 	let outputs = [Exponent::new(exponent).unwrap()];
 	let asset = block_on(db.write(move |tx| allocate(tx, purse, kind, &outputs))).unwrap()[0];
-	let facts = Facts { at: BlockRef { number: 1, hash: [1; 32] }, reads: vec![(Subject::Asset(asset), read)] };
-	block_on(db.write(move |tx| observe(tx, &facts, NOW - 100, 255))).unwrap();
+	observe_asset(db, asset, read);
 	asset
 }
 
-fn coin(exponent: u8, age: u32, locked_until: Option<u64>) -> Read {
-	Read::Coin {
-		now: Some(CoinOnChain { exponent: Exponent::new(exponent).unwrap(), age, locked_until }),
-		emptied_by: None,
-	}
+fn observe_asset(db: &Db, asset: Asset, read: ReadOutcome) {
+	let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
+	block_on(db.write(move |tx| record_observations(tx, &reads, NOW - 100, 255))).unwrap();
 }
 
-fn entry(ring: u32) -> Read {
-	Read::Entry(Some(EntryOnChain {
-		ring,
-		revision: 1,
-		page: 0,
-		position: 0,
-		members: 10,
-		included: 10,
-		closed: false,
-		expires_at: None,
-		locked_until: None,
-		unloaded: None,
-	}))
+fn coin(exponent: u8, age: u32, locked_until: Option<u64>) -> ReadOutcome {
+	let exponent = Exponent::new(exponent).unwrap();
+	ReadOutcome::Coin(CoinRead::Present(CoinOnChain { exponent, age, locked_until }))
 }
 
-fn balance_with_allowance(db: &Db, purse: PurseId, allowance: u32) -> Balance {
-	block_on(db.write(move |tx| observe_allowance(tx, allowance))).unwrap();
-	balance(&block_on(db.read(snapshot)).unwrap(), purse, NOW, &chain_params())
+fn entry(ring: u32) -> ReadOutcome {
+	ReadOutcome::Entry(EntryRead::Included(place_in_ring(ring)))
+}
+
+fn unloaded_entry(ring: u32) -> ReadOutcome {
+	ReadOutcome::Entry(EntryRead::Unloaded(place_in_ring(ring)))
 }
 
 #[test]
@@ -73,28 +62,61 @@ fn every_holding_falls_in_exactly_one_bucket() {
 	assert_eq!(balance, Balance { spendable: 8, held_back: 0, arriving: 4 + 2 });
 }
 
+/// The day's free tokens can be used up while the money is still there. A card
+/// that then showed less would tell the user that money is gone, so the payment
+/// that needs a token is refused instead.
 #[test]
-fn an_entry_is_spendable_only_while_a_token_can_unload_it() {
+fn a_ready_entry_counts_as_spendable_without_a_free_token() {
 	let db = wallet();
+	block_on(db.write(|tx| observe_allowance(tx, 0))).unwrap();
 	holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
-	holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
-	holding(&db, PurseId::MAIN, AssetKind::Entry, 2, entry(5));
-	let both = balance_with_allowance(&db, PurseId::MAIN, 2);
-	assert_eq!(both, Balance { spendable: 36, held_back: 0, arriving: 0 }, "one token per ring");
-	let one = balance_with_allowance(&db, PurseId::MAIN, 1);
-	assert_eq!(one, Balance { spendable: 32, held_back: 0, arriving: 4 }, "the larger group gets the token");
-	let none = balance_with_allowance(&db, PurseId::MAIN, 0);
-	assert_eq!(none, Balance { spendable: 0, held_back: 0, arriving: 36 });
+	let spendable = Balance { spendable: 16, ..Balance::default() };
+	assert_eq!(balance_of_main(&db), spendable);
+}
+
+fn balance_of_main(db: &Db) -> Balance {
+	balance(&block_on(db.read(snapshot)).unwrap(), PurseId::MAIN, NOW, &chain_params())
+}
+
+/// The same seed runs on two devices, and the other one spent the coin. No
+/// record here says so. As soon as the coin's own creation is final, its
+/// absence can only mean that it is spent.
+#[test]
+fn a_coin_another_device_spent_leaves_the_balance() {
+	let db = wallet();
+	let change = holding(&db, PurseId::MAIN, AssetKind::Coin, 3, coin(3, 0, None));
+	let split = RecordAssets { outputs: vec![change], ..RecordAssets::default() };
+	let split = register_with_status(&db, 1, split, "PENDING_SUCCESS", None);
+	observe_asset(&db, change, ReadOutcome::Coin(CoinRead::Absent));
+	let arriving = Balance { arriving: 8, ..Balance::default() };
+	assert_eq!(balance_of_main(&db), arriving, "a reorganisation can have dropped the split");
+
+	set_status(&db, split, "FINALIZED_SUCCESS", None);
+	assert_eq!(balance_of_main(&db), Balance::default());
+
+	observe_asset(&db, change, coin(3, 0, None));
+	let spendable = Balance { spendable: 8, ..Balance::default() };
+	assert_eq!(balance_of_main(&db), spendable, "a reorganisation brings the coin back");
 }
 
 #[test]
-fn the_main_purse_takes_tokens_before_product_purses() {
+fn an_entry_unloaded_elsewhere_counts_nowhere() {
 	let db = wallet();
-	let product = block_on(db.write(|tx| create_purse(tx, "p".into(), Vec::new(), 0))).unwrap();
-	holding(&db, product, AssetKind::Entry, 6, entry(0));
-	holding(&db, PurseId::MAIN, AssetKind::Entry, 1, entry(3));
-	assert_eq!(balance_with_allowance(&db, PurseId::MAIN, 1).spendable, 2);
-	assert_eq!(balance_with_allowance(&db, product, 1), Balance { spendable: 0, held_back: 0, arriving: 64 });
+	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Entry, 4, entry(0));
+	assert_eq!(balance_of_main(&db).spendable, 16);
+	observe_asset(&db, unloaded, unloaded_entry(0));
+	assert_eq!(balance_of_main(&db), Balance::default());
+}
+
+/// A crash of the old app could leave a coin in its tables that no transaction
+/// creates and that never reached the chain. The import copies the row as it
+/// is.
+#[test]
+fn an_imported_coin_that_is_not_on_chain_counts_nowhere() {
+	let db = wallet();
+	holding(&db, PurseId::MAIN, AssetKind::Coin, 3, ReadOutcome::Coin(CoinRead::Absent));
+	holding(&db, PurseId::MAIN, AssetKind::Entry, 4, ReadOutcome::Entry(EntryRead::Absent));
+	assert_eq!(balance_of_main(&db), Balance::default());
 }
 
 /// The score both shipped wallets draw for a ring.
@@ -111,11 +133,8 @@ fn fungibility_is_the_share_of_a_ring_that_unloads_have_not_spent() {
 	assert_eq!(scores, [100, 75, 50, 0, 0, 0]);
 }
 
-fn entry_unloaded(ring: u32, unloaded: Option<u32>) -> Read {
-	match entry(ring) {
-		Read::Entry(Some(on_chain)) => Read::Entry(Some(EntryOnChain { unloaded, ..on_chain })),
-		other => other,
-	}
+fn entry_unloaded(ring: u32, unloaded: Option<u32>) -> ReadOutcome {
+	ReadOutcome::Entry(EntryRead::Included(EntryOnChain { unloaded, ..place_in_ring(ring) }))
 }
 
 /// A wallet card draws a row per counted coin and entry next to the balance,
@@ -131,8 +150,9 @@ fn holdings_carry_a_row_per_counted_holding_with_what_the_card_draws() {
 	let left = holding(&db, PurseId::MAIN, AssetKind::Entry, 5, entry_unloaded(0, Some(5)));
 	let unloaded = holding(&db, PurseId::MAIN, AssetKind::Coin, 5, coin(5, 1, None));
 	let engine = unbuilt_engine(db.clone());
-	let rows = Rows { inputs: vec![left], outputs: vec![unloaded], tokens: Vec::new() };
-	let unload = register_rows(&engine, &OpKey::own([1; 32]), Admission::Ordinary, vec![rows]).unwrap()[0];
+	let rows = RecordAssets { inputs: vec![left], outputs: vec![unloaded] };
+	let unload =
+		register_rows(&engine, &OpKey::own([1; 32]), Admission::Ordinary, vec![rows]).unwrap()[0];
 	set_status(&db, unload, "FINALIZED_SUCCESS", None);
 
 	let view = block_on(db.read(snapshot)).unwrap();
@@ -158,3 +178,5 @@ fn holdings_carry_a_row_per_counted_holding_with_what_the_card_draws() {
 		}
 	);
 }
+
+mod use_cases;

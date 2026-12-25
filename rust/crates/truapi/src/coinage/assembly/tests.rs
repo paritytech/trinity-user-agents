@@ -135,7 +135,7 @@ fn an_unload_without_its_ring_or_person_is_not_built() {
 		call: Call::UnloadToCoins,
 		inputs: vec![(entry(0), exponent(4))],
 		outputs: vec![(coin(0), exponent(4))],
-		token: Some(TokenId { period: 1, slot: 0 }),
+		token: Some(TokenId { collection: PersonhoodCollection::People, period: 1, slot: 0 }),
 	};
 	assert!(matches!(built(&tx, &Context::default(), None), Err(AssemblyError::Missing(_))));
 }
@@ -171,17 +171,17 @@ fn unload_origin(collection: PersonhoodCollection) -> UnloadOrigin {
 		call: Call::UnloadToCoins,
 		inputs: vec![(entry(0), exponent(4))],
 		outputs: vec![(coin(0), exponent(4))],
-		token: Some(TokenId { period: 9, slot: 2 }),
+		token: Some(TokenId { collection: PersonhoodCollection::People, period: 9, slot: 2 }),
 	};
 	let vrf = block_on(load_vrf()).unwrap();
 	let (_, member) = entry_key(&ENTROPY, PurseId::MAIN, INSTALLATION, 0, &vrf).unwrap();
-	let context = Context { ring: Some(Ring { index: 5, revision: 6, members: vec![member] }), nonce: None };
+	let context = Context { ring: Some(Ring { index: 5, revision: 6, members: vec![RingVrfPublicKey(member)] }), nonce: None };
 	let extrinsic = built_for(&tx, &context, None, Some(&person_in(collection))).unwrap().unwrap();
 	let (_, _, _, origin) = decoded(&extrinsic);
 	type Encoded = (u8, u8, (Vec<u8>, u32, u32), u32, u32, Vec<Vec<u8>>);
 	let (_some, variant, (_proof, person_ring, person_ring_revision), period, slot, entry_proofs) =
 		Encoded::decode_all(&mut origin.as_slice()).unwrap();
-	let token = TokenId { period, slot };
+	let token = TokenId { collection: PersonhoodCollection::People, period, slot };
 	UnloadOrigin { variant, person_ring, person_ring_revision, token, entry_proofs: entry_proofs.len() }
 }
 
@@ -194,7 +194,7 @@ fn an_unload_names_the_persons_ring_and_collection() {
 		variant: 1,
 		person_ring: 3,
 		person_ring_revision: 4,
-		token: TokenId { period: 9, slot: 2 },
+		token: TokenId { collection: PersonhoodCollection::People, period: 9, slot: 2 },
 		entry_proofs: 1,
 	};
 	let as_lite_people = UnloadOrigin { variant: 2, ..as_people };
@@ -204,7 +204,7 @@ fn an_unload_names_the_persons_ring_and_collection() {
 
 #[test]
 fn a_free_token_context_is_the_prefix_the_period_and_the_counter() {
-	let context = free_token_context(TokenId { period: 0x0102_0304, slot: 7 });
+	let context = free_token_context(TokenId { collection: PersonhoodCollection::People, period: 0x0102_0304, slot: 7 });
 	assert_eq!(&context[..24], b"pop:polkadot.net/coinftk");
 	assert_eq!(context[24..28], [4, 3, 2, 1]);
 	assert_eq!(context[28..], [7, 0, 0, 0]);

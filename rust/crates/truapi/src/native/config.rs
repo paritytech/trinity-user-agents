@@ -6,14 +6,17 @@ use std::{
 use crate::{
 	installation::InstallationStatus,
 	platform::{
-		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
-		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
-		StackServices,
+		BuildConfig, BuildConfigError, ExecutableKind, HostChain, HostIdentity, HostInfo,
+		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
+		StackRefresh, StackServices,
 	},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
-use truapi::{Bytes32, latest::HostPlatform};
+use truapi::{
+	Bytes32,
+	latest::{ChainIdentifier, HostPlatform},
+};
 
 /// Process-owned native host configuration shared by every product execution.
 #[derive(Clone, uniffi::Record)]
@@ -44,10 +47,6 @@ pub struct HostRuntimeConfig {
 	/// with
 	/// [`NativeTrUApiHostRuntime::notify_installation_status_changed`](super::NativeTrUApiHostRuntime::notify_installation_status_changed).
 	pub installation_status: InstallationStatus,
-	/// Whether the host draws materials. Off by default, which draws every
-	/// `Materials` node plain and answers no to products that ask.
-	#[uniffi(default)]
-	pub materials_enabled: bool,
 	/// Optional local signing-host secret material (raw BIP-39 entropy).
 	#[uniffi(default)]
 	pub local_session_secret: Option<Vec<u8>>,
@@ -60,19 +59,20 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
-	/// The services the host's own features run with, from
-	/// [`BundledStack::launch_services`]. If the copy the runtime starts from
-	/// gives others, the first status sets
-	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required).
-	/// `None` for a host that reads none.
+	/// The chains, services and contracts the host's own features run with,
+	/// from [`BundledStack::launch_services`]. Once the core holds a copy they
+	/// no longer fit,
+	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
+	/// is set. `None` for a host that reads none.
 	#[uniffi(default)]
 	pub launch_services: Option<StackServices>,
 }
 
 /// The stack a host build ships: the bytes of its build config and of the
 /// descriptor copy the config names, as the build ships them. The core reads
-/// the stack's link and the build's policy on reserved values from the config,
-/// as [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
+/// the stack's link, the build's policy on reserved values and the ids its
+/// apps keep the stack's chains under from the config, as
+/// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
 	/// The build config's bytes, a `*.build.json` file.
@@ -84,7 +84,8 @@ pub struct BundledStack {
 
 #[uniffi::export]
 impl BundledStack {
-	/// The [`StackServices`] the host's own features use for this launch.
+	/// The [`StackServices`] the host's own features use for this launch,
+	/// their chains included.
 	///
 	/// They come from the copy a runtime on `database_directory` would start
 	/// from, or from the bundled copy when the database does not open or the
@@ -112,11 +113,25 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
+			config.app_ids().clone(),
 			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
 			&RealTimer,
 			&SystemClock,
 		))?;
 		Ok(services)
+	}
+
+	/// The id the build's apps keep the stack's chain in `role` under, such
+	/// as `release-people` for `People`, as [`HostChain::chain_id`] gives it.
+	/// It holds for every copy of the stack, so a host can read it before it
+	/// reads the launch services.
+	///
+	/// Fails with `Invalid` when the config is refused.
+	pub fn chain_id(&self, role: ChainIdentifier) -> Result<String, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let stack_id = config.pointer().stack_id();
+		let role: &str = role.into();
+		Ok(HostChain::chain_id_of(&stack_id, role, config.app_ids().chains()))
 	}
 }
 
@@ -132,6 +147,7 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
+			config.app_ids().clone(),
 			Box::new(core_db),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
@@ -166,8 +182,6 @@ pub struct NativeResolvedHostRuntimeConfig {
 	/// The stack the host build ships. The runtime resolves it when it is
 	/// built, and refreshes it while it runs.
 	pub stack: BundledStack,
-	/// Whether the host draws materials.
-	pub materials_enabled: bool,
 	/// Entropy to activate a local signing session with at construction.
 	pub local_session_secret: Option<Vec<u8>>,
 	/// Lite username attached to that local session.
@@ -270,7 +284,6 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 		Ok(Self {
 			host,
 			stack: config.stack,
-			materials_enabled: config.materials_enabled,
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,

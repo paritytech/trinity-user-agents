@@ -4,13 +4,13 @@ use futures::executor::block_on;
 
 use super::*;
 use crate::{
-	chain::{EncodedExtrinsic, HashAndNumber, MortalExtrinsic, Mortality, extrinsic_service_serving},
+	chain::extrinsic_service_serving,
 	coinage::{
-		CoinSecret, PrivacyPolicy, PurseId,
+		PrivacyPolicy, PurseId,
 		ledger::AssetKind,
-		registration::{Admission, Rows},
+		registration::{Admission, RecordAssets},
 		testing::{
-			ENTROPY, FakeChain, FixedSeed, NOW, NoPerson, NoRegistryWriter, PEOPLE_METADATA_BYTES, TestWallet, chain_params, coin_read,
+			ENTROPY, FakeChain, FixedSeed, NOW, NoPerson, PEOPLE_METADATA_BYTES, TestWallet, chain_params, coin_read,
 			register_rows, unbuilt_engine,
 		},
 	},
@@ -24,11 +24,10 @@ fn deps(wallet: &TestWallet, chain: Arc<FakeChain>, running: Running) -> Coinage
 		clock: Arc::new(|| NOW),
 		people: chain,
 		people_genesis: H256([0xab; 32]),
-		asset_hub_genesis: H256([0xcd; 32]),
 		extrinsics: Arc::new(extrinsic_service_serving(PEOPLE_METADATA_BYTES, 0)),
 		personhood: Arc::new(NoPerson),
 		running,
-		registry: Some(Arc::new(NoRegistryWriter)),
+		contract: Some([0x58; 20]),
 	}
 }
 
@@ -63,7 +62,7 @@ fn transfer(wallet: &TestWallet) -> DurableTxId {
 	assert_eq!(output_asset, Asset::Coin { purse: PurseId::MAIN, installation: crate::installation::InstallationId([9; 32]), index: output });
 	let engine = unbuilt_engine(wallet.db.clone());
 	let operation = OpKey { scope: b"p".to_vec(), id: [1; 32] };
-	let rows = Rows { inputs: vec![input], outputs: vec![output_asset], tokens: Vec::new() };
+	let rows = RecordAssets { inputs: vec![input], outputs: vec![output_asset] };
 	register_rows(&engine, &operation, Admission::Ordinary, vec![rows]).unwrap()[0]
 }
 
@@ -113,10 +112,10 @@ fn a_coin_of_another_value_at_an_output_account_proves_nothing() {
 
 #[test]
 fn a_token_paid_unload_is_not_retried_after_its_dispatch_failed() {
-	let unload = RecordParams { call: Call::UnloadToCoins, retry: Retry::Until(u64::MAX) };
+	let unload = RecordParams::unbuilt(Call::UnloadToCoins, Retry::Until(u64::MAX));
 	assert!(!retries(unload, VerdictFailureKind::DispatchFailed, NOW));
 	assert!(retries(unload, VerdictFailureKind::Expired, NOW));
-	let transfer = RecordParams { call: Call::Transfer, retry: Retry::ExpiryOnly };
+	let transfer = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly);
 	assert!(retries(transfer, VerdictFailureKind::Expired, NOW));
 	assert!(!retries(transfer, VerdictFailureKind::Rejected, NOW));
 	assert!(!retries(RecordParams { retry: Retry::Never, ..transfer }, VerdictFailureKind::Expired, NOW));
@@ -127,7 +126,7 @@ fn a_token_paid_unload_is_not_retried_after_its_dispatch_failed() {
 /// says nothing about the inputs, so it is built again while they last.
 #[test]
 fn past_its_deadline_a_record_is_built_again_only_after_an_expiry() {
-	let transfer = RecordParams { call: Call::Transfer, retry: Retry::Until(NOW) };
+	let transfer = RecordParams::unbuilt(Call::Transfer, Retry::Until(NOW));
 	let retried = |failure, now| retries(transfer, failure, now);
 	assert_eq!(
 		[
@@ -155,7 +154,7 @@ fn nothing_is_built_before_running_opens() {
 	wallet.hold(PurseId::MAIN, AssetKind::Coin, 0, coin_read(0));
 	let running = Running::new();
 	let policy = CoinagePolicy(Arc::new(deps(&wallet, Arc::new(FakeChain::default()), running.clone())));
-	let params = RecordParams { call: Call::Transfer, retry: Retry::ExpiryOnly }.to_params();
+	let params = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly).to_params();
 	let waiting = DeferredDurableTx {
 		id: record,
 		domain: coinage_domain(),
@@ -174,12 +173,12 @@ fn nothing_is_built_before_running_opens() {
 /// be found only through this store, so nothing is built (G3 invariant 4).
 #[test]
 fn nothing_is_built_before_the_installation_is_registered() {
-	let wallet = TestWallet::unregistered(PrivacyPolicy::fastest());
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let record = transfer(&wallet);
 	let running = Running::new();
 	running.open(RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() });
 	let policy = CoinagePolicy(Arc::new(deps(&wallet, Arc::new(FakeChain::default()), running)));
-	let params = RecordParams { call: Call::Transfer, retry: Retry::ExpiryOnly }.to_params();
+	let params = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly).to_params();
 	let waiting =
 		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0, dependencies: Vec::new() };
 	let batch = [waiting];
@@ -193,62 +192,16 @@ fn nothing_is_built_before_the_installation_is_registered() {
 /// built at once, as NFT purses are, and stays unrecoverable from the seed.
 #[test]
 fn without_a_registry_nothing_waits_for_a_registration() {
-	let wallet = TestWallet::unregistered(PrivacyPolicy::fastest());
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let record = transfer(&wallet);
 	let running = Running::new();
 	running.open(RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() });
-	let policy = CoinagePolicy(Arc::new(CoinageDeps { registry: None, ..deps(&wallet, Arc::new(FakeChain::default()), running) }));
-	let params = RecordParams { call: Call::Transfer, retry: Retry::ExpiryOnly }.to_params();
+	let policy = CoinagePolicy(Arc::new(CoinageDeps { contract: None, ..deps(&wallet, Arc::new(FakeChain::default()), running) }));
+	let params = RecordParams::unbuilt(Call::Transfer, Retry::ExpiryOnly).to_params();
 	let waiting =
 		DeferredDurableTx { id: record, domain: coinage_domain(), group: None, plan: SubmissionPlan { params }, attempts: 0, dependencies: Vec::new() };
 	let batch = [waiting];
 	assert_ne!(block_on(policy.prepare(&batch)).unwrap(), ask_again(&batch));
-}
-
-/// Captures what the registry policy asks the writer to append.
-#[derive(Default)]
-struct RecordingWriter(parking_lot::Mutex<Vec<(CoinSecret, Vec<u8>)>>);
-
-#[async_trait::async_trait]
-impl RegistryWriter for RecordingWriter {
-	async fn append(&self, datastore: &CoinSecret, record: &[u8]) -> Result<MortalExtrinsic, String> {
-		self.0.lock().push((datastore.clone(), record.to_vec()));
-		let birth = HashAndNumber { hash: H256([1; 32]), number: 1 };
-		Ok(MortalExtrinsic { extrinsic: EncodedExtrinsic::new(b"append".to_vec()), mortality: Mortality::new(birth, 64).unwrap() })
-	}
-}
-
-/// The append the shipped wallets read back: the installation sealed under
-/// the seed's registry key, sent by the `//datastore` account.
-#[test]
-fn the_registration_appends_the_installation_sealed_for_the_registry() {
-	let wallet = TestWallet::unregistered(PrivacyPolicy::fastest());
-	let writer = Arc::new(RecordingWriter::default());
-	let running = Running::new();
-	let policy = RegistryPolicy(Arc::new(CoinageDeps {
-		registry: Some(writer.clone()),
-		..deps(&wallet, Arc::new(FakeChain::default()), running.clone())
-	}));
-	let installation = crate::installation::InstallationId([9; 32]);
-	let waiting = |id, params| DeferredDurableTx {
-		id: DurableTxId(id),
-		domain: registry_domain(),
-		group: None,
-		plan: SubmissionPlan { params },
-		attempts: 0,
-		dependencies: Vec::new(),
-	};
-	let append = RecordParams { call: Call::AppendRegistryRecord(installation), retry: Retry::ExpiryOnly }.to_params();
-	let batch = [waiting(1, append), waiting(2, PolicyParams(vec![0xff]))];
-	assert_eq!(block_on(policy.prepare(&batch)).unwrap(), ask_again(&batch), "nothing before the start sequence");
-
-	running.open(RunningState { params: chain_params(), check_failed: false, funding: HashMap::new() });
-	let answers = block_on(policy.prepare(&batch)).unwrap();
-	assert!(matches!(answers.get(&DurableTxId(1)), Some(Preparation::Ready { params: None, .. })));
-	assert!(matches!(answers.get(&DurableTxId(2)), Some(Preparation::GiveUp(_))));
-	let (datastore, _) = datastore_key(&ENTROPY).unwrap();
-	let sealed = RegistryKey::of(&datastore).seal(installation).to_vec();
-	assert_eq!(*writer.0.lock(), vec![(datastore, sealed)]);
 }
 
 /// The chain checks an unload's aliases only at dispatch, where a failure
@@ -259,7 +212,7 @@ fn an_unload_is_given_up_once_an_alias_is_unloaded_and_waits_while_one_is_locked
 	let entry = wallet.entry(3, 7);
 	let engine = unbuilt_engine(wallet.db.clone());
 	let key = OpKey::own([1; 32]);
-	let rows = vec![Rows { inputs: vec![entry], outputs: Vec::new(), tokens: Vec::new() }];
+	let rows = vec![RecordAssets { inputs: vec![entry], outputs: Vec::new() }];
 	let record = register_rows(&engine, &key, Admission::Ordinary, rows).unwrap()[0];
 	let chain = Arc::new(FakeChain::default());
 	let deps = deps(&wallet, chain.clone(), Running::new());
@@ -274,7 +227,7 @@ fn an_unload_is_given_up_once_an_alias_is_unloaded_and_waits_while_one_is_locked
 		now: NOW,
 	};
 	let Asset::Entry { purse, installation, index } = entry else { unreachable!("held as an entry") };
-	let alias = round.vrf.alias(&entry_seed(&ENTROPY, purse, installation, index).0, &assembly::UNLOADING_RECYCLER_CONTEXT).unwrap();
+	let alias = round.vrf.alias(entry_seed(&ENTROPY, purse, installation, index).as_bytes(), &assembly::UNLOADING_RECYCLER_CONTEXT).unwrap();
 	let check = || block_on(alias_check(&deps, &facts, (3, 7), &round));
 
 	assert!(matches!(check(), Some(AliasCheck::Clear)));
@@ -292,15 +245,15 @@ fn only_an_onboarding_entry_proves_its_alias_is_not_unloaded() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let entry = wallet.entry(3, 7);
 	let engine = unbuilt_engine(wallet.db.clone());
-	let rows = vec![Rows { inputs: vec![entry], outputs: Vec::new(), tokens: Vec::new() }];
+	let rows = vec![RecordAssets { inputs: vec![entry], outputs: Vec::new() }];
 	let record = register_rows(&engine, &OpKey::own([1; 32]), Admission::Ordinary, rows).unwrap()[0];
 	let vrf = block_on(load_vrf()).unwrap();
 	let Asset::Entry { purse, installation, index } = entry else { unreachable!("held as an entry") };
-	let member = vrf.member(&entry_seed(&ENTROPY, purse, installation, index).0).unwrap();
+	let member = vrf.member(entry_seed(&ENTROPY, purse, installation, index).as_bytes()).unwrap();
 	let judged_at = |position| {
 		let chain = Arc::new(FakeChain::default());
-		chain.unplaced.lock().insert(member, (3, position));
+		chain.members.lock().insert(member, (3, position));
 		judged(&wallet, chain, record)
 	};
-	assert_eq!([judged_at(RingPosition::Onboarding), judged_at(RingPosition::Suspended)], [(false, true), (false, false)]);
+	assert_eq!([judged_at(MemberInclusion::Onboarding), judged_at(MemberInclusion::Suspended)], [(false, true), (false, false)]);
 }

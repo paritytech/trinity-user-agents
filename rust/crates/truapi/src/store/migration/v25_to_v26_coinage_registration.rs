@@ -4,11 +4,11 @@
 use rusqlite_migration::M;
 
 /// Creates the registration rows: each record's operation and domain, its
-/// inputs, its outputs, the unload tokens it presents, and the records it
-/// depends on. Rows are never deleted.
+/// inputs, and its outputs. Rows are never deleted.
 pub fn create_coinage_registration() -> M<'static> {
 	M::up(
-		"CREATE TABLE coinage_record (
+		r#"
+		CREATE TABLE coinage_record (
 			record INTEGER PRIMARY KEY,
 			domain TEXT NOT NULL,
 			operation BLOB NOT NULL
@@ -23,15 +23,6 @@ pub fn create_coinage_registration() -> M<'static> {
 			record INTEGER NOT NULL
 		) STRICT;
 		CREATE INDEX coinage_output_record ON coinage_output(record);
-		CREATE TABLE coinage_token (
-			token BLOB NOT NULL,
-			record INTEGER NOT NULL,
-			PRIMARY KEY (token, record)
-		) STRICT;
-		CREATE TABLE coinage_dependency (
-			record INTEGER NOT NULL,
-			depends_on INTEGER NOT NULL,
-			PRIMARY KEY (record, depends_on)
-		) STRICT;",
+		"#,
 	)
 }

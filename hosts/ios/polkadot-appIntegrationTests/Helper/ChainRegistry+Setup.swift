@@ -8,7 +8,7 @@ extension ChainRegistryFacade {
         with storageFacade: StorageFacadeProtocol,
         logger: LoggerProtocol = Logger.shared
     ) -> ChainRegistryProtocol {
-        let chainRegistry = ChainRegistryFactory.createDefaultRegistry(from: storageFacade)
+        let chainRegistry = ChainRegistryFactory.createDefaultRegistry(from: storageFacade).registry
         chainRegistry.syncUp()
 
         let target = NSObject()

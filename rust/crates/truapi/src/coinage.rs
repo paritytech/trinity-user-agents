@@ -11,7 +11,6 @@ pub mod balance;
 pub mod chain;
 pub mod classification;
 pub mod denominations;
-pub mod handover;
 pub mod ledger;
 pub mod namespace;
 pub mod operation;
@@ -19,17 +18,24 @@ pub mod params;
 pub mod planning;
 pub mod plugins;
 pub mod policy;
+pub mod record_params;
 pub mod registration;
 pub mod selection;
 pub mod split;
 pub mod start;
 pub mod tokens;
 
+mod queries;
+mod unload_groups;
+
 #[cfg(test)]
 pub mod testing;
 
 pub use denominations::Exponent;
 pub use ledger::{Asset, Snapshot};
-pub use namespace::{CoinSecret, PurseId};
+pub use namespace::{CoinSecret, PeerCoin, PurseId};
 pub use params::{ChainConfig, ChainParams};
-pub use policy::{HeldBackSpend, Initiator, MemberThreshold, PrivacyPolicy, ReadyRule, RecycleAge};
+pub use policy::{
+	HeldBackSpend, Initiator, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, ReadinessThresholds,
+	ReadyRule, RecycleAge,
+};

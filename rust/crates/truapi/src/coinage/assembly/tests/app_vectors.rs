@@ -138,6 +138,6 @@ fn the_token_origins_encode_as_the_wallet_does() {
 
 #[test]
 fn the_proof_contexts_are_the_wallets() {
-	let free_token = free_token_context(TokenId { period: 0x0102_0304, slot: 7 });
+	let free_token = free_token_context(TokenId { collection: PersonhoodCollection::People, period: 0x0102_0304, slot: 7 });
 	assert_eq!([hex::encode(UNLOADING_RECYCLER_CONTEXT), hex::encode(free_token)], [RECYCLER_CONTEXT, FREE_TOKEN_CONTEXT]);
 }

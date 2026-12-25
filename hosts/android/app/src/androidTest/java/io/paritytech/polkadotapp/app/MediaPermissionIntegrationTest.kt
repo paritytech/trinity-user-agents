@@ -10,7 +10,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidTest
 import io.parity.truapi.HostBridge
-import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
 import io.parity.truapi.TrUAPIHostRuntime
@@ -29,6 +28,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.CoreRemoteConfigStore
+import uniffi.truapi.HostCoreStorage
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
@@ -72,7 +73,8 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             databaseDirectory = createTempDirectory("truapi").toString(),
             installationStatus = InstallationStatus.Active,
         )
-        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
+        val remoteConfig = CoreRemoteConfigStore.open(storage = null)
+        TrUAPIHostRuntime(bridge, config, remoteConfig, NoWorkers).use { runtime ->
             runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
@@ -153,9 +155,9 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         override val storage: HostStorage = unused()
         override val coreStorage = object : HostCoreStorage {
             private val values = ConcurrentHashMap<List<Byte>, ByteArray>()
-            override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
-            override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
-            override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }
+            override fun read(key: ByteArray): ByteArray? = values[key.toList()]
+            override fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
+            override fun clear(key: ByteArray) { values.remove(key.toList()) }
         }
         override suspend fun navigateTo(url: String) = Unit
         override suspend fun featureSupported(request: HostFeatureSupportedRequest) = false

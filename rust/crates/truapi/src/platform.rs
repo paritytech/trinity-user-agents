@@ -30,7 +30,6 @@ pub use bulletin_cid::{BulletinCid, BulletinCidError};
 pub use image_reference::{ImageFormat, ImageReference};
 pub use product_brand::ProductBrand;
 
-/// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
 pub mod mock;
 
@@ -40,11 +39,11 @@ pub use crate::{
 	privileged_product::PrivilegedProduct,
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
-		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
+		AppIds, BuildConfig, BuildConfigError, CoreStorageRecords, HostChain, Pinned, ReplaceCheck,
 		ReservedValuesPolicy, Stack, StackAnswerError, StackChains, StackError, StackFetchAnswer,
 		StackFetchRequest, StackFetchResponse, StackFetcher, StackHost, StackIdentity,
 		StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices,
-		StackStatus, UnservedProduct,
+		StackStatus, StaleChainCaches, UnservedProduct, stale_chain_caches,
 	},
 };
 
@@ -123,8 +122,6 @@ pub struct SigningHostConfig {
 	/// `NetworkSuffix.NetworkSuffix`. For a stack a [`StackRefresh`] handed out
 	/// the core reports a difference in [`StackStatus::mismatches`].
 	pub stack: Stack,
-	/// Whether the host draws materials. Off by default: `new` leaves it off.
-	pub materials_enabled: bool,
 }
 
 /// Product identity attached to one product-facing TrUAPI connection.
@@ -220,11 +217,7 @@ impl SigningHostConfig {
 		platform_info: PlatformInfo,
 		stack: Stack,
 	) -> Result<Self, RuntimeConfigValidationError> {
-		Ok(Self {
-			host: HostIdentity::new(host_info, platform_info)?,
-			stack,
-			materials_enabled: false,
-		})
+		Ok(Self { host: HostIdentity::new(host_info, platform_info)?, stack })
 	}
 }
 
@@ -1900,6 +1893,9 @@ pub enum CoreStorageKey {
 	/// user too.
 	#[codec(index = 21)]
 	UnscopedProductStorageOwner,
+	/// Device overrides set by a native debug menu, keyed by Remote Config name.
+	#[codec(index = 22)]
+	RemoteConfigOverrides,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -2023,6 +2019,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 		CoreStorageKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
+		CoreStorageKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

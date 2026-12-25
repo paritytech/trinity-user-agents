@@ -17,27 +17,27 @@ use parking_lot::RwLock;
 use subxt::utils::H256;
 
 use super::{
-	Asset, ChainParams, CoinSecret, Snapshot,
+	Asset, ChainParams, Snapshot,
 	assembly::{self, Build, Context, Funding, Keys, Ring, Transaction},
-	chain::{AliasState, ChainCoin, CoinageChain, RingPosition},
-	ledger::{self, Mark, Read, Subject},
-	namespace::{RegistryKey, coin_key, datastore_key, entry_seed},
+	chain::{AliasState, ChainCoin, CoinageChain},
+	ledger::{self, CoinRead, EntryOnChain, Mark, ReadOutcome, Subject, TokenId},
+	namespace::{coin_key, entry_seed},
 	operation::{OpKey, Retry},
-	planning::Call,
-	registration::{RecordFacts, coinage_domain, registry_domain},
-	start::RecordParams,
-	tokens::period_of,
+	record_params::{Call, RecordParams, UnloadToken},
+	registration::{RecordFacts, coinage_domain},
+	tokens::token_period_number,
 };
 use crate::{
-	chain::{ExtrinsicService, Heads, MortalExtrinsic},
+	chain::{ExtrinsicService, Heads},
 	chain_runtime::RuntimeFailure,
 	durable::{
 		self, CompletionOracle, DeferredDurableTx, DurableRegistry, DurableTxEntry, DurableTxId, DurableTxStatus,
 		GiveUpReason, HeadKind, PassScope, PolicyError, PolicyParams, Preparation, SubmissionPolicy,
-		Unobservable, VerdictFailureKind, WaitCondition, Window,
+		VerdictFailureKind, WaitCondition, Window,
 	},
 	runtime::{
 		Vrf, load_vrf,
+		membership::{MemberInclusion, RingSnapshot},
 		personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver},
 	},
 	store::Db,
@@ -119,16 +119,6 @@ impl<Source: PersonhoodSource> PersonhoodSource for std::sync::Weak<Source> {
 	}
 }
 
-/// Builds the installation registry's appends (F4 invariant 4).
-#[async_trait::async_trait]
-pub trait RegistryWriter: Send + Sync {
-	/// The signed call that appends `record` to the list of the `//datastore`
-	/// account whose secret is `datastore`. Fails while it cannot be built
-	/// yet, for example before the account can pay for it; the caller asks
-	/// again later.
-	async fn append(&self, datastore: &CoinSecret, record: &[u8]) -> Result<MortalExtrinsic, String>;
-}
-
 /// What the plug-ins run on: only what exists before the layer starts.
 pub struct CoinageDeps {
 	/// The shared store.
@@ -141,27 +131,23 @@ pub struct CoinageDeps {
 	pub people: Arc<dyn CoinageChain>,
 	/// The People chain's genesis.
 	pub people_genesis: H256,
-	/// Asset Hub's genesis, which runs the installation registry.
-	pub asset_hub_genesis: H256,
 	/// Builds extrinsics.
 	pub extrinsics: Arc<ExtrinsicService>,
 	/// The person whose free tokens pay for unloads.
 	pub personhood: Arc<dyn PersonhoodSource>,
 	/// The handle G1 and G3 share with the plug-ins.
 	pub running: Running,
-	/// Builds the installation registry's appends; none when the host runs
-	/// no registry, and then nothing waits for a registration.
-	pub registry: Option<Arc<dyn RegistryWriter>>,
+	/// The address of the installation registry's contract. When the stack names
+	/// none, nothing waits for a registration.
+	pub contract: Option<[u8; 20]>,
 }
 
-/// `list` with the layer's two domains: `coinage` on the People chain and
-/// `coinage-registry` on Asset Hub.
+/// `list` with the layer's domain on the People chain.
 pub fn with_coinage(list: DurableRegistry, deps: CoinageDeps) -> DurableRegistry {
 	let shared = Arc::new(deps);
 	let oracle = Arc::new(CoinageOracle(shared.clone()));
 	let policy = Arc::new(CoinagePolicy(shared.clone()));
 	list.with_domain(coinage_domain(), shared.people_genesis, oracle, policy)
-		.with_domain(registry_domain(), shared.asset_hub_genesis, Arc::new(Unobservable), Arc::new(RegistryPolicy(shared.clone())))
 }
 
 /// The `coinage` domain's completion oracle.
@@ -169,40 +155,6 @@ struct CoinageOracle(Arc<CoinageDeps>);
 
 /// The `coinage` domain's rebuild policy.
 struct CoinagePolicy(Arc<CoinageDeps>);
-
-/// The `coinage-registry` domain's rebuild policy: it builds each append of
-/// the current installation's sealed record through the registry writer
-/// (F4 invariant 4), once the start sequence has run.
-struct RegistryPolicy(Arc<CoinageDeps>);
-
-#[async_trait::async_trait]
-impl SubmissionPolicy for RegistryPolicy {
-	fn can_retry(&self, _: &DurableTxEntry, params: &PolicyParams, failure: VerdictFailureKind) -> bool {
-		RecordParams::from_params(params).is_some_and(|params| retries(params, failure, (self.0.clock)()))
-	}
-
-	async fn prepare(&self, batch: &[DeferredDurableTx]) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let deps = &self.0;
-		let Some(registry) = &deps.registry else { return Ok(ask_again(batch)) };
-		if deps.running.state().is_none() {
-			return Ok(ask_again(batch));
-		}
-		let Some(entropy) = deps.seed.entropy() else { return Ok(ask_again(batch)) };
-		let (datastore, _) = datastore_key(&entropy).map_err(policy_error)?;
-		let key = RegistryKey::of(&datastore);
-		let mut answers = HashMap::new();
-		for waiting in batch {
-			let call = RecordParams::from_params(&waiting.plan.params).map(|params| params.call);
-			let Some(Call::AppendRegistryRecord(installation)) = call else {
-				answers.insert(waiting.id, give_up());
-				continue;
-			};
-			let extrinsic = registry.append(&datastore, &key.seal(installation)).await.map_err(policy_error)?;
-			answers.insert(waiting.id, Preparation::Ready { extrinsic, params: None });
-		}
-		Ok(answers)
-	}
-}
 
 /// The answer that leaves every record of `batch` waiting, to be asked about
 /// again.
@@ -250,7 +202,7 @@ impl SubmissionPolicy for CoinagePolicy {
 		let Some(entropy) = deps.seed.entropy() else { return Ok(ask_again(batch)) };
 		let view = deps.store.read(ledger::snapshot).await.map_err(policy_error)?;
 		let now = (deps.clock)();
-		if deps.registry.is_some() && !view.installation_registered() {
+		if deps.contract.is_some() && !view.installation_registered() {
 			return Ok(ask_again(batch));
 		}
 		let round = BuildRound {
@@ -291,12 +243,12 @@ impl CoinagePolicy {
 		let cancelled =
 			view.operation(&facts.operation).is_some_and(|operation| operation.cancel_requested || operation.released);
 		let past_deadline = matches!(params.retry, Retry::Until(deadline) if now > deadline);
-		let inputs_gone = matches!(params.call, Call::Load(_)) || facts.rows.inputs.iter().any(|input| gone(input, view));
+		let inputs_gone = matches!(params.call, Call::Load(_)) || facts.assets.inputs.iter().any(|input| gone(input, view));
 		if cancelled || (past_deadline && inputs_gone) {
 			return Some(give_up());
 		}
-		let uncommitted_export = facts.rows.outputs.iter().any(|output| view.mark(output) == Some(Mark::Uncommitted));
-		if uncommitted_export || !facts.rows.inputs.iter().all(|input| buildable(input, view, now)) {
+		let uncommitted_export = facts.assets.outputs.iter().any(|output| view.mark(output) == Some(Mark::Uncommitted));
+		if uncommitted_export || !facts.assets.inputs.iter().all(|input| buildable(input, view, now)) {
 			return None;
 		}
 		let tx = transaction(facts, params.call, view)?;
@@ -304,12 +256,13 @@ impl CoinagePolicy {
 		let prover;
 		let person = match params.call {
 			Call::UnloadToCoins | Call::UnloadToExternal(_) => {
-				let (exponent, ring, revision) = ring_of(view, facts.rows.inputs.first()?)?;
-				let members = deps.people.ring_members_at(heads.finalized.hash, exponent, ring).await.ok()?;
+				let (exponent, ring) = ring_of(view, facts.assets.inputs.first()?)?;
+				let snapshot = deps.people.ring_at(heads.finalized.hash, exponent, ring).await.ok()?;
 				match alias_check(deps, facts, (exponent, ring), round).await? {
 					AliasCheck::Clear => {},
 					AliasCheck::Consumed => return Some(give_up()),
 				}
+				let RingSnapshot { revision, members, .. } = snapshot;
 				context.ring = Some(Ring { index: ring, revision, members });
 				prover = deps.personhood.prover().await?;
 				Some(strongest_membership(&prover).await?)
@@ -332,11 +285,15 @@ impl CoinagePolicy {
 			},
 			_ => None,
 		};
-		let imported = match facts.rows.inputs.iter().find_map(|input| match input {
+		let imported = match facts.assets.inputs.iter().find_map(|input| match input {
 			Asset::PeerCoin(account) => Some(*account),
 			_ => None,
 		}) {
-			Some(account) => Some(deps.store.read(move |conn| ledger::secret(conn, &account)).await.ok()??),
+			Some(account) => {
+				let claim = facts.operation.clone();
+				let read = deps.store.read(move |conn| ledger::read_peer_secret(conn, &claim, &account));
+				Some(read.await.ok()??)
+			},
 			None => None,
 		};
 		let keys = Keys {
@@ -418,13 +375,13 @@ async fn alias_check(
 	round: &BuildRound,
 ) -> Option<AliasCheck> {
 	let aliases: Vec<[u8; 32]> = facts
-		.rows
+		.assets
 		.inputs
 		.iter()
 		.filter_map(|input| match input {
 			Asset::Entry { purse, installation, index } => {
 				let seed = entry_seed(&round.entropy, *purse, *installation, *index);
-				round.vrf.alias(&seed.0, &assembly::UNLOADING_RECYCLER_CONTEXT).ok()
+				round.vrf.alias(seed.as_bytes(), &assembly::UNLOADING_RECYCLER_CONTEXT).ok()
 			},
 			_ => None,
 		})
@@ -441,49 +398,47 @@ async fn alias_check(
 /// itself holds it: a coin present on chain and not locked, an entry whose
 /// key its ring's root includes and whose alias is not locked.
 fn buildable(input: &Asset, view: &Snapshot, now: u64) -> bool {
-	let Some(value) = view.observation(&Subject::Asset(*input)).and_then(|observation| observation.value.as_ref()) else {
-		return false;
-	};
-	match value {
-		Read::Coin { now: Some(coin), .. } => coin.locked_until.is_none_or(|until| until <= now),
-		Read::Entry(Some(entry)) => entry.locked_until.is_none_or(|until| until <= now) && entry.included > 0,
-		_ => false,
-	}
+	let is_unlocked = |locked_until: Option<u64>| locked_until.is_none_or(|until| until <= now);
+	let is_included = |entry: &EntryOnChain| entry.included > 0 && is_unlocked(entry.locked_until);
+	view.coin_on_chain(input).is_some_and(|coin| is_unlocked(coin.locked_until)) ||
+		view.entry_in_ring(input).is_some_and(is_included)
 }
 
 /// Whether F1 last saw `input` gone: a coin whose account it read empty. An
 /// input it never read is not gone.
 fn gone(input: &Asset, view: &Snapshot) -> bool {
 	let value = view.observation(&Subject::Asset(*input)).and_then(|observation| observation.value.as_ref());
-	matches!(value, Some(Read::Coin { now: None, .. }))
+	matches!(value, Some(ReadOutcome::Coin(CoinRead::Absent)))
 }
 
 /// The transaction a record builds, from C1's rows and its call.
 fn transaction(facts: &RecordFacts, call: Call, view: &Snapshot) -> Option<Transaction> {
 	let exponent = |asset: &Asset| match asset {
-		Asset::PeerCoin(_) => match view.observation(&Subject::Asset(*asset))?.value.as_ref()? {
-			Read::Coin { now: Some(coin), .. } => Some(coin.exponent),
-			_ => None,
-		},
+		Asset::PeerCoin(_) => view.coin_on_chain(asset).map(|coin| coin.exponent),
 		_ => view.asset(asset).map(|record| record.exponent),
 	};
 	let pair = |asset: &Asset| Some((*asset, exponent(asset)?));
 	Some(Transaction {
 		call,
-		inputs: facts.rows.inputs.iter().map(pair).collect::<Option<_>>()?,
-		outputs: facts.rows.outputs.iter().map(pair).collect::<Option<_>>()?,
-		token: facts.rows.tokens.first().copied(),
+		inputs: facts.assets.inputs.iter().map(pair).collect::<Option<_>>()?,
+		outputs: facts.assets.outputs.iter().map(pair).collect::<Option<_>>()?,
+		token: picked_token(facts),
 	})
 }
 
-/// An entry's exponent, as the chain stores it, and the ring and revision it
-/// was last observed in.
-fn ring_of(view: &Snapshot, entry: &Asset) -> Option<(i8, u32, u32)> {
-	let exponent = i8::try_from(view.asset(entry)?.exponent.get()).ok()?;
-	match view.observation(&Subject::Asset(*entry))?.value.as_ref()? {
-		Read::Entry(Some(place)) => Some((exponent, place.ring, place.revision)),
-		_ => None,
+/// The token that the record's last attempt presents.
+fn picked_token(facts: &RecordFacts) -> Option<TokenId> {
+	match facts.params()?.token {
+		UnloadToken::Picked(token) => Some(token),
+		UnloadToken::NotPicked | UnloadToken::Unknown => None,
 	}
+}
+
+/// An entry's exponent, as the chain stores it, and the ring it was last
+/// observed in.
+fn ring_of(view: &Snapshot, entry: &Asset) -> Option<(i8, u32)> {
+	let exponent = i8::try_from(view.asset(entry)?.exponent.get()).ok()?;
+	Some((exponent, view.entry_in_ring(entry)?.ring))
 }
 
 fn policy_error(error: impl core::fmt::Display) -> PolicyError {
@@ -543,7 +498,7 @@ impl PassScope for Proven {
 async fn minter_windows(store: &Db, records: &[&RecordFacts], view: &Snapshot) -> HashMap<DurableTxId, Window> {
 	let minters: HashSet<DurableTxId> = records
 		.iter()
-		.flat_map(|facts| &facts.rows.inputs)
+		.flat_map(|facts| &facts.assets.inputs)
 		.filter_map(|input| view.registrations().creator(input))
 		.filter(|minter| matches!(minter.state.status, DurableTxStatus::FinalizedSuccess { .. }))
 		.map(|minter| minter.record)
@@ -577,7 +532,7 @@ impl AssetKeys {
 	fn derive(records: &[&RecordFacts], view: &Snapshot, entropy: &[u8], vrf: &Vrf) -> Self {
 		let mut keys = Self::default();
 		let assets: HashSet<Asset> =
-			records.iter().flat_map(|facts| facts.rows.inputs.iter().chain(&facts.rows.outputs)).copied().collect();
+			records.iter().flat_map(|facts| facts.assets.inputs.iter().chain(&facts.assets.outputs)).copied().collect();
 		for asset in assets {
 			match asset {
 				Asset::Coin { purse, installation, index } => {
@@ -591,8 +546,8 @@ impl AssetKeys {
 				Asset::Entry { purse, installation, index } => {
 					let seed = entry_seed(entropy, purse, installation, index);
 					let derived = (
-						vrf.member(&seed.0),
-						vrf.alias(&seed.0, &assembly::UNLOADING_RECYCLER_CONTEXT),
+						vrf.member(seed.as_bytes()),
+						vrf.alias(seed.as_bytes(), &assembly::UNLOADING_RECYCLER_CONTEXT),
 						view.asset(&asset).and_then(|record| i8::try_from(record.exponent.get()).ok()),
 					);
 					if let (Ok(member), Ok(alias), Some(exponent)) = derived {
@@ -643,11 +598,11 @@ async fn unloaded_at(chain: &dyn CoinageChain, at: H256, keys: &AssetKeys) -> Ha
 		let Ok(positions) = chain.places_at(at, exponent, &members).await else { continue };
 		for ((entry, entry_keys), position) in group.into_iter().zip(positions) {
 			match position {
-				Some(RingPosition::Onboarding) => {
+				Some(MemberInclusion::Onboarding) => {
 					unloaded.insert(*entry, false);
 				},
-				Some(RingPosition::Included(place)) => rings.entry((exponent, place.ring)).or_default().push((entry, entry_keys)),
-				Some(RingPosition::Suspended) | None => {},
+				Some(MemberInclusion::Included { ring, .. }) => rings.entry((exponent, ring.ring_index)).or_default().push((entry, entry_keys)),
+				Some(MemberInclusion::Suspended) | None => {},
 			}
 		}
 	}
@@ -703,7 +658,7 @@ impl Judge<'_> {
 	}
 
 	fn completed(&self) -> bool {
-		let rows = &self.facts.rows;
+		let rows = &self.facts.assets;
 		let output_present = rows.outputs.iter().any(|output| match output {
 			Asset::Entry { .. } => self.member_present(output) == Some(true),
 			_ => matches!(self.coin(output), Some(Some(_))),
@@ -720,7 +675,7 @@ impl Judge<'_> {
 	}
 
 	fn not_completed(&self) -> bool {
-		let rows = &self.facts.rows;
+		let rows = &self.facts.assets;
 		let no_failed_dispatch = match rows.inputs.first() {
 			Some(Asset::Coin { .. } | Asset::PeerCoin(_)) => rows.inputs.iter().all(|input| {
 				matches!(self.coin(input), Some(coin) if coin.is_none_or(|coin| coin.locked_until.is_none_or(|until| until <= self.now)))
@@ -743,12 +698,9 @@ impl Judge<'_> {
 				!self.view.registrations().consumers(output).any(|consumer| !failed(consumer)) &&
 				matches!(self.coin(output), Some(None))
 		});
-		let dependency_failed = self
-			.facts
-			.depends_on
-			.iter()
-			.any(|record| self.view.registrations().record(*record).is_some_and(failed));
-		available || untouched_absent || dependency_failed
+		let mint_failed =
+			rows.inputs.iter().filter_map(|input| self.view.registrations().creator(input)).any(failed);
+		available || untouched_absent || mint_failed
 	}
 
 	/// A coin this layer minted, never disclosed, whose minter succeeded
@@ -779,7 +731,7 @@ async fn token_guards(
 	heads: &Heads,
 ) -> HashMap<DurableTxId, bool> {
 	let mut guards = HashMap::new();
-	let presenting: Vec<&&RecordFacts> = records.iter().filter(|facts| !facts.rows.tokens.is_empty()).collect();
+	let presenting: Vec<&&RecordFacts> = records.iter().filter(|facts| picked_token(facts).is_some()).collect();
 	if presenting.is_empty() {
 		return guards;
 	}
@@ -793,9 +745,9 @@ async fn token_guards(
 		let guard = async {
 			let running = running.as_ref()?;
 			let person = person.as_ref()?;
-			let token = *facts.rows.tokens.first()?;
+			let token = picked_token(facts)?;
 			let grace = running.params.config().token_grace.as_secs();
-			let accepted = token.period >= period_of(now.saturating_sub(grace), &running.params);
+			let accepted = token.period >= token_period_number(now.saturating_sub(grace), &running.params);
 			let context = assembly::free_token_context(token);
 			let alias = person.signer().alias(&context).ok()?;
 			let consumed = deps.people.tokens_consumed_at(heads.finalized.hash, &[(token.period, alias)]).await.ok()?;
