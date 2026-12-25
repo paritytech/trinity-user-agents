@@ -25,7 +25,6 @@ enum ChainMock {
             nodeSelectionStrategy: nil,
             addressPrefix: 42,
             genesisHash: genesisHash,
-            types: nil,
             options: options,
             externalApi: nil,
             additional: nil
@@ -42,7 +41,6 @@ enum ChainMock {
             nodeSwitchStrategy: .roundRobin,
             addressPrefix: 0,
             explicitGenesisHash: nil,
-            types: nil,
             options: nil,
             externalApis: nil,
             order: 0,

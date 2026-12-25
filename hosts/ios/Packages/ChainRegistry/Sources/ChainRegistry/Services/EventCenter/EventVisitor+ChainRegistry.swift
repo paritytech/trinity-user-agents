@@ -6,8 +6,6 @@ public protocol ChainRegistryEventVisiting: EventVisitorProtocol {
     func processChainSyncDidComplete(event: ChainSyncDidComplete)
     func processChainSyncDidFail(event: ChainSyncDidFail)
 
-    func processRuntimeCommonTypesSyncCompleted(event: RuntimeCommonTypesSyncCompleted)
-    func processRuntimeChainTypesSyncCompleted(event: RuntimeChainTypesSyncCompleted)
     func processRuntimeChainMetadataSyncCompleted(event: RuntimeMetadataSyncCompleted)
 
     func processRuntimeCoderReady(event: RuntimeCoderCreated)
@@ -19,8 +17,6 @@ public extension ChainRegistryEventVisiting {
     func processChainSyncDidComplete(event _: ChainSyncDidComplete) {}
     func processChainSyncDidFail(event _: ChainSyncDidFail) {}
 
-    func processRuntimeCommonTypesSyncCompleted(event _: RuntimeCommonTypesSyncCompleted) {}
-    func processRuntimeChainTypesSyncCompleted(event _: RuntimeChainTypesSyncCompleted) {}
     func processRuntimeChainMetadataSyncCompleted(event _: RuntimeMetadataSyncCompleted) {}
 
     func processRuntimeCoderReady(event _: RuntimeCoderCreated) {}

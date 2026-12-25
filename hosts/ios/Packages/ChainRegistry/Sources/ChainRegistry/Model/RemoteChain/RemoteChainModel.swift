@@ -11,7 +11,6 @@ public struct RemoteChainModel: Equatable, Codable {
     public let nodeSelectionStrategy: String?
     public let addressPrefix: UInt16
     public let genesisHash: String?
-    public let types: ChainModel.TypesSettings?
     public let options: [String]?
     public let externalApi: RemoteChainExternalApiSet?
     public let additional: JSON?
@@ -25,7 +24,6 @@ public struct RemoteChainModel: Equatable, Codable {
         nodeSelectionStrategy: String?,
         addressPrefix: UInt16,
         genesisHash: String?,
-        types: ChainModel.TypesSettings?,
         options: [String]?,
         externalApi: RemoteChainExternalApiSet?,
         additional: JSON?
@@ -38,7 +36,6 @@ public struct RemoteChainModel: Equatable, Codable {
         self.nodeSelectionStrategy = nodeSelectionStrategy
         self.addressPrefix = addressPrefix
         self.genesisHash = genesisHash
-        self.types = types
         self.options = options
         self.externalApi = externalApi
         self.additional = additional
@@ -56,7 +53,6 @@ public extension RemoteChainModel {
             nodeSelectionStrategy: nodeSelectionStrategy,
             addressPrefix: addressPrefix,
             genesisHash: genesisHash,
-            types: types,
             options: options,
             externalApi: externalApi,
             additional: additional

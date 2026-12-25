@@ -70,7 +70,6 @@ private extension StackServices {
             nodeSelectionStrategy: ChainModel.NodeSwitchStrategy.uniform.rawValue,
             addressPrefix: facts?.addressPrefix ?? UInt16(SNAddressType.genericSubstrate.rawValue),
             genesisHash: chain.genesisHash.toHex(),
-            types: nil,
             options: chain.syncOptions,
             externalApi: externalApi(of: chain),
             additional: chain.blockTime

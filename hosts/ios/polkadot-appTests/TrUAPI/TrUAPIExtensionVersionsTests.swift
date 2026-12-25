@@ -29,7 +29,6 @@ struct TrUAPIExtensionVersionsTests {
             nodeSelectionStrategy: nil,
             addressPrefix: 42,
             genesisHash: genesis.toHex(),
-            types: nil,
             options: nil,
             externalApi: nil,
             additional: nil

@@ -184,7 +184,6 @@ private extension StackChainsSourceTests {
             nodeSelectionStrategy: "uniform",
             addressPrefix: 42,
             genesisHash: chain.genesisHash.toHex(),
-            types: nil,
             options: options,
             externalApi: nil,
             additional: additional

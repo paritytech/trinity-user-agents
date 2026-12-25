@@ -2,32 +2,6 @@ import Foundation
 import EventCenter
 import SubstrateSdkExt
 
-public struct RuntimeCommonTypesSyncCompleted: EventProtocol {
-    public let fileHash: String
-
-    public init(fileHash: String) {
-        self.fileHash = fileHash
-    }
-
-    public func accept(visitor: EventVisitorProtocol) {
-        (visitor as? ChainRegistryEventVisiting)?.processRuntimeCommonTypesSyncCompleted(event: self)
-    }
-}
-
-public struct RuntimeChainTypesSyncCompleted: EventProtocol {
-    public let chainId: ChainModel.Id
-    public let fileHash: String
-
-    public init(chainId: ChainModel.Id, fileHash: String) {
-        self.chainId = chainId
-        self.fileHash = fileHash
-    }
-
-    public func accept(visitor: EventVisitorProtocol) {
-        (visitor as? ChainRegistryEventVisiting)?.processRuntimeChainTypesSyncCompleted(event: self)
-    }
-}
-
 public struct RuntimeMetadataSyncCompleted: EventProtocol {
     public let chainId: ChainModel.Id
     public let version: RuntimeVersion

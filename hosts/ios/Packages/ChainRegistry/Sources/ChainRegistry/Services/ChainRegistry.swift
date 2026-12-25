@@ -68,7 +68,6 @@ public final class ChainRegistry: @unchecked Sendable {
     public let connectionPool: ConnectionPoolProtocol
     public let chainSyncService: ChainSyncServiceProtocol
     public let runtimeSyncService: RuntimeSyncServiceProtocol
-    public let commonTypesSyncService: CommonTypesSyncServiceProtocol?
     public let chainProvider: StreamableProvider<ChainModel>
     public let specVersionSubscriptionFactory: SpecVersionSubscriptionFactoryProtocol
     public let logger: SDKLoggerProtocol?
@@ -85,7 +84,6 @@ public final class ChainRegistry: @unchecked Sendable {
         connectionPool: ConnectionPoolProtocol,
         chainSyncService: ChainSyncServiceProtocol,
         runtimeSyncService: RuntimeSyncServiceProtocol,
-        commonTypesSyncService: CommonTypesSyncServiceProtocol?,
         chainProvider: StreamableProvider<ChainModel>,
         specVersionSubscriptionFactory: SpecVersionSubscriptionFactoryProtocol,
         logger: SDKLoggerProtocol? = nil
@@ -94,7 +92,6 @@ public final class ChainRegistry: @unchecked Sendable {
         self.connectionPool = connectionPool
         self.chainSyncService = chainSyncService
         self.runtimeSyncService = runtimeSyncService
-        self.commonTypesSyncService = commonTypesSyncService
         self.chainProvider = chainProvider
         self.specVersionSubscriptionFactory = specVersionSubscriptionFactory
         self.logger = logger
@@ -237,7 +234,6 @@ public final class ChainRegistry: @unchecked Sendable {
 
     private func syncUpServices() {
         chainSyncService.syncUpChains()
-        commonTypesSyncService?.syncUp()
     }
 
     private func internalSwitchSync(mode: ChainSyncMode, chainId: ChainModel.Id) throws {

@@ -10,15 +10,8 @@ extension RuntimeSyncService: RuntimeSyncServiceProtocol {
             mutex.unlock()
         }
 
-        guard let syncInfo = knownChains[chain.chainId] else {
-            knownChains[chain.chainId] = SyncInfo(typesURL: chain.types?.url, connection: connection)
-            return
-        }
-
-        if syncInfo.typesURL != chain.types?.url {
-            knownChains[chain.chainId] = SyncInfo(typesURL: chain.types?.url, connection: connection)
-
-            performSync(for: chain.chainId, shouldSyncTypes: true)
+        if knownChains[chain.chainId] == nil {
+            knownChains[chain.chainId] = connection
         }
     }
 
@@ -42,7 +35,7 @@ extension RuntimeSyncService: RuntimeSyncServiceProtocol {
 
         clearOperations(for: chainId)
 
-        performSync(for: chainId, shouldSyncTypes: true, newVersion: version)
+        performSync(for: chainId, newVersion: version)
     }
 
     public func removeMetadata(for chainIds: [ChainModel.Id]) async throws {

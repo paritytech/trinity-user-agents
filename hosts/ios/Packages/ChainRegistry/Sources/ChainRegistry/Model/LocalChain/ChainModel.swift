@@ -9,23 +9,6 @@ public struct ChainModel: Equatable, Hashable {
 
     public typealias AddressPrefix = UInt16
 
-    public struct TypesSettings: Codable, Hashable {
-        public let url: URL?
-        public let overridesCommon: Bool
-
-        public init(url: URL?, overridesCommon: Bool) {
-            self.url = url
-            self.overridesCommon = overridesCommon
-        }
-    }
-
-    public enum TypesUsage {
-        case onlyCommon
-        case both
-        case onlyOwn
-        case none
-    }
-
     public enum NodeSwitchStrategy: String, Codable, Hashable {
         case uniform
         case roundRobin
@@ -42,7 +25,6 @@ public struct ChainModel: Equatable, Hashable {
     public let nodes: Set<ChainNodeModel>
     public let addressPrefix: AddressPrefix
     public let explicitGenesisHash: String?
-    public let types: TypesSettings?
     public let options: [LocalChainOptions]?
     public let externalApis: LocalChainExternalApiSet?
     public let nodeSwitchStrategy: NodeSwitchStrategy
@@ -59,7 +41,6 @@ public struct ChainModel: Equatable, Hashable {
         nodeSwitchStrategy: NodeSwitchStrategy,
         addressPrefix: UInt16,
         explicitGenesisHash: String?,
-        types: TypesSettings?,
         options: [LocalChainOptions]?,
         externalApis: LocalChainExternalApiSet?,
         order: Int64,
@@ -74,7 +55,6 @@ public struct ChainModel: Equatable, Hashable {
         self.nodeSwitchStrategy = nodeSwitchStrategy
         self.addressPrefix = addressPrefix
         self.explicitGenesisHash = explicitGenesisHash
-        self.types = types
         self.options = options
         self.externalApis = externalApis
         self.order = order
@@ -99,7 +79,6 @@ public struct ChainModel: Equatable, Hashable {
 
         addressPrefix = remoteModel.addressPrefix
         explicitGenesisHash = remoteModel.genesisHash
-        types = remoteModel.types
 
         let remoteOptions = remoteModel.options?.compactMap { LocalChainOptions(rawValue: $0) } ?? []
         options = !remoteOptions.isEmpty ? remoteOptions : nil
@@ -212,18 +191,6 @@ public struct ChainModel: Equatable, Hashable {
         assets.map { ChainAsset(chain: self, asset: $0) }
     }
 
-    public var typesUsage: TypesUsage {
-        guard let types else {
-            return .none
-        }
-
-        guard !types.overridesCommon else {
-            return .onlyOwn
-        }
-
-        return types.url != nil ? .both : .onlyCommon
-    }
-
     public var defaultTip: BigUInt? {
         if let tipString = additional?.defaultTip?.stringValue {
             BigUInt(tipString)
@@ -292,7 +259,6 @@ public extension ChainModel {
             nodeSwitchStrategy: nodeSwitchStrategy,
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
-            types: types,
             options: options,
             externalApis: externalApis,
             order: order,
@@ -314,7 +280,6 @@ public extension ChainModel {
             nodeSwitchStrategy: nodeSwitchStrategy,
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
-            types: types,
             options: options,
             externalApis: externalApis,
             order: order,
@@ -336,7 +301,6 @@ public extension ChainModel {
             nodeSwitchStrategy: nodeSwitchStrategy,
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
-            types: types,
             options: options,
             externalApis: externalApis,
             order: order,
@@ -355,7 +319,6 @@ public extension ChainModel {
             nodeSwitchStrategy: nodeSwitchStrategy,
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
-            types: types,
             options: options,
             externalApis: externalApis,
             order: order,

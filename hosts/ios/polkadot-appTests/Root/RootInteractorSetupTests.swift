@@ -429,7 +429,6 @@ private extension RootInteractorSetupTests {
             nodeSwitchStrategy: .roundRobin,
             addressPrefix: 0,
             explicitGenesisHash: nil,
-            types: nil,
             options: nil,
             externalApis: nil,
             order: 0,
