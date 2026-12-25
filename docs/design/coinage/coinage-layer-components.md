@@ -1588,6 +1588,7 @@ enum Error {                          // failing to start, or a query that canno
     InsufficientFunds { available: Amount },        // B3 invariant 4
     NoUnloadToken,                    // D1 invariant 1
     InputTaken,                       // E3: another registration took an input the request named first
+    AmountTooLarge { amount: Amount, largest: Amount },   // E3: a top-up above a million dollars
     BelowMinimumBalance,              // F3 invariant 5
     InvalidSecret(u32),               // invariant 5: the coin secret at this position is not a canonical key
     UnknownOperation(OpKey),
