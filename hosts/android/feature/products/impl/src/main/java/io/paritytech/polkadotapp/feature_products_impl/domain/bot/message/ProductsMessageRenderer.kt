@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -106,13 +107,16 @@ class ProductsMessageRenderer(
                     loadingMessages.add(messageId)
                     onDispose { loadingMessages.remove(messageId) }
                 }
+                val showsSpinner by remember(loadingMessages, messageId) {
+                    derivedStateOf { loadingMessages.showsSpinner(messageId) }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = LoadingMinHeight),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ChatLoadingSpinner(visible = loadingMessages.showsSpinner(messageId))
+                    ChatLoadingSpinner(visible = showsSpinner)
                 }
             }
             is LoadingState.Loaded -> {

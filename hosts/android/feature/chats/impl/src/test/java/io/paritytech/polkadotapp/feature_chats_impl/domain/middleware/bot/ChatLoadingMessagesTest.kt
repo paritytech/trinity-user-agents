@@ -59,6 +59,20 @@ class ChatLoadingMessagesTest {
     }
 
     @Test
+    fun `the visible messages are not read while nothing is loading`() {
+        var reads = 0
+        loadingMessages.visibleItemKeys = {
+            reads++
+            visible.value
+        }
+
+        assertFalse(loadingMessages.anyVisible)
+        assertFalse(loadingMessages.fillScreen)
+        assertEquals(emptyList<String>(), spinners())
+        assertEquals(0, reads)
+    }
+
+    @Test
     fun `an empty chat shows no spinner`() {
         visible.value = emptyList()
 

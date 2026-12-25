@@ -18,17 +18,19 @@ class ChatLoadingMessages {
     var visibleItemKeys: () -> List<Any> by mutableStateOf({ emptyList() })
 
     /** Whether a message on screen is loading; anything else in the chat then leaves the spinner to the messages. */
-    val anyVisible: Boolean by derivedStateOf { visibleItemKeys().any { it in loading } }
+    val anyVisible: Boolean by derivedStateOf { loading.isNotEmpty() && visibleItemKeys().any { it in loading } }
 
     /** Whether everything on screen is still loading; the feed then shows the spinner itself. */
     val fillScreen: Boolean by derivedStateOf {
+        // The visible items change on every scrolled frame, so they are read only while something loads.
+        if (loading.isEmpty()) return@derivedStateOf false
         val visible = visibleItemKeys()
         visible.isNotEmpty() && visible.all { it in loading }
     }
 
     // Picked among the visible ones: the list also composes messages just outside the screen.
     private val spinnerOwner: Any? by derivedStateOf {
-        if (fillScreen) null else visibleItemKeys().firstOrNull { it in loading }
+        if (loading.isEmpty() || fillScreen) null else visibleItemKeys().firstOrNull { it in loading }
     }
 
     fun add(messageId: ChatMessageId) {

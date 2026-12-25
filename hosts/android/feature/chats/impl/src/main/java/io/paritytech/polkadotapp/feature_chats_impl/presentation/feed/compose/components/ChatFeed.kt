@@ -28,6 +28,7 @@ import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFo
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.design.utils.collectAsEffect
+import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatLoadingMessages
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatFooterRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatHeaderRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.LocalChatLoadingMessages
@@ -311,14 +312,12 @@ internal fun ChatFeed(
             showHeaderIfNeeded(headerRenderer = headerRenderer)
         }
 
-        if (loadingMessages.fillScreen) {
-            ChatLoadingSpinner(
-                visible = true,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(bottom = footerHeight),
-            )
-        }
+        FeedLoadingSpinner(
+            loadingMessages = loadingMessages,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(bottom = footerHeight),
+        )
 
         FloatingDateLabelOverlay(
             stickyHeaderInfo = stickyHeaderInfoState,
@@ -336,6 +335,15 @@ internal fun ChatFeed(
             iconTint = dateSeparatorStyle?.textColor,
         )
     }
+}
+
+// Its own composable, so the feed does not recompose when the spinner comes and goes.
+@Composable
+private fun FeedLoadingSpinner(
+    loadingMessages: ChatLoadingMessages,
+    modifier: Modifier = Modifier,
+) {
+    if (loadingMessages.fillScreen) ChatLoadingSpinner(visible = true, modifier = modifier)
 }
 
 @Composable
