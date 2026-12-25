@@ -127,12 +127,18 @@ fn an_entry_whose_ring_cannot_be_read_stops_the_scan() {
 	assert_eq!(bench.assets(PurseId::MAIN), [earlier_entry(1)]);
 }
 
-/// The app starts often. A scan at each start would read thousands of keys.
+/// The app starts often, and products create purses in between. A scan of each new purse at
+/// the next start would read thousands of keys.
 #[test]
 fn the_default_reconstruction_scans_an_installation_once() {
 	let bench = Bench::listing(&[EARLIER]);
 	block_on(learn_installations(&bench.deps)).unwrap();
 	block_on(reconstruct_default(&bench.deps, &chain_params(), NOW)).unwrap();
+	let store = &bench.wallet.db;
+	for name in ["first", "second", "third"] {
+		let created = store.write(|tx| create_purse(tx, name.to_owned(), Vec::new(), 0));
+		block_on(created).unwrap();
+	}
 	bench.chain.failing.store(true, Ordering::SeqCst);
 
 	block_on(reconstruct_default(&bench.deps, &chain_params(), NOW)).unwrap();
@@ -201,7 +207,10 @@ fn a_node_that_is_behind_is_not_scanned() {
 
 	let refused = bench.reconstruct(&ReconstructionScope::FIRST_SCAN);
 
-	std::assert_matches!(refused, Err(ReconstructError::NodeBehind));
+	std::assert_matches!(
+		refused,
+		Err(ReconstructError::NodeBehind { finalized: 29, highest_seen: 30 })
+	);
 	*bench.chain.finalized.lock() = Some(30);
 	bench.reconstruct(&ReconstructionScope::FIRST_SCAN).unwrap();
 }

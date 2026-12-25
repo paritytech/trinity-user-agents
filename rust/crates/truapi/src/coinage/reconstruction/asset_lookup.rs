@@ -3,6 +3,7 @@
 use std::{collections::HashMap, iter, sync::Arc};
 
 use anyhow::Context;
+use futures::future;
 use subxt::utils::H256;
 
 use super::{ReconstructionDeps, index_keys::IndexKeys};
@@ -117,8 +118,8 @@ impl HoldingLookup for AssetsAtBlock {
 	type Holding = FoundAssets;
 
 	async fn read_holdings(&self, keys: &[IndexKeys]) -> anyhow::Result<Vec<Option<FoundAssets>>> {
-		let coins = self.read_coins(keys).await?;
-		let entries = self.read_entries(keys).await?;
+		let reads = future::try_join(self.read_coins(keys), self.read_entries(keys));
+		let (coins, entries) = reads.await?;
 		let holdings = iter::zip(coins, entries);
 		Ok(holdings.map(|(coin, entry)| FoundAssets::at_index(coin, entry)).collect())
 	}

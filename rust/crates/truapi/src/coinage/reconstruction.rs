@@ -4,8 +4,8 @@
 //! F4 reconstructs assets, not operations (invariant 2). It adopts what the
 //! finalized chain shows under the earlier installations of the seed, never advances
 //! a counter, and lets a found entry wait out its dwell from the moment it is found
-//! (invariant 3). The core's [`PurseScanner`] walks the purses, and the registry
-//! lists the installations (invariant 4).
+//! (invariant 3). The core's purse scanner in `gap_scan` walks the purses, and the
+//! registry lists the installations (invariant 4).
 
 mod asset_lookup;
 mod index_keys;
@@ -140,8 +140,14 @@ pub enum ReconstructError {
 	Heads(StorageWatchError),
 	/// The node's finalized block is below one that observation has seen. The node
 	/// still syncs, and a key that it shows as empty can hold value.
-	#[display("the node is behind the highest finalized block seen")]
-	NodeBehind,
+	#[display("the node's finalized block {finalized} is below block {highest_seen} seen before")]
+	#[from(skip)]
+	NodeBehind {
+		/// The node's finalized block.
+		finalized: u64,
+		/// The highest finalized block that observation has seen.
+		highest_seen: u32,
+	},
 	/// A purse could not be scanned.
 	Scan(PurseScanError),
 	/// The store failed.
@@ -274,11 +280,11 @@ impl Reconstruction<'_> {
 async fn choose_block(deps: &ReconstructionDeps) -> Result<HashAndNumber, ReconstructError> {
 	let run = deps.stack_run.clone();
 	let highest_seen = deps.store.read(move |conn| highest_finalized(conn, &run)).await?;
-	let finalized = deps.chain.heads().await?.finalized;
-	if is_node_behind(finalized.number, highest_seen) {
-		return Err(ReconstructError::NodeBehind);
+	let block = deps.chain.heads().await?.finalized;
+	if is_node_behind(block.number, highest_seen) {
+		return Err(ReconstructError::NodeBehind { finalized: block.number, highest_seen });
 	}
-	Ok(finalized)
+	Ok(block)
 }
 
 async fn load_keys(deps: &ReconstructionDeps) -> Result<AssetKeys, ReconstructError> {
