@@ -74,8 +74,8 @@ impl Snapshot {
 		self.assets.get(asset)
 	}
 
-	/// The purse that holds `asset`: its own purse, or the main purse for an
-	/// asset under an earlier installation, whatever purse it was found under
+	/// The purse that holds `asset`. That is its own purse, or the main purse for
+	/// an asset under an earlier installation, whatever purse it was found under
 	/// (invariant 5). None for a peer's coin.
 	pub fn holding_purse(&self, asset: &Asset) -> Option<PurseId> {
 		let purse = asset.purse()?;

@@ -16,7 +16,7 @@ mod candidates;
 mod strategies;
 
 use self::{
-	candidates::{Candidate, candidates_value, find_candidates},
+	candidates::{Candidate, Candidates, candidates_value, find_candidates},
 	strategies::{Outcome, Pool, UnloadLimits},
 };
 use super::{
@@ -113,21 +113,31 @@ pub fn select(
 	params: &ChainParams,
 ) -> Result<Selection, SelectError> {
 	let candidates = find_candidates(view, &request, now, params);
-	let all = candidates.all();
 	let Want::Amount(amount) = request.want else {
-		return Ok(drain(request.purse, &all, params));
+		return Ok(drain(request.purse, &candidates.all(), params));
 	};
-	let available = candidates_value(&all);
-	let mut refusal = SelectError::InsufficientFunds { available };
-	if available < amount {
-		return Err(refusal);
-	}
 	let unload_limits = UnloadLimits {
 		free_tokens: count_tokens_for_new_operation(now, view, params) as usize,
 		target: request.forms.unload_target(),
 		view,
 		params,
 	};
+	select_amount(amount, &request, candidates, unload_limits)
+}
+
+/// Covers `amount` from the candidates usable now, or else from all of them.
+fn select_amount(
+	amount: u64,
+	request: &SelectRequest,
+	candidates: Candidates,
+	unload_limits: UnloadLimits<'_>,
+) -> Result<Selection, SelectError> {
+	let all = candidates.all();
+	let available = candidates_value(&all);
+	let mut refusal = SelectError::InsufficientFunds { available };
+	if available < amount {
+		return Err(refusal);
+	}
 	for candidates in [candidates.usable_now, all] {
 		match Pool::new(candidates, unload_limits).cover(amount, request.initiator) {
 			Outcome::Selected(choice) => return Ok(choice.into_selection(request.purse)),

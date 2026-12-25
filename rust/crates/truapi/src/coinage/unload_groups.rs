@@ -89,8 +89,8 @@ pub fn divide_into_unloads(
 	unloads
 }
 
-/// Names the entries whose proofs verify together: those of one denomination in
-/// one ring at one revision. The largest denomination comes first.
+/// Names the entries whose proofs verify together. They have one denomination and
+/// are in one ring at one revision. The largest denomination comes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct RingKey {
 	exponent: Reverse<Exponent>,

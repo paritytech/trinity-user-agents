@@ -93,7 +93,7 @@ fn find_coins_from_age(view: &Snapshot, purse: PurseId, recycle_at: u32) -> Vec<
 	coins.into_iter().map(|(_, record)| record).collect()
 }
 
-/// The first of `coins` that fit the budget: a coin is admitted while less than
+/// The first of `coins` that fit the budget. A coin is admitted while less than
 /// `max_share` percent of the purse is unavailable, so the last one may go past
 /// it.
 fn admit_coins(coins: &[AssetRecord], value: PurseValue, max_share: u8) -> Vec<Asset> {

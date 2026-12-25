@@ -70,7 +70,7 @@ fn a_token_the_chain_shows_consumed_is_applied() {
 }
 
 fn tokens_for_new_send(db: &Db) -> u32 {
-	free_for_new(NOW, &view(db), &chain_params())
+	count_tokens_for_new_operation(NOW, &view(db), &chain_params())
 }
 
 /// The first send was accepted because a token was free for it. Until its
