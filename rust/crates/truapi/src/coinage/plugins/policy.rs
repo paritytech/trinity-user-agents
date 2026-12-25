@@ -6,7 +6,6 @@
 
 mod build;
 mod decision;
-mod input_state;
 mod load;
 mod retries;
 mod round;

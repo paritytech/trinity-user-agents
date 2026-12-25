@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use super::{
 	build::{BuildSource, EntryRing, PlannedBuild, PlannedUnload},
-	input_state::{InputReader, InputState, judge_inputs, stored_reads},
 	retries::{Term, retry_for_attempt},
 	round::Round,
 };
@@ -13,7 +12,9 @@ use crate::{
 	coinage::{
 		Asset, Snapshot,
 		assembly::Transaction,
+		asset_reader::{AssetReader, UnloadedCounts},
 		classification::is_left_to_rescue,
+		input_state::{InputState, judge_inputs, stored_reads},
 		ledger::{EntryRead, Mark, ReadOutcome, read_peer_secret},
 		operation::OpKind,
 		plugins::CoinageWaitTag,
@@ -162,12 +163,15 @@ impl Round {
 		if !term.has_passed(self.proven_time) && !(call.is_unload() && looks_spendable) {
 			return stored;
 		}
-		let reader = InputReader {
-			deps: &self.deps,
+		let reader = AssetReader {
+			chain: &*self.deps.people,
+			members: &*self.deps.members,
+			people_genesis: self.deps.people_genesis,
 			at: self.heads.best.hash,
 			keys: &self.keys,
 			view: &self.view,
 			params: self.params(),
+			unloaded_counts: UnloadedCounts::Skip,
 		};
 		reader.read(inputs).await
 	}

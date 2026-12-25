@@ -92,11 +92,10 @@ impl Round {
 	}
 }
 
-/// Whether the best block of the node is below the highest finalized block that
-/// the layer has seen. The node still syncs then, and nothing it shows as absent
-/// is evidence.
+/// Whether the node is behind, see [`ledger::is_node_behind`]. It logs that
+/// nothing is built then.
 fn is_node_behind(heads: &Heads, highest_finalized: u32) -> bool {
-	let is_behind = heads.best.number < u64::from(highest_finalized);
+	let is_behind = ledger::is_node_behind(heads.best.number, highest_finalized);
 	if is_behind {
 		let best = heads.best.number;
 		tracing::warn!(best, highest_finalized, "the node is behind, so no coinage is built");
