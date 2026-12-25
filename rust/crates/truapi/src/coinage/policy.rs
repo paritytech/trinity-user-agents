@@ -179,7 +179,9 @@ pub enum HeldBackSpend {
 }
 
 /// Who asked for a spend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, parity_scale_codec::Encode, parity_scale_codec::Decode)]
+#[derive(
+	Clone, Copy, Debug, PartialEq, Eq, parity_scale_codec::Encode, parity_scale_codec::Decode,
+)]
 pub enum Initiator {
 	/// The user.
 	User,

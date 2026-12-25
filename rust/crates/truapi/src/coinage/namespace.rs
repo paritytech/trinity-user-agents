@@ -156,7 +156,12 @@ pub fn coin_key(
 /// The seed of the entry at `item` of `purse` under `installation`: the
 /// entropy hashed once per junction, with keyed BLAKE2b-256 whose key is the
 /// junction's chain code.
-pub fn entry_seed(entropy: &[u8], purse: PurseId, installation: InstallationId, item: u32) -> EntrySeed {
+pub fn entry_seed(
+	entropy: &[u8],
+	purse: PurseId,
+	installation: InstallationId,
+	item: u32,
+) -> EntrySeed {
 	let junctions = [
 		Junction::Number(u64::from(purse.0)),
 		Junction::Installation(installation),

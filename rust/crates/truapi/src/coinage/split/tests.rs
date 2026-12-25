@@ -7,7 +7,11 @@ fn exponent(raw: u8) -> Exponent {
 
 /// The coins of one holding, one count per exponent from 0.
 fn holding(counts: &[u32]) -> Vec<(Exponent, u32)> {
-	counts.iter().enumerate().map(|(raw, count)| (exponent(raw as u8), *count)).collect()
+	counts
+		.iter()
+		.enumerate()
+		.map(|(raw, count)| (exponent(raw as u8), *count))
+		.collect()
 }
 
 fn raw_plan(plan: &[Split]) -> Vec<(u8, Vec<u8>)> {
@@ -118,18 +122,30 @@ fn every_plan_on_small_holdings_is_sufficient_conserving_and_minimal() {
 	let params = chain_params();
 	for mask in 0u32..32 {
 		let counts: Vec<u32> = (0..5).map(|bit| (mask >> bit) & 1).collect();
-		let total: u64 = counts.iter().enumerate().map(|(raw, count)| u64::from(*count) << raw).sum();
+		let total: u64 =
+			counts.iter().enumerate().map(|(raw, count)| u64::from(*count) << raw).sum();
 		for amount in 0..=total {
-			let plan = plan_splits(amount, &holding(&counts), &params).expect("the holding covers it");
+			let plan =
+				plan_splits(amount, &holding(&counts), &params).expect("the holding covers it");
 			for split in &plan {
 				let sum: u64 = split.produce.iter().map(|e| e.value()).sum();
 				assert_eq!(sum, split.consume.value(), "conservation for {counts:?}, {amount}");
 				assert!(split.produce.windows(2).all(|pair| pair[0] <= pair[1]));
 			}
 			let consumed: Vec<u8> = plan.iter().map(|split| split.consume.get()).collect();
-			assert!(consumed.windows(2).all(|pair| pair[0] < pair[1]), "one split per run, ascending");
-			assert!(reachable(amount, &applied(&counts, &plan)), "sufficiency for {counts:?}, {amount}");
-			assert_eq!(Some(new_coins(&plan)), brute_optimum(amount, &counts), "minimality for {counts:?}, {amount}");
+			assert!(
+				consumed.windows(2).all(|pair| pair[0] < pair[1]),
+				"one split per run, ascending"
+			);
+			assert!(
+				reachable(amount, &applied(&counts, &plan)),
+				"sufficiency for {counts:?}, {amount}"
+			);
+			assert_eq!(
+				Some(new_coins(&plan)),
+				brute_optimum(amount, &counts),
+				"minimality for {counts:?}, {amount}"
+			);
 		}
 	}
 }
@@ -146,11 +162,15 @@ fn every_plan_on_generated_holdings_is_sufficient() {
 	};
 	for _ in 0..500 {
 		let counts: Vec<u32> = (0..15).map(|_| next() % 3).collect();
-		let total: u64 = counts.iter().enumerate().map(|(raw, count)| u64::from(*count) << raw).sum();
+		let total: u64 =
+			counts.iter().enumerate().map(|(raw, count)| u64::from(*count) << raw).sum();
 		let amount = u64::from(next()) % (total + 1);
 		let plan = plan_splits(amount, &holding(&counts), &params).expect("the holding covers it");
 		let produced: usize = plan.iter().map(|split| split.produce.len()).sum();
-		assert!(plan.iter().all(|split| split.produce.len() <= params.max_split_outputs() as usize));
+		assert!(
+			plan.iter()
+				.all(|split| split.produce.len() <= params.max_split_outputs() as usize)
+		);
 		assert!(plan.len() <= 7 && produced <= 15 * plan.len());
 		let coins = applied(&counts, &plan);
 		let greedy_reaches = {

@@ -14,9 +14,8 @@ pub const PEOPLE_METADATA_BYTES: &[u8] =
 
 /// [`PEOPLE_METADATA_BYTES`], decoded.
 pub fn people_metadata() -> Metadata {
-	let prefixed =
-		frame_metadata::RuntimeMetadataPrefixed::decode(&mut &PEOPLE_METADATA_BYTES[..])
-			.expect("the People fixture decodes");
+	let prefixed = frame_metadata::RuntimeMetadataPrefixed::decode(&mut &PEOPLE_METADATA_BYTES[..])
+		.expect("the People fixture decodes");
 	Metadata::try_from(prefixed).expect("the People fixture is subxt metadata")
 }
 
