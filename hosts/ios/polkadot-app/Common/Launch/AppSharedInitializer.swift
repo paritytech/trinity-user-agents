@@ -1,5 +1,4 @@
 import Foundation
-import ChainRegistry
 
 /// Main actor: migrations must finish before any caller opens a store, and the config fetch is not thread-safe.
 @MainActor
@@ -11,9 +10,8 @@ protocol AppSharedInitializing: AnyObject {
 
 struct AppSharedInitializerDependencies {
     let migrator: Migrating
-    let chainRegistryClosure: ChainRegistryLazyClosure
+    let startChainSync: () -> Void
     let remoteConfigManager: RemoteConfigManaging
-    let chainRegistryConfigurator: ChainRegistryConfiguring
 }
 
 @MainActor
@@ -34,7 +32,7 @@ extension AppSharedInitializer: AppSharedInitializing {
         didStart = true
 
         runMigrations()
-        dependencies.chainRegistryConfigurator.set(chainRegistry: dependencies.chainRegistryClosure())
+        dependencies.startChainSync()
         refetchConfig()
     }
 
