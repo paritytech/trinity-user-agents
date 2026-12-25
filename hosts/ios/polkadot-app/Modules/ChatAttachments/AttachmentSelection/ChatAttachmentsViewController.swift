@@ -9,6 +9,7 @@ final class ChatAttachmentsViewController: UIViewController, ViewHolder {
     let presenter: ChatAttachmentsPresenterProtocol
 
     var keyboardHandler: KeyboardHandler?
+    var onTopBarItemChanged: (() -> Void)?
 
     init(presenter: ChatAttachmentsPresenterProtocol) {
         self.presenter = presenter
@@ -27,7 +28,6 @@ final class ChatAttachmentsViewController: UIViewController, ViewHolder {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        configureNavigationBar()
         configureLayout()
 
         rootView.startLoading()
@@ -65,20 +65,19 @@ private extension ChatAttachmentsViewController {
             self?.presenter.send(with: text)
         }
     }
+}
 
-    func configureNavigationBar() {
-        let closeItem = UIBarButtonItem(
-            image: .buttonClose.withRenderingMode(.alwaysTemplate),
-            style: .plain,
-            target: self,
-            action: #selector(actionClose)
-        )
+// MARK: - TopBarItemProviding
 
-        navigationItem.leftBarButtonItem = closeItem
-    }
-
-    @objc func actionClose() {
-        presenter.cancel()
+extension ChatAttachmentsViewController: TopBarItemProviding {
+    var topBarItem: TopBarItem {
+        let close = TopBarItem.Back(
+            style: .close,
+            accessibilityLabel: String(localized: .Common.close)
+        ) { [weak self] in
+            self?.presenter.cancel()
+        }
+        return TopBarItem(title: "", back: close)
     }
 }
 

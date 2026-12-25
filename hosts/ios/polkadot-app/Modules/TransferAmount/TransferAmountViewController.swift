@@ -86,14 +86,11 @@ final class TransferAmountViewController: UIViewController, ViewHolder {
 
     func setNavigationLocked(_ isLocked: Bool) {
         isNavigationLocked = isLocked
-        navigationItem.leftBarButtonItem?.isHidden = isLocked
-        navigationItem.hidesBackButton = isLocked
         navigationController?.setSystemBackSwipesEnabled(!isLocked)
         onTopBarItemChanged?()
     }
 
     func setupLocalization() {
-        title = String(localized: .transferMainTitle)
         rootView.balanceView.titleLabel.text = String(localized: .transferBalanceViewTitle)
     }
 
@@ -263,15 +260,6 @@ extension TransferAmountViewController: TransferAmountViewProtocol {
             rootView.bind(strategyDebugInfo: strategyDebugInfo)
         }
     #endif
-}
-
-// MARK: - NavigationBarHiding
-
-extension TransferAmountViewController: NavigationBarHiding {
-    /// The first screen of a presented stack keeps the system navigation bar.
-    var hidesNavigationBar: Bool {
-        navigationController?.viewControllers.first !== self
-    }
 }
 
 // MARK: - TopBarItemProviding

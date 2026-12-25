@@ -136,4 +136,3 @@ extension ClaimUsernameViewController: ClaimUsernameViewProtocol {
 }
 
 final class ClaimLiteUsernameViewController: ClaimUsernameViewController {}
-extension ClaimLiteUsernameViewController: HiddableBarWhenPushed {}
