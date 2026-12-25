@@ -68,14 +68,13 @@ private extension MainTabBarViewController {
                 return TopBarItem(title: "")
             }
             // The root of a stack goes by the Tab's name, even when it is a product, as in Browse.
-            if let provider = screen as? TopBarItemProviding,
-               screen?.navigationController?.viewControllers.first !== screen {
-                return provider.topBarItem
+            guard let screen, screen.navigationController?.viewControllers.first !== screen else {
+                return TopBarItem(title: Self.topBarTitle(for: tabs[index]))
             }
             if let pocketItem = screen as? PocketItemScreen {
                 return makeTopBarItem(for: pocketItem)
             }
-            return TopBarItem(title: Self.topBarTitle(for: tabs[index]))
+            return screen.resolvedTopBarItem
         }
     }
 

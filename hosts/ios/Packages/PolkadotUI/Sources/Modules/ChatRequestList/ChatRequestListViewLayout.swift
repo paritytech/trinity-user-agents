@@ -34,7 +34,6 @@ public struct ChatRequestListViewLayout: View {
                 }
             }
             .contentMargins(.horizontal, 16)
-            .contentMargins(.top, 8)
         }
     }
 }
