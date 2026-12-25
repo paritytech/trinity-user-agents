@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import uniffi.truapi.CoreRemoteConfig
 import javax.inject.Inject
 
 interface CoinagePrivacyConfigProvider {
@@ -29,7 +30,7 @@ class RemoteConfigCoinagePrivacyConfigProvider @Inject constructor(
 ) : CoinagePrivacyConfigProvider {
     override suspend fun privacyConfigOrDefault(): CoinagePrivacyConfig = withContext(dispatchers.io) {
         // An unset key reads back as an empty string, which Gson parses to null.
-        remoteConfigService.getJsonObject<CoinagePrivacyConfigRemote?>(CONFIG_KEY)
+        remoteConfigService.getJsonObject<CoinagePrivacyConfigRemote?>(CoreRemoteConfig.COINAGE_PRIVACY_CONFIG)
             .logFailure(READ_FAILURE)
             .getOrNull()
             .toDomain()
@@ -41,14 +42,13 @@ class RemoteConfigCoinagePrivacyConfigProvider @Inject constructor(
     }.distinctUntilChanged()
 
     private suspend fun syncedPrivacyConfigOrDefault(): CoinagePrivacyConfig = withContext(dispatchers.io) {
-        remoteConfigService.getSyncedJsonObject<CoinagePrivacyConfigRemote?>(CONFIG_KEY)
+        remoteConfigService.getSyncedJsonObject<CoinagePrivacyConfigRemote?>(CoreRemoteConfig.COINAGE_PRIVACY_CONFIG)
             .logFailure(READ_FAILURE)
             .getOrNull()
             .toDomain()
     }
 
     private companion object {
-        const val CONFIG_KEY = "coinage_privacy_config"
         const val READ_FAILURE = "Can't read the coinage privacy config, using the bundled defaults"
     }
 }
