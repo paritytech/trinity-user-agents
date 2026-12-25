@@ -8,12 +8,14 @@
 //! equal arguments give equal bytes, up to the randomness of the signatures.
 
 mod calls;
+mod derived_keys;
 mod funding;
 mod keys;
 mod origin;
 mod token_holder;
 
 pub use calls::chain_exponent;
+pub use derived_keys::{DerivedKeys, PublicKeyName};
 pub use funding::{Funding, KeypairFunding};
 pub use keys::AssetKeys;
 pub use token_holder::{TokenHolder, free_token_context, token_alias};

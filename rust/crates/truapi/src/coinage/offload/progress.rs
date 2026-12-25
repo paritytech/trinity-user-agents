@@ -4,9 +4,9 @@ use super::{Offload, Phase, plan};
 use crate::{
 	coinage::{
 		Snapshot, ledger,
-		operation::{self, OpKey, OpKind, OperationEnd, OperationRecord, Retry, StepWait},
+		operation::{OpKey, OpKind, OperationEnd, OperationRecord, Retry, StepWait},
+		planned_step::PlannedStep,
 		planning::{Destination, PlanInput},
-		registration::RecordFacts,
 		start::{Request, StartContext, StartError, start},
 	},
 	store::{Db, DbError},
@@ -14,7 +14,7 @@ use crate::{
 
 /// Plans the next phase of the offload `key` and carries it out: starts its
 /// transactions through E3, or stores its wait or its end in B4. Nothing runs after
-/// a stored end.
+/// a stored end, which is the phase returned then.
 pub async fn advance(
 	context: &StartContext<'_>,
 	store: &Db,
@@ -23,18 +23,32 @@ pub async fn advance(
 	now: u64,
 ) -> Result<Phase, DbError> {
 	let view = store.read(ledger::snapshot).await?;
+	run_next_phase(context, store, &view, key, offload, now).await
+}
+
+/// Plans the next phase of the offload `key` on `view` and carries it out, unless the
+/// offload went on since.
+pub async fn run_next_phase(
+	context: &StartContext<'_>,
+	store: &Db,
+	view: &Snapshot,
+	key: &OpKey,
+	offload: &Offload,
+	now: u64,
+) -> Result<Phase, DbError> {
 	let operation = view.operation(key);
-	if operation.is_some_and(|operation| operation.end.is_some()) {
-		return Ok(Phase::Done);
+	if let Some(end) = operation.and_then(|operation| operation.end) {
+		return Ok(end.into());
 	}
 	let stored_wait = operation.and_then(|operation| operation.step_wait);
-	let phase = plan(&view, key, offload, now, context.params);
-	let run = OffloadRun { context, store, key, stored_wait, now };
+	let phase = plan(view, key, offload, now, context.params);
+	let run = OffloadRun { context, store, step: PlannedStep::new(view, key), stored_wait, now };
 	run.carry_out(&phase, offload).await?;
 	Ok(phase)
 }
 
-/// Runs the next plan of every open offload that is ready for one (F2's step 3).
+/// Runs the next plan of every open offload (F2's step 3), also of one that waits for a
+/// known time. A ring can fill up, and a token can become free, before that time.
 /// Returns the offloads that did more than wait.
 pub async fn resume_due(
 	context: &StartContext<'_>,
@@ -43,44 +57,25 @@ pub async fn resume_due(
 ) -> Result<Vec<OpKey>, DbError> {
 	let view = store.read(ledger::snapshot).await?;
 	let mut advanced = Vec::new();
-	for operation in view.operations() {
-		if operation.kind != OpKind::Offload || !is_ready_for_plan(&view, operation, now) {
-			continue;
-		}
+	for operation in view.operations().filter(|operation| is_open_offload(operation)) {
 		let Some(offload) = operation.arguments_as::<Offload>() else { continue };
 		let phase = advance(context, store, &operation.key, &offload, now).await?;
-		if !matches!(phase, Phase::Wait(_)) {
+		if !matches!(phase, Phase::Wait(_) | Phase::AwaitResult) {
 			advanced.push(operation.key.clone());
 		}
 	}
 	Ok(advanced)
 }
 
-/// Whether the next plan of an offload may run. The value that an unload delivers
-/// counts only once its result is final, and a plan before that would pay it a
-/// second time. A recycling needs no wait here, because the plan sees whether a
-/// block shows its entries.
-fn is_ready_for_plan(view: &Snapshot, operation: &OperationRecord, now: u64) -> bool {
-	if operation.end.is_some() {
-		return false;
-	}
-	let is_waiting = matches!(operation.step_wait, Some(StepWait::Until(until)) if until > now);
-	let mut records = view.registrations().operation_records(&operation.key);
-	(!is_waiting || operation.cancel_requested) && !records.any(is_open_unload)
-}
-
-/// Whether `facts` is an unload without a final result. A record whose call cannot
-/// be read counts as one.
-fn is_open_unload(facts: &RecordFacts) -> bool {
-	let may_unload = facts.params().is_none_or(|params| params.call.is_unload());
-	may_unload && !facts.has_failed() && !facts.has_finally_succeeded()
+fn is_open_offload(operation: &OperationRecord) -> bool {
+	operation.kind == OpKind::Offload && operation.end.is_none()
 }
 
 /// One run of an offload's plan.
 struct OffloadRun<'a> {
 	context: &'a StartContext<'a>,
 	store: &'a Db,
-	key: &'a OpKey,
+	step: PlannedStep,
 	/// The wait that the last plan stored.
 	stored_wait: Option<StepWait>,
 	now: u64,
@@ -98,20 +93,20 @@ impl OffloadRun<'_> {
 				self.start_phase(PlanInput::Recycle { coins, into: offload.from }).await
 			},
 			Phase::Wait(wait) => self.store_wait(*wait).await,
-			Phase::Done => self.store_end(OperationEnd::Done).await,
-			Phase::Failed => self.store_end(OperationEnd::Failed).await,
-			Phase::Cancelled => self.store_end(OperationEnd::Cancelled).await,
+			Phase::AwaitResult => Ok(()),
+			Phase::Done => self.step.store_end(self.store, OperationEnd::Done).await,
+			Phase::Failed => self.step.store_end(self.store, OperationEnd::Failed).await,
+			Phase::Cancelled => self.step.store_end(self.store, OperationEnd::Cancelled).await,
 		}
 	}
 
-	/// Starts the transactions of a phase, which wait for one token period at most. A
-	/// refused start changes nothing: another operation took an input since the plan,
-	/// and the next run plans again.
+	/// Starts the transactions of a phase, which wait for one token period at most. When
+	/// another run of the offload or another operation was first, the start is refused and
+	/// changes nothing. The next run plans again.
 	async fn start_phase(&self, input: PlanInput) -> Result<(), DbError> {
-		let key = self.key.clone();
-		self.store.write(move |tx| operation::clear_step_wait(tx, &key)).await?;
 		let retry = Retry::Until(self.now + self.context.params.token_period().as_secs());
-		match start(self.context, self.key, retry, Request::Given(input), self.now).await {
+		let request = Request::Given(input);
+		match start(self.context, &self.step, retry, request, self.now).await {
 			Ok(_) => Ok(()),
 			Err(StartError::Db(error)) => Err(error),
 			Err(refusal) => {
@@ -121,20 +116,11 @@ impl OffloadRun<'_> {
 		}
 	}
 
-	/// Stores `wait` unless it is stored already, because a plan can run at each block.
+	/// Stores `wait` unless it is stored already, because a plan runs at each block.
 	async fn store_wait(&self, wait: StepWait) -> Result<(), DbError> {
 		if self.stored_wait == Some(wait) {
 			return Ok(());
 		}
-		let key = self.key.clone();
-		self.store.write(move |tx| operation::record_step_wait(tx, &key, wait)).await
-	}
-
-	async fn store_end(&self, end: OperationEnd) -> Result<(), DbError> {
-		if end != OperationEnd::Done {
-			tracing::warn!(?end, "an external payment ends short of its amount");
-		}
-		let key = self.key.clone();
-		self.store.write(move |tx| operation::record_end(tx, &key, end)).await
+		self.step.store_wait(self.store, wait).await
 	}
 }

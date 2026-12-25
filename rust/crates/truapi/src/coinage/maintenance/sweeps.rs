@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 
 use parity_scale_codec::Encode;
 
-use super::{recycling::find_due_recyclings, rescue::find_due_rescues};
+use super::{
+	recycling::find_due_recyclings,
+	rescue::{DueRescue, find_due_rescues},
+};
 use crate::{
 	coinage::{
 		PurseId, Snapshot, ledger,
@@ -12,6 +15,7 @@ use crate::{
 		planning::{Destination, PlanInput},
 		selection::Selection,
 		start::{NewOperation, Request, StartContext, StartError, begin_and_start},
+		tokens::count_tokens_for_new_operation,
 	},
 	store::{Db, DbError},
 };
@@ -35,26 +39,41 @@ impl<'a> Sweeps<'a> {
 		self.started
 	}
 
-	/// Starts every rescue that is due in `view`, the ring that ends first at the
-	/// beginning. Returns the purses with a rescue that could not start.
+	/// Starts the rescues that are due in `view` and have a free token, the ring that
+	/// ends first at the beginning. The others wait for the next token period.
+	///
+	/// Returns the purses with a rescue that could not start for another reason, or
+	/// whose tokens are not known yet.
 	pub async fn start_rescues(&mut self, view: &Snapshot) -> Result<BTreeSet<PurseId>, DbError> {
+		let params = self.context.params;
+		let rescues = find_due_rescues(view, self.now, params);
+		if view.unload_allowance().is_none() {
+			return Ok(rescues.into_iter().map(|rescue| rescue.purse).collect());
+		}
+		let free_tokens = count_tokens_for_new_operation(self.now, view, params) as usize;
 		let mut not_started = BTreeSet::new();
-		for rescue in find_due_rescues(view, self.now, self.context.params) {
-			let (purse, unload) = (rescue.purse, rescue.unload);
-			let rescued = NewOperation { kind: OpKind::Rescue, arguments: unload.entries.encode() };
-			let selection = Selection {
-				purse,
-				inputs: unload.entries,
-				splits: Vec::new(),
-				outputs: unload.delivered,
-			};
-			let input = PlanInput::Spend { selection, to: Destination::Purse(purse) };
-			let retry = Retry::UntilDispatched(rescue.ring_expires_at);
-			if !self.start_own_operation(rescued, retry, input).await? {
+		for rescue in rescues.into_iter().take(free_tokens) {
+			let purse = rescue.purse;
+			if !self.start_rescue(rescue).await? {
 				not_started.insert(purse);
 			}
 		}
 		Ok(not_started)
+	}
+
+	/// Starts `rescue`, and returns whether it started.
+	async fn start_rescue(&mut self, rescue: DueRescue) -> Result<bool, DbError> {
+		let DueRescue { purse, unload, ring_expires_at } = rescue;
+		let rescued = NewOperation { kind: OpKind::Rescue, arguments: unload.entries.encode() };
+		let selection = Selection {
+			purse,
+			inputs: unload.entries,
+			splits: Vec::new(),
+			outputs: unload.delivered,
+		};
+		let input = PlanInput::Spend { selection, to: Destination::Purse(purse) };
+		self.start_own_operation(rescued, Retry::UntilDispatched(ring_expires_at), input)
+			.await
 	}
 
 	/// Starts every recycling that is due in `view`, the oldest coin first.

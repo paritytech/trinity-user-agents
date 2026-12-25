@@ -14,7 +14,7 @@ use core::ops::Range;
 
 use parity_scale_codec::{Decode, Encode, Error as CodecError, Input};
 use schnorrkel::{
-	ExpansionMode, Keypair, SecretKey,
+	ExpansionMode, Keypair, PublicKey, SecretKey,
 	derive::{ChainCode, Derivation},
 };
 
@@ -206,15 +206,19 @@ pub fn coin_accounts(
 	items: Range<u32>,
 ) -> Result<Vec<[u8; 32]>, InvalidEntropy> {
 	let parent = coins_parent(entropy, purse, installation)?.public;
-	let account = |item| {
-		let (coin, _) = parent.derived_key_simple(item_code(item), []);
-		coin.to_bytes()
-	};
-	Ok(items.map(account).collect())
+	Ok(items.map(|item| coin_account(&parent, item)).collect())
 }
 
-/// The key above the coins of `purse` under `installation`.
-fn coins_parent(
+/// The account of the coin at `item` below `parent`, the public key of a
+/// [`coins_parent`].
+pub fn coin_account(parent: &PublicKey, item: u32) -> [u8; 32] {
+	let (coin, _) = parent.derived_key_simple(item_code(item), []);
+	coin.to_bytes()
+}
+
+/// The key above the coins of `purse` under `installation`. Deriving it takes much longer
+/// than deriving a coin from it.
+pub fn coins_parent(
 	entropy: &[u8],
 	purse: PurseId,
 	installation: InstallationId,

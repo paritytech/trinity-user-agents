@@ -324,3 +324,30 @@ fn a_free_token_context_is_the_prefix_the_period_and_the_counter() {
 }
 
 mod app_vectors;
+
+/// F1 reads the account that a short cut below a remembered key gives, and a coin is
+/// spent with its secret. If the two differed, the wallet would look at empty accounts.
+#[test]
+fn the_account_of_a_coin_is_the_one_that_its_secret_controls() {
+	let keys = keys();
+	for (purse, index) in [(PurseId::MAIN, 0), (PurseId::MAIN, 7), (PurseId(3), 7)] {
+		let coin = Asset::Coin { purse, installation: INSTALLATION, index };
+		let (_, account) = keys.coin(&coin).unwrap();
+		assert_eq!(keys.coin_account(&coin).unwrap(), account);
+	}
+}
+
+/// A wallet of a thousand vouchers would otherwise derive two thousand keys at each block.
+#[test]
+fn a_public_key_is_derived_once() {
+	let derived = DerivedKeys::default();
+	let name = PublicKeyName::Member(entry(1));
+	let derive_first = || Ok::<_, AssemblyError>([4; 32]);
+	assert_eq!(derived.key(name, derive_first).unwrap(), [4; 32]);
+
+	let derive_again = || -> Result<_, AssemblyError> { panic!("the key is remembered") };
+
+	assert_eq!(derived.key(name, derive_again).unwrap(), [4; 32]);
+	let other = PublicKeyName::UnloadAlias(entry(1));
+	assert_eq!(derived.key(other, || Ok::<_, AssemblyError>([5; 32])).unwrap(), [5; 32]);
+}

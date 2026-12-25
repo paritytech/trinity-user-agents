@@ -11,10 +11,10 @@ use crate::{
 
 /// How many aliases `chain` counts as unloaded in ring 3 of exponent 2, at the
 /// block `at`.
-fn count_unloaded(chain: ChainRuntime, at: H256) -> Result<Option<u32>, StorageWatchError> {
+fn count_unloaded(chain: ChainRuntime, at: H256) -> Result<Vec<Option<u32>>, StorageWatchError> {
 	let chain = Arc::new(chain);
 	let coinage = CoinageStorage::new(chain.clone(), chain, GENESIS, 0);
-	block_on(coinage.unloaded_at(at, 2, 3))
+	block_on(coinage.unloaded_at(at, &[RecyclerRing { exponent: 2, index: 3 }]))
 }
 
 /// The chain counts milliseconds, and the deadlines of the layer are in seconds. Read
@@ -32,6 +32,22 @@ fn the_time_of_a_block_is_read_in_seconds() {
 	assert_eq!(time.expect("the block has a time"), 1_700_000_000);
 }
 
+/// Without this number the wallet has no free unload token, and refuses every payment
+/// that takes a voucher. The scripted node decodes the call as a runtime does.
+#[test]
+fn the_free_tokens_of_a_period_are_read_from_the_view_function() {
+	let people = MembersChain::empty();
+	people.answer_view_functions((30u32, 5u32));
+	let at = HashAndNumber { hash: people.block_hash(BEST_BLOCK), number: BEST_BLOCK };
+	let chain = Arc::new(people.runtime());
+	let coinage = CoinageStorage::new(chain.clone(), chain, GENESIS, 0);
+
+	let limits = block_on(coinage.free_token_limits_at(at));
+
+	let expected = FreeTokenLimits { people: 30, lite_people: 5 };
+	assert_eq!(limits.expect("the view function answers"), expected);
+}
+
 /// The pallet writes the count with the first unload from a ring. Until then
 /// every member still hides the others, so the count is zero and not unknown.
 #[test]
@@ -40,7 +56,7 @@ fn a_ring_that_nothing_was_unloaded_from_counts_zero() {
 
 	let unloaded = count_unloaded(people.runtime(), people.block_hash(BEST_BLOCK));
 
-	assert_eq!(unloaded.expect("the runtime keeps the count"), Some(0));
+	assert_eq!(unloaded.expect("the runtime keeps the count"), [Some(0)]);
 }
 
 /// Without the count nobody knows how many members can still hide an entry, so it
@@ -53,5 +69,5 @@ fn a_runtime_without_the_unloaded_count_gives_none() {
 
 	let unloaded = count_unloaded(chain, at);
 
-	assert_eq!(unloaded.expect("a missing count is no failed read"), None);
+	assert_eq!(unloaded.expect("a missing count is no failed read"), [None]);
 }

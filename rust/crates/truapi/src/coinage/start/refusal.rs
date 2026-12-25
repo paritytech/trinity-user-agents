@@ -1,7 +1,10 @@
 //! Why an operation did not start.
 
 use crate::{
-	coinage::{namespace::InvalidEntropy, registration::RegisterError, selection::SelectError},
+	coinage::{
+		namespace::InvalidEntropy, operation::OperationError, registration::RegisterError,
+		selection::SelectError,
+	},
 	durable::RegistrationError,
 	store::DbError,
 };
@@ -42,6 +45,10 @@ pub enum StartError {
 	/// The key names an operation with a different kind or arguments (B4).
 	#[display("the key names an operation with different arguments")]
 	KeyReused,
+	/// The operation went on since this step was planned. Another step registered
+	/// transactions, or the operation was cancelled or ended.
+	#[display("the operation went on since this step was planned")]
+	StepOutdated,
 	/// The recovery phrase's entropy gives no key for an exported coin.
 	#[from]
 	InvalidEntropy(InvalidEntropy),
@@ -56,6 +63,17 @@ impl From<SelectError> for StartError {
 			SelectError::InsufficientFunds { available } => Self::InsufficientFunds { available },
 			SelectError::NoUnloadToken => Self::NoUnloadToken,
 		}
+	}
+}
+
+/// Why an operation that [`operation::begin`](crate::coinage::operation::begin) refused
+/// did not start.
+pub fn refuse_operation(error: OperationError) -> StartError {
+	match error {
+		OperationError::KeyReused => StartError::KeyReused,
+		OperationError::NotCancellable | OperationError::UnknownOperation => {
+			unreachable!("beginning an operation cancels and reads none: {error}")
+		},
 	}
 }
 

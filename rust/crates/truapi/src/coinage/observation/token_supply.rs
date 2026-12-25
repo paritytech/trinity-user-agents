@@ -5,12 +5,12 @@ use super::round::Round;
 use crate::{
 	chain::StorageWatchError,
 	coinage::{
-		assembly::token_alias,
+		assembly::{DerivedKeys, PublicKeyName, token_alias},
 		ledger::{ReadOutcome, Subject, TokenId, UnloadAllowance},
 		tokens::{token_period_number, tokens_of_period},
 	},
 	runtime::{
-		membership::{MemberInclusion, RingVrfPublicKey},
+		membership::{CollectionMember, MemberInclusion},
 		personhood::{PersonhoodCollection, PersonhoodProver},
 	},
 };
@@ -21,7 +21,7 @@ impl Round<'_> {
 	/// keys are unavailable.
 	///
 	/// The allowance follows the unload fee, so every block reads it.
-	pub async fn read_token_supply(&self) -> Vec<(Subject, ReadOutcome)> {
+	pub async fn read_token_supply(&self, derived: &DerivedKeys) -> Vec<(Subject, ReadOutcome)> {
 		let Some(prover) = self.deps.personhood.prover().await else { return Vec::new() };
 		let collection = match self.find_collection(&prover).await {
 			Ok(Some(collection)) => collection,
@@ -33,7 +33,7 @@ impl Round<'_> {
 		let read = read.map_or(ReadOutcome::Failed, ReadOutcome::UnloadAllowance);
 		let mut reads = vec![(Subject::UnloadAllowance, read)];
 		if let Some(allowance) = allowance {
-			reads.extend(self.read_tokens(&prover, allowance).await);
+			reads.extend(self.read_tokens(&prover, derived, allowance).await);
 		}
 		reads
 	}
@@ -44,27 +44,22 @@ impl Round<'_> {
 		&self,
 		prover: &PersonhoodProver<'_>,
 	) -> Result<Option<PersonhoodCollection>, StorageWatchError> {
-		let page_size = self.params.config().ring_page_size;
-		for collection in PersonhoodCollection::ALL {
-			let key = prover.signer(collection).ok().and_then(|signer| signer.member_key().ok());
-			let Some(key) = key else { continue };
-			let inclusion = self.read_membership(collection, key).await?;
-			if inclusion.is_some_and(|inclusion| inclusion.is_in_root(page_size)) {
-				return Ok(Some(collection));
-			}
-		}
-		Ok(None)
-	}
-
-	async fn read_membership(
-		&self,
-		collection: PersonhoodCollection,
-		key: RingVrfPublicKey,
-	) -> Result<Option<MemberInclusion>, StorageWatchError> {
+		let member = |collection: &PersonhoodCollection| {
+			let key = prover.signer(*collection).ok()?.member_key().ok()?;
+			Some((*collection, CollectionMember { collection: collection.ring_collection(), key }))
+		};
+		let (collections, members): (Vec<PersonhoodCollection>, Vec<CollectionMember>) =
+			PersonhoodCollection::ALL.iter().filter_map(member).unzip();
 		let (people, at) = (self.deps.people_genesis, self.heads.best.hash);
-		let (collection, keys) = (collection.ring_collection(), [key]);
-		let inclusions = self.deps.members.member_inclusions(people, at, collection, &keys).await?;
-		Ok(inclusions.into_iter().next().flatten())
+		let inclusions = self.deps.members.member_inclusions(people, at, &members).await?;
+		let page_size = self.params.config().ring_page_size;
+		let is_member = |inclusion: Option<MemberInclusion>| {
+			inclusion.is_some_and(|inclusion| inclusion.is_in_root(page_size))
+		};
+		let mut found = collections.into_iter().zip(inclusions);
+		Ok(found
+			.find(|(_, inclusion)| is_member(*inclusion))
+			.map(|(collection, _)| collection))
 	}
 
 	/// The allowance of `collection` at the best block. None when the read failed.
@@ -88,11 +83,13 @@ impl Round<'_> {
 	async fn read_tokens(
 		&self,
 		prover: &PersonhoodProver<'_>,
+		derived: &DerivedKeys,
 		allowance: UnloadAllowance,
 	) -> Vec<(Subject, ReadOutcome)> {
 		let period = token_period_number(self.now, self.params);
 		let identity = |token: TokenId| {
-			let alias = token_alias(prover, token).ok()?;
+			let name = PublicKeyName::TokenAlias(token);
+			let alias = derived.key(name, || token_alias(prover, token)).ok()?;
 			Some((Subject::Token(token), (token.period, alias)))
 		};
 		let (tokens, identities): (Vec<Subject>, Vec<(u32, [u8; 32])>) =

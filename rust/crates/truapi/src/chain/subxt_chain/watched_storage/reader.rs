@@ -282,17 +282,23 @@ fn separate_runtime_upgrade_and_watched(
 	UpgradeAndWatched { last_upgrade, watched }
 }
 
-/// A client at the block `at`, under the runtime that produced it.
+/// A client at the block `at`, under the runtime that produced it. The clients of the
+/// last blocks are kept.
 pub async fn client_at_block(
 	legacy: &LegacyConnection,
 	at: HashAndNumber,
 	method: &'static str,
 ) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-	legacy
+	if let Some(client) = legacy.block_clients.get(at) {
+		return Ok(client);
+	}
+	let client = legacy
 		.client
 		.at_block_hash_and_number(at.hash, at.number)
 		.await
-		.map_err(|error| failure(method, error))
+		.map_err(|error| failure(method, error))?;
+	legacy.block_clients.insert(at, client.clone());
+	Ok(client)
 }
 
 /// Metadata of the runtime that produced `at`.

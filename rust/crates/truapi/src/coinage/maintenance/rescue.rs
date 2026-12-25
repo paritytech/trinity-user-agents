@@ -68,13 +68,12 @@ fn was_rescue_tried(asset: &Asset, view: &Snapshot, now: u64, params: &ChainPara
 	})
 }
 
-/// Whether some entry has to wait for the next token period, because its rescue
-/// failed in this one.
+/// Whether some entry has to wait for the next token period, because its rescue failed
+/// in this one or no token was left for it. `view` is the state after the rescues of
+/// `now` started, and these hold their entries.
 pub fn awaits_next_rescue(view: &Snapshot, now: u64, params: &ChainParams) -> bool {
 	let mut assets = view.all_assets().map(|record| record.asset);
-	assets.any(|asset| {
-		needs_rescue(&asset, view, now, params) && was_rescue_tried(&asset, view, now, params)
-	})
+	assets.any(|asset| needs_rescue(&asset, view, now, params))
 }
 
 /// When the ring of the entries of `unload` expires.

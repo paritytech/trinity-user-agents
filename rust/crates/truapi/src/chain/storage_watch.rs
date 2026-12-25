@@ -14,7 +14,7 @@
 use core::{future::ready, time::Duration};
 use std::sync::Arc;
 
-use futures::stream::{self, BoxStream, StreamExt};
+use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use subxt::{Metadata, storage::Address, utils::H256};
 
 use super::HashAndNumber;
@@ -99,13 +99,20 @@ impl StorageWatchError {
 type DecodedEntryChangeStream<K, V> =
 	BoxStream<'static, Result<DecodedEntryChanges<K, V>, StorageWatchError>>;
 
+/// The most keys that one request of `read_entries_at` names.
+const MAX_KEYS_PER_REQUEST: usize = 500;
+
+/// How many requests of one `read_entries_at` wait for their answers at a time.
+const PARALLEL_REQUESTS: usize = 4;
+
 /// How long `watch_entry_changes` waits between attempts to start a watch.
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 impl dyn WatchedStorage {
 	/// The value of each of `keys` of the entry `address` names, at the
-	/// block `at` of `genesis`, read in one request. An absent entry without
-	/// a default is `None`.
+	/// block `at` of `genesis`. An absent entry without a default is `None`.
+	///
+	/// One request names at most 500 keys, and four requests run at a time.
 	pub async fn read_entries_at<A>(
 		&self,
 		genesis: H256,
@@ -117,21 +124,34 @@ impl dyn WatchedStorage {
 		A: Address,
 		A::KeyParts: Clone,
 	{
+		if keys.is_empty() {
+			return Ok(Vec::new());
+		}
 		let client = self.client_at_finalized_head(genesis).await?;
 		let encoded = codec::encode_storage_keys(address, keys, &client)?;
-		let snapshot = self.read_raw_keys_at(genesis, at, encoded).await?;
-		snapshot
-			.value
+		let snapshots = self.read_raw_keys_in_batches(genesis, at, &encoded).await?;
+		snapshots
 			.iter()
-			.map(|bytes| {
-				codec::decode_value_or_default(
-					address,
-					bytes.as_deref(),
-					&snapshot.metadata,
-					snapshot.at,
-				)
+			.flat_map(|snapshot| snapshot.value.iter().map(move |bytes| (snapshot, bytes)))
+			.map(|(DecodableAtBlock { at, metadata, .. }, bytes)| {
+				codec::decode_value_or_default(address, bytes.as_deref(), metadata, *at)
 			})
 			.collect()
+	}
+
+	/// The value of each of `keys` at the block `at`, divided over the requests that
+	/// [`Self::read_entries_at`] describes.
+	async fn read_raw_keys_in_batches(
+		&self,
+		genesis: H256,
+		at: H256,
+		keys: &[Vec<u8>],
+	) -> Result<Vec<StorageSnapshot>, RuntimeFailure> {
+		let reads: Vec<_> = keys
+			.chunks(MAX_KEYS_PER_REQUEST)
+			.map(|batch| self.read_raw_keys_at(genesis, at, batch.to_vec()))
+			.collect();
+		stream::iter(reads).buffered(PARALLEL_REQUESTS).try_collect().await
 	}
 
 	/// Starts one watch of `keys` of the entry `address` names on `genesis`,

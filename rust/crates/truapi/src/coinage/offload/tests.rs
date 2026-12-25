@@ -11,12 +11,12 @@ use crate::{
 			self, AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject,
 			record_observations,
 		},
-		operation::{self, OpKind, OperationEnd, Retry, StepWait},
+		operation::{self, Begun, OperationEnd, Retry, StepWait},
 		record_params::RecordParams,
 		registration::{Admission, RecordAssets},
-		start::StartContext,
+		start::{StartContext, StartError},
 		testing::{
-			ENTROPY, NOW, TestWallet, chain_params, entry_in_ring, entry_read, observe_allowance,
+			ENTROPY, NOW, TestWallet, chain_params, entry_in_ring, observe_allowance,
 			reads_at_block_one, register_rows, set_status, unbuilt_engine,
 		},
 		tokens::next_period_start,
@@ -174,6 +174,20 @@ fn a_ripening_entry_is_waited_for_until_it_is_ready() {
 	assert!(matches!(phase, Phase::Offboard(_)), "{phase:?}");
 }
 
+/// The runtime may keep no count of the unloaded members, and then no rule tells when the
+/// voucher is ready. Its value is there all the same. Counted as missing, it would end the
+/// payment or make it recycle a coin that it does not need.
+#[test]
+fn an_entry_whose_ring_has_no_known_unloaded_count_is_waited_for() {
+	let wallet = TestWallet::new(dwell_policy(HeldBackSpend::Never));
+	wallet.entry(4, 0);
+	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+
+	wallet.coin(4);
+
+	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::NextRun));
+}
+
 /// A recycling reserves no token for the unload that follows it. The payment goes on
 /// the next day, because its coins are recycled already.
 #[test]
@@ -185,6 +199,41 @@ fn an_external_payment_waits_for_the_tokens_of_the_next_day() {
 	assert_eq!(next_period, 1_036_800);
 
 	assert_eq!(phase_of(&wallet, 10), Phase::Wait(StepWait::Until(next_period)));
+}
+
+/// Begins the offload of `amount` from a wallet that has `tokens` free tokens.
+fn begin_with_tokens(wallet: &TestWallet, amount: u64, tokens: u32) -> Result<Begun, StartError> {
+	block_on(wallet.db.write(move |tx| observe_allowance(tx, tokens))).unwrap();
+	block_on(begin(&wallet.db, &key(), offload(amount), NOW, &chain_params()))
+}
+
+/// Every other payment is refused at once when tokens are missing. This one would recycle
+/// its coins first and then wait, for ever when it needs more tokens than a day has.
+#[test]
+fn a_payment_that_needs_more_unloads_than_free_tokens_is_not_recorded() {
+	let in_two_rings = TestWallet::new(PrivacyPolicy::fastest());
+	in_two_rings.entry(3, 0);
+	in_two_rings.entry(3, 1);
+	let of_two_coins = TestWallet::new(PrivacyPolicy::fastest());
+	of_two_coins.coin(3);
+	of_two_coins.coin(1);
+
+	for (wallet, amount) in [(in_two_rings, 16), (of_two_coins, 10)] {
+		let refused = begin_with_tokens(&wallet, amount, 1);
+		assert!(matches!(refused, Err(StartError::NoUnloadToken)), "{refused:?}");
+		assert!(wallet.view().operation(&key()).is_none());
+		assert_eq!(begin_with_tokens(&wallet, amount, 2).unwrap(), Begun::New);
+		assert_eq!(begin_with_tokens(&wallet, amount, 0).unwrap(), Begun::Existing);
+	}
+}
+
+#[test]
+fn a_payment_from_one_ring_needs_one_token() {
+	let wallet = TestWallet::new(PrivacyPolicy::fastest());
+	wallet.entry(3, 0);
+	wallet.entry(3, 0);
+
+	assert_eq!(begin_with_tokens(&wallet, 16, 1).unwrap(), Begun::New);
 }
 
 #[test]

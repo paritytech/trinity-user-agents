@@ -4,7 +4,7 @@ use std::{
 };
 
 use futures::{StreamExt, executor::block_on};
-use parity_scale_codec::Encode;
+use parity_scale_codec::{DecodeAll, Encode};
 use serde_json::{Value, json};
 use sp_crypto_hashing::blake2_256;
 use subxt::{
@@ -71,6 +71,8 @@ pub struct Node {
 	pub metadata: &'static [u8],
 	/// What `system_accountNextIndex` answers for every account.
 	pub account_next_index: u64,
+	/// The SCALE value that every view function returns.
+	pub view_function_value: Vec<u8>,
 }
 
 impl Node {
@@ -97,6 +99,7 @@ impl Node {
 			next_operation: 0,
 			metadata: BULLETIN_METADATA_BYTES,
 			account_next_index: 0,
+			view_function_value: Vec::new(),
 		}
 	}
 
@@ -126,7 +129,10 @@ impl Node {
 		self.headers.iter().find(|header| header_hash(header) == hash)
 	}
 
-	fn runtime_call(&self, method: &str, at: &Value) -> Vec<u8> {
+	fn runtime_call(&self, method: &str, input: &Value, at: &Value) -> Vec<u8> {
+		if method == "RuntimeViewFunction_execute_view_function" {
+			return self.execute_view_function(input);
+		}
 		if method != "TaggedTransactionQueue_validate_transaction" {
 			return runtime_call_serving_metadata(self.metadata, method).unwrap();
 		}
@@ -136,6 +142,15 @@ impl Node {
 			Validation::ValidOnlyAtBest => parse_hash(at) == Some(self.block(self.best).hash),
 		};
 		validation_output(valid)
+	}
+
+	/// `execute_view_function(query_id, arguments) -> Result<Vec<u8>, _>`. Like a runtime,
+	/// it panics on an input of another shape.
+	fn execute_view_function(&self, input: &Value) -> Vec<u8> {
+		let input = hex::decode(input.as_str().unwrap().trim_start_matches("0x")).unwrap();
+		<([u8; 32], Vec<u8>)>::decode_all(&mut input.as_slice())
+			.expect("the input is a query id and the encoded arguments");
+		Ok::<_, ()>(&self.view_function_value).encode()
 	}
 
 	/// `state_queryStorageAt`: one change set at the requested block.
@@ -220,7 +235,7 @@ impl Node {
 			"chain_getFinalizedHead" => vec![response(json!(self.block(self.finalized).hash))],
 			"system_accountNextIndex" => vec![response(json!(self.account_next_index))],
 			"state_call" => {
-				let output = self.runtime_call(params[0].as_str().unwrap(), &params[2]);
+				let output = self.runtime_call(params[0].as_str().unwrap(), &params[1], &params[2]);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
 			},
 			"state_getStorage" => {
@@ -257,7 +272,7 @@ impl Node {
 			"chainHead_v1_call" => {
 				self.next_operation += 1;
 				let operation_id = format!("call-{}", self.next_operation);
-				let output = self.runtime_call(params[2].as_str().unwrap(), &params[1]);
+				let output = self.runtime_call(params[2].as_str().unwrap(), &params[3], &params[1]);
 				vec![
 					response(json!({"result": "started", "operationId": operation_id})),
 					follow_event(json!({

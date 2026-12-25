@@ -11,7 +11,7 @@ mod refusal;
 mod spend_selection;
 
 pub use prepare::check_load_amount;
-pub use refusal::StartError;
+pub use refusal::{StartError, refuse_operation};
 
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +27,8 @@ use super::{
 	Asset, ChainParams, CoinSecret, Exponent, Initiator, PurseId, Snapshot,
 	ledger::AssetRecord,
 	namespace::{InvalidEntropy, coin_key},
-	operation::{self, Begun, OpKey, OpKind, OperationError, Retry},
+	operation::{self, Begun, OpKey, OpKind, Retry},
+	planned_step::PlannedStep,
 	planning::{Destination, PlanInput},
 	registration::coinage_domain,
 };
@@ -106,17 +107,21 @@ pub enum StartOutcome {
 	Existing,
 }
 
-/// Starts `request` as a further step of the operation `key`, which is
-/// already recorded, whose records retry by `retry`.
+/// Starts `request` as `planned`, a further step of an operation that is already
+/// recorded, and ends the stored wait of the operation. The records retry by `retry`.
+///
+/// Refuses with [`StartError::StepOutdated`] when the operation went on since the step
+/// was planned.
 pub async fn start(
 	context: &StartContext<'_>,
-	key: &OpKey,
+	planned: &PlannedStep,
 	retry: Retry,
 	request: Request,
 	now: u64,
 ) -> Result<Registered, StartError> {
-	let params = context.params.clone();
-	let step = Step { key: key.clone(), new_operation: None, retry, request, now, params };
+	let (key, params) = (planned.operation().clone(), context.params.clone());
+	let origin = StepOrigin::Planned(planned.clone());
+	let step = Step { key, origin, retry, request, now, params };
 	match register_step(context, step).await? {
 		StartOutcome::New(registered) => Ok(registered),
 		StartOutcome::Existing => unreachable!("only a start of a new operation looks for one"),
@@ -135,16 +140,23 @@ pub async fn begin_and_start(
 	now: u64,
 ) -> Result<StartOutcome, StartError> {
 	let params = context.params.clone();
-	let new_operation = Some(operation);
-	let step = Step { key: key.clone(), new_operation, retry, request, now, params };
+	let origin = StepOrigin::New(operation);
+	let step = Step { key: key.clone(), origin, retry, request, now, params };
 	register_step(context, step).await
+}
+
+/// The operation that a start belongs to.
+enum StepOrigin {
+	/// The start records it.
+	New(NewOperation),
+	/// It is recorded, and this is the next step of it.
+	Planned(PlannedStep),
 }
 
 /// What one start does, on its own so that the plan callback can own it.
 struct Step {
 	key: OpKey,
-	/// Set when the start also records the operation.
-	new_operation: Option<NewOperation>,
+	origin: StepOrigin,
 	retry: Retry,
 	request: Request,
 	now: u64,
@@ -152,10 +164,12 @@ struct Step {
 }
 
 impl Step {
-	/// The plan callback: records a new operation, then prepares the step.
+	/// The plan callback: records a new operation or goes on with a recorded one, then
+	/// prepares the step.
 	fn plan(&self, tx: &Transaction<'_>) -> Result<PreparedStart, Refusal> {
-		if let Some(operation) = &self.new_operation {
-			begin_operation(tx, &self.key, operation)?;
+		match &self.origin {
+			StepOrigin::New(operation) => begin_operation(tx, &self.key, operation)?,
+			StepOrigin::Planned(planned) => continue_operation(tx, planned)?,
 		}
 		prepare(tx, &self.key, &self.request, self.now, &self.params)
 	}
@@ -205,11 +219,17 @@ fn begin_operation(
 	match operation::begin(tx, key, operation.kind, &operation.arguments)? {
 		Ok(Begun::New) => Ok(()),
 		Ok(Begun::Existing) => Err(Refusal::Existing),
-		Err(OperationError::KeyReused) => Err(StartError::KeyReused.into()),
-		Err(error @ (OperationError::NotCancellable | OperationError::UnknownOperation)) => {
-			unreachable!("beginning an operation cancels and reads none: {error}")
-		},
+		Err(error) => Err(refuse_operation(error).into()),
 	}
+}
+
+/// Ends the wait of the operation of `planned`, or refuses when the step is not
+/// current any more.
+fn continue_operation(tx: &Transaction<'_>, planned: &PlannedStep) -> Result<(), Refusal> {
+	if !planned.is_current(tx)? {
+		return Err(StartError::StepOutdated.into());
+	}
+	Ok(operation::clear_step_wait(tx, planned.operation())?)
 }
 
 /// Whether `request` needs the user's confirmation before it starts: its

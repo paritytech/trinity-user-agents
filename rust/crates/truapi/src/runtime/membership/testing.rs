@@ -23,13 +23,13 @@ use super::{
 	RingVrfSigner,
 };
 use crate::{
-	chain::{Node, serve},
+	chain::{Node, method_count, serve},
 	chain_runtime::ChainRuntime,
 	runtime::{
 		key_hash::{blake2_128_concat, twox_64_concat},
 		vrf,
 	},
-	test_support::PEOPLE_METADATA_WITH_CLEAR,
+	test_support::{PEOPLE_METADATA_WITH_CLEAR, ScriptedProvider},
 };
 
 /// The scripted chain's genesis.
@@ -52,6 +52,7 @@ pub type RawEntry = (Vec<u8>, Vec<u8>);
 /// tests store.
 pub struct MembersChain {
 	node: Arc<Mutex<Node>>,
+	provider: Arc<ScriptedProvider>,
 	chain: ChainRuntime,
 }
 
@@ -60,8 +61,19 @@ impl MembersChain {
 	pub fn empty() -> Self {
 		let mut node = Node::new(3, BEST_BLOCK);
 		node.metadata = PEOPLE_METADATA_WITH_CLEAR;
-		let (node, _provider, chain) = serve(node);
-		Self { node, chain }
+		let (node, provider, chain) = serve(node);
+		Self { node, provider, chain }
+	}
+
+	/// How many requests of the JSON-RPC method `method` the chain was sent.
+	pub fn request_count(&self, method: &str) -> usize {
+		method_count(&self.provider, method)
+	}
+
+	/// Makes every view function return `value`.
+	pub fn answer_view_functions(&self, value: impl Encode) {
+		let mut node = self.node.lock().expect("the scripted node is not poisoned");
+		node.view_function_value = value.encode();
 	}
 
 	/// The reader over this chain.

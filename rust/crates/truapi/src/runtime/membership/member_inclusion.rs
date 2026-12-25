@@ -1,5 +1,16 @@
 //! Where a key stands in a collection of the members pallet.
 
+use super::{RingCollectionId, RingVrfPublicKey};
+
+/// A key, and the collection that it is looked up in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CollectionMember {
+	/// The collection.
+	pub collection: RingCollectionId,
+	/// The key.
+	pub key: RingVrfPublicKey,
+}
+
 /// Whether and where a key is in a ring of its collection, read at one block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberInclusion {

@@ -85,7 +85,7 @@ impl AssetsAtBlock {
 			.map(|(index, loaded)| self.judge_loaded(index.entry, loaded))
 			.collect();
 		let entries: Vec<AssetRecord> = loaded.iter().filter_map(LoadedKey::entry).collect();
-		let reads = self.reader().read_entries(&entries).await;
+		let reads = self.reader().read_entries(&entries).await?.into_iter().collect();
 		loaded.into_iter().map(|key| entry_use(key, &reads)).collect()
 	}
 
@@ -157,15 +157,15 @@ fn coin_use(coin: Asset, read: CoinRead) -> KeyUse {
 	}
 }
 
-/// The use of an entry's key. `reads` hold what the block shows for each entry, and
-/// one that is missing there could not be read.
+/// The use of an entry's key. `reads` hold what the block shows for each entry whose keys
+/// could be derived.
 fn entry_use(key: LoadedKey, reads: &HashMap<Asset, ReadOutcome>) -> anyhow::Result<KeyUse> {
 	let entry = match key {
 		LoadedKey::Never => return Ok(KeyUse::Unused),
 		LoadedKey::Unusable => return Ok(KeyUse::Unusable),
 		LoadedKey::Entry(entry) => entry,
 	};
-	let read = reads.get(&entry.asset).context("the ring of an entry could not be read")?;
+	let read = reads.get(&entry.asset).context("the keys of an entry could not be derived")?;
 	Ok(match read {
 		ReadOutcome::Entry(EntryRead::Absent | EntryRead::Unloaded(_)) => KeyUse::Unused,
 		_ => KeyUse::Held(entry, read.clone()),

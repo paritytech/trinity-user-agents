@@ -6,7 +6,8 @@ use super::*;
 use crate::{
 	chain::{ChainHeads, bundled_paseo_next_v2, live_chains},
 	runtime::membership::{
-		MemberInclusion, MembersReadError, MembersStorage, RingSnapshot, RingState,
+		CollectionMember, MemberInclusion, MembersReadError, MembersStorage, RingSnapshot,
+		RingState,
 	},
 };
 
@@ -38,9 +39,10 @@ async fn a_live_recycler_ring_lists_each_member_at_the_position_read_for_it() {
 	let members = MembersStorage::new(Arc::new(chain));
 	let ring = first_ring_with_members(&members, genesis, at).await;
 	let last_index = ring.members.len() - 1;
-	let keys = [ring.members[0], ring.members[last_index]];
+	let keys = [ring.members[0], ring.members[last_index]]
+		.map(|key| CollectionMember { collection: ring.collection, key });
 
-	let inclusions = members.member_inclusions(genesis, at, ring.collection, &keys).await;
+	let inclusions = members.member_inclusions(genesis, at, &keys).await;
 
 	let inclusions = inclusions.expect("the members' positions");
 	let [Some(first), Some(last)] = inclusions[..] else {
@@ -53,6 +55,22 @@ async fn a_live_recycler_ring_lists_each_member_at_the_position_read_for_it() {
 	assert_eq!(last_ring, first_ring);
 	assert_eq!(index_of_first, 0);
 	assert_eq!(index_of_last, last_index);
+}
+
+/// The runtime decodes the call itself, so only the live chain shows that it accepts it.
+#[tokio::test]
+#[ignore = "needs network access to the live People chain"]
+async fn the_live_chain_gives_free_unload_tokens() {
+	let stack = bundled_paseo_next_v2();
+	let people = stack.chain("People").expect("the stack has a People chain");
+	let (chain, genesis) = (Arc::new(live_chains([people])), H256(people.genesis()));
+	let coinage = CoinageStorage::new(chain.clone(), chain, genesis, INSTANCE);
+	let best = coinage.heads().await.expect("the People heads").best;
+
+	let limits = coinage.free_token_limits_at(best).await.expect("the view function answers");
+
+	assert!((1..10_000).contains(&limits.people), "a plausible number a day: {limits:?}");
+	assert!((1..10_000).contains(&limits.lite_people), "a plausible number a day: {limits:?}");
 }
 
 /// The ring of an included key, and the key's index from the start of that ring,

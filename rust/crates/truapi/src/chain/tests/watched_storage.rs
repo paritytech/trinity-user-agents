@@ -390,6 +390,24 @@ fn a_read_at_a_block_answers_every_key_at_that_block_in_one_call() {
 	assert_eq!(method_count(&provider, "state_queryStorageAt"), 1);
 }
 
+/// A reader of a wallet reads many entries at one block. The number and the runtime of a
+/// block never change, and a light client has to fetch a proof for the runtime.
+#[test]
+fn reads_at_one_block_ask_for_its_number_and_runtime_once() {
+	let node = Node::new(3, 5);
+	let at = node.block(4).hash;
+	let (_node, provider, chain) = serve(node);
+	let read = || block_on(chain.read_raw_keys_at(GENESIS, at, vec![WATCHED.to_vec()])).unwrap();
+	let block_requests =
+		|| ["chain_getHeader", "Core_version"].map(|method| method_count(&provider, method));
+
+	read();
+	let after_first = block_requests();
+	read();
+
+	assert_eq!(block_requests(), after_first);
+}
+
 #[test]
 fn a_read_at_a_block_fails_when_the_node_leaves_a_key_out() {
 	let mut node = Node::new(3, 5);
