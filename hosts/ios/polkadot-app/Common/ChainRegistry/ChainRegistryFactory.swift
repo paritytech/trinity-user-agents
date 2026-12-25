@@ -60,11 +60,7 @@ enum ChainRegistryFactory {
         let chainProvider = createChainProvider(from: repositoryFacade, chainRepository: chainRepository)
 
         let chainSyncService = ChainSyncService(
-            chainsSource: StackChainsSource(
-                launchServices: { TrUAPIBundledStack.openedServices?.services },
-                chainFacts: { try $0.chainFacts(databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory()) },
-                logger: Logger.shared
-            ),
+            chainsSource: createStackChainsSource(),
             coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
@@ -91,6 +87,26 @@ enum ChainRegistryFactory {
             logger: Logger.shared
         )
         return (registry, chainSyncService)
+    }
+
+    private static func createStackChainsSource() -> StackChainsSourceProtocol {
+        StackChainsSource(
+            launchServices: { TrUAPIBundledStack.openedServices?.services },
+            chainFacts: { services in
+                let directory: String?
+                do {
+                    directory = try TrUAPIHostRuntimeProvider.coreDatabaseDirectory()
+                } catch {
+                    Logger.shared.warning("[truapi] taking the chain facts from the file the build ships: \(error)")
+                    directory = nil
+                }
+                return try services.chainFacts(
+                    databaseDirectory: directory,
+                    bundled: TrUAPIBundledStack.chainFacts()
+                )
+            },
+            logger: Logger.shared
+        )
     }
 
     private static func createFilesOperationFactory() -> RuntimeFilesOperationFactoryProtocol {

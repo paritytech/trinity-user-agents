@@ -20,13 +20,13 @@ struct StackChain: Equatable {
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
 /// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of the
-/// chain, its native token and the payment asset, replaces what the entry says of it.
+/// chain, its native token, its address prefix and the payment asset, replaces what the entry says of it.
 final class StackChainsSource: StackChainsSourceProtocol {
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
     private let logger: LoggerProtocol
 
-    /// `chainFacts` gives what the core read from the stack's chains, by chain id.
+    /// `chainFacts` gives what the stack's chains say of themselves, by chain id.
     init(
         launchServices: @escaping () -> StackServices?,
         chainFacts: @escaping (StackServices) throws -> [String: ChainFacts],
@@ -118,7 +118,8 @@ private extension StackServices {
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             // Each app starts at a random node, so the apps on a stack spread over them.
             nodeSelectionStrategy: ChainModel.NodeSwitchStrategy.uniform.rawValue,
-            addressPrefix: entry?.addressPrefix ?? UInt16(SNAddressType.genericSubstrate.rawValue),
+            addressPrefix: facts?.addressPrefix ?? entry?.addressPrefix
+                ?? UInt16(SNAddressType.genericSubstrate.rawValue),
             genesisHash: chain.genesisHash.toHex(),
             types: entry?.types,
             icon: entry?.icon,

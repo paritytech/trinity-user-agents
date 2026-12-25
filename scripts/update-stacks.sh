@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Write stacks/<name>.link and refresh stacks/<name>.json, the copies host builds bundle, for each
-# known stack in rust/crates/trinity-stack/known-stacks.json whose link carries a key, skipping
-# unsigned ones since Parity's builds ship only signed stacks, and delete the copies of any other stack.
-# A stack with a stacks/light-specs/<name>.json gets its light specs refreshed too; truapi-host ships
-# them so its light client starts without the spec servers.
-# A refreshed copy that fails a host build config in stacks/ naming its stack is replaced by the
-# previous copy and light specs, and the stack counts as not refreshed.
-# Fails when any stack was not refreshed; how the CLI uses the copies is in
-# rust/crates/truapi-host-cli/SPEC.md §14.1.
+# Refresh the stack copies host builds bundle, for each stack in
+# rust/crates/trinity-stack/known-stacks.json whose link carries a key, since Parity's builds ship
+# only signed stacks. Delete the copies of any other stack. Each stack gets, in stacks/:
+#   <name>.link              its link
+#   <name>.json              its descriptor
+#   light-specs/<name>.json  the light specs truapi-host starts from, only if the file already exists
+#   chain-facts/<name>.json  what its chains say of themselves, only if a build config here names it
+# When the new descriptor fails such a config, the previous one and its light specs stay. When the
+# chains cannot be read, the previous facts stay. Fails when any stack was not refreshed.
+# How the CLI uses the copies is in rust/crates/truapi-host-cli/SPEC.md §14.1.
 # Usage: TRUAPI_HOST=<truapi-host binary, default `truapi-host` on PATH> bash scripts/update-stacks.sh
 
 set -euo pipefail
@@ -36,6 +37,11 @@ has_light_specs_flag=false
 if grep -q -- --light-specs <<<"$bundle_help"; then
     has_light_specs_flag=true
 fi
+# A released truapi-host older than the command leaves every facts file as it is.
+has_chain_facts_command=false
+if grep -q -- chain-facts <<<"$("$HOST" stack --help)"; then
+    has_chain_facts_command=true
+fi
 # The configs a refreshed copy is checked against. One the installed truapi-host already refuses
 # with the committed copy, for instance because it predates a field the config uses, is left to
 # test_stacks_build_configs, and so is every config when it has no stack verify --config.
@@ -57,7 +63,7 @@ signed_stacks="$(jq -r 'to_entries[] | select(.value | test("[?&]key=")) | "\(.k
 for link_file in "$STACKS_DIR"/*.link; do
     name="$(basename "$link_file" .link)"
     if ! cut -f1 <<<"$signed_stacks" | grep -qxF "$name"; then
-        rm -f "$link_file" "$STACKS_DIR/$name.json"
+        rm -f "$link_file" "$STACKS_DIR/$name.json" "$STACKS_DIR/chain-facts/$name.json"
     fi
 done
 
@@ -92,6 +98,11 @@ while IFS=$'\t' read -r name link; do
             echo "error: the refreshed $name fails $(basename "$config"), so its previous copy stays" >&2
             cp "$previous/copy.json" "$copy"
             [ -f "$previous/light-specs.json" ] && cp "$previous/light-specs.json" "$light_specs_file"
+            failed+=("$name")
+            break
+        fi
+        if [ "$has_chain_facts_command" = true ] &&
+            ! "$HOST" stack chain-facts --config "$config" --out "$STACKS_DIR/chain-facts/$name.json"; then
             failed+=("$name")
             break
         fi

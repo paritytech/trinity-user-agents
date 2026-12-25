@@ -1,6 +1,13 @@
 //! Chains the stack module's tests build.
 
-use super::{HostChain, PaymentAsset, StackServices};
+use super::{HeldAsset, HostChain, PaymentAsset, StackServices, Token};
+use crate::test_support::AssetMetadata;
+
+/// The genesis hash of [`nightly`]'s Asset Hub.
+pub const ASSET_HUB: [u8; 32] = [0xcc; 32];
+
+/// The genesis hash of [`nightly`]'s People chain.
+pub const PEOPLE: [u8; 32] = [0xa1; 32];
 
 /// The services of a stack with these chains and HOP nodes, paying in no
 /// asset.
@@ -31,6 +38,16 @@ pub fn chain(role: &str, chain_id: &str, genesis_hash: [u8; 32], cache_key: &str
 	}
 }
 
+/// The nightly stack, paying in pUSD, whose chains run as `cache_key` names
+/// them.
+pub fn nightly(cache_key: &str) -> StackServices {
+	let chains = vec![
+		chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
+		chain("People", "nightly-people", PEOPLE, cache_key),
+	];
+	StackServices { payment_asset: Some(nightly_pusd()), ..services(chains, Vec::new()) }
+}
+
 /// Paseo Next's pUSD, asset 50000413 of Asset Hub 1500's `Assets` pallet, as
 /// the nightly build keeps it.
 pub fn nightly_pusd() -> PaymentAsset {
@@ -42,4 +59,30 @@ pub fn nightly_pusd() -> PaymentAsset {
 		pallet: "Assets".to_owned(),
 		id: 50_000_413,
 	}
+}
+
+/// What Asset Hub holds for [`nightly_pusd`] in `Assets.Metadata`.
+pub fn pusd_metadata() -> AssetMetadata {
+	AssetMetadata {
+		deposit: 0,
+		name: b"Digital Dollar".to_vec(),
+		symbol: b"pUSD".to_vec(),
+		decimals: 6,
+		is_frozen: false,
+	}
+}
+
+/// [`nightly_pusd`] as the host pays in it on People.
+pub fn held_pusd() -> HeldAsset {
+	HeldAsset {
+		asset_id: 1,
+		token: token("pUSD", 6),
+		pallet: "Assets".to_owned(),
+		key: "0x010300711704320576c8eb0b".to_owned(),
+	}
+}
+
+/// The token with this symbol and these decimals.
+pub fn token(symbol: &str, decimals: u8) -> Token {
+	Token::try_new(symbol.to_owned(), decimals).expect("the test token is within a token's limits")
 }

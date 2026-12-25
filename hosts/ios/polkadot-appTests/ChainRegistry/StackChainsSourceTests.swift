@@ -55,7 +55,13 @@ struct StackChainsSourceTests {
         let chainList = try Self.chainList([people])
         let source = Self.source(
             stackChains: [Self.stackPeople],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, paymentAsset: Self.heldPusd)]
+            chainFacts: [
+                Self.stackPeople.chainId: ChainFacts(
+                    nativeToken: nil,
+                    addressPrefix: nil,
+                    paymentAsset: Self.heldPusd
+                )
+            ]
         )
 
         let chains = try source.chains(chainList: chainList, installed: [])
@@ -71,7 +77,13 @@ struct StackChainsSourceTests {
         let chainList = try Self.chainList([Self.people(assets: [native])])
         let source = Self.source(
             stackChains: [Self.stackPeople],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, paymentAsset: Self.heldPusd)]
+            chainFacts: [
+                Self.stackPeople.chainId: ChainFacts(
+                    nativeToken: nil,
+                    addressPrefix: nil,
+                    paymentAsset: Self.heldPusd
+                )
+            ]
         )
 
         let chains = try source.chains(chainList: chainList, installed: [])
@@ -100,6 +112,7 @@ struct StackChainsSourceTests {
             nodes: [],
             strategy: nil,
             genesisHash: nil,
+            addressPrefix: 7,
             nativePrecision: 10,
             paymentAsset: Self.pusd(symbol: "OLD", precision: 18, typeExtras: nil)
         )
@@ -109,6 +122,7 @@ struct StackChainsSourceTests {
             chainFacts: [
                 Self.stackPeople.chainId: ChainFacts(
                     nativeToken: Token(symbol: "PAS", decimals: 12),
+                    addressPrefix: 2,
                     paymentAsset: Self.heldPusd
                 )
             ]
@@ -126,6 +140,7 @@ struct StackChainsSourceTests {
             nodes: Self.stackPeople.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             strategy: "uniform",
             genesisHash: Self.stackPeople.genesisHash.toHex(),
+            addressPrefix: 2,
             nativePrecision: 12,
             paymentAsset: Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
         )
@@ -140,7 +155,11 @@ struct StackChainsSourceTests {
         let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
         let listed = Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
         let chainList = try Self.chainList([Self.people(assets: [ChainMock.makeRemoteAsset(), listed])])
-        let facts = ChainFacts(nativeToken: Token(symbol: "PAS", decimals: 12), paymentAsset: nil)
+        let facts = ChainFacts(
+            nativeToken: Token(symbol: "PAS", decimals: 12),
+            addressPrefix: nil,
+            paymentAsset: nil
+        )
         let source = Self.source(
             stackChains: [Self.stackPeople, bulletin],
             chainFacts: [Self.stackPeople.chainId: facts, bulletin.chainId: facts]
@@ -150,6 +169,24 @@ struct StackChainsSourceTests {
 
         let native = ChainMock.makeRemoteAsset(symbol: "PAS", precision: 12)
         #expect(chains.map(\.model.assets) == [[native, listed], []])
+    }
+
+    /// Every app shows an address in the format its chain declares, whatever format Remote Config lists for it.
+    @Test
+    func theAddressPrefixIsTheOneTheChainDeclares() throws {
+        let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
+        let chainList = try Self.chainList([
+            Self.people(assets: []),
+            Self.remoteChain(bulletin, name: "Bulletin", assets: [], addressPrefix: 7)
+        ])
+        let source = Self.source(
+            stackChains: [Self.stackPeople, bulletin],
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, addressPrefix: 2, paymentAsset: nil)]
+        )
+
+        let chains = try source.chains(chainList: chainList, installed: [])
+
+        #expect(chains.map(\.model.addressPrefix) == [2, 7])
     }
 
     /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's
@@ -277,6 +314,7 @@ private extension StackChainsSourceTests {
         nodes: [RemoteChainNodeModel],
         strategy: String?,
         genesisHash: String?,
+        addressPrefix: UInt16,
         nativePrecision: UInt16,
         paymentAsset: RemoteAssetModel
     ) throws -> ChainModel {
@@ -300,7 +338,7 @@ private extension StackChainsSourceTests {
             assets: [native, paymentAsset],
             nodes: nodes,
             nodeSelectionStrategy: strategy,
-            addressPrefix: 7,
+            addressPrefix: addressPrefix,
             genesisHash: genesisHash,
             types: ChainModel.TypesSettings(url: nil, overridesCommon: true),
             icon: icon,

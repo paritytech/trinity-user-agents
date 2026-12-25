@@ -1,0 +1,187 @@
+use std::sync::Mutex;
+
+use futures::executor::block_on;
+use parity_scale_codec::Encode;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{
+	chain::Node,
+	stack::{HeldAsset, PaymentAsset, fixtures},
+	test_support::{
+		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, ScriptedProvider, asset_metadata_key,
+	},
+};
+
+/// The file a build ships for the stack `0xkey`, as `stacks/chain-facts/`
+/// holds it.
+fn nightly_file() -> Value {
+	json!({
+		"stack": "0xkey",
+		"chains": {
+			"AssetHub": {
+				"nativeToken": { "symbol": "PAS", "decimals": 10 },
+				"addressPrefix": 0,
+			},
+			"People": { "addressPrefix": 42 },
+		},
+		"paymentAsset": {
+			"pallet": "Assets",
+			"id": 50000413,
+			"issuerParaId": 1500,
+			"palletIndex": 50,
+			"token": { "symbol": "pUSD", "decimals": 6 },
+		},
+	})
+}
+
+fn parse(file: &Value) -> Result<BundledChainFacts, serde_json::Error> {
+	BundledChainFacts::parse(file.to_string().as_bytes())
+}
+
+/// A testnet restarts every few days, and a host left without these facts
+/// after a restart would have no asset to pay in until the core has read the
+/// new chains. A host that took them for another stack, or for another asset
+/// its stack now pays in, would name and format the wrong token.
+#[test]
+fn facts_outlive_a_restart_and_are_given_for_no_other_stack_or_asset() {
+	let bundled = parse(&nightly_file()).expect("the file parses");
+	let paying_in_another_asset = StackServices {
+		payment_asset: Some(PaymentAsset { id: 7, ..fixtures::nightly_pusd() }),
+		..fixtures::nightly("0xkey:first")
+	};
+
+	let facts = |people_pusd: Option<HeldAsset>| {
+		let asset_hub = ChainFacts {
+			native_token: Some(fixtures::token("PAS", 10)),
+			address_prefix: Some(0),
+			payment_asset: None,
+		};
+		let people =
+			ChainFacts { native_token: None, address_prefix: Some(42), payment_asset: people_pusd };
+		HashMap::from([("nightly-ah".to_owned(), asset_hub), ("nightly-people".to_owned(), people)])
+	};
+	assert_eq!(
+		[
+			fixtures::nightly("0xkey:restarted"),
+			paying_in_another_asset,
+			fixtures::nightly("0xkey2:first")
+		]
+		.map(|services| bundled.facts_of(&services)),
+		[facts(Some(fixtures::held_pusd())), facts(None), HashMap::new()]
+	);
+}
+
+/// The app formats amounts and addresses with these values, so a file with
+/// ones no chain could have is refused rather than shown.
+#[test]
+fn a_token_or_a_prefix_outside_the_limits_is_refused() {
+	let mut long_decimals = nightly_file();
+	long_decimals["chains"]["AssetHub"]["nativeToken"]["decimals"] = 39.into();
+	let mut high_prefix = nightly_file();
+	high_prefix["chains"]["People"]["addressPrefix"] = 16384.into();
+
+	assert!(parse(&long_decimals).is_err(), "a token has at most 38 decimals");
+	assert!(parse(&high_prefix).is_err(), "SS58 holds prefixes up to 16383");
+}
+
+/// Reads `services`, whose chains are those of [`fixtures::nightly`], from
+/// scripted nodes. Only Asset Hub's node holds pUSD, and it names PAS as its
+/// token. The People node gives `people` as its spec's properties, or an error
+/// for `None`, and `people_genesis` as its genesis hash.
+fn read(
+	services: &StackServices,
+	people: Option<Value>,
+	people_genesis: [u8; 32],
+) -> Result<BundledChainFacts, String> {
+	let mut asset_hub = Node::new(3, 5);
+	asset_hub.metadata = ASSET_HUB_METADATA_BYTES;
+	asset_hub.spec_properties = json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
+	let pusd = asset_metadata_key(fixtures::nightly_pusd().id);
+	asset_hub.store_at_every_block(pusd, fixtures::pusd_metadata().encode());
+	let mut people_node = Node::new(3, 5);
+	people_node.metadata = PEOPLE_METADATA;
+	let (asset_hub, people_node) = (Mutex::new(asset_hub), Mutex::new(people_node));
+	let provider = ScriptedProvider::per_chain(move |genesis_hash, request| {
+		let parsed: Value = serde_json::from_str(request).expect("a JSON-RPC request");
+		let is_people = genesis_hash == fixtures::PEOPLE;
+		let (key, answer) = match parsed["method"].as_str() {
+			Some("chainSpec_v1_genesisHash") => {
+				let genesis = if is_people { people_genesis } else { fixtures::ASSET_HUB };
+				("result", json!(format!("0x{}", hex::encode(genesis))))
+			},
+			Some("chainSpec_v1_properties") if is_people => match &people {
+				Some(properties) => ("result", properties.clone()),
+				None => ("error", json!({ "code": -32000, "message": "no spec" })),
+			},
+			_ => {
+				let node = if is_people { &people_node } else { &asset_hub };
+				return node.lock().unwrap().respond(request);
+			},
+		};
+		vec![json!({ "jsonrpc": "2.0", "id": parsed["id"], key: answer }).to_string()]
+	});
+	let read = BundledChainFacts::read_over(
+		"0xkey".to_owned(),
+		services,
+		Arc::new(provider),
+		Spawner::for_test(),
+	);
+	block_on(read).map_err(|error| error.to_string())
+}
+
+/// What the refresh job writes is what a build parses. The file names the
+/// payment asset as the stack does, since a new install pays in it as the file
+/// describes it. A chain whose spec names no token is still written, for its
+/// address prefix.
+#[test]
+fn a_written_file_holds_what_the_chains_say() {
+	let services = fixtures::nightly("0xkey:first");
+	let read = read(&services, Some(json!({})), fixtures::PEOPLE).expect("both chains answer");
+
+	assert_eq!(
+		serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"),
+		nightly_file()
+	);
+	assert_eq!(BundledChainFacts::parse(read.to_file().as_bytes()).expect("the file parses"), read);
+}
+
+/// A stack need not name a payment asset, and a new install on such a stack
+/// still needs its tokens and prefixes.
+#[test]
+fn a_stack_without_a_payment_asset_gets_a_file_without_one() {
+	let services = StackServices { payment_asset: None, ..fixtures::nightly("0xkey:first") };
+	let read = read(&services, Some(json!({})), fixtures::PEOPLE).expect("both chains answer");
+
+	let mut expected = nightly_file();
+	expected.as_object_mut().expect("the file is an object").remove("paymentAsset");
+	assert_eq!(serde_json::from_str::<Value>(&read.to_file()).expect("a JSON file"), expected);
+}
+
+/// A file without one of the chains would leave a new install without that
+/// chain's token until the core reads it, and nobody would know, so the job
+/// fails and names the chain.
+#[test]
+fn a_chain_that_cannot_be_read_fails_the_read_by_name() {
+	let error = read(&fixtures::nightly("0xkey:first"), None, fixtures::PEOPLE)
+		.expect_err("People gives no properties");
+
+	assert!(
+		error.starts_with("the People chain cannot be read: "),
+		"whoever reads the job's log has to see which chain failed: {error}"
+	);
+}
+
+/// A node that serves another chain, as one does after a testnet restarted,
+/// would have the job write that chain's token and prefix for every new
+/// install.
+#[test]
+fn a_node_of_another_chain_fails_the_read() {
+	let error = read(&fixtures::nightly("0xkey:first"), Some(json!({})), [0xa2; 32])
+		.expect_err("the People node is another chain's");
+
+	assert!(
+		error.starts_with("the People chain cannot be read: ") && error.contains("genesis hash"),
+		"the failure names the chain and why it is refused: {error}"
+	);
+}

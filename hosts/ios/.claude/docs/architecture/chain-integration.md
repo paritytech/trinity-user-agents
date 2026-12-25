@@ -19,7 +19,7 @@ Substrate/Polkadot blockchain interaction via `substrate-sdk-ios`. Covers storag
 
 ### App-Level
 - `Common/Substrate/` — Substrate helpers
-- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService` (saves the chains, and has `RuntimeSyncService` delete a chain's runtime metadata when its cache key moves), `StackChainsSource` (the chains of the Trinity stack, with names and assets from Remote Config's chain list and each chain's native token and the payment asset on People as the core describes them; the sync runs again when that changes), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
+- `Common/ChainRegistry/` — App wiring for the ChainRegistry package: `ChainRegistryFacade`, `ChainRegistryFactory`, `ChainSyncService` (saves the chains, and has `RuntimeSyncService` delete a chain's runtime metadata when its cache key moves), `StackChainsSource` (the chains of the Trinity stack, with names and assets from Remote Config's chain list and each chain's native token and address prefix, and the payment asset on People, as the core describes them; the sync runs again when that changes), and `ConnectionApiKeysProvider` (the app's implementation of the provider protocol declared in the package — injects API keys without hardcoding them in shared code)
 - `Inherited/Substrate/` — Legacy substrate operations (being migrated)
 
 ## Using ChainRegistry from a Feature

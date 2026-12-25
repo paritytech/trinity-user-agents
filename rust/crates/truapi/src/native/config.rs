@@ -11,7 +11,7 @@ use crate::{
 		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
 		StackRefresh, StackServices,
 	},
-	stack::ChainFacts,
+	stack::{BundledChainFacts, ChainFacts},
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -160,28 +160,55 @@ impl BundledStack {
 
 #[uniffi::export]
 impl StackServices {
-	/// What the core last read of the stack's chains from the chains
-	/// themselves, by [`HostChain::chain_id`].
+	/// What the stack's chains say of themselves, by [`HostChain::chain_id`].
 	///
-	/// It comes from the core database in `database_directory`. A chain has an
-	/// entry once the core has read something from it. Facts read before a
-	/// chain restarted from genesis, or before its stack started a new
-	/// generation, are not given.
+	/// The core reads these facts from the chains and stores them in
+	/// `database_directory`. `bundled`, the file `truapi-host stack chain-facts`
+	/// wrote for this build's config, gives the address prefixes and whatever
+	/// the core has not stored. Facts from before a chain restarted from genesis
+	/// or its stack started a new generation count as not stored. A chain that
+	/// neither covers has no entry.
 	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
 	/// result changes.
 	///
-	/// Blocks while it opens and reads the database. Fails with
-	/// `DatabaseUnavailable` when it cannot.
+	/// Blocks while it opens and reads the database. If it cannot, or there is
+	/// no `database_directory`, every fact comes from `bundled`. The call then
+	/// fails with `DatabaseUnavailable` if `bundled` is missing, is another
+	/// stack's or does not describe this stack's payment asset. It fails with
+	/// `Invalid` whenever `bundled` does not parse.
 	///
 	/// [`NativeStackCallbacks::chain_facts_changed`]: super::NativeStackCallbacks::chain_facts_changed
 	pub fn chain_facts(
 		&self,
-		database_directory: String,
+		database_directory: Option<String>,
+		bundled: Option<Vec<u8>>,
 	) -> Result<HashMap<String, ChainFacts>, NativeRuntimeConfigError> {
-		let directory = Path::new(&database_directory);
-		let db = open_core_db(directory)?;
-		futures::executor::block_on(self.stored_chain_facts(&db))
-			.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
+		let bundled =
+			bundled
+				.map(|file| BundledChainFacts::parse(&file))
+				.transpose()
+				.map_err(|error| NativeRuntimeConfigError::Invalid {
+					reason: format!("the bundled chain facts: {error}"),
+				})?;
+		let read = |directory: String| {
+			let directory = Path::new(&directory);
+			let db = open_core_db(directory)?;
+			futures::executor::block_on(self.known_chain_facts(&db, bundled.as_ref()))
+				.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
+		};
+		let known = match database_directory {
+			Some(directory) => read(directory),
+			None => Err(NativeRuntimeConfigError::DatabaseUnavailable {
+				reason: "the host has no directory for it".to_owned(),
+			}),
+		};
+		match (known, bundled) {
+			(Err(error), Some(bundled)) if bundled.describes(self) => {
+				tracing::warn!("taking every chain fact from the bundled file: {error}");
+				Ok(bundled.facts_of(self))
+			},
+			(known, _) => known,
+		}
 	}
 }
 
@@ -240,10 +267,11 @@ pub enum NativeRuntimeConfigError {
 		/// Why the runtime failed to start.
 		reason: String,
 	},
-	/// The core database in `database_directory` could not be opened or read.
+	/// The core database in `database_directory` could not be opened or read,
+	/// or the host has no such directory.
 	#[error("core database unavailable: {reason}")]
 	DatabaseUnavailable {
-		/// Which directory, and why it failed.
+		/// Which directory, and why it failed, or that there is none.
 		reason: String,
 	},
 	/// Local signing-host session activation failed.

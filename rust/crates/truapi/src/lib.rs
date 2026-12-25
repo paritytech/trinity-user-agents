@@ -441,6 +441,7 @@ cfg_select! {
 		mod runtime;
 		mod session_usernames;
 		mod spawner;
+		mod ss58;
 		mod stack;
 		mod stream_extensions;
 		pub mod subscription;

@@ -189,8 +189,11 @@ hosts/imports.json         Source repository and imported revision per host
 e2e/host-playground/       host-playground suite run inside the native host apps; see its README
 e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
 stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
-                           host builds bundle, and in light-specs/ the light specs truapi-host ships for
-                           its built-ins; scripts/update-stacks.sh writes them from the crate's list.
+                           host builds bundle, in light-specs/ the light specs truapi-host ships for its
+                           built-ins, and in chain-facts/ each chain's address prefix, and the native
+                           tokens and payment asset the iOS app uses until the core has read them
+                           from the chains;
+                           scripts/update-stacks.sh writes them from the crate's list.
                            Also Parity's host build configs (*.build.json), each naming one of those stacks
 docs/                      Design docs, RFCs, feature proposals
 scripts/codegen.sh         Regenerate the TS client from the Rust source
@@ -730,8 +733,9 @@ conformance vectors. The plan for it and the tools on top of it is in
 [docs/design/trinity-stack-library.md](docs/design/trinity-stack-library.md).
 
 The core takes all of its chain configuration from one stack, and fetches newer copies of its descriptor through the
-host while it runs. It also gives a native host's own features the stack's chains, their native tokens and the payment
-asset, with each token's symbol and decimals read from the chains. See
+host while it runs. It also gives a native host's own features the stack's chains, with their native tokens and address
+prefixes, and the payment asset. It reads each token's symbol and decimals from the chains, and takes the prefixes from
+a file the host ships beside its copy of the stack. See
 [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack) for both.
 
 ### Wire debugger

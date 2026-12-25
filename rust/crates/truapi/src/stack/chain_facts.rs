@@ -1,9 +1,14 @@
-//! What the core read of a stack's chains from the chains themselves, for a
-//! host's own features.
+//! What a stack's chains say of themselves, as the core read it from them or
+//! as the build ships it, for a host's own features.
 
 use std::collections::HashMap;
 
-use super::{StackServices, native_token::NativeToken, payment_asset_reads::IssuedPaymentAsset};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use super::{
+	StackServices, bundled_chain_facts::BundledChainFacts, native_token::NativeToken,
+	payment_asset_reads::IssuedPaymentAsset,
+};
 use crate::{
 	host_logic::funding::DECIMALS_LIMIT,
 	store::{Db, DbError},
@@ -12,12 +17,11 @@ use crate::{
 /// The most Asset Hub allows for an asset's symbol.
 const MAX_SYMBOL_BYTES: usize = 50;
 
-/// A token's symbol and the number of decimals of its amounts, as a host
-/// shows them.
+/// A token's symbol and decimals, as a host shows them.
 ///
-/// Its symbol is 1 to 50 bytes long and it has at most 38 decimals, whether it
-/// was read from a chain or from the core database.
-#[derive(Clone, PartialEq, uniffi::Record)]
+/// The symbol is 1 to 50 bytes long and there are at most 38 decimals, wherever
+/// they were read from.
+#[derive(Clone, PartialEq, Serialize, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Token {
 	symbol: String,
@@ -42,19 +46,50 @@ impl Token {
 	}
 }
 
-/// What one of a stack's chains says of itself that the stack's descriptor
-/// does not.
+impl<'de> Deserialize<'de> for Token {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		use serde::de::Error;
+
+		#[derive(Deserialize)]
+		struct Fields {
+			symbol: String,
+			decimals: u8,
+		}
+
+		let Fields { symbol, decimals } = Fields::deserialize(deserializer)?;
+		Self::try_new(symbol, decimals)
+			.ok_or_else(|| D::Error::custom("the token is outside the limits"))
+	}
+}
+
+/// What one of a stack's chains says of itself beyond the stack's descriptor.
+///
+/// Each fact is what the core read from the chain, or else what the build
+/// ships, and `None` when neither has it. The address prefix always comes from
+/// the build, because the core does not read it.
 #[derive(Default, PartialEq, uniffi::Record)]
 #[cfg_attr(test, derive(Debug))]
 pub struct ChainFacts {
-	/// The token the chain's balances are in, as its spec names it. `None`
-	/// until the core has read it, and when the spec names none within a
-	/// [`Token`]'s limits.
+	/// The token the chain's balances are in, as its spec names it.
 	pub native_token: Option<Token>,
+	/// The prefix of the chain's SS58 addresses, as its runtime declared it when
+	/// the facts the build ships were written.
+	pub address_prefix: Option<u16>,
 	/// The stack's payment asset, on the chain that runs Coinage. `None` on the
-	/// others, and until the core has read it. The core reads it from the
-	/// chain that issues it, and does not check that this chain holds it.
+	/// others. The core reads it from the chain that issues it, and does not
+	/// check that this chain holds it.
 	pub payment_asset: Option<HeldAsset>,
+}
+
+impl ChainFacts {
+	/// These facts, with those of `other` for the ones that are missing.
+	pub fn or(self, other: Self) -> Self {
+		Self {
+			native_token: self.native_token.or(other.native_token),
+			address_prefix: self.address_prefix.or(other.address_prefix),
+			payment_asset: self.payment_asset.or(other.payment_asset),
+		}
+	}
 }
 
 /// An asset a chain holds, as a host's own features pay in it.
@@ -74,13 +109,28 @@ pub struct HeldAsset {
 }
 
 impl StackServices {
+	/// What the core knows of these chains, by [`HostChain::chain_id`]: what
+	/// `db` keeps, and what `bundled` says where `db` keeps nothing.
+	///
+	/// [`HostChain::chain_id`]: super::HostChain::chain_id
+	pub async fn known_chain_facts(
+		&self,
+		db: &Db,
+		bundled: Option<&BundledChainFacts>,
+	) -> Result<HashMap<String, ChainFacts>, DbError> {
+		let mut facts = self.stored_chain_facts(db).await?;
+		let bundled = bundled.map(|bundled| bundled.facts_of(self)).unwrap_or_default();
+		for (chain_id, bundled) in bundled {
+			let stored = facts.remove(&chain_id).unwrap_or_default();
+			facts.insert(chain_id, stored.or(bundled));
+		}
+		Ok(facts)
+	}
+
 	/// What `db` keeps of these chains, by [`HostChain::chain_id`].
 	///
 	/// [`HostChain::chain_id`]: super::HostChain::chain_id
-	pub async fn stored_chain_facts(
-		&self,
-		db: &Db,
-	) -> Result<HashMap<String, ChainFacts>, DbError> {
+	async fn stored_chain_facts(&self, db: &Db) -> Result<HashMap<String, ChainFacts>, DbError> {
 		let mut facts: HashMap<String, ChainFacts> = HashMap::new();
 		for (chain_id, token) in NativeToken::stored(db, &self.chains).await? {
 			facts.entry(chain_id).or_default().native_token = Some(token.into());

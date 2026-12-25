@@ -149,6 +149,8 @@ for (const path of [
   "js/packages/truapi-host/scripts/build-wasm.mjs",
   "js/packages/truapi/tsconfig.json",
   "js/packages/truapi/src/client.ts",
+  "stacks/previewnet.json",
+  "stacks/light-specs/paseo-next-v2.json",
 ]) {
   test(`changeset required for ${path}`, (t) => {
     const f = fixture(t);
@@ -161,14 +163,20 @@ for (const path of [
   });
 }
 
-test("documentation changes do not require a changeset", (t) => {
-  const f = fixture(t);
-  f.write("docs/RELEASE_PROCESS.md", "new docs\n");
-  f.commit();
-  const result = f.execute(filter);
-  passed(result);
-  assert.match(result.output, /^needs_changeset=false$/m);
-});
+for (const path of [
+  "docs/RELEASE_PROCESS.md",
+  // Only the host apps ship it, and the refresh writes no changeset for it.
+  "stacks/chain-facts/previewnet.json",
+]) {
+  test(`changeset not required for ${path}`, (t) => {
+    const f = fixture(t);
+    f.write(path, "changed\n");
+    f.commit();
+    const result = f.execute(filter);
+    passed(result);
+    assert.match(result.output, /^needs_changeset=false$/m);
+  });
+}
 
 for (const operation of ["add", "delete", "edit", "rename", "readme"]) {
   test(`changeset evidence: ${operation}`, (t) => {
