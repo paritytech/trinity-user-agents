@@ -103,9 +103,7 @@ final class LightPersonTests: XCTestCase {
                 chainRegistry: chainRegistry,
                 substrateStorageFacade: substrateStorageFacade,
                 operationQueue: operationQueue
-            ).createMonitorFactory(
-                chain: chain
-            )
+            ).monitorFactoryMaker(chain: chain).makeTools(for: .V5(extensionVersion: 1))
 
             let origin = try PersonLiteOriginFactory(
                 chainRegistry: chainRegistry,
