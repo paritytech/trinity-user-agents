@@ -15,11 +15,10 @@ use truapi::latest::ProductAccountId;
 
 use super::*;
 use crate::{
-	chain::{ExtrinsicService, FixedExtensionVersions, bundled_paseo_next_v2, live_chains},
+	chain::{ExtrinsicService, bundled_paseo_next_v2, live_chains},
 	durable::live_engine,
 	host_internal::extrinsic::Sr25519Signer,
 	host_logic::{product_account::derivation_index_bytes, root_entropy::RootEntropy},
-	nft::ASSET_HUB_PIPELINE,
 	runtime::AuthorityError,
 	unix_time,
 };
@@ -49,8 +48,7 @@ async fn a_product_call_finalizes_on_asset_hub() {
 	let asset_hub_chain = stack.chain("AssetHub").expect("the stack has an Asset Hub");
 	let chain = live_chains([asset_hub_chain]);
 	let asset_hub = H256(asset_hub_chain.genesis());
-	let versions = FixedExtensionVersions::one_chain(asset_hub, ASSET_HUB_PIPELINE);
-	let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone(), Arc::new(versions)));
+	let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone()));
 	let signer: Arc<dyn ProductSigner> = Arc::new(LiveWallet(entropy));
 	let domains = ProductDomains { asset_hub, people: PEOPLE };
 	let (_dir, db) = open_temporary_core_db();

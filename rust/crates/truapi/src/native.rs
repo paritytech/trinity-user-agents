@@ -124,12 +124,6 @@ impl Stack {
 		dotns::parse_navigate(&input, self)
 	}
 
-	/// The id this stack serves the product a share host names under, when it
-	/// serves it: `game.paseo` on a `paseo` stack for `game.dot.li`.
-	pub fn parse_product_share_host(&self, input: String) -> Option<ProductId> {
-		ProductId::from_share_host(&input).and_then(|product_id| self.served_id(&product_id).ok())
-	}
-
 	/// The network suffix that personhood proof contexts are built from: the
 	/// bytes of this stack's TLD, `paseo` on Paseo.
 	///
@@ -139,13 +133,17 @@ impl Stack {
 		self.tld().as_bytes().to_vec()
 	}
 
-	/// A product link under a TLD this stack accepts, naming its product by the
-	/// id the stack serves it under: `game.dot.li` on a `paseo` stack links to
+	/// A product link this stack serves, naming its product by the id the
+	/// stack serves it under: a share link on the stack's web gateway, in
+	/// either form [`Self::product_share_url`] gives, or a direct link under a
+	/// TLD the stack accepts, so `game.dot/play` on a `paseo` stack links to
 	/// `game.paseo`.
 	///
-	/// `None` when `input` is not one: a scheme other than `http`, `https`,
-	/// `polkadot` or `polkadotapp`, a port or user info, or a host that names
-	/// no product under those TLDs.
+	/// `None` when `input` is neither. A share link has the gateway's port and
+	/// every pair of its query, such as `network=previewnet`. A direct link has
+	/// no port and no scheme other than `http`, `https`, `polkadot` or
+	/// `polkadotapp`, and its host names a product under a TLD the stack
+	/// accepts. Neither carries user info.
 	pub fn parse_product_link(&self, input: String) -> Option<ProductLink> {
 		ProductLink::parse_served(&input, self)
 	}
@@ -158,9 +156,26 @@ impl Stack {
 		ProductId::from_name(&name, self.tld())
 	}
 
-	/// Share domains of the TLDs this stack accepts product names under.
-	pub fn product_share_hosts(&self) -> Vec<String> {
-		dotns::product_share_hosts(self)
+	/// The host of this stack's web gateway, which its products are shared on.
+	///
+	/// On Polkadot it is `dot.li`. A share link puts a one-label name in front
+	/// of it, so a host claims it and every name under it, and a bare host link
+	/// such as `https://dot.li/pay` is the host's own. `None` when the stack
+	/// names no gateway.
+	pub fn product_share_host(&self) -> Option<String> {
+		dotns::product_share_host(self)
+	}
+
+	/// The link that shares `product_id` on this stack's web gateway.
+	///
+	/// On Polkadot, `browse.dot` is shared as `https://browse.dot.li/` and
+	/// `app.dim2.dot` as `https://dot.li/app.dim2`, since the gateway's
+	/// certificate covers one label. `None` for a localhost id, a product this
+	/// stack does not serve, an id with a label no URL host takes, such as
+	/// `xn--a.dot`, an id whose link the gateway opens as another product, such
+	/// as `app.dot.paseo`, and a stack that names no gateway.
+	pub fn product_share_url(&self, product_id: ProductId) -> Option<String> {
+		dotns::product_share_url(self, &product_id)
 	}
 
 	/// Whether `product_id` is a first-party product the host grants every
@@ -279,12 +294,6 @@ pub fn product_id_owner(product_id: ProductId) -> Result<ProductId, ProductIdErr
 #[uniffi::export]
 pub fn parse_product_link(input: String, network_suffix: String) -> Option<ProductLink> {
 	ProductLink::parse(&input, &network_suffix)
-}
-
-/// The public share host for this identity, excluding local development.
-#[uniffi::export]
-pub fn product_id_share_host(product_id: ProductId) -> Option<String> {
-	product_id.to_share_host()
 }
 
 /// The development product a debug build opens for an address the developer
