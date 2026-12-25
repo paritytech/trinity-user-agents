@@ -41,6 +41,12 @@ fn pay(amount: u64, to: Destination) -> Request {
 	})
 }
 
+/// The payment of [`pay`] that a product asks for.
+fn product_pay(amount: u64, to: Destination) -> Request {
+	let Request::Select(spend) = pay(amount, to) else { unreachable!("a payment is a spend") };
+	Request::Select(SpendRequest { initiator: Some(Initiator::Product), ..spend })
+}
+
 /// The payment of [`pay`] after the user confirmed that it may take held-back
 /// value.
 fn confirmed_pay(amount: u64, to: Destination) -> Request {
@@ -168,6 +174,21 @@ fn a_voucher_inside_its_waiting_time_is_spent_only_as_the_setting_allows() {
 	assert!(confirmed.is_ok(), "{confirmed:?}");
 	let most_private = spend(PrivacyPreset::MostPrivate, confirmed_pay(8, to));
 	assert!(matches!(most_private, Err(StartError::InsufficientFunds { .. })), "{most_private:?}");
+}
+
+/// Someone who chose the most privacy does not want a product to lead them into
+/// giving it up. So the user is not even asked, and a confirmation changes nothing.
+#[test]
+fn a_product_cannot_start_a_spend_of_held_back_value_on_most_private() {
+	let wallet = TestWallet::new(PrivacyPreset::MostPrivate.policy(&PrivacyThresholds::default()));
+	hold_waiting_voucher(&wallet);
+	let to = Destination::Purse(PurseId(4));
+
+	assert!(!needs_confirmation(&wallet.view(), &product_pay(8, to), NOW, &chain_params()));
+	let Request::Select(spend) = product_pay(8, to) else { unreachable!("a payment is a spend") };
+	let confirmed = Request::Select(SpendRequest { confirmed: true, ..spend });
+	let refused = started(&wallet, &key(1), confirmed);
+	assert!(matches!(refused, Err(StartError::InsufficientFunds { available: 0 })), "{refused:?}");
 }
 
 /// Both shipped wallets offer held-back value whenever the ready value does not
