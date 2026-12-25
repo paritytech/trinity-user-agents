@@ -155,7 +155,7 @@ Rules:
    After the first successful sync, `FirebaseFacade` activates every real-time update the SDK
    fetches. It serializes activations with scheduled fetches. After migrations,
    `AppSharedInitializer` starts `ChainSyncService` observing Rust changes. The service waits
-   for the first valid app configuration, then syncs when the effective `chains_v2` changes.
+   for the first valid app configuration, then syncs when the effective `chains_v2` or the chain facts change.
    Factory reset pauses sync and waits for pending writes before deleting the stores.
    The next valid fetch rebuilds the registry even if the chain data is unchanged.
    App code reads each `CoreRemoteConfig` case through `CoreRemoteConfigStoreProtocol`

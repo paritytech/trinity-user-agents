@@ -478,6 +478,22 @@ struct ChainSyncServiceTests {
         _ = await sut.awaitSyncComplete(saving: after)
         #expect(try await sut.fetchAll().map(\.name) == [after.name])
     }
+
+    /// Nothing else syncs an unchanged chain list again, so without a retry a new install would stay at the setup error.
+    @Test("Retries after a failed read of the stack's chain facts")
+    func retriesAFailedChainFactsRead() async throws {
+        let chain = ChainMock.makeRemoteChain(name: "Polkadot")
+        let sut = try await makeSUT(remoteChains: [chain])
+        sut.source.errorToThrow = NSError(domain: "chain facts", code: 5)
+        sut.source.onRead = { [source = sut.source] in
+            source.onRead = { source.errorToThrow = nil }
+        }
+
+        sut.service.syncUpChains()
+
+        _ = await sut.awaitSyncComplete(saving: chain)
+        #expect(try await sut.fetchAll().map(\.name) == [chain.name])
+    }
 }
 
 private extension ChainSyncServiceTests {
