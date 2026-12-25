@@ -123,7 +123,7 @@ impl ProfileRecordLocation {
 		if registry == [0; 20] || resolver == [0; 20] {
 			return Ok(None);
 		}
-		let tld = network_tld_from_view(transport, tld, &registry).await?;
+		let tld = network_tld_from_view(tld)?;
 		Ok(Some(Self { node: username_node(&tld, username), registry, resolver }))
 	}
 
