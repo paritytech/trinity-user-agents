@@ -21,23 +21,6 @@ public extension AssetBalance {
     }
 
     init(
-        ormlAccount: OrmlAccount?,
-        chainAssetId: ChainAssetId,
-        accountId: AccountId
-    ) {
-        self.init(
-            chainAssetId: chainAssetId,
-            accountId: accountId,
-            freeInPlank: ormlAccount?.free ?? 0,
-            reservedInPlank: ormlAccount?.reserved ?? 0,
-            frozenInPlank: ormlAccount?.frozen ?? 0,
-            edCountMode: .basedOnTotal,
-            transferrableMode: .regular,
-            blocked: false
-        )
-    }
-
-    init(
         assetsAccount: AssetsPallet.Account?,
         assetsDetails: AssetsPallet.Details?,
         chainAssetId: ChainAssetId,

@@ -8,10 +8,6 @@ enum BalanceRemoteSubscriptionHandlingParams {
         let accountLocalStorageKey: String
     }
 
-    struct OrmlPallet {
-        let accountLocalStorageKey: String
-    }
-
     struct AssetsPallet {
         let assetAccountKey: String
         let assetDetailsKey: String
@@ -24,12 +20,6 @@ protocol BalanceRemoteHandlingFactoryProtocol {
         for accountId: AccountId,
         chainAssetId: ChainAssetId,
         params: BalanceRemoteSubscriptionHandlingParams.BalancesPallet
-    ) -> RemoteSubscriptionHandleFactoryProtocol
-
-    func createOrml(
-        for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        params: BalanceRemoteSubscriptionHandlingParams.OrmlPallet
     ) -> RemoteSubscriptionHandleFactoryProtocol
 
     func createAssetsPallet(
@@ -92,21 +82,6 @@ extension BalanceRemoteSubscriptionHandlingFactory: BalanceRemoteHandlingFactory
             localKeys: .init(
                 account: params.accountLocalStorageKey
             ),
-            factory: innerFactory
-        )
-    }
-
-    func createOrml(
-        for accountId: AccountId,
-        chainAssetId: ChainAssetId,
-        params _: BalanceRemoteSubscriptionHandlingParams.OrmlPallet
-    ) -> RemoteSubscriptionHandleFactoryProtocol {
-        let innerFactory = createTokensSubscriptionFactory(
-            for: accountId,
-            chainAssetId: chainAssetId
-        )
-
-        return OrmlTokenSubscriptionHandlingFactory(
             factory: innerFactory
         )
     }

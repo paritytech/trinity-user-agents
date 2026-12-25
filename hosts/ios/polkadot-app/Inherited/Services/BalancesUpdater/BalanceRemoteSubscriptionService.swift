@@ -146,45 +146,6 @@ final class BalanceRemoteSubscriptionService: RemoteSubscriptionService {
         ]
     }
 
-    private func prepareOrmlSubscriptionRequests(
-        from accountId: AccountId,
-        chainAsset: ChainAsset
-    ) throws -> [SubscriptionSettings] {
-        guard let tokenExtras = try chainAsset.asset.typeExtras?.map(to: OrmlTokenExtras.self) else {
-            return []
-        }
-
-        let currencyId = try Data(hexString: tokenExtras.currencyIdScale)
-        let chainId = chainAsset.chain.chainId
-
-        let accountStoragePath = OrmlPallet.ormlTokenAccount
-
-        let storageKeyFactory = LocalStorageKeyFactory()
-        let accountLocalKey = try storageKeyFactory.createFromStoragePath(
-            accountStoragePath,
-            encodableElement: accountId + currencyId,
-            chainId: chainId
-        )
-
-        let accountRequest = DoubleMapSubscriptionRequest(
-            storagePath: accountStoragePath,
-            localKey: accountLocalKey,
-            keyParamClosure: { (accountId, currencyId) },
-            param1Encoder: nil,
-            param2Encoder: { $0 }
-        )
-
-        let handlerFactory = subscriptionHandlingFactory.createOrml(
-            for: accountId,
-            chainAssetId: chainAsset.chainAssetId,
-            params: .init(accountLocalStorageKey: accountLocalKey)
-        )
-
-        return [
-            SubscriptionSettings(request: accountRequest, handlingFactory: handlerFactory)
-        ]
-    }
-
     func prepareSubscriptionRequests(
         from accountId: AccountId,
         chainAsset: ChainAsset
@@ -201,13 +162,7 @@ final class BalanceRemoteSubscriptionService: RemoteSubscriptionService {
                     from: accountId,
                     chainAsset: chainAsset
                 )
-            case .orml:
-                return try prepareOrmlSubscriptionRequests(
-                    from: accountId,
-                    chainAsset: chainAsset
-                )
-            case .none,
-                 .ormlHydrationEvm:
+            case .none:
                 return []
             }
         } catch {

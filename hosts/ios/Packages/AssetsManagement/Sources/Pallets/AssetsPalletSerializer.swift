@@ -10,27 +10,6 @@ public enum AssetsPalletSerializerError: Error {
 public enum AssetsPalletSerializer {}
 
 public extension AssetsPalletSerializer {
-    static func decode(
-        assetId: String,
-        palletName: String?,
-        codingFactory: RuntimeCoderFactoryProtocol
-    ) throws -> JSON {
-        // assetId is either integer or complicated data structure
-        guard assetId.isHex() else {
-            return JSON.stringValue(assetId)
-        }
-
-        guard let assetIdType = extractAssetIdType(from: codingFactory, palletName: palletName) else {
-            throw AssetsPalletSerializerError.assetIdTypeNotFound(palletName: palletName)
-        }
-
-        let data = try Data(hexString: assetId)
-
-        let decoder = try codingFactory.createDecoder(from: data)
-
-        return try decoder.read(type: assetIdType)
-    }
-
     static func encode(
         assetId: JSON,
         palletName: String?,
