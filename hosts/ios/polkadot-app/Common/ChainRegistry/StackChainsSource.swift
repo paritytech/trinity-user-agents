@@ -89,15 +89,8 @@ private extension StackServices {
 }
 
 private extension HostChain {
-    /// The app's own features read these chains, so it keeps their runtime metadata. To any other chain of the stack it
-    /// keeps only a connection.
     var syncOptions: [String]? {
-        let ownChains = [
-            AppConfig.Chains.peopleChain,
-            AppConfig.Chains.assethubChain,
-            AppConfig.Chains.bulletInChain
-        ]
-        return ownChains.contains(role) ? [RemoteOnlyChainOptions.fullSyncByDefault.rawValue] : nil
+        AppConfig.Chains.ownChains.contains(role) ? [RemoteOnlyChainOptions.fullSyncByDefault.rawValue] : nil
     }
 
     /// How long a transaction stays valid is counted in blocks, and the chains' runtimes do not say how long a block

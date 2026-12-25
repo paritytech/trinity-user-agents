@@ -39,12 +39,6 @@ final class RootInteractor {
         static let offlineSetupDeadlineSeconds: TimeInterval = 3
     }
 
-    private static let requiredChainIds: Set<ChainModel.Id> = [
-        AppConfig.Chains.peopleChain,
-        AppConfig.Chains.bulletInChain,
-        AppConfig.Chains.assethubChain
-    ]
-
     weak var presenter: RootInteractorOutputProtocol?
 
     let chainRegistryClosure: ChainRegistryLazyClosure
@@ -179,7 +173,7 @@ final class RootInteractor {
             // the registry: if required chains are missing, report that; otherwise timeout.
             let availableChainIds = chainRegistry.availableChainIds ?? []
 
-            guard Self.requiredChainIds.isSubset(of: availableChainIds) else {
+            guard AppConfig.Chains.ownChains.isSubset(of: availableChainIds) else {
                 return .chainsIncomplete
             }
 
@@ -384,7 +378,7 @@ private extension RootInteractor {
     func waitForChains(_ chainRegistry: ChainRegistryProtocol) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                await chainRegistry.asyncWaitChainsSetup(for: Self.requiredChainIds)
+                await chainRegistry.asyncWaitChainsSetup(for: AppConfig.Chains.ownChains)
             }
 
             group.addTask {
