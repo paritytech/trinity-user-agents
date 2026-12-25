@@ -4,7 +4,7 @@ use core::time::Duration;
 
 use subxt::{
 	Metadata,
-	constants::Address,
+	constants::{Address, DynamicAddress},
 	ext::{frame_decode::constants::decode_constant, scale_decode::IntoVisitor},
 };
 
@@ -50,16 +50,14 @@ impl PalletLimits {
 		check_split_outputs(max_split_outputs, largest_exponent)?;
 		let ring_exponent = read_constant(runtime, recycler_ring_exponent_constant())?;
 		let max_consolidation = read_constant(runtime, max_consolidation_constant())?;
-		let token_period = read_constant(runtime, token_period_constant())?;
-		let lock_period = read_constant(runtime, coin_failure_lock_period_constant())?;
 		Ok(Self {
 			largest_exponent,
 			max_split_outputs,
 			max_unload_entries: max_consolidation.min(ring_exponent.ring_capacity()),
 			max_load_entries: read_constant(runtime, max_batch_unpaid_load_constant())?,
 			ring_exponent,
-			token_period: Duration::from_secs(token_period),
-			lock_period: Duration::from_secs(lock_period),
+			token_period: read_seconds(runtime, token_period_constant())?,
+			lock_period: read_seconds(runtime, coin_failure_lock_period_constant())?,
 		})
 	}
 }
@@ -73,6 +71,14 @@ fn read_constant<Constant: Address>(
 	let visitor = Constant::Target::into_visitor();
 	decode_constant(pallet, name, runtime, runtime.types(), visitor)
 		.map_err(|error| UnsupportedRuntime::new(format!("constant {name}: {error}")))
+}
+
+/// The constant at `address` in `runtime`, which is a time in seconds.
+fn read_seconds(
+	runtime: &Metadata,
+	address: DynamicAddress<u64>,
+) -> Result<Duration, UnsupportedRuntime> {
+	read_constant(runtime, address).map(Duration::from_secs)
 }
 
 fn read_largest_exponent(runtime: &Metadata) -> Result<Exponent, UnsupportedRuntime> {
