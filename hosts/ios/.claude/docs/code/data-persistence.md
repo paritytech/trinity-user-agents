@@ -20,7 +20,7 @@ belongs to one stack, and `StackStorage` (`Common/Storage/`) decides where that 
 |---|---|
 | Setting | `StackSettingsManager.shared` |
 | File or database | `StackStorage.current.directory(in:)` for the container |
-| App group value, Keychain item or image cache key | `StackStorage.current.key(_:)`, unless the key already holds a content hash or an id that is random on each stack |
+| App group value, Keychain item or image cache key | `StackStorage.current.key(_:)`, unless the key is a URL, or already holds a content hash or an id that is random on each stack |
 | Web view with product pages | `StackStorage.current.websiteDataStore` |
 | Notification identifier with no random part | `StackStorage.current.key(_:)` |
 

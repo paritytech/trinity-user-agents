@@ -27,6 +27,6 @@ final class StackSettingsManager: SettingsManagerProtocol {
     func anyValue(for key: String) -> Any? { settingsManager.anyValue(for: stack.key(key)) }
     func removeValue(for key: String) { settingsManager.removeValue(for: stack.key(key)) }
 
-    /// Removes the settings of every stack.
+    /// Removes everything in the standard UserDefaults, for every stack and the shared settings too.
     func removeAll() { settingsManager.removeAll() }
 }
