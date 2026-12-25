@@ -312,10 +312,10 @@ fn verify_config_reads_the_copy_beside_the_config() {
 	);
 }
 
-/// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host reads or a
-/// build pins, the generation or the validity window does, so a republish that raises only
-/// `sequence` leaves it in place. Without it, other hosts' build steps get every accepted copy,
-/// since they read fields truapi-host does not.
+/// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host or the core
+/// reads or a build pins, or the validity window does, so a republish that raises only `sequence`
+/// leaves it in place. Without it, other hosts' build steps get every accepted copy, since they
+/// read fields truapi-host does not.
 #[test]
 fn test_bundle_skip_same_projection() {
 	let dir = tempfile::tempdir().unwrap();

@@ -101,7 +101,7 @@ pub enum StackCommand {
 		#[arg(long)]
 		out: PathBuf,
 		/// Leave `--out` untouched when the fetched copy differs from it only in
-		/// fields truapi-host does not read and the core does not pin.
+		/// fields that neither truapi-host nor the core reads or pins.
 		#[arg(long)]
 		skip_same_projection: bool,
 		/// Also fetch and check the light specs of the relay, People, Asset Hub
