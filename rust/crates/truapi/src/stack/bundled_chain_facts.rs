@@ -104,6 +104,7 @@ pub enum ChainFactsReadError {
 
 impl ChainFactsReadError {
 	/// Whether the chain answered, and has no payment asset the core can use.
+	///
 	/// Another of its nodes may still have one.
 	pub fn is_permanent(&self) -> bool {
 		matches!(self, Self::PaymentAsset(cause) if cause.is_permanent())
@@ -202,7 +203,8 @@ impl BundledChainFacts {
 			.read(|conn| {
 				let mut statement = conn.prepare(STORED_FACTS)?;
 				let files = statement.query_map([], |row| row.get(0))?;
-				Ok(files.collect::<rusqlite::Result<Vec<String>>>()?)
+				let files: rusqlite::Result<Vec<String>> = files.collect();
+				Ok(files?)
 			})
 			.await?;
 		let mut facts = files.iter().filter_map(|file| {

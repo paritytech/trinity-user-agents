@@ -280,6 +280,10 @@ impl BuildConfig {
 	/// Also fails if a chain or the payment asset cannot be read, which takes up
 	/// to 60 seconds to find out. The descriptor is stored last, so an import
 	/// that is interrupted does not leave a new stack without its facts.
+	///
+	/// # Panics
+	///
+	/// If `spawner`'s runtime shuts down before the chains are read.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn import_with_chain_facts(
 		&self,

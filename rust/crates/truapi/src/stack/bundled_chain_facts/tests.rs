@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::{net::TcpListener, sync::Mutex};
 
 use futures::executor::block_on;
 use parity_scale_codec::Encode;
@@ -299,7 +299,7 @@ fn a_node_of_another_chain_fails_the_read() {
 /// nothing, so the read has to end by itself.
 #[test]
 fn a_chain_that_never_answers_ends_the_read() {
-	let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+	let silent = TcpListener::bind("127.0.0.1:0").expect("a free port");
 	let url = format!("ws://{}", silent.local_addr().expect("a bound address"));
 	let mut services = fixtures::nightly("0xkey:first");
 	for chain in &mut services.chains {

@@ -9,8 +9,8 @@ stack. `BundledStack.importStack` now reads them from the stack's chains and sav
 
 The core connects to the stack's RPC nodes itself, so the app has nothing new to implement. If a chain does not answer,
 the import stops waiting for the chains after at most 60 seconds and fails with `Unreachable`. If the payment asset is
-not on its chain, it fails with `Refused`. A first import that fails this way saves no stack, and the person can try
-again.
+not on its chain, or the core can't use it, the import fails with `Refused`. A first import that fails this way saves no
+stack, and the person can try again.
 
 Importing a stack again reads its chains only if the descriptor was fetched again or the saved facts are missing. The
 browser's `importStack` works as before.

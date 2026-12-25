@@ -367,8 +367,8 @@ wrote it.
 ##### Reading the chains during a native import
 
 An app needs each chain's token and address prefix and the payment asset's
-details when it first starts on a stack. For its own stack a build ships them in
-a file. For an imported stack the import reads them from the chains and stores
+details when it first starts on a stack. For its own stack a build can ship them
+in a file. For an imported stack the import reads them from the chains and stores
 them in the stack's core database, where `StackServices::chain_facts` finds them
 before a core has run. The browser import does not, because `chain_facts` is
 native only.
@@ -384,9 +384,9 @@ its next one, and the others keep what they have read. A node also fails when it
 sends nothing for 30 seconds. If a chain cannot be read from any of its nodes,
 or not within 60 seconds, the import fails with `Unreachable`, whose `reason`
 says what went wrong, and trying again later may work. If every node of the
-chain that issues the payment asset answers and none has it, the import fails
-with `Refused`. It does not finish without the missing facts, because the app
-would then start without a wallet and nothing would say why.
+chain that issues the payment asset answers and none has one the core can use,
+the import fails with `Refused`. It does not finish without the missing facts,
+because the app would then start without a wallet and nothing would say why.
 
 The facts are stored before the descriptor, so a first import that fails or is
 interrupted leaves no stack that starts without them.

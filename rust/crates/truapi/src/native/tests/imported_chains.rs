@@ -3,15 +3,18 @@
 //! The import dials the stack's own RPC nodes, so these serve them on this
 //! machine.
 
-use std::{net::TcpListener, sync::LazyLock};
+use std::{net::TcpListener, sync::LazyLock, time::Duration};
 
-use futures::{SinkExt, executor::block_on};
+use futures::future::Either;
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use crate::{
 	chain::Node,
-	native::config::open_core_db,
+	native::config,
 	stack::{ChainFacts, HeldAsset, Token},
 	store::CORE_DB_FILE,
 	test_support::{ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA},
@@ -40,7 +43,7 @@ static NODE_URLS: LazyLock<HashMap<&str, String>> = LazyLock::new(|| {
 });
 
 /// `descriptor` with every chain served by the nodes of this module.
-pub fn served(mut descriptor: serde_json::Value) -> serde_json::Value {
+pub fn served(mut descriptor: Value) -> Value {
 	for chain in descriptor["chains"].as_array_mut().expect("chains is an array") {
 		let role = chain["role"].as_str().expect("a chain has a role");
 		chain["rpc"] = serde_json::json!([NODE_URLS[role]]);
@@ -88,11 +91,13 @@ fn node(role: &str) -> Node {
 
 /// Answers the JSON-RPC requests on `stream` from `node`, and its genesis hash
 /// as `genesis`.
-async fn answer(stream: tokio::net::TcpStream, mut node: Node, genesis: [u8; 32]) {
+async fn answer(stream: TcpStream, mut node: Node, genesis: [u8; 32]) {
+	use futures::SinkExt;
+
 	let mut socket = tokio_tungstenite::accept_async(stream).await.expect("a WebSocket handshake");
 	while let Some(Ok(message)) = socket.next().await {
 		let Message::Text(request) = message else { continue };
-		let call: serde_json::Value = serde_json::from_str(&request).expect("a JSON-RPC request");
+		let call: Value = serde_json::from_str(&request).expect("a JSON-RPC request");
 		let frames = if call["method"] == "chainSpec_v1_genesisHash" {
 			let genesis = format!("0x{}", hex::encode(genesis));
 			let answer =
@@ -110,7 +115,7 @@ async fn answer(stream: tokio::net::TcpStream, mut node: Node, genesis: [u8; 32]
 }
 
 /// The descriptor of a stack that pays in [`ISSUED_ASSET`].
-fn paying_descriptor() -> serde_json::Value {
+fn paying_descriptor() -> Value {
 	let mut descriptor = importable_descriptor("testnet");
 	descriptor["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": ISSUED_ASSET },
@@ -120,7 +125,7 @@ fn paying_descriptor() -> serde_json::Value {
 
 /// What the app gets of the stack imported into `directory`, by role, when no
 /// core ever ran it.
-fn facts_before_the_first_start(directory: &std::path::Path) -> BTreeMap<String, ChainFacts> {
+fn facts_before_the_first_start(directory: &Path) -> BTreeMap<String, ChainFacts> {
 	let directory = directory.to_string_lossy().into_owned();
 	let services = importing_stack(true, Some(unsigned_link()))
 		.launch_services(Some(directory.clone()))
@@ -166,35 +171,32 @@ fn an_imported_stack_is_described_before_its_first_start() {
 }
 
 /// Imports the stack serving `descriptor` into `directory`.
-fn import_paying(
-	directory: &tempfile::TempDir,
-	descriptor: serde_json::Value,
-) -> Result<StackImport, StackImportError> {
+fn import_paying(directory: &TempDir, descriptor: Value) -> Result<StackImport, StackImportError> {
 	import(importing_stack(true, Some(unsigned_link())), directory.path(), descriptor)
 }
 
 /// Runs `sql` on the core database in `directory`, outside the core, whose own
 /// connection drops nothing from the schema.
-fn alter_core_db(directory: &tempfile::TempDir, sql: &str) {
-	drop(open_core_db(directory.path()).expect("the core creates its database"));
+fn alter_core_db(directory: &TempDir, sql: &str) {
+	drop(config::open_core_db(directory.path()).expect("the core creates its database"));
 	let file = directory.path().join(CORE_DB_FILE);
 	let connection = rusqlite::Connection::open(file).expect("the core database opens");
 	connection
-		.busy_timeout(std::time::Duration::from_secs(5))
+		.busy_timeout(Duration::from_secs(5))
 		.expect("a wait for the core's connections");
 	connection.execute_batch(sql).expect("the statement runs");
 }
 
 /// Why the app cannot start the stack imported into `directory`, `None` when it
 /// can.
-fn start_failure(directory: &tempfile::TempDir) -> Option<NativeRuntimeConfigError> {
+fn start_failure(directory: &TempDir) -> Option<NativeRuntimeConfigError> {
 	importing_stack(true, Some(unsigned_link()))
 		.launch_services(Some(directory.path().to_string_lossy().into_owned()))
 		.err()
 }
 
 /// Asset Hub's token as the app gets it for the stack in `directory`.
-fn asset_hub_symbol(directory: &tempfile::TempDir) -> Option<String> {
+fn asset_hub_symbol(directory: &TempDir) -> Option<String> {
 	let facts = facts_before_the_first_start(directory.path());
 	Some(facts.get("AssetHub")?.native_token.as_ref()?.symbol().to_owned())
 }
@@ -206,11 +208,7 @@ fn refusing_url() -> String {
 }
 
 /// Sets the nodes of the chain in `role` to `rpc`.
-fn with_nodes(
-	mut descriptor: serde_json::Value,
-	role: &str,
-	rpc: Vec<String>,
-) -> serde_json::Value {
+fn with_nodes(mut descriptor: Value, role: &str, rpc: Vec<String>) -> Value {
 	let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
 	let chain = chains
 		.iter_mut()
@@ -321,17 +319,14 @@ fn an_interrupted_import_leaves_no_stack_to_start() {
 	let import = stack.import_stack(directory.path().to_string_lossy().into_owned(), fetcher);
 	let connected = std::thread::spawn(move || silent.accept().map(|(stream, _)| stream));
 
-	let given_up = block_on(async {
+	let given_up = futures::executor::block_on(async {
 		let import = std::pin::pin!(import);
 		let connected = std::pin::pin!(async {
 			while !connected.is_finished() {
-				futures_timer::Delay::new(std::time::Duration::from_millis(5)).await;
+				futures_timer::Delay::new(Duration::from_millis(5)).await;
 			}
 		});
-		matches!(
-			futures::future::select(import, connected).await,
-			futures::future::Either::Right(_)
-		)
+		matches!(futures::future::select(import, connected).await, Either::Right(_))
 	});
 
 	assert!(given_up, "the import waits for the People chain until the person gives up");
