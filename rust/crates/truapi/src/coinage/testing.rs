@@ -58,7 +58,9 @@ pub fn people_metadata_with_constant<Constant: Address>(
 /// The coinage pallet of `runtime`.
 pub fn coinage_pallet(runtime: &mut RuntimeMetadataV16) -> &mut PalletMetadata<PortableForm> {
 	let mut pallets = runtime.pallets.iter_mut();
-	pallets.find(|pallet| pallet.name == PALLET).expect("the runtime has the coinage pallet")
+	pallets
+		.find(|pallet| pallet.name == PALLET)
+		.expect("the runtime has the coinage pallet")
 }
 
 /// The shipped configuration of a test network, such as Paseo Next.

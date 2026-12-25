@@ -45,8 +45,7 @@ fn a_policy_that_no_component_could_apply_cannot_be_built() {
 	assert_eq!(PrivacyPolicy::new(share), Err(PolicyError::PercentAbove100(101)));
 	let ring = PolicyValues { ready_when: vec![ReadyRule::RingFill(102)], ..balanced_values() };
 	assert_eq!(PrivacyPolicy::new(ring), Err(PolicyError::PercentAbove100(102)));
-	let divisor =
-		PolicyValues { recycle_at: RecycleAge::CutoffDividedBy(0), ..balanced_values() };
+	let divisor = PolicyValues { recycle_at: RecycleAge::CutoffDividedBy(0), ..balanced_values() };
 	assert_eq!(PrivacyPolicy::new(divisor), Err(PolicyError::ZeroDivisor));
 }
 
