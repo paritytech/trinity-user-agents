@@ -61,7 +61,12 @@ fn an_entry_seed_is_the_entropy_hashed_once_per_junction() {
 		installation.0,
 		Junction::Number(11).chain_code(),
 	] {
-		expected = blake2b_simd::Params::new().hash_length(32).key(&code).hash(&expected).as_bytes().to_vec();
+		expected = blake2b_simd::Params::new()
+			.hash_length(32)
+			.key(&code)
+			.hash(&expected)
+			.as_bytes()
+			.to_vec();
 	}
 	assert_eq!(entry_seed(&entropy, PurseId(5), installation, 11).as_bytes().to_vec(), expected);
 }

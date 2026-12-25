@@ -22,8 +22,7 @@ use crate::{durable::GroupId, store::DbError};
 /// Names one operation: an identifier the caller chose, within a scope that
 /// keeps the caller's own callers apart. The layer gives the scope no
 /// meaning; its own operations use the empty scope.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, uniffi::Record)]
 pub struct OpKey {
 	/// The caller's scope, such as the product.
 	pub scope: Vec<u8>,
@@ -50,8 +49,7 @@ impl OpKey {
 }
 
 /// When a failed attempt of an operation's transaction is built again (E3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-#[derive(uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum Retry {
 	/// Until this time, in Unix seconds.
 	Until(u64),
@@ -222,7 +220,10 @@ pub fn begin(
 
 /// Records a cancellation request (invariant 1). A request for an operation
 /// that has already ended changes nothing that matters and succeeds.
-pub fn request_cancel(tx: &Transaction<'_>, key: &OpKey) -> Result<Result<(), OperationError>, DbError> {
+pub fn request_cancel(
+	tx: &Transaction<'_>,
+	key: &OpKey,
+) -> Result<Result<(), OperationError>, DbError> {
 	let Some(existing) = read(tx, key)? else {
 		return Ok(Err(OperationError::UnknownOperation));
 	};
@@ -259,7 +260,11 @@ pub fn record_end(tx: &Transaction<'_>, key: &OpKey, end: OperationEnd) -> Resul
 }
 
 /// Stores the coins an export hands to its payee.
-pub fn record_exported(tx: &Transaction<'_>, export: &OpKey, coins: &[AssetRecord]) -> Result<(), DbError> {
+pub fn record_exported(
+	tx: &Transaction<'_>,
+	export: &OpKey,
+	coins: &[AssetRecord],
+) -> Result<(), DbError> {
 	update(tx, export, "exported = :value", Some(coins.encode()))
 }
 
@@ -293,7 +298,12 @@ pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, D
 	Ok(found)
 }
 
-fn update(tx: &Transaction<'_>, key: &OpKey, assignment: &str, value: Option<Vec<u8>>) -> Result<(), DbError> {
+fn update(
+	tx: &Transaction<'_>,
+	key: &OpKey,
+	assignment: &str,
+	value: Option<Vec<u8>>,
+) -> Result<(), DbError> {
 	let sql = format!(
 		r#"
 			UPDATE coinage_operation
@@ -303,8 +313,13 @@ fn update(tx: &Transaction<'_>, key: &OpKey, assignment: &str, value: Option<Vec
 		"#
 	);
 	match value {
-		Some(value) => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice(), ":value": value })?,
-		None => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice() })?,
+		Some(value) => tx.execute(
+			&sql,
+			named_params! { ":scope": key.scope, ":id": key.id.as_slice(), ":value": value },
+		)?,
+		None => {
+			tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice() })?
+		},
 	};
 	Ok(())
 }

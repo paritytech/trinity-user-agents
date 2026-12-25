@@ -36,8 +36,7 @@ pub struct TokenId {
 }
 
 /// A block: its number and hash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct BlockRef {
 	/// The block's number.
 	pub number: u32,

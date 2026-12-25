@@ -10,7 +10,12 @@ fn key(id: u8) -> OpKey {
 	OpKey { scope: b"product".to_vec(), id: [id; 32] }
 }
 
-fn begin_on(db: &Db, key: OpKey, kind: OpKind, arguments: &'static [u8]) -> Result<Begun, OperationError> {
+fn begin_on(
+	db: &Db,
+	key: OpKey,
+	kind: OpKind,
+	arguments: &'static [u8],
+) -> Result<Begun, OperationError> {
 	block_on(db.write(move |tx| begin(tx, &key, kind, arguments))).unwrap()
 }
 
