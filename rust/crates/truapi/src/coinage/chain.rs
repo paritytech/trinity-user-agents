@@ -1,7 +1,7 @@
 //! The coinage pallet as the layer uses it (design section 1, the chain): the
 //! names the layer looks up in the runtime description, which A3's
-//! `validate` checks, and [`CoinageChain`], which reads the pallet's storage
-//! and the members pallet's recycler rings at a block.
+//! `validate` checks, and [`CoinageChain`], which reads the pallet's storage at a
+//! block.
 
 pub mod constants;
 mod storage;
@@ -14,7 +14,7 @@ use subxt::utils::H256;
 
 use crate::{
 	chain::{HashAndNumber, Heads, StorageWatchError},
-	runtime::membership::{MemberInclusion, MembersReadError, RingCollectionId, RingSnapshot},
+	runtime::membership::RingCollectionId,
 };
 
 /// The pallet's name in the runtime.
@@ -115,9 +115,11 @@ pub struct FreeTokenLimits {
 	pub lite_people: u32,
 }
 
-/// The coinage pallet's storage, and the members pallet's recycler rings,
-/// read at one block. Every read of several keys is one batch, in which a
-/// missing value reads as none.
+/// The coinage pallet's storage, read at one block. Every read of several keys is
+/// one batch, in which a missing value reads as none.
+///
+/// The recycler rings are the members pallet's. `MembersStorage` reads them, from
+/// the collection that [`recycler_collection`] names.
 #[async_trait::async_trait]
 pub trait CoinageChain: Send + Sync {
 	/// The chain's finalized and best heads.
@@ -134,14 +136,6 @@ pub trait CoinageChain: Send + Sync {
 		at: H256,
 		members: &[[u8; 32]],
 	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError>;
-	/// Whether and where each member key is in a ring of the recycler
-	/// collection of `exponent`; none for a key that is not a member.
-	async fn member_inclusions_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		members: &[[u8; 32]],
-	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError>;
 	/// The state of each alias in ring `ring` of `exponent`, none for an
 	/// alias the pallet holds nothing for. A held value that is not an
 	/// `AliasState` fails the read, so it is never taken for a free alias.
@@ -152,18 +146,6 @@ pub trait CoinageChain: Send + Sync {
 		ring: u32,
 		aliases: &[[u8; 32]],
 	) -> Result<Vec<Option<AliasState>>, StorageWatchError>;
-	/// Ring `ring` of `exponent` as its root commits to it. It has the members
-	/// and the revision that a proof needs, both from one block.
-	///
-	/// Fails with [`MembersReadError::RingNotFound`] for a ring without a
-	/// root, and with [`MembersReadError::IncompleteRing`] when the chain lists
-	/// fewer keys than the root commits to.
-	async fn ring_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		ring: u32,
-	) -> Result<RingSnapshot, MembersReadError>;
 	/// How many aliases an unload has marked in ring `ring` of `exponent`;
 	/// none when the runtime keeps no such count.
 	async fn unloaded_at(

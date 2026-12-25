@@ -4,23 +4,21 @@ use subxt::utils::H256;
 
 use super::*;
 use crate::{
-	chain::{bundled_paseo_next_v2, live_chains},
-	chain_runtime::ChainRuntime,
-	runtime::membership::RingState,
+	chain::{ChainHeads, bundled_paseo_next_v2, live_chains},
+	runtime::membership::{
+		MemberInclusion, MembersReadError, MembersStorage, RingSnapshot, RingState,
+	},
 };
 
-/// The coinage pallet of the live Paseo Next People chain.
-fn live_coinage(chain: ChainRuntime, genesis: H256) -> CoinageStorage {
-	let chain = Arc::new(chain);
-	CoinageStorage::new(chain.clone(), chain.clone(), chain, genesis, 0)
-}
+/// The coinage instance of the live Paseo Next People chain.
+const INSTANCE: u32 = 0;
 
-/// The first recycler ring at `at` whose root commits to a key, with the
-/// exponent of its collection.
-async fn first_ring_with_members(coinage: &CoinageStorage, at: H256) -> (i8, RingSnapshot) {
+/// The first recycler ring at `at` whose root commits to a key.
+async fn first_ring_with_members(members: &MembersStorage, people: H256, at: H256) -> RingSnapshot {
 	for exponent in 0..=14 {
-		match coinage.ring_at(at, exponent, 0).await {
-			Ok(ring) if !ring.members.is_empty() => return (exponent, ring),
+		let collection = recycler_collection(INSTANCE, exponent);
+		match members.read_ring_snapshot(people, at, collection, 0).await {
+			Ok(ring) if !ring.members.is_empty() => return ring,
 			Ok(_) | Err(MembersReadError::RingNotFound { .. }) => {},
 			Err(error) => panic!("recycler ring 0 of exponent {exponent}: {error}"),
 		}
@@ -35,13 +33,14 @@ async fn first_ring_with_members(coinage: &CoinageStorage, at: H256) -> (i8, Rin
 async fn a_live_recycler_ring_lists_each_member_at_the_position_read_for_it() {
 	let stack = bundled_paseo_next_v2();
 	let people = stack.chain("People").expect("the stack has a People chain");
-	let coinage = live_coinage(live_chains([people]), H256(people.genesis()));
-	let at = coinage.heads().await.expect("the People heads").best.hash;
-	let (exponent, ring) = first_ring_with_members(&coinage, at).await;
+	let (chain, genesis) = (live_chains([people]), H256(people.genesis()));
+	let at = chain.heads(genesis).await.expect("the People heads").best.hash;
+	let members = MembersStorage::new(Arc::new(chain));
+	let ring = first_ring_with_members(&members, genesis, at).await;
 	let last_index = ring.members.len() - 1;
-	let keys = [ring.members[0].0, ring.members[last_index].0];
+	let keys = [ring.members[0], ring.members[last_index]];
 
-	let inclusions = coinage.member_inclusions_at(at, exponent, &keys).await;
+	let inclusions = members.member_inclusions(genesis, at, ring.collection, &keys).await;
 
 	let inclusions = inclusions.expect("the members' positions");
 	let [Some(first), Some(last)] = inclusions[..] else {

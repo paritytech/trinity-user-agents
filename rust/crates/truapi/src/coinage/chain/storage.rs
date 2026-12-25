@@ -12,7 +12,6 @@ use subxt::{
 
 use super::{
 	AliasState, ChainCoin, CoinageChain, Emptying, FREE_TOKEN_INFO, FreeTokenLimits, PALLET,
-	recycler_collection,
 	storage_entries::{
 		account_entry, alias_state_entry, asset_account_entry, coin_entry, coin_lock_entry,
 		consumed_token_entry, instance_entry, loaded_member_entry, unloaded_count_entry,
@@ -21,15 +20,11 @@ use super::{
 use crate::{
 	chain::{BlockBackend, ChainHeads, HashAndNumber, Heads, StorageWatchError, WatchedStorage},
 	chain_runtime::RuntimeFailure,
-	runtime::membership::{
-		MemberInclusion, MembersReadError, MembersStorage, RingSnapshot, RingVrfPublicKey,
-	},
 };
 
 /// [`CoinageChain`] over the storage, heads and blocks of the People chain.
 pub struct CoinageStorage {
 	storage: Arc<dyn WatchedStorage>,
-	rings: MembersStorage,
 	heads: Arc<dyn ChainHeads>,
 	blocks: Arc<dyn BlockBackend>,
 	genesis: H256,
@@ -45,8 +40,7 @@ impl CoinageStorage {
 		genesis: H256,
 		instance: u32,
 	) -> Self {
-		let rings = MembersStorage::new(storage.clone());
-		Self { storage, rings, heads, blocks, genesis, instance }
+		Self { storage, heads, blocks, genesis, instance }
 	}
 
 	/// The value of `entry` at `at` for each of `keys`.
@@ -114,17 +108,6 @@ impl CoinageChain for CoinageStorage {
 		self.read_values(at, loaded_member_entry(), &keys).await
 	}
 
-	async fn member_inclusions_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		members: &[[u8; 32]],
-	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
-		let collection = recycler_collection(self.instance, exponent);
-		let keys: Vec<RingVrfPublicKey> = members.iter().copied().map(RingVrfPublicKey).collect();
-		self.rings.member_inclusions(self.genesis, at, collection, &keys).await
-	}
-
 	async fn aliases_at(
 		&self,
 		at: H256,
@@ -150,16 +133,6 @@ impl CoinageChain for CoinageStorage {
 			Err(StorageWatchError::Incompatible { .. }) => Ok(None),
 			Err(error) => Err(error),
 		}
-	}
-
-	async fn ring_at(
-		&self,
-		at: H256,
-		exponent: i8,
-		ring: u32,
-	) -> Result<RingSnapshot, MembersReadError> {
-		let collection = recycler_collection(self.instance, exponent);
-		self.rings.read_ring_snapshot(self.genesis, at, collection, ring).await
 	}
 
 	async fn tokens_consumed_at(
