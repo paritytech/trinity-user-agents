@@ -1,17 +1,11 @@
 import Foundation
 
 public struct WKWebViewJSEngineSettings {
-    public let usesPersistentLocalStorage: Bool
-    /// The `WKWebsiteDataStore` that keeps the persistent storage. `nil` is the default store.
+    /// The `WKWebsiteDataStore` that keeps the web storage. `nil` is the default store.
     public let websiteDataStoreId: UUID?
     public let applicationNameForUserAgent: String?
 
-    public init(
-        usesPersistentLocalStorage: Bool = true,
-        websiteDataStoreId: UUID?,
-        applicationNameForUserAgent: String? = nil
-    ) {
-        self.usesPersistentLocalStorage = usesPersistentLocalStorage
+    public init(websiteDataStoreId: UUID?, applicationNameForUserAgent: String? = nil) {
         self.websiteDataStoreId = websiteDataStoreId
         self.applicationNameForUserAgent = applicationNameForUserAgent
     }

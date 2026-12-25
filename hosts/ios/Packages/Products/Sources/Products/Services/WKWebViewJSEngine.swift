@@ -136,9 +136,7 @@ private extension WKWebViewJSEngine {
             config.setURLSchemeHandler(handler, forURLScheme: scheme)
         }
 
-        if !settings.usesPersistentLocalStorage {
-            config.websiteDataStore = .nonPersistent()
-        } else if let websiteDataStoreId = settings.websiteDataStoreId {
+        if let websiteDataStoreId = settings.websiteDataStoreId {
             config.websiteDataStore = WKWebsiteDataStore(forIdentifier: websiteDataStoreId)
         }
 
