@@ -1,7 +1,7 @@
 use alloy_primitives::Bytes;
 use parity_scale_codec::Encode;
 
-use super::*;
+use super::{testing::PlainRecords, *};
 use crate::chain::{ContractResult, ExecReturnValue, RawDispatchError, StorageDeposit, Weight};
 
 /// The owner and call the Android app's ABI coder test pins.
@@ -9,22 +9,6 @@ const OWNER: [u8; 20] = [0x11; 20];
 const GET_CALL: &str = "740204c60000000000000000000000001111111111111111111111111111111111111111";
 
 const CONTRACT: [u8; 20] = [0x58; 20];
-
-/// Keys whose records are the 32 installation id bytes themselves.
-struct PlainRecords;
-
-impl DataStoreKeys for PlainRecords {
-	fn data_store_owner(&self) -> Result<[u8; 20], AuthorityError> {
-		Ok(OWNER)
-	}
-
-	fn decrypt_installation_records(
-		&self,
-		records: &[Vec<u8>],
-	) -> Result<HashSet<InstallationId>, AuthorityError> {
-		Ok(records.iter().filter_map(|record| record.clone().try_into().ok()).collect())
-	}
-}
 
 /// A node that answers one `ReviveApi_call` and keeps its input.
 struct AnsweringNode {

@@ -57,6 +57,20 @@ impl Spawner {
 		}
 	}
 
+	/// Schedule `task` where it may compute for a long time without holding up other
+	/// tasks, such as for a ring proof.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn spawn_blocking(&self, task: impl Future<Output = ()> + Send + 'static) {
+		match &self.0 {
+			Executor::Tokio(handle) => {
+				let runtime = handle.clone();
+				handle.spawn_blocking(move || runtime.block_on(task));
+			},
+			#[cfg(test)]
+			Executor::Test(spawn) => spawn(Box::pin(task)),
+		}
+	}
+
 	/// Schedule `task` on this executor for as long as the returned handle lives.
 	///
 	/// Dropping the handle stops the task at its next await point.

@@ -10,7 +10,7 @@ use subxt::{
 };
 
 use crate::{
-	chain::{ChainHeads, HashAndNumber, StorageWatchError, WatchedStorage},
+	chain::{ChainHeads, HashAndNumber, StorageWatchError, WatchedStorage, timestamp_now_entry},
 	chain_runtime::RuntimeFailure,
 	nft::{HeldItem, ItemKey, TrackedHolding},
 };
@@ -34,11 +34,6 @@ fn contract_nfts_entry() -> DynamicAddress<(AccountId32, u32, u64), ScarcityNft>
 /// The `Scarcity::Locked` entry, naming the keys a failed transfer locked.
 fn locked_entry() -> DynamicAddress<(AccountId32,), ScarcityLock> {
 	dynamic("Scarcity", "Locked")
-}
-
-/// The `Timestamp::Now` entry, the chain time in milliseconds.
-fn timestamp_now_entry() -> DynamicAddress<(), u64> {
-	dynamic("Timestamp", "Now")
 }
 
 /// What one account holds, decoded from `Scarcity::NftsByOwner` by field

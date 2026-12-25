@@ -1,0 +1,80 @@
+//! E3 · Policy parameters: what the durability layer stores with a record so
+//! that C2 can build its transaction, now and in every later release.
+//!
+//! They hold the call, the retry policy and the unload token of the last
+//! attempt. The inputs and outputs are C1's rows.
+
+use parity_scale_codec::{Decode, Encode};
+
+use super::{ledger::TokenId, operation::Retry};
+use crate::durable::PolicyParams;
+
+/// The version of the policy-parameter layout this release writes.
+pub const PARAMS_VERSION: u8 = 1;
+
+/// The call a transaction makes (section 1, the chain).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Call {
+	/// Split a coin.
+	Split,
+	/// Transfer a coin.
+	Transfer,
+	/// Recycle a coin into an entry.
+	Recycle,
+	/// Unload entries into coins.
+	UnloadToCoins,
+	/// Unload entries into the external asset, at this account.
+	UnloadToExternal([u8; 32]),
+	/// Load entries from the external asset, paid by this account.
+	Load([u8; 32]),
+}
+
+impl Call {
+	/// Whether it unloads entries, which costs one unload token.
+	pub fn is_unload(self) -> bool {
+		matches!(self, Self::UnloadToCoins | Self::UnloadToExternal(_))
+	}
+}
+
+/// The free unload token of a record's last attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum UnloadToken {
+	/// No attempt was built yet, or the call needs no token.
+	NotPicked,
+	/// The last attempt presents this token.
+	Picked(TokenId),
+	/// An imported unload, whose token the wallet it comes from did not store.
+	Unknown,
+}
+
+/// A record's policy parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct RecordParams {
+	/// The call the record makes.
+	pub call: Call,
+	/// When a failed attempt is built again.
+	pub retry: Retry,
+	/// The token that the last attempt presents.
+	pub token: UnloadToken,
+}
+
+impl RecordParams {
+	/// The parameters of a record that no attempt was built for.
+	pub fn unbuilt(call: Call, retry: Retry) -> Self {
+		Self { call, retry, token: UnloadToken::NotPicked }
+	}
+
+	/// The SCALE encoding, after the version byte of the layout.
+	pub fn to_params(self) -> PolicyParams {
+		PolicyParams((PARAMS_VERSION, self).encode())
+	}
+
+	/// The parameters `params` holds, or none when they do not decode.
+	pub fn from_params(params: &PolicyParams) -> Option<Self> {
+		let (version, decoded) = <(u8, Self)>::decode(&mut params.0.as_slice()).ok()?;
+		(version == PARAMS_VERSION).then_some(decoded)
+	}
+}
+
+#[cfg(test)]
+mod tests;

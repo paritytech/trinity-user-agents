@@ -37,7 +37,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     let storage: HostStorageBackend
-    let coreStorage: HostCoreStorageBackend
+    let coreStorage: HostCoreStorage
 
     private let dependencies: Dependencies
     private weak var execution: TrUAPIProductExecutionProtocol?

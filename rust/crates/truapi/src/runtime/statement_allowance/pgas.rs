@@ -176,20 +176,28 @@ fn pgas_balance_key(asset_id: u32, who: &[u8; 32]) -> Vec<u8> {
 /// existing allowance alone should not burn one topping up an account that is
 /// already warm. "Warm" is a whole `PgasClaimAmount` rather than any balance at
 /// all: a dust balance is not what the claim would have provided.
-///
-/// `AssetAccount` leads with its `u128` balance, which is all this needs.
 pub async fn holds_a_full_claim(
 	rpc: &RpcClient,
 	metadata: &Metadata,
 	target: &[u8; 32],
 ) -> Result<bool, StatementAllowanceError> {
-	let asset_id = metadata.constant_u32("Pgas", "PgasAssetId")?;
 	let claim_amount = metadata.constant_u128("Pgas", "PgasClaimAmount")?;
-	let Some(bytes) = rpc.get_storage(&pgas_balance_key(asset_id, target)).await? else {
-		return Ok(false);
-	};
-	let balance = u128::decode(&mut &bytes[..]).map_err(PgasError::BalanceDecode)?;
-	Ok(balance >= claim_amount)
+	let balance = read_pgas_balance(rpc, metadata, target).await?;
+	Ok(balance.is_some_and(|balance| balance >= claim_amount))
+}
+
+/// The PGAS `target` holds, or `None` when it has no PGAS account.
+///
+/// `AssetAccount` leads with its `u128` balance, which is all this needs.
+pub async fn read_pgas_balance(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	target: &[u8; 32],
+) -> Result<Option<u128>, StatementAllowanceError> {
+	let asset_id = metadata.constant_u32("Pgas", "PgasAssetId")?;
+	let stored = rpc.get_storage(&pgas_balance_key(asset_id, target)).await?;
+	let balance = stored.map(|bytes| u128::decode(&mut &bytes[..])).transpose();
+	Ok(balance.map_err(PgasError::BalanceDecode)?)
 }
 
 /// Claim one PGAS allowance for `target`, proving the People membership the

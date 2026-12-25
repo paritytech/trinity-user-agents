@@ -28,7 +28,7 @@ pub use testing::{
 };
 
 pub use dao::{
-	LIVE_STATUSES, STATUS_COLUMNS, entry, group, group_exists, undecided_entries,
+	LIVE_STATUSES, STATUS_COLUMNS, entry, group, group_exists, status, undecided_entries,
 };
 pub use engine::{
 	DeferredSubmission, DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine,

@@ -14,8 +14,9 @@ use subxt::utils::{AccountId32, H256};
 
 pub use builder::{ClaimBuildError, PgasClaimBuilder};
 pub use claim_extrinsic::{BuiltClaim, ClaimSlot, build_claim_in_free_slot};
+pub use params::PgasClaimRetryTimeout;
 #[cfg(test)]
-pub use tests::LivePerson;
+pub use tests::{FakeClaimBuilder, LivePerson, transient};
 
 use self::{params::ClaimParams, policy::PgasClaimPolicy};
 use crate::{
@@ -24,13 +25,7 @@ use crate::{
 		DurableTxId, DurableTxState, DurableTxStatus, GroupId, RegistrationError, Unobservable,
 	},
 	store::DbError,
-	unix_time::current_unix_secs,
 };
-
-/// How long after registration an attempt of a claim may still be built, in
-/// seconds. No wait for a session, no transient failure and no rebuild
-/// outlasts it.
-const CLAIM_DEADLINE_SECS: u64 = 10 * 60;
 
 /// The durable domain PGAS claims are registered under.
 fn pgas_domain() -> DomainId {
@@ -78,16 +73,17 @@ impl PgasClaims {
 		Self { engine }
 	}
 
-	/// Registers a claim of one slot into `dest`, built later, and returns
-	/// its ledger id. Refuses with [`PgasClaimError::AlreadyClaiming`] when
-	/// `dest` already has an active claim, checked in the registration write.
+	/// Registers a claim of one slot into `dest`, built later and tried for as
+	/// long as `retry_timeout` says, and returns its ledger id. Refuses with
+	/// [`PgasClaimError::AlreadyClaiming`] when `dest` already has an active
+	/// claim, checked in the registration write.
 	pub async fn claim(
 		&self,
 		dest: AccountId32,
+		retry_timeout: PgasClaimRetryTimeout,
 	) -> Result<DurableTxId, RegistrationError<PgasClaimError>> {
 		let group = destination_group(&dest);
-		let give_up_after = current_unix_secs() + CLAIM_DEADLINE_SECS;
-		let params = ClaimParams { target: dest, give_up_after };
+		let params = ClaimParams { target: dest, retry_timeout };
 		let request = DurableRequest::deferred_in(pgas_domain(), Some(group.clone()), move |tx| {
 			refuse_active_claim(tx, &group)?;
 			Ok(vec![DeferredSubmission::independent(params.into())])

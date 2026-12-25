@@ -179,6 +179,44 @@ fn a_refusal_before_submission_fails_at_once_and_sends_nothing() {
 	assert!(!fixture.nudged());
 }
 
+/// The proofs of a transaction took longer than its era. The runtime checks the
+/// signature against another birth block then, and gives the same reason as for a
+/// forged one. A policy that ends on a refusal would give the transaction up,
+/// although new bytes would be accepted.
+#[test]
+fn a_refusal_after_the_last_block_of_its_era_is_an_expiry() {
+	let refused_at = |best| {
+		let (fixture, _) = register(|chain| {
+			let mut state = chain.state();
+			state.best = best;
+			state.validation = Ok(ValidationResult::Invalid(TransactionInvalid::BadProof));
+			None
+		});
+		fixture.wait_released();
+		fixture.entry().status
+	};
+
+	// The era of the transaction ends with block 163.
+	assert_eq!(refused_at(162), DurableTxStatus::Failure(DurableTxFailureKind::Rejected));
+	assert_eq!(refused_at(163), DurableTxStatus::Failure(DurableTxFailureKind::Expired));
+}
+
+/// Without the heads nobody knows whether the era has ended. Recovery decides once
+/// it can read them.
+#[test]
+fn a_refusal_without_readable_heads_is_handed_to_recovery() {
+	let (mut fixture, _) = register(|chain| {
+		let mut state = chain.state();
+		state.heads_unavailable = true;
+		state.validation = Ok(ValidationResult::Invalid(TransactionInvalid::BadProof));
+		None
+	});
+
+	fixture.wait_released();
+	assert_eq!(fixture.entry().status, DurableTxStatus::Pending);
+	assert!(fixture.nudged());
+}
+
 /// The pool drops the extrinsic. It may still have been included, so the
 /// watch decides nothing and recovery takes over.
 #[test]

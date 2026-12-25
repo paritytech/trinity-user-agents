@@ -7,18 +7,22 @@
 //! records. An operation is a group of the durability layer's records,
 //! registered under [`OpKey::group`].
 
+use const_format::concatcp;
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 use sp_crypto_hashing::blake2_256;
 
-use super::{Asset, Exponent, PurseId};
+use super::{
+	PurseId,
+	ledger::AssetRecord,
+	queries::{decode, decode_optional, rows},
+};
 use crate::{durable::GroupId, store::DbError};
 
 /// Names one operation: an identifier the caller chose, within a scope that
 /// keeps the caller's own callers apart. The layer gives the scope no
 /// meaning; its own operations use the empty scope.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, uniffi::Record)]
 pub struct OpKey {
 	/// The caller's scope, such as the product.
 	pub scope: Vec<u8>,
@@ -44,16 +48,26 @@ impl OpKey {
 	}
 }
 
-/// When a failed attempt of an operation's transaction is built again (E3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-#[derive(uniffi::Enum)]
+/// When a failed attempt of an operation's transaction is built again, and how
+/// long the transaction waits for its inputs (E3).
+///
+/// An attempt that expired is built again at any time, while its inputs are on
+/// chain. The deadline is for any other failure and for a missing input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum Retry {
 	/// Until this time, in Unix seconds.
 	Until(u64),
-	/// After an attempt expired unincluded; never after a dispatch failure or
-	/// a rejection.
-	ExpiryOnly,
-	/// Never.
+	/// Until this time, and never after a dispatch failure. A rescue has days
+	/// until its deadline, and each failed dispatch of it spends a free token.
+	UntilDispatched(u64),
+	/// Until 5 minutes after the reclaimed coin was minted, or after `from` if
+	/// that is later. The minutes do not run while the mint is open, because the
+	/// payee could take a coin that is minted late.
+	AfterMint {
+		/// When the reclaim was requested, in Unix seconds.
+		from: u64,
+	},
+	/// Never. An input that is not there at the first look ends the transaction.
 	Never,
 }
 
@@ -80,8 +94,6 @@ pub enum OpKind {
 	Rescue,
 	/// Recycles a coin into entries.
 	Recycle,
-	/// Registers the current installation on chain.
-	RegisterInstallation,
 }
 
 /// How an offload or a reconstruction ended, which its records alone do not
@@ -95,6 +107,15 @@ pub enum OperationEnd {
 	Failed,
 	/// An offload's cancellation was requested and its records are stable.
 	Cancelled,
+}
+
+/// What a waiting offload waits for before its next plan runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum OffloadWait {
+	/// This time, in Unix seconds.
+	Until(u64),
+	/// The next `run_due`.
+	NextRun,
 }
 
 /// What [`begin`] found.
@@ -133,14 +154,13 @@ pub struct OperationRecord {
 	pub cancel_requested: bool,
 	/// For an export, whether it was released.
 	pub released: bool,
-	/// For a waiting offload, its stored wait: until a time in Unix seconds,
-	/// or, when none, until the next `run_due`.
-	pub offload_wait: Option<Option<u64>>,
+	/// For a waiting offload, what it waits for.
+	pub offload_wait: Option<OffloadWait>,
 	/// For an offload or a reconstruction, its stored end.
 	pub end: Option<OperationEnd>,
 	/// For an export, the coins it hands to its payee, with their
 	/// denominations, so a joined export returns the same coins.
-	pub exported: Vec<(Asset, Exponent)>,
+	pub exported: Vec<AssetRecord>,
 }
 
 /// What a delete is started with.
@@ -193,7 +213,10 @@ pub fn begin(
 		return Ok(if same { Ok(Begun::Existing) } else { Err(OperationError::KeyReused) });
 	}
 	tx.execute(
-		"INSERT INTO coinage_operation (scope, id, kind, arguments) VALUES (:scope, :id, :kind, :arguments)",
+		r#"
+			INSERT INTO coinage_operation (scope, id, kind, arguments)
+			VALUES (:scope, :id, :kind, :arguments)
+		"#,
 		named_params! {
 			":scope": key.scope,
 			":id": key.id.as_slice(),
@@ -206,7 +229,10 @@ pub fn begin(
 
 /// Records a cancellation request (invariant 1). A request for an operation
 /// that has already ended changes nothing that matters and succeeds.
-pub fn request_cancel(tx: &Transaction<'_>, key: &OpKey) -> Result<Result<(), OperationError>, DbError> {
+pub fn request_cancel(
+	tx: &Transaction<'_>,
+	key: &OpKey,
+) -> Result<Result<(), OperationError>, DbError> {
 	let Some(existing) = read(tx, key)? else {
 		return Ok(Err(OperationError::UnknownOperation));
 	};
@@ -222,10 +248,13 @@ pub fn record_release(tx: &Transaction<'_>, export: &OpKey) -> Result<(), DbErro
 	update(tx, export, "released = 1", None)
 }
 
-/// Stores the wait F3's plan decided: until `until`, or, when none, until the
-/// next `run_due`.
-pub fn record_offload_wait(tx: &Transaction<'_>, offload: &OpKey, until: Option<u64>) -> Result<(), DbError> {
-	update(tx, offload, "offload_wait = :value", Some(until.encode()))
+/// Stores the wait F3's plan decided.
+pub fn record_offload_wait(
+	tx: &Transaction<'_>,
+	offload: &OpKey,
+	wait: OffloadWait,
+) -> Result<(), DbError> {
+	update(tx, offload, "offload_wait = :value", Some(wait.encode()))
 }
 
 /// Clears an offload's stored wait, when its next plan runs.
@@ -240,70 +269,82 @@ pub fn record_end(tx: &Transaction<'_>, key: &OpKey, end: OperationEnd) -> Resul
 }
 
 /// Stores the coins an export hands to its payee.
-pub fn record_exported(tx: &Transaction<'_>, export: &OpKey, coins: &[(Asset, Exponent)]) -> Result<(), DbError> {
+pub fn record_exported(
+	tx: &Transaction<'_>,
+	export: &OpKey,
+	coins: &[AssetRecord],
+) -> Result<(), DbError> {
 	update(tx, export, "exported = :value", Some(coins.encode()))
 }
 
 /// Every operation, for a snapshot.
 pub fn all(conn: &Connection) -> Result<Vec<OperationRecord>, DbError> {
-	let mut statement = conn.prepare_cached(&format!("{SELECT} FROM coinage_operation"))?;
-	let rows = statement.query_map([], record)?;
-	Ok(rows.collect::<Result<_, _>>()?)
+	rows(conn, SELECT_OPERATIONS, operation_record)
 }
 
-const SELECT: &str =
-	"SELECT scope, id, kind, arguments, cancel_requested, released, offload_wait, ended, exported";
+const SELECT_OPERATIONS: &str = r#"
+	SELECT scope, id, kind, arguments, cancel_requested, released, offload_wait, ended, exported
+	FROM coinage_operation
+"#;
+
+const SELECT_OPERATION: &str = concatcp!(
+	SELECT_OPERATIONS,
+	r#"
+	WHERE scope = :scope
+		AND id = :id
+	"#
+);
 
 /// The operation `key` names, if one was begun.
 pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, DbError> {
 	let found = conn
 		.query_row(
-			&format!("{SELECT} FROM coinage_operation WHERE scope = :scope AND id = :id"),
+			SELECT_OPERATION,
 			named_params! { ":scope": key.scope, ":id": key.id.as_slice() },
-			record,
+			operation_record,
 		)
 		.optional()?;
 	Ok(found)
 }
 
-fn update(tx: &Transaction<'_>, key: &OpKey, assignment: &str, value: Option<Vec<u8>>) -> Result<(), DbError> {
-	let sql = format!("UPDATE coinage_operation SET {assignment} WHERE scope = :scope AND id = :id");
+fn update(
+	tx: &Transaction<'_>,
+	key: &OpKey,
+	assignment: &str,
+	value: Option<Vec<u8>>,
+) -> Result<(), DbError> {
+	let sql = format!(
+		r#"
+			UPDATE coinage_operation
+			SET {assignment}
+			WHERE scope = :scope
+				AND id = :id
+		"#
+	);
 	match value {
-		Some(value) => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice(), ":value": value })?,
-		None => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice() })?,
+		Some(value) => tx.execute(
+			&sql,
+			named_params! { ":scope": key.scope, ":id": key.id.as_slice(), ":value": value },
+		)?,
+		None => {
+			tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice() })?
+		},
 	};
 	Ok(())
 }
 
-fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
-	let id: Vec<u8> = row.get(1)?;
-	let id = <[u8; 32]>::try_from(id.as_slice()).map_err(|_| unreadable(1, "an operation id is 32 bytes".into()))?;
+/// The operation in the columns of [`SELECT_OPERATIONS`].
+fn operation_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
 	Ok(OperationRecord {
-		key: OpKey { scope: row.get(0)?, id },
-		kind: decoded(row, 2)?,
+		key: OpKey { scope: row.get(0)?, id: row.get(1)? },
+		kind: decode(row, 2)?,
 		arguments: row.get(3)?,
 		cancel_requested: row.get(4)?,
 		released: row.get(5)?,
-		offload_wait: optional_decoded(row, 6)?,
-		end: optional_decoded(row, 7)?,
-		exported: optional_decoded(row, 8)?.unwrap_or_default(),
+		offload_wait: decode_optional(row, 6)?,
+		end: decode_optional(row, 7)?,
+		exported: decode_optional(row, 8)?.unwrap_or_default(),
 	})
-}
-
-fn decoded<T: Decode>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
-	let bytes: Vec<u8> = row.get(index)?;
-	T::decode(&mut bytes.as_slice()).map_err(|error| unreadable(index, Box::new(error)))
-}
-
-fn optional_decoded<T: Decode>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<T>> {
-	let bytes: Option<Vec<u8>> = row.get(index)?;
-	bytes
-		.map(|bytes| T::decode(&mut bytes.as_slice()).map_err(|error| unreadable(index, Box::new(error))))
-		.transpose()
-}
-
-fn unreadable(index: usize, reason: Box<dyn std::error::Error + Send + Sync>) -> rusqlite::Error {
-	rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Blob, reason)
 }
 
 #[cfg(test)]

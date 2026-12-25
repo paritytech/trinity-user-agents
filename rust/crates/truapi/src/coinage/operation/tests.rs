@@ -2,7 +2,7 @@ use futures::executor::block_on;
 
 use super::*;
 use crate::{
-	coinage::ledger::snapshot,
+	coinage::{Asset, Exponent, ledger::snapshot, testing::INSTALLATION},
 	store::{Db, open_memory_core_db},
 };
 
@@ -10,7 +10,12 @@ fn key(id: u8) -> OpKey {
 	OpKey { scope: b"product".to_vec(), id: [id; 32] }
 }
 
-fn begin_on(db: &Db, key: OpKey, kind: OpKind, arguments: &'static [u8]) -> Result<Begun, OperationError> {
+fn begin_on(
+	db: &Db,
+	key: OpKey,
+	kind: OpKind,
+	arguments: &'static [u8],
+) -> Result<Begun, OperationError> {
 	block_on(db.write(move |tx| begin(tx, &key, kind, arguments))).unwrap()
 }
 
@@ -50,10 +55,10 @@ fn cancellation_is_refused_for_an_export_and_the_layers_own_operations() {
 fn an_offload_stores_its_wait_and_its_end() {
 	let db = open_memory_core_db();
 	begin_on(&db, key(1), OpKind::Offload, b"").unwrap();
-	block_on(db.write(|tx| record_offload_wait(tx, &key(1), Some(500)))).unwrap();
-	assert_eq!(stored(&db, &key(1)).offload_wait, Some(Some(500)));
-	block_on(db.write(|tx| record_offload_wait(tx, &key(1), None))).unwrap();
-	assert_eq!(stored(&db, &key(1)).offload_wait, Some(None));
+	block_on(db.write(|tx| record_offload_wait(tx, &key(1), OffloadWait::Until(500)))).unwrap();
+	assert_eq!(stored(&db, &key(1)).offload_wait, Some(OffloadWait::Until(500)));
+	block_on(db.write(|tx| record_offload_wait(tx, &key(1), OffloadWait::NextRun))).unwrap();
+	assert_eq!(stored(&db, &key(1)).offload_wait, Some(OffloadWait::NextRun));
 	block_on(db.write(|tx| clear_offload_wait(tx, &key(1)))).unwrap();
 	assert_eq!(stored(&db, &key(1)).offload_wait, None);
 	block_on(db.write(|tx| record_end(tx, &key(1), OperationEnd::Done))).unwrap();
@@ -66,6 +71,26 @@ fn a_release_is_recorded() {
 	begin_on(&db, key(4), OpKind::Export, b"").unwrap();
 	block_on(db.write(|tx| record_release(tx, &key(4)))).unwrap();
 	assert!(stored(&db, &key(4)).released);
+}
+
+/// A repeated export call returns the same coins from the record. Without them, it
+/// would hand out other coins for the same payment.
+#[test]
+fn an_export_stores_the_coins_it_hands_out() {
+	let db = open_memory_core_db();
+	begin_on(&db, key(5), OpKind::Export, b"").unwrap();
+	begin_on(&db, key(6), OpKind::Export, b"").unwrap();
+	let coin = |index| AssetRecord {
+		asset: Asset::Coin { purse: PurseId::MAIN, installation: INSTALLATION, index },
+		exponent: Exponent::new(3).unwrap(),
+	};
+	let coins = vec![coin(0), coin(1)];
+	let handed_out = coins.clone();
+
+	block_on(db.write(move |tx| record_exported(tx, &key(5), &handed_out))).unwrap();
+
+	assert_eq!(stored(&db, &key(5)).exported, coins);
+	assert_eq!(stored(&db, &key(6)).exported, []);
 }
 
 #[test]
