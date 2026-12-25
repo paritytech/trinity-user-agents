@@ -136,9 +136,9 @@ impl Round {
 	fn leaves_entries_to_rescue(&self, facts: &RecordFacts) -> bool {
 		let operation = self.view.operation(&facts.operation);
 		let is_rescue = operation.is_some_and(|operation| operation.kind == OpKind::Rescue);
-		let mut places =
+		let mut in_ring =
 			facts.assets.inputs.iter().filter_map(|entry| self.view.entry_in_ring(entry));
-		!is_rescue && places.any(|place| is_left_to_rescue(place, self.now, self.params()))
+		!is_rescue && in_ring.any(|entry| is_left_to_rescue(entry, self.now, self.params()))
 	}
 
 	/// Whether the caller of an export has not committed it yet. Its payee has no

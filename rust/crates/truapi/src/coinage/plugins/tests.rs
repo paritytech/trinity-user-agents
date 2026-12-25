@@ -152,14 +152,14 @@ impl Bench {
 	/// An unload of a fresh entry in [`RING`] into a coin, as the operation `id`.
 	fn unload(&self, id: u8) -> (DurableTxId, Asset) {
 		let entry = self.wallet.entry(ENTRY_EXPONENT, RING);
-		self.place(entry, in_ring(RING, u32::from(id)));
+		self.set_inclusion(entry, in_ring(RING, u32::from(id)));
 		let outputs = vec![self.fresh_coin(ENTRY_EXPONENT)];
 		let assets = RecordAssets { inputs: vec![entry], outputs };
 		(self.register(id, assets, until_deadline(Call::UnloadToCoins)), entry)
 	}
 
-	/// Puts the key of `entry` at `inclusion` on chain.
-	fn place(&self, entry: Asset, inclusion: MemberInclusion) {
+	/// Sets whether and where the key of `entry` is in a ring on chain.
+	fn set_inclusion(&self, entry: Asset, inclusion: MemberInclusion) {
 		let member = asset_keys().member(&entry).unwrap();
 		self.chain.members.lock().insert(member, (ENTRY_EXPONENT as i8, inclusion));
 	}
@@ -219,7 +219,7 @@ fn chain_coin() -> ChainCoin {
 	ChainCoin { instance: 0, value: 2, age: 0, locked_until: None }
 }
 
-/// The place `position` of ring `ring_index`, whose root includes it.
+/// A key at `position` of ring `ring_index`, whose root includes it.
 fn in_ring(ring_index: u32, position: u32) -> MemberInclusion {
 	let ring =
 		RingState { ring_index, revision: 1, members: 10, included: 10, immutable_since: None };

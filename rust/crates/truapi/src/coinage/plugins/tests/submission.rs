@@ -323,7 +323,7 @@ fn an_unload_ends_at_its_deadline_when_its_voucher_is_in_no_ring() {
 	let ends_with = |inclusion| {
 		let bench = Bench::new();
 		let (unload, entry) = bench.unload(1);
-		bench.place(entry, inclusion);
+		bench.set_inclusion(entry, inclusion);
 		let before = bench.answer(unload);
 		bench.set_clock(DEADLINE + 1);
 		(before == waits_for(CoinageWaitTag::Input(entry)), is_given_up(&bench.answer(unload)))
@@ -332,13 +332,13 @@ fn an_unload_ends_at_its_deadline_when_its_voucher_is_in_no_ring() {
 	assert_eq!(ends_with(MemberInclusion::Suspended), (true, true));
 }
 
-/// The root of the ring is built later than the key is placed, and nothing can be
+/// The root of the ring is built later than the key joins it, and nothing can be
 /// proved before that. The entry is there, so the unload does not end.
 #[test]
 fn an_unload_waits_for_the_root_of_its_ring() {
 	let bench = Bench::new();
 	let (unload, entry) = bench.unload(1);
-	bench.place(entry, in_ring(RING, 10));
+	bench.set_inclusion(entry, in_ring(RING, 10));
 	bench.set_clock(DEADLINE + 1);
 
 	assert_eq!(bench.answer(unload), waits_for(CoinageWaitTag::Input(entry)));
@@ -350,8 +350,8 @@ fn an_unload_waits_for_the_root_of_its_ring() {
 fn an_unload_ends_at_its_deadline_when_its_entries_are_in_different_rings() {
 	let bench = Bench::new();
 	let entries = [(); 2].map(|()| bench.wallet.entry(ENTRY_EXPONENT, RING));
-	bench.place(entries[0], in_ring(RING, 1));
-	bench.place(entries[1], in_ring(RING + 1, 2));
+	bench.set_inclusion(entries[0], in_ring(RING, 1));
+	bench.set_inclusion(entries[1], in_ring(RING + 1, 2));
 	let assets = RecordAssets { inputs: entries.to_vec(), outputs: vec![bench.fresh_coin(4)] };
 	let unload = bench.register(1, assets, until_deadline(Call::UnloadToCoins));
 
@@ -367,8 +367,8 @@ fn a_waiting_unload_leaves_an_entry_of_an_ending_ring_to_the_rescue() {
 	let bench = Bench::new();
 	let margin = chain_params().config().rescue_margin.as_secs();
 	let ending_at = |expiry| {
-		let place = ledger::EntryOnChain { expires_at: Some(expiry), ..entry_in_ring(RING) };
-		ReadOutcome::Entry(EntryRead::Included(place))
+		let entry = ledger::EntryOnChain { expires_at: Some(expiry), ..entry_in_ring(RING) };
+		ReadOutcome::Entry(EntryRead::Included(entry))
 	};
 	let (unload, entry) = bench.unload(1);
 	bench.observe(entry, ending_at(NOW + margin + 1));

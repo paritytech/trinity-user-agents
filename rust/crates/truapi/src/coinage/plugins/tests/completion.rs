@@ -136,7 +136,7 @@ fn token(period: u32) -> TokenId {
 fn sent_unload(token: UnloadToken) -> (Bench, DurableTxId) {
 	let bench = Bench::new();
 	let entry = bench.wallet.entry(ENTRY_EXPONENT, RING);
-	bench.place(entry, in_ring(RING, 1));
+	bench.set_inclusion(entry, in_ring(RING, 1));
 	let assets = RecordAssets { inputs: vec![entry], outputs: Vec::new() };
 	let params = RecordParams { token, ..until_deadline(Call::UnloadToCoins) };
 	let record = bench.register(1, assets, params);
@@ -185,7 +185,7 @@ fn only_an_onboarding_entry_proves_its_alias_is_not_unloaded() {
 		let (bench, record) = sent_unload(UnloadToken::Unknown);
 		let view = bench.wallet.view();
 		let entry = view.registrations().record(record).unwrap().assets.inputs[0];
-		bench.place(entry, inclusion);
+		bench.set_inclusion(entry, inclusion);
 		proven(&bench, record)
 	};
 	assert_eq!(proven_at(MemberInclusion::Onboarding), Proven::NotCompleted);
