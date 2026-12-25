@@ -693,7 +693,8 @@ the declared keys that Firebase holds. A missing or malformed value clears
 that key's Firebase value. An override stays in effect until you clear it.
 
 On iOS, the chain registry takes its chains from the Trinity stack, after
-the app applies its first valid configuration. A factory reset waits for
+the app applies its first valid configuration. It syncs again when the core
+learns something new about the stack's chains. A factory reset waits for
 pending chain writes and rebuilds the list after the next valid fetch,
 even if the chains are unchanged.
 
