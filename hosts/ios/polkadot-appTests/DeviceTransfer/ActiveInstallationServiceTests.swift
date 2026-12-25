@@ -162,7 +162,7 @@ struct ActiveInstallationServiceTests {
 
     @Test("The status the service settles on is saved and read back after a relaunch")
     func settledStatusIsSaved() async throws {
-        try await withSavedStatus { defaults in
+        try await withTemporaryDefaults { defaults in
             let dates = MockDateProvider()
             let ownStore = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
             let service = makeService(installationId: ownId, dates: dates, statusStore: ownStore)
@@ -189,7 +189,7 @@ struct ActiveInstallationServiceTests {
 
     @Test("An unreachable store keeps the status saved by an earlier launch")
     func unreachableStoreKeepsSavedStatus() async throws {
-        try await withSavedStatus { defaults in
+        try await withTemporaryDefaults { defaults in
             let statusStore = InstallationStatusStore(userDefaults: defaults, logger: MockLogger())
             statusStore.save(.active)
             let connection = UnreachableStatementStore()
@@ -319,14 +319,6 @@ private extension ActiveInstallationServiceTests {
             statusStore: statusStore,
             logger: MockLogger()
         )
-    }
-
-    /// A store over a fresh defaults suite, removed again when `body` returns.
-    func withSavedStatus(_ body: (UserDefaults) async throws -> Void) async throws {
-        let suiteName = "ActiveInstallationServiceTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        try await body(defaults)
     }
 
     func configuration(

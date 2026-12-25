@@ -10,9 +10,6 @@ import Testing
 /// The bundled stack's literals are the paths and keys installed apps already use. A change to one of them loses the
 /// person's data.
 struct StackStorageTests {
-    private static let imported = StackStorage(name: "stack-0123456789abcdef0123456789abcdef")
-    private static let other = StackStorage(name: "stack-fedcba9876543210fedcba9876543210")
-
     private let product: ProductId
 
     init() throws {
@@ -53,31 +50,31 @@ struct StackStorageTests {
 
     @Test("another stack's files are under its own directory")
     func importedPaths() throws {
-        let name = try #require(Self.imported.name)
+        let name = try #require(StackStorage.imported.name)
         let support = URL.applicationSupportDirectory.appendingPathComponent("Stacks/\(name)")
         defer { try? FileManager.default.removeItem(at: support) }
 
         #expect(
-            Self.imported.coreDataDirectory.path
+            StackStorage.imported.coreDataDirectory.path
                 == SharedContainerGroup.containerURL.path + "/Stacks/\(name)/CoreData"
         )
         #expect(
-            try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: Self.imported) == "\(support.path)/truapi"
+            try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: .imported) == "\(support.path)/truapi"
         )
-        #expect(uploads(Self.imported).fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo")
+        #expect(uploads(.imported).fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo")
     }
 
     @Test("history timestamps of the bundled stack keep the bundle identifiers, and another stack has its own")
     func historyTargets() throws {
         let root = AppConfig.Brand.bundleRoot
-        let name = try #require(Self.imported.name)
+        let name = try #require(StackStorage.imported.name)
 
         #expect(
             UserStorageParams.historyTrackingTargets(for: .bundled)
                 == [root, "\(root).NotificationServiceExtension"]
         )
         #expect(
-            UserStorageParams.historyTrackingTargets(for: Self.imported)
+            UserStorageParams.historyTrackingTargets(for: .imported)
                 == ["\(name).\(root)", "\(name).\(root).NotificationServiceExtension"]
         )
     }
@@ -87,7 +84,7 @@ struct StackStorageTests {
     @Test("a stack's settings are its own, and the bundled stack's keep their keys")
     func stackSettings() {
         let base = InMemorySettingsManager()
-        let settings = [.bundled, Self.imported, Self.other].map {
+        let settings = [StackStorage.bundled, .imported, .otherImported].map {
             StackSettingsManager(settingsManager: base, stack: $0)
         }
 
@@ -102,7 +99,7 @@ struct StackStorageTests {
 
     @Test("a stack's content hashes are its own")
     func contentHashes() {
-        let suites = [Self.imported, Self.other].map { $0.key(ContentHashCache.suiteName) }
+        let suites = [StackStorage.imported, .otherImported].map { $0.key(ContentHashCache.suiteName) }
         let caches = suites.map(ContentHashCache.init(suiteName:))
         defer { caches.forEach { $0.clearAll() } }
 
@@ -116,17 +113,17 @@ struct StackStorageTests {
     // MARK: App group
 
     @Test("each stack has its own device key and installation status")
-    func appGroupStores() throws {
-        try withDefaults { defaults in
+    func appGroupStores() async throws {
+        try await withTemporaryDefaults { defaults in
             defaults.set("installed", forKey: "deviceEncryptId.v3")
             let bundledId = DeviceEncryptionStorage(userDefaults: defaults, stack: .bundled).deviceEncryptId
-            let importedId = DeviceEncryptionStorage(userDefaults: defaults, stack: Self.imported).deviceEncryptId
+            let importedId = DeviceEncryptionStorage(userDefaults: defaults, stack: .imported).deviceEncryptId
 
             #expect(bundledId == "installed")
             #expect(importedId != "installed")
-            #expect(DeviceEncryptionStorage(userDefaults: defaults, stack: Self.imported).deviceEncryptId == importedId)
+            #expect(DeviceEncryptionStorage(userDefaults: defaults, stack: .imported).deviceEncryptId == importedId)
 
-            let statuses = [.bundled, Self.imported].map {
+            let statuses = [StackStorage.bundled, .imported].map {
                 InstallationStatusStore(userDefaults: defaults, stack: $0, logger: StubLogger())
             }
             statuses[1].save(.unreadable)
@@ -139,8 +136,8 @@ struct StackStorageTests {
     }
 
     @Test("the seed's id stays under the key installed apps have")
-    func installationKeyId() throws {
-        try withDefaults { defaults in
+    func installationKeyId() async throws {
+        try await withTemporaryDefaults { defaults in
             InstallationKeyIdStore(userDefaults: defaults).saveInstallationKeyId("seed")
 
             #expect(defaults.string(forKey: "io.polkadot.app.entropy.id.v3") == "seed")
@@ -148,12 +145,12 @@ struct StackStorageTests {
     }
 
     @Test("the extension reads the stack the app published, and the bundled one before any")
-    func runningStack() throws {
-        try withDefaults { defaults in
+    func runningStack() async throws {
+        try await withTemporaryDefaults { defaults in
             #expect(StackStorage.running(in: defaults) == .bundled)
 
-            Self.imported.publishAsRunning(in: defaults)
-            #expect(StackStorage.running(in: defaults) == Self.imported)
+            StackStorage.imported.publishAsRunning(in: defaults)
+            #expect(StackStorage.running(in: defaults) == .imported)
 
             StackStorage.bundled.publishAsRunning(in: defaults)
             #expect(StackStorage.running(in: defaults) == .bundled)
@@ -165,7 +162,7 @@ struct StackStorageTests {
     @Test("two stacks keep a top-up secret each for the same product payment")
     func topUpSecrets() throws {
         let keychain = InMemoryKeychain()
-        let stores = [.bundled, Self.imported].map {
+        let stores = [StackStorage.bundled, .imported].map {
             IncomingPaymentKeychainSecretStore(keychain: keychain, stack: $0, logger: StubLogger())
         }
         let groupId = "top up:product.dot:1"
@@ -183,7 +180,7 @@ struct StackStorageTests {
     @Test("two stacks keep the core's secrets apart")
     func coreSecrets() throws {
         let keychain = InMemoryKeychain()
-        let storages = [.bundled, Self.imported].map { TrUAPIEncryptedStorage(keychain: keychain, stack: $0) }
+        let storages = [StackStorage.bundled, .imported].map { TrUAPIEncryptedStorage(keychain: keychain, stack: $0) }
 
         try storages[0].write(key: Data([1]), value: Data([0xAA]))
 
@@ -194,8 +191,8 @@ struct StackStorageTests {
     // MARK: Core and product storage
 
     @Test("two stacks keep the core's and a product's storage apart")
-    func hostStorage() throws {
-        try withDefaults { defaults in
+    func hostStorage() async throws {
+        try await withTemporaryDefaults { defaults in
             for makeStorage in [
                 { TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, stack: $0) },
                 { stack in
@@ -206,7 +203,7 @@ struct StackStorageTests {
                     )
                 }
             ] as [(StackStorage) -> TrUAPILocalStorage] {
-                let storages = [.bundled, Self.imported].map(makeStorage)
+                let storages = [StackStorage.bundled, .imported].map(makeStorage)
                 try storages[0].write(key: "key", value: Data([1]))
 
                 #expect(try storages[0].read(key: "key") == Data([1]))
@@ -224,13 +221,13 @@ struct StackStorageTests {
     @Test("the bundled stack's products use the default web store, and each other stack has a fixed one")
     func webStorage() {
         #expect(StackStorage.bundled.websiteDataStoreId == nil)
-        #expect(Self.imported.websiteDataStoreId?.uuidString == "1D6AFDE7-14BD-A8BB-83E2-C77B43F9D021")
-        #expect(Self.other.websiteDataStoreId != Self.imported.websiteDataStoreId)
+        #expect(StackStorage.imported.websiteDataStoreId?.uuidString == "1D6AFDE7-14BD-A8BB-83E2-C77B43F9D021")
+        #expect(StackStorage.otherImported.websiteDataStoreId != StackStorage.imported.websiteDataStoreId)
     }
 
     @Test("a game reminder of one stack does not cancel another's")
     func gameReminders() {
-        let identifiers = [.bundled, Self.imported].map {
+        let identifiers = [StackStorage.bundled, .imported].map {
             GameReminderStorageKeys.product(product, stack: $0).notificationIdentifier
         }
 
@@ -242,12 +239,5 @@ struct StackStorageTests {
 private extension StackStorageTests {
     func uploads(_ stack: StackStorage) -> AttachmentStoring {
         AttachmentStore.attachmentsInDocument(directory: "ChatUploads", stack: stack)
-    }
-
-    func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
-        let suiteName = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        try body(defaults)
     }
 }

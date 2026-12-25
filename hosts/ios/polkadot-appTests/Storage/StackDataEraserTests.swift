@@ -7,12 +7,9 @@
     @testable import polkadot_app
 
     struct StackDataEraserTests {
-        private static let imported = StackStorage(name: "stack-0123456789abcdef0123456789abcdef")
-        private static let other = StackStorage(name: "stack-fedcba9876543210fedcba9876543210")
-
         @Test("the reset deletes every stack's files, but nothing the running one has open or the app itself keeps")
         func erasesFiles() throws {
-            for running in [.bundled, Self.imported] {
+            for running in [StackStorage.bundled, .imported] {
                 let container = temporaryDirectory()
                 defer { try? FileManager.default.removeItem(at: container) }
                 let eraser = StackDataEraser(
@@ -20,7 +17,7 @@
                     running: running
                 )
                 let logs = container.appendingPathComponent("Logs")
-                let files = [.bundled, Self.imported, Self.other].flatMap { stack in
+                let files = [StackStorage.bundled, .imported, .otherImported].flatMap { stack in
                     ["open", "closed"].map { stack.directory(in: container).appendingPathComponent($0) }
                 }
                 for directory in files + [logs] {
