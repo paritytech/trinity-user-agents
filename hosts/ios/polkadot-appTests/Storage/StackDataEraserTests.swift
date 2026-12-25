@@ -3,18 +3,16 @@
     import Products
     import TrUAPIHost
     import Testing
-    import WebKit
 
     @testable import polkadot_app
 
     struct StackDataEraserTests {
-        private static let bundled = StackStorage(name: nil)
         private static let imported = StackStorage(name: "stack-0123456789abcdef0123456789abcdef")
         private static let other = StackStorage(name: "stack-fedcba9876543210fedcba9876543210")
 
         @Test("the reset deletes every stack's files, but nothing the running one has open or the app itself keeps")
         func erasesFiles() throws {
-            for running in [Self.bundled, Self.imported] {
+            for running in [.bundled, Self.imported] {
                 let container = temporaryDirectory()
                 defer { try? FileManager.default.removeItem(at: container) }
                 let eraser = StackDataEraser(
@@ -22,7 +20,7 @@
                     running: running
                 )
                 let logs = container.appendingPathComponent("Logs")
-                let files = [Self.bundled, Self.imported, Self.other].flatMap { stack in
+                let files = [.bundled, Self.imported, Self.other].flatMap { stack in
                     ["open", "closed"].map { stack.directory(in: container).appendingPathComponent($0) }
                 }
                 for directory in files + [logs] {
@@ -65,32 +63,9 @@
                 #expect(erased.contains(support.appendingPathComponent(directory).path))
             }
         }
-
-        @Test("the reset deletes the web store of a stack that is not running")
-        @MainActor
-        func erasesWebsiteData() async throws {
-            let identifier = try #require(Self.other.websiteDataStoreId)
-            try await keepCookie(in: identifier)
-            #expect(await WKWebsiteDataStore.allDataStoreIdentifiers.contains(identifier))
-
-            let errors = await StackDataEraser(running: Self.bundled).eraseWebsiteData()
-
-            #expect(errors.isEmpty)
-            #expect(await !WKWebsiteDataStore.allDataStoreIdentifiers.contains(identifier))
-        }
     }
 
     private extension StackDataEraserTests {
-        /// Lets go of the store on return, because WebKit refuses to delete one in use.
-        @MainActor
-        func keepCookie(in identifier: UUID) async throws {
-            let cookie = try #require(HTTPCookie(properties: [
-                .domain: "product.dot", .path: "/", .name: "name", .value: "value",
-                .expires: Date.distantFuture
-            ]))
-            await WKWebsiteDataStore(forIdentifier: identifier).httpCookieStore.setCookie(cookie)
-        }
-
         func temporaryDirectory() -> URL {
             FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         }

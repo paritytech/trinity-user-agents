@@ -7,6 +7,8 @@ import Foundation
 /// and keys. Any other stack's data goes under its name. The stack's chains cannot take the name's place, because a
 /// fork has the same genesis hashes as its source.
 struct StackStorage: Hashable {
+    static let bundled = StackStorage(name: nil)
+
     /// Holds one directory per named stack, in each container that has per-stack files.
     private static let stacksDirectory = "Stacks"
 

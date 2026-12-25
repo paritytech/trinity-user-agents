@@ -63,7 +63,7 @@
                 } catch {
                     errors.append(error)
                 }
-                let known = Set([StackStorage(name: nil), running]).flatMap { stack in
+                let known = Set([.bundled, running]).flatMap { stack in
                     container.directories
                         .filter { stack != running || !container.openDirectories.contains($0) }
                         .map { stack.directory(in: container.url).appendingPathComponent($0) }

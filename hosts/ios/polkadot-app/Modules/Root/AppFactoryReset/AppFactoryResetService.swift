@@ -112,7 +112,7 @@
         func eraseAllUserDefaults() {
             SettingsManager.shared.removeAll()
 
-            var stacks: Set = [StackStorage(name: nil), StackStorage.current]
+            var stacks: Set<StackStorage> = [.bundled, .current]
             do {
                 try stacks.formUnion(StackDataEraser.named())
             } catch {

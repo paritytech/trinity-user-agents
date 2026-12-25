@@ -10,7 +10,7 @@ struct LocalStateEraserTests {
         let suiteName = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let stacks = [StackStorage(name: nil), StackStorage(name: "stack-0123456789abcdef0123456789abcdef")]
+        let stacks = [.bundled, StackStorage(name: "stack-0123456789abcdef0123456789abcdef")]
         let erased = (LocalStateEraser.identityKeys + LocalStateEraser.walletProgressKeys).flatMap { setting in
             stacks.map { $0.key(setting.rawValue) }
         }

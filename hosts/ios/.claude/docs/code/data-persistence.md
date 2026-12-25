@@ -18,9 +18,9 @@ decides where that stack keeps it:
 
 | New store | How it stays on its stack |
 |---|---|
-| Setting | `StackSettingsManager.shared`. A new `SettingsKey` has to choose in `isSharedByStacks`; a key built at runtime is per stack |
+| Setting | `StackSettingsManager.shared` |
 | File or database | `StackStorage.current.directory(in:)` for the container |
-| App group value or Keychain item | `StackStorage.current.key(_:)`, unless the key already holds an id that is random on each stack |
+| App group value, Keychain item or image cache key | `StackStorage.current.key(_:)`, unless the key already holds a content hash or an id that is random on each stack |
 | Web view with product pages | `StackStorage.current.websiteDataStore` |
 | Notification identifier with no random part | `StackStorage.current.key(_:)` |
 

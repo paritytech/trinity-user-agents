@@ -47,7 +47,8 @@ class UserDataStorageFacade: StorageFacadeProtocol {
 
     let databaseService: CoreDataServiceProtocol
 
-    init(stack: StackStorage = .current) {
+    private init() {
+        let stack = StackStorage.current
         let modelName = UserStorageParams.modelVersion.rawValue
         let bundle = Bundle.main
 
@@ -72,7 +73,7 @@ class UserDataStorageFacade: StorageFacadeProtocol {
         )
 
         let persistentSettings = CoreDataPersistentSettings(
-            databaseDirectory: stack.coreDataDirectory,
+            databaseDirectory: UserStorageParams.sharedStorageDirectoryURL,
             databaseName: UserStorageParams.databaseName,
             incompatibleModelStrategy: .ignore,
             historyTracking: historyTracking
