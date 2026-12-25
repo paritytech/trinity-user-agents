@@ -59,8 +59,17 @@ fn a_spend_registers_its_transactions_holding_their_inputs() {
 	assert_eq!(record.assets.inputs, [coin]);
 	assert_eq!(record.state.status, DurableTxStatus::PendingSubmission);
 	assert_eq!(record.params(), Some(RecordParams::unbuilt(Call::Split, Retry::ExpiryOnly)));
-	assert!(matches!(classify(&coin, &view, NOW, &chain_params()).class, Class::Coin(CoinClass::InUse(_))));
-	let delivered: u64 = record.assets.outputs.iter().filter(|output| output.purse() == Some(PurseId(4))).map(|output| view.asset(output).unwrap().exponent.value()).sum();
+	assert!(matches!(
+		classify(&coin, &view, NOW, &chain_params()).class,
+		Class::Coin(CoinClass::InUse(_))
+	));
+	let delivered: u64 = record
+		.assets
+		.outputs
+		.iter()
+		.filter(|output| output.purse() == Some(PurseId(4)))
+		.map(|output| view.asset(output).unwrap().exponent.value())
+		.sum();
 	assert_eq!(delivered, 27);
 }
 
@@ -75,7 +84,10 @@ fn an_export_hands_out_its_coins_with_their_secrets_and_marks_them() {
 	assert_eq!(total, 6);
 	assert!(registered.records.is_empty(), "coins already in shape need no transaction");
 	let view = wallet.view();
-	assert_eq!((view.mark(&four), view.mark(&two)), (Some(Mark::Uncommitted), Some(Mark::Uncommitted)));
+	assert_eq!(
+		(view.mark(&four), view.mark(&two)),
+		(Some(Mark::Uncommitted), Some(Mark::Uncommitted))
+	);
 	for coin in &registered.exported {
 		let secret = schnorrkel::SecretKey::from_bytes(coin.secret.as_bytes()).unwrap();
 		assert_eq!(secret.to_public().to_bytes(), coin.account);
@@ -97,7 +109,9 @@ fn an_input_a_caller_chose_is_refused_once_another_registration_took_it() {
 	let coin = wallet.coin(3);
 	let recycle = || Request::Given(PlanInput::Recycle { coins: vec![coin], into: PurseId::MAIN });
 	assert!(started(&wallet, &key(1), recycle()).is_ok());
-	assert!(matches!(started(&wallet, &key(2), recycle()), Err(StartError::Refused(RegisterError::InputTaken(taken))) if taken == coin));
+	assert!(
+		matches!(started(&wallet, &key(2), recycle()), Err(StartError::Refused(RegisterError::InputTaken(taken))) if taken == coin)
+	);
 }
 
 #[test]
@@ -111,7 +125,10 @@ fn held_back_value_needs_the_users_confirmation_under_balanced() {
 	wallet.coin(3);
 	let view = wallet.view();
 	let request = pay(8, Destination::Purse(PurseId(4)));
-	assert!(needs_confirmation(&view, &request, NOW, &chain_params()), "the only coin is due for recycling");
+	assert!(
+		needs_confirmation(&view, &request, NOW, &chain_params()),
+		"the only coin is due for recycling"
+	);
 	let unconfirmed = started(&wallet, &key(1), request);
 	assert!(
 		matches!(unconfirmed, Err(StartError::InsufficientFunds { available: 0 })),
@@ -119,7 +136,10 @@ fn held_back_value_needs_the_users_confirmation_under_balanced() {
 	);
 	let confirmed = confirmed_pay(8, Destination::Purse(PurseId(4)));
 	assert!(!needs_confirmation(&view, &confirmed, NOW, &chain_params()));
-	assert!(started(&wallet, &key(1), confirmed).is_ok(), "confirmed, it spends the held-back coin");
+	assert!(
+		started(&wallet, &key(1), confirmed).is_ok(),
+		"confirmed, it spends the held-back coin"
+	);
 }
 
 /// A voucher of 8 cents that no readiness rule holds for yet. Its key was seen
@@ -279,7 +299,11 @@ fn an_import_keeps_the_keys_of_its_coins_under_its_operation() {
 	let import = PlanInput::Import { coins: vec![coin.clone()], into: PurseId::MAIN };
 	started(&wallet, &key(1), Request::Given(import)).unwrap();
 	let stored = |operation: u8| {
-		block_on(wallet.db.read(move |conn| ledger::read_peer_secret(conn, &key(operation), &account)))
+		block_on(
+			wallet
+				.db
+				.read(move |conn| ledger::read_peer_secret(conn, &key(operation), &account)),
+		)
 	};
 	assert_eq!(stored(1).unwrap(), Some(coin.secret().clone()));
 	assert_eq!(stored(2).unwrap(), None);
@@ -290,11 +314,7 @@ fn exponent(raw: u8) -> Exponent {
 }
 
 /// Begins the operation `key` with `request`.
-fn begun(
-	wallet: &TestWallet,
-	key: &OpKey,
-	request: Request,
-) -> Result<StartOutcome, StartError> {
+fn begun(wallet: &TestWallet, key: &OpKey, request: Request) -> Result<StartOutcome, StartError> {
 	let engine = unbuilt_engine(wallet.db.clone());
 	let params = chain_params();
 	let context = StartContext { engine: &engine, params: &params, entropy: &ENTROPY };

@@ -29,7 +29,9 @@ pub fn usage(asset: &Asset, view: &Snapshot) -> Usage {
 	if consumers.iter().any(|facts| facts.has_finally_succeeded()) {
 		return Usage::Consumed;
 	}
-	consumers.first().map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
+	consumers
+		.first()
+		.map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
 }
 
 /// Whether the chain holds an asset.

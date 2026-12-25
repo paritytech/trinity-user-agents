@@ -39,12 +39,7 @@ struct RingPlace<'a> {
 }
 
 /// The state of `entry` at `now`.
-pub fn entry_state(
-	entry: &Asset,
-	view: &Snapshot,
-	now: u64,
-	params: &ChainParams,
-) -> EntryState {
+pub fn entry_state(entry: &Asset, view: &Snapshot, now: u64, params: &ChainParams) -> EntryState {
 	let observation = view.observation(&Subject::Asset(*entry));
 	let place = observation.and_then(|observation| find_ring_place(observation, view, now, params));
 	let ring = match &place {

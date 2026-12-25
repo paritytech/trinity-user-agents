@@ -9,9 +9,8 @@ use crate::{
 		record_params::{Call, RecordParams, UnloadToken},
 		registration::{Admission, RecordAssets},
 		testing::{
-			chain_params, reads_at_block_one, observe_allowance, register_records,
-			register_with_status, set_status,
-			started_store, unbuilt_engine,
+			chain_params, observe_allowance, reads_at_block_one, register_records,
+			register_with_status, set_status, started_store, unbuilt_engine,
 		},
 	},
 	runtime::personhood::PersonhoodCollection,
@@ -136,7 +135,10 @@ fn the_supply_runs_low_at_the_reserve() {
 	assert!(!is_running_low(&five_free));
 	let record = present(&db, 99, 15);
 	set_status(&db, record, "FINALIZED_SUCCESS", None);
-	assert!(is_running_low(&supply(NOW, &view(&db), &chain_params())), "four free tokens are the reserve");
+	assert!(
+		is_running_low(&supply(NOW, &view(&db), &chain_params())),
+		"four free tokens are the reserve"
+	);
 }
 
 /// Before the chain is read, the layer cannot know which tokens exist, so it

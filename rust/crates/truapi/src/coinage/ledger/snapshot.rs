@@ -102,7 +102,8 @@ impl Snapshot {
 
 	/// Whether the last block read marks the entry `asset` as unloaded.
 	pub fn shows_unloaded_entry(&self, asset: &Asset) -> bool {
-		self.observation(&Subject::Asset(*asset)).is_some_and(Observation::shows_unloaded_entry)
+		self.observation(&Subject::Asset(*asset))
+			.is_some_and(Observation::shows_unloaded_entry)
 	}
 
 	/// The coin that the last block read shows for `asset`.

@@ -146,8 +146,12 @@ pub fn plan(input: &PlanInput, view: &Snapshot, params: &ChainParams) -> Plan {
 	let transactions = match input {
 		PlanInput::Spend { selection, to } => return plan_spend(selection, *to, view, params),
 		PlanInput::Import { coins, into } => plan_import(coins, *into, view),
-		PlanInput::Reclaim { coins, into } => plan_moves(coins, *into, view, PlannedTransaction::transfer),
-		PlanInput::Recycle { coins, into } => plan_moves(coins, *into, view, PlannedTransaction::recycle),
+		PlanInput::Reclaim { coins, into } => {
+			plan_moves(coins, *into, view, PlannedTransaction::transfer)
+		},
+		PlanInput::Recycle { coins, into } => {
+			plan_moves(coins, *into, view, PlannedTransaction::recycle)
+		},
 		PlanInput::Load { from, amount, into } => plan_load(*from, *amount, *into, params),
 		PlanInput::RegisterInstallation(installation) => vec![PlannedTransaction {
 			call: Call::AppendRegistryRecord(*installation),
@@ -194,7 +198,12 @@ fn plan_moves(
 
 /// The loads that turn `amount` cents of `from` into entries, cut at the cap of
 /// one load.
-fn plan_load(from: [u8; 32], amount: u64, into: PurseId, params: &ChainParams) -> Vec<PlannedTransaction> {
+fn plan_load(
+	from: [u8; 32],
+	amount: u64,
+	into: PurseId,
+	params: &ChainParams,
+) -> Vec<PlannedTransaction> {
 	let entry = |exponent: &Exponent| Output {
 		kind: AssetKind::Entry,
 		purse: into,

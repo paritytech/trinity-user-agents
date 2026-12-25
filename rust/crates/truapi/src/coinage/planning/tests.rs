@@ -19,7 +19,11 @@ fn spend_of(wallet: &TestWallet, amount: u64, to: Destination, forms: Forms) -> 
 
 fn value_of(wallet: &TestWallet, assets: &[Asset]) -> u64 {
 	let view = wallet.view();
-	assets.iter().filter_map(|asset| view.asset(asset)).map(|record| record.exponent.value()).sum()
+	assets
+		.iter()
+		.filter_map(|asset| view.asset(asset))
+		.map(|record| record.exponent.value())
+		.sum()
 }
 
 fn outputs_value(planned: &PlannedTransaction) -> u64 {
@@ -80,7 +84,12 @@ fn each_unload_group_needs_its_own_token_and_conserves_value() {
 	assert_eq!(change, 32 - 20, "the surplus is reloaded as entries");
 	for planned in &plan.transactions {
 		assert_eq!(planned.call, Call::UnloadToExternal([7; 32]));
-		assert!(planned.outputs.iter().all(|output| output.kind == AssetKind::Entry && !output.delivered));
+		assert!(
+			planned
+				.outputs
+				.iter()
+				.all(|output| output.kind == AssetKind::Entry && !output.delivered)
+		);
 	}
 }
 
@@ -129,9 +138,21 @@ fn a_load_is_cut_at_the_per_load_cap() {
 fn a_recycle_turns_each_coin_into_an_entry_of_its_value() {
 	let wallet = TestWallet::new(PrivacyPolicy::fastest());
 	let coin = wallet.coin(6);
-	let plan = plan(&PlanInput::Recycle { coins: vec![coin], into: PurseId(2) }, &wallet.view(), &chain_params());
+	let plan = plan(
+		&PlanInput::Recycle { coins: vec![coin], into: PurseId(2) },
+		&wallet.view(),
+		&chain_params(),
+	);
 	assert_eq!(plan.transactions.len(), 1);
 	let planned = &plan.transactions[0];
 	assert_eq!((planned.call, planned.inputs.clone()), (Call::Recycle, vec![coin]));
-	assert_eq!(planned.outputs, [Output { kind: AssetKind::Entry, purse: PurseId(2), exponent: Exponent::new(6).unwrap(), delivered: true }]);
+	assert_eq!(
+		planned.outputs,
+		[Output {
+			kind: AssetKind::Entry,
+			purse: PurseId(2),
+			exponent: Exponent::new(6).unwrap(),
+			delivered: true
+		}]
+	);
 }

@@ -1,4 +1,3 @@
-
 use futures::executor::block_on;
 
 use super::*;
@@ -33,14 +32,42 @@ fn an_input_is_held_by_at_most_one_transaction_that_has_not_failed() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
 	let assets = coins(&db, 3);
-	let first = register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])]).unwrap();
-	let again = register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[..1], &assets[2..3])]);
+	let first = register_rows(
+		&engine,
+		&op(1),
+		Admission::Ordinary,
+		vec![spend(&assets[..1], &assets[1..2])],
+	)
+	.unwrap();
+	let again = register_rows(
+		&engine,
+		&op(2),
+		Admission::Ordinary,
+		vec![spend(&assets[..1], &assets[2..3])],
+	);
 	assert_eq!(again, Err(RegisterError::InputTaken(assets[0])));
 	set_status(&db, first[0], "FINALIZED_SUCCESS", None);
-	let after_success = register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[..1], &assets[2..3])]);
-	assert_eq!(after_success, Err(RegisterError::InputTaken(assets[0])), "a spent input stays held");
+	let after_success = register_rows(
+		&engine,
+		&op(2),
+		Admission::Ordinary,
+		vec![spend(&assets[..1], &assets[2..3])],
+	);
+	assert_eq!(
+		after_success,
+		Err(RegisterError::InputTaken(assets[0])),
+		"a spent input stays held"
+	);
 	set_status(&db, first[0], "FAILURE", Some("REJECTED"));
-	assert!(register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[..1], &assets[2..3])]).is_ok());
+	assert!(
+		register_rows(
+			&engine,
+			&op(2),
+			Admission::Ordinary,
+			vec![spend(&assets[..1], &assets[2..3])]
+		)
+		.is_ok()
+	);
 }
 
 #[test]
@@ -65,15 +92,21 @@ fn every_output_is_fresh() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
 	let assets = coins(&db, 3);
-	register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])]).unwrap();
-	let twice = register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[2..3], &assets[1..2])]);
+	register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])])
+		.unwrap();
+	let twice = register_rows(
+		&engine,
+		&op(2),
+		Admission::Ordinary,
+		vec![spend(&assets[2..3], &assets[1..2])],
+	);
 	assert_eq!(twice, Err(RegisterError::OutputNotFresh(assets[1])));
-	let within_one_request =
-		vec![spend(&assets[2..3], &assets[..1]), spend(&[], &assets[..1])];
+	let within_one_request = vec![spend(&assets[2..3], &assets[..1]), spend(&[], &assets[..1])];
 	let repeated = register_rows(&engine, &op(2), Admission::Ordinary, within_one_request);
 	assert_eq!(repeated, Err(RegisterError::OutputNotFresh(assets[0])));
 	let peer = Asset::PeerCoin([1; 32]);
-	let peer_output = register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[2..3], &[peer])]);
+	let peer_output =
+		register_rows(&engine, &op(2), Admission::Ordinary, vec![spend(&assets[2..3], &[peer])]);
 	assert_eq!(peer_output, Err(RegisterError::OutputNotFresh(peer)));
 }
 
@@ -84,13 +117,16 @@ fn a_disclosed_input_is_taken_only_by_an_import_or_a_reclaim() {
 	let assets = coins(&db, 4);
 	let marked = assets[0];
 	block_on(db.write(move |tx| mark_disclosed(tx, &[marked]))).unwrap().unwrap();
-	let ordinary = register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&[marked], &assets[1..2])]);
+	let ordinary =
+		register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&[marked], &assets[1..2])]);
 	assert_eq!(ordinary, Err(RegisterError::Disclosed(marked)));
-	let reclaim = register_rows(&engine, &op(1), Admission::Reclaim, vec![spend(&[marked], &assets[2..3])]);
+	let reclaim =
+		register_rows(&engine, &op(1), Admission::Reclaim, vec![spend(&[marked], &assets[2..3])]);
 	let reclaim = reclaim.expect("a reclaim takes back a coin that was handed out")[0];
 
 	set_status(&db, reclaim, "FAILURE", Some("REJECTED"));
-	let import = register_rows(&engine, &op(2), Admission::Import, vec![spend(&[marked], &assets[3..])]);
+	let import =
+		register_rows(&engine, &op(2), Admission::Import, vec![spend(&[marked], &assets[3..])]);
 	assert!(import.is_ok(), "an import claims it as the payee would: {import:?}");
 }
 
@@ -99,7 +135,8 @@ fn a_held_coin_cannot_be_marked_for_export() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
 	let assets = coins(&db, 2);
-	register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])]).unwrap();
+	register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])])
+		.unwrap();
 	let held = assets[0];
 	assert_eq!(block_on(db.write(move |tx| mark_disclosed(tx, &[held]))).unwrap(), Err(held));
 }
@@ -109,7 +146,13 @@ fn the_snapshot_indexes_consumers_and_creators() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
 	let assets = coins(&db, 4);
-	let mint = register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&assets[..1], &assets[1..2])]).unwrap();
+	let mint = register_rows(
+		&engine,
+		&op(1),
+		Admission::Ordinary,
+		vec![spend(&assets[..1], &assets[1..2])],
+	)
+	.unwrap();
 	let next = register_rows(
 		&engine,
 		&op(2),

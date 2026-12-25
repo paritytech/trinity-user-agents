@@ -1,4 +1,3 @@
-
 use futures::executor::block_on;
 
 use super::*;
@@ -6,13 +5,13 @@ use crate::{
 	coinage::{
 		PrivacyPolicy, PrivacyPreset, PrivacyThresholds,
 		ledger::{
-			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject, allocate,
-			record_observations, snapshot,
+			AssetKind, CoinOnChain, CoinRead, EntryOnChain, EntryRead, ReadOutcome, Subject,
+			allocate, record_observations, snapshot,
 		},
 		registration::RecordAssets,
 		testing::{
-			chain_params, observe_allowance, place_in_ring, reads_at_block_one, register_with_status,
-			set_status, started_store,
+			chain_params, observe_allowance, place_in_ring, reads_at_block_one,
+			register_with_status, set_status, started_store,
 		},
 	},
 	store::Db,
@@ -28,7 +27,8 @@ fn wallet() -> Db {
 
 fn hold(db: &Db, kind: AssetKind, exponent: u8, read: ReadOutcome) -> Asset {
 	let outputs = [Exponent::new(exponent).unwrap()];
-	let asset = block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, kind, &outputs))).unwrap()[0];
+	let asset =
+		block_on(db.write(move |tx| allocate(tx, PurseId::MAIN, kind, &outputs))).unwrap()[0];
 	let reads = reads_at_block_one(vec![(Subject::Asset(asset), read)]);
 	block_on(db.write(move |tx| record_observations(tx, &reads, NOW - 100, 255))).unwrap();
 	asset
@@ -48,14 +48,29 @@ fn present_coin(exponent: u8, age: u32, locked_until: Option<u64>) -> ReadOutcom
 }
 
 fn entry(db: &Db, exponent: u8, ring: u32) -> Asset {
-	hold(db, AssetKind::Entry, exponent, ReadOutcome::Entry(EntryRead::Included(place_in_ring(ring))))
+	hold(
+		db,
+		AssetKind::Entry,
+		exponent,
+		ReadOutcome::Entry(EntryRead::Included(place_in_ring(ring))),
+	)
 }
 
 fn request(want: Want) -> SelectRequest {
-	SelectRequest { purse: PurseId::MAIN, want, forms: Forms::Any, initiator: Some(Initiator::User), held_back: false }
+	SelectRequest {
+		purse: PurseId::MAIN,
+		want,
+		forms: Forms::Any,
+		initiator: Some(Initiator::User),
+		held_back: false,
+	}
 }
 
-fn select_on(db: &Db, request: SelectRequest, params: &ChainParams) -> Result<Selection, SelectError> {
+fn select_on(
+	db: &Db,
+	request: SelectRequest,
+	params: &ChainParams,
+) -> Result<Selection, SelectError> {
 	select(&block_on(db.read(snapshot)).unwrap(), request, NOW, params)
 }
 
@@ -85,7 +100,7 @@ fn coins_are_reshaped_by_the_split_plan_when_none_sum() {
 	let thirty_two = coin(&db, 5);
 	let four = coin(&db, 2);
 	let selection = select_on(&db, request(Want::Amount(27)), &chain_params()).unwrap();
-	let splits: Vec<(Asset, Vec<u8>)> = 
+	let splits: Vec<(Asset, Vec<u8>)> =
 		selection.splits.iter().map(|split| (split.coin, raw(&split.produce))).collect();
 	assert_eq!(splits, [(four, vec![0, 0, 1]), (thirty_two, vec![3, 3, 4])]);
 	assert_eq!(selection.outputs.iter().map(|e| e.value()).sum::<u64>(), 27);
@@ -97,7 +112,8 @@ fn a_spend_for_a_product_takes_entries_first() {
 	let db = wallet();
 	coin(&db, 4);
 	let held = entry(&db, 4, 0);
-	let product = SelectRequest { initiator: Some(Initiator::Product), ..request(Want::Amount(16)) };
+	let product =
+		SelectRequest { initiator: Some(Initiator::Product), ..request(Want::Amount(16)) };
 	assert_eq!(select_on(&db, product, &chain_params()).unwrap().inputs, [held]);
 	let user = select_on(&db, request(Want::Amount(16)), &chain_params()).unwrap();
 	assert!(matches!(user.inputs[..], [Asset::Coin { .. }]));
@@ -111,7 +127,10 @@ fn usable_now_comes_before_usable_later() {
 	assert_eq!(select_on(&db, request(Want::Amount(8)), &chain_params()).unwrap().inputs, [free]);
 	let both = select_on(&db, request(Want::Amount(16)), &chain_params()).unwrap();
 	assert_eq!(both.inputs.len(), 2);
-	assert!(both.inputs.contains(&locked), "a locked coin is taken when nothing usable now covers it");
+	assert!(
+		both.inputs.contains(&locked),
+		"a locked coin is taken when nothing usable now covers it"
+	);
 }
 
 #[test]
@@ -311,13 +330,18 @@ fn outputs_sum_to_the_request_on_generated_purses() {
 		for _ in 0..(next() % 6 + 1) {
 			let exponent = (next() % 8) as u8;
 			total += 1u64 << exponent;
-			if next() % 3 == 0 { entry(&db, exponent, next() % 2) } else { coin(&db, exponent) };
+			if next() % 3 == 0 {
+				entry(&db, exponent, next() % 2)
+			} else {
+				coin(&db, exponent)
+			};
 		}
 		for amount in [1, total / 2, total] {
 			let selection = select_on(&db, request(Want::Amount(amount.max(1))), &chain_params())
 				.expect("the purse covers the amount, and 20 tokens are free");
 			assert_eq!(selection.outputs.iter().map(|e| e.value()).sum::<u64>(), amount.max(1));
-			let again = select_on(&db, request(Want::Amount(amount.max(1))), &chain_params()).unwrap();
+			let again =
+				select_on(&db, request(Want::Amount(amount.max(1))), &chain_params()).unwrap();
 			assert_eq!(selection, again, "selection is deterministic");
 		}
 	}

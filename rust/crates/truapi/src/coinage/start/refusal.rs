@@ -1,9 +1,7 @@
 //! Why an operation did not start.
 
 use crate::{
-	coinage::{
-		namespace::InvalidEntropy, registration::RegisterError, selection::SelectError,
-	},
+	coinage::{namespace::InvalidEntropy, registration::RegisterError, selection::SelectError},
 	durable::RegistrationError,
 	store::DbError,
 };

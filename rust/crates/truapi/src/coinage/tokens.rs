@@ -107,11 +107,7 @@ fn tokens_of_period(allowance: UnloadAllowance, period: u32) -> impl Iterator<It
 /// that contains `now`, less one for each unload that still waits to be built,
 /// whatever period it was registered in (invariant 1). Zero before the
 /// allowance was read.
-pub fn count_tokens_for_new_operation(
-	now: u64,
-	view: &Snapshot,
-	params: &ChainParams,
-) -> u32 {
+pub fn count_tokens_for_new_operation(now: u64, view: &Snapshot, params: &ChainParams) -> u32 {
 	let free = supply(now, view, params).free_count();
 	let waiting = view.registrations().records().filter(|facts| is_waiting_unload(facts)).count();
 	u32::try_from(free.saturating_sub(waiting)).unwrap_or(u32::MAX)

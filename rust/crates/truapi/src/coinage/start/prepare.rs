@@ -157,8 +157,8 @@ fn find_exported(
 	let planned = plan.transactions.iter().flat_map(|planned| &planned.outputs);
 	let allocated = assets.iter().flat_map(|assets| &assets.outputs);
 	let minted = planned.zip(allocated).filter(|(output, _)| output.delivered);
-	let minted = minted
-		.map(|(output, asset)| AssetRecord { asset: *asset, exponent: output.exponent });
+	let minted =
+		minted.map(|(output, asset)| AssetRecord { asset: *asset, exponent: output.exponent });
 	in_shape.chain(minted).collect()
 }
 

@@ -1,9 +1,6 @@
 //! The unloads of a spend, one planned transaction for each unload group.
 
-use super::{
-	Destination, PlannedTransaction,
-	spend::Route,
-};
+use super::{Destination, PlannedTransaction, spend::Route};
 use crate::coinage::{
 	ChainParams, Snapshot,
 	ledger::AssetRecord,

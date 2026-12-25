@@ -46,8 +46,7 @@ pub struct UnloadAllowance {
 }
 
 /// A block: its number and hash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct BlockRef {
 	/// The block's number.
 	pub number: u32,
@@ -262,7 +261,9 @@ impl Observation {
 	/// unloaded or not.
 	pub fn entry_in_ring(&self) -> Option<&EntryOnChain> {
 		match self.value.as_ref()? {
-			ReadOutcome::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => Some(entry),
+			ReadOutcome::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => {
+				Some(entry)
+			},
 			_ => None,
 		}
 	}

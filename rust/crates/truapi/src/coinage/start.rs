@@ -58,8 +58,7 @@ pub struct SpendRequest {
 }
 
 /// A coin an export hands to its payee.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ExportedCoin {
 	/// The coin's account.
 	pub account: [u8; 32],
@@ -164,10 +163,7 @@ impl Step {
 
 /// Registers the records of `step`. The keys of an export's coins are derived
 /// before the commit, so an export is never recorded without them.
-async fn register_step(
-	context: &StartContext<'_>,
-	step: Step,
-) -> Result<StartOutcome, StartError> {
+async fn register_step(context: &StartContext<'_>, step: Step) -> Result<StartOutcome, StartError> {
 	let (domain, key) = (serving_domain(&step.request), step.key.clone());
 	let entropy = Zeroizing::new(context.entropy.to_vec());
 	let prepared: Arc<Mutex<Option<PreparedStart>>> = Arc::default();

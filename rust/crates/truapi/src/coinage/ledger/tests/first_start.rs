@@ -6,8 +6,13 @@ use super::*;
 const FIRST_START: u64 = 50;
 
 /// Starts the layer on `db`, with the purse backup `backup` if there is one.
-fn first_start(db: &Db, policy: PrivacyPolicy, backup: Option<Vec<u8>>) -> Result<(), UndecodableBackup> {
-	let start = db.write(move |tx| initialize_on_first_start(tx, &policy, backup.as_deref(), FIRST_START));
+fn first_start(
+	db: &Db,
+	policy: PrivacyPolicy,
+	backup: Option<Vec<u8>>,
+) -> Result<(), UndecodableBackup> {
+	let start =
+		db.write(move |tx| initialize_on_first_start(tx, &policy, backup.as_deref(), FIRST_START));
 	block_on(start).unwrap()
 }
 
@@ -17,14 +22,16 @@ fn the_policy_and_the_purse_backup_round_trip() {
 	assert_eq!(view(&db).policy(), &balanced());
 	block_on(db.write(|tx| set_policy(tx, &most_private()))).unwrap();
 	assert_eq!(view(&db).policy(), &most_private());
-	block_on(db.write(|tx| create_purse(tx, "tickets".into(), b"product".to_vec(), 7).map(|_| ()))).unwrap();
+	block_on(db.write(|tx| create_purse(tx, "tickets".into(), b"product".to_vec(), 7).map(|_| ())))
+		.unwrap();
 	let backup = block_on(db.read(purse_backup)).unwrap();
 	let restored = open_memory_core_db();
 	first_start(&restored, PrivacyPolicy::fastest(), Some(backup)).unwrap();
 	let purse = view(&restored).purse(PurseId(0)).cloned().unwrap();
 	assert_eq!(purse.name, "tickets");
 	assert_eq!(purse.tag, b"product");
-	let next = block_on(restored.write(|tx| create_purse(tx, "next".into(), Vec::new(), 8))).unwrap();
+	let next =
+		block_on(restored.write(|tx| create_purse(tx, "next".into(), Vec::new(), 8))).unwrap();
 	assert_eq!(next, PurseId(1), "allocation continues past every restored identifier");
 	let refused = first_start(&open_memory_core_db(), PrivacyPolicy::fastest(), Some(vec![0xff]));
 	assert_eq!(refused, Err(UndecodableBackup));
@@ -36,7 +43,9 @@ fn the_policy_and_the_purse_backup_round_trip() {
 fn a_purse_in_deletion_comes_back_open_from_its_backup() {
 	let db = ledger();
 	let purse = block_on(db.write(|tx| create_purse(tx, "tickets".into(), Vec::new(), 7))).unwrap();
-	block_on(db.write(move |tx| begin_delete(tx, purse, PurseId::MAIN))).unwrap().unwrap();
+	block_on(db.write(move |tx| begin_delete(tx, purse, PurseId::MAIN)))
+		.unwrap()
+		.unwrap();
 	let backup = block_on(db.read(purse_backup)).unwrap();
 
 	let restored = open_memory_core_db();

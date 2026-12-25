@@ -138,9 +138,17 @@ pub trait CoinageChain: Send + Sync {
 	/// The chain's finalized and best heads.
 	async fn heads(&self) -> Result<Heads, StorageWatchError>;
 	/// The coin at each account, with its lock.
-	async fn coins_at(&self, at: H256, accounts: &[[u8; 32]]) -> Result<Vec<Option<ChainCoin>>, StorageWatchError>;
+	async fn coins_at(
+		&self,
+		at: H256,
+		accounts: &[[u8; 32]],
+	) -> Result<Vec<Option<ChainCoin>>, StorageWatchError>;
 	/// The instance and exponent each member key was loaded under.
-	async fn members_at(&self, at: H256, members: &[[u8; 32]]) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError>;
+	async fn members_at(
+		&self,
+		at: H256,
+		members: &[[u8; 32]],
+	) -> Result<Vec<Option<(u32, i8)>>, StorageWatchError>;
 	/// Whether and where each member key is in a ring of the recycler
 	/// collection of `exponent`; none for a key that is not a member.
 	async fn places_at(
@@ -173,12 +181,24 @@ pub trait CoinageChain: Send + Sync {
 	) -> Result<RingSnapshot, MembersReadError>;
 	/// How many aliases an unload has marked in ring `ring` of `exponent`;
 	/// none when the runtime keeps no such count.
-	async fn unloaded_at(&self, at: H256, exponent: i8, ring: u32) -> Result<Option<u32>, StorageWatchError>;
+	async fn unloaded_at(
+		&self,
+		at: H256,
+		exponent: i8,
+		ring: u32,
+	) -> Result<Option<u32>, StorageWatchError>;
 	/// Whether each free token identity, a period and the person's alias in
 	/// it, is recorded as consumed.
-	async fn tokens_consumed_at(&self, at: H256, tokens: &[(u32, [u8; 32])]) -> Result<Vec<bool>, StorageWatchError>;
+	async fn tokens_consumed_at(
+		&self,
+		at: H256,
+		tokens: &[(u32, [u8; 32])],
+	) -> Result<Vec<bool>, StorageWatchError>;
 	/// The free unload tokens of one period, by collection.
-	async fn free_token_limits_at(&self, at: HashAndNumber) -> Result<FreeTokenLimits, StorageWatchError>;
+	async fn free_token_limits_at(
+		&self,
+		at: HashAndNumber,
+	) -> Result<FreeTokenLimits, StorageWatchError>;
 	/// An account's next nonce.
 	async fn nonce_at(&self, at: H256, account: [u8; 32]) -> Result<u32, StorageWatchError>;
 	/// What an account holds of the instance's external asset, in the

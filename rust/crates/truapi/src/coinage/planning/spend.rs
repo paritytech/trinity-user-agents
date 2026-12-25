@@ -96,7 +96,12 @@ fn find_records(
 	view: &Snapshot,
 	filter: impl Fn(&Asset) -> bool,
 ) -> Vec<AssetRecord> {
-	assets.iter().filter(|asset| filter(asset)).filter_map(|asset| view.asset(asset)).copied().collect()
+	assets
+		.iter()
+		.filter(|asset| filter(asset))
+		.filter_map(|asset| view.asset(asset))
+		.copied()
+		.collect()
 }
 
 /// What `transactions` deliver, in cents.
@@ -162,6 +167,10 @@ impl Wanted {
 /// recycler (A4).
 fn move_coins(coins: &[AssetRecord], route: &Route, view: &Snapshot) -> Vec<PlannedTransaction> {
 	let through_recycler = route.leaves_purse() && view.policy().move_through_recycler;
-	let build = if through_recycler { PlannedTransaction::recycle } else { PlannedTransaction::transfer };
-	coins.iter().map(|coin| build(coin.asset, coin.exponent, route.target())).collect()
+	let build =
+		if through_recycler { PlannedTransaction::recycle } else { PlannedTransaction::transfer };
+	coins
+		.iter()
+		.map(|coin| build(coin.asset, coin.exponent, route.target()))
+		.collect()
 }
