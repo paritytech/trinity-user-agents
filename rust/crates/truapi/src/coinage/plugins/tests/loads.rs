@@ -14,13 +14,17 @@ fn payer() -> KeypairFunding {
 
 /// A load of one entry of exponent 3, paid by [`payer`], as the operation `id`.
 fn load(bench: &Bench, id: u8) -> DurableTxId {
+	load_with_retry(bench, id, Retry::Until(DEADLINE))
+}
+
+fn load_with_retry(bench: &Bench, id: u8, retry: Retry) -> DurableTxId {
 	let exponents = [Exponent::new(3).unwrap()];
 	let allocate = move |tx: &rusqlite::Transaction<'_>| {
 		ledger::allocate(tx, PurseId::MAIN, AssetKind::Entry, &exponents)
 	};
 	let outputs = block_on(bench.wallet.db.write(allocate)).unwrap();
 	let assets = RecordAssets { inputs: Vec::new(), outputs };
-	bench.register(id, assets, until_deadline(Call::Load(payer().account())))
+	bench.register(id, assets, RecordParams::unbuilt(Call::Load(payer().account()), retry))
 }
 
 /// Hands the layer the capability to sign for the operation `id`.
@@ -88,4 +92,19 @@ fn the_window_of_a_load_ends_before_its_deadline() {
 	assert_eq!(period_with_time_left(127), 32);
 	assert_eq!(period_with_time_left(40), 16);
 	assert_eq!(period_with_time_left(0), 4);
+}
+
+/// A load has no input that could be absent, so its payer decides at the first
+/// look. The load is built when the payer can pay, although it has no deadline
+/// that is still to come.
+#[test]
+fn a_load_that_never_retries_is_built_or_ends_at_the_first_look() {
+	let bench = Bench::new();
+	let load = load_with_retry(&bench, 1, Retry::Never);
+	fund(&bench, 1);
+	assert!(is_given_up(&bench.answer(load)));
+
+	bench.chain.funds.lock().insert(payer().account(), u128::MAX);
+	let Preparation::Ready { extrinsic, .. } = bench.answer(load) else { panic!("built") };
+	assert_eq!(extrinsic.mortality.period(), 64);
 }

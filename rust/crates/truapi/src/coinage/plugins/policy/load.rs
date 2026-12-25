@@ -33,21 +33,36 @@ impl Round {
 		payer: [u8; 32],
 	) -> Decision {
 		let term = self.waiting_term(params.retry, facts);
-		if term.has_passed(self.now) {
+		if term != Term::FirstLook && term.has_passed(self.now) {
 			return self.give_up(facts, "its deadline has passed");
 		}
-		let Some(funding) = self.running.funding.get(&facts.operation).cloned() else {
-			return Decision::ask_again();
-		};
 		if is_earlier_load_open(&self.view, facts.record, payer) {
 			return Decision::ask_again();
 		}
-		let Some(tx) = self.transaction(facts, params.call) else { return Decision::ask_again() };
-		let nonce = self.read_nonce_when_funded(payer, load_cost(&tx.outputs, self.params())).await;
-		let Some(nonce) = nonce else { return Decision::ask_again() };
+		match self.plan_load(facts, params, term, payer).await {
+			Some(planned) => Decision::Build(Box::new(planned)),
+			None if term == Term::FirstLook => {
+				self.give_up(facts, "its payer cannot pay at the first look")
+			},
+			None => Decision::ask_again(),
+		}
+	}
+
+	/// The build of the load `facts`. None while its payer cannot sign or pay.
+	async fn plan_load(
+		&self,
+		facts: &RecordFacts,
+		params: RecordParams,
+		term: Term,
+		payer: [u8; 32],
+	) -> Option<PlannedBuild> {
+		let funding = self.running.funding.get(&facts.operation)?.clone();
+		let tx = self.transaction(facts, params.call)?;
+		let cost = load_cost(&tx.outputs, self.params());
+		let nonce = self.read_nonce_when_funded(payer, cost).await?;
 		let period = load_period(self.params(), term, self.now);
 		let source = BuildSource::Load { funding, nonce, period };
-		Decision::Build(Box::new(PlannedBuild { record: facts.record, tx, params, source }))
+		Some(PlannedBuild { record: facts.record, tx, params, source })
 	}
 
 	/// The next nonce of `payer` at the best block. None while it holds less than

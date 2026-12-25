@@ -36,6 +36,9 @@ fn reclaim_deadline(start: u64) -> u64 {
 pub enum Term {
 	/// Until this time, in Unix seconds.
 	Until(u64),
+	/// Not at all. The transaction is built from the first look at its inputs, or
+	/// it ends.
+	FirstLook,
 	/// The transaction that creates a coin of the reclaim is still open, so the
 	/// minutes of the reclaim do not run.
 	NotStarted,
@@ -45,9 +48,14 @@ pub enum Term {
 }
 
 impl Term {
-	/// Whether the deadline has passed at `now`.
+	/// Whether the transaction waits no longer at `now` for an input that is
+	/// absent.
 	pub fn has_passed(self, now: u64) -> bool {
-		matches!(self, Self::Until(deadline) if now > deadline)
+		match self {
+			Self::Until(deadline) => now > deadline,
+			Self::FirstLook => true,
+			Self::NotStarted | Self::MintFailed => false,
+		}
 	}
 }
 
@@ -75,8 +83,7 @@ impl ChainClock {
 /// How long the waiting transaction `facts`, which retries by `retry`, may wait.
 pub fn waiting_term(retry: Retry, facts: &RecordFacts, view: &Snapshot, clock: ChainClock) -> Term {
 	match retry {
-		// The one attempt is made from the first look at the inputs.
-		Retry::Never => Term::Until(0),
+		Retry::Never => Term::FirstLook,
 		Retry::Until(deadline) | Retry::UntilDispatched(deadline) => Term::Until(deadline),
 		Retry::AfterMint { from } => reclaim_term(from, facts, view, clock),
 	}
@@ -114,7 +121,7 @@ pub fn retry_for_attempt(retry: Retry, term: Term, now: u64) -> Retry {
 		(Retry::AfterMint { .. }, Term::Until(deadline)) => {
 			Retry::AfterMint { from: deadline - RECLAIM_DURATION.as_secs() }
 		},
-		(Retry::AfterMint { .. }, Term::NotStarted | Term::MintFailed) => {
+		(Retry::AfterMint { .. }, Term::NotStarted | Term::MintFailed | Term::FirstLook) => {
 			Retry::AfterMint { from: now }
 		},
 		(Retry::Until(_) | Retry::UntilDispatched(_) | Retry::Never, _) => retry,
