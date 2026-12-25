@@ -7,7 +7,6 @@
 use crate::{
 	dotns_name::normalize_host,
 	platform::{ProductId, normalize_chat_identifier},
-	product_id::PRODUCT_SHARE_SUFFIX,
 	stack::Stack,
 };
 use url::{Url, form_urlencoded};
@@ -112,13 +111,14 @@ pub enum NavigateDecision {
 	},
 }
 
-/// A product destination verified against a host's explicit network suffix.
+/// A product destination on the network suffix or the stack it was read for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ProductLink {
 	/// The full executable or product identity, with a share suffix removed.
 	pub identifier: ProductId,
-	/// The route with its leading slash, query and fragment.
+	/// The route with its leading slash, query and fragment. For a share link
+	/// read for a stack, the query pairs of the stack's gateway are taken out.
 	pub path: String,
 	/// The HTTPS destination under the canonical dotNS host.
 	pub canonical_url: String,
@@ -127,14 +127,7 @@ pub struct ProductLink {
 impl ProductLink {
 	/// Accept direct and share URLs only on the explicitly configured network.
 	pub fn parse(input: &str, network_suffix: &str) -> Option<Self> {
-		let parsed = parse_with_explicit_https(input.trim())?;
-		if !matches!(parsed.scheme(), HTTP_SCHEME | HTTPS_SCHEME | APP_SCHEME | PRODUCT_SCHEME) ||
-			parsed.port().is_some() ||
-			!parsed.username().is_empty() ||
-			parsed.password().is_some()
-		{
-			return None;
-		}
+		let parsed = parse_with_explicit_https(input.trim()).filter(is_link_url)?;
 		let hostname = parsed.host_str()?;
 		// Try the direct reading too: when the network's TLD is the share
 		// suffix, the share reading gives a name one label shorter than the
@@ -143,29 +136,61 @@ impl ProductLink {
 			.into_iter()
 			.chain(normalize_host(hostname).parse::<ProductId>())
 			.find(|identifier| identifier.matches_network(network_suffix))?;
-		let route = if parsed.path().is_empty() { "/" } else { parsed.path() };
-		let path = route.to_string() + &suffix(&parsed);
-		let canonical_url = format!("{HTTPS_SCHEME}://{identifier}{path}");
-		Some(Self { identifier, path, canonical_url })
+		Some(Self::new(identifier, route(&parsed)))
 	}
 
-	/// Accept direct and share URLs under any TLD `stack` accepts, naming the
-	/// product by [`Stack::served_id`] as [`parse_navigate`] does:
-	/// `game.dot.li` on a `paseo` stack links to `game.paseo`.
+	/// A link to a product `stack` serves, named by [`Stack::served_id`].
+	///
+	/// The product is named as [`parse_navigate`] names it. The link is a URL
+	/// on the stack's web gateway in either form [`WebGateway::url`] gives,
+	/// `https://browse.dot.li/` or `https://dot.li/app.dim2` on a `dot` stack,
+	/// or a direct link under a TLD the stack accepts: `game.dot/play` on a
+	/// `paseo` stack links to `game.paseo`. A share link on another network's
+	/// gateway, such as `https://game.dot.li/` on a `paseo` stack, names no
+	/// product.
+	///
+	/// [`WebGateway::url`]: trinity_stack::WebGateway::url
 	pub fn parse_served(input: &str, stack: &Stack) -> Option<Self> {
-		let link = stack.accepted_tlds().find_map(|tld| Self::parse(input, tld))?;
-		let identifier = stack.served_id(&link.identifier).ok()?;
-		let canonical_url = format!("{HTTPS_SCHEME}://{identifier}{}", link.path);
-		Some(Self { identifier, canonical_url, ..link })
+		let url = parse_with_explicit_https(input.trim())?;
+		let (identifier, path) = match stack.web_gateway().and_then(|gateway| gateway.page(&url)) {
+			Some(page) => (page.name.parse::<ProductId>().ok()?, page.path),
+			None if is_link_url(&url) => {
+				(normalize_host(url.host_str()?).parse::<ProductId>().ok()?, route(&url))
+			},
+			None => return None,
+		};
+		let served = stack.served_id(&identifier).ok().filter(|served| !served.is_localhost())?;
+		Some(Self::new(served, path))
+	}
+
+	fn new(identifier: ProductId, path: String) -> Self {
+		let canonical_url = format!("{HTTPS_SCHEME}://{identifier}{path}");
+		Self { identifier, path, canonical_url }
 	}
 }
 
-/// Public share domains of the TLDs `stack` accepts product names under.
-pub fn product_share_hosts(stack: &Stack) -> Vec<String> {
-	stack
-		.accepted_tlds()
-		.map(|tld| format!("{tld}{PRODUCT_SHARE_SUFFIX}"))
-		.collect()
+/// The host of `stack`'s web gateway, which its products are shared on.
+///
+/// `https://dot.li/` gives `dot.li`. A share link puts a one-label name in
+/// front of it, so a host claims it and every name under it. `None` when the
+/// stack names no gateway.
+pub fn product_share_host(stack: &Stack) -> Option<String> {
+	stack.web_gateway().map(|gateway| gateway.host().to_owned())
+}
+
+/// The link that shares `product_id` on `stack`'s web gateway.
+///
+/// The link names the product by the id the stack serves it under:
+/// `https://browse.dot.li/` for `browse.dot` and `https://dot.li/app.dim2`
+/// for `app.dim2.dot` on a `dot` stack. `None` for a localhost id, a product
+/// the stack does not serve, an id with a label no URL host takes, such as
+/// `xn--a.dot`, an id whose link the gateway opens as another product, such as
+/// `app.dot.paseo`, and a stack that names no gateway.
+pub fn product_share_url(stack: &Stack, product_id: &ProductId) -> Option<String> {
+	let served = stack.served_id(product_id).ok().filter(|served| !served.is_localhost())?;
+	let url = stack.web_gateway()?.url(served.as_str()).ok()?;
+	let opened = ProductLink::parse_served(&url, stack)?.identifier;
+	(opened == served).then_some(url)
 }
 
 fn join_url(scheme: &str, host: &str, path: &str) -> String {
@@ -217,6 +242,22 @@ fn parse_with_explicit_https(input: &str) -> Option<Url> {
 		return Some(direct);
 	}
 	Url::parse(&format!("{HTTPS_SCHEME}://{input}")).ok()
+}
+
+/// Whether `url` can be a direct or `.li` product link: a web, app or
+/// product scheme, with no port or user info.
+fn is_link_url(url: &Url) -> bool {
+	matches!(url.scheme(), HTTP_SCHEME | HTTPS_SCHEME | APP_SCHEME | PRODUCT_SCHEME) &&
+		url.port().is_none() &&
+		url.username().is_empty() &&
+		url.password().is_none()
+}
+
+/// A product link's route: its path, `/` when empty, with the query and
+/// fragment.
+fn route(url: &Url) -> String {
+	let path = if url.path().is_empty() { "/" } else { url.path() };
+	path.to_string() + &suffix(url)
 }
 
 /// Recognize the host's own Pocket deeplink, `polkadotapp://pocket` with an

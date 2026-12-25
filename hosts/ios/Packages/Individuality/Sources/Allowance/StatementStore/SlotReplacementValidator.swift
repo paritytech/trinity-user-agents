@@ -24,18 +24,18 @@ public protocol SlotReplacementValidating {
 }
 
 public final class SlotReplacementValidator: SlotReplacementValidating {
-    private let operationFactory: ExtrinsicOperationFactoryProtocol
+    private let factoryProvider: DryRunOperationFactoryProviding
     private let validationApi: TaggedTransactionQueueApiProtocol
     private let blockInfoProvider: BlockInfoProviding
     private let logger: SDKLoggerProtocol
 
     public init(
-        operationFactory: ExtrinsicOperationFactoryProtocol,
+        factoryProvider: DryRunOperationFactoryProviding,
         validationApi: TaggedTransactionQueueApiProtocol,
         blockInfoProvider: BlockInfoProviding,
         logger: SDKLoggerProtocol
     ) {
-        self.operationFactory = operationFactory
+        self.factoryProvider = factoryProvider
         self.validationApi = validationApi
         self.blockInfoProvider = blockInfoProvider
         self.logger = logger
@@ -75,6 +75,7 @@ private extension SlotReplacementValidator {
         origin: ExtrinsicOriginDefining,
         chainId: ChainId
     ) async throws -> TransactionValidity {
+        let operationFactory = try await factoryProvider.operationFactory()
         let built = try await operationFactory.buildExtrinsic(
             { builder in try builder.adding(call: call) },
             origin: origin,

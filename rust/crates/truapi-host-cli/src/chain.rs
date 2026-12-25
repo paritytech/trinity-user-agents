@@ -27,18 +27,6 @@ mod light_stack;
 
 pub use light_stack::{MissingSpec, StackLightClient};
 
-/// The CLI's answer to which chains build as V5, for its own extrinsics.
-pub struct PresetExtensionVersions(pub truapi::platform::ExtensionVersionMap);
-
-#[async_trait::async_trait]
-impl truapi::platform::ExtrinsicVersionHost for PresetExtensionVersions {
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<truapi::platform::ExtensionVersionMap, truapi::latest::GenericError> {
-		Ok(self.0.clone())
-	}
-}
-
 /// How the CLI reaches the chains. Displayed as its `--chain-backend` value.
 #[derive(Debug, Clone, Copy, PartialEq, ValueEnum, derive_more::Display)]
 pub enum ChainBackend {
