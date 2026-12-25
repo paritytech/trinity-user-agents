@@ -1,4 +1,4 @@
-use std::{net::TcpListener, sync::Mutex};
+use std::sync::Mutex;
 
 use futures::executor::block_on;
 use parity_scale_codec::Encode;
@@ -10,6 +10,7 @@ use crate::{
 	stack::{HeldAsset, PaymentAsset, fixtures},
 	test_support::{
 		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, ScriptedProvider, asset_metadata_key,
+		extract_id, local_node,
 	},
 };
 
@@ -113,21 +114,19 @@ fn read_over(
 /// The nodes [`read`] describes.
 fn scripted(people: Option<Value>, people_genesis: [u8; 32]) -> ScriptedProvider {
 	let mut asset_hub = Node::new(3, 5);
+	asset_hub.genesis_hash = fixtures::ASSET_HUB;
 	asset_hub.metadata = ASSET_HUB_METADATA_BYTES;
 	asset_hub.spec_properties = json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
 	let pusd = asset_metadata_key(fixtures::nightly_pusd().id);
 	asset_hub.store_at_every_block(pusd, fixtures::pusd_metadata().encode());
 	let mut people_node = Node::new(3, 5);
+	people_node.genesis_hash = people_genesis;
 	people_node.metadata = PEOPLE_METADATA;
 	let (asset_hub, people_node) = (Mutex::new(asset_hub), Mutex::new(people_node));
 	ScriptedProvider::per_chain(move |genesis_hash, request| {
 		let parsed: Value = serde_json::from_str(request).expect("a JSON-RPC request");
 		let is_people = genesis_hash == fixtures::PEOPLE;
 		let (key, answer) = match parsed["method"].as_str() {
-			Some("chainSpec_v1_genesisHash") => {
-				let genesis = if is_people { people_genesis } else { fixtures::ASSET_HUB };
-				("result", json!(format!("0x{}", hex::encode(genesis))))
-			},
 			Some("chainSpec_v1_properties") if is_people => match &people {
 				Some(properties) => ("result", properties.clone()),
 				None => ("error", json!({ "code": -32000, "message": "no spec" })),
@@ -204,7 +203,7 @@ fn every_node_of_a_chain_is_tried() {
 fn an_asset_is_missing_only_when_every_node_lacks_it() {
 	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
 	let asset_hub_down = Arc::new(ScriptedProvider::per_chain(move |genesis_hash, request| {
-		let id = serde_json::from_str::<Value>(request).expect("a JSON-RPC request")["id"].clone();
+		let id = extract_id(request).expect("a JSON-RPC request");
 		assert_eq!(genesis_hash, fixtures::ASSET_HUB);
 		let error = json!({ "code": -32000, "message": "down" });
 		vec![json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()]
@@ -299,8 +298,7 @@ fn a_node_of_another_chain_fails_the_read() {
 /// nothing, so the read has to end by itself.
 #[test]
 fn a_chain_that_never_answers_ends_the_read() {
-	let silent = TcpListener::bind("127.0.0.1:0").expect("a free port");
-	let url = format!("ws://{}", silent.local_addr().expect("a bound address"));
+	let (_silent, url) = local_node();
 	let mut services = fixtures::nightly("0xkey:first");
 	for chain in &mut services.chains {
 		chain.rpc = vec![url.clone()];

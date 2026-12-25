@@ -71,6 +71,9 @@ pub struct Node {
 	pub metadata: &'static [u8],
 	/// What `system_accountNextIndex` answers for every account.
 	pub account_next_index: u64,
+	/// What `chainSpec_v1_genesisHash` answers, block 0's hash unless a test
+	/// sets another. Every node has the same block 0.
+	pub genesis_hash: [u8; 32],
 	/// What `chainSpec_v1_properties` answers.
 	pub spec_properties: Value,
 }
@@ -84,6 +87,7 @@ impl Node {
 			headers.push(header(number, parent_hash));
 		}
 		Self {
+			genesis_hash: header_hash(&headers[0]).0,
 			headers,
 			finalized,
 			best,
@@ -230,6 +234,7 @@ impl Node {
 			},
 			"chain_getFinalizedHead" => vec![response(json!(self.block(self.finalized).hash))],
 			"system_accountNextIndex" => vec![response(json!(self.account_next_index))],
+			"chainSpec_v1_genesisHash" => vec![response(json!(H256(self.genesis_hash)))],
 			"chainSpec_v1_properties" => vec![response(self.spec_properties.clone())],
 			"state_call" => {
 				let output = self.runtime_call(params[0].as_str().unwrap(), &params[2]);

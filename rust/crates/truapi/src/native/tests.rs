@@ -29,7 +29,8 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_metadata_key},
+	stack,
+	test_support::asset_metadata_key,
 };
 
 use super::{
@@ -2838,16 +2839,11 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 		statuses: told,
 	};
 	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
-	rusqlite::Connection::open(
-		Path::new(&config.database_directory).join(crate::store::CORE_DB_FILE),
-	)
-	.and_then(|db| {
-		db.execute_batch(
-			"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
-			 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
-		)
-	})
-	.expect("the test can make the database refuse a record");
+	imported_chains::alter_core_db(
+		Path::new(&config.database_directory),
+		"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
+		 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+	);
 
 	assert!(
 		runtime.set_stack_callbacks(Arc::new(published)),
@@ -2900,37 +2896,25 @@ impl NativeStackCallbacks for ChainFactsWatcher {
 	}
 }
 
-/// Serves `nodes` to `runtime` over `callbacks`, each under the genesis hash
-/// it is paired with. The node answers what the core sends, and the paired
-/// hash answers `chainSpec_v1_genesisHash`, since every node's own genesis
-/// hash is the same. Ends once `callbacks` passes on no more requests.
+/// Serves `nodes` to `runtime` over `callbacks`, each under its genesis hash.
+/// Ends once `callbacks` passes on no more requests.
 fn serve_chains(
 	callbacks: &EventCallbacks,
 	runtime: &Arc<NativeTrUApiHostRuntime>,
-	nodes: Vec<([u8; 32], crate::chain::Node)>,
+	nodes: Vec<crate::chain::Node>,
 ) -> std::thread::JoinHandle<()> {
-	let mut nodes: HashMap<u32, ([u8; 32], crate::chain::Node)> = (1..).zip(nodes).collect();
+	let mut nodes: HashMap<u32, crate::chain::Node> = (1..).zip(nodes).collect();
 	*callbacks.chain_ids.lock().unwrap() = nodes
 		.iter()
-		.map(|(connection_id, (genesis, _))| (genesis.to_vec(), *connection_id))
+		.map(|(connection_id, node)| (node.genesis_hash.to_vec(), *connection_id))
 		.collect();
 	let (sent, requests) = mpsc::channel();
 	*callbacks.on_chain_send.lock().unwrap() = Some(sent);
 	let answering = Arc::downgrade(runtime);
 	std::thread::spawn(move || {
 		for (connection_id, request) in requests {
-			let (genesis, node) =
-				nodes.get_mut(&connection_id).expect("a connection the test opened");
-			let call: serde_json::Value =
-				serde_json::from_str(&request).expect("the core sends JSON-RPC");
-			let frames = if call["method"] == "chainSpec_v1_genesisHash" {
-				let genesis = format!("0x{}", hex::encode(*genesis));
-				let answer =
-					serde_json::json!({ "jsonrpc": "2.0", "id": call["id"], "result": genesis });
-				vec![answer.to_string()]
-			} else {
-				node.respond(&request)
-			};
+			let node = nodes.get_mut(&connection_id).expect("a connection the test opened");
+			let frames = node.respond(&request);
 			let Some(runtime) = answering.upgrade() else { break };
 			for frame in frames {
 				runtime.notify_chain_response(connection_id, frame);
@@ -2989,18 +2973,9 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 		.expect("the stack has the chain that issues the asset");
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut asset_hub = crate::chain::Node::new(3, 5);
+	asset_hub.genesis_hash = issuer.genesis_hash;
 	asset_hub.metadata = ASSET_HUB_METADATA;
-	asset_hub.store_at_every_block(
-		asset_metadata_key(asset.id),
-		AssetMetadata {
-			deposit: 0,
-			name: b"Digital Dollar".to_vec(),
-			symbol: b"pUSD".to_vec(),
-			decimals: 6,
-			is_frozen: false,
-		}
-		.encode(),
-	);
+	asset_hub.store_at_every_block(asset_metadata_key(asset.id), stack::pusd_metadata().encode());
 	asset_hub.spec_properties = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
@@ -3009,7 +2984,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 		no_workers(),
 	)
 	.expect("host runtime config should be valid");
-	let chains = serve_chains(&callbacks, &runtime, vec![(issuer.genesis_hash, asset_hub)]);
+	let chains = serve_chains(&callbacks, &runtime, vec![asset_hub]);
 	let (told, changes) = mpsc::channel();
 
 	assert!(
@@ -5476,8 +5451,13 @@ fn unsigned_link() -> String {
 /// The descriptor of a stack on `tld` that an app can launch on, whose chains
 /// are served on this machine.
 fn importable_descriptor(tld: &str) -> serde_json::Value {
+	imported_chains::served(unserved_descriptor(tld))
+}
+
+/// [`importable_descriptor`] with nodes that nothing serves.
+fn unserved_descriptor(tld: &str) -> serde_json::Value {
 	let descriptor = crate::test_support::test_descriptor(tld, [0xa3; 32], [0xbd; 32], [0xce; 32]);
-	imported_chains::served(crate::test_support::with_host_services(descriptor))
+	crate::test_support::with_host_services(descriptor)
 }
 
 /// Imports `stack` into `directory`, its stack server serving `served`, an
@@ -5657,13 +5637,10 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 fn an_imported_stack_pays_in_its_own_asset() {
 	use crate::platform::PaymentAsset;
 
-	let mut descriptor = importable_descriptor("testnet");
-	descriptor["assets"] = serde_json::json!([
-		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
-	]);
 	let stack = importing_stack(true, Some(unsigned_link()));
 	let directory = tempfile::tempdir().expect("a temporary directory");
-	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
+	import(stack.clone(), directory.path(), imported_chains::paying_descriptor())
+		.expect("the stack imports");
 	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
 
 	let services = stack
@@ -5678,7 +5655,7 @@ fn an_imported_stack_pays_in_its_own_asset() {
 			issuer_chain_id: crate::platform::stack_storage_name(&format!("{stack_id}\0AssetHub")),
 			issuer_para_id: 1000,
 			pallet: "Assets".to_owned(),
-			id: 1984,
+			id: imported_chains::ISSUED_ASSET,
 		})
 	);
 }

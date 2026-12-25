@@ -10,49 +10,46 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
+use trinity_stack::{Chain, Descriptor};
 
 use super::*;
 use crate::{
 	chain::Node,
 	native::config,
-	stack::{ChainFacts, HeldAsset, Token},
+	stack::{ChainFacts, HeldAsset},
 	store::CORE_DB_FILE,
-	test_support::{ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA},
+	test_support::{ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, local_node, test_chain},
 };
 
 /// The asset the importable stack's Asset Hub issues.
-const ISSUED_ASSET: u32 = 1984;
-
-/// The chains of the importable stack: each one's role and the byte its genesis
-/// hash repeats.
-const CHAINS: [(&str, u8); 4] =
-	[("Relay", 0x01), ("AssetHub", 0xce), ("People", 0xa3), ("Bulletin", 0xbd)];
+pub const ISSUED_ASSET: u32 = 1984;
 
 /// The URL each chain of the importable stack is served at, by role, for as
 /// long as the test process runs.
-static NODE_URLS: LazyLock<HashMap<&str, String>> = LazyLock::new(|| {
-	CHAINS
+static NODE_URLS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+	let descriptor: Descriptor =
+		serde_json::from_value(unserved_descriptor("testnet")).expect("a descriptor");
+	descriptor
+		.chains
 		.into_iter()
-		.map(|(role, genesis)| {
-			let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
-			let url = format!("ws://{}", listener.local_addr().expect("a bound address"));
-			std::thread::spawn(move || serve_node(listener, role, [genesis; 32]));
+		.map(|chain| {
+			let (listener, url) = local_node();
+			let role = chain.role.clone();
+			std::thread::spawn(move || serve_node(listener, chain));
 			(role, url)
 		})
 		.collect()
 });
 
 /// `descriptor` with every chain served by the nodes of this module.
-pub fn served(mut descriptor: Value) -> Value {
-	for chain in descriptor["chains"].as_array_mut().expect("chains is an array") {
-		let role = chain["role"].as_str().expect("a chain has a role");
-		chain["rpc"] = serde_json::json!([NODE_URLS[role]]);
-	}
-	descriptor
+pub fn served(descriptor: Value) -> Value {
+	NODE_URLS
+		.iter()
+		.fold(descriptor, |descriptor, (role, url)| with_nodes(descriptor, role, vec![url.clone()]))
 }
 
-/// Answers each connection to `listener` as a fresh node of the chain in `role`.
-fn serve_node(listener: TcpListener, role: &'static str, genesis: [u8; 32]) {
+/// Answers each connection to `listener` as a fresh node of `chain`.
+fn serve_node(listener: TcpListener, chain: Chain) {
 	let runtime = tokio::runtime::Builder::new_current_thread()
 		.enable_all()
 		.build()
@@ -62,26 +59,23 @@ fn serve_node(listener: TcpListener, role: &'static str, genesis: [u8; 32]) {
 		let listener =
 			tokio::net::TcpListener::from_std(listener).expect("tokio takes the listener");
 		while let Ok((stream, _)) = listener.accept().await {
-			tokio::spawn(answer(stream, node(role), genesis));
+			tokio::spawn(answer(stream, node(&chain)));
 		}
 	});
 }
 
-/// The node of the chain in `role`.
-fn node(role: &str) -> Node {
+/// The node of `chain`.
+fn node(chain: &Chain) -> Node {
 	let mut node = Node::new(3, 5);
+	node.genesis_hash = chain.genesis();
 	node.spec_properties = serde_json::json!({ "tokenSymbol": "TST", "tokenDecimals": 10 });
-	match role {
+	match chain.role.as_str() {
 		"AssetHub" => {
 			node.metadata = ASSET_HUB_METADATA_BYTES;
-			let metadata = AssetMetadata {
-				deposit: 0,
-				name: b"Digital Dollar".to_vec(),
-				symbol: b"tUSD".to_vec(),
-				decimals: 6,
-				is_frozen: false,
-			};
-			node.store_at_every_block(asset_metadata_key(ISSUED_ASSET), metadata.encode());
+			node.store_at_every_block(
+				asset_metadata_key(ISSUED_ASSET),
+				stack::pusd_metadata().encode(),
+			);
 		},
 		"People" => node.metadata = PEOPLE_METADATA,
 		_ => {},
@@ -89,24 +83,14 @@ fn node(role: &str) -> Node {
 	node
 }
 
-/// Answers the JSON-RPC requests on `stream` from `node`, and its genesis hash
-/// as `genesis`.
-async fn answer(stream: TcpStream, mut node: Node, genesis: [u8; 32]) {
+/// Answers the JSON-RPC requests on `stream` from `node`.
+async fn answer(stream: TcpStream, mut node: Node) {
 	use futures::SinkExt;
 
 	let mut socket = tokio_tungstenite::accept_async(stream).await.expect("a WebSocket handshake");
 	while let Some(Ok(message)) = socket.next().await {
 		let Message::Text(request) = message else { continue };
-		let call: Value = serde_json::from_str(&request).expect("a JSON-RPC request");
-		let frames = if call["method"] == "chainSpec_v1_genesisHash" {
-			let genesis = format!("0x{}", hex::encode(genesis));
-			let answer =
-				serde_json::json!({ "jsonrpc": "2.0", "id": call["id"], "result": genesis });
-			vec![answer.to_string()]
-		} else {
-			node.respond(&request)
-		};
-		for frame in frames {
+		for frame in node.respond(&request) {
 			if socket.send(Message::Text(frame)).await.is_err() {
 				return;
 			}
@@ -115,7 +99,7 @@ async fn answer(stream: TcpStream, mut node: Node, genesis: [u8; 32]) {
 }
 
 /// The descriptor of a stack that pays in [`ISSUED_ASSET`].
-fn paying_descriptor() -> Value {
+pub fn paying_descriptor() -> Value {
 	let mut descriptor = importable_descriptor("testnet");
 	descriptor["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": ISSUED_ASSET },
@@ -145,20 +129,15 @@ fn facts_before_the_first_start(directory: &Path) -> BTreeMap<String, ChainFacts
 fn an_imported_stack_is_described_before_its_first_start() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 
-	import(importing_stack(true, Some(unsigned_link())), directory.path(), paying_descriptor())
-		.expect("the stack imports");
+	import_paying(&directory, paying_descriptor()).expect("the stack imports");
 
 	let chain = |address_prefix| ChainFacts {
-		native_token: Token::try_new("TST".to_owned(), 10),
+		native_token: Some(stack::token("TST", 10)),
 		address_prefix: Some(address_prefix),
 		payment_asset: None,
 	};
-	let paid_in = HeldAsset {
-		asset_id: 65,
-		token: Token::try_new("tUSD".to_owned(), 6).expect("tUSD is within a token's limits"),
-		pallet: "Assets".to_owned(),
-		key: "0x010300a10f043205011f".to_owned(),
-	};
+	let paid_in =
+		HeldAsset { asset_id: 65, key: "0x010300a10f043205011f".to_owned(), ..stack::held_pusd() };
 	assert_eq!(
 		facts_before_the_first_start(directory.path()),
 		BTreeMap::from([
@@ -177,9 +156,9 @@ fn import_paying(directory: &TempDir, descriptor: Value) -> Result<StackImport, 
 
 /// Runs `sql` on the core database in `directory`, outside the core, whose own
 /// connection drops nothing from the schema.
-fn alter_core_db(directory: &TempDir, sql: &str) {
-	drop(config::open_core_db(directory.path()).expect("the core creates its database"));
-	let file = directory.path().join(CORE_DB_FILE);
+pub fn alter_core_db(directory: &Path, sql: &str) {
+	drop(config::open_core_db(directory).expect("the core creates its database"));
+	let file = directory.join(CORE_DB_FILE);
 	let connection = rusqlite::Connection::open(file).expect("the core database opens");
 	connection
 		.busy_timeout(Duration::from_secs(5))
@@ -203,18 +182,12 @@ fn asset_hub_symbol(directory: &TempDir) -> Option<String> {
 
 /// A URL of this machine that refuses every connection.
 fn refusing_url() -> String {
-	let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
-	format!("ws://{}", listener.local_addr().expect("a bound address"))
+	local_node().1
 }
 
 /// Sets the nodes of the chain in `role` to `rpc`.
 fn with_nodes(mut descriptor: Value, role: &str, rpc: Vec<String>) -> Value {
-	let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
-	let chain = chains
-		.iter_mut()
-		.find(|chain| chain["role"] == role)
-		.expect("the chain is there");
-	chain["rpc"] = rpc.into();
+	test_chain(&mut descriptor, role)["rpc"] = rpc.into();
 	descriptor
 }
 
@@ -276,10 +249,10 @@ fn an_import_that_cannot_store_everything_leaves_no_stack_to_start() {
 	let refused = |table: &str| StackImportError::NotStored { reason: format!("{table} is full") };
 	let import_with_full = |fill: &str| {
 		let directory = tempfile::tempdir().expect("a temporary directory");
-		alter_core_db(&directory, fill);
+		alter_core_db(directory.path(), fill);
 		let failed = import_paying(&directory, paying_descriptor()).err();
 		let start = start_failure(&directory);
-		alter_core_db(&directory, "DROP TRIGGER full");
+		alter_core_db(directory.path(), "DROP TRIGGER full");
 		import_paying(&directory, paying_descriptor()).expect("the disk works again");
 		(failed, start, asset_hub_symbol(&directory))
 	};
@@ -310,8 +283,7 @@ fn an_import_that_cannot_store_everything_leaves_no_stack_to_start() {
 #[test]
 fn an_interrupted_import_leaves_no_stack_to_start() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
-	let silent = TcpListener::bind("127.0.0.1:0").expect("a free port");
-	let silent_url = format!("ws://{}", silent.local_addr().expect("a bound address"));
+	let (silent, silent_url) = local_node();
 	let waiting = with_nodes(paying_descriptor(), "People", vec![silent_url]);
 	let fetcher =
 		Arc::new(ImportHost { served: serde_json::to_vec(&waiting).expect("a JSON value") });
@@ -344,7 +316,7 @@ fn an_interrupted_import_leaves_no_stack_to_start() {
 fn importing_again_reads_the_chains_only_when_it_has_to() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let import_again_after = |sql: &str| {
-		alter_core_db(&directory, sql);
+		alter_core_db(directory.path(), sql);
 		import_paying(&directory, paying_descriptor()).expect("the stack imports again");
 		asset_hub_symbol(&directory)
 	};

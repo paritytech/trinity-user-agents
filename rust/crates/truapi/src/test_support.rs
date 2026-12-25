@@ -700,6 +700,16 @@ pub fn test_chain<'a>(
 		.expect("the test descriptor has the role")
 }
 
+/// A listener on a free port of this machine for a test to answer as a node,
+/// and the node's URL. Connections wait while the test answers none, and are
+/// refused once the listener is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_node() -> (std::net::TcpListener, String) {
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+	let url = format!("ws://{}", listener.local_addr().expect("a bound address"));
+	(listener, url)
+}
+
 /// A `lightSpec` entry whose digest is 32 bytes of `digest`.
 pub fn test_light_spec(digest: u8) -> serde_json::Value {
 	serde_json::json!({
