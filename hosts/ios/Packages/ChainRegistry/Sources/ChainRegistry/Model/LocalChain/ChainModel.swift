@@ -19,20 +19,6 @@ public struct ChainModel: Equatable, Hashable {
         }
     }
 
-    public struct Explorer: Codable, Hashable {
-        public let name: String
-        public let account: String?
-        public let extrinsic: String?
-        public let event: String?
-
-        public init(name: String, account: String?, extrinsic: String?, event: String?) {
-            self.name = name
-            self.account = account
-            self.extrinsic = extrinsic
-            self.event = event
-        }
-    }
-
     public enum TypesUsage {
         case onlyCommon
         case both
@@ -57,11 +43,9 @@ public struct ChainModel: Equatable, Hashable {
     public let addressPrefix: AddressPrefix
     public let explicitGenesisHash: String?
     public let types: TypesSettings?
-    public let icon: URL?
     public let options: [LocalChainOptions]?
     public let externalApis: LocalChainExternalApiSet?
     public let nodeSwitchStrategy: NodeSwitchStrategy
-    public let explorers: [Explorer]?
     public let order: Int64
     public let additional: JSON?
     public let syncMode: ChainSyncMode
@@ -76,10 +60,8 @@ public struct ChainModel: Equatable, Hashable {
         addressPrefix: UInt16,
         explicitGenesisHash: String?,
         types: TypesSettings?,
-        icon: URL?,
         options: [LocalChainOptions]?,
         externalApis: LocalChainExternalApiSet?,
-        explorers: [Explorer]?,
         order: Int64,
         additional: JSON?,
         syncMode: ChainSyncMode
@@ -93,10 +75,8 @@ public struct ChainModel: Equatable, Hashable {
         self.addressPrefix = addressPrefix
         self.explicitGenesisHash = explicitGenesisHash
         self.types = types
-        self.icon = icon
         self.options = options
         self.externalApis = externalApis
-        self.explorers = explorers
         self.order = order
         self.additional = additional
         self.syncMode = syncMode
@@ -120,13 +100,11 @@ public struct ChainModel: Equatable, Hashable {
         addressPrefix = remoteModel.addressPrefix
         explicitGenesisHash = remoteModel.genesisHash
         types = remoteModel.types
-        icon = remoteModel.icon
 
         let remoteOptions = remoteModel.options?.compactMap { LocalChainOptions(rawValue: $0) } ?? []
         options = !remoteOptions.isEmpty ? remoteOptions : nil
 
         externalApis = remoteModel.externalApi.map { LocalChainExternalApiSet(remoteApi: $0) }
-        explorers = remoteModel.explorers
         additional = remoteModel.additional
 
         self.order = order
@@ -202,22 +180,6 @@ public struct ChainModel: Equatable, Hashable {
 
     public var hasSubstrateRuntime: Bool {
         !noSubstrateRuntime
-    }
-
-    public func chainAssetsWithExternalBalances() -> [ChainAsset] {
-        assets.compactMap { asset in
-            guard asset.hasPoolStaking || asset.isUtility && hasCrowdloans else {
-                return nil
-            }
-
-            return ChainAsset(chain: self, asset: asset)
-        }
-    }
-
-    public func chainAssetIdsWithExternalBalances() -> Set<ChainAssetId> {
-        let chainAssets = chainAssetsWithExternalBalances()
-
-        return Set(chainAssets.map(\.chainAssetId))
     }
 
     public var isRelaychain: Bool { parentId == nil }
@@ -331,10 +293,8 @@ public extension ChainModel {
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
             types: types,
-            icon: icon,
             options: options,
             externalApis: externalApis,
-            explorers: explorers,
             order: order,
             additional: additional,
             syncMode: syncMode
@@ -355,10 +315,8 @@ public extension ChainModel {
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
             types: types,
-            icon: icon,
             options: options,
             externalApis: externalApis,
-            explorers: explorers,
             order: order,
             additional: additional,
             syncMode: syncMode
@@ -379,10 +337,8 @@ public extension ChainModel {
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
             types: types,
-            icon: icon,
             options: options,
             externalApis: externalApis,
-            explorers: explorers,
             order: order,
             additional: additional,
             syncMode: syncMode
@@ -400,10 +356,8 @@ public extension ChainModel {
             addressPrefix: addressPrefix,
             explicitGenesisHash: explicitGenesisHash,
             types: types,
-            icon: icon,
             options: options,
             externalApis: externalApis,
-            explorers: explorers,
             order: order,
             additional: additional,
             syncMode: newMode

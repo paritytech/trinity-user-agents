@@ -3,15 +3,6 @@ import Foundation
 public protocol URLBuilderProtocol {
     func withUrlEncoding(allowedCharset: CharacterSet) -> Self
 
-    ///  Creates a url for single parameter.
-    ///
-    ///  - parameters:
-    ///    - value: single parameter to replace in template.
-    ///  - returns: URL value if success or an error is thrown in case of failure.
-    ///  - throws: EnpointBuilderError.
-
-    func buildParameterURL(_ value: String) throws -> URL
-
     ///  Creates a url where each parameter is replaced with correponding value
     ///  of encodable object.
     ///
@@ -51,9 +42,6 @@ public enum URLBuilderError: Error {
 
     /// Parameters object must contain either string or int as fields.
     case paramMustConvertToString
-
-    /// Multiple parameters found in template string but expected only a single one.
-    case singleParameterExpected
 
     /// Can't encode symbols in final url.
     case invalidUrlEncoding
@@ -140,26 +128,6 @@ extension URLBuilder: URLBuilderProtocol {
     public func withUrlEncoding(allowedCharset: CharacterSet) -> Self {
         allowedUrlEncodingCharset = allowedCharset
         return self
-    }
-
-    public func buildParameterURL(_ value: String) throws -> URL {
-        var alreadyFilledParam = false
-
-        let urlString = try process(urlTemplate: urlTemplate) { _ in
-            guard !alreadyFilledParam else {
-                throw URLBuilderError.singleParameterExpected
-            }
-
-            alreadyFilledParam = true
-
-            return try byEncoding(string: value)
-        }
-
-        guard let url = URL(string: urlString) else {
-            throw URLBuilderError.invalidUrl
-        }
-
-        return url
     }
 
     public func buildURL(with parameters: some Encodable) throws -> URL {

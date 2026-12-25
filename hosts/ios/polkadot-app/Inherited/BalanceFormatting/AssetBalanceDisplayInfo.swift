@@ -7,5 +7,4 @@ struct AssetBalanceDisplayInfo: Hashable {
     let symbol: String
     let symbolValueSeparator: String
     let symbolPosition: TokenSymbolPosition
-    let icon: URL?
 }

@@ -71,10 +71,8 @@ private extension StackServices {
             addressPrefix: facts?.addressPrefix ?? UInt16(SNAddressType.genericSubstrate.rawValue),
             genesisHash: chain.genesisHash.toHex(),
             types: nil,
-            icon: nil,
             options: chain.syncOptions,
             externalApi: externalApi(of: chain),
-            explorers: nil,
             additional: chain.blockTime
         )
     }
@@ -146,30 +144,22 @@ private extension RemoteAssetModel {
     init(asset: AssetModel) {
         self.init(
             assetId: asset.assetId,
-            icon: asset.icon,
-            name: asset.name,
             symbol: asset.symbol,
             precision: asset.precision,
             priceId: asset.priceId,
-            staking: asset.stakings?.map(\.rawValue),
             type: asset.type,
-            typeExtras: asset.typeExtras,
-            buyProviders: asset.buyProviders
+            typeExtras: asset.typeExtras
         )
     }
 
     init(assetId: Id, token: Token, type: String?, typeExtras: JSON?) {
         self.init(
             assetId: assetId,
-            icon: nil,
-            name: nil,
             symbol: token.symbol,
             precision: UInt16(token.decimals),
             priceId: nil,
-            staking: nil,
             type: type,
-            typeExtras: typeExtras,
-            buyProviders: nil
+            typeExtras: typeExtras
         )
     }
 }

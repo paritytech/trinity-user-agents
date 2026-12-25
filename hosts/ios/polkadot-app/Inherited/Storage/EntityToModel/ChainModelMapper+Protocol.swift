@@ -32,7 +32,6 @@ extension ChainModelMapper: CoreDataMapperProtocol {
             }
 
         let externalApiSet = createExternalApis(from: entity.externalApis)
-        let explorers = createExplorers(from: entity)
 
         let options = createChainOptions(from: entity)
 
@@ -54,10 +53,8 @@ extension ChainModelMapper: CoreDataMapperProtocol {
             addressPrefix: UInt16(bitPattern: entity.addressPrefix),
             explicitGenesisHash: entity.genesisHash,
             types: types,
-            icon: entity.icon,
             options: options,
             externalApis: externalApiSet,
-            explorers: explorers,
             order: entity.order,
             additional: additional,
             syncMode: syncMode
@@ -76,7 +73,6 @@ extension ChainModelMapper: CoreDataMapperProtocol {
         entity.typesOverrideCommon = model.types.map { NSNumber(value: $0.overridesCommon) }
 
         entity.addressPrefix = Int16(bitPattern: model.addressPrefix)
-        entity.icon = model.icon
         entity.isEthereumBased = model.isEthereumBased
         entity.isTestnet = model.isTestnet
         entity.hasCrowdloans = model.hasCrowdloans
@@ -100,7 +96,5 @@ extension ChainModelMapper: CoreDataMapperProtocol {
         try updateEntityNodes(for: entity, from: model, context: context)
 
         try updateExternalApis(for: entity, from: model, context: context)
-
-        updateExplorers(for: entity, from: model.explorers)
     }
 }

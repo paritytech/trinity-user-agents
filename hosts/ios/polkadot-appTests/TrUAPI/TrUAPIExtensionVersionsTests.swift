@@ -30,10 +30,8 @@ struct TrUAPIExtensionVersionsTests {
             addressPrefix: 42,
             genesisHash: genesis.toHex(),
             types: nil,
-            icon: nil,
             options: nil,
             externalApi: nil,
-            explorers: nil,
             additional: nil
         )
         chainRegistry.chainsById[chainId] = ChainMock.makeChainModel(from: remote, order: 0)
