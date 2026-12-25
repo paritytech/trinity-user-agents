@@ -34,14 +34,11 @@ private extension AppSharedInitializerTests {
         migrator: MockMigrator,
         remoteConfigManager: MockRemoteConfigManager
     ) -> AppSharedInitializer {
-        let chainRegistry = MockChainRegistry()
-
-        return AppSharedInitializer(
+        AppSharedInitializer(
             dependencies: AppSharedInitializerDependencies(
                 migrator: migrator,
-                chainRegistryClosure: { chainRegistry },
-                remoteConfigManager: remoteConfigManager,
-                chainRegistryConfigurator: MockChainRegistryConfigurator()
+                startChainSync: {},
+                remoteConfigManager: remoteConfigManager
             ),
             logger: StubLogger()
         )
