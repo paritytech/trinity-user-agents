@@ -62,7 +62,10 @@ pub struct Node {
 	/// Follow events announcing the blocks the submitted extrinsic lands in;
 	/// the chainHead backend reports an inclusion only once it saw the block.
 	follow_events: Vec<Value>,
-	watch_events: Vec<Value>,
+	/// The events the node sends on the watch of a submitted extrinsic.
+	pub watch_events: Vec<Value>,
+	/// Whether the node refuses a submission itself.
+	pub refuses_submissions: bool,
 	/// Subscription ids of the follows opened so far.
 	follows: Vec<String>,
 	/// Whether a follow opens without sending an event.
@@ -79,8 +82,8 @@ pub struct Node {
 	/// The `RuntimeMetadataPrefixed` bytes the node serves, the bulletin
 	/// fixture unless a test sets another.
 	pub metadata: &'static [u8],
-	/// What `system_accountNextIndex` answers for every account.
-	pub account_next_index: u64,
+	/// What `AccountNonceApi_account_nonce` answers for every account.
+	pub account_nonce: u32,
 }
 
 impl Node {
@@ -104,6 +107,7 @@ impl Node {
 			validation: Validation::Valid,
 			follow_events: Vec::new(),
 			watch_events: Vec::new(),
+			refuses_submissions: false,
 			follows: Vec::new(),
 			silent_follows: false,
 			storage_limit_reached: false,
@@ -112,7 +116,7 @@ impl Node {
 			replayed_finalized: 0,
 			next_operation: 0,
 			metadata: BULLETIN_METADATA_BYTES,
-			account_next_index: 0,
+			account_nonce: 0,
 		}
 	}
 
@@ -143,6 +147,9 @@ impl Node {
 	}
 
 	fn runtime_call(&self, method: &str, at: &Value) -> Vec<u8> {
+		if method == "AccountNonceApi_account_nonce" {
+			return self.account_nonce.encode();
+		}
 		if method != "TaggedTransactionQueue_validate_transaction" {
 			return runtime_call_serving_metadata(self.metadata, method).unwrap();
 		}
@@ -274,7 +281,6 @@ impl Node {
 				vec![response(block.unwrap_or(Value::Null))]
 			},
 			"chain_getFinalizedHead" => vec![response(json!(self.block(self.finalized).hash))],
-			"system_accountNextIndex" => vec![response(json!(self.account_next_index))],
 			"state_call" => {
 				let output = self.runtime_call(params[0].as_str().unwrap(), &params[2]);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
@@ -366,6 +372,10 @@ impl Node {
 				let output = self.runtime_call(params[2].as_str().unwrap(), &params[1]);
 				let output = format!("0x{}", hex::encode(output));
 				self.operation(&response, params, vec![json!({"event": "operationCallDone", "output": output})])
+			},
+			"transactionWatch_v1_submitAndWatch" if self.refuses_submissions => {
+				let error = json!({"code": -32603, "message": "scripted send failure"});
+				vec![json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()]
 			},
 			"transactionWatch_v1_submitAndWatch" => {
 				let mut frames = vec![response(json!("tx-1"))];

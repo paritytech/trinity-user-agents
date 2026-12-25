@@ -80,7 +80,7 @@ impl EvmNode {
 	fn new() -> Self {
 		let mut node = Node::new(4, 12);
 		node.metadata = ASSET_HUB_METADATA;
-		node.account_next_index = 7;
+		node.account_nonce = 7;
 		Self {
 			node,
 			output: simulation_result(Ok(ExecReturnValue { flags: 0, data: vec![0x80] })),
@@ -309,7 +309,7 @@ fn activity(
 	let node = node.lock().unwrap();
 	Activity {
 		simulations: node.simulations.clone(),
-		nonce_reads: method_count(provider, "system_accountNextIndex"),
+		nonce_reads: method_count(provider, "AccountNonceApi_account_nonce"),
 		submissions: node.submissions.iter().map(|bytes| decoded_submission(bytes)).collect(),
 		signatures: signer.signatures.load(Ordering::SeqCst),
 	}
@@ -352,7 +352,7 @@ fn execution_uses_the_prepared_call_and_limits_with_a_fresh_nonce_and_era() {
 	let simulations = {
 		let mut node = node.lock().unwrap();
 		node.output = simulation_result(Ok(ExecReturnValue { flags: 1, data: vec![0x80] }));
-		node.node.account_next_index = 19;
+		node.node.account_nonce = 19;
 		node.node.finalized = 6;
 		node.simulations.clone()
 	};

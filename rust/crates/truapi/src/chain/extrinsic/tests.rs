@@ -333,7 +333,7 @@ fn account_nonce_reads(source: &OfflineSource, builder: ExtrinsicBuilder<'_>) ->
 	source.nonce_reads()
 }
 
-/// The pool nonce is read only when the build signs and the caller set none.
+/// The account nonce is read only when the build signs and the caller set none.
 #[test]
 fn only_a_signed_build_without_a_nonce_reads_the_account_nonce() {
 	let signer = test_signer();
