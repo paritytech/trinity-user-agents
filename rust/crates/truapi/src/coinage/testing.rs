@@ -14,9 +14,14 @@ pub const PEOPLE_METADATA_BYTES: &[u8] =
 
 /// [`PEOPLE_METADATA_BYTES`], decoded.
 pub fn people_metadata() -> Metadata {
-	let prefixed = frame_metadata::RuntimeMetadataPrefixed::decode(&mut &PEOPLE_METADATA_BYTES[..])
-		.expect("the People fixture decodes");
-	Metadata::try_from(prefixed).expect("the People fixture is subxt metadata")
+	decode_metadata(PEOPLE_METADATA_BYTES)
+}
+
+/// The metadata that `bytes` hold.
+pub fn decode_metadata(bytes: &[u8]) -> Metadata {
+	let prefixed = frame_metadata::RuntimeMetadataPrefixed::decode(&mut &bytes[..])
+		.expect("the metadata fixture decodes");
+	Metadata::try_from(prefixed).expect("the metadata fixture is subxt metadata")
 }
 
 /// The shipped configuration of a test network, such as Paseo Next.
