@@ -1,11 +1,14 @@
 //! The coins and entries the layer knows, by their derivation indices.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, Transaction, named_params};
 
-use super::observations::{BlockRef, ReadOutcome, record_first_read};
+use super::{
+	observations::{BlockRef, ReadOutcome, record_first_read},
+	purses::ensure_recovered_purse,
+};
 use crate::{
 	coinage::{
 		Exponent, PurseId,
@@ -103,9 +106,10 @@ pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbE
 	Ok(stored.into_iter().map(|record| (record.asset, record)).collect())
 }
 
-/// Records assets a scan or an import found, under their own installations and
-/// with the value it read for each at `block`, so that they count before the
-/// next block is observed.
+/// Records assets a scan found, under their own installations and with the value
+/// it read for each at `block`, so that they count before the next block is
+/// observed. A purse that the store does not have yet is created for them
+/// (invariant 5).
 ///
 /// An asset the ledger already holds keeps what is stored for it. No counter
 /// advances.
@@ -121,7 +125,9 @@ pub fn record_found_assets(
 			record_first_read(tx, record.asset, read, block, now, page_size)?;
 		}
 	}
-	Ok(())
+	let purses: BTreeSet<PurseId> =
+		found.iter().filter_map(|(record, _)| record.asset.purse()).collect();
+	purses.into_iter().try_for_each(|purse| ensure_recovered_purse(tx, purse, now))
 }
 
 /// Sets the denomination of an import's output to the exponent F1 first

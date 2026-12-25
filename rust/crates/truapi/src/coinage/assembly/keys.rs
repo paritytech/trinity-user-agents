@@ -1,14 +1,17 @@
 //! [`AssetKeys`]: the keys of the layer's own coins and entries.
 
+use core::ops::Range;
+
 use parity_scale_codec::Encode;
 use zeroize::Zeroizing;
 
 use super::{AssemblyError, UNLOADING_RECYCLER_CONTEXT};
 use crate::{
 	coinage::{
-		Asset, CoinSecret,
-		namespace::{EntrySeed, coin_key, entry_seed},
+		Asset, CoinSecret, PurseId,
+		namespace::{EntrySeed, InvalidEntropy, coin_accounts, coin_key, entry_seed},
 	},
+	installation::InstallationId,
 	runtime::{Vrf, membership::EntropyRingVrfSigner},
 };
 
@@ -40,6 +43,16 @@ impl AssetKeys {
 	/// The account of the coin `asset`.
 	pub fn coin_account(&self, asset: &Asset) -> Result<[u8; 32], AssemblyError> {
 		Ok(self.coin(asset)?.1)
+	}
+
+	/// The accounts of the coins at `indices` of `purse` under `installation`, in order.
+	pub fn coin_accounts(
+		&self,
+		purse: PurseId,
+		installation: InstallationId,
+		indices: Range<u32>,
+	) -> Result<Vec<[u8; 32]>, InvalidEntropy> {
+		coin_accounts(&self.entropy, purse, installation, indices)
 	}
 
 	/// The seed of the entry `asset`.

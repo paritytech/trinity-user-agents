@@ -55,6 +55,19 @@ fn a_coin_key_has_the_same_scalar_and_account_on_every_derivation() {
 	assert_eq!(secret.to_public().to_bytes(), first_account);
 }
 
+/// A scan derives accounts in ranges. A coin at another account than the one its secret
+/// controls would never be found.
+#[test]
+fn a_range_of_coins_has_the_accounts_of_its_items() {
+	let entropy = entropy();
+	let installation = InstallationId([1; 32]);
+
+	let range = coin_accounts(&entropy, PurseId(3), installation, 7..10).unwrap();
+
+	let account = |item| coin_key(&entropy, PurseId(3), installation, item).unwrap().1;
+	assert_eq!(range, [account(7), account(8), account(9)]);
+}
+
 #[test]
 fn distinct_paths_give_distinct_keys() {
 	let entropy = entropy();

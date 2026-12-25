@@ -1,6 +1,6 @@
 //! [`Snapshot`]: the whole ledger, read in one state.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::Connection;
 
@@ -13,7 +13,7 @@ use super::{
 		CoinOnChain, EntryOnChain, Observation, ReadOutcome, Subject, UnloadAllowance,
 		all_observations,
 	},
-	purses::{PurseRecord, PurseState, all_purses},
+	purses::{PurseRecord, PurseState, all_purses, purses_created_here},
 	stored_policy::read_policy,
 };
 use crate::{
@@ -32,6 +32,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
 	purses: BTreeMap<PurseId, PurseRecord>,
+	purses_created_here: BTreeSet<PurseId>,
 	assets: BTreeMap<Asset, AssetRecord>,
 	observations: HashMap<Subject, Observation>,
 	disclosures: HashMap<Asset, Disclosure>,
@@ -73,13 +74,28 @@ impl Snapshot {
 		self.assets.get(asset)
 	}
 
-	/// The purse that holds `asset`. That is its own purse, or the main purse for
-	/// an asset under an earlier installation, whatever purse it was found under
-	/// (invariant 5). None for a peer's coin.
+	/// The purse that holds `asset`: the one it is derived for, except for some
+	/// assets of earlier installations (invariant 5). None for a peer's coin.
 	pub fn holding_purse(&self, asset: &Asset) -> Option<PurseId> {
 		let purse = asset.purse()?;
 		let is_current = asset.installation() == self.current_installation;
-		Some(if is_current { purse } else { PurseId::MAIN })
+		Some(if is_current { purse } else { self.find_purse_for_recovered(purse) })
+	}
+
+	/// The purse that holds what an earlier installation left in the purse `id`.
+	///
+	/// A purse that this installation created can belong to another caller than the
+	/// earlier one with its identifier, so the main purse holds the value then. The
+	/// value of a closed purse is in the purse it was drained into.
+	fn find_purse_for_recovered(&self, id: PurseId) -> PurseId {
+		if self.purses_created_here.contains(&id) {
+			return PurseId::MAIN;
+		}
+		match self.purses.get(&id).map(|purse| purse.state) {
+			Some(PurseState::Open | PurseState::Deleting { .. }) => id,
+			Some(PurseState::Closed { .. }) => self.resolve_purse(id),
+			None => PurseId::MAIN,
+		}
 	}
 
 	/// The assets a purse holds.
@@ -151,9 +167,8 @@ impl Snapshot {
 		self.started_at
 	}
 
-	/// Every installation a reconstruction learned, in that order, with its
-	/// scan progress. The current one is among them only once a
-	/// reconstruction has learned it too.
+	/// Every earlier installation of the seed that the registry listed, in the
+	/// order they were learned, with its scan progress.
 	pub fn installations(&self) -> &[(InstallationId, ScanProgress)] {
 		&self.installations
 	}
@@ -190,6 +205,7 @@ pub fn snapshot(conn: &Connection) -> Result<Snapshot, DbError> {
 fn load(conn: &Connection) -> Result<Snapshot, DbError> {
 	Ok(Snapshot {
 		purses: all_purses(conn)?,
+		purses_created_here: purses_created_here(conn)?,
 		assets: all_assets(conn)?,
 		observations: all_observations(conn)?,
 		disclosures: all_disclosures(conn)?,

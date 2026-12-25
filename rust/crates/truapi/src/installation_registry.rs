@@ -29,7 +29,7 @@ use alloy_sol_types::SolCall;
 use subxt::utils::H256;
 
 use crate::{
-	chain::{EvmContractCaller, EvmContractError, RpcClientAtBlock, RuntimeApiCaller},
+	chain::{ChainHeads, EvmContractCaller, EvmContractError, RpcClientAtBlock, RuntimeApiCaller},
 	chain_runtime::{ChainAccess, RuntimeFailure},
 	host_internal::extrinsic::Sr25519Signer,
 	installation::InstallationId,
@@ -101,6 +101,15 @@ impl RegisteredInstallations {
 	/// The address of the contract the installations are read from.
 	pub fn contract(&self) -> [u8; 20] {
 		self.contract
+	}
+
+	/// Every installation registered for the session's seed as of the finalized
+	/// block of this moment. Fails like [`Self::read_installations`].
+	pub async fn read_finalized_installations(
+		&self,
+	) -> Result<HashSet<InstallationId>, RegistryReadError> {
+		let finalized = self.chain.runtime.finalized_block(self.chain.genesis).await?;
+		self.read_installations(finalized.hash).await
 	}
 
 	/// Every installation registered for the session's seed as of the block

@@ -1,5 +1,6 @@
 //! [`AssetReader`]: what one block shows of coins and entries. F1 reads every
-//! asset with it, and C2 the inputs of a transaction it is about to decide.
+//! asset with it, C2 the inputs of a transaction it is about to decide, and F4
+//! the entries a scan found.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -10,7 +11,7 @@ use super::{
 	assembly::{AssetKeys, chain_exponent},
 	asset_reads::RingReads,
 	chain::{AliasState, CoinageChain, recycler_collection},
-	ledger::{CoinRead, EntryRead, ReadOutcome},
+	ledger::{AssetRecord, CoinRead, EntryRead, ReadOutcome},
 };
 use crate::runtime::membership::{MemberInclusion, MembersReader, RingVrfPublicKey};
 
@@ -37,8 +38,6 @@ pub struct AssetReader<'a> {
 	pub at: H256,
 	/// The keys of the layer's own assets.
 	pub keys: &'a AssetKeys,
-	/// The ledger, which knows the denomination of each entry.
-	pub view: &'a Snapshot,
 	/// The parameters of the chain.
 	pub params: &'a ChainParams,
 	/// Whether to read the unloaded counts of the entries' rings.
@@ -53,14 +52,25 @@ struct EntryKeys {
 }
 
 impl AssetReader<'_> {
-	/// What the block shows for each of `assets`. An asset whose read failed is
-	/// missing.
-	pub async fn read(&self, assets: &[Asset]) -> HashMap<Asset, ReadOutcome> {
+	/// What the block shows for each of `assets`, whose entries `view` knows the
+	/// denominations of. An asset whose read failed is missing.
+	pub async fn read(&self, assets: &[Asset], view: &Snapshot) -> HashMap<Asset, ReadOutcome> {
 		let (entries, coins): (Vec<Asset>, Vec<Asset>) =
 			assets.iter().copied().partition(Asset::is_entry);
-		let mut reads = self.read_coins(&coins).await.unwrap_or_default();
-		for (exponent, entries) in self.derive_keys_by_exponent(&entries) {
-			reads.extend(self.read_entries(exponent, &entries).await.unwrap_or_default());
+		let entries: Vec<AssetRecord> =
+			entries.iter().filter_map(|entry| view.asset(entry)).copied().collect();
+		let mut reads = self.read_entries(&entries).await;
+		reads.extend(self.read_coins(&coins).await.unwrap_or_default());
+		reads
+	}
+
+	/// What the block shows for each of `entries`. An entry whose read failed is
+	/// missing.
+	pub async fn read_entries(&self, entries: &[AssetRecord]) -> HashMap<Asset, ReadOutcome> {
+		let mut reads = HashMap::new();
+		for (exponent, entries) in self.derive_keys_by_exponent(entries) {
+			let found = self.read_entries_of_exponent(exponent, &entries).await;
+			reads.extend(found.unwrap_or_default());
 		}
 		reads
 	}
@@ -79,14 +89,12 @@ impl AssetReader<'_> {
 	}
 
 	/// The keys of `entries`, by the exponent that the chain stores them under.
-	fn derive_keys_by_exponent(&self, entries: &[Asset]) -> BTreeMap<i8, Vec<EntryKeys>> {
+	fn derive_keys_by_exponent(&self, entries: &[AssetRecord]) -> BTreeMap<i8, Vec<EntryKeys>> {
 		let mut groups: BTreeMap<i8, Vec<EntryKeys>> = BTreeMap::new();
-		for entry in entries {
-			let exponent = self.view.asset(entry).map(|record| chain_exponent(record.exponent));
-			let keys = (self.keys.member(entry), self.keys.alias(entry));
-			if let (Some(exponent), (Ok(member), Ok(alias))) = (exponent, keys) {
-				let keys = EntryKeys { asset: *entry, member, alias };
-				groups.entry(exponent).or_default().push(keys);
+		for AssetRecord { asset, exponent } in entries {
+			if let (Ok(member), Ok(alias)) = (self.keys.member(asset), self.keys.alias(asset)) {
+				let keys = EntryKeys { asset: *asset, member, alias };
+				groups.entry(chain_exponent(*exponent)).or_default().push(keys);
 			}
 		}
 		groups
@@ -94,7 +102,7 @@ impl AssetReader<'_> {
 
 	/// What the block shows for `entries`, all of `exponent`. None when a read
 	/// failed.
-	async fn read_entries(
+	async fn read_entries_of_exponent(
 		&self,
 		exponent: i8,
 		entries: &[EntryKeys],

@@ -36,7 +36,7 @@ impl Round<'_> {
 			.filter(|coin| exists_since(coin, &self.view).is_some_and(|at| at <= finalized.number))
 			.collect();
 		if !claimed.is_empty() {
-			let reads = self.reader(finalized.hash, keys).read(&claimed).await;
+			let reads = self.reader(finalized.hash, keys).read(&claimed, &self.view).await;
 			claimed.retain(|coin| shows_no_coin(reads.get(coin)));
 		}
 		claimed

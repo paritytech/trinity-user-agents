@@ -375,37 +375,6 @@ fn the_time_a_claim_became_final_is_kept() {
 	assert_eq!(view(&db).mark(&coin), Some(Mark::Committed));
 }
 
-#[test]
-fn earlier_installations_count_toward_the_main_purse() {
-	let db = ledger();
-	let earlier = InstallationId([1; 32]);
-	let found = AssetRecord {
-		asset: Asset::Entry { purse: PurseId(3), installation: earlier, index: 5 },
-		exponent: exponent(2),
-	};
-	block_on(db.write(move |tx| {
-		add_installations(tx, &[earlier])?;
-		record_found_assets(
-			tx,
-			block(1),
-			&[(found, ReadOutcome::Entry(EntryRead::Onboarding))],
-			0,
-			PAGE_SIZE,
-		)
-	}))
-	.unwrap();
-	let current =
-		block_on(db.write(|tx| allocate(tx, PurseId(3), AssetKind::Coin, &[exponent(0)]))).unwrap()
-			[0];
-	let snapshot = view(&db);
-	let assets = |purse| snapshot.assets(purse).map(|record| record.asset).collect::<Vec<_>>();
-	assert_eq!(assets(PurseId::MAIN), [found.asset]);
-	assert_eq!(assets(PurseId(3)), [current]);
-	let known: Vec<_> = snapshot.installations().iter().map(|(id, _)| *id).collect();
-	assert_eq!(known, [earlier]);
-	assert_eq!(snapshot.current_installation(), Some(INSTALLATION));
-}
-
 /// A claim reserves its outputs before a block shows what the peer's coins are
 /// worth. Only the output that turned out different may change.
 #[test]
@@ -419,25 +388,6 @@ fn the_output_of_an_import_takes_the_denomination_the_chain_shows() {
 	let exponent_of = |coin| stored.asset(&coin).map(|record| record.exponent);
 	assert_eq!(exponent_of(corrected), Some(exponent(5)));
 	assert_eq!(exponent_of(other), Some(exponent(2)));
-}
-
-/// A scan goes on after a restart where it stopped. The list of installations is
-/// read again on each start, so learning one twice must not lose its progress.
-#[test]
-fn each_installation_keeps_the_progress_of_its_own_scan() {
-	let db = ledger();
-	let (scanned, new) = (InstallationId([1; 32]), InstallationId([2; 32]));
-	let progress = ScanProgress { first_scan_done: true, resume: vec![7, 8] };
-	let recorded = progress.clone();
-	block_on(db.write(move |tx| {
-		add_installations(tx, &[scanned, new])?;
-		record_scan(tx, scanned, &recorded)?;
-		add_installations(tx, &[scanned, new])
-	}))
-	.unwrap();
-
-	let expected = [(scanned, progress), (new, ScanProgress::default())];
-	assert_eq!(view(&db).installations(), expected);
 }
 
 #[test]
@@ -494,3 +444,4 @@ fn the_allowance_is_the_last_value_read() {
 }
 
 mod first_start;
+mod installations;

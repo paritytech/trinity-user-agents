@@ -7,8 +7,8 @@ use crate::{
 		RecycleAge,
 		ledger::{
 			AssetKind, AssetRecord, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead,
-			ReadOutcome, allocate, mark_disclosed, record_final_claims, record_found_assets,
-			record_observations, snapshot,
+			ReadOutcome, allocate, create_purse, mark_disclosed, record_final_claims,
+			record_found_assets, record_observations, snapshot,
 		},
 		registration::{Admission, RecordAssets},
 		testing::{
@@ -225,14 +225,15 @@ fn recycling_admits_the_oldest_coins_while_the_share_allows() {
 	assert_eq!(wallet.state(&young).selectability, Selectability::Now);
 }
 
-/// Value of a product purse from before a reinstall counts in the main purse. If
-/// the coin were judged by its old purse, the balance would show it as
-/// spendable while the sweep takes it.
+/// Value found under the identifier of a new purse counts in the main purse. If the
+/// coin were judged by the new purse, the balance would show it as spendable
+/// while the sweep takes it.
 #[test]
 fn a_recovered_coin_is_judged_by_the_purse_that_holds_it() {
 	let wallet = Wallet::new(balanced());
-	let recovered =
-		Asset::Coin { purse: PurseId(4), installation: InstallationId([1; 32]), index: 0 };
+	let new_purse = block_on(wallet.db.write(|tx| create_purse(tx, "new".into(), Vec::new(), 0)));
+	let purse = new_purse.unwrap();
+	let recovered = Asset::Coin { purse, installation: InstallationId([1; 32]), index: 0 };
 	let record = AssetRecord { asset: recovered, exponent: Exponent::new(3).unwrap() };
 	let block = BlockRef { number: 1, hash: [1; 32] };
 	block_on(wallet.db.write(move |tx| {

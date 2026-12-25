@@ -144,6 +144,11 @@ pub struct FakeChain {
 	/// Whether every read of the state fails. The heads and their time can still be
 	/// read.
 	pub failing: AtomicBool,
+	/// The account whose coin cannot be read. A read of several coins fails when it is
+	/// among them.
+	pub failing_account: Mutex<Option<[u8; 32]>>,
+	/// Whether no key can be looked up in the rings.
+	pub failing_inclusions: AtomicBool,
 }
 
 /// What a block of a [`FakeChain`] shows.
@@ -187,12 +192,17 @@ impl FakeChain {
 	}
 
 	fn check(&self) -> Result<(), StorageWatchError> {
-		if self.failing.load(Ordering::SeqCst) {
-			let failure = RuntimeFailure::host_failure("fake_chain", "the test fails every read");
-			return Err(StorageWatchError::Chain(failure));
-		}
-		Ok(())
+		fail_if(self.failing.load(Ordering::SeqCst))
 	}
+}
+
+/// An error when the test wants the read to fail.
+fn fail_if(is_failing: bool) -> Result<(), StorageWatchError> {
+	if is_failing {
+		let failure = RuntimeFailure::host_failure("fake_chain", "the test fails this read");
+		return Err(StorageWatchError::Chain(failure));
+	}
+	Ok(())
 }
 
 impl FakeState {
@@ -260,6 +270,8 @@ impl CoinageChain for FakeChain {
 		at: H256,
 		accounts: &[[u8; 32]],
 	) -> Result<Vec<Option<ChainCoin>>, StorageWatchError> {
+		let failing = *self.failing_account.lock();
+		fail_if(failing.is_some_and(|account| accounts.contains(&account)))?;
 		let shown = {
 			let coins = self.state_at(at)?.coins.lock();
 			accounts.iter().map(|account| coins.get(account).copied()).collect()
@@ -339,6 +351,7 @@ impl MembersReader for FakeChain {
 		collection: RingCollectionId,
 		keys: &[RingVrfPublicKey],
 	) -> Result<Vec<Option<MemberInclusion>>, StorageWatchError> {
+		fail_if(self.failing_inclusions.load(Ordering::SeqCst))?;
 		let state = self.state_at(at)?;
 		Ok(keys.iter().map(|key| state.inclusion(collection, *key)).collect())
 	}

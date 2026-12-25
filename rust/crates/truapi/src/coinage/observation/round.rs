@@ -71,7 +71,7 @@ impl<'a> Round<'a> {
 		assets: &[Asset],
 		keys: &AssetKeys,
 	) -> HashMap<Asset, ReadOutcome> {
-		self.reader(self.heads.best.hash, keys).read(assets).await
+		self.reader(self.heads.best.hash, keys).read(assets, &self.view).await
 	}
 
 	/// Reads assets at the block `at`.
@@ -82,7 +82,6 @@ impl<'a> Round<'a> {
 			people_genesis: self.deps.people_genesis,
 			at,
 			keys,
-			view: &self.view,
 			params: self.params,
 			unloaded_counts: UnloadedCounts::Read,
 		}
@@ -107,10 +106,9 @@ impl<'a> Round<'a> {
 	/// `reads` as made at the best block of the round.
 	fn block_reads(&self, reads: Vec<(Subject, ReadOutcome)>) -> BlockReads {
 		let Heads { finalized, best } = self.heads;
-		let number = |block: u64| u32::try_from(block).unwrap_or(u32::MAX);
 		BlockReads {
-			at: BlockRef { number: number(best.number), hash: best.hash.0 },
-			finalized: number(finalized.number),
+			at: best.into(),
+			finalized: BlockRef::from(finalized).number,
 			run: self.deps.stack_run.clone(),
 			reads,
 		}

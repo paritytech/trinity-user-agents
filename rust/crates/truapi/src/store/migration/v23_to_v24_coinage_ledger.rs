@@ -21,7 +21,8 @@ pub fn create_coinage_ledger() -> M<'static> {
 		) STRICT;
 		CREATE TABLE coinage_purse (
 			id INTEGER PRIMARY KEY,
-			record BLOB NOT NULL
+			record BLOB NOT NULL,
+			created_here INTEGER NOT NULL DEFAULT 0
 		) STRICT;
 		CREATE TABLE coinage_asset (
 			asset BLOB PRIMARY KEY,

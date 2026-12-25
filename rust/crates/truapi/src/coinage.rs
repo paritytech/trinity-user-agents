@@ -22,6 +22,7 @@ pub mod params;
 pub mod planning;
 pub mod plugins;
 pub mod policy;
+pub mod reconstruction;
 pub mod record_params;
 pub mod registration;
 pub mod selection;

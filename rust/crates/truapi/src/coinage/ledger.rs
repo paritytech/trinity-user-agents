@@ -26,7 +26,9 @@ pub use disclosure_marks::{
 	uncommitted_assets,
 };
 pub use first_start::{UndecodableBackup, has_started, initialize_on_first_start};
-pub use installations::{ScanProgress, add_installations, record_scan};
+pub use installations::{
+	ScanProgress, add_installations, mark_first_scan_done, read_scan_position, save_scan_position,
+};
 pub use observations::{
 	BlockReads, BlockRef, CoinOnChain, CoinRead, EntryOnChain, EntryRead, FirstSeen, Observation,
 	Observed, ReadOutcome, RingRevision, Subject, TokenId, UnloadAllowance, highest_finalized,

@@ -10,6 +10,8 @@
 //! never by parsing a path string: `sp-core`'s parser would read the
 //! installation's hex as text and derive different keys.
 
+use core::ops::Range;
+
 use parity_scale_codec::{Decode, Encode, Error as CodecError, Input};
 use schnorrkel::{
 	ExpansionMode, Keypair, SecretKey,
@@ -30,7 +32,20 @@ use crate::{
 
 /// One isolated balance. The main purse is [`PurseId::MAIN`]; other purses
 /// count up from zero, so none can equal it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	PartialOrd,
+	Ord,
+	Hash,
+	Encode,
+	Decode,
+	derive_more::Display,
+	derive_more::From,
+)]
 pub struct PurseId(pub u32);
 
 /// [`PurseId`] under the name it has over UniFFI, where the NFT purses' own
@@ -176,16 +191,46 @@ pub fn coin_key(
 	installation: InstallationId,
 	item: u32,
 ) -> Result<(CoinSecret, [u8; 32]), InvalidEntropy> {
+	let parent = coins_parent(entropy, purse, installation)?;
+	let (coin, _) = parent.derived_key_simple(item_code(item), []);
+	Ok((CoinSecret::from(coin.secret.to_bytes()), coin.public.to_bytes()))
+}
+
+/// The accounts of the coins at `items` of `purse` under `installation`, in order. The key above
+/// the items is derived once, which makes a long range much cheaper than one
+/// [`coin_key`] for each item.
+pub fn coin_accounts(
+	entropy: &[u8],
+	purse: PurseId,
+	installation: InstallationId,
+	items: Range<u32>,
+) -> Result<Vec<[u8; 32]>, InvalidEntropy> {
+	let parent = coins_parent(entropy, purse, installation)?.public;
+	let account = |item| {
+		let (coin, _) = parent.derived_key_simple(item_code(item), []);
+		coin.to_bytes()
+	};
+	Ok(items.map(account).collect())
+}
+
+/// The key above the coins of `purse` under `installation`.
+fn coins_parent(
+	entropy: &[u8],
+	purse: PurseId,
+	installation: InstallationId,
+) -> Result<Keypair, InvalidEntropy> {
 	let junctions = [
 		Junction::Name(COINS),
 		Junction::Number(u64::from(purse.0)),
 		Junction::Installation(installation),
 	];
 	let root = RootEntropy::new(entropy).derive_root_keypair().map_err(|_| InvalidEntropy)?;
-	let parent = derive_hard_path(root, &junctions);
-	let code = ChainCode(Junction::Number(u64::from(item)).chain_code());
-	let (coin, _) = parent.derived_key_simple(code, []);
-	Ok((CoinSecret::from(coin.secret.to_bytes()), coin.public.to_bytes()))
+	Ok(derive_hard_path(root, &junctions))
+}
+
+/// The chain code of the soft junction of a coin's item.
+fn item_code(item: u32) -> ChainCode {
+	ChainCode(Junction::Number(u64::from(item)).chain_code())
 }
 
 /// The seed of the entry at `item` of `purse` under `installation`: the

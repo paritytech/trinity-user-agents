@@ -1,6 +1,6 @@
 //! The purses and their life cycle (invariant 7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
@@ -57,6 +57,18 @@ impl PurseRecord {
 			state: PurseState::Open,
 		}
 	}
+
+	/// The purse `id` as a reconstruction creates it when it finds value there and
+	/// no backup names the purse. The empty tag says that it belongs to no product.
+	fn recovered(id: PurseId, now: u64) -> Self {
+		Self {
+			id,
+			name: format!("Recovered purse {id}"),
+			created: now,
+			tag: Vec::new(),
+			state: PurseState::Open,
+		}
+	}
 }
 
 /// Why a purse deletion was refused.
@@ -97,7 +109,46 @@ pub fn create_purse(
 	let id = next_purse_id(tx)?;
 	let purse = PurseRecord { id, name, created: now, tag, state: PurseState::Open };
 	write_purse(tx, &purse)?;
+	mark_created_here(tx, id)?;
 	Ok(id)
+}
+
+/// Marks `purse` as one that this installation gave its identifier to.
+fn mark_created_here(tx: &Transaction<'_>, purse: PurseId) -> Result<(), DbError> {
+	tx.execute(
+		r#"
+			UPDATE coinage_purse
+			SET created_here = 1
+			WHERE id = :id
+		"#,
+		named_params! { ":id": purse.0 },
+	)?;
+	Ok(())
+}
+
+/// The purses that [`create_purse`] made on this store. A purse of a restored
+/// backup, a recovered one and the main purse are not among them.
+pub fn purses_created_here(conn: &Connection) -> Result<BTreeSet<PurseId>, DbError> {
+	let query = r#"
+		SELECT id
+		FROM coinage_purse
+		WHERE created_here = 1
+	"#;
+	let created = rows(conn, query, |row| Ok(PurseId(row.get(0)?)))?;
+	Ok(created.into_iter().collect())
+}
+
+/// Creates `purse` for the value that a reconstruction found there, unless the
+/// store has a purse with that identifier.
+pub fn ensure_recovered_purse(
+	tx: &Transaction<'_>,
+	purse: PurseId,
+	now: u64,
+) -> Result<(), DbError> {
+	if read_purse(tx, purse)?.is_none() {
+		write_purse(tx, &PurseRecord::recovered(purse, now))?;
+	}
+	Ok(())
 }
 
 /// One past the largest product purse identifier among the stored purses and

@@ -169,11 +169,10 @@ impl Round {
 			people_genesis: self.deps.people_genesis,
 			at: self.heads.best.hash,
 			keys: &self.keys,
-			view: &self.view,
 			params: self.params(),
 			unloaded_counts: UnloadedCounts::Skip,
 		};
-		reader.read(inputs).await
+		reader.read(inputs, &self.view).await
 	}
 
 	/// What happens to `unload`, which no free token is left for. Tokens come back

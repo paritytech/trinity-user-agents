@@ -11,6 +11,7 @@ use super::{
 	settings::{read_setting, write_setting},
 };
 use crate::{
+	chain::HashAndNumber,
 	coinage::{
 		Exponent,
 		queries::{decode, decode_optional, rows},
@@ -52,6 +53,13 @@ pub struct BlockRef {
 	pub number: u32,
 	/// The block's hash.
 	pub hash: [u8; 32],
+}
+
+impl From<HashAndNumber> for BlockRef {
+	/// A number above the 32 bits of the runtime's block numbers becomes the highest.
+	fn from(block: HashAndNumber) -> Self {
+		Self { number: u32::try_from(block.number).unwrap_or(u32::MAX), hash: block.hash.0 }
+	}
 }
 
 /// What F1 read, all at one block.

@@ -1,25 +1,30 @@
-//! The installations a reconstruction learned, and how far it scanned them.
+//! The earlier installations of the seed, and how far each was scanned.
+
+use std::collections::BTreeMap;
 
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, Transaction, named_params};
+use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
 
 use crate::{
-	coinage::queries::{decode, rows},
-	installation::InstallationId,
+	coinage::{
+		PurseId,
+		queries::{decode, rows},
+	},
+	gap_scan::ScanPosition,
+	installation::{InstallationId, stored_installation_id},
 	store::DbError,
 };
 
-/// How far a reconstruction has scanned one installation. `resume` is F4's
-/// and opaque here.
+/// How far one earlier installation has been scanned (F4).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub struct ScanProgress {
 	/// Whether its first scan has completed.
 	pub first_scan_done: bool,
-	/// Where the next scan resumes.
-	pub resume: Vec<u8>,
+	/// Where the next scan of each purse goes on.
+	pub positions: BTreeMap<PurseId, ScanPosition>,
 }
 
-/// Every installation a reconstruction learned, in that order, with its scan
+/// Every earlier installation, in the order they were learned, with its scan
 /// progress.
 pub fn learned_installations(
 	conn: &Connection,
@@ -32,10 +37,14 @@ pub fn learned_installations(
 	rows(conn, query, |row| Ok((decode(row, 0)?, decode(row, 1)?)))
 }
 
-/// Records earlier installations a reconstruction learned. A known
-/// installation is never removed (invariant 4).
-pub fn add_installations(tx: &Transaction<'_>, ids: &[InstallationId]) -> Result<(), DbError> {
-	for id in ids {
+/// Records the installations that the registry lists. A known installation is never
+/// removed and keeps its progress (invariant 4).
+///
+/// The current installation is left out. The ledger knows its assets, and a scan
+/// of it would keep the recovery open.
+pub fn add_installations(tx: &Transaction<'_>, listed: &[InstallationId]) -> Result<(), DbError> {
+	let current = stored_installation_id(tx)?;
+	for id in listed.iter().filter(|id| Some(**id) != current) {
 		tx.execute(
 			r#"
 				INSERT OR IGNORE INTO coinage_installation (id, learned, progress)
@@ -51,8 +60,59 @@ pub fn add_installations(tx: &Transaction<'_>, ids: &[InstallationId]) -> Result
 	Ok(())
 }
 
-/// Stores F4's scan progress for an installation.
-pub fn record_scan(
+/// Where the next scan of `purse` under `installation` goes on. None when no scan
+/// read any of its keys.
+pub fn read_scan_position(
+	conn: &Connection,
+	installation: InstallationId,
+	purse: PurseId,
+) -> Result<Option<ScanPosition>, DbError> {
+	let progress = read_progress(conn, installation)?;
+	Ok(progress.and_then(|progress| progress.positions.get(&purse).copied()))
+}
+
+/// Stores where the next scan of `purse` under `installation` goes on. Does nothing
+/// for an installation that is not known.
+pub fn save_scan_position(
+	tx: &Transaction<'_>,
+	installation: InstallationId,
+	purse: PurseId,
+	position: ScanPosition,
+) -> Result<(), DbError> {
+	let Some(mut progress) = read_progress(tx, installation)? else { return Ok(()) };
+	progress.positions.insert(purse, position);
+	write_progress(tx, installation, &progress)
+}
+
+/// Records that the first scan of `installation` has completed. Does nothing for an
+/// installation that is not known.
+pub fn mark_first_scan_done(
+	tx: &Transaction<'_>,
+	installation: InstallationId,
+) -> Result<(), DbError> {
+	let Some(progress) = read_progress(tx, installation)? else { return Ok(()) };
+	write_progress(tx, installation, &ScanProgress { first_scan_done: true, ..progress })
+}
+
+fn read_progress(
+	conn: &Connection,
+	installation: InstallationId,
+) -> Result<Option<ScanProgress>, DbError> {
+	let progress = conn
+		.query_row(
+			r#"
+				SELECT progress
+				FROM coinage_installation
+				WHERE id = :id
+			"#,
+			named_params! { ":id": installation.encode() },
+			|row| decode(row, 0),
+		)
+		.optional()?;
+	Ok(progress)
+}
+
+fn write_progress(
 	tx: &Transaction<'_>,
 	installation: InstallationId,
 	progress: &ScanProgress,
