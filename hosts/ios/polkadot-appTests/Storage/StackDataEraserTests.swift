@@ -42,8 +42,8 @@
                 container.directories.map { container.url.appendingPathComponent($0).path }
             })
             let support = StackStorage.current.applicationSupportDirectory
-            let uploads = try #require(AttachmentStore.uploads()?.fileURL(for: "file"))
-            let downloads = try #require(AttachmentStore.dowloads()?.fileURL(for: "file"))
+            let uploads = AttachmentStore.uploads().fileURL(for: "file")
+            let downloads = AttachmentStore.dowloads().fileURL(for: "file")
 
             #expect(try erased.contains(TrUAPIHostRuntimeProvider.coreDatabaseDirectory()))
             #expect(erased.contains(StackStorage.current.coreDataDirectory.path))

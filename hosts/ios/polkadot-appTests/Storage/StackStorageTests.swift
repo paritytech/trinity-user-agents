@@ -46,9 +46,9 @@ struct StackStorageTests {
         #expect(UserStorageParams.storageURL.path == "\(group)/CoreData/UserDataModel_v3.sqlite")
         #expect(SubstrateStorageParams.storageURL.path == "\(group)/CoreData/SubstrateDataModel_v3.sqlite")
         #expect(try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: .bundled) == "\(support)/truapi")
-        #expect(uploads(.bundled)?.fileURL(for: "photo").path == "\(support)/ChatUploads/photo")
-        #expect(AttachmentStore.uploads()?.fileURL(for: "photo").path == "\(support)/ChatUploads/photo")
-        #expect(AttachmentStore.dowloads()?.fileURL(for: "photo").path == "\(support)/ChatDownloads/photo")
+        #expect(uploads(.bundled).fileURL(for: "photo").path == "\(support)/ChatUploads/photo")
+        #expect(AttachmentStore.uploads().fileURL(for: "photo").path == "\(support)/ChatUploads/photo")
+        #expect(AttachmentStore.dowloads().fileURL(for: "photo").path == "\(support)/ChatDownloads/photo")
     }
 
     @Test("another stack's files are under its own directory")
@@ -64,7 +64,7 @@ struct StackStorageTests {
         #expect(
             try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: Self.imported) == "\(support.path)/truapi"
         )
-        #expect(uploads(Self.imported)?.fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo")
+        #expect(uploads(Self.imported).fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo")
     }
 
     @Test("history timestamps of the bundled stack keep the bundle identifiers, and another stack has its own")
@@ -240,7 +240,7 @@ struct StackStorageTests {
 }
 
 private extension StackStorageTests {
-    func uploads(_ stack: StackStorage) -> AttachmentStoring? {
+    func uploads(_ stack: StackStorage) -> AttachmentStoring {
         AttachmentStore.attachmentsInDocument(directory: "ChatUploads", stack: stack)
     }
 

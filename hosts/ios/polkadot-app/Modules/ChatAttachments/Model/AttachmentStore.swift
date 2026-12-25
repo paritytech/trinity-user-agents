@@ -31,11 +31,11 @@ final class AttachmentStore: @unchecked Sendable {
 }
 
 extension AttachmentStore {
-    static func uploads(fileManager: FileManager = .default) -> AttachmentStoring? {
+    static func uploads(fileManager: FileManager = .default) -> AttachmentStoring {
         attachmentsInDocument(directory: "ChatUploads", fileManager: fileManager)
     }
 
-    static func dowloads(fileManager: FileManager = .default) -> AttachmentStoring? {
+    static func dowloads(fileManager: FileManager = .default) -> AttachmentStoring {
         attachmentsInDocument(directory: "ChatDownloads", fileManager: fileManager)
     }
 
@@ -43,7 +43,7 @@ extension AttachmentStore {
         directory: String,
         stack: StackStorage = .current,
         fileManager: FileManager = .default
-    ) -> AttachmentStoring? {
+    ) -> AttachmentStoring {
         AttachmentStore(
             fileManager: fileManager,
             baseDirectory: stack.applicationSupportDirectory.appendingPathComponent(directory, isDirectory: true)
