@@ -114,7 +114,7 @@ private extension HostChain {
 private extension ChainFacts {
     var remoteNativeToken: RemoteAssetModel? {
         nativeToken.map {
-            RemoteAssetModel(assetId: AssetModel.utilityAssetId, token: $0, priceId: nil, type: nil, typeExtras: nil)
+            RemoteAssetModel(assetId: AssetModel.utilityAssetId, token: $0, type: nil, typeExtras: nil)
         }
     }
 
@@ -123,7 +123,6 @@ private extension ChainFacts {
             RemoteAssetModel(
                 assetId: RemoteAssetModel.Id(asset.assetId),
                 token: asset.token,
-                priceId: Self.paymentAssetPriceId,
                 type: AssetType.statemine.rawValue,
                 typeExtras: .dictionaryValue([
                     "assetId": .stringValue(asset.key),
@@ -132,9 +131,6 @@ private extension ChainFacts {
             )
         }
     }
-
-    /// The payment asset is a US dollar token without a price of its own on CoinGecko, so the app shows Tether's.
-    static let paymentAssetPriceId = "tether"
 }
 
 private extension ChainModel {
@@ -162,14 +158,14 @@ private extension RemoteAssetModel {
         )
     }
 
-    init(assetId: Id, token: Token, priceId: String?, type: String?, typeExtras: JSON?) {
+    init(assetId: Id, token: Token, type: String?, typeExtras: JSON?) {
         self.init(
             assetId: assetId,
             icon: nil,
             name: nil,
             symbol: token.symbol,
             precision: UInt16(token.decimals),
-            priceId: priceId,
+            priceId: nil,
             staking: nil,
             type: type,
             typeExtras: typeExtras,
