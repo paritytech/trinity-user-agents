@@ -110,9 +110,9 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
-	/// The read of the payment asset's facts, once the stack callbacks are
-	/// installed.
-	payment_asset_read: OnceLock<BackgroundTask>,
+	/// The read of the payment asset's facts and the chains' native tokens,
+	/// once the stack callbacks are installed.
+	chain_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -236,7 +236,7 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
-			payment_asset_read: OnceLock::new(),
+			chain_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory,
 			_host_sink: host_sink,
 		});
@@ -696,13 +696,13 @@ impl NativeTrUApiHostRuntime {
 	/// stack status observer, and start refreshing the descriptor in the
 	/// background. Reports the current status to `callbacks` first.
 	///
-	/// Also starts reading the payment asset of the
-	/// [`HostRuntimeConfig::launch_services`] from its chains, which tells
-	/// `callbacks` through [`NativeStackCallbacks::chain_facts_changed`]
-	/// when the facts [`StackServices::chain_facts`] gives change.
+	/// Also starts reading the payment asset and the chains' native tokens
+	/// of the [`HostRuntimeConfig::launch_services`], and calls
+	/// [`NativeStackCallbacks::chain_facts_changed`] when either changes the
+	/// result of [`StackServices::chain_facts`].
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from, and reads no payment asset.
+	/// them stays on the copy it started from, and reads neither.
 	///
 	/// The refresh holds `callbacks` until this runtime drops.
 	/// Hold the runtime weakly from them: a strong reference keeps it, and
@@ -717,11 +717,11 @@ impl NativeTrUApiHostRuntime {
 		}
 		let read = self.stack_refresh.host_launched_with().and_then(|services| {
 			self.runtime
-				.read_payment_asset(&services, move || tell_chain_facts_changed(callbacks.as_ref()))
+				.read_from_chains(&services, move || tell_chain_facts_changed(callbacks.as_ref()))
 		});
 		if let Some(read) = read {
 			assert!(
-				self.payment_asset_read.set(read).is_ok(),
+				self.chain_read.set(read).is_ok(),
 				"only the call that starts the refresh starts the read"
 			);
 		}

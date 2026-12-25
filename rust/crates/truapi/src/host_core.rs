@@ -1165,28 +1165,46 @@ impl HostRuntime<SigningHost> {
 		self.start_nft_purses(db, engine).await;
 	}
 
-	/// Starts reading the facts of the payment asset of `services`, the
-	/// services the host launched with, from the chain that issues it into the
-	/// core database. The read tries again until it has the facts or a failure
-	/// that is permanent, and calls `changed` from its task when that changes
-	/// the facts [`StackServices::chain_facts`] gives.
+	/// Starts reading into the core database what
+	/// [`StackServices::chain_facts`] gives of the chains of `services`, the
+	/// services the host launched with: the payment asset's facts and each
+	/// chain's native token. Calls `changed` from the read's task when what it
+	/// keeps changes those facts.
 	///
-	/// The read stops when the returned task drops. `None`, and nothing is
-	/// read, without a core database or when `services` names no payment
-	/// asset.
+	/// Both run at once, each asking again on its own schedule: the payment
+	/// asset until it has the facts or a failure that is permanent, and a
+	/// chain's token until the chain answers. The read stops when the
+	/// returned task drops. Without a core database nothing is read and this
+	/// answers `None`. When `services` names no payment asset, only the tokens
+	/// are read.
 	///
 	/// [`StackServices::chain_facts`]: crate::platform::StackServices::chain_facts
 	#[cfg(not(target_arch = "wasm32"))]
 	#[must_use = "dropping the task stops the read"]
-	pub fn read_payment_asset(
+	pub fn read_from_chains(
 		&self,
 		services: &crate::platform::StackServices,
-		changed: impl FnOnce() + Send + 'static,
+		changed: impl Fn() + Send + Sync + 'static,
 	) -> Option<crate::BackgroundTask> {
-		let asset = crate::stack::IssuedPaymentAsset::of(services)?;
 		let db = self.services.core_db().ok()?;
-		let reads = crate::stack::PaymentAssetReads { chain: self.services.chain.clone(), db };
-		Some(self.services.spawner.create_task(reads.run(asset, changed)))
+		let chain = &self.services.chain;
+		let payment_asset = crate::stack::IssuedPaymentAsset::of(services).map(|asset| {
+			(crate::stack::PaymentAssetReads { chain: chain.clone(), db: db.clone() }, asset)
+		});
+		let tokens = crate::stack::NativeTokenReads {
+			chain: chain.clone(),
+			timer: crate::time::RealTimer,
+			db,
+		};
+		let chains = services.chains.clone();
+		Some(self.services.spawner.create_task(async move {
+			let payment_asset = async {
+				if let Some((reads, asset)) = payment_asset {
+					reads.run(asset, &changed).await;
+				}
+			};
+			futures::join!(payment_asset, tokens.run(chains, &changed));
+		}))
 	}
 
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait

@@ -2934,13 +2934,13 @@ fn serve_chains(
 	})
 }
 
-/// The app lists the payment asset as its chains describe it only after the
-/// core has read it. Installing the stack callbacks starts that read for the
-/// services the app launched with. Once the core keeps what it read, it tells
-/// the app to take the chain facts again, and they describe the asset as the
-/// chains do.
+/// The app lists the payment asset and each chain's native token as the
+/// chains describe them only after the core has read them. Installing the
+/// stack callbacks starts those reads for the services the app launched with.
+/// Once the core keeps what it read, it tells the app to take the chain facts
+/// again, and they describe the asset and the token as the chains do.
 #[test]
-fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
+fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
 	let mut bundled =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
@@ -2995,6 +2995,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		}
 		.encode(),
 	);
+	asset_hub.spec_properties = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },
@@ -3009,9 +3010,11 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 		runtime.set_stack_callbacks(Arc::new(ChainFactsWatcher { changes: told })),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
 	);
-	changes
-		.recv_timeout(std::time::Duration::from_secs(10))
-		.expect("the host is told to take the chain facts again");
+	for read in ["the payment asset", "Asset Hub's native token"] {
+		changes.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| {
+			panic!("the host is told to take the chain facts again after {read}")
+		});
+	}
 	let facts = services
 		.chain_facts(config.database_directory.clone())
 		.expect("the runtime's database reads");
@@ -3020,14 +3023,17 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	chains.join().expect("the scripted chains answer without panicking");
 
 	assert_eq!(
-		facts[&asset.chain_id].payment_asset,
-		Some(crate::stack::HeldAsset {
-			asset_id: asset.asset_id,
-			token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
-				.expect("pUSD is within a token's limits"),
-			pallet: "Assets".to_owned(),
-			key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
-		})
+		(&facts[&asset.issuer_chain_id].native_token, &facts[&asset.chain_id].payment_asset),
+		(
+			&crate::stack::Token::try_new("DOT".to_owned(), 10),
+			&Some(crate::stack::HeldAsset {
+				asset_id: asset.asset_id,
+				token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
+					.expect("pUSD is within a token's limits"),
+				pallet: "Assets".to_owned(),
+				key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
+			})
+		)
 	);
 }
 

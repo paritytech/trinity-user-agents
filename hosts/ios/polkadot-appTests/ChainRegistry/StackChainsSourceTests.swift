@@ -55,7 +55,7 @@ struct StackChainsSourceTests {
         let chainList = try Self.chainList([people])
         let source = Self.source(
             stackChains: [Self.stackPeople],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, paymentAsset: Self.heldPusd)]
         )
 
         let chains = try source.chains(chainList: chainList, installed: [])
@@ -71,7 +71,7 @@ struct StackChainsSourceTests {
         let chainList = try Self.chainList([Self.people(assets: [native])])
         let source = Self.source(
             stackChains: [Self.stackPeople],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(nativeToken: nil, paymentAsset: Self.heldPusd)]
         )
 
         let chains = try source.chains(chainList: chainList, installed: [])
@@ -92,20 +92,26 @@ struct StackChainsSourceTests {
     }
 
     /// Coinage and the chats need the People chain's main asset. A Remote Config entry that is missing or cannot be
-    /// read must not take it from an installed app, which still follows the stack to the chain's new nodes. The payment
-    /// asset is still as the core describes it, since payments go to the asset the installed chain names.
+    /// read must not take it from an installed app, which still follows the stack to the chain's new nodes. What the
+    /// core says of the chain still applies, since payments go to the asset the installed chain names.
     @Test
     func anInstalledChainWithoutAnEntryKeepsWhatAnEarlierOneGave() throws {
         let installed = try Self.installedPeople(
             nodes: [],
             strategy: nil,
             genesisHash: nil,
+            nativePrecision: 10,
             paymentAsset: Self.pusd(symbol: "OLD", precision: 18, typeExtras: nil)
         )
         let chainList = try Self.chainList([])
         let source = Self.source(
             stackChains: [Self.stackPeople],
-            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+            chainFacts: [
+                Self.stackPeople.chainId: ChainFacts(
+                    nativeToken: Token(symbol: "PAS", decimals: 12),
+                    paymentAsset: Self.heldPusd
+                )
+            ]
         )
 
         let chain = try #require(source.chains(chainList: chainList, installed: [installed]).first)
@@ -120,9 +126,30 @@ struct StackChainsSourceTests {
             nodes: Self.stackPeople.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             strategy: "uniform",
             genesisHash: Self.stackPeople.genesisHash.toHex(),
+            nativePrecision: 12,
             paymentAsset: Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
         )
         #expect(updated == expected)
+    }
+
+    /// A build whose entry describes another network's token shows the token of the chain it runs on, so balances are
+    /// not off by a power of ten. A chain whose entry lists no native asset shows none, and reading its token must not
+    /// add one.
+    @Test
+    func theNativeAssetTakesTheTokenItsChainNames() throws {
+        let bulletin = Self.chain(role: "Bulletin", chainId: AppConfig.Chains.bulletInChain)
+        let listed = Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
+        let chainList = try Self.chainList([Self.people(assets: [ChainMock.makeRemoteAsset(), listed])])
+        let facts = ChainFacts(nativeToken: Token(symbol: "PAS", decimals: 12), paymentAsset: nil)
+        let source = Self.source(
+            stackChains: [Self.stackPeople, bulletin],
+            chainFacts: [Self.stackPeople.chainId: facts, bulletin.chainId: facts]
+        )
+
+        let chains = try source.chains(chainList: chainList, installed: [])
+
+        let native = ChainMock.makeRemoteAsset(symbol: "PAS", precision: 12)
+        #expect(chains.map(\.model.assets) == [[native, listed], []])
     }
 
     /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's
@@ -250,6 +277,7 @@ private extension StackChainsSourceTests {
         nodes: [RemoteChainNodeModel],
         strategy: String?,
         genesisHash: String?,
+        nativePrecision: UInt16,
         paymentAsset: RemoteAssetModel
     ) throws -> ChainModel {
         let icon = try #require(URL(string: "https://icons.example/people.svg"))
@@ -258,7 +286,7 @@ private extension StackChainsSourceTests {
             icon: icon,
             name: "Paseo",
             symbol: "PAS",
-            precision: 10,
+            precision: nativePrecision,
             priceId: "polkadot",
             staking: ["nomination-pools"],
             type: "native",

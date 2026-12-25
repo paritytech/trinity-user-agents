@@ -150,7 +150,7 @@ with `BundledStack.launchServices(databaseDirectory:)`, and pass them to each
 runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 [config.rs](../../rust/crates/truapi/src/native/config.rs).
 `StackServices.chainFacts(databaseDirectory:)` gives what the core read from the
-stack's chains, such as the payment asset's symbol and decimals, as
+stack's chains, such as each chain's native token and the payment asset, as
 [chain_facts.rs](../../rust/crates/truapi/src/stack/chain_facts.rs) describes.
 Pass the directory the runtime keeps its database in. When the facts change, the
 bridge's `chainFactsChanged()` asks the app to take them again.

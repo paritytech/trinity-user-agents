@@ -40,11 +40,16 @@ pub struct AppIds {
 }
 
 impl AppIds {
+	/// The `assetId` the apps keep a chain's native token under, which
+	/// `paymentAssetIds` may not give the payment asset.
+	pub const NATIVE_ASSET_ID: u32 = 0;
+
 	/// The chain ids `chains` and the payment asset ids `payment_asset`
 	/// give, by role.
 	///
 	/// Fails with [`BuildConfigError::SharedChainId`] when two roles in
-	/// `chains` share an id.
+	/// `chains` share an id, and with [`BuildConfigError::NativeAssetId`]
+	/// when `payment_asset` gives a chain [`Self::NATIVE_ASSET_ID`].
 	pub fn try_new(
 		chains: BTreeMap<String, String>,
 		payment_asset: BTreeMap<String, u32>,
@@ -58,6 +63,10 @@ impl AppIds {
 				});
 			}
 		}
+		let native = payment_asset.iter().find(|(_, id)| **id == Self::NATIVE_ASSET_ID);
+		if let Some((role, _)) = native {
+			return Err(BuildConfigError::NativeAssetId { role: role.clone() });
+		}
 		Ok(Self { chains, payment_asset })
 	}
 
@@ -69,7 +78,8 @@ impl AppIds {
 	}
 
 	/// The `assetId` the apps keep the payment asset under on a chain, from
-	/// the config's `paymentAssetIds`.
+	/// the config's `paymentAssetIds`. None of them is
+	/// [`Self::NATIVE_ASSET_ID`].
 	/// [`PaymentAsset::of_stack`](super::PaymentAsset::of_stack) needs the one
 	/// for the chain that runs Coinage and reads no other.
 	pub fn payment_asset(&self) -> &BTreeMap<String, u32> {
@@ -112,6 +122,13 @@ pub enum BuildConfigError {
 		id: String,
 		/// Two of the roles the config gives it.
 		roles: [String; 2],
+	},
+	/// `paymentAssetIds` gives a chain's payment asset the `assetId` its
+	/// native token is kept under, [`AppIds::NATIVE_ASSET_ID`].
+	#[display("paymentAssetIds gives {role} assetId 0, which its native token is kept under")]
+	NativeAssetId {
+		/// The role of the chain the config gives that id.
+		role: String,
 	},
 	/// An extra genesis hash is not 32 bytes of 0x-prefixed hex.
 	#[display("extra genesis hash {value} is not 32 bytes of 0x-prefixed hex")]

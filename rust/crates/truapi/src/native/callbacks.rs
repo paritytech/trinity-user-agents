@@ -597,10 +597,11 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// The result of [`StackServices::chain_facts`] changed: call it again
 	/// and use the new facts.
 	///
-	/// This happens at most once per runtime: when the core has read the
-	/// payment asset from the chain that issues it and what it read differs
-	/// from what it had stored, or when it drops what it had stored because
-	/// that chain cannot give the asset, as when it does not hold it.
+	/// The core calls this when the payment asset or one chain's native
+	/// token, read from the stack's chains, differs from what it had stored.
+	/// Dropping a stored value a chain cannot give counts too, as when the
+	/// chain does not hold the asset. It comes at most once per runtime for
+	/// the payment asset, and once per chain for the native tokens.
 	///
 	/// If a sync that called `chain_facts` is still running, sync again once
 	/// it finishes, since it may have used the old facts. Arrives on a core

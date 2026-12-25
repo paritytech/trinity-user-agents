@@ -20,7 +20,7 @@ struct StackChain: Equatable {
 
 /// The chains of the stack the app launched on, so the wallet reaches each one on the nodes the core uses. The entry
 /// Remote Config has under a chain's id says how the chain looks, such as its name and assets. What the core says of the
-/// chain, such as the payment asset, replaces what the entry says of it.
+/// chain, its native token and the payment asset, replaces what the entry says of it.
 final class StackChainsSource: StackChainsSourceProtocol {
     private let launchServices: () -> StackServices?
     private let chainFacts: (StackServices) throws -> [String: ChainFacts]
@@ -114,7 +114,7 @@ private extension StackServices {
             chainId: chain.chainId,
             parentId: chain.chainId == relayId ? nil : relayId,
             name: entry?.name ?? chain.role,
-            assets: (entry?.assets ?? []).describing(facts?.paymentAsset),
+            assets: (entry?.assets ?? []).describing(facts),
             nodes: chain.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
             // Each app starts at a random node, so the apps on a stack spread over them.
             nodeSelectionStrategy: ChainModel.NodeSwitchStrategy.uniform.rawValue,
@@ -178,13 +178,39 @@ private extension RemoteAssetModel {
 }
 
 private extension [RemoteAssetModel] {
-    /// These assets, with `asset` as the core describes it. It is added when it is not among them.
-    func describing(_ asset: HeldAsset?) -> [RemoteAssetModel] {
-        guard let asset else {
-            return self
+    /// These assets as the core describes them in `facts`. The payment asset is added when it is not among them.
+    /// The native token is not, so a chain that lists none still shows none.
+    func describing(_ facts: ChainFacts?) -> [RemoteAssetModel] {
+        let named = map { asset in
+            guard asset.assetId == AssetModel.utilityAssetId, let token = facts?.nativeToken else {
+                return asset
+            }
+            return asset.named(by: token)
         }
-        let assetId = RemoteAssetModel.Id(asset.assetId)
-        return filter { $0.assetId != assetId } + [asset.remoteAsset(lookingLike: first { $0.assetId == assetId })]
+        guard let paymentAsset = facts?.paymentAsset else {
+            return named
+        }
+        let paymentAssetId = RemoteAssetModel.Id(paymentAsset.assetId)
+        let entry = first { $0.assetId == paymentAssetId }
+        return named.filter { $0.assetId != paymentAssetId } + [paymentAsset.remoteAsset(lookingLike: entry)]
+    }
+}
+
+private extension RemoteAssetModel {
+    /// This asset with the symbol and decimals of `token`.
+    func named(by token: Token) -> RemoteAssetModel {
+        RemoteAssetModel(
+            assetId: assetId,
+            icon: icon,
+            name: name,
+            symbol: token.symbol,
+            precision: UInt16(token.decimals),
+            priceId: priceId,
+            staking: staking,
+            type: type,
+            typeExtras: typeExtras,
+            buyProviders: buyProviders
+        )
     }
 }
 

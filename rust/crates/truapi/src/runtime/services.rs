@@ -820,10 +820,11 @@ impl RuntimeServices {
 	/// Keep a statement `product` submitted, so its own subscriptions show it
 	/// before the Statement Store does.
 	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.insert(product.clone(), statement, current_unix_secs());
+		self.statement_cache.lock().expect("statement cache mutex poisoned").insert(
+			product.clone(),
+			statement,
+			current_unix_secs(),
+		);
 	}
 
 	/// The unexpired statements `product` submitted that match a Statement
@@ -834,10 +835,12 @@ impl RuntimeServices {
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
-		self.statement_cache
-			.lock()
-			.expect("statement cache mutex poisoned")
-			.matching(product, kind, topics, current_unix_secs())
+		self.statement_cache.lock().expect("statement cache mutex poisoned").matching(
+			product,
+			kind,
+			topics,
+			current_unix_secs(),
+		)
 	}
 
 	/// Drop kept statements once a remote subscription reports them, whichever

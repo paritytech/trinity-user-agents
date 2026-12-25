@@ -376,9 +376,9 @@ once and when such a host is told to restart. The host passes them to each runti
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_facts` gives what the core last read from
-those chains, such as the payment asset's symbol and decimals, as
+those chains, each one's native token and the payment asset, as
 [`src/stack/chain_facts.rs`](src/stack/chain_facts.rs) describes. The core reads
-the asset once per runtime, after the host installs its stack callbacks, and calls
+them once per runtime, after the host installs its stack callbacks, and calls
 `NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
 `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
