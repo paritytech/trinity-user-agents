@@ -360,10 +360,10 @@ fn policy(preset: PrivacyPreset, thresholds: PrivacyThresholds) -> PrivacyPolicy
 | `recycle_at` | `CutoffDividedBy(1)`: at the age cutoff | `CutoffDividedBy(3)` | `Age(1)` |
 | `max_unavailable_share` | 0 | 20 | 100 |
 | `held_back_for_user` | `AfterConfirmation` | `AfterConfirmation` | `Never` |
-| `held_back_for_products` | `Always` | `AfterConfirmation` | `AfterConfirmation` |
+| `held_back_for_products` | `Always` | `AfterConfirmation` | `Never` |
 | `move_through_recycler` | false | true | true |
 
-The shipped wallet has one purse and no moves between purses, so it sets no value for `move_through_recycler`; the values above are this design's.
+The shipped wallet has one purse and no moves between purses, so it sets no value for `move_through_recycler`; the values above are this design's. One value differs from the shipped wallets: with *Most private*, they let a product spend held-back value after the user confirmed it. Here a product never can, so the balance it sees leaves that value out (layer 2, N2).
 
 **Two limits are outside the policy**, and a caller cannot widen them:
 

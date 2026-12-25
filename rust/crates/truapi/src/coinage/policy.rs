@@ -272,7 +272,7 @@ impl PrivacyPolicy {
 			recycle_at: RecycleAge::Age(1),
 			max_unavailable_share: 100,
 			held_back_for_user: HeldBackSpend::Never,
-			held_back_for_products: HeldBackSpend::AfterConfirmation,
+			held_back_for_products: HeldBackSpend::Never,
 			move_through_recycler: true,
 		})
 	}

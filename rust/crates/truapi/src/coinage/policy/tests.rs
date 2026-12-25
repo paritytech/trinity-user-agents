@@ -165,3 +165,12 @@ fn each_initiator_reads_its_own_setting() {
 	assert_eq!(policy.held_back_spend(Initiator::User), HeldBackSpend::AfterConfirmation);
 	assert_eq!(policy.held_back_spend(Initiator::Product), HeldBackSpend::Always);
 }
+
+/// Someone who chose the most privacy must not lose it to a product, so a product
+/// cannot even ask for value that is still gaining privacy.
+#[test]
+fn nobody_spends_held_back_value_on_most_private() {
+	let policy = bundled_policy(PrivacyPreset::MostPrivate);
+	assert_eq!(policy.held_back_spend(Initiator::User), HeldBackSpend::Never);
+	assert_eq!(policy.held_back_spend(Initiator::Product), HeldBackSpend::Never);
+}
