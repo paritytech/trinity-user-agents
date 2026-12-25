@@ -11,7 +11,7 @@ use crate::{
 		operation::OpKey,
 		registration::{Admission, RecordAssets},
 		testing::{
-			chain_params, observe_allowance, place_in_ring, reads_at_block_one, register_rows,
+			chain_params, entry_in_ring, observe_allowance, reads_at_block_one, register_rows,
 			register_with_status, set_status, started_store, unbuilt_engine,
 		},
 	},
@@ -44,11 +44,11 @@ fn coin(exponent: u8, age: u32, locked_until: Option<u64>) -> ReadOutcome {
 }
 
 fn entry(ring: u32) -> ReadOutcome {
-	ReadOutcome::Entry(EntryRead::Included(place_in_ring(ring)))
+	ReadOutcome::Entry(EntryRead::Included(entry_in_ring(ring)))
 }
 
 fn unloaded_entry(ring: u32) -> ReadOutcome {
-	ReadOutcome::Entry(EntryRead::Unloaded(place_in_ring(ring)))
+	ReadOutcome::Entry(EntryRead::Unloaded(entry_in_ring(ring)))
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn fungibility_is_the_share_of_a_ring_that_unloads_have_not_spent() {
 }
 
 fn entry_unloaded(ring: u32, unloaded: Option<u32>) -> ReadOutcome {
-	ReadOutcome::Entry(EntryRead::Included(EntryOnChain { unloaded, ..place_in_ring(ring) }))
+	ReadOutcome::Entry(EntryRead::Included(EntryOnChain { unloaded, ..entry_in_ring(ring) }))
 }
 
 /// A wallet card draws a row per counted coin and entry next to the balance,

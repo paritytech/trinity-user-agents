@@ -266,8 +266,8 @@ pub fn observe_allowance(tx: &rusqlite::Transaction<'_>, tokens: u32) -> Result<
 	ledger::record_observations(tx, &reads_at_block_one(vec![read]), 0, 255)
 }
 
-/// The place of an entry in `ring`, whose root includes its key.
-pub fn place_in_ring(ring: u32) -> EntryOnChain {
+/// An entry in `ring`, whose root includes its key.
+pub fn entry_in_ring(ring: u32) -> EntryOnChain {
 	EntryOnChain {
 		ring,
 		revision: 1,

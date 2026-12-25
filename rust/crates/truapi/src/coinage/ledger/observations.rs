@@ -257,8 +257,7 @@ impl Observation {
 		}
 	}
 
-	/// The place in a ring that the last value read shows for an entry,
-	/// unloaded or not.
+	/// The entry in a ring that the last value read shows, unloaded or not.
 	pub fn entry_in_ring(&self) -> Option<&EntryOnChain> {
 		match self.value.as_ref()? {
 			ReadOutcome::Entry(EntryRead::Included(entry) | EntryRead::Unloaded(entry)) => {

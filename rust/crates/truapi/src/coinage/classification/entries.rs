@@ -1,4 +1,4 @@
-//! The state of a recycler entry: its place in its ring, what this layer's
+//! The state of a recycler entry: how far it is in its ring, what this layer's
 //! transactions did with it, and whether it may be selected.
 
 use super::{
@@ -32,8 +32,8 @@ enum Readiness {
 	BelowEveryRule,
 }
 
-/// An entry's place in its ring, and how far it is from being ready there.
-struct RingPlace<'a> {
+/// An entry in its ring, and how far it is from being ready there.
+struct EntryInRing<'a> {
 	on_chain: &'a EntryOnChain,
 	readiness: Readiness,
 }
@@ -41,9 +41,9 @@ struct RingPlace<'a> {
 /// The state of `entry` at `now`.
 pub fn entry_state(entry: &Asset, view: &Snapshot, now: u64, params: &ChainParams) -> EntryState {
 	let observation = view.observation(&Subject::Asset(*entry));
-	let place = observation.and_then(|observation| find_ring_place(observation, view, now, params));
-	let ring = match &place {
-		Some(place) => ring_axis(place, now),
+	let in_ring = observation.and_then(|observation| find_in_ring(observation, view, now, params));
+	let ring = match &in_ring {
+		Some(entry) => ring_axis(entry, now),
 		None if presence(entry, view) == Presence::Gone => RingAxis::Expired,
 		None => RingAxis::Missing,
 	};
@@ -53,27 +53,27 @@ pub fn entry_state(entry: &Asset, view: &Snapshot, now: u64, params: &ChainParam
 	} else if is_never_observed(observation) {
 		Selectability::Arriving(Arriving::NeverObserved)
 	} else {
-		free_entry_selectability(place.as_ref(), now, params)
+		free_entry_selectability(in_ring.as_ref(), now, params)
 	};
 	EntryState { ring, local, selectability }
 }
 
-/// The place in a ring that `observation` shows for an entry; none when its key
-/// is in no ring.
-fn find_ring_place<'a>(
+/// The entry in its ring, as `observation` shows it; none when its key is in no
+/// ring.
+fn find_in_ring<'a>(
 	observation: &'a Observation,
 	view: &Snapshot,
 	now: u64,
 	params: &ChainParams,
-) -> Option<RingPlace<'a>> {
+) -> Option<EntryInRing<'a>> {
 	let on_chain = observation.entry_in_ring()?;
 	let readiness = readiness(on_chain, observation.included_at, view.policy(), now, params);
-	Some(RingPlace { on_chain, readiness })
+	Some(EntryInRing { on_chain, readiness })
 }
 
 /// The ring axis of an entry whose key is in a ring.
-fn ring_axis(place: &RingPlace<'_>, now: u64) -> RingAxis {
-	let RingPlace { on_chain, readiness } = place;
+fn ring_axis(entry: &EntryInRing<'_>, now: u64) -> RingAxis {
+	let EntryInRing { on_chain, readiness } = entry;
 	if on_chain.expires_at.is_some_and(|expiry| expiry <= now) {
 		return RingAxis::Expired;
 	}
@@ -102,18 +102,18 @@ fn is_free(local: &EntryLocal) -> bool {
 }
 
 /// The selectability of a free entry whose ring has not expired: the first
-/// condition that fails, the arriving ones before the held-back ones. `place` is
-/// none while its key is in no ring.
+/// condition that fails, the arriving ones before the held-back ones. `in_ring`
+/// is none while its key is in no ring.
 fn free_entry_selectability(
-	place: Option<&RingPlace<'_>>,
+	in_ring: Option<&EntryInRing<'_>>,
 	now: u64,
 	params: &ChainParams,
 ) -> Selectability {
-	let Some(place) = place else { return Selectability::Arriving(Arriving::Minting) };
-	if let Some(arriving) = arriving_in_ring(place.on_chain, now, params) {
+	let Some(entry) = in_ring else { return Selectability::Arriving(Arriving::Minting) };
+	if let Some(arriving) = arriving_in_ring(entry.on_chain, now, params) {
 		return Selectability::Arriving(arriving);
 	}
-	match place.readiness {
+	match entry.readiness {
 		Readiness::Ready => Selectability::Now,
 		Readiness::DwellPending => Selectability::HeldBack(HeldBack::Dwell),
 		Readiness::BelowEveryRule => Selectability::HeldBack(HeldBack::RingBelowThreshold),
@@ -121,15 +121,15 @@ fn free_entry_selectability(
 }
 
 /// Why an entry in a ring is unavailable whatever the policy says, if it is.
-fn arriving_in_ring(place: &EntryOnChain, now: u64, params: &ChainParams) -> Option<Arriving> {
+fn arriving_in_ring(entry: &EntryOnChain, now: u64, params: &ChainParams) -> Option<Arriving> {
 	let config = params.config();
 	let is_due_for_rescue =
 		|expiry: u64| expiry.saturating_sub(config.rescue_margin.as_secs()) <= now;
-	if place.locked_until.is_some_and(|until| until > now) {
+	if entry.locked_until.is_some_and(|until| until > now) {
 		Some(Arriving::Locked)
-	} else if !place.key_included(config.ring_page_size) {
+	} else if !entry.key_included(config.ring_page_size) {
 		Some(Arriving::NotIncluded)
-	} else if place.expires_at.is_some_and(is_due_for_rescue) {
+	} else if entry.expires_at.is_some_and(is_due_for_rescue) {
 		Some(Arriving::RescueMargin)
 	} else {
 		None
@@ -139,13 +139,13 @@ fn arriving_in_ring(place: &EntryOnChain, now: u64, params: &ChainParams) -> Opt
 /// Compares the shortest waiting time that a rule of `policy` gives with the
 /// time since the entry's key was first seen included in its ring's root.
 fn readiness(
-	place: &EntryOnChain,
+	entry: &EntryOnChain,
 	included_at: Option<u64>,
 	policy: &PrivacyPolicy,
 	now: u64,
 	params: &ChainParams,
 ) -> Readiness {
-	let EntryOnChain { included, unloaded, .. } = *place;
+	let EntryOnChain { included, unloaded, .. } = *entry;
 	let ring = RingOccupancy { size: params.ring_size(), included, unloaded };
 	let shortest_wait = policy
 		.values()
