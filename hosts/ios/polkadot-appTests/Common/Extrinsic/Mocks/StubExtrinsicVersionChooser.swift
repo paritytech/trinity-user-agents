@@ -1,8 +1,9 @@
 import Foundation
 import TrUAPIHost
+@testable import polkadot_app
 
 /// Stands in for the core's `HostTransaction.extrinsicVersion(metadata:)`.
-final class StubVersionForMetadata: @unchecked Sendable {
+final class StubExtrinsicVersionChooser: ExtrinsicVersionChoosing, @unchecked Sendable {
     struct Question: Equatable {
         let metadata: Data
         let transaction: HostTransaction
@@ -17,7 +18,7 @@ final class StubVersionForMetadata: @unchecked Sendable {
         self.answers = answers
     }
 
-    func answer(metadata: Data, transaction: HostTransaction) throws -> ExtrinsicVersion {
+    func extrinsicVersion(for transaction: HostTransaction, metadata: Data) throws -> ExtrinsicVersion {
         asked.append(Question(metadata: metadata, transaction: transaction))
         guard let answer = answers[metadata] else { throw UnknownMetadata() }
         return answer

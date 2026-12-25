@@ -112,9 +112,7 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
         let serialQueue = SerialOperationQueue()
 
         let replacementValidator = SlotReplacementValidator(
-            makeOperationFactory: {
-                try await facade.createOperationFactory(chain: chain, building: .statementStore)
-            },
+            factoryProvider: StatementStoreDryRunFactoryProvider(chain: chain, extrinsicFacade: facade),
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(
                 chainRegistry: chainRegistry,

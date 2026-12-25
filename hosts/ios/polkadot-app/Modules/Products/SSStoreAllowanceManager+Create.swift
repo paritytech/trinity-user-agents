@@ -147,9 +147,7 @@ private extension SSStoreAllowanceManager {
         logger: LoggerProtocol
     ) -> SlotReplacementValidator {
         SlotReplacementValidator(
-            makeOperationFactory: {
-                try await extrinsicFacade.createOperationFactory(chain: chain, building: .statementStore)
-            },
+            factoryProvider: StatementStoreDryRunFactoryProvider(chain: chain, extrinsicFacade: extrinsicFacade),
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(
                 chainRegistry: chainRegistry,

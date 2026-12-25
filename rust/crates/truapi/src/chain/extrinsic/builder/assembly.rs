@@ -75,8 +75,6 @@ fn encode_extrinsic(
 ) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
 	let ExtrinsicBuilder { genesis, call, extensions, period, version, .. } = builder;
 	let metadata = runtime.metadata.clone();
-	let mortality = Mortality::new(runtime.birth, period)?;
-	let chain = chain_values(genesis, &runtime, mortality, nonce);
 	let supplied: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
 	let version = choose_extrinsic_version(version, &supplied, &metadata)?;
 	check_format_supported(version, &metadata)?;
@@ -84,6 +82,8 @@ fn encode_extrinsic(
 	let call = EncodedCall::new(pending_call.as_ref(), &metadata)?;
 	let (extensions, v4_signature) = supplied_extensions(version, extensions, &metadata)?;
 	let v4_signer = v4_signature.as_deref().and_then(AnyExtension::signer);
+	let mortality = Mortality::new(runtime.birth, period)?;
+	let chain = chain_values(genesis, &runtime, mortality, nonce);
 	let fold = PipelineFold { version, call: &call, chain, types: metadata.types() };
 	let encoded = fold.fill_pipeline(extensions, &metadata)?;
 	let bytes = fold.extrinsic_bytes(&encoded, v4_signer, &metadata)?;

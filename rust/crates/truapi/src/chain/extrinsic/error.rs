@@ -137,11 +137,12 @@ pub struct UnfitVersion {
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 #[must_use]
 pub enum ExtrinsicVersionError {
-	/// The bytes do not decode as runtime metadata, or the metadata does
-	/// not list its extension pipelines.
+	/// The runtime has no metadata at the version asked for, the bytes do not
+	/// decode as runtime metadata, or the metadata does not list its extension
+	/// pipelines.
 	#[error("unreadable runtime metadata: {reason}")]
 	Metadata {
-		/// What failed to decode.
+		/// Why the metadata cannot be read.
 		reason: String,
 	},
 	/// The chosen pipeline is not in metadata.

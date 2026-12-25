@@ -58,25 +58,24 @@ extension ExtrinsicSubmissionMonitorFacade {
         chain: ChainProtocol,
         building transaction: HostTransaction
     ) throws -> ExtrinsicSubmitMonitorFactoryProtocol {
-        let statusService = try createStatusService(chain: chain)
-
-        let factories = ExtrinsicToolsByVersion<ExtrinsicSubmitMonitorFactoryProtocol>(
+        let factories = try ExtrinsicToolsByVersion(
             chainId: chain.chainId,
             transaction: transaction,
-            versionProvider: versionProvider
-        ) { [extrinsicServiceFactory, operationQueue, logger] extrinsicVersion in
-            try ExtrinsicSubmissionMonitorFactory(
-                submissionService: extrinsicServiceFactory.createExtrinsicService(
-                    chain: chain,
-                    extrinsicVersion: extrinsicVersion
-                ),
-                statusService: statusService,
-                operationQueue: operationQueue,
-                logger: logger
-            )
-        }
+            versionProvider: versionProvider,
+            toolsMaker: monitorFactoryMaker(chain: chain)
+        )
 
         return VersionResolvingMonitorFactory(factories: factories)
+    }
+
+    func monitorFactoryMaker(chain: ChainProtocol) throws -> ExtrinsicMonitorFactoryMaker {
+        try ExtrinsicMonitorFactoryMaker(
+            chain: chain,
+            extrinsicServiceFactory: extrinsicServiceFactory,
+            statusService: createStatusService(chain: chain),
+            operationQueue: operationQueue,
+            logger: logger
+        )
     }
 
     /// The factory keeps the version the runtime takes now. A runtime upgrade can change that version, so ask

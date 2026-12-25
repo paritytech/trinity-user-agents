@@ -62,29 +62,16 @@ private extension DurableChainToolsProvider {
         return toolsByChain.withLock { current in
             if let existing = current[chainId] { return existing }
 
-            let made = ExtrinsicToolsByVersion<Tools>(
+            let made = ExtrinsicToolsByVersion(
                 chainId: chainId,
                 transaction: transaction,
-                versionProvider: extrinsicFacade.versionProvider
-            ) { [chainRegistry, extrinsicFacade] extrinsicVersion in
-                guard let chain = chainRegistry.getChain(for: chainId) else {
-                    throw DurableTxError.chainViewUnavailable
-                }
-
-                // Durability must observe the finalized outcome, not just inclusion, so the watch follows each
-                // extrinsic until its block is finalized.
-                return try Tools(
-                    operationFactory: extrinsicFacade.createOperationFactory(
-                        chain: chain,
-                        extrinsicVersion: extrinsicVersion
-                    ),
-                    submitter: extrinsicFacade.makeForkProtectedSubmitter(
-                        chain: chain,
-                        trackingTill: .finalized,
-                        extrinsicVersion: extrinsicVersion
-                    )
+                versionProvider: extrinsicFacade.versionProvider,
+                toolsMaker: DurableChainToolsMaker(
+                    chainId: chainId,
+                    chainRegistry: chainRegistry,
+                    extrinsicFacade: extrinsicFacade
                 )
-            }
+            )
             current[chainId] = made
             return made
         }

@@ -1,7 +1,6 @@
 import Foundation
 import ExtrinsicService
 import Operation_iOS
-import SubstrateSdk
 
 final class VersionResolvingMonitorFactory {
     private let factories: ExtrinsicToolsByVersion<ExtrinsicSubmitMonitorFactoryProtocol>

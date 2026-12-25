@@ -1,6 +1,5 @@
 import Foundation
 import ChainRegistry
-import ChainStore
 import Operation_iOS
 import os
 import SubstrateMetadataHash
@@ -25,23 +24,19 @@ enum ExtrinsicVersionProviderError: Error {
 /// version and kind of transaction. The core refuses V4 for a kind that is not always signed, with
 /// ``ExtrinsicVersionError/UnsignedV4``.
 final class ExtrinsicVersionProvider: @unchecked Sendable {
-    typealias VersionForMetadata = (Data, HostTransaction) throws -> ExtrinsicVersion
-
     private let chainRegistry: ChainRegistryProtocol
     private let metadataItemProvider: RuntimeMetadataItemProviding
-    private let versionForMetadata: VersionForMetadata
+    private let versionChooser: ExtrinsicVersionChoosing
     private let versions = OSAllocatedUnfairLock<[VersionKey: Extrinsic.Version]>(initialState: [:])
 
     init(
         chainRegistry: ChainRegistryProtocol,
         metadataItemProvider: RuntimeMetadataItemProviding,
-        versionForMetadata: @escaping VersionForMetadata = { metadata, transaction in
-            try transaction.extrinsicVersion(metadata: metadata)
-        }
+        versionChooser: ExtrinsicVersionChoosing = CoreExtrinsicVersionChooser()
     ) {
         self.chainRegistry = chainRegistry
         self.metadataItemProvider = metadataItemProvider
-        self.versionForMetadata = versionForMetadata
+        self.versionChooser = versionChooser
     }
 
     convenience init(chainRegistry: ChainRegistryProtocol, substrateStorageFacade: StorageFacadeProtocol) {
@@ -74,7 +69,9 @@ extension ExtrinsicVersionProvider: ExtrinsicVersionProviding {
             throw ExtrinsicVersionProviderError.metadataUnavailable(chainId)
         }
 
-        let version = try appVersion(of: versionForMetadata(item.metadata, transaction))
+        let version = try appVersion(
+            of: versionChooser.extrinsicVersion(for: transaction, metadata: item.metadata)
+        )
         let storedKey = VersionKey(chainId: chainId, specVersion: item.version, transaction: transaction)
         versions.withLock { $0[storedKey] = version }
 

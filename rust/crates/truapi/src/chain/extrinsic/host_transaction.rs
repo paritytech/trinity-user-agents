@@ -8,9 +8,9 @@ use super::{
 
 /// A kind of transaction a host builds with its own builder.
 ///
-/// Each kind names the extensions its transactions cannot go without apart
-/// from the signature, such as their origin's authorizer, and whether they
-/// are signed. Hosts name the kind, so every host asks for a version with the
+/// Each kind names every extension any of its transactions needs apart from
+/// the signature, such as their origin's authorizer, and whether they are
+/// signed. Hosts name the kind, so every host asks for a version with the
 /// same extensions.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -31,9 +31,6 @@ pub enum HostTransaction {
 	StatementStore,
 	/// Durable transactions on People: Coinage's and the notification slots'.
 	PeopleDurable,
-	/// A lite person's signed transactions on People: a `PeopleLiteAuth`
-	/// origin, which `RestrictOrigins` restricts.
-	PeopleLite,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
@@ -62,7 +59,6 @@ impl HostTransaction {
 			Self::Resources => (&[AS_RESOURCES], TransactionSigning::Never),
 			Self::StatementStore => (&[AS_RESOURCES, RESTRICT_ORIGINS], TransactionSigning::Never),
 			Self::PeopleDurable => (&[AS_COINAGE, AS_RESOURCES], TransactionSigning::Sometimes),
-			Self::PeopleLite => (&["PeopleLiteAuth", RESTRICT_ORIGINS], TransactionSigning::Always),
 		};
 		version::for_metadata(&metadata, extensions, signing)
 	}

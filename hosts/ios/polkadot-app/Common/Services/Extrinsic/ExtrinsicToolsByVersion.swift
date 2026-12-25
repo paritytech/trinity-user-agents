@@ -1,5 +1,4 @@
 import Foundation
-import ChainStore
 import Operation_iOS
 import os
 import StructuredConcurrency
@@ -12,19 +11,19 @@ final class ExtrinsicToolsByVersion<Tools>: @unchecked Sendable {
     private let chainId: ChainId
     private let transaction: HostTransaction
     private let versionProvider: ExtrinsicVersionProviding
-    private let makeTools: (Extrinsic.Version) throws -> Tools
+    private let toolsMaker: any ExtrinsicToolsMaking<Tools>
     private let built = OSAllocatedUnfairLock<[Extrinsic.Version: Tools]>(initialState: [:])
 
     init(
         chainId: ChainId,
         transaction: HostTransaction,
         versionProvider: ExtrinsicVersionProviding,
-        makeTools: @escaping (Extrinsic.Version) throws -> Tools
+        toolsMaker: any ExtrinsicToolsMaking<Tools>
     ) {
         self.chainId = chainId
         self.transaction = transaction
         self.versionProvider = versionProvider
-        self.makeTools = makeTools
+        self.toolsMaker = toolsMaker
     }
 
     func current() async throws -> Tools {
@@ -34,7 +33,7 @@ final class ExtrinsicToolsByVersion<Tools>: @unchecked Sendable {
             return cached
         }
 
-        let tools = try makeTools(version)
+        let tools = try toolsMaker.makeTools(for: version)
 
         return built.withLock { current in
             if let existing = current[version] { return existing }

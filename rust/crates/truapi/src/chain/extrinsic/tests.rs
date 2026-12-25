@@ -656,7 +656,6 @@ fn each_host_transaction_needs_what_it_names() {
 		HostTransaction::Resources,
 		HostTransaction::StatementStore,
 		HostTransaction::PeopleDurable,
-		HostTransaction::PeopleLite,
 	];
 	let mut without_signature = Vec::new();
 	let mut carried_without = Vec::new();
@@ -670,9 +669,6 @@ fn each_host_transaction_needs_what_it_names() {
 				(PEOPLE, &people, &["AsResources", "RestrictOrigins"])
 			},
 			HostTransaction::PeopleDurable => (PEOPLE, &people, &["AsCoinage", "AsResources"]),
-			HostTransaction::PeopleLite => {
-				(PEOPLE, &people, &["PeopleLiteAuth", "RestrictOrigins"])
-			},
 		};
 		let only_pipeline_without = |dropped: &str| {
 			let kept: Vec<String> =
@@ -700,7 +696,6 @@ fn each_host_transaction_needs_what_it_names() {
 				Ok(general),
 				Ok(general),
 				Err(ExtrinsicVersionError::UnsignedV4),
-				Ok(ExtrinsicVersion::V4),
 			],
 			vec![],
 		)

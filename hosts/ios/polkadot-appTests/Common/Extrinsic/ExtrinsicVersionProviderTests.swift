@@ -16,7 +16,7 @@ struct ExtrinsicVersionProviderTests {
         let provider = ExtrinsicVersionProvider(
             chainRegistry: registry(runtime: nil),
             metadataItemProvider: items,
-            versionForMetadata: StubVersionForMetadata(answers: [Data([0x01]): .v5(extensionVersion: 1)]).answer
+            versionChooser: StubExtrinsicVersionChooser(answers: [Data([0x01]): .v5(extensionVersion: 1)])
         )
 
         await #expect(throws: BaseOperationError.self) {
@@ -58,11 +58,11 @@ struct ExtrinsicVersionProviderTests {
         let runtime = MockCoderFactory()
         runtime.specVersion = 1
         let items = StubRuntimeMetadataItemProvider(item: metadataItem(version: 1, metadata: Data([0x01])))
-        let core = StubVersionForMetadata(answers: [Data([0x01]): .v5(extensionVersion: 1), Data([0x02]): .v4])
+        let core = StubExtrinsicVersionChooser(answers: [Data([0x01]): .v5(extensionVersion: 1), Data([0x02]): .v4])
         let provider = ExtrinsicVersionProvider(
             chainRegistry: registry(runtime: runtime),
             metadataItemProvider: items,
-            versionForMetadata: core.answer
+            versionChooser: core
         )
         let signed = HostTransaction.installationRegistration
 
@@ -81,12 +81,12 @@ struct ExtrinsicVersionProviderTests {
 
     @Test("each kind of transaction on the same runtime gets the core's own answer")
     func eachKindAsksTheCore() async throws {
-        let core = StubVersionForMetadata(answers: [Data([0x01]): .v4])
+        let core = StubExtrinsicVersionChooser(answers: [Data([0x01]): .v4])
         let items = StubRuntimeMetadataItemProvider(item: metadataItem(version: 1, metadata: Data([0x01])))
         let provider = ExtrinsicVersionProvider(
             chainRegistry: registry(runtime: MockCoderFactory()),
             metadataItemProvider: items,
-            versionForMetadata: core.answer
+            versionChooser: core
         )
 
         _ = try await provider.getExtrinsicVersion(for: chainId, building: .resources)

@@ -23,20 +23,18 @@ struct ExtrinsicToolsByVersionTests {
     @Test("tools are built once per version, and the kind of transaction decides the version")
     func toolsBuiltOncePerVersion() async throws {
         let versions = StubExtrinsicVersionProvider(version: .V4)
-        var built: [Extrinsic.Version] = []
+        let maker = StubExtrinsicToolsMaker()
         let tools = ExtrinsicToolsByVersion(
             chainId: AppConfig.Chains.peopleChain,
             transaction: .resources,
-            versionProvider: versions
-        ) { version in
-            built.append(version)
-            return version
-        }
+            versionProvider: versions,
+            toolsMaker: maker
+        )
 
         _ = try await tools.current()
         _ = try await tools.current()
 
-        #expect(built == [.V4])
+        #expect(maker.made == [.V4])
         #expect(versions.asked == [.resources, .resources])
     }
 
@@ -56,7 +54,8 @@ struct ExtrinsicToolsByVersionTests {
         ExtrinsicToolsByVersion(
             chainId: AppConfig.Chains.peopleChain,
             transaction: .installationRegistration,
-            versionProvider: versionProvider
-        ) { $0 }
+            versionProvider: versionProvider,
+            toolsMaker: StubExtrinsicToolsMaker()
+        )
     }
 }
