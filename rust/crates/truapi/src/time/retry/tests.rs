@@ -4,26 +4,9 @@ use futures::{
 	executor::block_on,
 	future::{BoxFuture, ready},
 };
-use parking_lot::Mutex;
 
 use super::*;
-
-/// Finishes every wait immediately and records its duration.
-#[derive(Default)]
-struct RecordingTimer {
-	waits: Mutex<Vec<Duration>>,
-}
-
-impl Timer for RecordingTimer {
-	fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-		self.waits.lock().push(duration);
-		Box::pin(ready(()))
-	}
-
-	fn now(&self) -> Duration {
-		Duration::ZERO
-	}
-}
+use crate::time::RecordingTimer;
 
 fn pauses(backoff: &mut Backoff, count: usize) -> Vec<Duration> {
 	iter::repeat_with(|| backoff.next_pause()).take(count).collect()
@@ -52,7 +35,7 @@ fn retry_attempts_at_once_then_waits_the_pause_each_failure_asks_for() {
 	));
 
 	assert_eq!(
-		(done, failures, timer.waits.into_inner()),
+		(done, failures, timer.waits()),
 		(3, vec![1, 2], vec![Duration::from_secs(10), Duration::from_secs(20)])
 	);
 }

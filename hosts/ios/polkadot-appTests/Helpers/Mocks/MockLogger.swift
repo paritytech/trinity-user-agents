@@ -5,15 +5,18 @@ import StructuredConcurrencyTestSupport
 
 // MARK: - Mock Logger
 
-/// Records error messages so a test can wait for the code under test to reach its failure path.
+/// Records error and debug messages so a test can wait for the code under test to reach a point it logs.
 final class MockLogger: SDKLoggerProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var recordedErrors: [String] = []
     private let errorStream: AsyncStream<String>
     private let errorContinuation: AsyncStream<String>.Continuation
+    private let debugStream: AsyncStream<String>
+    private let debugContinuation: AsyncStream<String>.Continuation
 
     init() {
         (errorStream, errorContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+        (debugStream, debugContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     }
 
     var errors: [String] {
@@ -41,8 +44,22 @@ final class MockLogger: SDKLoggerProtocol, @unchecked Sendable {
         }
     }
 
+    /// Returns once a debug message containing `fragment` has been logged, including one logged before the
+    /// call; fails after `timeout` so a code path that never logs cannot hang the test.
+    func waitForDebug(containing fragment: String, timeout: Duration = .hangGuard) async throws {
+        try await withTimeout(timeout) { [debugStream] in
+            for await message in debugStream where message.contains(fragment) {
+                return
+            }
+        }
+    }
+
     func verbose(message _: () -> String, file _: String, function _: String, line _: Int) {}
-    func debug(message _: () -> String, file _: String, function _: String, line _: Int) {}
+
+    func debug(message: () -> String, file _: String, function _: String, line _: Int) {
+        debugContinuation.yield(message())
+    }
+
     func info(message _: () -> String, file _: String, function _: String, line _: Int) {}
     func warning(message _: () -> String, file _: String, function _: String, line _: Int) {}
 

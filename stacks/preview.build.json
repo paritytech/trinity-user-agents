@@ -10,5 +10,8 @@
     "AssetHub": "preview-ah",
     "People": "preview-people",
     "Bulletin": "preview-bulletin"
+  },
+  "paymentAssetIds": {
+    "People": 65
   }
 }

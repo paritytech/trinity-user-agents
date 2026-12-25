@@ -177,7 +177,7 @@ Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id. For a stack chain with no entry, or with one the app cannot read, the app keeps what an earlier entry gave. If there was none, the chain has its role as its name, no assets and address prefix 42. People and Asset Hub are the exceptions: the app does not list them until it has read an entry, so a new install stops at the setup error. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. The app lists the chains of the Trinity stack it launched on and no others. `genesisHash`, `nodes`, `nodeSelectionStrategy`, `parentId` and `externalApi` come from the stack, and only the Bulletin chain gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry under the chain's id, apart from the payment asset, which "Chain ids per environment" below describes. For a stack chain with no entry, or with one the app cannot read, the app keeps what an earlier entry gave. If there was none, the chain has its role as its name, no assets and address prefix 42. People and Asset Hub are the exceptions: the app does not list them until it has read an entry, so a new install stops at the setup error. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
@@ -242,13 +242,17 @@ The core takes these ids from the `chainIds` of the build config each environmen
 `stacks/preview.build.json` under `UNSTABLE`, `stacks/nightly.build.json` under `NIGHTLY` and Parity's
 `stacks/release.build.json` in release. The same configs name the relay chain `preview-relay`, `nightly-relay` and
 `release-relay`. A chain the config does not list gets its stack id and role joined by `/`, such as
-`<stack id>/People`. A fork that ships its own stack lists the same ids in its config's `chainIds`, so `KnownChainId`
-needs no change.
+`<stack id>/People`. A fork that ships its own stack lists the same ids in its config's `chainIds` and
+`paymentAssetIds`, so `KnownChainId` and `SupportedAssets` need no change.
 
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
 People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`).
+(`65` in `UNSTABLE`). People's main asset is the stack's payment asset, and the
+core takes its id from the `paymentAssetIds` of the same build configs. Once the
+core has read the asset from Asset Hub, its symbol, decimals, pallet and id on
+People replace what the People entry says of it, and an entry without the asset
+gets it. Its name, icon and `priceId` stay the entry's.
 
 ---
 

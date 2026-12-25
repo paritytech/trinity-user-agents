@@ -692,7 +692,8 @@ that key's Firebase value. An override stays in effect until you clear it.
 On iOS, the chain registry takes its chains from the stack, and their
 names, icons and assets from `chains_v2`, after the app applies its first
 valid configuration. It syncs again when `chains_v2` changes, including
-when you edit or clear an override. A factory
+when you edit or clear an override, and when the core learns something new
+about the stack's chains. A factory
 reset waits for pending chain writes and rebuilds the list after the
 next valid fetch, even if the chain data is unchanged.
 
@@ -729,7 +730,8 @@ conformance vectors. The plan for it and the tools on top of it is in
 [docs/design/trinity-stack-library.md](docs/design/trinity-stack-library.md).
 
 The core takes all of its chain configuration from one stack, and fetches newer copies of its descriptor through the
-host while it runs. See [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack).
+host while it runs. It also gives a native host's own features the stack's chains and payment asset, with the asset's
+symbol and decimals read from the chains. See [RUNTIME.md](rust/crates/truapi/RUNTIME.md#stack) for both.
 
 ### Wire debugger
 

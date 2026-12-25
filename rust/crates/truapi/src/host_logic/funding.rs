@@ -44,7 +44,7 @@ const DETAILS_LIMIT: usize = 8;
 /// How many sets of deposit instructions a session keeps.
 const DEPOSITS_LIMIT: usize = 8;
 /// Most decimals an asset's amount can carry and still fit a `u128`.
-const DECIMALS_LIMIT: u8 = 38;
+pub const DECIMALS_LIMIT: u8 = 38;
 /// URI schemes deposit instructions cannot use: a page, a script or a file
 /// instead of a payment.
 const NOT_PAYMENT_SCHEMES: &[&str] = &[

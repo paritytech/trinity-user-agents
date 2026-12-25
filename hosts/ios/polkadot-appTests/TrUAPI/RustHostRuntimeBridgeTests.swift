@@ -164,6 +164,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             coreRemoteConfig: CoreRemoteConfigStore.open(storage: nil),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
+            eventCenter: MockEventCenter(),
             logger: Logger.shared
         )
     }

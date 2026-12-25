@@ -70,6 +70,6 @@ pub trait WatchedStorage: Send + Sync {
 		keys: Vec<Vec<u8>>,
 	) -> Result<StorageSnapshot, RuntimeFailure>;
 
-	/// The clock a watch waits on between attempts to start.
+	/// The clock a watch or read waits on between attempts.
 	fn timer(&self) -> Arc<dyn Timer>;
 }

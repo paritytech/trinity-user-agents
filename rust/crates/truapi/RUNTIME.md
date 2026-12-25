@@ -356,7 +356,8 @@ genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the
 stored such a descriptor, `StackStatus` sets `restart_required`, and the host
 should build the runtime again. A native host that passed `launch_services` also
 restarts when a chain it launched with was dropped, restarted from genesis or
-lost every endpoint it launched with. Any other change needs no restart.
+lost every endpoint it launched with, or when the payment asset changes. Any
+other change needs no restart.
 `StackStatus` shows a fetched descriptor once the core has stored it or failed
 to store it, at most 30 seconds after the fetch, and shows the copy from before
 the fetch until then. Its rustdoc covers the rest, including what a host keys
@@ -374,7 +375,12 @@ for the next start. `StackStatus::restart_required` in
 once and when such a host is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
-one comes from. `stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
+one comes from. `StackServices::chain_facts` gives what the core last read from
+those chains, such as the payment asset's symbol and decimals, as
+[`src/stack/chain_facts.rs`](src/stack/chain_facts.rs) describes. The core reads
+the asset once per runtime, after the host installs its stack callbacks, and calls
+`NativeStackCallbacks::chain_facts_changed` when a read changes those facts.
+`stale_chain_caches` in [`src/stack/host_chain.rs`](src/stack/host_chain.rs)
 names the chains whose cached data the host drops, and `BundledStack::chain_id`
 gives the id of a role's chain before the host reads its launch services.
 

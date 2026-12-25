@@ -23,6 +23,7 @@ mod v19_to_v20_nft_paid_moves;
 mod v20_to_v21_product_durable_tx;
 mod v21_to_v22_nft_handoff_revisions;
 mod v22_to_v23_durable_give_up_reason;
+mod v23_to_v24_payment_asset_facts;
 
 use rusqlite_migration::Migrations;
 
@@ -53,5 +54,6 @@ pub fn core_migrations() -> Migrations<'static> {
 		v20_to_v21_product_durable_tx::create_product_durable_tx(),
 		v21_to_v22_nft_handoff_revisions::track_nft_revisions(),
 		v22_to_v23_durable_give_up_reason::add_durable_give_up_reason(),
+		v23_to_v24_payment_asset_facts::create_payment_asset_facts(),
 	])
 }

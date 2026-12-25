@@ -59,6 +59,8 @@ final class ChainSyncService: BaseSyncService {
         self.operationQueue = operationQueue
 
         super.init(retryStrategy: retryStrategy, logger: logger)
+
+        eventCenter.add(observer: self, dispatchIn: nil)
     }
 
     deinit {
@@ -153,8 +155,9 @@ final class ChainSyncService: BaseSyncService {
         let localModels = try await repository.fetchAllOperation(with: .init()).asyncExecute()
         let stackChains: [StackChain]
         do {
-            stackChains = try chainsSource.chains(chainList: chainList)
-        } catch {
+            stackChains = try chainsSource.chains(chainList: chainList, installed: localModels)
+        } catch let error where error is StackChainsSourceError || error is DecodingError {
+            // Reading these again gives the same error. A failed read of the chain facts fails the sync and is retried.
             logger.error("[ChainSync] Keeping the local chains because the remote ones are unavailable: \(error)")
             return SyncModel(newOrUpdated: localModels, removed: [])
         }
@@ -194,17 +197,13 @@ final class ChainSyncService: BaseSyncService {
             additionalAssets: [],
             order: order
         )
-        guard !chain.hasEntry, let updated else {
+        guard localModel == nil, !chain.hasEntry, let updated else {
             return updated
         }
-        guard let localModel else {
-            // The launch waits for the chains of these assets, and the wallet, the chats and Coinage need the assets.
-            // Without them the launch has to stop at the setup error, where the user can retry.
-            let neededAssets = [AppConfig.Assets.mainAsset, AppConfig.Assets.pgasAsset]
-            return neededAssets.contains { $0.chainId == updated.chainId } ? nil : updated
-        }
-        let model = updated.keepingEntryFields(of: localModel)
-        return model != localModel ? model : nil
+        // The launch waits for the chains of these assets, and the wallet, the chats and Coinage need the assets.
+        // Without them the launch has to stop at the setup error, where the user can retry.
+        let neededAssets = [AppConfig.Assets.mainAsset, AppConfig.Assets.pgasAsset]
+        return neededAssets.contains { $0.chainId == updated.chainId } ? nil : updated
     }
 
     /// Drops the runtime metadata of the chains `staleChainCaches` names, and returns the core's new record, if it
@@ -249,6 +248,19 @@ final class ChainSyncService: BaseSyncService {
     }
 }
 
+// MARK: - AppEventVisiting
+
+extension ChainSyncService: AppEventVisiting {
+    /// A running sync may have read the chain facts before they changed, so the chains sync again once it ends.
+    func processStackChainFactsChanged(event _: StackChainFactsChanged) {
+        let active = mutex.withLock {
+            lastChains = nil
+            return isActive
+        }
+        if active { syncIfChanged() }
+    }
+}
+
 // MARK: - ChainSyncServiceProtocol
 
 extension ChainSyncService: ChainSyncServiceProtocol {
@@ -273,29 +285,5 @@ extension ChainSyncService: ChainSyncServiceProtocol {
         pendingWrites.enter()
         operation.completionBlock = { [pendingWrites] in pendingWrites.leave() }
         operationQueue.addOperation(operation)
-    }
-}
-
-private extension ChainModel {
-    /// This chain with everything a Remote Config entry gives, such as the name and assets, taken from `chain`.
-    func keepingEntryFields(of chain: ChainModel) -> ChainModel {
-        ChainModel(
-            chainId: chainId,
-            parentId: parentId,
-            name: chain.name,
-            assets: chain.assets,
-            nodes: nodes,
-            nodeSwitchStrategy: nodeSwitchStrategy,
-            addressPrefix: chain.addressPrefix,
-            explicitGenesisHash: explicitGenesisHash,
-            types: chain.types,
-            icon: chain.icon,
-            options: chain.options,
-            externalApis: externalApis,
-            explorers: chain.explorers,
-            order: order,
-            additional: chain.additional,
-            syncMode: syncMode
-        )
     }
 }

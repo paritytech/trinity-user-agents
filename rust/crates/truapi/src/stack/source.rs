@@ -239,14 +239,15 @@ pub struct StackStatus {
 	/// again to follow it.
 	///
 	/// The core runs any other copy at once, such as one that moves a chain's
-	/// endpoints, or adds, drops or restarts a chain other than those four. A
-	/// native host keeps the chains of its `launch_services` until it
-	/// restarts, so it also gets this once such a copy drops or restarts one of
-	/// them, or lists none of the endpoints the host launched with for it. It
-	/// gets it from the first status when its `launch_services` are already
-	/// that far from the running copy's, or name another service. Any other
-	/// change to the chains, such as an endpoint added or reordered, reaches
-	/// the host at its next start.
+	/// endpoints, adds, drops or restarts a chain other than those four, or
+	/// changes the payment asset. A native host keeps its `launch_services`
+	/// until it restarts, so it also gets this once such a copy drops or
+	/// restarts one of their chains, lists none of the endpoints the host
+	/// launched with for it, or changes the payment asset. It gets it from the
+	/// first status when its `launch_services` are already that far from the
+	/// running copy's, or name another service. Any other change to the chains,
+	/// such as an endpoint added or reordered, reaches the host at its next
+	/// start.
 	///
 	/// A copy that changes a field the first copy pins, such as the TLD, never
 	/// sets it: the core refuses that copy.
@@ -493,6 +494,13 @@ impl StackSource {
 		self.host_must_restart = !self.launch_services()?.still_serves(&launch_services);
 		self.host_launched_with = Some(launch_services);
 		Ok(())
+	}
+
+	/// What the host's own features launched with, `None` until
+	/// [`Self::hold_host_to`] sets it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn host_launched_with(&self) -> Option<&StackServices> {
+		self.host_launched_with.as_ref()
 	}
 
 	/// Compares what the host's own features launched with against the

@@ -28,6 +28,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
+	test_support::{AssetMetadata, asset_metadata_key},
 };
 
 use super::{
@@ -229,7 +230,12 @@ pub struct EventCallbacks {
 	pub preimage_rejection: Mutex<Option<String>>,
 	pub auth_states: Mutex<Vec<AuthState>>,
 	pub chain_id: Mutex<Option<u32>>,
+	/// The connection `chain_connect` opens for a genesis hash, in place of
+	/// `chain_id`.
+	pub chain_ids: Mutex<HashMap<Vec<u8>, u32>>,
 	pub on_chain_connect: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+	/// Gets each request `chain_send` accepts, with its connection.
+	pub on_chain_send: Mutex<Option<mpsc::Sender<(u32, String)>>>,
 	pub chain_connects: Mutex<Vec<Vec<u8>>>,
 	pub chain_sends: Mutex<Vec<(u32, String)>>,
 	pub chain_send_rejection: Mutex<Option<String>>,
@@ -303,7 +309,9 @@ impl EventCallbacks {
 			preimage_rejection: Mutex::new(None),
 			auth_states: Mutex::new(Vec::new()),
 			chain_id: Mutex::new(None),
+			chain_ids: Mutex::new(HashMap::new()),
 			on_chain_connect: Mutex::new(None),
+			on_chain_send: Mutex::new(None),
 			chain_connects: Mutex::new(Vec::new()),
 			chain_sends: Mutex::new(Vec::new()),
 			chain_send_rejection: Mutex::new(None),
@@ -439,6 +447,7 @@ impl HostCallbacks for EventCallbacks {
 		self.core_storage.clone()
 	}
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
+		let connection_id = self.chain_ids.lock().unwrap().get(&genesis_hash).copied();
 		self.chain_connects
 			.lock()
 			.expect("chain connects mutex poisoned")
@@ -447,11 +456,14 @@ impl HostCallbacks for EventCallbacks {
 		if let Some(on_connect) = on_connect {
 			on_connect();
 		}
-		Ok(*self.chain_id.lock().expect("chain id mutex poisoned"))
+		Ok(connection_id.or(*self.chain_id.lock().expect("chain id mutex poisoned")))
 	}
 	fn chain_send(&self, connection_id: u32, request: String) -> Result<(), HostRejection> {
 		if let Some(reason) = self.chain_send_rejection.lock().unwrap().clone() {
 			return Err(HostRejection::Rejected { reason });
+		}
+		if let Some(sent) = self.on_chain_send.lock().unwrap().as_ref() {
+			drop(sent.send((connection_id, request.clone())));
 		}
 		self.chain_sends
 			.lock()
@@ -992,7 +1004,8 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 
 		for failure in [answered, announced] {
 			std::assert_matches!(
-				failure, NativePairingError::UndecodableDeeplink { .. },
+				failure,
+				NativePairingError::UndecodableDeeplink { .. },
 				"{deeplink} was not reported as undecodable: {failure:?}"
 			);
 			let reason = pairing_rejection(failure);
@@ -1024,7 +1037,8 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 
 	for failure in [answered, announced] {
 		std::assert_matches!(
-			failure, NativePairingError::Rejected { .. },
+			failure,
+			NativePairingError::Rejected { .. },
 			"a decodable deeplink was reported as undecodable: {failure:?}"
 		);
 		let reason = pairing_rejection(failure);
@@ -2558,6 +2572,8 @@ impl NativeStackCallbacks for PublishedStack {
 	fn stack_changed(&self, status: StackStatus) {
 		let _ = self.statuses.send(status);
 	}
+
+	fn chain_facts_changed(&self) {}
 }
 
 /// A wiped stack has to reach an installed app without a release: the
@@ -2631,10 +2647,10 @@ fn a_bundled_stack_gives_each_role_the_chain_id_its_launch_services_carry() {
 	let content_resolver = format!("0x{}", hex::encode([0xb2; 20]));
 	descriptor["dotns"] = serde_json::json!({ "contentResolver": content_resolver });
 	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
-		"People".to_owned(),
-		"nightly-people".to_owned(),
-	)]))
+	let app_ids = crate::stack::AppIds::try_new(
+		BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
+		BTreeMap::new(),
+	)
 	.expect("one role has one id");
 	let (link, signed) = crate::test_support::sign_test_descriptor(&descriptor);
 	let stack = BundledStack {
@@ -2685,10 +2701,10 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([(
-		"People".to_owned(),
-		"nightly-people".to_owned(),
-	)]))
+	let app_ids = crate::stack::AppIds::try_new(
+		BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
+		BTreeMap::new(),
+	)
 	.expect("one role has one id");
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
@@ -2772,6 +2788,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		dotns_registry: None,
 		account_data_store: None,
 		coinage_instance: 3,
+		payment_asset: None,
 	};
 	assert_eq!(
 		(
@@ -2850,6 +2867,167 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 		(false, true),
 		"{:?}",
 		after_fetch.last_refresh
+	);
+}
+
+/// Metadata of Paseo Asset Hub Next, whose `Assets` pallet has index 50.
+const ASSET_HUB_METADATA: &[u8] =
+	include_bytes!("../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
+
+/// Stack callbacks that pass on each call to take the chain facts again.
+struct ChainFactsWatcher {
+	changes: mpsc::Sender<()>,
+}
+
+#[async_trait::async_trait]
+impl NativeStackCallbacks for ChainFactsWatcher {
+	async fn fetch_stack_descriptor(
+		&self,
+		_request: StackFetchRequest,
+	) -> Result<StackFetchAnswer, HostRejection> {
+		Err(HostRejection::Rejected { reason: "offline".to_owned() })
+	}
+
+	fn stack_changed(&self, _status: StackStatus) {}
+
+	fn chain_facts_changed(&self) {
+		let _ = self.changes.send(());
+	}
+}
+
+/// Serves `nodes` to `runtime` over `callbacks`, each under the genesis hash
+/// it is paired with. The node answers what the core sends, and the paired
+/// hash answers `chainSpec_v1_genesisHash`, since every node's own genesis
+/// hash is the same. Ends once `callbacks` passes on no more requests.
+fn serve_chains(
+	callbacks: &EventCallbacks,
+	runtime: &Arc<NativeTrUApiHostRuntime>,
+	nodes: Vec<([u8; 32], crate::chain::Node)>,
+) -> std::thread::JoinHandle<()> {
+	let mut nodes: HashMap<u32, ([u8; 32], crate::chain::Node)> = (1..).zip(nodes).collect();
+	*callbacks.chain_ids.lock().unwrap() = nodes
+		.iter()
+		.map(|(connection_id, (genesis, _))| (genesis.to_vec(), *connection_id))
+		.collect();
+	let (sent, requests) = mpsc::channel();
+	*callbacks.on_chain_send.lock().unwrap() = Some(sent);
+	let answering = Arc::downgrade(runtime);
+	std::thread::spawn(move || {
+		for (connection_id, request) in requests {
+			let (genesis, node) =
+				nodes.get_mut(&connection_id).expect("a connection the test opened");
+			let call: serde_json::Value =
+				serde_json::from_str(&request).expect("the core sends JSON-RPC");
+			let frames = if call["method"] == "chainSpec_v1_genesisHash" {
+				let genesis = format!("0x{}", hex::encode(*genesis));
+				let answer =
+					serde_json::json!({ "jsonrpc": "2.0", "id": call["id"], "result": genesis });
+				vec![answer.to_string()]
+			} else {
+				node.respond(&request)
+			};
+			let Some(runtime) = answering.upgrade() else { break };
+			for frame in frames {
+				runtime.notify_chain_response(connection_id, frame);
+			}
+		}
+	})
+}
+
+/// The app lists the payment asset as its chains describe it only after the
+/// core has read it. Installing the stack callbacks starts that read for the
+/// services the app launched with. Once the core keeps what it read, it tells
+/// the app to take the chain facts again, and they describe the asset as the
+/// chains do.
+#[test]
+fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut bundled =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	bundled["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+	]);
+	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
+	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	bundled["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
+	]);
+	let app_ids =
+		crate::stack::AppIds::try_new(BTreeMap::new(), BTreeMap::from([("People".to_owned(), 1)]))
+			.expect("no chain ids to share");
+	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
+	let config = HostRuntimeConfig {
+		stack: BundledStack {
+			config: crate::test_support::test_build_config(
+				&link,
+				serde_json::json!({ "allowed": false }),
+				&app_ids,
+			),
+			descriptor: signed_bundled,
+		},
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let services = config
+		.stack
+		.launch_services(Some(config.database_directory.clone()))
+		.expect("the bundled stack opens");
+	let asset = services.payment_asset.clone().expect("the stack pays in an asset");
+	let issuer = services
+		.chains
+		.iter()
+		.find(|chain| chain.chain_id == asset.issuer_chain_id)
+		.expect("the stack has the chain that issues the asset");
+	let callbacks = Arc::new(EventCallbacks::new());
+	let mut asset_hub = crate::chain::Node::new(3, 5);
+	asset_hub.metadata = ASSET_HUB_METADATA;
+	asset_hub.store_at_every_block(
+		asset_metadata_key(asset.id),
+		AssetMetadata {
+			deposit: 0,
+			name: b"Digital Dollar".to_vec(),
+			symbol: b"pUSD".to_vec(),
+			decimals: 6,
+			is_frozen: false,
+		}
+		.encode(),
+	);
+	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
+		callbacks.clone(),
+		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },
+		CoreRemoteConfigStore::open(None),
+		no_workers(),
+	)
+	.expect("host runtime config should be valid");
+	let chains = serve_chains(&callbacks, &runtime, vec![(issuer.genesis_hash, asset_hub)]);
+	let (told, changes) = mpsc::channel();
+
+	assert!(
+		runtime.set_stack_callbacks(Arc::new(ChainFactsWatcher { changes: told })),
+		"a fresh runtime has no stack callbacks yet, so this install is the first"
+	);
+	changes
+		.recv_timeout(std::time::Duration::from_secs(10))
+		.expect("the host is told to take the chain facts again");
+	let facts = services
+		.chain_facts(config.database_directory.clone())
+		.expect("the runtime's database reads");
+	*callbacks.on_chain_send.lock().unwrap() = None;
+	drop(runtime);
+	chains.join().expect("the scripted chains answer without panicking");
+
+	assert_eq!(
+		facts[&asset.chain_id].payment_asset,
+		Some(crate::stack::HeldAsset {
+			asset_id: asset.asset_id,
+			token: crate::stack::Token::try_new("pUSD".to_owned(), 6)
+				.expect("pUSD is within a token's limits"),
+			pallet: "Assets".to_owned(),
+			key: crate::stack::AssetLocation::new(&asset, 50).to_string(),
+		})
 	);
 }
 
@@ -4211,7 +4389,10 @@ fn reads_a_materials_node_as_the_client_writes_it() {
 fn refuses_a_material_id_that_is_not_32_bytes() {
 	let json = materials_around(&"07".repeat(31), r#"{"tag":"Nil"}"#);
 
-	std::assert_matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. }));
+	std::assert_matches!(
+		parse_renderer_node_json(json),
+		Err(NativeRendererError::Malformed { .. })
+	);
 }
 
 /// A `Materials` node holds children like any container, so it cannot hide a
@@ -4492,9 +4673,7 @@ mod bridge_lines {
 
 	#[test]
 	fn a_listed_marker_reaches_the_host() {
-		let events = recorded(
-			CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1),
-		);
+		let events = recorded(CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1));
 		assert_eq!(events.len(), 1);
 		assert_eq!(events[0].0, "truapi.ws_bridge.relistened");
 		assert_eq!(events[0].1[0].key, "port");
@@ -4513,9 +4692,7 @@ mod bridge_lines {
 	#[test]
 	fn a_long_attribute_is_capped_on_this_path_too() {
 		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
-		let events = recorded(
-			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
-		);
+		let events = recorded(CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain));
 		assert_eq!(events.len(), 1);
 		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
 			panic!("the chain did not arrive as text");
@@ -4602,13 +4779,19 @@ fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductR
 }
 
 pub fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
-	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
-		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
-			attributes.iter().any(|attribute| {
-				attribute.key == "open" &&
-					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
-			})
-	})
+	callbacks
+		.events
+		.lock()
+		.expect("events mutex poisoned")
+		.iter()
+		.any(|(marker, attributes)| {
+			marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+				attributes.iter().any(|attribute| {
+					attribute.key == "open" &&
+						attribute.value ==
+							crate::logging::CoreAttributeValue::Count { value: open }
+				})
+		})
 }
 
 fn dial_until_rendering(
@@ -4684,14 +4867,16 @@ fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
 	bridge.execution.stop_ws_bridge();
 	let stopped = render_outcome(&bridge.worker);
 	std::assert_matches!(
-		stopped, Err(crate::ProductRuntimeError::NotConnected),
+		stopped,
+		Err(crate::ProductRuntimeError::NotConnected),
 		"a stopped bridge answered {stopped:?}"
 	);
 
 	bridge.execution.shutdown();
 	let closed = render_outcome(&bridge.worker);
 	std::assert_matches!(
-		closed, Err(crate::ProductRuntimeError::Closed),
+		closed,
+		Err(crate::ProductRuntimeError::Closed),
 		"a closed execution answered {closed:?}"
 	);
 }
@@ -4961,11 +5146,9 @@ fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
 /// signal landing at one level on one platform and another elsewhere.
 #[test]
 fn the_severity_is_the_tables_rather_than_the_callers() {
-	let record = export_host_event(
-		markers::CoreMarker::ChainCallFailed,
-		vec![host_count("seen", 3)],
-	)
-	.expect("an exported marker is handed back");
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, vec![host_count("seen", 3)])
+			.expect("an exported marker is handed back");
 
 	assert_eq!(record.marker, "truapi.chain.call_failed");
 	assert_eq!(record.severity, markers::Severity::Warn);
@@ -5038,11 +5221,9 @@ fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
 #[test]
 fn host_text_is_escaped_and_bounded() {
 	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
-	let record = export_host_event(
-		markers::CoreMarker::ChainCallFailed,
-		vec![host_text("chain", &unruly)],
-	)
-	.expect("an exported marker is handed back");
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, vec![host_text("chain", &unruly)])
+			.expect("an exported marker is handed back");
 
 	let crate::logging::CoreAttributeValue::Text { value } = &record.attributes[0].value else {
 		panic!("text came back as another kind");
@@ -5099,18 +5280,14 @@ fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
 			.iter()
 			.flat_map(|group| group.iter())
 			.map(|a| {
-				host_value_of(a.key, a.kind)
-					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+				host_value_of(a.key, a.kind).unwrap_or_else(|| {
+					panic!("{} declares {} as a kind no host can fill", listed.target, a.key)
+				})
 			})
 			.collect();
 
 		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
-		assert_eq!(
-			exported_keys(&record),
-			declared,
-			"{} dropped a key it declares",
-			listed.target
-		);
+		assert_eq!(exported_keys(&record), declared, "{} dropped a key it declares", listed.target);
 	}
 }
 
@@ -5220,9 +5397,8 @@ fn a_record_carries_no_more_than_the_attribute_cap() {
 	let repeated: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES * 2)
 		.map(|seen| host_count("seen", seen as u64))
 		.collect();
-	let record =
-		export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
-			.expect("an exported marker is handed back");
+	let record = export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
+		.expect("an exported marker is handed back");
 
 	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
 }

@@ -4,7 +4,6 @@ import StructuredConcurrency
 import Testing
 import ChainRegistry
 import EventCenter
-import SubstrateSdk
 import Combine
 import Keystore_iOS
 import TrUAPIHost
@@ -20,6 +19,7 @@ struct ChainSyncServiceTests {
         let source: MockStackChainsSource
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
+        let logger: MockLogger
         let store: CoreRemoteConfigStore
 
         func fetchAll() async throws -> [ChainModel] {
@@ -55,6 +55,7 @@ struct ChainSyncServiceTests {
         let source = MockStackChainsSource()
 
         let eventCenter = MockEventCenter()
+        let logger = MockLogger()
 
         // Seed local chains
         if !localChains.isEmpty {
@@ -70,7 +71,7 @@ struct ChainSyncServiceTests {
             settings: InMemorySettingsManager(),
             eventCenter: eventCenter,
             operationQueue: OperationManagerFacade.sharedDefaultQueue,
-            logger: MockLogger()
+            logger: logger
         )
 
         return SUTModel(
@@ -78,6 +79,7 @@ struct ChainSyncServiceTests {
             source: source,
             repository: repository,
             eventCenter: eventCenter,
+            logger: logger,
             store: store
         )
     }
@@ -388,59 +390,17 @@ struct ChainSyncServiceTests {
 
     // MARK: - Chains Without An Entry
 
-    /// Coinage and the chats need the People chain's main asset. A Remote Config entry that is missing or cannot be
-    /// read must not take it from an installed app, which still follows the stack to the chain's new nodes.
-    @Test("Keeps an installed chain's name and assets and takes its nodes from the stack when it has no entry")
-    func keepsEntryFieldsWithoutAnEntry() async throws {
-        let chainId = ChainMock.randomChainId()
-        let icon = try #require(URL(string: "https://example.com/people.png"))
-        let types = ChainModel.TypesSettings(url: nil, overridesCommon: true)
-        let explorers = [ChainModel.Explorer(name: "Explorer", account: nil, extrinsic: nil, event: nil)]
-        let additional = JSON.dictionaryValue(["defaultBlockTime": .unsignedIntValue(6000)])
-        func entry(parentId: String?, nodes: [RemoteChainNodeModel], strategy: String?, genesis: String?)
-            -> RemoteChainModel {
-            RemoteChainModel(
-                chainId: chainId,
-                parentId: parentId,
-                name: "Polkadot People",
-                assets: [ChainMock.makeRemoteAsset()],
-                nodes: nodes,
-                nodeSelectionStrategy: strategy,
-                addressPrefix: 7,
-                genesisHash: genesis,
-                types: types,
-                icon: icon,
-                options: ["testnet"],
-                externalApi: nil,
-                explorers: explorers,
-                additional: additional
-            )
-        }
-        let installed = entry(parentId: nil, nodes: [], strategy: nil, genesis: nil)
-        let withoutEntry = RemoteChainModel(
-            chainId: chainId,
-            parentId: "relay",
-            name: "People",
-            assets: [],
-            nodes: [RemoteChainNodeModel(url: "wss://new.example", name: "new", features: nil)],
-            nodeSelectionStrategy: "uniform",
-            addressPrefix: 0,
-            genesisHash: "ab",
-            types: nil,
-            icon: nil,
-            options: nil,
-            externalApi: nil,
-            explorers: nil,
-            additional: nil
-        )
-        let sut = try await makeSUT(localChains: [ChainMock.makeChainModel(from: installed, order: 0)])
-        sut.source.chainsToReturn = [StackChain.stub(withoutEntry, hasEntry: false)]
+    /// Without the installed chains the source has no name or assets for a chain whose entry is missing, and the sync
+    /// would save it without them.
+    @Test("Gives the source the installed chains")
+    func givesTheSourceTheInstalledChains() async throws {
+        let installed = ChainMock.makeChainModel(from: ChainMock.makeRemoteChain(name: "People"), order: 0)
+        let sut = try await makeSUT(localChains: [installed])
 
         sut.service.syncUpChains()
         _ = try await sut.awaitSyncComplete()
 
-        let expected = entry(parentId: "relay", nodes: withoutEntry.nodes, strategy: "uniform", genesis: "ab")
-        #expect(try await sut.fetchAll() == [ChainMock.makeChainModel(from: expected, order: 0)])
+        #expect(sut.source.installedChains == [installed])
     }
 
     /// Launch passes once the chains of the main and PGAS assets are saved. Saved without the assets, they would open
@@ -482,5 +442,79 @@ struct ChainSyncServiceTests {
 
         #expect(result.newOrUpdatedChains.map(\.name) == ["Next"])
         #expect(try await sut.fetchAll().map(\.name) == ["Next"])
+    }
+
+    // MARK: - Stack Chain Facts
+
+    /// The core usually reads the payment asset after the launch sync ended, and nothing else syncs the chains again
+    /// before the next launch, so the change has to start a sync itself.
+    @Test("Syncs at once when the stack's chain facts change between syncs")
+    func syncsAChainFactsChangeBetweenSyncs() async throws {
+        let (before, after) = Self.chainBeforeAndAfterTheChange()
+        let sut = try await makeSUT(remoteChains: [before])
+        sut.service.syncUpChains()
+        try await sut.awaitSyncStopped()
+
+        sut.source.chainsToReturn = [StackChain.stub(after)]
+        sut.eventCenter.notify(with: StackChainFactsChanged())
+
+        _ = await sut.awaitSyncComplete(saving: after)
+        #expect(try await sut.fetchAll().map(\.name) == [after.name])
+    }
+
+    /// A sync that read the chain facts before the change saves the old ones. The chains sync again once it ends,
+    /// or the change would wait for the next launch.
+    @Test("Syncs again after a running sync when the stack's chain facts change during it")
+    func syncsAChainFactsChangeAfterTheRunningSync() async throws {
+        let (before, after) = Self.chainBeforeAndAfterTheChange()
+        let sut = try await makeSUT(remoteChains: [before])
+        sut.source.onRead = { [source = sut.source, eventCenter = sut.eventCenter] in
+            source.onRead = { source.chainsToReturn = [StackChain.stub(after)] }
+            eventCenter.notify(with: StackChainFactsChanged())
+        }
+
+        sut.service.syncUpChains()
+
+        _ = await sut.awaitSyncComplete(saving: after)
+        #expect(try await sut.fetchAll().map(\.name) == [after.name])
+    }
+
+    /// Nothing else syncs an unchanged chain list again, so without a retry a new install would stay at the setup error.
+    @Test("Retries after a failed read of the stack's chain facts")
+    func retriesAFailedChainFactsRead() async throws {
+        let chain = ChainMock.makeRemoteChain(name: "Polkadot")
+        let sut = try await makeSUT(remoteChains: [chain])
+        sut.source.errorToThrow = NSError(domain: "chain facts", code: 5)
+        sut.source.onRead = { [source = sut.source] in
+            source.onRead = { source.errorToThrow = nil }
+        }
+
+        sut.service.syncUpChains()
+
+        _ = await sut.awaitSyncComplete(saving: chain)
+        #expect(try await sut.fetchAll().map(\.name) == [chain.name])
+    }
+}
+
+private extension ChainSyncServiceTests {
+    static func chainBeforeAndAfterTheChange() -> (RemoteChainModel, RemoteChainModel) {
+        let chainId = ChainMock.randomChainId()
+        return (
+            ChainMock.makeRemoteChain(id: chainId, name: "Polkadot"),
+            ChainMock.makeRemoteChain(id: chainId, name: "Polkadot v2")
+        )
+    }
+}
+
+private extension ChainSyncServiceTests.SUTModel {
+    /// Returns once the service has stopped syncing, which `BaseSyncService` logs after the completion event.
+    func awaitSyncStopped() async throws {
+        try await logger.waitForDebug(containing: "Sync completed")
+    }
+
+    func awaitSyncComplete(saving chain: RemoteChainModel) async -> EventProtocol {
+        await eventCenter.waitForEvent { event in
+            (event as? ChainSyncDidComplete)?.newOrUpdatedChains.contains { $0.name == chain.name } == true
+        }
     }
 }

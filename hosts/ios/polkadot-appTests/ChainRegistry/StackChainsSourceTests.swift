@@ -18,7 +18,7 @@ struct StackChainsSourceTests {
         let chainList = try Self.chainList([people, hydration])
         let source = Self.source(stackChains: [Self.stackPeople])
 
-        let chains = try source.chains(chainList: chainList)
+        let chains = try source.chains(chainList: chainList, installed: [])
 
         let model = Self.remoteChain(
             Self.stackPeople,
@@ -38,10 +38,91 @@ struct StackChainsSourceTests {
         let chainList = try Self.chainList([])
         let source = Self.source(stackChains: [storage])
 
-        let chains = try source.chains(chainList: chainList)
+        let chains = try source.chains(chainList: chainList, installed: [])
 
         let model = Self.remoteChain(storage, name: "Web3Storage", assets: [], addressPrefix: 42)
         #expect(chains == [StackChain(hostChain: storage, model: model, hasEntry: false)])
+    }
+
+    /// The chain decides what names the asset and how its amounts read: an entry that names another asset or the wrong
+    /// decimals sends payments to the wrong asset or shows amounts off by orders of magnitude. The entry still says how
+    /// the app shows the asset, and every other asset stays as the entry has it.
+    @Test
+    func thePaymentAssetIsAsItsChainSays() throws {
+        let native = ChainMock.makeRemoteAsset()
+        let listed = Self.pusd(symbol: "OLD", precision: 18, typeExtras: nil)
+        let people = Self.people(assets: [native, listed])
+        let chainList = try Self.chainList([people])
+        let source = Self.source(
+            stackChains: [Self.stackPeople],
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+        )
+
+        let chains = try source.chains(chainList: chainList, installed: [])
+
+        let read = Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
+        #expect(chains.map(\.model.assets) == [[native, read]])
+    }
+
+    /// Without the asset under its kept id the app has nothing to pay in, so a chain whose entry lacks it gets it.
+    @Test
+    func thePaymentAssetIsAddedToAnEntryWithoutIt() throws {
+        let native = ChainMock.makeRemoteAsset()
+        let chainList = try Self.chainList([Self.people(assets: [native])])
+        let source = Self.source(
+            stackChains: [Self.stackPeople],
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+        )
+
+        let chains = try source.chains(chainList: chainList, installed: [])
+
+        let added = RemoteAssetModel(
+            assetId: 1,
+            icon: nil,
+            name: nil,
+            symbol: "pUSD",
+            precision: 6,
+            priceId: nil,
+            staking: nil,
+            type: "statemine",
+            typeExtras: Self.pusdExtras,
+            buyProviders: nil
+        )
+        #expect(chains.map(\.model.assets) == [[native, added]])
+    }
+
+    /// Coinage and the chats need the People chain's main asset. A Remote Config entry that is missing or cannot be
+    /// read must not take it from an installed app, which still follows the stack to the chain's new nodes. The payment
+    /// asset is still as the core describes it, since payments go to the asset the installed chain names.
+    @Test
+    func anInstalledChainWithoutAnEntryKeepsWhatAnEarlierOneGave() throws {
+        let installed = try Self.installedPeople(
+            nodes: [],
+            strategy: nil,
+            genesisHash: nil,
+            paymentAsset: Self.pusd(symbol: "OLD", precision: 18, typeExtras: nil)
+        )
+        let chainList = try Self.chainList([])
+        let source = Self.source(
+            stackChains: [Self.stackPeople],
+            chainFacts: [Self.stackPeople.chainId: ChainFacts(paymentAsset: Self.heldPusd)]
+        )
+
+        let chain = try #require(source.chains(chainList: chainList, installed: [installed]).first)
+        let updated = ChainModelConverter().update(
+            localModel: installed,
+            remoteModel: chain.model,
+            additionalAssets: [],
+            order: 0
+        )
+
+        let expected = try Self.installedPeople(
+            nodes: Self.stackPeople.rpc.map { RemoteChainNodeModel(url: $0, name: $0, features: nil) },
+            strategy: "uniform",
+            genesisHash: Self.stackPeople.genesisHash.toHex(),
+            paymentAsset: Self.pusd(symbol: "pUSD", precision: 6, typeExtras: Self.pusdExtras)
+        )
+        #expect(updated == expected)
     }
 
     /// The stack has all a chain needs to run, so an entry the app cannot read, of any chain, must not keep the stack's
@@ -53,7 +134,7 @@ struct StackChainsSourceTests {
         let chainList = #"[{"chainId":"hydration"},\#(entry)]"#
         let source = Self.source(stackChains: [Self.stackPeople])
 
-        let chains = try source.chains(chainList: chainList)
+        let chains = try source.chains(chainList: chainList, installed: [])
 
         #expect(chains.map(\.model.name) == ["Polkadot People"])
     }
@@ -71,7 +152,7 @@ struct StackChainsSourceTests {
         let logger = RecordingLogger()
         let source = Self.source(stackChains: [Self.stackPeople, bulletin], logger: logger)
 
-        let chains = try source.chains(chainList: chainList)
+        let chains = try source.chains(chainList: chainList, installed: [])
 
         #expect(chains.map(\.model.name) == ["Other People", "Bulletin"])
         #expect(logger.lines == [
@@ -93,7 +174,7 @@ struct StackChainsSourceTests {
             hopNodes: ["wss://hop.stack.example"]
         )
 
-        let chains = try source.chains(chainList: chainList)
+        let chains = try source.chains(chainList: chainList, installed: [])
 
         let hop = try RemoteChainExternalApiSet(
             transactionHistory: nil,
@@ -110,7 +191,7 @@ struct StackChainsSourceTests {
         let source = Self.source(stackChains: nil)
 
         #expect(throws: StackChainsSourceError.noStackServices) {
-            try source.chains(chainList: chainList)
+            try source.chains(chainList: chainList, installed: [])
         }
     }
 
@@ -122,13 +203,86 @@ struct StackChainsSourceTests {
         let source = Self.source(stackChains: [Self.stackPeople])
 
         #expect(throws: DecodingError.self) {
-            try source.chains(chainList: chainList)
+            try source.chains(chainList: chainList, installed: [])
         }
     }
 }
 
 private extension StackChainsSourceTests {
     static let stackPeople = chain(role: "People", chainId: AppConfig.Chains.peopleChain)
+
+    static let pusdExtras = JSON.dictionaryValue([
+        "assetId": .stringValue("0x010300711704320576c8eb0b"),
+        "palletName": .stringValue("Assets")
+    ])
+
+    /// pUSD as the core describes it on People.
+    static let heldPusd = HeldAsset(
+        assetId: 1,
+        token: Token(symbol: "pUSD", decimals: 6),
+        pallet: "Assets",
+        key: "0x010300711704320576c8eb0b"
+    )
+
+    /// pUSD as an entry lists it, with the name, icon and price the app shows.
+    static func pusd(symbol: String, precision: UInt16, typeExtras: JSON?) -> RemoteAssetModel {
+        RemoteAssetModel(
+            assetId: 1,
+            icon: URL(string: "https://icons.example/pusd.svg"),
+            name: "Digital dollar",
+            symbol: symbol,
+            precision: precision,
+            priceId: "tether",
+            staking: nil,
+            type: "statemine",
+            typeExtras: typeExtras,
+            buyProviders: nil
+        )
+    }
+
+    /// People's entry in Remote Config with these assets.
+    static func people(assets: [RemoteAssetModel]) -> RemoteChainModel {
+        remoteChain(stackPeople, name: "People", assets: assets, addressPrefix: 0)
+    }
+
+    /// People as the app saved it from an entry that gave every field an entry can give.
+    static func installedPeople(
+        nodes: [RemoteChainNodeModel],
+        strategy: String?,
+        genesisHash: String?,
+        paymentAsset: RemoteAssetModel
+    ) throws -> ChainModel {
+        let icon = try #require(URL(string: "https://icons.example/people.svg"))
+        let native = RemoteAssetModel(
+            assetId: 0,
+            icon: icon,
+            name: "Paseo",
+            symbol: "PAS",
+            precision: 10,
+            priceId: "polkadot",
+            staking: ["nomination-pools"],
+            type: "native",
+            typeExtras: .dictionaryValue(["existentialDeposit": .stringValue("1")]),
+            buyProviders: .dictionaryValue(["ramp": .stringValue("on")])
+        )
+        let remote = RemoteChainModel(
+            chainId: stackPeople.chainId,
+            parentId: nil,
+            name: "Polkadot People",
+            assets: [native, paymentAsset],
+            nodes: nodes,
+            nodeSelectionStrategy: strategy,
+            addressPrefix: 7,
+            genesisHash: genesisHash,
+            types: ChainModel.TypesSettings(url: nil, overridesCommon: true),
+            icon: icon,
+            options: ["testnet"],
+            externalApi: nil,
+            explorers: [ChainModel.Explorer(name: "Explorer", account: nil, extrinsic: nil, event: nil)],
+            additional: .dictionaryValue(["defaultBlockTime": .unsignedIntValue(6000)])
+        )
+        return ChainMock.makeChainModel(from: remote, order: 0)
+    }
 
     static func chain(role: String, chainId: String) -> HostChain {
         HostChain(
@@ -173,6 +327,7 @@ private extension StackChainsSourceTests {
     static func source(
         stackChains: [HostChain]?,
         hopNodes: [String] = [],
+        chainFacts: [String: ChainFacts] = [:],
         logger: LoggerProtocol = StubLogger()
     ) -> StackChainsSource {
         let services = stackChains.map { chains in
@@ -183,6 +338,7 @@ private extension StackChainsSourceTests {
         }
         return StackChainsSource(
             launchServices: { services },
+            chainFacts: { _ in chainFacts },
             logger: logger
         )
     }

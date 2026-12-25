@@ -62,6 +62,7 @@ enum ChainRegistryFactory {
         let chainSyncService = ChainSyncService(
             chainsSource: StackChainsSource(
                 launchServices: { TrUAPIBundledStack.openedServices?.services },
+                chainFacts: { try $0.chainFacts(databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory()) },
                 logger: Logger.shared
             ),
             coreRemoteConfig: FirebaseApplicationService.shared.coreRemoteConfig,
