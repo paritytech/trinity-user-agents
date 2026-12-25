@@ -16,7 +16,7 @@ pub type StorageSnapshot = DecodableAtBlock<Vec<Option<Vec<u8>>>>;
 
 /// The Blake2-256 hash of a storage value, `None` for an absent entry. It
 /// stands in for the value when comparing it with a later one.
-pub fn value_hash(value: &Option<Vec<u8>>) -> Option<[u8; 32]> {
+fn value_hash(value: &Option<Vec<u8>>) -> Option<[u8; 32]> {
 	value.as_deref().map(blake2_256)
 }
 

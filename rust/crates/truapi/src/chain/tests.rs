@@ -38,7 +38,6 @@ pub use live_storage_watch::{
 mod watched_storage;
 
 const GENESIS: H256 = H256([0xab; 32]);
-const STORAGE_SUBSCRIPTION: &str = "storage";
 
 /// A linear chain the scripted node serves over both the legacy methods and
 /// chainHead, plus the scripted outcome of validation and submission.
@@ -167,12 +166,6 @@ impl Node {
 		json!([self.change_set_of_keys_at(&params[0], at)])
 	}
 
-	/// The first `state_subscribeStorage` notification, at the best block.
-	fn initial_storage_notification(&self, params: &Value) -> String {
-		let best = self.block(self.best).hash;
-		storage_notification(self.change_set_of_keys_at(&params[0], best))
-	}
-
 	/// A change set holding every one of `keys` the node answers for at `at`,
 	/// with `null` for the absent ones.
 	fn change_set_of_keys_at(&self, keys: &Value, at: H256) -> Value {
@@ -216,7 +209,7 @@ impl Node {
 
 	/// The frames of an operation started on the follow in `params`: the
 	/// reply naming it, then `events` with its id filled in.
-	fn operation(
+	pub fn operation(
 		&mut self,
 		response: &dyn Fn(Value) -> String,
 		params: &Value,
@@ -292,12 +285,6 @@ impl Node {
 				vec![response(events.unwrap_or(Value::Null))]
 			},
 			"state_queryStorageAt" => vec![response(self.query_storage_at(params))],
-			"state_subscribeStorage" => {
-				vec![
-					response(json!(STORAGE_SUBSCRIPTION)),
-					self.initial_storage_notification(params),
-				]
-			},
 			"chainHead_v1_follow" => {
 				let follow = format!("follow-{}", self.follows.len() + 1);
 				self.follows.push(follow.clone());
@@ -311,7 +298,14 @@ impl Node {
 						"finalizedBlockHashes": (self.finalized - self.replayed_finalized..=self.finalized)
 							.map(|number| self.block(number).hash)
 							.collect::<Vec<_>>(),
-						"finalizedBlockRuntime": null
+						"finalizedBlockRuntime": {"type": "valid", "spec": {
+							"specName": "bulletin",
+							"implName": "bulletin",
+							"specVersion": 1,
+							"implVersion": 1,
+							"transactionVersion": 1,
+							"apis": {},
+						}}
 					})),
 				];
 				for number in self.finalized + 1..=self.best {
@@ -393,7 +387,6 @@ impl Node {
 				frames
 			},
 			"chainHead_v1_stopOperation" if self.unanswered_stops => vec![],
-			"state_unsubscribeStorage" |
 			"chainHead_v1_unpin" |
 			"chainHead_v1_unfollow" |
 			"chainHead_v1_stopOperation" |
@@ -447,16 +440,6 @@ fn follow_event(follow: &str, result: Value) -> String {
 		"jsonrpc": "2.0",
 		"method": "chainHead_v1_followEvent",
 		"params": {"subscription": follow, "result": result}
-	})
-	.to_string()
-}
-
-/// A `state_storage` notification of `change_set`.
-fn storage_notification(change_set: Value) -> String {
-	json!({
-		"jsonrpc": "2.0",
-		"method": "state_storage",
-		"params": {"subscription": STORAGE_SUBSCRIPTION, "result": change_set}
 	})
 	.to_string()
 }

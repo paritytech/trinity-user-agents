@@ -313,8 +313,10 @@ The core's own connection to a chain carries two `chainHead_v1_follow`
 subscriptions, which is all a light client allows: the Subxt client's, which
 submits transactions, and the follow hub's
 ([shared chain follow RFC](docs/rfcs/shared-chain-follow.md)). Heads, transaction
-validation, the birth block of a built extrinsic, and reads of blocks the hub
-pins go through the hub. While a durable transaction is live on a chain, the
+validation, storage watches, the runtime and metadata a built extrinsic signs,
+and reads of blocks the hub pins go through the hub. The runtime code hash that
+keys the shared metadata download is a storage operation on the follow that
+asks for the metadata. While a durable transaction is live on a chain, the
 core reads the body of each block that chain finalizes through the hub, and the
 search for the transaction uses those bodies. The legacy methods serve blocks
 older than the follow.

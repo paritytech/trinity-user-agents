@@ -3,8 +3,6 @@
 use std::sync::Arc;
 
 use subxt::{
-	client::OnlineClientAtBlock,
-	config::SubstrateConfig,
 	metadata::ArcMetadata,
 	utils::{AccountId32, H256},
 };
@@ -16,7 +14,7 @@ use super::{
 };
 use crate::{
 	Spawner,
-	chain::{AccountNonces, HashAndNumber, MortalExtrinsic, WatchedStorage},
+	chain::{AccountNonces, HashAndNumber, MortalExtrinsic, RuntimeAtBlock, WatchedStorage},
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	platform::{ChainProvider, ExtrinsicVersionHost},
 };
@@ -104,8 +102,8 @@ impl ExtrinsicService {
 		genesis: H256,
 		block: HashAndNumber,
 	) -> Result<ExtrinsicService, ExtrinsicBuildError> {
-		let client = self.storage.client_at(genesis, block).await?;
-		let cached_runtime = CachedRuntime { genesis, runtime: runtime_at(&client) };
+		let runtime = self.storage.runtime_at(genesis, block).await?;
+		let cached_runtime = CachedRuntime { genesis, runtime: born_at(runtime) };
 		Ok(Self {
 			storage: self.storage.clone(),
 			nonces: self.nonces.clone(),
@@ -122,14 +120,10 @@ impl ExtrinsicService {
 	}
 }
 
-/// The runtime at `client`'s block, which an extrinsic built there is born at.
-fn runtime_at(client: &OnlineClientAtBlock<SubstrateConfig>) -> RuntimeAtBirth {
-	RuntimeAtBirth {
-		birth: HashAndNumber { hash: client.block_hash(), number: client.block_number() },
-		spec_version: client.spec_version(),
-		transaction_version: client.transaction_version(),
-		metadata: client.metadata(),
-	}
+/// `runtime` as the runtime an extrinsic built at its block is born at.
+fn born_at(runtime: RuntimeAtBlock) -> RuntimeAtBirth {
+	let RuntimeAtBlock { at: birth, spec_version, transaction_version, metadata } = runtime;
+	RuntimeAtBirth { birth, spec_version, transaction_version, metadata }
 }
 
 #[async_trait::async_trait]
@@ -138,8 +132,7 @@ impl BuildSource for ExtrinsicService {
 		if let Some(runtime) = self.cached_runtime_of(genesis) {
 			return Ok(runtime);
 		}
-		let client = self.storage.client_at_finalized_head(genesis).await?;
-		Ok(runtime_at(&client))
+		Ok(born_at(self.storage.runtime_at_finalized_head(genesis).await?))
 	}
 
 	async fn host_extension_version(

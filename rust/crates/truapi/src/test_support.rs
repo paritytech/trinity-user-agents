@@ -2178,18 +2178,19 @@ fn take_method_gate(
 	Some(gates.remove(index).1)
 }
 
-/// The scripting key for one request: a `state_call` is keyed by the runtime API
-/// it names, every other method by its own name.
+/// The scripting key for one request: a `state_call` or `chainHead_v1_call` is
+/// keyed by the runtime API it names, every other method by its own name.
 ///
-/// A path that reads both metadata and a view function issues both through
-/// `state_call`, so keying those two apart is what lets a script answer them
+/// A path that reads both metadata and a view function issues both as runtime
+/// calls, so keying those two apart is what lets a script answer them
 /// differently.
 fn response_key(request: &serde_json::Value) -> Option<&str> {
 	let method = request["method"].as_str()?;
-	if method == "state_call" {
-		return Some(request["params"][0].as_str().unwrap_or(method));
+	match method {
+		"state_call" => Some(request["params"][0].as_str().unwrap_or(method)),
+		"chainHead_v1_call" => Some(request["params"][2].as_str().unwrap_or(method)),
+		_ => Some(method),
 	}
-	Some(method)
 }
 
 /// Answer each request as it arrives, keyed by [`response_key`], echoing its id.
@@ -2202,7 +2203,9 @@ fn response_key(request: &serde_json::Value) -> Option<&str> {
 /// Exhausted method scripts panic so one read cannot reuse another's response.
 ///
 /// A hash scripted as the answer to `chainHead_v1_follow` is the finalized
-/// block: the follow opens and reports that block as finalized and best.
+/// block: the follow opens and reports that block as finalized and best. A
+/// `chainHead_v1_call` is started and finishes with its scripted answer as
+/// the output, and an unscripted `chainHead_v1_storage` is refused.
 ///
 /// Waits indefinitely for the next request rather than giving up after a fixed
 /// number of polls, so work between requests cannot race the pump.
@@ -2240,6 +2243,12 @@ fn method_keyed_responses(
 						.iter()
 						.filter(|(candidate, _)| *candidate == key)
 						.collect::<Vec<_>>();
+					if key == "chainHead_v1_storage" && scripted.is_empty() {
+						return Some((
+							format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"result":"limitReached"}}}}"#),
+							(answered + 1, Vec::new()),
+						));
+					}
 					let result = scripted
 						.get(occurrence)
 						.map(|(_, body)| body.clone())
@@ -2252,7 +2261,7 @@ fn method_keyed_responses(
 						});
 					if key == "chainHead_v1_follow" && result.starts_with(r#""0x"#) {
 						let initialized = format!(
-							r#"{{"jsonrpc":"2.0","method":"chainHead_v1_followEvent","params":{{"subscription":"follow","result":{{"event":"initialized","finalizedBlockHashes":[{result}],"finalizedBlockRuntime":null}}}}}}"#
+							r#"{{"jsonrpc":"2.0","method":"chainHead_v1_followEvent","params":{{"subscription":"follow","result":{{"event":"initialized","finalizedBlockHashes":[{result}],"finalizedBlockRuntime":{{"type":"valid","spec":{{"specName":"test","implName":"test","specVersion":1,"implVersion":1,"transactionVersion":1,"apis":{{}}}}}}}}}}}}"#
 						);
 						let best = format!(
 							r#"{{"jsonrpc":"2.0","method":"chainHead_v1_followEvent","params":{{"subscription":"follow","result":{{"event":"bestBlockChanged","bestBlockHash":{result}}}}}}}"#
@@ -2260,6 +2269,17 @@ fn method_keyed_responses(
 						return Some((
 							format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":"follow"}}"#),
 							(answered + 1, vec![best, initialized]),
+						));
+					}
+					if value["method"] == "chainHead_v1_call" {
+						let done = format!(
+							r#"{{"jsonrpc":"2.0","method":"chainHead_v1_followEvent","params":{{"subscription":"follow","result":{{"event":"operationCallDone","operationId":"call-{answered}","output":{result}}}}}}}"#
+						);
+						return Some((
+							format!(
+								r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"result":"started","operationId":"call-{answered}"}}}}"#
+							),
+							(answered + 1, vec![done]),
 						));
 					}
 					return Some((
