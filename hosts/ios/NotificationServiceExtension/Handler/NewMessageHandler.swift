@@ -208,18 +208,9 @@ private extension NewMessageHandler {
         let mapper = ChainModelMapper()
         let repository = SubstrateDataStorageFacade.shared
             .createRepository(mapper: AnyCoreDataMapper(mapper))
-        let mainAsset = AppConfig.Assets.mainAsset
-        let chain = try await repository.fetchOperation(
-            by: { mainAsset.chainId },
-            options: RepositoryFetchOptions()
-        )
-        .asyncExecute()
 
         // Without the asset its decimals are unknown, so the notification must not name an amount.
-        guard let asset = chain?.asset(for: mainAsset.assetId) else {
-            throw ChainModelFetchError.noAsset(assetId: mainAsset.assetId)
-        }
-        return asset.digitalDollarDisplayInfo
+        return try await repository.chainAsset(for: AppConfig.Assets.mainAsset).asset.digitalDollarDisplayInfo
     }
 
     func makeBody(
