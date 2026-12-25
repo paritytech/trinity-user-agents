@@ -32,7 +32,7 @@ enum Strategy {
 ///
 /// A spend of the user pays with coins as far as they go. Entries cover the
 /// whole amount only when there is no coin.
-fn strategies_for(initiator: Option<Initiator>) -> &'static [Strategy] {
+fn ordered_strategies(initiator: Option<Initiator>) -> &'static [Strategy] {
 	use Strategy::{CoinsAndEntries, Entries, ExactCoins, SplitCoins};
 	match initiator {
 		Some(Initiator::User) => &[ExactCoins, SplitCoins, CoinsAndEntries],
@@ -91,7 +91,7 @@ impl<'a> Pool<'a> {
 	/// What the first strategy that covers `amount` chooses.
 	pub fn cover(&self, amount: u64, initiator: Option<Initiator>) -> Outcome {
 		let mut failure = Outcome::Uncovered;
-		for strategy in strategies_for(initiator) {
+		for strategy in ordered_strategies(initiator) {
 			match self.apply(*strategy, amount) {
 				Outcome::Selected(choice) => return Outcome::Selected(choice),
 				Outcome::ShortOfTokens => failure = Outcome::ShortOfTokens,

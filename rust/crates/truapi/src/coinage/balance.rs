@@ -80,13 +80,18 @@ pub fn holdings(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams)
 		.filter_map(|record| {
 			let selectability = classify(&record.asset, view, now, params).selectability;
 			(selectability != Selectability::Never)
-				.then(|| holding(record, selectability == Selectability::Now, view, params))
+				.then(|| build_holding(record, selectability == Selectability::Now, view, params))
 		})
 		.collect();
 	Holdings { balance: balance(view, purse, now, params), rows }
 }
 
-fn holding(record: &AssetRecord, ready: bool, view: &Snapshot, params: &ChainParams) -> Holding {
+fn build_holding(
+	record: &AssetRecord,
+	ready: bool,
+	view: &Snapshot,
+	params: &ChainParams,
+) -> Holding {
 	let AssetRecord { asset, exponent } = *record;
 	let age = view.coin_on_chain(&asset).map(|coin| coin.age);
 	let quality_ring = find_source_entry(view, &asset).and_then(|entry| view.entry_in_ring(&entry));

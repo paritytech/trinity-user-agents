@@ -3,7 +3,7 @@
 
 use super::{
 	Arriving, CoinClass, ExportStatus, HeldBack, Selectability, is_never_observed, recycle_due,
-	usage::{Presence, Usage, failed, finally_succeeded, presence, usage},
+	usage::{Presence, Usage, has_failed, has_finally_succeeded, presence, usage},
 };
 use crate::{
 	coinage::{
@@ -71,10 +71,10 @@ fn arriving_coin(
 pub fn export_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	let registrations = view.registrations();
 	let creator = registrations.creator(coin);
-	if creator.is_some_and(failed) {
+	if creator.is_some_and(has_failed) {
 		return ExportStatus::NeverMinted;
 	}
-	if creator.is_some_and(|facts| !finally_succeeded(facts)) {
+	if creator.is_some_and(|facts| !has_finally_succeeded(facts)) {
 		return ExportStatus::NotYetMinted;
 	}
 	if let Some(status) =
