@@ -161,11 +161,6 @@ public protocol HostBridge: AnyObject, Sendable {
     /// return promptly.
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool
 
-    /// The chains this host builds as V5 general transactions, each with its
-    /// transaction extension pipeline; every other chain is built as V4. The
-    /// core builds its own extrinsics the same way. Defaults to none.
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap
-
     /// The product's worker crashed `crashes` times in a row while it was
     /// needed: tell the user that product is not working. The core keeps
     /// starting it again, waiting longer each time, so this needs no answer.
@@ -659,9 +654,6 @@ public extension HostBridge {
             languageTag: Locale.current.language.languageCode?.identifier ?? "en"
         )
     }
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        ExtensionVersionMap(chains: [])
-    }
     func workerCrashing(productId: ProductId, crashes: UInt32) {}
     func devicePaired(device: PairedSsoPeer) {}
     func durableWorkChanged(pending: Bool) {}
@@ -1147,12 +1139,6 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
         try await withHostRejection {
             try await bridge.featureSupported(request: request)
-        }
-    }
-
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        try await withHostRejection {
-            try await bridge.transactionExtensionVersions()
         }
     }
 

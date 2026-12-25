@@ -20,7 +20,10 @@ const LOCALHOST_PRODUCT_LABEL: &str = "localhost";
 /// The start of a development product identifier that names a port.
 const LOCALHOST_PORT_PREFIX: &str = "localhost:";
 
-/// Public share hosts append this suffix to a complete dotNS identity.
+/// The suffix [`ProductId::from_share_host`] reads off a share host.
+///
+/// Such a host is a complete dotNS identity plus `.li`. A stack's own share
+/// links follow its `web-gateway` instead.
 pub const PRODUCT_SHARE_SUFFIX: &str = ".li";
 
 /// A product identifier in normalized form: trimmed, lowercased, and either a
@@ -251,19 +254,14 @@ impl ProductId {
 		self.privileged_product() == Some(PrivilegedProduct::Game)
 	}
 
-	/// Parse a share host, without a URL or network lookup. Any TLD parses;
-	/// the host's stack decides whether it serves the product.
+	/// Parse a share host, without a URL or network lookup.
+	///
+	/// Any TLD parses, so the caller checks that the id is on its network.
 	pub fn from_share_host(input: &str) -> Option<Self> {
 		let hostname = normalize_host(input);
 		let identifier = hostname.strip_suffix(PRODUCT_SHARE_SUFFIX)?.parse::<Self>().ok()?;
 		identifier.network_suffix()?;
 		Some(identifier)
-	}
-
-	/// The public share host on this identity's network, excluding local development.
-	pub fn to_share_host(&self) -> Option<String> {
-		self.network_suffix()?;
-		Some(format!("{self}{PRODUCT_SHARE_SUFFIX}"))
 	}
 
 	/// Name an executable without changing its product's nested namespace.

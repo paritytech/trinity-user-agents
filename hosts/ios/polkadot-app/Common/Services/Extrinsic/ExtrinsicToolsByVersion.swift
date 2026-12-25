@@ -1,0 +1,56 @@
+import Foundation
+import Operation_iOS
+import os
+import StructuredConcurrency
+import SubstrateSdk
+import TrUAPIHost
+
+/// The version is resolved on every use, so after a runtime upgrade the next use gets tools built for the new
+/// version.
+final class ExtrinsicToolsByVersion<Tools>: @unchecked Sendable {
+    private let chainId: ChainId
+    private let transaction: HostTransaction
+    private let versionProvider: ExtrinsicVersionProviding
+    private let toolsMaker: any ExtrinsicToolsMaking<Tools>
+    private let built = OSAllocatedUnfairLock<[Extrinsic.Version: Tools]>(initialState: [:])
+
+    init(
+        chainId: ChainId,
+        transaction: HostTransaction,
+        versionProvider: ExtrinsicVersionProviding,
+        toolsMaker: any ExtrinsicToolsMaking<Tools>
+    ) {
+        self.chainId = chainId
+        self.transaction = transaction
+        self.versionProvider = versionProvider
+        self.toolsMaker = toolsMaker
+    }
+
+    func current() async throws -> Tools {
+        let version = try await versionProvider.getExtrinsicVersion(for: chainId, building: transaction)
+
+        if let cached = built.withLock({ $0[version] }) {
+            return cached
+        }
+
+        let tools = try toolsMaker.makeTools(for: version)
+
+        return built.withLock { current in
+            if let existing = current[version] { return existing }
+            current[version] = tools
+            return tools
+        }
+    }
+
+    /// A wrapper that resolves the version when it runs, then runs what `makeWrapper` makes from that
+    /// version's tools.
+    func resolvingWrapper<Result>(
+        _ makeWrapper: @escaping (Tools) throws -> CompoundOperationWrapper<Result>
+    ) -> CompoundOperationWrapper<Result> {
+        let operation = AsyncTaskOperation { [self] in
+            try await makeWrapper(current()).asyncExecute()
+        }
+
+        return CompoundOperationWrapper(targetOperation: operation)
+    }
+}

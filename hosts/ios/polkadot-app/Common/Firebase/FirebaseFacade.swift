@@ -1,7 +1,6 @@
 import Foundation
 import Combine
 import AsyncExtensions
-import ChainRegistry
 import FoundationExt
 import StructuredConcurrency
 import FirebaseRemoteConfig
@@ -69,10 +68,6 @@ extension FirebaseFacade: RemoteConfigManaging {
             applyCachedConfigIfValid()
         }
         scheduleRemoteFetch()
-    }
-
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
-        firebaseService.syncedTxExtensionVersions()
     }
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig {

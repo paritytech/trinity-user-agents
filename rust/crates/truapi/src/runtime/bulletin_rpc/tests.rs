@@ -735,10 +735,7 @@ mod orchestration {
 
 	fn rpc(provider: Arc<BulletinScriptedProvider>) -> BulletinRpc {
 		let chain = ChainRuntime::new(provider, Spawner::for_test());
-		let extrinsics = Arc::new(ExtrinsicService::over_chain(
-			chain.clone(),
-			Arc::new(crate::chain::V4OnlyHost),
-		));
+		let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone()));
 		BulletinRpc::new(chain, extrinsics, [0x42; 32])
 			.with_allowance_block_wait_timeout(Duration::from_millis(25))
 	}

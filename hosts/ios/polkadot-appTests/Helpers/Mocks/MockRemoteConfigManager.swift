@@ -1,11 +1,9 @@
 import Foundation
-import ChainRegistry
 
 @testable import polkadot_app
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
     var errorToThrow: Error?
-    var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
     var hangs = false
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
@@ -27,9 +25,5 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
             throw error
         }
         return remoteConfig
-    }
-
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
-        txExtensionVersions
     }
 }
