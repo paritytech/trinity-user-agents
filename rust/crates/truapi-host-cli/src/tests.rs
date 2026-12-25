@@ -438,7 +438,11 @@ fn pairing_deeplink_becomes_a_public_persistable_host_record() {
 	let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
 
 	assert_eq!(
-		paired_host_from_deeplink(&deeplink).unwrap(),
+		proposed_paired_host(
+			&Network::default().bundled_stack(ChainBackend::Rpc).core_stack(),
+			&deeplink
+		)
+		.unwrap(),
 		PairedHost::new(
 			[1; 32],
 			[2; 32],
@@ -449,6 +453,65 @@ fn pairing_deeplink_becomes_a_public_persistable_host_record() {
 			}
 		)
 	);
+}
+
+/// The pairing deeplink of a CLI pairing host on the default network, whose
+/// stack has a link.
+///
+/// How tightly a QR code packs a key depends on the digits in its hex, and
+/// about one random pair of keys in a thousand packs worse than this one.
+pub fn linked_pairing_deeplink() -> String {
+	let config = pairing_host_config(Network::default().app_stack())
+		.expect("the pairing host config is valid");
+	let key = |hex_key: &str| -> [u8; 32] { hex::decode(hex_key).unwrap().try_into().unwrap() };
+	truapi::host_logic::sso::pairing::build_pairing_deeplink(
+		DEEPLINK_SCHEME,
+		key("529d31d13b272565aa92ba37985d0380d3a558539cc432bcf4893c31f5300c50"),
+		key("21deaafee70148d0ae5ed7268beca0471b59fecb9e8dbcdf5326798f5d2642d8"),
+		&config,
+	)
+}
+
+const NO_LINK_REFUSAL: &str = "this host runs a stack with no link, so it cannot pair with a \
+                               host that names its stack; run it with --stack <link>";
+
+/// A signing host on a local descriptor file has no link, so it cannot show it
+/// runs the stack a pairing host names. The refusal says to run it with
+/// `--stack <link>`. That would not help a signing host on another stack, whose
+/// refusal gives the link to open on the pairing host.
+#[test]
+fn a_signing_host_without_a_stack_link_says_how_to_pair_with_a_named_stack() {
+	let deeplink = linked_pairing_deeplink();
+	let other = Network::PcfDevnet.app_stack();
+	let local = Network::default().bundled_stack(ChainBackend::Rpc).core_stack();
+
+	proposed_paired_host(&Network::default().app_stack(), &deeplink)
+		.expect("both hosts run the default network's stack");
+	assert_eq!(proposed_paired_host(&local, &deeplink).unwrap_err().to_string(), NO_LINK_REFUSAL);
+	assert_eq!(
+		proposed_paired_host(&other, &deeplink).unwrap_err().to_string(),
+		format!(
+			"the pairing host names another stack, or this host's by another link; open {} on it \
+			 and scan its new code",
+			Network::PcfDevnet.pointer().to_link(trinity_stack::DEFAULT_LINK_BASE)
+		)
+	);
+}
+
+/// Pairing refuses the stack before it announces or allocates anything. Both
+/// start by resolving the session's signer, so a session that still has none
+/// did neither.
+#[tokio::test]
+async fn pairing_refuses_the_stack_before_announcing_anything() -> Result<()> {
+	let base_path = tempfile::tempdir()?;
+	let mut session = unfinished_session(base_path.path(), "pending").await?;
+	finish_session_account(&session)?;
+	let deeplink = linked_pairing_deeplink();
+
+	let refused = establish_paired_host(&mut session, &deeplink).await.unwrap_err();
+
+	assert_eq!((refused.to_string().as_str(), session.signer.is_none()), (NO_LINK_REFUSAL, true));
+	Ok(())
 }
 
 #[tokio::test]

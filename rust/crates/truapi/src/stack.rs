@@ -45,7 +45,9 @@ use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 };
 
-use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
+use crate::{
+	CallError, ProductId, display_text, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX,
+};
 
 pub use build_config::{AppIds, BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -254,8 +256,9 @@ impl ReservedValuesPolicy {
 /// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
-/// hands out also carries the checks of its chains, and a stack read from a
-/// descriptor carries its `web-gateway`. Equality ignores both: hosts share
+/// hands out also carries the checks of its chains, a stack read through a
+/// pointer carries that pointer, and a stack read from a descriptor carries its
+/// `web-gateway`. Equality ignores all three, and the display name. Hosts share
 /// product links on the gateway of the copy they read at launch, the bundled
 /// one or an imported stack's stored one, so a newer copy that only moves the
 /// gateway needs no restart.
@@ -268,6 +271,10 @@ pub struct Stack {
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
 	hop_nodes: Vec<String>,
+	#[partial_eq(skip)]
+	name: String,
+	#[partial_eq(skip)]
+	pointer: Option<Pointer>,
 	#[partial_eq(skip)]
 	web_gateway: Option<WebGateway>,
 	#[debug(skip)]
@@ -510,7 +517,18 @@ impl Stack {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		reserved_values.refuse_unsigned(pointer)?;
 		let verified = open(descriptor, pointer).map_err(StackError::Descriptor)?;
-		Self::from_descriptor(pointer.stack_id(), &verified.descriptor, reserved_values)
+		Self::read_through(pointer, &verified.descriptor, reserved_values)
+	}
+
+	/// The stack `descriptor` names, read through `pointer`, which gives the
+	/// stack its id and is kept as [`Self::pointer`].
+	fn read_through(
+		pointer: &Pointer,
+		descriptor: &Descriptor,
+		reserved_values: &ReservedValuesPolicy,
+	) -> Result<Self, StackError> {
+		let stack = Self::from_descriptor(pointer.stack_id(), descriptor, reserved_values)?;
+		Ok(Self { pointer: Some(pointer.clone()), ..stack })
 	}
 
 	/// The stack a local descriptor file names, under `stack_id`, the tool's
@@ -558,6 +576,7 @@ impl Stack {
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
 			hop_nodes: hop_nodes_in(descriptor),
+			name: display_name(&descriptor.name),
 			web_gateway: descriptor.web_gateway().map_err(StackError::Descriptor)?,
 			..stack
 		})
@@ -614,12 +633,14 @@ impl Stack {
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
 		Ok(Self {
+			name: display_name(&identity.id),
 			identity,
 			network,
 			tld,
 			chains,
 			account_data_store: None,
 			hop_nodes: Vec::new(),
+			pointer: None,
 			web_gateway: None,
 			checks: None,
 		})
@@ -636,6 +657,25 @@ impl Stack {
 	/// The stack's identity. See [`StackIdentity::id`].
 	pub fn id(&self) -> &str {
 		&self.identity.id
+	}
+
+	/// The stack's display name, safe to show a person.
+	///
+	/// The descriptor's `name`, or the stack's id for a stack built from
+	/// genesis hashes, as with [`Self::new`]. It is cleaned and cut as
+	/// [`StackImportPrompt::name`] says, and empty when nothing visible
+	/// remains.
+	pub fn name(&self) -> &str {
+		&self.name
+	}
+
+	/// The pointer the stack was read through.
+	///
+	/// Its link names the stack to another host. `None` for a stack built from a
+	/// local file or from genesis hashes, as with [`Self::local`] and
+	/// [`Self::new`].
+	pub fn pointer(&self) -> Option<&Pointer> {
+		self.pointer.as_ref()
 	}
 
 	/// The descriptor's `generation`. See [`StackIdentity::generation`].
@@ -803,6 +843,15 @@ impl Stack {
 /// check the chains of a stack built any other way.
 pub fn checks(stack: &Stack) -> Option<&StackChecks> {
 	stack.checks.as_ref()
+}
+
+/// Longest stack name a host shows; the rest is dropped.
+const MAX_DISPLAY_NAME_CHARS: usize = 128;
+
+/// `name` as a host shows it to a person: safe to render, and empty when
+/// nothing visible remains.
+fn display_name(name: &str) -> String {
+	display_text::sanitize_for_display(name, MAX_DISPLAY_NAME_CHARS).unwrap_or_default()
 }
 
 /// The `AccountDataStore` address `descriptor` names, or `None` when it names

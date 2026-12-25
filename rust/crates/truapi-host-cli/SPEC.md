@@ -67,7 +67,8 @@ signing-host
 The pairing host:
 
 - serves product connections;
-- starts SSO login and emits a `polkadotapp://pair?...` deeplink;
+- starts SSO login and emits a `polkadotapp://pair?...` deeplink whose
+  handshake names its stack when the stack has a link;
 - persists the paired session and product state;
 - receives a root entropy source from the signing host;
 - delegates signing and other authority operations over SSO; and
@@ -592,7 +593,7 @@ print the rule's code, such as `refused (bad-signature): ...`.
 | `publish <model> --generation <g> --out <dir>` | Renders the model as a `$v: 1` descriptor, checks it, signs it with `--signing-key-file` when given, and writes `<dir>/.well-known/trinity-stack.json`. With `--url` it checks the URL first and prints the stack's link. |
 | `verify <stack> [--key <k>]` | Reads a link, URL or local file and prints a JSON report: `signed`, `envelope`, `stale`, `expired` and the `descriptor`. Exits non-zero when a rule is broken or the stack is past `expiresAt`; a stale copy only reports. |
 | `verify --config <file>` | Checks a host build config together with the descriptor copy it names, `<name>.json` in the same directory, without the network. Refuses a config that is not version 1 of the format: a field the format does not define or a missing required one, a `name` outside `[a-z0-9][a-z0-9-]*`, a `link` that does not parse, a `chainIds` that gives two roles the same id, an extra genesis hash that is not 32 bytes of 0x-prefixed hex, or a `paymentAssetIds` that gives a chain `assetId` 0, which the apps keep its native token under. Then refuses what the core's `Stack::bundled` refuses for the config and copy together: a link without a key while the config allows reserved values, a copy that does not verify under the link's key when it carries one, a policy the core refuses, such as `allowed` with extra values, and a copy that names a value the policy reserves. Also refuses a config that allows reserved values for a stack naming none of Polkadot's genesis hashes or the `dot` TLD, which the core accepts but then pins to its bundled copy. Refuses a `chainIds` or `paymentAssetIds` role the copy has no chain for, and a `paymentAssetIds` under which the core would keep no payment asset, as when it leaves out the chain that runs Coinage. Refuses a copy that lacks a service a native app launches with (the DUB with a TURN service, an IPFS gateway, the dotNS content resolver or the Coinage instance), since a fresh install of that app stops at launch. Otherwise prints the same report as `verify <stack>` and fails the same way on a copy past `expiresAt`. It does not check the link's URL, which the copy does not hold. A config with the right key and a wrong URL passes, and a build that ships it fetches newer copies from that URL. |
-| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a stack and writes the copy a host build ships. Without `--key` or a key in the link the stack is unsigned, which only a build that does not allow reserved values may ship. The existing `<file>` counts as the stored copy, so a lower `sequence` of a signed stack is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil`, and every field the core pins for a stack its build allows reserved values, leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
+| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a stack and writes the copy a host build ships. Without `--key` or a key in the link the stack is unsigned, which only a build that does not allow reserved values may ship. The existing `<file>` counts as the stored copy, so a lower `sequence` of a signed stack is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil`, and every field the core pins for a stack its build allows reserved values, leaves `<file>` untouched and reports it as current, even when `sequence`, `name`, `network` or a chain's `paraId` differs; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
 | `chain-facts --config <file> --out <facts>` | Reads the chains of the stack a host build config names, from the descriptor copy next to it, and writes to `<facts>` what they say of themselves: each chain's native token and address prefix, and the payment asset's symbol and decimals and the index of the pallet that issues it. A host build ships the file beside its copy. The app takes the address prefixes only from it, and the tokens until the core has read the chains. Reads each chain over one of its RPC nodes and checks its genesis hash. An attempt fails when a chain cannot be read within 60 seconds, and the next one uses every chain's next node. After three failed attempts the command fails and leaves `<facts>` as it was. `scripts/update-stacks.sh` runs it for each config in `stacks/` and writes `stacks/chain-facts/<name>.json`. |
 | `link <url> [--key <k>]` | Prints the `polkadotapp://stack` link that carries the pointer, and its QR code. |
 
@@ -776,6 +777,12 @@ then passed directly to the same pairing responder used by `/pair <url>` and is
 never logged. QR decoding runs on the blocking-task pool rather than the
 asynchronous I/O executor.
 
+Before the responder sends anything, `/pair` refuses a deeplink that names a
+stack the signing host cannot pair with, by the rules in
+[Inter-host SSO](../truapi/RUNTIME.md#inter-host-sso). The error gives the
+signing host's stack link to open on the pairing host, or says to run the
+signing host with `--stack <link>` when its stack has no link.
+
 A clipboard access or conversion error leaves `/pair` waiting so the operator
 can copy another image and paste again. Ctrl-C cancels the waiting state and
 returns to the command bar. Non-interactive `exec '/pair'` fails with
@@ -913,7 +920,8 @@ clipboard failure is reported as a warning and does not cancel pairing.
 Product-driven `requestLogin()` does not automatically copy its link.
 
 Every pairing link received by the interactive UI is followed by a solid
-half-block QR code that encodes the exact deeplink. Each terminal cell carries
+half-block QR code that encodes the exact deeplink, at error correction level L
+so that it stays small. Each terminal cell carries
 one module column and two module rows. QR rows use an explicit white background,
 black modules, and a four-module quiet zone. If the terminal cannot fit the QR
 without wrapping or clipping, the UI keeps the raw link and reports the
@@ -1817,10 +1825,11 @@ The fields the CLI reads are these, `id` (the product namespace), `generation`,
 and the full `rpc` list of People, Asset Hub and Bulletin; the full list is
 compared because the Polkadot comparison below contacts the reference's nodes.
 The core of every host also reads `contracts`, which the host builds bundle from
-the same copies, so it counts as read too. A published copy that changes none of
-these makes no notice print (below), whatever its light specs: a relay's spec
-rotates with every fresh checkpoint, and the light client fetches the one the
-descriptor names itself.
+the same copies, so it counts as read too. `name` does not count, since it is a
+label for people and changes nothing the core runs on. A published copy that
+changes none of these makes no notice print (below), whatever its light specs: a
+relay's spec rotates with every fresh checkpoint, and the light client fetches
+the one the descriptor names itself.
 
 A descriptor that lacks one of the three roles, gives two of them the same
 genesis hash (the host routes each role by its genesis), has a `tld` that is not a
