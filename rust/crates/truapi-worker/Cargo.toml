@@ -1,0 +1,18 @@
+[package]
+name = "truapi-worker"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Runs a product worker's ES modules on a thread of its own, exchanging TrUAPI frames with its host"
+publish = false
+
+[dependencies]
+derive_more = { workspace = true, features = ["display"] }
+getrandom.workspace = true
+truapi-worker-guest = { path = "../truapi-worker-guest" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

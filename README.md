@@ -155,6 +155,8 @@ rust/crates/
   truapi-macros/         TrUAPI wire annotations and inter-host SSO proc macros
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits
   truapi-verifiable/     Ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
+  truapi-worker/         Runs a product worker's ES modules in QuickJS on a thread of its own
+  truapi-worker-guest/   QuickJS and the worker's JavaScript environment, which use their host through one interface
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,
                          refresh policy, the known stacks' links; conformance vectors and
                          JSON Schema
@@ -203,6 +205,9 @@ scripts/battery.sh         Run the generated battery against both headless CLI h
                            plus the Pocket phase a Worker execution serves
 scripts/cli-backends-e2e.ts
                            Run the CLI on both chain backends and compare what each serves
+scripts/worker-replay-fixtures.ts
+                           Write the worker bundle that truapi-worker's replay test runs and
+                           the conversation with it, recorded in Polkadot Desktop's sandbox
 scripts/bundle-size.mjs    Measure the JS and WASM the truapi-* packages ship, against a baseline
 scripts/ci-gates.py        Evaluate .github/hosts.json, what each host is built from, into the
                            ci.yml change gates
