@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -22,6 +24,18 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_products_api.model.JsBlendingMode
@@ -29,11 +43,74 @@ import io.paritytech.polkadotapp.feature_products_api.model.JsColor
 import io.paritytech.polkadotapp.feature_products_api.model.JsModifier
 import io.paritytech.polkadotapp.feature_products_api.model.JsShape
 
+/** Where the parent places a node, which decides the side a node larger than its parent runs past. */
+internal val LocalJsPlacement = staticCompositionLocalOf { Alignment.TopStart }
+
 @Composable
 fun List<JsModifier>.toComposeModifier(): Modifier =
-    orderedForCompose().fold(Modifier as Modifier) { acc, modifier ->
+    orderedForCompose().fold(keepingFixedSize()) { acc, modifier ->
         acc.then(modifier.toComposeModifier())
     }
+
+/**
+ * Compose shrinks a fixed size to what the parent has. iOS keeps it, places the node as the parent
+ * aligns it and lets the card cut off the rest, so a picture larger than its card keeps its scale.
+ * The parent still sees the space it has, so the nodes around it do not move.
+ *
+ * A product can ask for any size, so nothing grows past the screen, which also bounds the pictures decoded for it.
+ */
+@Composable
+private fun List<JsModifier>.keepingFixedSize(): Modifier {
+    val width = fixedWidth()
+    val height = fixedHeight()
+    return if (width || height) {
+        val screen = LocalContext.current.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
+        Modifier.then(FixedSizeElement(width, height, LocalJsPlacement.current, screen))
+    } else {
+        Modifier
+    }
+}
+
+private data class FixedSizeElement(
+    val width: Boolean,
+    val height: Boolean,
+    val placement: Alignment,
+    val screen: Int,
+) : ModifierNodeElement<FixedSizeNode>() {
+    override fun create() = FixedSizeNode(this)
+
+    override fun update(node: FixedSizeNode) {
+        node.element = this
+    }
+}
+
+private class FixedSizeNode(var element: FixedSizeElement) : Modifier.Node(), LayoutModifierNode {
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val content = measurable.measure(
+            constraints.copy(
+                maxWidth = if (element.width) maxOf(constraints.maxWidth, element.screen) else constraints.maxWidth,
+                maxHeight = if (element.height) maxOf(constraints.maxHeight, element.screen) else constraints.maxHeight,
+            ),
+        )
+        val space = IntSize(constraints.constrainWidth(content.width), constraints.constrainHeight(content.height))
+        return layout(space.width, space.height) {
+            content.place(element.placement.align(IntSize(content.width, content.height), space, layoutDirection))
+        }
+    }
+
+    // The room a node is placed in is not the size its content is asked about, which its fixed size decides.
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) =
+        measurable.minIntrinsicWidth(height)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) =
+        measurable.maxIntrinsicWidth(height)
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) =
+        measurable.minIntrinsicHeight(width)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) =
+        measurable.maxIntrinsicHeight(width)
+}
 
 /**
  * Compose applies modifiers outside-in, and each one covers only what the ones after it draw.

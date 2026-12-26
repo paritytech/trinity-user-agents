@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.components.product.materials
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -24,7 +25,10 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -64,11 +68,13 @@ internal class PocketMaterials(
 
         LaunchedEffect(node, resolved) { materials.reportCrashed(node) }
 
-        Box(modifier, contentAlignment = Alignment.TopStart) {
+        Box(modifier.noLargerThanTheCard(), contentAlignment = Alignment.TopStart) {
             Box(
                 Modifier
                     .matchParentSize()
-                    .onGloballyPositioned { coordinates -> bounds = cardCoordinates.value?.localBoundingBoxOf(coordinates) },
+                    .onGloballyPositioned { coordinates ->
+                        bounds = cardCoordinates.value?.localBoundingBoxOf(coordinates, clipBounds = false)
+                    },
             )
 
             if (draw is NodeDraw.Layers) {
@@ -144,14 +150,29 @@ internal class PocketMaterials(
         }
     }
 
+    /** Only the part of a node over the card shows, yet its surface and bitmaps take its whole size. */
+    private fun Modifier.noLargerThanTheCard() = layout { measurable, constraints ->
+        val card = cardCoordinates.value?.size ?: IntSize(Constraints.Infinity, Constraints.Infinity)
+        val placeable = measurable.measure(
+            Constraints(
+                minWidth = minOf(constraints.minWidth, card.width),
+                maxWidth = minOf(constraints.maxWidth, card.width),
+                minHeight = minOf(constraints.minHeight, card.height),
+                maxHeight = minOf(constraints.maxHeight, card.height),
+            ),
+        )
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+
+    /** The card under the node, at the node's size: a node can run past the card, and nothing lies behind it there. */
     private fun crop(picture: ImageBitmap, rect: Rect): Bitmap? {
         val drawn = picture.asAndroidBitmap()
         val card = drawn.takeIf { it.config != Bitmap.Config.HARDWARE } ?: drawn.copy(Bitmap.Config.ARGB_8888, false)
-        val left = rect.left.roundToInt().coerceIn(0, card.width)
-        val top = rect.top.roundToInt().coerceIn(0, card.height)
-        val width = rect.width.roundToInt().coerceAtMost(card.width - left)
-        val height = rect.height.roundToInt().coerceAtMost(card.height - top)
+        val width = rect.width.roundToInt()
+        val height = rect.height.roundToInt()
         if (width <= 0 || height <= 0) return null
-        return Bitmap.createBitmap(card, left, top, width, height)
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { under ->
+            Canvas(under).drawBitmap(card, -rect.left.roundToInt().toFloat(), -rect.top.roundToInt().toFloat(), null)
+        }
     }
 }
