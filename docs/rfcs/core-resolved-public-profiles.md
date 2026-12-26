@@ -82,8 +82,10 @@ Reader rules:
 - When a record holds several entries of the same kind, the first understood one is used.
 - Avatar bytes must pass the shared [image policy](image-loader.md#approach), including the record's declared format.
 
-A writer keeps every entry it does not understand. Who may write the record and who pays is out of scope. Keeping the
-avatar on Bulletin past its 14 day retention is the publisher's job.
+A writer keeps every entry it does not understand, with one exception: removing the avatar removes every `Avatar` entry,
+understood or not. A writer recognizes one by the entry's first byte, the `ProfileEntry` index 0, without decoding the
+payload. Who may write the record and who pays is out of scope. Keeping the avatar on Bulletin past its 14 day retention
+is the publisher's job.
 
 ### The host calls
 
@@ -224,3 +226,5 @@ Native avatar adapter       Coil / Kingfisher          Core image loader / Bulle
 - Cached CID bytes can remain usable after Bulletin drops the blob. A cache miss then requires the publisher to
   upload the blob again.
 - Stale metadata can serve offline avatars until evicted, independently of the host's image cache.
+- Removing the avatar drops `Avatar` entries the writer does not understand. A kept one would still be shown by readers
+  that understand it.
