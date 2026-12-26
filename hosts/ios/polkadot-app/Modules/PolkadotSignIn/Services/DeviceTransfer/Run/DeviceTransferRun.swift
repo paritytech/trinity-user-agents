@@ -55,7 +55,7 @@ extension DeviceTransferRun: DeviceTransferRunning {
         let clientFactory = clientFactory
         let role = role
 
-        let task = Task {
+        let task = Task { [weak self] in
             try await context.run(onEvent: onEvent) { [weak self] flow in
                 await self?.setCurrentFlow(flow)
                 try await clientFactory.makeClient(for: role, flow: flow).run(onEvent: onEvent)
