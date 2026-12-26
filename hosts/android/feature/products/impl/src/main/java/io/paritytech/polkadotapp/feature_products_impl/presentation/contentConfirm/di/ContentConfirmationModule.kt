@@ -4,7 +4,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.components.ViewModelComponent
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationPrompts
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 
@@ -13,9 +13,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfi
 class ContentConfirmationModule {
     @Provides
     fun provideContentConfirmationContext(
-        holder: ContentConfirmationContextHolder,
+        prompts: ContentConfirmationPrompts,
     ): TrUAPIConfirmationContext<TrUAPIConfirmation.Content> {
-        return requireNotNull(holder.get()) {
+        return requireNotNull(prompts.current) {
             "The content confirmation context is not set. The sheet was likely restored after process death."
         }
     }

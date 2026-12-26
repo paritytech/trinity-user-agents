@@ -27,7 +27,9 @@ class ContactPickRequest(
 class TrUAPIContactPicks @Inject constructor(
     private val productsRouter: ProductsRouter,
 ) : TrUAPIPrompts<ContactPickRequest, ContactPickOption?>(unanswered = null) {
-    override suspend fun open() = productsRouter.openTrUAPIContactPick()
+    override suspend fun open(prompt: TrUAPIPrompt<ContactPickRequest, ContactPickOption?>) =
+        productsRouter.openTrUAPIContactPick()
 
-    override suspend fun close() = productsRouter.closeTrUAPIContactPick()
+    override suspend fun close(prompt: TrUAPIPrompt<ContactPickRequest, ContactPickOption?>) =
+        productsRouter.closeTrUAPIContactPick()
 }

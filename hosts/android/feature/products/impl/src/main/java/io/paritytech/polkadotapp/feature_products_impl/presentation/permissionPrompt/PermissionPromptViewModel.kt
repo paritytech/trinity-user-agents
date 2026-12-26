@@ -4,7 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.launchUnit
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionPrompts
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionContext
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission.RemotePermission
@@ -17,15 +17,20 @@ import javax.inject.Inject
 @HiltViewModel
 class PermissionPromptViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    private val holder: PermissionContextHolder,
+    private val prompts: PermissionPrompts,
     private val router: ProductsRouter,
 ) : BaseViewModel(), PermissionPromptContract {
     private val requestId = savedStateHandle.get<String>(PermissionPromptBottomSheet.REQUEST_ID)
-    private val permissionContext = holder.get()?.takeIf { it.id == requestId }
+    private val permissionContext = prompts.current?.takeIf { it.id == requestId && !it.isAnswered }
+
+    init {
+        permissionContext?.markShown()
+    }
+
     override val state: StateFlow<PermissionPromptUiState?> = MutableStateFlow(permissionContext?.toUiState())
 
     fun onResume() = launchUnit {
-        if (permissionContext == null || holder.get() !== permissionContext) router.closePermissionPrompt(requestId)
+        if (permissionContext?.isAnswered != false) router.closePermissionPrompt(requestId)
     }
 
     override fun onAllowAlwaysClicked() = deliver(PermissionDecision.AllowAlways)
@@ -35,7 +40,7 @@ class PermissionPromptViewModel @Inject constructor(
     override fun onDenyClicked() = deliver(PermissionDecision.Deny)
 
     private fun deliver(decision: PermissionDecision) {
-        permissionContext?.deliver(decision)
+        permissionContext?.answer(decision)
     }
 }
 

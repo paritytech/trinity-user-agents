@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
@@ -25,7 +26,7 @@ import uniffi.truapi.ProductId
 
 class TrUAPIProductScansTest {
     private val request = HostScannerScanRequest(listOf(CodeFormat.QR), null, null)
-    private val router = mockk<ProductsRouter>(relaxUnitFun = true)
+    private val router = mockk<ProductsRouter>(relaxUnitFun = true) { coEvery { openTrUAPIProductScan() } returns true }
     private val visible = mockk<VisibleProducts> { every { isOnScreen(any()) } returns false }
     private val contextManager = mockk<ContextManager> { every { getActivity() } returns null }
 

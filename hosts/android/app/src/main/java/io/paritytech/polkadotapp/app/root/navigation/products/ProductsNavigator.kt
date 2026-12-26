@@ -71,7 +71,7 @@ class ProductsNavigator @Inject constructor(
     }
 
     override suspend fun openPermissionPrompt(requestId: String) = withContext(dispatchers.main) {
-        performNavigation(
+        tryPerformNavigation(
             R.id.action_global_to_permissionPromptBottomSheet,
             bundleOf(PermissionPromptBottomSheet.REQUEST_ID to requestId),
         )
@@ -87,14 +87,16 @@ class ProductsNavigator @Inject constructor(
         }
     }
 
-    override suspend fun openPaymentRequestPrompt(): Boolean = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_paymentRequestBottomSheet)
-        isCurrentDestination(R.id.paymentRequestBottomSheet)
-    }
+    override suspend fun openPaymentRequestPrompt() =
+        openSheet(R.id.action_global_to_paymentRequestBottomSheet, R.id.paymentRequestBottomSheet)
+
+    override fun closePaymentRequestPrompt() = closeIfShowing(R.id.paymentRequestBottomSheet)
 
     override suspend fun openTopUpRequestPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_topUpRequestBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_topUpRequestBottomSheet)
     }
+
+    override fun closeTopUpRequestPrompt() = closeIfShowing(R.id.topUpRequestBottomSheet)
 
     override suspend fun openTrUAPIConfirmation() =
         openSheet(R.id.action_global_to_truapiConfirmationBottomSheet, R.id.truapiConfirmationBottomSheet)
@@ -107,7 +109,7 @@ class ProductsNavigator @Inject constructor(
     override fun closeContentConfirmation() = closeIfShowing(R.id.contentConfirmationBottomSheet)
 
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
     }
 
     override suspend fun openFundingOverlay(intentId: FundingIntentId) = withContext(dispatchers.main) {
@@ -181,7 +183,7 @@ class ProductsNavigator @Inject constructor(
     }
 
     override suspend fun openTrUAPIProductScan() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_truapiProductScanBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_truapiProductScanBottomSheet)
     }
 
     override suspend fun closeTrUAPIProductScan() = withContext(dispatchers.main) {

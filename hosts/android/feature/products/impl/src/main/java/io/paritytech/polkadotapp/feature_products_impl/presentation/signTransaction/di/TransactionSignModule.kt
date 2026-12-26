@@ -14,7 +14,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.Si
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.TransactionSignInteractor
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningPrompts
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 
 @Module
@@ -22,9 +22,9 @@ import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequ
 class TransactionSignModule {
     @Provides
     fun provideSigningContext(
-        signingContextHolder: SigningContextHolder,
+        signingPrompts: SigningPrompts,
     ): SigningContext {
-        return requireNotNull(signingContextHolder.get()) {
+        return requireNotNull(signingPrompts.current) {
             "SigningContext is not set. The signing screen was likely restored after process death."
         }
     }
