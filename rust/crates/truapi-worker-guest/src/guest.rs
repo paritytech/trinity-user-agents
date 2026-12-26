@@ -1,5 +1,6 @@
 //! One worker's QuickJS runtime.
 
+use core::fmt;
 use std::rc::Rc;
 
 use rquickjs::{
@@ -33,6 +34,18 @@ pub enum StartError {
 	/// The entry module could not be loaded, or threw while evaluating. Carries the
 	/// script's error.
 	Entry(String),
+}
+
+impl fmt::Display for StartError {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::InvalidEntry => {
+				formatter.write_str("the entry is not a path in the worker's folder")
+			},
+			Self::Engine(error) => write!(formatter, "QuickJS could not be set up: {error}"),
+			Self::Entry(error) => write!(formatter, "the entry module failed: {error}"),
+		}
+	}
 }
 
 /// A started worker's JavaScript state and the host it calls.

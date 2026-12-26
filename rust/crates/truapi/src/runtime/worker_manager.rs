@@ -38,7 +38,7 @@ pub trait WorkerEngine: Send + Sync {
 }
 
 /// The engine-owned resources for one start, including startup still in progress.
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export(foreign))]
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export(rust, foreign))]
 pub trait WorkerLaunch: Send + Sync {
 	/// Cancel startup and dispose this launch. The core calls this once, after `start` returns.
 	fn stop(&self);

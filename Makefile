@@ -162,10 +162,16 @@ PROVIDER_CDYLIB := $(UNIFFI_CDYLIB_DIR)/libtruapi_provider.so
 endif
 
 UNIFFI_SWIFT_TMP := target/uniffi-swift-out
+
+# Extra truapi features for the native host builds below, such as
+# TRUAPI_FEATURES=script-workers. The bindings and the library they bind must be
+# built with the same features.
+TRUAPI_FEATURES ?=
+TRUAPI_FEATURE_FLAGS := $(if $(TRUAPI_FEATURES),--features $(TRUAPI_FEATURES),)
 PROVIDER_SWIFT_TMP := target/uniffi-provider-swift-out
 
 uniffi: check-generated ## Generate Swift bindings from the truapi cdylib into target/uniffi-swift-out (consumed by ios/truapi-host/scripts/rebuild.sh).
-	$(CARGO) build -p truapi --profile codegen
+	$(CARGO) build -p truapi --profile codegen $(TRUAPI_FEATURE_FLAGS)
 	$(PRUNE_CODEGEN_INCREMENTAL)
 	rm -rf $(UNIFFI_SWIFT_TMP)
 	mkdir -p $(UNIFFI_SWIFT_TMP)
@@ -232,7 +238,7 @@ android-chat-playground-run: ## Run the TrUAPI Playground Chat diagnosis in a he
 UNIFFI_KOTLIN_OUT := android/truapi-host/src/main/kotlin/generated
 
 uniffi-kotlin: check-generated ## Regenerate Kotlin UniFFI bindings from the truapi cdylib.
-	$(CARGO) build -p truapi --profile codegen
+	$(CARGO) build -p truapi --profile codegen $(TRUAPI_FEATURE_FLAGS)
 	$(PRUNE_CODEGEN_INCREMENTAL)
 	rm -rf $(UNIFFI_KOTLIN_OUT)
 	mkdir -p $(UNIFFI_KOTLIN_OUT)
@@ -250,7 +256,7 @@ android-jni: check-generated ## Cross-compile libtruapi.so for Android ABIs into
 	@command -v cargo-ndk >/dev/null || { echo "cargo-ndk not found: cargo install cargo-ndk"; exit 1; }
 	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) \
 		-o $(ANDROID_JNILIBS) \
-		build --release -p truapi
+		build --release -p truapi $(TRUAPI_FEATURE_FLAGS)
 	# cargo-ndk also copies dependency cdylib intermediates (hash-suffixed,
 	# statically linked into libtruapi.so already); keep only ours.
 	find $(ANDROID_JNILIBS) -name '*.so' ! -name 'libtruapi.so' -delete
@@ -523,7 +529,7 @@ XCFRAMEWORK_CARGO_FLAGS := $(if $(filter release,$(XCFRAMEWORK_PROFILE)),--relea
 xcframework: uniffi ## Build truapi_server.xcframework for iOS device + simulator (SIM_ONLY=1 for simulator only).
 	rustup target add $(XCFRAMEWORK_TARGETS)
 	IPHONEOS_DEPLOYMENT_TARGET=$(IOS_DEPLOYMENT_TARGET) $(CARGO) build -p truapi \
-		$(XCFRAMEWORK_CARGO_FLAGS) \
+		$(XCFRAMEWORK_CARGO_FLAGS) $(TRUAPI_FEATURE_FLAGS) \
 		$(XCFRAMEWORK_TARGETS:%=--target %)
 	rm -rf $(XCFRAMEWORK_OUT) $(XCFRAMEWORK_HEADERS)
 	mkdir -p $(XCFRAMEWORK_HEADERS)

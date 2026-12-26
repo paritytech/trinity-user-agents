@@ -6146,6 +6146,7 @@ dependencies = [
  "truapi-macros",
  "truapi-provider",
  "truapi-verifiable",
+ "truapi-worker",
  "unicode-normalization",
  "uniffi",
  "url",

@@ -11,6 +11,8 @@ use std::{
 	thread,
 };
 
+use derive_more::Display;
+
 use truapi_worker_guest::{LogLevel, StartError};
 
 use crate::session::{self, Command};
@@ -28,6 +30,7 @@ pub struct WorkerScript {
 }
 
 /// What the worker enforces on the script.
+#[derive(Clone)]
 pub struct WorkerLimits {
 	/// Largest size of the script's heap. Past it an allocation throws an out-of-memory
 	/// error the script can catch.
@@ -37,23 +40,46 @@ pub struct WorkerLimits {
 	/// budget stops the worker. A budget too long for the clock to represent never runs
 	/// out.
 	pub turn_budget: Duration,
+	/// Most frames that may wait for the script at once. One more ends the worker,
+	/// because the queue is kept outside the script's heap limit.
+	pub queued_frames: usize,
 }
 
 /// Why a worker ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Display, PartialEq, Eq)]
 pub enum WorkerStop {
 	/// Its owner stopped it.
+	#[display("the worker was stopped")]
 	Stopped,
 	/// The worker's folder could not be opened.
+	#[display("the worker's folder cannot be opened: {_0}")]
 	FolderUnavailable(io::ErrorKind),
 	/// The script did not start.
+	#[display("the script did not start: {_0}")]
 	StartFailed(StartError),
 	/// One turn ran past [`WorkerLimits::turn_budget`].
+	#[display("a turn of the script ran past its time budget")]
 	BudgetExceeded,
+	/// More than [`WorkerLimits::queued_frames`] frames waited for the script.
+	#[display("the script fell too far behind the frames delivered to it")]
+	QueueFull,
+}
+
+/// What the owner's handle tells the worker's thread outside the command queue.
+#[derive(Default)]
+pub struct Signals {
+	/// The owner asked the worker to stop.
+	pub stopping: AtomicBool,
+	/// A frame found the command queue full.
+	pub queue_full: AtomicBool,
 }
 
 /// Where a running worker's output goes. The worker calls it on its own thread.
 pub trait WorkerHost: Send + 'static {
+	/// The entry module and the promise jobs it queued have run. The worker calls this
+	/// once, before it hands the script any frame.
+	fn started(&self);
+
 	/// Take one frame the worker sent to the core.
 	fn send_frame(&self, frame: Vec<u8>);
 
@@ -66,8 +92,8 @@ pub trait WorkerHost: Send + 'static {
 
 /// A running worker. Dropping it stops the worker.
 pub struct ScriptWorker {
-	commands: mpsc::Sender<Command>,
-	stopping: Arc<AtomicBool>,
+	commands: mpsc::SyncSender<Command>,
+	signals: Arc<Signals>,
 }
 
 impl ScriptWorker {
@@ -80,19 +106,25 @@ impl ScriptWorker {
 		limits: WorkerLimits,
 		host: H,
 	) -> io::Result<Self> {
-		let (commands, received) = mpsc::channel();
-		let stopping = Arc::new(AtomicBool::new(false));
-		let thread_stopping = stopping.clone();
+		let (commands, received) = mpsc::sync_channel(limits.queued_frames);
+		let signals = Arc::new(Signals::default());
+		let thread_signals = signals.clone();
 		thread::Builder::new()
 			.name("truapi-worker".to_string())
 			.stack_size(THREAD_STACK_BYTES)
-			.spawn(move || session::run(&script, &limits, host, &received, thread_stopping))?;
-		Ok(Self { commands, stopping })
+			.spawn(move || session::run(&script, &limits, host, &received, thread_signals))?;
+		Ok(Self { commands, signals })
 	}
 
-	/// Hand one frame from the core to the script. A worker that has ended drops it.
+	/// Hand one frame from the core to the script, without waiting for it.
+	///
+	/// A worker that has ended drops the frame. A frame that finds
+	/// [`WorkerLimits::queued_frames`] already waiting is dropped too, and the worker ends
+	/// with [`WorkerStop::QueueFull`].
 	pub fn deliver(&self, frame: Vec<u8>) {
-		let _ = self.commands.send(Command::Frame(frame));
+		if let Err(mpsc::TrySendError::Full(_)) = self.commands.try_send(Command::Frame(frame)) {
+			self.signals.queue_full.store(true, Ordering::Relaxed);
+		}
 	}
 
 	/// Tell the worker to stop, without waiting for it.
@@ -100,8 +132,9 @@ impl ScriptWorker {
 	/// The worker ends a script that is running, then reports [`WorkerStop::Stopped`]
 	/// from its own thread.
 	pub fn stop(&self) {
-		self.stopping.store(true, Ordering::Relaxed);
-		let _ = self.commands.send(Command::Stop);
+		self.signals.stopping.store(true, Ordering::Relaxed);
+		// A full queue needs no wake-up, because the thread reads the flag after its turn.
+		let _ = self.commands.try_send(Command::Stop);
 	}
 }
 

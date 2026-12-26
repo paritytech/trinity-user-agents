@@ -2,7 +2,7 @@
 
 use core::{
 	cell::{Cell, RefCell},
-	sync::atomic::{AtomicBool, Ordering},
+	sync::atomic::Ordering,
 	time::Duration,
 };
 use std::{
@@ -14,7 +14,9 @@ use std::{
 
 use truapi_worker_guest::{Guest, GuestHost, GuestLimits, LogLevel};
 
-use crate::{WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive};
+use crate::{
+	WorkerHost, WorkerLimits, WorkerScript, WorkerStop, archive::Archive, script_worker::Signals,
+};
 
 /// Deepest the JavaScript stack may grow before QuickJS throws a `RangeError`.
 const SCRIPT_STACK_BYTES: usize = 1 << 20;
@@ -40,7 +42,7 @@ pub fn run<H: WorkerHost>(
 	limits: &WorkerLimits,
 	host: H,
 	commands: &mpsc::Receiver<Command>,
-	stopping: Arc<AtomicBool>,
+	signals: Arc<Signals>,
 ) {
 	let archive = match Archive::open(&script.root) {
 		Ok(archive) => archive,
@@ -55,7 +57,7 @@ pub fn run<H: WorkerHost>(
 		budget: limits.turn_budget,
 		deadline: Cell::new(None),
 		over_budget: Cell::new(false),
-		stopping,
+		signals,
 	});
 	let reason = session.clone().serve(script, limits.heap_bytes, commands);
 	session.host.stopped(reason);
@@ -69,7 +71,7 @@ struct Session<H> {
 	budget: Duration,
 	deadline: Cell<Option<Instant>>,
 	over_budget: Cell<bool>,
-	stopping: Arc<AtomicBool>,
+	signals: Arc<Signals>,
 }
 
 impl<H: WorkerHost> Session<H> {
@@ -89,6 +91,7 @@ impl<H: WorkerHost> Session<H> {
 			Ok(guest) => guest,
 			Err(error) => return WorkerStop::StartFailed(error),
 		};
+		self.host.started();
 
 		loop {
 			if let Err(reason) = self.fire_due_timers(&guest) {
@@ -138,8 +141,10 @@ impl<H: WorkerHost> Session<H> {
 
 	/// Why the worker must end after the turn that just ran, if it must.
 	fn end_turn(&self) -> Result<(), WorkerStop> {
-		if self.stopping.load(Ordering::Relaxed) {
+		if self.signals.stopping.load(Ordering::Relaxed) {
 			Err(WorkerStop::Stopped)
+		} else if self.signals.queue_full.load(Ordering::Relaxed) {
+			Err(WorkerStop::QueueFull)
 		} else if self.over_budget.get() {
 			Err(WorkerStop::BudgetExceeded)
 		} else {
@@ -216,7 +221,9 @@ impl<H: WorkerHost> GuestHost for Session<H> {
 	}
 
 	fn should_interrupt(&self) -> bool {
-		if self.stopping.load(Ordering::Relaxed) {
+		if self.signals.stopping.load(Ordering::Relaxed) ||
+			self.signals.queue_full.load(Ordering::Relaxed)
+		{
 			return true;
 		}
 		let over = self.deadline.get().is_some_and(|deadline| Instant::now() > deadline);
