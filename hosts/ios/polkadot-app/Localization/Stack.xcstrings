@@ -1,6 +1,222 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "import.alreadyRunning" : {
+      "comment" : "Title of the alert shown when a link names the network the app already runs on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app already runs on this network"
+          }
+        }
+      }
+    },
+    "import.bundledMessage" : {
+      "comment" : "Message of the alert that asks whether to return to the network the app comes with",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app closes. Open it again to use its own network. What you did on the imported one stays on this device."
+          }
+        }
+      }
+    },
+    "import.bundledTitle" : {
+      "comment" : "Title of the alert that asks whether to return from an imported network to the one the app comes with",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Return to the app's own network?"
+          }
+        }
+      }
+    },
+    "import.confirm" : {
+      "comment" : "Button that picks the network and closes the app, which runs on it once opened again",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use and Close App"
+          }
+        }
+      }
+    },
+    "import.failedExpired" : {
+      "comment" : "Message shown when the details of an imported network have expired",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network's details have expired, and the app found no newer ones."
+          }
+        }
+      }
+    },
+    "import.failedLink" : {
+      "comment" : "Message shown when a link is not a valid network link",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The link does not name a network."
+          }
+        }
+      }
+    },
+    "import.failedNotAccepted" : {
+      "comment" : "Message shown when this version of the app cannot run imported networks",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This version of the app only runs its own network."
+          }
+        }
+      }
+    },
+    "import.failedOther" : {
+      "comment" : "Message shown when the network cannot be used for another reason",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Something went wrong. Try again later."
+          }
+        }
+      }
+    },
+    "import.failedTitle" : {
+      "comment" : "Title of the alert shown when a network cannot be imported",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't use this network"
+          }
+        }
+      }
+    },
+    "import.linkMessage" : {
+      "comment" : "Message of the alert that asks before the app reads the network a link names",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app will connect to the servers it names. Continue only if you scanned or opened a network's link yourself."
+          }
+        }
+      }
+    },
+    "import.linkTitle" : {
+      "comment" : "Title of the alert that asks before the app reads the network a link names",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open this network link?"
+          }
+        }
+      }
+    },
+    "import.progress" : {
+      "comment" : "Title of the alert shown while the app reads the network a scanned or opened link names",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reading the network…"
+          }
+        }
+      }
+    },
+    "import.promptMessage" : {
+      "comment" : "Message of the alert that asks whether to run the app on an imported network",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app closes. Open it again to use this network. It has its own chats, coins and username, and shares your secret recovery phrase with the app's other networks. If it is a copy of another network, spending a coin here can reveal that coin's key there."
+          }
+        }
+      }
+    },
+    "import.promptSharedAccounts" : {
+      "comment" : "Added to the import message when the network derives the same accounts from the recovery phrase as the app's own network",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It sees the same accounts as the app's own network."
+          }
+        }
+      }
+    },
+    "import.promptTitle" : {
+      "comment" : "Title of the alert that asks whether to run the app on an imported network. The argument is the name the network gives itself",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use imported network “%1$(name)@”?"
+          }
+        }
+      }
+    },
+    "import.promptUnencrypted" : {
+      "comment" : "Added to the import message when the network uses http or ws addresses",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It uses unencrypted connections, which others on the same local network can read and change."
+          }
+        }
+      }
+    },
+    "import.promptUnnamed" : {
+      "comment" : "Name shown for an imported network that has no visible name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unnamed"
+          }
+        }
+      }
+    },
+    "import.promptUnsigned" : {
+      "comment" : "Added to the import message when nobody signed the network's details",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Its details are not signed, so whoever runs its server decides what the app connects to."
+          }
+        }
+      }
+    },
     "notice.chainsOutOfService" : {
       "comment" : "Notice at the top of the app when some of the network's chains do not match its published details, so the app does not use them. The argument lists those chains by name, such as Hub Chain and People Chain",
       "extractionState" : "manual",
@@ -21,6 +237,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This network has shut down. Features that use it no longer work."
+          }
+        }
+      }
+    },
+    "notice.imported" : {
+      "comment" : "Notice shown at launch while the app runs a network the person imported. The value is the network's name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app runs the imported network “%1$(name)@”."
+          }
+        }
+      }
+    },
+    "notice.importedNotOpened" : {
+      "comment" : "Notice shown at launch when the app could not open the network the person imported. The value is that network's name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The imported network “%1$(name)@” did not open, so the app runs its own."
           }
         }
       }

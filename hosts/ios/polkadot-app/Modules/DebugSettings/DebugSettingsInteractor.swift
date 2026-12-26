@@ -34,6 +34,7 @@ extension DebugSettingsInteractor: DebugSettingsInteractorInputProtocol {
             provideJWTTokenState()
             provideStrategyDebugState()
             provideHostPlacementState()
+            provideStack()
         }
     }
 
@@ -93,6 +94,11 @@ extension DebugSettingsInteractor: DebugSettingsInteractorInputProtocol {
         exit(0)
     }
 
+    func pickBundledStack() {
+        SettingsManager.shared.pickBundledStack()
+        restartApp()
+    }
+
     func resetTips() {
         #if TESTNET_FEATURE
             SettingsManager.shared.set(value: true, for: .tipsResetPending)
@@ -131,6 +137,12 @@ private extension DebugSettingsInteractor {
         let enabled = SettingsManager.shared.bool(for: SettingsKey.showTransferStrategyDebug.rawValue) ?? true
         Task { @MainActor [weak presenter] in
             presenter?.didReceive(strategyDebugEnabled: enabled)
+        }
+    }
+
+    func provideStack() {
+        Task { @MainActor [weak presenter] in
+            presenter?.didReceive(stackPick: TrUAPIBundledStack.pick)
         }
     }
 

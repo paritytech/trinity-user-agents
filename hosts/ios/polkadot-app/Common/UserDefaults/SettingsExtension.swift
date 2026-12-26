@@ -31,6 +31,8 @@ enum SettingsKey: String {
     case issueReportGitHubUsername
     case stackChainCacheKeys
     case runningStack
+    case importedStackLink
+    case importedStackName
     #if TESTNET_FEATURE
         case tipsResetPending
     #endif

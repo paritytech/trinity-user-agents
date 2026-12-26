@@ -121,10 +121,10 @@ when the build does not accept imports.
 
 The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
 imported stack's first run. The call fetches the stack's descriptor through a
-`NativeStackFetcher`, reads the chains the app needs, saves both in that stack's
-database directory and returns what to show in the confirmation prompt. It can
-wait up to 60 seconds for chains that do not answer. If the import fails, the
-`StackImportError` says why.
+`NativeStackFetcher`, such as this package's `StackHTTPClient`, reads the chains
+the app needs, saves both in that stack's database directory and returns what to
+show in the confirmation prompt. It can wait up to 60 seconds for chains that do
+not answer. If the import fails, the `StackImportError` says why.
 
 `BundledStack.storageName()` gives the directory's name. The app creates it
 before the import, and deletes it when the person declines a stack they never

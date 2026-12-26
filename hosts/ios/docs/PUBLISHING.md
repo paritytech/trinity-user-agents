@@ -261,6 +261,11 @@ builds, so a copy that expired after the last refresh fails the run. When the in
 build config or chain facts, or is too old to know one of the config's fields, the pipeline warns and builds without
 that check. A fork's pipeline needs the same step with its own two files.
 
+Debug, DevCI, Nightly and Safetynet builds can also run a stack they don't ship, if their build config sets `imports`.
+The person scans the stack's QR code in the app, confirms, and opens the app again. Opening the link itself also works
+if the build registers the link's scheme. "Run This Build's Stack" in the debug menu switches back. A Release build
+ignores stack links even if its build config sets `imports`.
+
 The build also ships `chain-facts/<name>.json` from the config's directory, where `<name>` is the stack's name in the
 config. A fork writes that file for its own stack with
 `truapi-host stack chain-facts --config <config> --out <directory>/chain-facts/<name>.json`. The build fails when the

@@ -64,6 +64,18 @@ struct StackCallbackAdapterTests {
         #expect(StubServer.requests().map(\.url?.absoluteString) == [Self.descriptorURL])
     }
 
+    /// The core puts the reason in the error an import shows a person.
+    @Test
+    func aRequestWithNoAnswerSaysWhy() async {
+        let reason = "A server with the specified hostname could not be found."
+        let error = URLError(.cannotFindHost, userInfo: [NSLocalizedDescriptionKey: reason])
+        StubServer.answer { _ in .init(status: 0, error: error) }
+
+        await #expect(throws: HostRejection.Rejected(reason: reason)) {
+            try await Self.fetch(ifNoneMatch: nil)
+        }
+    }
+
     /// The bridge's default ignores the call, so an adapter that dropped it would leave the app with the old facts
     /// until the next launch with nothing failing.
     @Test
@@ -106,6 +118,7 @@ private final class StubServer: URLProtocol {
         var status: Int
         var headers: [String: String] = [:]
         var body = Data()
+        var error: URLError?
     }
 
     private struct State {
@@ -136,6 +149,10 @@ private final class StubServer: URLProtocol {
         let answer = Self.state.withLock { state in
             state.requests.append(request)
             return state.answer(request)
+        }
+        if let error = answer.error {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
         }
         guard let client, let url = request.url,
               let response = HTTPURLResponse(
