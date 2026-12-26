@@ -3,7 +3,7 @@
 # Run `make help` for the list of targets.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup build codegen test check fmt fmt-check check-generated clean playground wasm wasm-crypto-test uniffi uniffi-kotlin android-check provider-android-check ios-sim-build ios-sim-run android-jni android-publish-local dotli-link dev dev-cli dev-bootstrap debugger dev-link-check e2e-dotli e2e-cli-diagnosis e2e-cli-backends e2e-signing-cli e2e-pairing-cli e2e-chat-cli e2e-pocket-cli e2e-cross-product e2e-preimage-submit-prompt e2e-trusted-device-permission e2e-chain-head-failure-cause e2e-follow-after-transport-cut e2e-tx-during-outage e2e-cli-update e2e-host-playground-android e2e-host-playground-ios headless install cli-runner cli-dist matrix explorer xcframework android-chat-playground-run e2e-funding-cli
+.PHONY: help setup build codegen test check fmt fmt-check check-generated clean playground wasm worker-module wasm-crypto-test uniffi uniffi-kotlin android-check provider-android-check ios-sim-build ios-sim-run android-jni android-publish-local dotli-link dev dev-cli dev-bootstrap debugger dev-link-check e2e-dotli e2e-cli-diagnosis e2e-cli-backends e2e-signing-cli e2e-pairing-cli e2e-chat-cli e2e-pocket-cli e2e-cross-product e2e-preimage-submit-prompt e2e-trusted-device-permission e2e-chain-head-failure-cause e2e-follow-after-transport-cut e2e-tx-during-outage e2e-cli-update e2e-host-playground-android e2e-host-playground-ios headless install cli-runner cli-dist matrix explorer xcframework android-chat-playground-run e2e-funding-cli
 
 CARGO ?= cargo
 # The dated nightly CI runs; see nightly-toolchain.
@@ -234,6 +234,39 @@ android-chat-playground-run: ## Run the TrUAPI Playground Chat diagnosis in a he
 		exit 1; \
 	}
 	TRUAPI_ANDROID_E2E_APK="$(TRUAPI_ANDROID_E2E_APK)" node scripts/launch-android-chat-playground.mjs
+
+WORKER_MODULE_WASM := target/wasm32-wasip1/worker-module/truapi_worker_module.wasm
+WORKER_MODULE_OUT := rust/crates/truapi-worker/generated
+WORKER_MODULE_NEW := target/worker-module-generated
+# The WABT release every build translates with, so all of them compile the same C.
+# scripts/install-wabt.sh holds the checksums of that release.
+WABT_VERSION := 1.0.42
+WABT_DOWNLOADS := target/wabt
+# Where WABT is installed. Its wasm2c and the runtime sources its output needs must be
+# of one version, so both come from here. Unset, it is the installed WABT when that is
+# the pinned version, and otherwise a download of the pinned release.
+WABT_PREFIX ?= $(if $(filter $(WABT_VERSION),$(shell wasm2c --version 2>/dev/null)),$(patsubst %/bin/wasm2c,%,$(shell command -v wasm2c)),$(WABT_DOWNLOADS)/wabt-$(WABT_VERSION))
+
+$(WABT_DOWNLOADS)/wabt-$(WABT_VERSION)/bin/wasm2c:
+	sh scripts/install-wabt.sh $(WABT_VERSION) $(WABT_DOWNLOADS)
+
+# The output is replaced only when it differs, so a rerun that changes nothing does not
+# make cargo compile the translation again.
+worker-module: $(WABT_PREFIX)/bin/wasm2c ## Build the worker guest as a wasm module and translate it to C for truapi-worker's sandboxed engine.
+	@test "$$($(WABT_PREFIX)/bin/wasm2c --version)" = "$(WABT_VERSION)" || { \
+		echo "wasm2c is $$($(WABT_PREFIX)/bin/wasm2c --version), and this repository translates with $(WABT_VERSION)"; exit 1; }
+	rustup target add wasm32-wasip1
+	$(CARGO) build -p truapi-worker-module --target wasm32-wasip1 --profile worker-module
+	rm -rf $(WORKER_MODULE_NEW)
+	mkdir -p $(WORKER_MODULE_NEW)
+	$(WABT_PREFIX)/bin/wasm2c $(WORKER_MODULE_WASM) --module-name=guest -o $(WORKER_MODULE_NEW)/guest.c
+	cp $(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.c $(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.h \
+		$(WABT_PREFIX)/share/wabt/wasm2c/wasm-rt-*.inc $(WABT_PREFIX)/include/wasm-rt*.h $(WORKER_MODULE_NEW)/
+	@if diff -rq $(WORKER_MODULE_NEW) $(WORKER_MODULE_OUT) >/dev/null 2>&1; then \
+		rm -rf $(WORKER_MODULE_NEW); \
+	else \
+		rm -rf $(WORKER_MODULE_OUT) && mv $(WORKER_MODULE_NEW) $(WORKER_MODULE_OUT); \
+	fi
 
 UNIFFI_KOTLIN_OUT := android/truapi-host/src/main/kotlin/generated
 

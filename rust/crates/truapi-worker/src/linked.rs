@@ -1,0 +1,28 @@
+//! QuickJS linked into this process, with nothing between it and the process's memory.
+
+use std::rc::Rc;
+
+use truapi_worker_guest::{Guest, GuestHost, GuestLimits};
+
+use crate::{Trap, WorkerStop, session::GuestEngine};
+
+/// QuickJS linked into this process never traps: a fault in it is a fault of the process.
+impl<G: GuestHost + 'static> GuestEngine<G> for Guest<G> {
+	/// QuickJS recurses on the native stack, so it is larger than the JavaScript stack
+	/// limit.
+	const THREAD_STACK_BYTES: usize = 4 << 20;
+
+	fn start(host: Rc<G>, limits: &GuestLimits, entry: &str) -> Result<Self, WorkerStop> {
+		Guest::start(host, limits, entry).map_err(WorkerStop::StartFailed)
+	}
+
+	fn deliver_frame(&self, frame: Vec<u8>) -> Result<(), Trap> {
+		Guest::deliver_frame(self, frame);
+		Ok(())
+	}
+
+	fn fire_timer(&self, id: u32) -> Result<(), Trap> {
+		Guest::fire_timer(self, id);
+		Ok(())
+	}
+}
