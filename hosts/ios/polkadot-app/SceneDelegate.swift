@@ -13,6 +13,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     #if TESTNET_FEATURE
         private var stallBannerPresenter: StallBannerPresenter?
+        private var importedStackNoticePresenter: ImportedStackNoticePresenter?
     #endif
 
     func scene(
@@ -78,6 +79,12 @@ extension SceneDelegate {
                 windowScene: scene
             )
             stallBannerPresenter?.setup()
+
+            importedStackNoticePresenter = ImportedStackNoticePresenter(
+                stackPick: TrUAPIBundledStack.pick,
+                windowScene: scene
+            )
+            importedStackNoticePresenter?.setup()
         #endif
 
         window?.makeKeyAndVisible()

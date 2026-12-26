@@ -1,0 +1,28 @@
+import TrUAPIHost
+
+@testable import polkadot_app
+
+@MainActor
+final class RecordingStackImportPresenter: StackImportInteractorOutputProtocol {
+    enum Event: Equatable {
+        case offer(StackImport)
+        case runningStack
+        case failure
+    }
+
+    let changes = StateChangeSignal()
+    private(set) var events: [Event] = []
+
+    func waitForEvent() async {
+        await changes.wait { !events.isEmpty }
+    }
+
+    func didOffer(_ stack: StackImport) { record(.offer(stack)) }
+    func didFindRunningStack() { record(.runningStack) }
+    func didFail(with _: Error) { record(.failure) }
+
+    private func record(_ event: Event) {
+        events.append(event)
+        changes.signal()
+    }
+}

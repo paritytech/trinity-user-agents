@@ -16,7 +16,7 @@ final class StackNoticeWireframe: StackNoticeWireframeProtocol {
         if window?.windowScene !== windowScene {
             window = TopNoticeWindow(windowScene: windowScene)
         }
-        window?.show(StackNoticeView(notice: notice, onClose: onClose))
+        window?.show(StackNoticeView(message: notice.message, onClose: onClose))
     }
 
     func hide() {

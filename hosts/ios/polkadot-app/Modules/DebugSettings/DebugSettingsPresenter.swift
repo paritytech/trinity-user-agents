@@ -115,6 +115,21 @@ extension DebugSettingsPresenter: DebugSettingsPresenterProtocol {
         wireframe.present(viewModel: viewModel, style: .alert, from: view)
     }
 
+    func pickBundledStack() {
+        let viewModel = AlertPresentableViewModel(
+            title: "Run This Build's Stack?",
+            message: "The app closes. Open it again to run this build's own stack.",
+            actions: [
+                AlertPresentableAction(title: "Close App") { [weak self] in
+                    self?.interactor.pickBundledStack()
+                },
+                AlertPresentableAction(title: "Cancel", style: .cancel)
+            ]
+        )
+
+        wireframe.present(viewModel: viewModel, style: .alert, from: view)
+    }
+
     func openTrUAPIPlayground() {
         wireframe.showTrUAPIPlayground(from: view)
     }
@@ -162,5 +177,9 @@ extension DebugSettingsPresenter: DebugSettingsInteractorOutputProtocol {
 
     func didReceive(hostPlacementEnabled: Bool) {
         view?.didReceive(hostPlacementEnabled: hostPlacementEnabled)
+    }
+
+    func didReceive(stackPick: StackPick) {
+        view?.didReceive(stackPick: stackPick)
     }
 }

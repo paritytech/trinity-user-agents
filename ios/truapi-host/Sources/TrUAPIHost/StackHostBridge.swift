@@ -29,7 +29,7 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     }
 
     func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchAnswer {
-        try await client.fetch(request)
+        try await client.fetchStackDescriptor(request: request)
     }
 
     func stackChanged(status: StackStatus) {
@@ -42,11 +42,15 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
 }
 
 /// Sends the core's `StackFetchRequest`s with URLSession and hands back what
-/// the server answered.
-final class StackHTTPClient: Sendable {
+/// the server answered. An app passes one to `BundledStack.importStack(databaseDirectory:fetcher:)`.
+public final class StackHTTPClient: NativeStackFetcher {
     private let session: URLSession
 
-    init(protocolClasses: [URLProtocol.Type] = []) {
+    public convenience init() {
+        self.init(protocolClasses: [])
+    }
+
+    init(protocolClasses: [URLProtocol.Type]) {
         let configuration = URLSessionConfiguration.ephemeral
         // URLCache would answer a 304 with its own copy, and the core keeps the copy itself.
         configuration.urlCache = nil
@@ -62,7 +66,7 @@ final class StackHTTPClient: Sendable {
     }
 
     /// Throws `HostRejection` when no answer could be read.
-    func fetch(_ request: StackFetchRequest) async throws -> StackFetchAnswer {
+    public func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchAnswer {
         do {
             return try await send(request)
         } catch {

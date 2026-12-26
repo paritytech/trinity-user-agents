@@ -2086,17 +2086,19 @@ extension Error {
     /// nothing about the failure. That string reaches the product, so prefer what
     /// the host actually wrote.
     var hostRejectionReason: String {
+        // Without `as Any` an error caught in an async function can have the type `Error` here.
+        let errorType = type(of: self as Any)
         let reason: String
         if let described = (self as? LocalizedError)?.errorDescription {
             reason = described
-        } else if type(of: self) is NSError.Type {
+        } else if errorType is NSError.Type {
             // Foundation writes these, and the text describes the failure rather
             // than the host's internals.
             reason = localizedDescription
         } else {
             // A plain value's `String(describing:)` prints its stored properties,
             // so only the type name crosses to the product.
-            reason = String(describing: type(of: self))
+            reason = String(describing: errorType)
         }
         return String(reason.prefix(hostRejectionReasonMaxCharacters))
     }

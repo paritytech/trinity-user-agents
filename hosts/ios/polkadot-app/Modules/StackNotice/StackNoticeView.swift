@@ -3,7 +3,7 @@ import SwiftUI
 import TrUAPIHost
 
 struct StackNoticeView: View {
-    let notice: StackNotice
+    let message: LocalizedStringResource
     let onClose: () -> Void
 
     var body: some View {
@@ -17,9 +17,9 @@ struct StackNoticeView: View {
     }
 }
 
-private extension StackNoticeView {
+extension StackNotice {
     var message: LocalizedStringResource {
-        switch notice {
+        switch self {
         case .expired:
             .Stack.noticeExpired
         case .restartRequired:

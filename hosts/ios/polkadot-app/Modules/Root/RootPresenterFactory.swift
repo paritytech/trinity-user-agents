@@ -89,10 +89,14 @@ enum RootPresenterFactory: RootPresenterFactoryProtocol {
         interactor.presenter = presenter
 
         #if TESTNET_FEATURE
-            interactor.appFactoryResetCheckerFactory = AppFactoryResetCheckerFactory(
-                operationQueue: OperationManagerFacade.sharedDefaultQueue,
-                identityChain: AppConfig.Chains.assethubChain
-            )
+            // The reset deletes the seed and every stack's data. An imported stack can lose the username just because
+            // its publisher restarted it.
+            if StackStorage.current == .bundled {
+                interactor.appFactoryResetCheckerFactory = AppFactoryResetCheckerFactory(
+                    operationQueue: OperationManagerFacade.sharedDefaultQueue,
+                    identityChain: AppConfig.Chains.assethubChain
+                )
+            }
         #endif
 
         let initViewController = RootViewController(presenter: presenter)
