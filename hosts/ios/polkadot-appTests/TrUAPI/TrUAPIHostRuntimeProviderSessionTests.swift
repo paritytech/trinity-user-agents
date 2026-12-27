@@ -78,26 +78,10 @@ final class TrUAPIHostRuntimeProviderSessionTests {
         #expect(listed == .listed(usernames: ["alice.07"]))
     }
 
-    @Test
-    func aSessionWithAnotherWalletSignsTheSameCoreInToIt() throws {
-        let provider = makeProvider()
-        try attachSession(to: provider)
-        let core = try provider.sharedRuntime()
-        let firstOwner = try core.statementRenewalOwnerKey()
-        provider.detach()
-
-        try entropyManager.createRootEntropy(Data(repeating: 0x02, count: 16))
-        try attachSession(to: provider)
-
-        #expect(try provider.sharedRuntime() === core)
-        #expect(try core.statementRenewalOwnerKey() != firstOwner)
-    }
-
     /// Otherwise a top-up the old user asked for would be credited to the next one.
     @Test
-    func aSignOutFailsTheCallsWaitingForTheNextSession() async throws {
+    func aShutDownFailsTheCallsWaitingForASession() async throws {
         let provider = makeProvider()
-        let next = MockProductPayments()
         try attachSession(to: provider)
         provider.detach()
         let call = Task { [bridge = provider.paymentsBridge] in
@@ -105,46 +89,25 @@ final class TrUAPIHostRuntimeProviderSessionTests {
         }
         try await logger.waitForLine(containing: "waits for a Dashboard session")
 
-        provider.signOut()
-        try attachSession(to: provider, payments: next)
+        provider.shutDown()
 
         await #expect(throws: CancellationError.self) {
             try await withTimeout(.hangGuard) { try await call.value }
         }
-        #expect(next.calls.isEmpty)
     }
 
+    /// The funding service and the runtime hold each other, so a shut down that kept that would leak the
+    /// Core of the wiped wallet, with its open database.
     @Test
-    func theSameWalletSignsInAgainAfterASignOut() throws {
-        let provider = makeProvider()
-        try attachSession(to: provider)
-        let owner = try provider.sharedRuntime().statementRenewalOwnerKey()
-        provider.detach()
+    func aShutDownFreesTheCoreAndBuildsNoOther() async throws {
+        let provider = makeProvider(fundingHandler: FundingService(logger: MockLogger()))
+        weak var core = try provider.sharedRuntime()
+        #expect(core != nil)
 
-        provider.signOut()
-        #expect(throws: (any Error).self) { try provider.sharedRuntime().statementRenewalOwnerKey() }
+        await Task.detached { provider.shutDown() }.value
 
-        try attachSession(to: provider)
-        #expect(try provider.sharedRuntime().statementRenewalOwnerKey() == owner)
-    }
-
-    /// A factory reset erases the stored key, and contacts of the next wallet encrypt to the one in use.
-    @Test
-    func theEncryptionKeySurvivesARelaunchAfterAReset() throws {
-        let provider = makeProvider()
-        try attachSession(to: provider)
-        _ = try provider.sharedRuntime()
-        provider.detach()
-        provider.signOut()
-        defaults.removePersistentDomain(forName: suiteName)
-
-        try attachSession(to: provider)
-        let key = try provider.sharedRuntime().deviceEncryptionKey()
-
-        let relaunchedDirectory = databaseDirectory.appendingPathComponent("relaunched", isDirectory: true)
-        try FileManager.default.createDirectory(at: relaunchedDirectory, withIntermediateDirectories: true)
-        let relaunched = makeProvider { relaunchedDirectory.path }
-        #expect(try relaunched.sharedRuntime().deviceEncryptionKey() == key)
+        #expect(core == nil)
+        #expect(throws: CancellationError.self) { try provider.sharedRuntime() }
     }
 
     @Test
@@ -177,6 +140,7 @@ private extension TrUAPIHostRuntimeProviderSessionTests {
     }
 
     func makeProvider(
+        fundingHandler: FundingCoreEventHandling? = nil,
         contacts: AppContactsHostBridge? = nil,
         databaseDirectory: (() throws -> String)? = nil
     ) -> TrUAPIHostRuntimeProvider {
@@ -187,7 +151,7 @@ private extension TrUAPIHostRuntimeProviderSessionTests {
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults),
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
-            fundingHandler: fundingHandler,
+            fundingHandler: fundingHandler ?? self.fundingHandler,
             appliedConfig: { nil },
             deviceEncryptionKeys: DeviceEncryptionKeyManager(
                 keychain: InMemoryKeychain(),

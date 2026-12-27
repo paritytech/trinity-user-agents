@@ -36,9 +36,11 @@ struct ServiceCoordinatorFactory: DashboardServicesCoordinatorMaking {
 
     @MainActor
     func makeCoordinator() -> ServiceCoordinator? {
-        ServiceCoordinator.createDefault(
+        guard let core = coreModuleProvider.coreModule() else { return nil }
+
+        return ServiceCoordinator.createDefault(
             spaFlowState: flowStateProvider.flowState(),
-            core: coreModuleProvider.coreModule()
+            core: core
         )
     }
 }

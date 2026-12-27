@@ -8,6 +8,9 @@ protocol FundingCoreEventHandling: AnyObject, Sendable {
     /// The core is built and signed in. Until then the funding side waits for it.
     func attach(runtime: FundingRuntime)
 
+    /// The core is being shut down.
+    func detach()
+
     func presentFunding(intent: String, direction: FundingDirection, amount: U128?) async -> FundingPresentOutcome
 
     /// Provider `providerId` asks to show a screen for session `intent`.

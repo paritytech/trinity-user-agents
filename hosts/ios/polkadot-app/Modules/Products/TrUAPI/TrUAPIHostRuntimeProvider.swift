@@ -1,8 +1,6 @@
 import AsyncExtensions
 import Coinage
-import CryptoKit
 import Foundation
-import os
 import UIKit
 import UIKitExt
 import TrUAPIHost
@@ -27,7 +25,7 @@ protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading
 
 /// Builds one ``TrUAPIHostRuntime`` from host identity + the stack the build
 /// bundles + the local session secret, activates the local session, and caches
-/// it for the life of the process. A build that fails is tried again by the next
+/// it until ``shutDown()``. A build that fails is tried again by the next
 /// caller.
 ///
 /// Dashboard sessions come and go, one at a time: each attaches what the runtime
@@ -53,13 +51,9 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
-    /// Identifies the wallet the runtime is signed in to without keeping its secret.
-    private var activatedWallet: SHA256.Digest?
+    private var isShutDown = false
     private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
-
-    /// Set by each attach. Apart from `lock`, which a build holds for its whole length.
-    private let mayHaveNewWallet = OSAllocatedUnfairLock(initialState: false)
 
     /// Installed on the runtime when it is built. Its calls wait until payments are attached.
     let paymentsBridge: RustPaymentsBridge
@@ -138,7 +132,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         payments: any ProductPaymentServing,
         backedUpInstallation: any CoinageBackedUpInstallationProviding
     ) {
-        mayHaveNewWallet.withLock { $0 = true }
         self.backedUpInstallation.attach(backedUpInstallation)
         paymentsBridge.attach(payments)
     }
@@ -149,17 +142,23 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         backedUpInstallation.detach()
     }
 
-    /// For a factory reset, between two sessions: the runtime forgets the wallet, and calls that wait
-    /// for the next session fail rather than run on the next wallet. Blocks while a build runs.
-    func signOut() {
+    /// For a factory reset: stops the runtime and lets go of it, and builds no other. Blocks, and
+    /// waits for a build that is running.
+    func shutDown() {
         let runtime = lock.withLock {
-            mayHaveNewWallet.withLock { $0 = false }
-            activatedWallet = nil
-            return cachedRuntime
+            isShutDown = true
+            fundingProvidersObservation?.cancel()
+            fundingProvidersObservation = nil
+            contactsSnapshotObserver = nil
+            let runtime = cachedRuntime
+            cachedRuntime = nil
+            return runtime
         }
+        runtime?.shutdownProductWorkers()
         runtime?.disconnect()
         paymentsBridge.cancelWaitingCalls()
         backedUpInstallation.cancelWaitingCalls()
+        fundingHandler.detach()
     }
 
     func sharedRuntime() throws -> TrUAPIHostRuntime {
@@ -167,9 +166,9 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         defer { lock.unlock() }
 
         if let cachedRuntime {
-            try activateNewWallet(on: cachedRuntime)
             return cachedRuntime
         }
+        guard !isShutDown else { throw CancellationError() }
 
         let runtime = try buildRuntime()
         cachedRuntime = runtime
@@ -222,7 +221,7 @@ private extension TrUAPIHostRuntimeProvider {
                 contacts?.update(contacts: snapshot)
             }
         )
-        try activate(secret, on: runtime)
+        try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
         return runtime
     }
 
@@ -244,33 +243,6 @@ private extension TrUAPIHostRuntimeProvider {
             fundingHandler?.workerCrashing(productId: productId)
         }
         listFundingProviders(on: runtime)
-    }
-
-    func activate(_ secret: Data, on runtime: TrUAPIHostRuntime) throws {
-        try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
-        activatedWallet = SHA256.hash(data: secret)
-    }
-
-    /// A factory reset keeps the process, so a session can attach with another wallet than the last one.
-    func activateNewWallet(on runtime: TrUAPIHostRuntime) throws {
-        let isCheckDue = mayHaveNewWallet.withLock { isDue in
-            defer { isDue = false }
-            return isDue
-        }
-        guard isCheckDue else { return }
-
-        do {
-            let secret = try entropyManager.fetchRootEntropy()
-            guard SHA256.hash(data: secret) != activatedWallet else { return }
-
-            // The reset erased the stored key. The core still has it in memory and never writes it again,
-            // so without this the next launch would create another and lose messages sent to this one.
-            try runtime.replaceDeviceEncryptionKey(secret: runtime.deviceEncryptionKey())
-            try activate(secret, on: runtime)
-        } catch {
-            mayHaveNewWallet.withLock { $0 = true }
-            throw error
-        }
     }
 }
 

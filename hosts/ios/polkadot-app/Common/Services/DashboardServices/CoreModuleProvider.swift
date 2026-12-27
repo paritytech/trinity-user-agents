@@ -9,9 +9,9 @@ import TrUAPIHost
 
 @MainActor
 protocol CoreModuleProviding: AnyObject {
-    /// The process's one module. Ask only once the app is ready to launch: assembling it reads the chains
-    /// and the services of the bundled stack.
-    func coreModule() -> CoreModule
+    /// The process's one module, or nil while a factory reset drops it. Ask only once the app is ready to
+    /// launch: assembling it reads the chains and the services of the bundled stack.
+    func coreModule() -> CoreModule?
 }
 
 @MainActor
@@ -26,6 +26,7 @@ final class CoreModuleProvider: CoreModuleProviding {
     private let flowStateProvider: SPAFlowStateProviding
     private let logger: CoreEventLoggerProtocol
     private var assembled: CoreModule?
+    private var isDropping = false
 
     init(
         flowStateProvider: SPAFlowStateProviding,
@@ -35,7 +36,8 @@ final class CoreModuleProvider: CoreModuleProviding {
         self.logger = logger
     }
 
-    func coreModule() -> CoreModule {
+    func coreModule() -> CoreModule? {
+        guard !isDropping else { return nil }
         if let assembled { return assembled }
 
         let gameReminders = ProductGameReminderCenter.makeDefault()
@@ -45,17 +47,23 @@ final class CoreModuleProvider: CoreModuleProviding {
         return module
     }
 
-    /// Signs the core out of a wallet whose data is about to be erased. Call once the services stopped.
-    func signOut() async {
-        guard let runtimeProvider = assembled?.runtimeProvider else { return }
+    /// Drops the module, for a factory reset. Call once the services stopped.
+    func dropCore() async {
+        isDropping = true
+        defer { isDropping = false }
 
-        await Task.detached { runtimeProvider.signOut() }.value
+        guard let module = assembled else { return }
+
+        unregister()
+        let runtimeProvider = module.runtimeProvider
+        await Task.detached { runtimeProvider.shutDown() }.value
+        assembled = nil
     }
 }
 
 extension CoreModuleProvider: CoreStarting {
     func startCore() {
-        coreModule().start()
+        coreModule()?.start()
     }
 }
 
@@ -155,5 +163,13 @@ private extension CoreModuleProvider {
             module.runtimeProvider,
             executor: ConnectionRetainingExecutor(provider: ChainRegistryFacade.sharedRegistry)
         )
+    }
+
+    /// What else would keep the Core alive or hand out the dropped one.
+    func unregister() {
+        RootDependencyLocator.removeDependency(TrUAPIHostRuntimeProviding.self)
+        RootDependencyLocator.removeDependency(PublicProfileAvatarViewModelMaking.self)
+        RootDependencyLocator.removeDependency(ProductPocketService.self)
+        CoreDurableRecoveryTask.shared.detach()
     }
 }

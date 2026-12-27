@@ -13,6 +13,8 @@ final class RecordingFundingHandler: FundingCoreEventHandling {
         attached.withLock { $0 += 1 }
     }
 
+    func detach() {}
+
     func presentFunding(
         intent _: String,
         direction _: FundingDirection,

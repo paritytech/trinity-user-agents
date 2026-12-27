@@ -38,6 +38,11 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
         publishEntries()
     }
 
+    /// Lets go of the runtime, which retains this service through its funding callbacks.
+    func detach() {
+        runtimeSlot.clear()
+    }
+
     func subscribeEntries() -> AnyAsyncSequence<[FundingEntry]> {
         let (stream, continuation) = AsyncStream<[FundingEntry]>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let id = UUID()
