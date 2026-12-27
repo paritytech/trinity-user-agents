@@ -105,7 +105,7 @@ private extension TrUAPIHostRuntimeProviderTests {
             workerEngine: NoWorkerEngine(),
             fundingHandler: fundingHandler,
             payments: MockProductPayments(),
-            backedUpInstallation: FixedBackedUpInstallation(installation: .test),
+            backedUpInstallation: StubBackedUpInstallation(installation: .test),
             appliedConfig: { nil },
             deviceEncryptionKeys: DeviceEncryptionKeyManager(
                 keychain: InMemoryKeychain(),

@@ -121,7 +121,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         }
         runtime?.shutdownProductWorkers()
         runtime?.disconnect()
-        backedUpInstallation.cancelWaitingCalls()
         fundingHandler.detach()
     }
 

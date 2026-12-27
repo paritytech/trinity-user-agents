@@ -3,7 +3,7 @@ import Coinage
 @testable import polkadot_app
 
 /// A session whose installation is already backed up.
-struct FixedBackedUpInstallation: CoinageBackedUpInstallationProviding {
+struct StubBackedUpInstallation: CoinageBackedUpInstallationProviding {
     let installation: CoinageInstallationId
 
     func backedUpInstallation() async throws -> CoinageInstallationId {

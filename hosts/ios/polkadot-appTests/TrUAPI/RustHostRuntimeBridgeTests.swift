@@ -160,7 +160,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
             payments: MockProductPayments(),
-            backedUpInstallation: FixedBackedUpInstallation(installation: .test),
+            backedUpInstallation: StubBackedUpInstallation(installation: .test),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
             contacts: AppContactsHostBridge(
