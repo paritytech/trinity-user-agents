@@ -46,7 +46,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let stackNotices: StackStatusReceiving
     private let contacts: AppContactsHostBridge
     private let contactsDataProviderFactory: ChatContactDataProviderMaking
-    private let databaseDirectory: () throws -> String
+    private let databaseDirectory: CoreDatabaseDirectoryProviding
     private let logger: CoreEventLoggerProtocol
 
     private let lock = NSLock()
@@ -73,7 +73,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         stackNotices: StackStatusReceiving,
         contacts: AppContactsHostBridge,
         contactsDataProviderFactory: ChatContactDataProviderMaking,
-        databaseDirectory: @escaping () throws -> String = { try TrUAPIHostRuntimeProvider.coreDatabaseDirectory() },
+        databaseDirectory: CoreDatabaseDirectoryProviding = CoreDatabaseDirectory(),
         logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
@@ -187,7 +187,7 @@ private extension TrUAPIHostRuntimeProvider {
                 liteUsername: settingsManager.string(for: .username),
                 deviceEncryptionKey: handedOverKey
             ),
-            databaseDirectory: databaseDirectory(),
+            databaseDirectory: databaseDirectory.directory(),
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false,
             launchServices: launchServices
         )
@@ -285,20 +285,6 @@ extension TrUAPIHostRuntimeProvider {
             deviceEncryptionKey: session.deviceEncryptionKey,
             launchServices: launchServices
         )
-    }
-
-    /// The core database directory under Application Support, created if
-    /// needed and excluded from backup: a durable-transaction ledger restored
-    /// onto another device would act on transactions that already settled.
-    static func coreDatabaseDirectory(fileManager: FileManager = .default) throws -> String {
-        var directory = try fileManager
-            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("truapi", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try directory.setResourceValues(values)
-        return directory.path
     }
 }
 

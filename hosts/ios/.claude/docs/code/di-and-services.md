@@ -41,7 +41,7 @@ the router for the core's own prompts, the stack notices, the game reminders and
 - `stopAll()` calls `core.detach()` before it throttles anything.
 - `stopInteractive()` and `stopAll()` dismiss the funding screens: the tab bar that read their events is gone.
 - A factory reset keeps the process, so it calls `coreModuleProvider.dropCore()` once the services stopped and
-  before it erases anything. That shuts the runtime down and releases the module; the next ask assembles a new one.
+  before it erases anything. That shuts the runtime down, releases the module and removes the core database. The next ask assembles a new one.
   Whatever else holds the runtime (`RootDependencyLocator`, `CoreDurableRecoveryTask`) must be let go there.
 - Anything the core calls back that belongs to one session goes through attach and detach. Never capture a
   session's service, wallet or store in an object of the module.

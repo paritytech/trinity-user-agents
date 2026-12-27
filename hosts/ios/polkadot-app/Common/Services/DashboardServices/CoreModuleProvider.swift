@@ -24,15 +24,18 @@ protocol CoreStarting {
 @MainActor
 final class CoreModuleProvider: CoreModuleProviding {
     private let flowStateProvider: SPAFlowStateProviding
+    private let databaseDirectory: CoreDatabaseDirectoryProviding
     private let logger: CoreEventLoggerProtocol
     private var assembled: CoreModule?
     private var isDropping = false
 
     init(
         flowStateProvider: SPAFlowStateProviding,
+        databaseDirectory: CoreDatabaseDirectoryProviding = CoreDatabaseDirectory(),
         logger: CoreEventLoggerProtocol
     ) {
         self.flowStateProvider = flowStateProvider
+        self.databaseDirectory = databaseDirectory
         self.logger = logger
     }
 
@@ -47,17 +50,23 @@ final class CoreModuleProvider: CoreModuleProviding {
         return module
     }
 
-    /// Drops the module, for a factory reset. Call once the services stopped.
+    /// Drops the module and its database, for a factory reset. Call once the services stopped.
     func dropCore() async {
         isDropping = true
         defer { isDropping = false }
 
-        guard let module = assembled else { return }
+        if let module = assembled {
+            unregister()
+            let runtimeProvider = module.runtimeProvider
+            await Task.detached { runtimeProvider.shutDown() }.value
+            assembled = nil
+        }
 
-        unregister()
-        let runtimeProvider = module.runtimeProvider
-        await Task.detached { runtimeProvider.shutDown() }.value
-        assembled = nil
+        do {
+            try databaseDirectory.remove()
+        } catch {
+            logger.error("[truapi] removing the core database failed: \(error)")
+        }
     }
 }
 
@@ -146,6 +155,7 @@ private extension CoreModuleProvider {
                 routerFacade: confirmationRouter
             ),
             contactsDataProviderFactory: ChatContactDataProviderFactory(),
+            databaseDirectory: databaseDirectory,
             logger: logger
         )
     }

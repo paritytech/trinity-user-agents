@@ -1,6 +1,7 @@
 import Coinage
 import Foundation
 import Keystore_iOS
+import os
 import StructuredConcurrency
 import StructuredConcurrencyTestSupport
 import SubstrateSdk
@@ -113,11 +114,18 @@ final class TrUAPIHostRuntimeProviderSessionTests {
     @Test
     func aFailedBuildIsTriedAgainByTheNextCaller() throws {
         struct NoDatabase: Error {}
-        var failures = [NoDatabase()]
-        let provider = makeProvider { [databaseDirectory] in
-            if let failure = failures.popLast() { throw failure }
-            return databaseDirectory.path
-        }
+        let failures = OSAllocatedUnfairLock(initialState: 1)
+        let path = databaseDirectory.path
+        let provider = makeProvider(
+            databaseDirectory: FixedCoreDatabaseDirectory {
+                let fails = failures.withLock { left in
+                    defer { left = 0 }
+                    return left > 0
+                }
+                if fails { throw NoDatabase() }
+                return path
+            }
+        )
 
         #expect(throws: NoDatabase.self) { try provider.sharedRuntime() }
         #expect(fundingHandler.attachCount == 0)
@@ -142,7 +150,7 @@ private extension TrUAPIHostRuntimeProviderSessionTests {
     func makeProvider(
         fundingHandler: FundingCoreEventHandling? = nil,
         contacts: AppContactsHostBridge? = nil,
-        databaseDirectory: (() throws -> String)? = nil
+        databaseDirectory: CoreDatabaseDirectoryProviding? = nil
     ) -> TrUAPIHostRuntimeProvider {
         TrUAPIHostRuntimeProvider(
             chainRegistry: MockChainRegistry(),
@@ -162,7 +170,7 @@ private extension TrUAPIHostRuntimeProviderSessionTests {
             stackNotices: makeStackNoticeInteractor(),
             contacts: contacts ?? makeContactsBridge(),
             contactsDataProviderFactory: contactsFactory,
-            databaseDirectory: databaseDirectory ?? { [path = self.databaseDirectory.path] in path },
+            databaseDirectory: databaseDirectory ?? FixedCoreDatabaseDirectory(path: self.databaseDirectory.path),
             logger: logger
         )
     }
