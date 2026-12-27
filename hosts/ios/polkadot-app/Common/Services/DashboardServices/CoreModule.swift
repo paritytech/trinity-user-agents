@@ -9,6 +9,7 @@ final class CoreModule {
     let workerContexts: ProductWorkerContexts
     let productFileProvider: ChatProductFileProviding
     let fundingService: FundingServiceProtocol
+    let stackNotices: StackNoticePresenter
     private let logger: LoggerProtocol
 
     init(
@@ -16,6 +17,7 @@ final class CoreModule {
         workerContexts: ProductWorkerContexts,
         productFileProvider: ChatProductFileProviding,
         fundingService: FundingServiceProtocol,
+        stackNotices: StackNoticePresenter,
         logger: LoggerProtocol
     ) {
         self.runtimeProvider = runtimeProvider
@@ -23,6 +25,7 @@ final class CoreModule {
         self.workerContexts = workerContexts
         self.productFileProvider = productFileProvider
         self.fundingService = fundingService
+        self.stackNotices = stackNotices
         self.logger = logger
     }
 

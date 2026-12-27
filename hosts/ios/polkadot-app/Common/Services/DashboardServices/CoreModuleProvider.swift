@@ -24,17 +24,14 @@ protocol CoreStarting {
 @MainActor
 final class CoreModuleProvider: CoreModuleProviding {
     private let flowStateProvider: SPAFlowStateProviding
-    private let stackStatuses: StackStatusReceiving
     private let logger: CoreEventLoggerProtocol
     private var assembled: CoreModule?
 
     init(
         flowStateProvider: SPAFlowStateProviding,
-        stackStatuses: StackStatusReceiving,
         logger: CoreEventLoggerProtocol
     ) {
         self.flowStateProvider = flowStateProvider
-        self.stackStatuses = stackStatuses
         self.logger = logger
     }
 
@@ -76,6 +73,7 @@ private extension CoreModuleProvider {
             router.presentationView
         }
         let fundingService = FundingService(logger: logger)
+        let stackNotices = StackNoticeModuleFactory.createModule()
         let workerBuilder = makeWorkerBuilder(
             productFileProvider: productFileProvider,
             contexts: workerContexts,
@@ -86,11 +84,13 @@ private extension CoreModuleProvider {
             runtimeProvider: makeRuntimeProvider(
                 confirmationRouter: confirmationRouter,
                 workerBuilder: workerBuilder,
-                fundingService: fundingService
+                fundingService: fundingService,
+                stackStatuses: stackNotices.statuses
             ),
             workerContexts: workerContexts,
             productFileProvider: productFileProvider,
             fundingService: fundingService,
+            stackNotices: stackNotices.presenter,
             logger: logger
         )
     }
@@ -118,7 +118,8 @@ private extension CoreModuleProvider {
     func makeRuntimeProvider(
         confirmationRouter: ProductRoutersFacadeProtocol,
         workerBuilder: TrUAPIWorkerBuilder,
-        fundingService: FundingService
+        fundingService: FundingService,
+        stackStatuses: StackStatusReceiving
     ) -> TrUAPIHostRuntimeProvider {
         TrUAPIHostRuntimeProvider(
             chainRegistry: ChainRegistryFacade.sharedRegistry,

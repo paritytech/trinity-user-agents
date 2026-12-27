@@ -32,7 +32,7 @@ Central hub managing the app's long-lived services. Created in MainTabBar module
 stop. The TrUAPI core lives for the whole app process. `DashboardServices.coreModuleProvider` assembles one
 `CoreModule` on first ask and hands it to every coordinator through `ServiceCoordinatorFactory`. The module holds
 the runtime provider and what must live as long as the core: the worker engine, the per-product worker contexts,
-the router for the core's own prompts, the game reminders and `FundingService`.
+the router for the core's own prompts, the stack notices, the game reminders and `FundingService`.
 
 - `RootInteractor` starts the core through `CoreStarting` when it decides on the dashboard, and for no other
   destination: the core is told this phone is active, and would recover NFTs on one that is not.

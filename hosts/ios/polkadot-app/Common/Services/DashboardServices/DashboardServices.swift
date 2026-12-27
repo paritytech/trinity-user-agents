@@ -12,12 +12,8 @@ enum DashboardServices {
 
     @MainActor static let coreModuleProvider = CoreModuleProvider(
         flowStateProvider: flowStateProvider,
-        stackStatuses: stackNotices.statuses,
         logger: Logger.shared
     )
-
-    /// Lives as long as the core, which reports each status to it once.
-    @MainActor private static let stackNotices = StackNoticeModuleFactory.createModule()
 
     @MainActor static let manager = DashboardServicesManager<ServiceCoordinator>(
         background: DashboardServicesBackground(
@@ -26,7 +22,6 @@ enum DashboardServices {
         ),
         coordinatorFactory: ServiceCoordinatorFactory(
             flowStateProvider: flowStateProvider,
-            stackNotices: stackNotices.presenter,
             coreModuleProvider: coreModuleProvider
         ),
         connectionRetention: ChainRegistryConnectionRetention(),
@@ -37,14 +32,12 @@ enum DashboardServices {
 
 struct ServiceCoordinatorFactory: DashboardServicesCoordinatorMaking {
     let flowStateProvider: SPAFlowStateProviding
-    let stackNotices: StackNoticePresenter
     let coreModuleProvider: CoreModuleProviding
 
     @MainActor
     func makeCoordinator() -> ServiceCoordinator? {
         ServiceCoordinator.createDefault(
             spaFlowState: flowStateProvider.flowState(),
-            stackNotices: stackNotices,
             core: coreModuleProvider.coreModule()
         )
     }

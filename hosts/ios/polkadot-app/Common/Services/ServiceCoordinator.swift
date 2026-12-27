@@ -70,7 +70,6 @@ final class ServiceCoordinator {
     let networkStatusService: NetworkStatusProviding
     let chainStatusProvider: ChainStatusProviding
     let core: CoreModule
-    let stackNotices: StackNoticePresenter
     /// Held rather than looked up, so the session that started the Pocket is
     /// the one that stops it. Nil in a build without the products feature.
     let pocket: ProductPocketService
@@ -82,6 +81,10 @@ final class ServiceCoordinator {
     // Lifecycle state, touched only from the main actor by DashboardServicesManager.
     var durabilityStart: Task<Bool, Never>?
     var interactiveStart: Task<Void, Never>?
+
+    var stackNotices: StackNoticePresenter {
+        core.stackNotices
+    }
 
     var coinageService: CoinageServicing {
         paymentsSupport.coinageService
@@ -125,7 +128,6 @@ final class ServiceCoordinator {
         networkStatusService: NetworkStatusProviding,
         chainStatusProvider: ChainStatusProviding,
         core: CoreModule,
-        stackNotices: StackNoticePresenter,
         pocket: ProductPocketService,
         logger: LoggerProtocol
     ) {
@@ -156,7 +158,6 @@ final class ServiceCoordinator {
         self.networkStatusService = networkStatusService
         self.chainStatusProvider = chainStatusProvider
         self.core = core
-        self.stackNotices = stackNotices
         self.pocket = pocket
         self.logger = logger
         self.paymentsSupport = paymentsSupport
@@ -171,7 +172,6 @@ extension ServiceCoordinator {
     // swiftlint:disable:next function_body_length
     static func createDefault(
         spaFlowState: SPAFlowState,
-        stackNotices: StackNoticePresenter,
         core: CoreModule
     ) -> ServiceCoordinator? {
         let walletRepo: WalletManagerRepositoryProtocol = .shared
@@ -383,7 +383,6 @@ extension ServiceCoordinator {
             networkStatusService: networkStatusService,
             chainStatusProvider: chainStatusProvider,
             core: core,
-            stackNotices: stackNotices,
             pocket: pocket,
             logger: logger
         )
