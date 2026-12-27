@@ -1,5 +1,6 @@
 import BackgroundExecution
 import ChainRegistry
+import Coinage
 import Foundation
 import Keystore_iOS
 import KeyDerivation
@@ -9,8 +10,9 @@ import TrUAPIHost
 
 @MainActor
 protocol CoreModuleProviding: AnyObject {
-    /// The process's one module, or nil while a factory reset drops it. Ask only once the app is ready to
-    /// launch: assembling it reads the chains and the services of the bundled stack.
+    /// The process's one module, or nil without a wallet, the chains or the keys its coinage needs, and
+    /// while it is being dropped. Ask only once the app is ready to launch: assembling it reads the chains
+    /// and the services of the bundled stack.
     func coreModule() -> CoreModule?
 }
 
@@ -43,8 +45,13 @@ final class CoreModuleProvider: CoreModuleProviding {
         guard !isDropping else { return nil }
         if let assembled { return assembled }
 
+        guard let coinage = makeCoinage() else {
+            logger.error("[truapi] the core cannot be assembled: no wallet, chain or coinage keys")
+            return nil
+        }
+
         let gameReminders = ProductGameReminderCenter.makeDefault()
-        let module = makeModule(gameReminders: gameReminders)
+        let module = makeModule(coinage: coinage, gameReminders: gameReminders)
         register(module, gameReminders: gameReminders)
         assembled = module
         return module
@@ -56,6 +63,7 @@ final class CoreModuleProvider: CoreModuleProviding {
         defer { isDropping = false }
 
         if let module = assembled {
+            await module.awaitCoinageThrottle()
             unregister()
             let runtimeProvider = module.runtimeProvider
             await Task.detached { runtimeProvider.shutDown() }.value
@@ -77,7 +85,18 @@ extension CoreModuleProvider: CoreStarting {
 }
 
 private extension CoreModuleProvider {
-    func makeModule(gameReminders: ProductGameReminderScheduling) -> CoreModule {
+    func makeCoinage() -> CoreCoinage? {
+        guard
+            (try? RootEntropyManager.shared.fetchRootEntropy()) != nil,
+            let allowanceManagerFacade = AllowanceManagerFacade.create()
+        else {
+            return nil
+        }
+
+        return Self.createCoinage(allowanceManagerFacade: allowanceManagerFacade)
+    }
+
+    func makeModule(coinage: CoreCoinage, gameReminders: ProductGameReminderScheduling) -> CoreModule {
         let productFileProvider = CompositeProductFileProvider(
             dotNsContentStorage: DotNsContentStorage(),
             chatScriptStorage: FileChatScriptStorage(),
@@ -102,8 +121,10 @@ private extension CoreModuleProvider {
                 confirmationRouter: confirmationRouter,
                 workerBuilder: workerBuilder,
                 fundingService: fundingService,
+                paymentsSupport: coinage.paymentsSupport,
                 stackStatuses: stackNotices.statuses
             ),
+            coinage: coinage,
             workerContexts: workerContexts,
             productFileProvider: productFileProvider,
             fundingService: fundingService,
@@ -136,6 +157,7 @@ private extension CoreModuleProvider {
         confirmationRouter: ProductRoutersFacadeProtocol,
         workerBuilder: TrUAPIWorkerBuilder,
         fundingService: FundingService,
+        paymentsSupport: PaymentsSupport,
         stackStatuses: StackStatusReceiving
     ) -> TrUAPIHostRuntimeProvider {
         TrUAPIHostRuntimeProvider(
@@ -146,6 +168,8 @@ private extension CoreModuleProvider {
             confirmationRouterFacade: confirmationRouter,
             workerEngine: WebViewWorkerHost(builder: workerBuilder),
             fundingHandler: fundingService,
+            payments: makePayments(on: paymentsSupport, confirmationRouter: confirmationRouter),
+            backedUpInstallation: paymentsSupport.coinageService.backedUpInstallationProvider,
             remoteConfig: FirebaseFacade.shared,
             launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackStatuses,
@@ -157,6 +181,23 @@ private extension CoreModuleProvider {
             contactsDataProviderFactory: ChatContactDataProviderFactory(),
             databaseDirectory: databaseDirectory,
             logger: logger
+        )
+    }
+
+    /// Approvals and privacy warnings are presented like the core's own host-level prompts.
+    func makePayments(
+        on paymentsSupport: PaymentsSupport,
+        confirmationRouter: ProductRoutersFacadeProtocol
+    ) -> ProductPayments {
+        ProductPayments(
+            support: paymentsSupport,
+            approvalRequester: PaymentApprovalRequesterFactory.create(
+                router: confirmationRouter.productsRouter,
+                paymentsSupport: paymentsSupport,
+                chainRegistry: ChainRegistryFacade.sharedRegistry
+            ),
+            privacyConfirmer: PaymentPrivacyConfirmer(router: confirmationRouter.productsRouter),
+            recyclingStrategy: CoinageRecyclingStrategyStore.shared
         )
     }
 

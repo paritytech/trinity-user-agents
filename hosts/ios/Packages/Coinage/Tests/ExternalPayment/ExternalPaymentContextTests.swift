@@ -44,6 +44,19 @@ struct ExternalPaymentContextTests {
         #expect(await context.currentPaymentId == nil)
     }
 
+    @Test func aCancelledCallerSchedulesNothing() async {
+        let context = ExternalPaymentContext()
+        let starts = Starts()
+
+        await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await context.scheduleIfNeeded(paymentId: "a", onExecute: starts.execute("a"))
+        }.value
+
+        #expect(starts.ids.isEmpty)
+        #expect(await context.currentPaymentId == nil)
+    }
+
     @Test func duplicateSchedulesAreIgnored() async {
         let context = ExternalPaymentContext()
         let starts = Starts()

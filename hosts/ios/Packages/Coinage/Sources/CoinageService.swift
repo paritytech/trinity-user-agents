@@ -43,6 +43,7 @@ public protocol CoinageServicing: Actor {
     func setup(with asset: AssetProtocol) async throws
 
     /// Nothing coinage writes or submits afterwards; the next `setup(with:)` resumes everything.
+    /// Calls that need the denomination context wait for that setup.
     func throttle() async
 
     /// Load vouchers for a given amount, signed by the wallet that holds the external asset.
@@ -169,6 +170,10 @@ public actor CoinageService {
 
     private var breakdownContext: DenominationBreakdownContext?
     private var cachedBalanceService: CoinageBalanceServiceProtocol?
+    /// Counts throttles, so a setup that one overtook does not carry on.
+    private var throttleCount = 0
+    /// Due once per run of the service: a handoff made since would otherwise be released under its sender.
+    private var isHandoffReleaseDue = true
 
     /// Cached task for the first context fetch. Concurrent callers await the same task;
     /// cancelled tasks propagate naturally without leaking continuations.
@@ -259,6 +264,7 @@ extension CoinageService: CoinageServicing {
         amountInPlanks: Balance,
         destination: AccountId
     ) async throws {
+        _ = try await requireContext()
         try await externalPaymentService.initiatePayment(
             productId: productId,
             paymentId: paymentId,
@@ -281,6 +287,7 @@ extension CoinageService: CoinageServicing {
     }
 
     public func setup(with asset: AssetProtocol) async throws {
+        let startedAt = throttleCount
         do {
             let context: DenominationBreakdownContext
             if let existing = breakdownContext {
@@ -301,6 +308,7 @@ extension CoinageService: CoinageServicing {
                     contextSetupAssetId = asset.assetId
                 }
                 let fetched = try await task.value
+                try checkNotThrottled(since: startedAt)
                 // Guard against reentrancy: another setup call may have set breakdownContext
                 // while we were suspended awaiting the task.
                 guard breakdownContext == nil else { return }
@@ -313,17 +321,26 @@ extension CoinageService: CoinageServicing {
             coinStateSyncService.setup()
             voucherLocationService.setup()
             externalPaymentService.setup(with: context)
-            incomingPaymentService.setup(with: context)
+            await incomingPaymentService.setup(with: context)
+            try checkNotThrottled(since: startedAt)
 
             ensureRecyclingEvaluator(context: context).start()
 
             // Before the engine's first recovery pass, which the app starts once setup returns, so nothing
             // is decided against a mark that is about to disappear.
-            try await txService.releaseUncommittedHandoffs()
+            if isHandoffReleaseDue {
+                try await txService.releaseUncommittedHandoffs()
+                try checkNotThrottled(since: startedAt)
+                isHandoffReleaseDue = false
+            }
 
             await startInstallationBackup()
+            try checkNotThrottled(since: startedAt)
 
         } catch {
+            // The throttle already reset the context; a failure would fail those now waiting for the next setup.
+            try checkNotThrottled(since: startedAt)
+
             // Reset so a subsequent setup(with:) call triggers a fresh fetch
             contextSetupTask = nil
             contextSetupAssetId = nil
@@ -333,10 +350,17 @@ extension CoinageService: CoinageServicing {
     }
 
     public func throttle() async {
+        throttleCount += 1
+        isHandoffReleaseDue = true
+        breakdownContext = nil
+        contextSetupTask = nil
+        contextSetupAssetId = nil
+        contextSubject.send(nil)
+
         coinStateSyncService.throttle()
         voucherLocationService.throttle()
         await externalPaymentService.throttle()
-        incomingPaymentService.throttle()
+        await incomingPaymentService.throttle()
         await recyclingEvaluator?.stop()
         await recoveryService.stop()
     }
@@ -492,6 +516,10 @@ private extension CoinageService {
 // MARK: - Context Access
 
 private extension CoinageService {
+    func checkNotThrottled(since startedAt: Int) throws {
+        guard startedAt == throttleCount else { throw CancellationError() }
+    }
+
     /// Returns context immediately if available, or suspends until setup() posts a result.
     /// Propagates setup errors. Throws CancellationError if the task is cancelled while waiting.
     func requireContext() async throws -> DenominationBreakdownContext {

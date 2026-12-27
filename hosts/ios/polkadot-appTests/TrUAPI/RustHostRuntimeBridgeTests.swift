@@ -159,6 +159,8 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             confirmationRouterFacade: routers,
             workerEngine: NoWorkerEngine(),
             fundingHandler: FundingService(logger: MockLogger()),
+            payments: MockProductPayments(),
+            backedUpInstallation: FixedBackedUpInstallation(installation: .test),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
             contacts: AppContactsHostBridge(

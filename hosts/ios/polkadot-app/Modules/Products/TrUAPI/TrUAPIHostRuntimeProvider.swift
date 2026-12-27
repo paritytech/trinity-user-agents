@@ -12,7 +12,7 @@ import SubstrateSdk
 import KeyDerivation
 import Keystore_iOS
 
-/// Shares one ``TrUAPIHostRuntime`` across the app's products and Dashboard sessions.
+/// Shares one ``TrUAPIHostRuntime`` across the app's products.
 protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading {
     /// Return the shared runtime, building and activating its local session on
     /// first use. Subsequent calls return the cached instance.
@@ -27,9 +27,6 @@ protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable, ProductWorkerReloading
 /// bundles + the local session secret, activates the local session, and caches
 /// it until ``shutDown()``. A build that fails is tried again by the next
 /// caller.
-///
-/// Dashboard sessions come and go, one at a time: each attaches what the runtime
-/// is served from, and detaches it when its services stop.
 final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Sendable {
     private let chainRegistry: ChainRegistryProtocol
     private let entropyManager: RootEntropyManaging
@@ -37,8 +34,9 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let coreStorage: TrUAPILocalStoring
     private let confirmationRouterFacade: ProductRoutersFacadeProtocol
     private let workerEngine: any WorkerEngine
-    private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let fundingHandler: FundingCoreEventHandling
+    private let paymentsBridge: RustPaymentsBridge
+    private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
@@ -55,9 +53,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
 
-    /// Installed on the runtime when it is built. Its calls wait until payments are attached.
-    let paymentsBridge: RustPaymentsBridge
-
     init(
         chainRegistry: ChainRegistryProtocol,
         entropyManager: RootEntropyManaging,
@@ -66,6 +61,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
         workerEngine: any WorkerEngine,
         fundingHandler: FundingCoreEventHandling,
+        payments: any ProductPaymentServing,
+        backedUpInstallation: any CoinageBackedUpInstallationProviding,
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
@@ -92,7 +89,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.contactsDataProviderFactory = contactsDataProviderFactory
         self.databaseDirectory = databaseDirectory
         self.logger = logger
-        paymentsBridge = RustPaymentsBridge(logger: logger)
+        paymentsBridge = RustPaymentsBridge(payments: payments, logger: logger)
+        self.backedUpInstallation.attach(backedUpInstallation)
     }
 
     deinit {
@@ -109,39 +107,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         runtime?.reloadWorker(productId: productId)
     }
 
-    /// Serve top-ups, payments and balance to the core from `paymentsSupport`. Approvals and
-    /// privacy warnings are presented like the core's own host-level prompts.
-    func attach(paymentsSupport: PaymentsSupport) {
-        let productsRouter = confirmationRouterFacade.productsRouter
-        attach(
-            payments: ProductPayments(
-                support: paymentsSupport,
-                approvalRequester: PaymentApprovalRequesterFactory.create(
-                    router: productsRouter,
-                    paymentsSupport: paymentsSupport,
-                    chainRegistry: chainRegistry
-                ),
-                privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
-                recyclingStrategy: CoinageRecyclingStrategyStore.shared
-            ),
-            backedUpInstallation: paymentsSupport.coinageService.backedUpInstallationProvider
-        )
-    }
-
-    func attach(
-        payments: any ProductPaymentServing,
-        backedUpInstallation: any CoinageBackedUpInstallationProviding
-    ) {
-        self.backedUpInstallation.attach(backedUpInstallation)
-        paymentsBridge.attach(payments)
-    }
-
-    /// Payment and installation calls wait for the next session.
-    func detach() {
-        paymentsBridge.detach()
-        backedUpInstallation.detach()
-    }
-
     /// For a factory reset: stops the runtime and lets go of it, and builds no other. Blocks, and
     /// waits for a build that is running.
     func shutDown() {
@@ -156,7 +121,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         }
         runtime?.shutdownProductWorkers()
         runtime?.disconnect()
-        paymentsBridge.cancelWaitingCalls()
         backedUpInstallation.cancelWaitingCalls()
         fundingHandler.detach()
     }

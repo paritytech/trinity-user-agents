@@ -319,9 +319,9 @@ struct IncomingPaymentServiceTests {
             acknowledger: acknowledger
         )
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await waitUntil { acknowledger.calls().count == 1 }
-        rig.service.throttle()
+        await rig.service.throttle()
 
         let call = try #require(acknowledger.calls().first)
         #expect(call.outcome == .claimedPartially(actualClaimed: 40))
@@ -335,9 +335,9 @@ struct IncomingPaymentServiceTests {
 
         #expect(rig.secretStore.hasDescriptor(for: "top up:prod.dot:p"))
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await waitUntil { rig.store.payment(for: "top up:prod.dot:p")?.outcome == .notClaimed }
-        rig.service.throttle()
+        await rig.service.throttle()
 
         #expect(rig.secretStore.hasDescriptor(for: "top up:prod.dot:p"))
         #expect(rig.secretStore.removedGroupIds().isEmpty)
@@ -348,9 +348,9 @@ struct IncomingPaymentServiceTests {
     func settleWipesSourceSecretOnceClaimed() async throws {
         let rig = makeDrivingService(detections: [.claimed(amount: 100, finalized: true)])
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await waitUntil { rig.store.payment(for: "top up:prod.dot:p")?.outcome == .claimed }
-        rig.service.throttle()
+        await rig.service.throttle()
 
         #expect(!rig.secretStore.hasDescriptor(for: "top up:prod.dot:p"))
         #expect(rig.secretStore.removedGroupIds() == ["top up:prod.dot:p"])
@@ -367,9 +367,9 @@ struct IncomingPaymentServiceTests {
         )
         rig.secretStore.unreadableGroupIds = ["top up:prod.dot:p"]
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await rig.verdictResolver.waitUntilAsked(about: Self.barrierGroupId)
-        rig.service.throttle()
+        await rig.service.throttle()
 
         #expect(rig.store.payment(for: "top up:prod.dot:p")?.outcome == nil)
         #expect(rig.store.settledGroupIds().isEmpty)
@@ -388,9 +388,9 @@ struct IncomingPaymentServiceTests {
             durabilityVerdict: .success(.claimedPartially(claimed: 40))
         )
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await waitUntil { rig.store.payment(for: "top up:prod.dot:p")?.outcome != nil }
-        rig.service.throttle()
+        await rig.service.throttle()
 
         #expect(rig.verdictResolver.askedGroupIds() == ["top up:prod.dot:p"])
         #expect(rig.claim.retryUntil() == nil)
@@ -409,9 +409,9 @@ struct IncomingPaymentServiceTests {
             durabilityVerdict: .failure(StubGroupVerdictResolver.Unobservable())
         )
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await rig.verdictResolver.waitUntilAsked(about: Self.barrierGroupId)
-        rig.service.throttle()
+        await rig.service.throttle()
 
         #expect(rig.verdictResolver.askedGroupIds() == ["top up:prod.dot:p", Self.barrierGroupId])
         #expect(rig.store.payment(for: "top up:prod.dot:p")?.outcome == nil)
@@ -429,9 +429,9 @@ struct IncomingPaymentServiceTests {
         )
         rig.store.settleError = InMemoryIncomingPaymentStore.Failure()
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await rig.verdictResolver.waitUntilAsked(about: Self.barrierGroupId)
-        rig.service.throttle()
+        await rig.service.throttle()
 
         #expect(rig.store.payment(for: "top up:prod.dot:p")?.outcome == nil)
         #expect(rig.secretStore.hasDescriptor(for: "top up:prod.dot:p"))
@@ -449,9 +449,9 @@ struct IncomingPaymentServiceTests {
         )
         rig.secretStore.corruptedGroupIds = ["top up:prod.dot:p"]
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await waitUntil { rig.store.payment(for: "top up:prod.dot:p")?.outcome != nil }
-        rig.service.throttle()
+        await rig.service.throttle()
 
         // Never re-run from a secret that will not read on any launch; settled from the ledger, and
         // the unreadable entry is wiped with the verdict.
@@ -474,9 +474,9 @@ struct IncomingPaymentServiceTests {
             assetClaim: assetClaim
         )
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await waitUntil { rig.store.payment(for: "top up:prod.dot:p")?.outcome != nil }
-        rig.service.throttle()
+        await rig.service.throttle()
 
         let call = try #require(assetClaim.calls().first)
         #expect(call.amount == 100)
@@ -492,9 +492,9 @@ struct IncomingPaymentServiceTests {
         let createdAt = Date(timeIntervalSince1970: 1_000_000)
         let rig = makeDrivingService(detections: [.notClaimed], createdAt: createdAt)
 
-        rig.service.setup(with: Self.denomination)
+        await rig.service.setup(with: Self.denomination)
         try await waitUntil { rig.claim.retryUntil() != nil }
-        rig.service.throttle()
+        await rig.service.throttle()
 
         let retryUntil = try #require(rig.claim.retryUntil())
         #expect(retryUntil == createdAt.addingTimeInterval(CoinageConstants.topUpRetryWindow))

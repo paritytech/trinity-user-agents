@@ -78,13 +78,11 @@ Rules:
    bot while the Pocket's workers are not running. There is no session/handle
    entity: each creation assembles core + bridge + connection pool + ws-bridge via a
    fresh `RustRuntimeEnvironment`. The core underneath is one per app process: `TrUAPIHostRuntimeProvider`,
-   held by `CoreModule`, builds it off the main thread and keeps it. A Dashboard session attaches its payments and
-   backed-up installation, and detaches them when its services stop. While nothing is attached,
-   payment and installation calls wait. The contacts observer lives as long as the core. A payment or top-up status first asked for
-   then fails instead: the core takes a silent follow as funds the engine holds, and would refuse a funding
-   provider's new deposit. Never call the core's
-   `shutdownProductWorkers()`: it is permanent, so no worker could start in the next session. A session gives
-   its workers back by stopping its chat bots and the Pocket.
+   held by `CoreModule`, builds it off the main thread and keeps it, with the payments, the backed-up
+   installation and the contacts observer it was made with, until a factory reset drops the core. Payment calls
+   made while no Dashboard session runs reach the throttled coinage: those that need its denomination context wait
+   for the next setup. Never call the core's `shutdownProductWorkers()` between sessions: it is permanent, so no
+   worker could start in the next one. A session gives its workers back by stopping its chat bots and the Pocket.
 2. **The runtime owns setup and teardown.** `SPARuntimeProtocol.start(with engine:)`
    activates the local session and starts the localhost ws-bridge
    (`CoreModel.startSession()` — creation via `makeRustCore` is side-effect free), resolves

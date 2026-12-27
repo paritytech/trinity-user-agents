@@ -30,7 +30,7 @@ protocol ProductPaymentServing {
     ) async throws -> AnyAsyncSequence<IncomingPaymentStatus>
 }
 
-/// Runs the payment steps on one Dashboard session's Coinage.
+/// Runs the payment steps on the app's Coinage.
 struct ProductPayments: ProductPaymentServing {
     let support: PaymentsSupport
     let approvalRequester: PaymentApprovalRequesting
@@ -46,6 +46,9 @@ struct ProductPayments: ProductPaymentServing {
     /// Whether what is spendable on-chain right now (private plus gaining-privacy funds; minting
     /// funds cannot be waited for) covers `amount`.
     func canSpend(_ amount: Balance) async throws -> Bool {
+        // A throttled coinage still has a balance to read, but could not start the payment after the user agreed.
+        _ = try await support.coinageService.denominationContext()
+
         var balance = CoinageBalance.empty
         for try await value in try await balanceStream().prefix(1) {
             balance = value
@@ -118,6 +121,8 @@ struct ProductPayments: ProductPaymentServing {
             throw ProductTopUpSourceError(underlying: error)
         }
 
+        // Accepting writes even while coinage is throttled, so wait for its setup.
+        _ = try await support.coinageService.denominationContext()
         try await support.incomingPaymentService.accept(
             amount: amount,
             descriptor: descriptor,

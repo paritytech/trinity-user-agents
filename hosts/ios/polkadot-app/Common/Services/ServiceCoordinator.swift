@@ -53,14 +53,12 @@ final class ServiceCoordinator {
     let attachmentUploadService: AttachmentUploadingServicing
     let attachmentDownloadService: AttachmentDownloadingServicing
     let coinageTransferMonitor: CoinageTransferMonitoring
-    let durableTransactionEngine: DurableTxServices
     let w3sPaymentTracking: W3sPaymentTracking
     let audioSessionManager: AudioSessionManaging
     let coinageBackupSyncService: CoinageBackupSyncServicing
     let messageExpansionService: CompactedMessageExpansionServicing
     let notificationBadgeSyncService: NotificationBadgeSyncService
     let accountManager: ProductsAccountManaging
-    let allowanceManagerFacade: AllowanceManagerFacade
     let statementRenewalLoop: StatementRenewalLoop
     let durabilityRenewal: StatementDurabilityRenewing
     let turnService: TURNCredentialsProviding
@@ -75,19 +73,25 @@ final class ServiceCoordinator {
     let pocket: ProductPocketService
     let logger: LoggerProtocol
 
-    // Retained so the weakly-held dependency-locator entry stays alive for the product host.
-    let paymentsSupport: PaymentsSupport
-
     // Lifecycle state, touched only from the main actor by DashboardServicesManager.
     var durabilityStart: Task<Bool, Never>?
     var interactiveStart: Task<Void, Never>?
+    var isStopped = false
+
+    var coinageService: CoinageServicing {
+        core.coinage.paymentsSupport.coinageService
+    }
+
+    var durableTransactionEngine: DurableTxServices {
+        core.coinage.durableTransactionEngine
+    }
+
+    var allowanceManagerFacade: AllowanceManagerFacade {
+        core.coinage.allowanceManagerFacade
+    }
 
     var stackNotices: StackNoticePresenter {
         core.stackNotices
-    }
-
-    var coinageService: CoinageServicing {
-        paymentsSupport.coinageService
     }
 
     var truapiRuntimeProvider: TrUAPIHostRuntimeProviding {
@@ -110,17 +114,14 @@ final class ServiceCoordinator {
         attachmentUploadService: AttachmentUploadingServicing,
         attachmentDownloadService: AttachmentDownloadingServicing,
         coinageTransferMonitor: CoinageTransferMonitoring,
-        durableTransactionEngine: DurableTxServices,
         w3sPaymentTracking: W3sPaymentTracking,
         audioSessionManager: AudioSessionManaging,
         coinageBackupSyncService: CoinageBackupSyncServicing,
         messageExpansionService: CompactedMessageExpansionServicing,
         notificationBadgeSyncService: NotificationBadgeSyncService,
         accountManager: ProductsAccountManaging,
-        allowanceManagerFacade: AllowanceManagerFacade,
         statementRenewalLoop: StatementRenewalLoop,
         durabilityRenewal: StatementDurabilityRenewing,
-        paymentsSupport: PaymentsSupport,
         turnService: TURNCredentialsProviding,
         deviceSyncService: DeviceSyncServicing,
         activeInstallationService: ActiveInstallationServicing,
@@ -142,14 +143,12 @@ final class ServiceCoordinator {
         self.attachmentUploadService = attachmentUploadService
         self.attachmentDownloadService = attachmentDownloadService
         self.coinageTransferMonitor = coinageTransferMonitor
-        self.durableTransactionEngine = durableTransactionEngine
         self.w3sPaymentTracking = w3sPaymentTracking
         self.audioSessionManager = audioSessionManager
         self.coinageBackupSyncService = coinageBackupSyncService
         self.messageExpansionService = messageExpansionService
         self.notificationBadgeSyncService = notificationBadgeSyncService
         self.accountManager = accountManager
-        self.allowanceManagerFacade = allowanceManagerFacade
         self.statementRenewalLoop = statementRenewalLoop
         self.durabilityRenewal = durabilityRenewal
         self.deviceSyncService = deviceSyncService
@@ -160,7 +159,6 @@ final class ServiceCoordinator {
         self.core = core
         self.pocket = pocket
         self.logger = logger
-        self.paymentsSupport = paymentsSupport
         self.turnService = turnService
     }
 }
@@ -183,9 +181,8 @@ extension ServiceCoordinator {
 
         let logger: CoreEventLoggerProtocol = Logger.shared
 
-        guard let allowanceManagerFacade = AllowanceManagerFacade.create() else {
-            return nil
-        }
+        let allowanceManagerFacade = core.coinage.allowanceManagerFacade
+        let paymentsSupport = core.coinage.paymentsSupport
 
         let statementStoreMonitor = StatementStoreActivityMonitor()
         let identitySigningFallback = NonPrivateSigningFallback.makeDefault()
@@ -228,9 +225,6 @@ extension ServiceCoordinator {
                 logger: logger
             ),
             let chatCoordinator = createChatCoordinator(factory: chatCoordinatorFactory, logger: logger),
-            let coinageServices = createCoinageServices(
-                allowanceManager: allowanceManagerFacade.smartContractManager
-            ),
             let mainChatEncryptorFactory = try? ChatEncryptionManager().makeEncryptorFactory(
                 ownEncryptionKeyId: Chat.Contact.Own.main().encryptionKeyId
             ),
@@ -243,7 +237,7 @@ extension ServiceCoordinator {
             let attachmentDownloadService = createAttachmentDownloadService(),
             let deviceSyncService = try? createDeviceSyncService(turnService: turnService, logger: logger),
             let notificationAllocator = try? createNotificationAllocator(
-                durable: coinageServices.durableTransactionEngine,
+                durable: core.coinage.durableTransactionEngine,
                 keyResolver: personKeyResolver
             )
         else {
@@ -264,10 +258,9 @@ extension ServiceCoordinator {
         )
         let chatRequestCoordinator = createChatRequestCoordinator(serviceFactory: chatRequestServiceFactory)
         let audioSessionManager = AudioSessionManager()
+        let coinageServices = createCoinageServices(coinageService: paymentsSupport.coinageService)
 
-        let paymentsSupport = PaymentsSupport(coinageService: coinageServices.coinageService)
-        core.attach(paymentsSupport: paymentsSupport)
-        // The root does not run in a background launch, and does not know of a wallet attached just now.
+        // The root does not run in a background launch.
         core.start()
         pocket.start(runtimeProvider: core.workerRuntimeProvider, flowState: spaFlowState)
 
@@ -362,17 +355,14 @@ extension ServiceCoordinator {
             attachmentUploadService: attachmentUploadService,
             attachmentDownloadService: attachmentDownloadService,
             coinageTransferMonitor: coinageServices.transferMonitor,
-            durableTransactionEngine: coinageServices.durableTransactionEngine,
             w3sPaymentTracking: coinageServices.w3sPaymentTracking,
             audioSessionManager: audioSessionManager,
             coinageBackupSyncService: coinageServices.backupSyncService,
             messageExpansionService: messageExpansionService,
             notificationBadgeSyncService: notificationBadgeSyncService,
             accountManager: accountManager,
-            allowanceManagerFacade: allowanceManagerFacade,
             statementRenewalLoop: statementRenewalLoop,
             durabilityRenewal: durabilityRenewal,
-            paymentsSupport: paymentsSupport,
             turnService: turnService,
             deviceSyncService: deviceSyncService,
             activeInstallationService: activeInstallationService,

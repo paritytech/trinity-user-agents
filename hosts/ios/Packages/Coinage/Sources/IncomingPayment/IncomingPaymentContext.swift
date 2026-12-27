@@ -47,7 +47,11 @@ extension IncomingPaymentContext {
     /// Starts (or queues, when at capacity) the claim for `groupId`. Dedups by `groupId` and seeds the
     /// status subject `.detecting`, so a subscriber attaching before the task reports sees detecting.
     func process(groupId: CoinageTxGroupId, run: @escaping @Sendable () -> Task<Void, Never>) {
-        guard tasks[groupId] == nil, !pending.contains(where: { $0.groupId == groupId }) else {
+        // A throttle cancels the observing task, which may still be handing over the batch it read.
+        guard !Task.isCancelled,
+              tasks[groupId] == nil,
+              !pending.contains(where: { $0.groupId == groupId })
+        else {
             return
         }
 

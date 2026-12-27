@@ -1,27 +1,18 @@
-import Coinage
 import Foundation
 import Keystore_iOS
 import os
-import StructuredConcurrency
-import StructuredConcurrencyTestSupport
-import SubstrateSdk
 import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-/// The Core outlives Dashboard sessions, so what one session leaves behind must neither break the
-/// next one nor leak into it. Runs a real Core over a temporary database.
+/// The Core lives as long as the app process, until a factory reset drops it. Runs a real Core over a
+/// temporary database.
 @Suite(.timeLimit(.minutes(1)))
-final class TrUAPIHostRuntimeProviderSessionTests {
-    private static let gameProduct = "dim2.dot"
-
-    private let suiteName = "io.polkadotapp.tests.core-sessions.\(UUID().uuidString)"
+final class TrUAPIHostRuntimeProviderTests {
+    private let suiteName = "io.polkadotapp.tests.core-provider.\(UUID().uuidString)"
     private let defaults: UserDefaults
     private let databaseDirectory: URL
-    private let logger = RecordingLogger()
-    private let entropyManager = FixedRootEntropyManager()
     private let contactsFactory = MockChatContactDataProviderFactory()
-    private let fundingHandler = RecordingFundingHandler()
 
     init() throws {
         defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -36,35 +27,14 @@ final class TrUAPIHostRuntimeProviderSessionTests {
     }
 
     @Test
-    func theNextSessionGetsTheSameCore() throws {
-        let provider = makeProvider()
+    func everyCallerGetsTheSameCore() throws {
+        let fundingHandler = RecordingFundingHandler()
+        let provider = makeProvider(fundingHandler: fundingHandler)
 
-        try attachSession(to: provider)
         let first = try provider.sharedRuntime()
-        provider.detach()
-        try attachSession(to: provider)
 
         #expect(try provider.sharedRuntime() === first)
         #expect(fundingHandler.attachCount == 1)
-    }
-
-    @Test
-    func aPaymentCallAfterADetachWaitsForTheNextSession() async throws {
-        let provider = makeProvider()
-        let first = MockProductPayments()
-        let second = MockProductPayments()
-        try attachSession(to: provider, payments: first)
-        provider.detach()
-
-        let call = Task { [bridge = provider.paymentsBridge] in
-            try await RustPaymentsBridgeSessionTests.Ask.followBalance.send(to: bridge)
-        }
-        defer { call.cancel() }
-        try await logger.waitForLine(containing: "waits for a Dashboard session")
-        try attachSession(to: provider, payments: second)
-
-        #expect(try await second.nextCall() == .followBalance)
-        #expect(first.calls.isEmpty)
     }
 
     @Test
@@ -75,33 +45,16 @@ final class TrUAPIHostRuntimeProviderSessionTests {
 
         contactsFactory.deliver([makeContact(username: "alice.07")])
 
-        let listed = try contacts.contactUsernames(productId: ProductId(Self.gameProduct))
+        let listed = try contacts.contactUsernames(productId: ProductId("dim2.dot"))
         #expect(listed == .listed(usernames: ["alice.07"]))
-    }
-
-    /// Otherwise a top-up the old user asked for would be credited to the next one.
-    @Test
-    func aShutDownFailsTheCallsWaitingForASession() async throws {
-        let provider = makeProvider()
-        try attachSession(to: provider)
-        provider.detach()
-        let call = Task { [bridge = provider.paymentsBridge] in
-            try await RustPaymentsBridgeSessionTests.Ask.topUp.send(to: bridge)
-        }
-        try await logger.waitForLine(containing: "waits for a Dashboard session")
-
-        provider.shutDown()
-
-        await #expect(throws: CancellationError.self) {
-            try await withTimeout(.hangGuard) { try await call.value }
-        }
     }
 
     /// The funding service and the runtime hold each other, so a shut down that kept that would leak the
     /// Core of the wiped wallet, with its open database.
     @Test
     func aShutDownFreesTheCoreAndBuildsNoOther() async throws {
-        let provider = makeProvider(fundingHandler: FundingService(logger: MockLogger()))
+        let fundingService = FundingService(logger: MockLogger())
+        let provider = makeProvider(fundingHandler: fundingService)
         weak var core = try provider.sharedRuntime()
         #expect(core != nil)
 
@@ -114,9 +67,11 @@ final class TrUAPIHostRuntimeProviderSessionTests {
     @Test
     func aFailedBuildIsTriedAgainByTheNextCaller() throws {
         struct NoDatabase: Error {}
+        let fundingHandler = RecordingFundingHandler()
         let failures = OSAllocatedUnfairLock(initialState: 1)
         let path = databaseDirectory.path
         let provider = makeProvider(
+            fundingHandler: fundingHandler,
             databaseDirectory: FixedCoreDatabaseDirectory {
                 let fails = failures.withLock { left in
                     defer { left = 0 }
@@ -135,31 +90,22 @@ final class TrUAPIHostRuntimeProviderSessionTests {
     }
 }
 
-private extension TrUAPIHostRuntimeProviderSessionTests {
-    func attachSession(
-        to provider: TrUAPIHostRuntimeProvider,
-        payments: MockProductPayments = MockProductPayments()
-    ) throws {
-        let installation = try CoinageInstallationId(value: Data.randomOrError(of: CoinageInstallationId.sizeBytes))
-        provider.attach(
-            payments: payments,
-            backedUpInstallation: FixedBackedUpInstallation(installation: installation)
-        )
-    }
-
+private extension TrUAPIHostRuntimeProviderTests {
     func makeProvider(
-        fundingHandler: FundingCoreEventHandling? = nil,
+        fundingHandler: FundingCoreEventHandling = RecordingFundingHandler(),
         contacts: AppContactsHostBridge? = nil,
         databaseDirectory: CoreDatabaseDirectoryProviding? = nil
     ) -> TrUAPIHostRuntimeProvider {
         TrUAPIHostRuntimeProvider(
             chainRegistry: MockChainRegistry(),
-            entropyManager: entropyManager,
+            entropyManager: FixedRootEntropyManager(),
             settingsManager: InMemorySettingsManager(),
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults),
             confirmationRouterFacade: ProductRoutersFacade.worker(),
             workerEngine: NoWorkerEngine(),
-            fundingHandler: fundingHandler ?? self.fundingHandler,
+            fundingHandler: fundingHandler,
+            payments: MockProductPayments(),
+            backedUpInstallation: FixedBackedUpInstallation(installation: .test),
             appliedConfig: { nil },
             deviceEncryptionKeys: DeviceEncryptionKeyManager(
                 keychain: InMemoryKeychain(),
@@ -171,7 +117,7 @@ private extension TrUAPIHostRuntimeProviderSessionTests {
             contacts: contacts ?? makeContactsBridge(),
             contactsDataProviderFactory: contactsFactory,
             databaseDirectory: databaseDirectory ?? FixedCoreDatabaseDirectory(path: self.databaseDirectory.path),
-            logger: logger
+            logger: Logger.shared
         )
     }
 

@@ -30,6 +30,18 @@ struct IncomingPaymentContextTests {
         #expect(runs.withLock { $0 } == 1)
     }
 
+    @Test func aCancelledCallerSchedulesNothing() async {
+        let context = IncomingPaymentContext(logger: StubLogger())
+        let runs = OSAllocatedUnfairLock(initialState: 0)
+
+        await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await context.process(groupId: "g1") { runs.withLock { $0 += 1 }; return Task {} }
+        }.value
+
+        #expect(runs.withLock { $0 } == 0)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func reportEmitsStatusesButContextNeverPersists() async throws {
         let context = IncomingPaymentContext(logger: StubLogger())
