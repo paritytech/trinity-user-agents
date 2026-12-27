@@ -78,9 +78,9 @@ Rules:
    bot while the Pocket's workers are not running. There is no session/handle
    entity: each creation assembles core + bridge + connection pool + ws-bridge via a
    fresh `RustRuntimeEnvironment`. The core underneath is one per app process: `TrUAPIHostRuntimeProvider`,
-   held by `CoreModule`, builds it off the main thread and keeps it. A Dashboard session attaches its payments,
-   backed-up installation and contacts, and detaches them when its services stop. While nothing is attached,
-   payment and installation calls wait and the contacts list is empty. A payment or top-up status first asked for
+   held by `CoreModule`, builds it off the main thread and keeps it. A Dashboard session attaches its payments and
+   backed-up installation, and detaches them when its services stop. While nothing is attached,
+   payment and installation calls wait. The contacts observer lives as long as the core. A payment or top-up status first asked for
    then fails instead: the core takes a silent follow as funds the engine holds, and would refuse a funding
    provider's new deposit. Never call the core's
    `shutdownProductWorkers()`: it is permanent, so no worker could start in the next session. A session gives

@@ -46,7 +46,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
     private let launchServices: StackServices?
     private let stackNotices: StackStatusReceiving
-    private let contacts: SessionContacts
+    private let contacts: AppContactsHostBridge
+    private let contactsDataProviderFactory: ChatContactDataProviderMaking
     private let databaseDirectory: () throws -> String
     private let logger: CoreEventLoggerProtocol
 
@@ -54,6 +55,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private var cachedRuntime: TrUAPIHostRuntime?
     /// Identifies the wallet the runtime is signed in to without keeping its secret.
     private var activatedWallet: SHA256.Digest?
+    private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
 
     /// Set by each attach. Apart from `lock`, which a build holds for its whole length.
@@ -75,7 +77,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
         launchServices: StackServices?,
         stackNotices: StackStatusReceiving,
-        contacts: SessionContacts,
+        contacts: AppContactsHostBridge,
+        contactsDataProviderFactory: ChatContactDataProviderMaking,
         databaseDirectory: @escaping () throws -> String = { try TrUAPIHostRuntimeProvider.coreDatabaseDirectory() },
         logger: CoreEventLoggerProtocol
     ) {
@@ -92,6 +95,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.launchServices = launchServices
         self.stackNotices = stackNotices
         self.contacts = contacts
+        self.contactsDataProviderFactory = contactsDataProviderFactory
         self.databaseDirectory = databaseDirectory
         self.logger = logger
         paymentsBridge = RustPaymentsBridge(logger: logger)
@@ -135,16 +139,14 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         backedUpInstallation: any CoinageBackedUpInstallationProviding
     ) {
         mayHaveNewWallet.withLock { $0 = true }
-        contacts.attach()
         self.backedUpInstallation.attach(backedUpInstallation)
         paymentsBridge.attach(payments)
     }
 
-    /// Payment and installation calls wait for the next session, and products are offered no contacts.
+    /// Payment and installation calls wait for the next session.
     func detach() {
         paymentsBridge.detach()
         backedUpInstallation.detach()
-        contacts.detach()
     }
 
     /// For a factory reset, between two sessions: the runtime forgets the wallet, and calls that wait
@@ -213,6 +215,13 @@ private extension TrUAPIHostRuntimeProvider {
         }
         bridge.attach(runtime)
         installHostBridges(on: runtime, hostBridge: bridge)
+        contactsSnapshotObserver = ContactsSnapshotObserver(
+            dataProviderFactory: contactsDataProviderFactory,
+            logger: logger,
+            onSnapshot: { [weak contacts] snapshot in
+                contacts?.update(contacts: snapshot)
+            }
+        )
         try activate(secret, on: runtime)
         return runtime
     }
@@ -220,7 +229,7 @@ private extension TrUAPIHostRuntimeProvider {
     func installHostBridges(on runtime: TrUAPIHostRuntime, hostBridge: RustHostRuntimeBridge) {
         // Before any product execution opens, so a product never sees the
         // window where the host lists no contacts.
-        runtime.setContacts(contacts.bridge)
+        runtime.setContacts(contacts)
         runtime.setScanner(AppScannerHostBridge(
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)

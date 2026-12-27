@@ -161,15 +161,12 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             fundingHandler: FundingService(logger: MockLogger()),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
-            contacts: SessionContacts(
-                bridge: AppContactsHostBridge(
-                    repositoryFactory: MockChatContactRepositoryFactory(),
-                    operationQueue: OperationQueue(),
-                    routerFacade: routers
-                ),
-                dataProviderFactory: MockChatContactDataProviderFactory(),
-                logger: MockLogger()
+            contacts: AppContactsHostBridge(
+                repositoryFactory: MockChatContactRepositoryFactory(),
+                operationQueue: OperationQueue(),
+                routerFacade: routers
             ),
+            contactsDataProviderFactory: MockChatContactDataProviderFactory(),
             logger: Logger.shared
         )
     }

@@ -66,20 +66,16 @@ final class TrUAPIHostRuntimeProviderSessionTests {
         #expect(first.calls.isEmpty)
     }
 
-    /// A factory reset wipes the contact store between two sessions of one process.
     @Test
-    func aDetachForgetsTheSessionsContacts() throws {
-        let contacts = makeContacts()
+    func theCoreListsTheContactsOfTheStore() throws {
+        let contacts = makeContactsBridge()
         let provider = makeProvider(contacts: contacts)
-        let product = try ProductId(Self.gameProduct)
-        try attachSession(to: provider)
+        _ = try provider.sharedRuntime()
+
         contactsFactory.deliver([makeContact(username: "alice.07")])
-        #expect(try contacts.bridge.contactUsernames(productId: product) == .listed(usernames: ["alice.07"]))
 
-        provider.detach()
-        contactsFactory.deliver([makeContact(username: "late.01")])
-
-        #expect(try contacts.bridge.contactUsernames(productId: product) == .listed(usernames: []))
+        let listed = try contacts.contactUsernames(productId: ProductId(Self.gameProduct))
+        #expect(listed == .listed(usernames: ["alice.07"]))
     }
 
     @Test
@@ -181,7 +177,7 @@ private extension TrUAPIHostRuntimeProviderSessionTests {
     }
 
     func makeProvider(
-        contacts: SessionContacts? = nil,
+        contacts: AppContactsHostBridge? = nil,
         databaseDirectory: (() throws -> String)? = nil
     ) -> TrUAPIHostRuntimeProvider {
         TrUAPIHostRuntimeProvider(
@@ -200,21 +196,18 @@ private extension TrUAPIHostRuntimeProviderSessionTests {
             ),
             launchServices: nil,
             stackNotices: makeStackNoticeInteractor(),
-            contacts: contacts ?? makeContacts(),
+            contacts: contacts ?? makeContactsBridge(),
+            contactsDataProviderFactory: contactsFactory,
             databaseDirectory: databaseDirectory ?? { [path = self.databaseDirectory.path] in path },
             logger: logger
         )
     }
 
-    func makeContacts() -> SessionContacts {
-        SessionContacts(
-            bridge: AppContactsHostBridge(
-                repositoryFactory: MockChatContactRepositoryFactory(),
-                operationQueue: OperationQueue(),
-                routerFacade: ProductRoutersFacade.worker()
-            ),
-            dataProviderFactory: contactsFactory,
-            logger: logger
+    func makeContactsBridge() -> AppContactsHostBridge {
+        AppContactsHostBridge(
+            repositoryFactory: MockChatContactRepositoryFactory(),
+            operationQueue: OperationQueue(),
+            routerFacade: ProductRoutersFacade.worker()
         )
     }
 

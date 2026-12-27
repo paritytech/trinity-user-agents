@@ -132,15 +132,12 @@ private extension CoreModuleProvider {
             remoteConfig: FirebaseFacade.shared,
             launchServices: TrUAPIBundledStack.openedServices?.services,
             stackNotices: stackStatuses,
-            contacts: SessionContacts(
-                bridge: AppContactsHostBridge(
-                    repositoryFactory: ChatContactRepositoryFactory(),
-                    operationQueue: OperationManagerFacade.sharedDefaultQueue,
-                    routerFacade: confirmationRouter
-                ),
-                dataProviderFactory: ChatContactDataProviderFactory(),
-                logger: logger
+            contacts: AppContactsHostBridge(
+                repositoryFactory: ChatContactRepositoryFactory(),
+                operationQueue: OperationManagerFacade.sharedDefaultQueue,
+                routerFacade: confirmationRouter
             ),
+            contactsDataProviderFactory: ChatContactDataProviderFactory(),
             logger: logger
         )
     }
