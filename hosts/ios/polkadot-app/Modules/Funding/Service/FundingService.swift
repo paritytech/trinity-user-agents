@@ -26,20 +26,9 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
     }
 
     func subscribeEvents() -> AnyAsyncSequence<FundingEvent> {
-        let (stream, continuation) = AsyncStream<FundingEvent>.makeStream()
-        let id = UUID()
-        continuation.onTermination = { [weak self] _ in
-            self?.state.withLock { _ = $0.eventFollowers.removeValue(forKey: id) }
-        }
-        // Replayed under the lock that delivers events, so none is missed or doubled in between.
-        state.withLock { state in
-            for event in state.takeWaitingEvents() {
-                continuation.yield(event)
-            }
-            state.eventFollowers[id] = continuation
-            state.announcedFrames.removeAll()
-        }
-        return stream.eraseToAnyAsyncSequence()
+        state.withLock { $0.events }
+            .filter { [state] event in state.withLock { $0.deliver(event) } }
+            .eraseToAnyAsyncSequence()
     }
 
     /// Hands the service the runtime it was installed on, once it is built,
@@ -197,7 +186,7 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
         }
         return state.withLock { state in
             state.requestedFrames.formUnion(waiting.map(\.entryId))
-            return waiting.filter { !state.announcedFrames.contains($0.entryId) }
+            return waiting.filter { !state.undeliveredFrameRequests.contains($0.entryId) }
         }
     }
 
@@ -206,7 +195,7 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
         waiting?.answer.resume(returning: outcome)
     }
 
-    func dismissScreens() {
+    func dismissPendingRequests() {
         let (presented, frames) = state.withLock { state in
             defer { state.frames.removeAll() }
             return (Array(state.presentations.keys), Array(state.frames.values))
@@ -241,7 +230,7 @@ extension FundingService: FundingCoreEventHandling {
                 }
 
                 let requested = entry(intent)
-                state.withLock { $0.requestPresentation(requested) }
+                state.withLock { $0.send(.presentationRequested(requested)) }
             }
         } onCancel: {
             resolvePresentation(intent, with: .dismissed)
@@ -266,7 +255,7 @@ extension FundingService: FundingCoreEventHandling {
                 let isHeld = state.withLock { state in
                     guard !Task.isCancelled else { return false }
 
-                    state.frames[frame.id] = FundingServiceState.PendingFrame(frame: frame, answer: continuation)
+                    state.frames[frame.id] = FundingServiceState.PendingFrame(entryId: intent, answer: continuation)
                     state.send(.presentFrame(frame))
                     return true
                 }
@@ -312,7 +301,7 @@ extension FundingService: FundingCoreEventHandling {
     }
 
     func workerCrashing(productId: ProductId) {
-        state.withLock { $0.reportCrash(of: productId) }
+        state.withLock { $0.send(.providerNotWorking(productId)) }
     }
 }
 

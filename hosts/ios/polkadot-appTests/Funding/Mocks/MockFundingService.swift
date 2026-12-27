@@ -168,7 +168,7 @@ final class MockFundingService: FundingServiceProtocol, @unchecked Sendable {
 
     func answer(frame _: FundingFrame.ID, with _: FundingFrameOutcome) {}
 
-    func dismissScreens() {}
+    func dismissPendingRequests() {}
 
     func subscribeEvents() -> AnyAsyncSequence<FundingEvent> {
         AsyncStream { _ in }.eraseToAnyAsyncSequence()

@@ -56,6 +56,9 @@ extension ServiceCoordinator {
 
     @MainActor
     func stopInteractive() {
+        // The tab bar is gone, and the funding events it read are not sent again.
+        core.fundingService.dismissPendingRequests()
+
         guard let interactiveStart else { return }
 
         cancelInteractiveStart(interactiveStart)

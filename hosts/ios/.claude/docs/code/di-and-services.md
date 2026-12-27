@@ -39,6 +39,7 @@ the router for the core's own prompts, the stack notices, the game reminders and
 - `createDefault` calls `core.attach(paymentsSupport:)`, then `core.start()`, because a background launch never
   reaches the root and a new wallet has to be signed in. Starting twice is harmless.
 - `stopAll()` calls `core.detach()` before it throttles anything.
+- `stopInteractive()` and `stopAll()` dismiss the funding screens: the tab bar that read their events is gone.
 - A factory reset keeps the process, so it calls `coreModuleProvider.signOut()` once the services stopped and before
   it erases anything. Calls that wait for the next session then fail rather than run on the next wallet. A cancelled
   device transfer keeps them, so `detach()` must not do this.

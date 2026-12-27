@@ -1,3 +1,4 @@
+import AsyncExtensions
 import Foundation
 import SubstrateSdk
 import TrUAPIHost
@@ -6,7 +7,7 @@ import TrUAPIHost
 /// Guarded by the service's lock.
 struct FundingServiceState {
     struct PendingFrame {
-        let frame: FundingFrame
+        let entryId: String
         let answer: CheckedContinuation<FundingFrameOutcome, Never>
     }
 
@@ -14,64 +15,49 @@ struct FundingServiceState {
         let direction: FundingDirection
         let amount: Balance?
         let answer: CheckedContinuation<FundingPresentOutcome, Never>
-        /// The session as the app was asked to present it, once it was asked.
-        var requested: FundingEntry?
     }
 
     var presentations: [String: Presentation] = [:]
     var frames: [FundingFrame.ID: PendingFrame] = [:]
     /// Sessions whose provider asked for a screen the app has not opened.
     var requestedFrames: Set<String> = []
-    /// Those the latest events stream already delivers.
-    var announcedFrames: Set<String> = []
-    /// Providers whose worker crashed while nobody read the events.
-    var unreportedCrashes: [ProductId] = []
-    var eventFollowers: [UUID: AsyncStream<FundingEvent>.Continuation] = [:]
+    /// Those among them the reader of the events has not taken yet.
+    var undeliveredFrameRequests: Set<String> = []
+    /// Holds what nobody has read yet.
+    let events = AsyncBufferedChannel<FundingEvent>()
     var quotes: [String: FundingSessionQuotes] = [:]
     var entryFollowers: [String: [UUID: AsyncStream<FundingEntry>.Continuation]] = [:]
     var listFollowers: [UUID: AsyncStream<[FundingEntry]>.Continuation] = [:]
 
     func send(_ event: FundingEvent) {
-        for follower in eventFollowers.values {
-            follower.yield(event)
-        }
-    }
-
-    /// Asks the app to present `entry`, unless its presentation was answered
-    /// while the entry was read.
-    mutating func requestPresentation(_ entry: FundingEntry) {
-        guard presentations[entry.id] != nil else { return }
-
-        presentations[entry.id]?.requested = entry
-        send(.presentationRequested(entry))
+        events.send(event)
     }
 
     mutating func announceFrame(_ request: FundingFrameRequest) {
         requestedFrames.insert(request.entryId)
-        announcedFrames.insert(request.entryId)
+        undeliveredFrameRequests.insert(request.entryId)
         send(.frameRequested(request))
     }
 
     mutating func takeFrames(of entryId: String) -> [PendingFrame] {
-        let ids = frames.filter { $0.value.frame.entryId == entryId }.map(\.key)
+        let ids = frames.filter { $0.value.entryId == entryId }.map(\.key)
         return ids.compactMap { frames.removeValue(forKey: $0) }
     }
 
-    mutating func reportCrash(of productId: ProductId) {
-        if eventFollowers.isEmpty, !unreportedCrashes.contains(productId) {
-            unreportedCrashes.append(productId)
+    /// Whether `event`, sent some time ago, is still to be shown: not one answered since, or whose
+    /// screens the user closed.
+    mutating func deliver(_ event: FundingEvent) -> Bool {
+        switch event {
+        case let .presentationRequested(entry):
+            return presentations[entry.id] != nil && quotes[entry.id]?.screensClosed != true
+        case let .presentFrame(frame):
+            return frames[frame.id] != nil
+        case let .frameRequested(request):
+            undeliveredFrameRequests.remove(request.entryId)
+            return true
+        case .frameClosed,
+             .providerNotWorking:
+            return true
         }
-        send(.providerNotWorking(productId))
-    }
-
-    /// What a new reader of the events has to show. A session whose screens
-    /// the user closed while it was starting is not shown again.
-    mutating func takeWaitingEvents() -> [FundingEvent] {
-        defer { unreportedCrashes.removeAll() }
-        let entries = presentations.values.compactMap(\.requested)
-            .filter { quotes[$0.id]?.screensClosed != true }
-        return entries.map { .presentationRequested($0) }
-            + frames.values.map { .presentFrame($0.frame) }
-            + unreportedCrashes.map { .providerNotWorking($0) }
     }
 }

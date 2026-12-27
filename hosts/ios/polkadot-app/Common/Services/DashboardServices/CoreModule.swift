@@ -47,6 +47,6 @@ final class CoreModule {
 
     func detach() {
         runtimeProvider.detach()
-        fundingService.dismissScreens()
+        fundingService.dismissPendingRequests()
     }
 }

@@ -64,10 +64,9 @@ protocol FundingServiceProtocol: AnyObject, Sendable {
     /// The user was shown how session `entryId` ended.
     func acknowledge(_ entryId: String) async
 
-    /// What the core asks of the app's screens, for the main tab bar. Each
-    /// call is a new stream, and every open stream gets every event. A new
-    /// one starts with the presentations and provider's screens still
-    /// unanswered. Screens only asked for are in ``waitingFrames()``.
+    /// What the core asks of the app's screens, for its one reader, the main
+    /// tab bar. An event waits until it is read; a presentation or a
+    /// provider's screen answered by then is left out.
     func subscribeEvents() -> AnyAsyncSequence<FundingEvent>
 
     /// Lets the core present the screen `request` asked for, once the user
@@ -76,17 +75,17 @@ protocol FundingServiceProtocol: AnyObject, Sendable {
 
     /// The screens providers asked for that the app has not opened, so their
     /// notices can be shown again after the screens were drawn anew. Leaves
-    /// out those the latest ``subscribeEvents()`` stream delivers, so take that first.
+    /// out those ``subscribeEvents()`` has yet to deliver.
     /// Waits for the runtime to be built.
     func waitingFrames() async -> [FundingFrameRequest]
 
     /// Answers the provider's screen `frame`, once it is gone.
     func answer(frame: FundingFrame.ID, with outcome: FundingFrameOutcome)
 
-    /// The app's screens go away with the Dashboard session: leaves every
-    /// session still being presented, as ``leave(_:)`` does, and answers
-    /// every provider's screen as dismissed.
-    func dismissScreens()
+    /// Answers everything the core still waits on: leaves every session still
+    /// being presented, as ``leave(_:)`` does, and answers every provider's
+    /// screen request as dismissed.
+    func dismissPendingRequests()
 }
 
 /// What the core asks of the app's screens.
