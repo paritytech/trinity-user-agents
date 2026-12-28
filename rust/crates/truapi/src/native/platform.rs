@@ -7,11 +7,11 @@ use std::sync::{
 use crate::{
 	markers,
 	platform::{
-		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
-		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
-		ProductStorageKey, ProviderError, StackFetchAnswer, StackFetchRequest, StackFetcher,
-		StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+		AuthPresenter, ChainProvider, DevicePermissionStatus, Features, JsonRpcConnection,
+		LocaleHost, Navigation, Notifications, PermissionDecision, Permissions, PreimageHost,
+		ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
+		StackFetchAnswer, StackFetchRequest, StackFetcher, StackHost, StackStatus, ThemeHost,
+		UserConfirmation, UserConfirmationReview,
 	},
 };
 use futures::{
@@ -19,7 +19,6 @@ use futures::{
 	channel::mpsc,
 	stream::{self, BoxStream, StreamExt},
 };
-use parity_scale_codec::Encode;
 use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
@@ -27,11 +26,13 @@ use crate::{
 	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
-	installation::{InstallationId, InstallationIdProvider},
+	installation::{InstallationId, InstallationProvider, InstallationStatus},
+	reported_value::ReportedValue,
 	time::{RealTimer, Timer, retry},
 };
 
 use super::{
+	HostCoreStorage,
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
@@ -121,12 +122,17 @@ impl StackHost for StackCallbackHost {
 pub struct CallbackPlatform {
 	/// Host callbacks this execution was opened with.
 	pub callbacks: Arc<dyn HostCallbacks>,
+	/// Core storage for the user selected by this bridge.
+	pub core_storage: Arc<dyn HostCoreStorage>,
 	/// Events scoped to this execution.
 	pub events: Arc<NativeEventBus>,
 	/// Storage changes are product-wide rather than per-execution: a worker
 	/// and the screen share one namespace, so they subscribe and publish on
 	/// the runtime-wide bus instead of this execution's own.
 	pub storage_events: Arc<NativeEventBus>,
+	/// Whether this phone is the active installation, shared by the whole
+	/// runtime.
+	pub installation_status: Arc<ReportedValue<InstallationStatus>>,
 }
 
 impl WorkerCrashObserver for CallbackPlatform {
@@ -167,10 +173,18 @@ impl EncryptedStorage for CallbackPlatform {
 }
 
 #[async_trait::async_trait]
-impl InstallationIdProvider for CallbackPlatform {
+impl InstallationProvider for CallbackPlatform {
 	async fn current_installation(&self) -> Result<InstallationId, v01::GenericError> {
 		let id = self.callbacks.current_installation().await?;
 		InstallationId::try_from(id)
+	}
+
+	fn current_status(&self) -> InstallationStatus {
+		self.installation_status.current()
+	}
+
+	fn active_installation_status(&self) -> BoxStream<'static, InstallationStatus> {
+		self.installation_status.subscribe()
 	}
 }
 
@@ -305,22 +319,6 @@ impl Features for CallbackPlatform {
 }
 
 #[async_trait::async_trait]
-impl ExtrinsicVersionHost for CallbackPlatform {
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
-		self.callbacks.on_core_log(
-			markers::NATIVE_TRANSACTION_EXTENSION_VERSIONS.target.to_string(),
-			String::new(),
-		);
-		self.callbacks
-			.transaction_extension_versions()
-			.await
-			.map_err(v01::GenericError::from)
-	}
-}
-
-#[async_trait::async_trait]
 impl ProductStorage for CallbackPlatform {
 	async fn read(&self, key: String) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
 		self.callbacks.local_storage_read(key).await
@@ -376,34 +374,17 @@ impl ProductStorage for CallbackPlatform {
 	}
 }
 
-#[async_trait::async_trait]
-impl CoreStorage for CallbackPlatform {
-	async fn read_core_storage(
-		&self,
-		key: CoreStorageKey,
-	) -> Result<Option<Vec<u8>>, v01::GenericError> {
-		self.callbacks
-			.core_storage_read(key.encode())
-			.await
-			.map_err(v01::GenericError::from)
+impl HostCoreStorage for CallbackPlatform {
+	fn read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		self.core_storage.read(key)
 	}
 
-	async fn write_core_storage(
-		&self,
-		key: CoreStorageKey,
-		value: Vec<u8>,
-	) -> Result<(), v01::GenericError> {
-		self.callbacks
-			.core_storage_write(key.encode(), value)
-			.await
-			.map_err(v01::GenericError::from)
+	fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
+		self.core_storage.write(key, value)
 	}
 
-	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
-		self.callbacks
-			.core_storage_clear(key.encode())
-			.await
-			.map_err(v01::GenericError::from)
+	fn clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		self.core_storage.clear(key)
 	}
 }
 

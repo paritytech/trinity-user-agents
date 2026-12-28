@@ -3,8 +3,9 @@ mod workers;
 
 use super::*;
 use crate::{
-	PairedSsoPeer,
+	CoreRemoteConfig, CoreRemoteConfigValue, PairedSsoPeer,
 	native::tests::*,
+	nft::PurseId,
 	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
 	store::{Db, core_db_config},
 };
@@ -40,7 +41,13 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let (host, _claim, worker) = claimed_worker(config, "myapp.dot", callbacks.clone(), None);
+	let (host, _claim, worker) = claimed_worker(
+		config,
+		CoreRemoteConfigStore::open(None),
+		"myapp.dot",
+		callbacks.clone(),
+		None,
+	);
 	let screen = open_app(&host, callbacks.clone(), "myapp.dot");
 
 	let key = "myapp.dot/progress".to_string();
@@ -106,6 +113,7 @@ fn the_native_runtime_installs_the_pairing_observer() {
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let (_host, _claim, execution) = claimed_worker(
 		native_host_runtime_config(),
+		CoreRemoteConfigStore::open(None),
 		"chat.dot",
 		Arc::new(EventCallbacks::new()),
 		None,
@@ -147,9 +155,13 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 
 fn materials_worker()
 -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
-	let mut config = native_host_runtime_config();
-	config.materials_enabled = true;
-	claimed_worker(config, "cards.dot", Arc::new(EventCallbacks::new()), None)
+	claimed_worker(
+		native_host_runtime_config(),
+		materials_remote_config_store(),
+		"cards.dot",
+		Arc::new(EventCallbacks::new()),
+		None,
+	)
 }
 
 /// A shut execution's products hear of no more failures.
@@ -423,22 +435,36 @@ fn durable_recovery_returns_once_nothing_is_live() {
 }
 
 #[test]
-fn a_missing_database_directory_fails_runtime_creation() {
-	// A wrong directory must stop the host at startup, not surface later
-	// as durable work that cannot be recorded.
+fn runtime_creation_retries_a_failed_database_open_with_the_same_remote_config() {
 	let dir = tempfile::tempdir().unwrap();
 	let missing = dir.path().join("absent");
-
-	let result = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		HostRuntimeConfig {
-			database_directory: missing.to_string_lossy().into_owned(),
-			..native_host_runtime_config()
-		},
-		no_workers(),
+	let remote_config = materials_remote_config_store();
+	let config = HostRuntimeConfig {
+		database_directory: missing.to_string_lossy().into_owned(),
+		..native_host_runtime_config()
+	};
+	let start = || {
+		NativeTrUApiHostRuntime::with_runtime_config(
+			Arc::new(EventCallbacks::new()),
+			config.clone(),
+			remote_config.clone(),
+			no_workers(),
+		)
+	};
+	let Err(NativeRuntimeConfigError::DatabaseUnavailable { reason }) = start().map(drop) else {
+		panic!("a runtime started without its database");
+	};
+	assert!(
+		reason.starts_with(&config.database_directory),
+		"the host reads which directory failed from the reason, which was: {reason}"
+	);
+	assert_eq!(
+		remote_config.value(CoreRemoteConfig::MaterialsEnabled),
+		CoreRemoteConfigValue::Bool(true)
 	);
 
-	assert!(matches!(result, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
+	std::fs::create_dir(&missing).unwrap();
+	start().expect("the next boot reopens the database without recreating Remote Config");
 }
 
 /// A host opens an execution only under an id its stack serves, so the host
@@ -502,6 +528,7 @@ fn a_worker_claim_for_an_unserved_product_starts_nothing() {
 			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
 			..native_host_runtime_config()
 		},
+		CoreRemoteConfigStore::open(None),
 		Arc::new(starts),
 	)
 	.expect("host runtime config should be valid");
@@ -554,4 +581,88 @@ fn the_runtime_sink_drops_an_event_for_a_host_that_has_gone() {
 	sink.event(crate::markers::CORE_STARTED.target, Vec::new());
 
 	assert!(watch.upgrade().is_none(), "the sink resurrected a host that had gone");
+}
+
+/// A host runtime whose installation is `status`.
+fn host_with_status(status: InstallationStatus) -> Arc<NativeTrUApiHostRuntime> {
+	let config = HostRuntimeConfig { installation_status: status, ..native_host_runtime_config() };
+	native_host_runtime(Arc::new(EventCallbacks::new()), config)
+}
+
+fn empty_nft_batch() -> CoreDeviceTransferBatch {
+	let ledger = crate::nft::TransferredLedger { purses: vec![], handoffs: vec![] };
+	CoreDeviceTransferBatch::Nft(crate::nft_purse::DeviceTransferNftBatch {
+		ledger,
+		cheques: vec![],
+	})
+}
+
+/// Unless a phone is handing over, its purses can still change. An export would
+/// miss the later changes.
+#[test]
+fn core_data_is_exported_only_while_handing_over() {
+	let inactive = InstallationStatus::Inactive { active: None };
+	let host = host_with_status(InstallationStatus::Unknown);
+	let export = || {
+		futures::executor::block_on(
+			host.export_device_transfer_data(CoreDeviceTransferEntityKey::Nft),
+		)
+	};
+
+	assert!(export().is_err());
+	for status in [InstallationStatus::Active, inactive] {
+		host.notify_installation_status_changed(status);
+		assert!(export().is_err());
+	}
+	host.notify_installation_status_changed(InstallationStatus::HandingOver);
+	let CoreDeviceTransferBatch::Nft(batch) = export().expect("a phone that hands over exports");
+	let purses: Vec<PurseId> = batch.ledger.purses.iter().map(|purse| purse.record.id).collect();
+	assert_eq!(purses, [PurseId::MAIN]);
+}
+
+/// On an active phone, products use the purses. Received data must not change
+/// them at that time.
+#[test]
+fn core_data_is_not_applied_on_a_phone_that_is_active_or_handing_over() {
+	let host = host_with_status(InstallationStatus::Active);
+	let apply = || futures::executor::block_on(host.apply_device_transfer_data(empty_nft_batch()));
+
+	let while_active = apply();
+	host.notify_installation_status_changed(InstallationStatus::HandingOver);
+	let while_handing_over = apply();
+	host.notify_installation_status_changed(InstallationStatus::Inactive { active: None });
+	let while_inactive = apply();
+
+	assert!(while_active.is_err());
+	assert!(while_handing_over.is_err());
+	assert!(while_inactive.is_ok());
+}
+
+/// Whether no other connection to the database at `path` is open. SQLite turns
+/// off write-ahead logging only when no other connection is open.
+fn is_unused_database(path: &std::path::Path) -> bool {
+	let connection = rusqlite::Connection::open(path).unwrap();
+	let journal_mode: Result<String, _> =
+		connection.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0));
+	journal_mode.is_ok_and(|mode| mode == "delete")
+}
+
+/// A transfer screen creates its own runtime and releases it before the app
+/// creates the next one. Two cores must never use one database at once.
+#[test]
+fn releasing_a_signed_in_runtime_closes_its_database() {
+	let dir = tempfile::tempdir().unwrap();
+	let host = native_host_runtime(
+		Arc::new(EventCallbacks::new()),
+		HostRuntimeConfig {
+			database_directory: dir.path().to_string_lossy().into_owned(),
+			..native_host_runtime_config()
+		},
+	);
+	let database = dir.path().join(crate::store::CORE_DB_FILE);
+	assert!(!is_unused_database(&database), "the runtime keeps its database open");
+
+	drop(host);
+
+	crate::test_support::wait_until(|| is_unused_database(&database), "the database is closed");
 }

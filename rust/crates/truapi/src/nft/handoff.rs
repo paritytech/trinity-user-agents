@@ -9,16 +9,25 @@ use rusqlite::Connection;
 use super::{
 	dao,
 	keys::{ItemKey, ItemSecret},
+	ledger::SessionEnded,
 	purse::PurseId,
 	revoke_hint::RevokeDetectionHint,
 	scarcity::MoveBudget,
 	standing::{IdleItem, ItemRefusal, idle_items},
 };
-use crate::{chain::StorageWatchError, runtime::AuthorityError, store::DbError};
+use crate::{
+	chain::StorageWatchError, installation::InstallationNotActive, runtime::AuthorityError,
+	store::DbError,
+};
 
 /// Opaque bytes naming one handoff, shared by every key handed off together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffTag(pub Vec<u8>);
+
+uniffi::custom_type!(HandoffTag, Vec<u8>, {
+	lower: |tag| tag.0,
+	try_lift: |bytes| Ok(HandoffTag(bytes)),
+});
 
 /// Keys of one purse to hand off together under one tag.
 #[derive(Clone)]
@@ -62,6 +71,12 @@ pub enum HandoffError<E> {
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),
+	/// The session ended while the call waited for the purses to be ready.
+	#[error(transparent)]
+	SessionEnded(#[from] SessionEnded),
+	/// This installation stopped being the active one before the write.
+	#[error(transparent)]
+	NotActive(#[from] InstallationNotActive),
 	/// These items have no fee-less move left for the recipient's import.
 	#[error("{} items have no fee-less move left, expected one for the import", .0.len())]
 	ItemsMovesExhausted(Vec<ItemKey>),

@@ -71,6 +71,8 @@ pub struct Node {
 	pub metadata: &'static [u8],
 	/// What `system_accountNextIndex` answers for every account.
 	pub account_next_index: u64,
+	/// What `chainSpec_v1_properties` answers.
+	pub spec_properties: Value,
 }
 
 impl Node {
@@ -97,6 +99,15 @@ impl Node {
 			next_operation: 0,
 			metadata: BULLETIN_METADATA_BYTES,
 			account_next_index: 0,
+			spec_properties: json!({}),
+		}
+	}
+
+	/// Makes `state_queryStorageAt` answer `value` for `key` at every block.
+	pub fn store_at_every_block(&mut self, key: Vec<u8>, value: Vec<u8>) {
+		for header in &self.headers {
+			let at = header_hash(header);
+			self.storage.entry(at).or_default().insert(key.clone(), value.clone());
 		}
 	}
 
@@ -219,6 +230,7 @@ impl Node {
 			},
 			"chain_getFinalizedHead" => vec![response(json!(self.block(self.finalized).hash))],
 			"system_accountNextIndex" => vec![response(json!(self.account_next_index))],
+			"chainSpec_v1_properties" => vec![response(self.spec_properties.clone())],
 			"state_call" => {
 				let output = self.runtime_call(params[0].as_str().unwrap(), &params[2]);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
@@ -384,49 +396,17 @@ pub fn serve(node: Node) -> (Arc<Mutex<Node>>, Arc<ScriptedProvider>, ChainRunti
 	(node, provider, chain)
 }
 
-/// A host that builds every chain as V4.
-pub struct V4OnlyHost;
-
-impl crate::platform::ExtrinsicVersionHost for V4OnlyHost {}
-
-/// A host that answers a fixed map of V5 chains.
-pub struct FixedExtensionVersions(pub crate::platform::ExtensionVersionMap);
-
-impl FixedExtensionVersions {
-	/// A host that builds `genesis` as V5 on `extension_version`.
-	pub fn one_chain(genesis: H256, extension_version: u8) -> Self {
-		let chain =
-			crate::platform::ChainExtensionVersion { genesis_hash: genesis.0, extension_version };
-		Self(crate::platform::ExtensionVersionMap { chains: vec![chain] })
-	}
-}
-
-#[async_trait::async_trait]
-impl crate::platform::ExtrinsicVersionHost for FixedExtensionVersions {
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, truapi::latest::GenericError> {
-		Ok(self.0.clone())
-	}
-}
-
-/// An extrinsic service over a scripted node serving `metadata`, on a host
-/// that builds that node's chain as V5 on `extension_version`.
-pub fn extrinsic_service_serving(
-	metadata: &'static [u8],
-	extension_version: u8,
-) -> super::ExtrinsicService {
+/// An extrinsic service over a scripted node serving `metadata`.
+pub fn extrinsic_service_serving(metadata: &'static [u8]) -> super::ExtrinsicService {
 	let mut node = Node::new(4, 6);
 	node.metadata = metadata;
-	extrinsic_service_over_node(node, extension_version)
+	extrinsic_service_over_node(node)
 }
 
-/// An extrinsic service over the scripted `node`, on a host that builds that
-/// node's chain as V5 on `extension_version`.
-pub fn extrinsic_service_over_node(node: Node, extension_version: u8) -> super::ExtrinsicService {
+/// An extrinsic service over the scripted `node`.
+pub fn extrinsic_service_over_node(node: Node) -> super::ExtrinsicService {
 	let (_node, _provider, chain) = serve(node);
-	let versions = FixedExtensionVersions::one_chain(GENESIS, extension_version);
-	super::ExtrinsicService::over_chain(chain, Arc::new(versions))
+	super::ExtrinsicService::over_chain(chain)
 }
 
 /// How many requests for `method` the node received.
@@ -495,6 +475,17 @@ fn heads_reports_finalized_and_best_with_their_numbers() {
 	};
 
 	assert_eq!(block_on(chain.heads(GENESIS)).unwrap(), expected);
+}
+
+/// The core reads each stack chain's native token from these properties.
+#[test]
+fn spec_properties_are_the_ones_the_node_answers() {
+	let properties = json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
+	let mut node = Node::new(0, 0);
+	node.spec_properties = properties.clone();
+	let (_, _, chain) = serve(node);
+
+	assert_eq!(block_on(chain.spec_properties("test", GENESIS.as_bytes())).unwrap(), properties);
 }
 
 #[test]

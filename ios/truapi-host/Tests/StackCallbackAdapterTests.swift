@@ -63,6 +63,18 @@ struct StackCallbackAdapterTests {
         #expect(answer == StackFetchAnswer(status: 302, etag: nil, location: elsewhere, body: Data()))
         #expect(StubServer.requests().map(\.url?.absoluteString) == [Self.descriptorURL])
     }
+
+    /// The bridge's default ignores the call, so an adapter that dropped it would leave the app with the old facts
+    /// until the next launch with nothing failing.
+    @Test
+    func changedChainFactsReachTheBridge() {
+        let bridge = ChainFactsChanges()
+        let adapter = StackCallbackAdapter(bridge: bridge)
+
+        adapter.chainFactsChanged()
+
+        #expect(bridge.count.withLock { $0 } == 1)
+    }
 }
 
 private extension StackCallbackAdapterTests {
@@ -76,6 +88,16 @@ private extension StackCallbackAdapterTests {
 
 private final class IgnoredStatus: StackHostBridge {
     func stackChanged(status _: StackStatus) {}
+}
+
+private final class ChainFactsChanges: StackHostBridge {
+    let count = OSAllocatedUnfairLock(initialState: 0)
+
+    func stackChanged(status _: StackStatus) {}
+
+    func chainFactsChanged() {
+        count.withLock { $0 += 1 }
+    }
 }
 
 /// Answers each request with the last `answer` handler and records it.

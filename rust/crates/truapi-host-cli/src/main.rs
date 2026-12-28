@@ -72,9 +72,10 @@ use clap::{
 use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, DebugSink, HostRuntime, PairedSsoPeer, PairingHost, PairingHostConfig,
-	PairingProposal, ResponderExit, ResumePairingError, SigningHost, SigningHostConfig, Spawner,
-	StatementRenewalTarget, WsDebugSink,
+	AnnouncedPairing, CoreRemoteConfig, CoreRemoteConfigRawValue, CoreRemoteConfigTable, DebugSink,
+	HostRuntime, PairedSsoPeer, PairingHost, PairingHostConfig, PairingProposal, ResponderExit,
+	ResumePairingError, SigningHost, SigningHostConfig, Spawner, StatementRenewalTarget,
+	WsDebugSink,
 	chain::{EvmContractCaller, ExtrinsicService},
 	host_logic::{
 		dotns_gateway::{
@@ -1135,28 +1136,30 @@ fn approval_policy(auto_accept: bool) -> ApprovalPolicy {
 	if auto_accept { ApprovalPolicy::AutoAccept } else { ApprovalPolicy::Prompt }
 }
 
-/// Builds the CLI's own extrinsics over `network`'s chains, with the
-/// network's V5 pipelines as the default extrinsic versions.
+/// Builds the CLI's own extrinsics over `network`'s chains.
 fn extrinsic_service(network: &Stack) -> ExtrinsicService {
 	let provider = Arc::new(chain::CliChainProvider::new(network));
-	let versions = Arc::new(chain::PresetExtensionVersions(network.extension_versions()));
-	ExtrinsicService::from_provider(
-		provider,
-		Spawner::new(tokio::runtime::Handle::current()),
-		versions,
-	)
+	ExtrinsicService::from_provider(provider, Spawner::new(tokio::runtime::Handle::current()))
 }
 
 /// Reads and writes contracts on `network`'s Asset Hub over the CLI's chains.
 fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 	let provider = Arc::new(chain::CliChainProvider::new(network));
-	let versions = Arc::new(chain::PresetExtensionVersions(network.extension_versions()));
 	EvmContractCaller::from_provider(
 		provider,
 		Spawner::new(tokio::runtime::Handle::current()),
-		versions,
 		H256(network.genesis().asset_hub),
 	)
+}
+
+/// The CLI enables materials for Pocket and `materials resolve` without Firebase.
+fn cli_remote_config() -> Arc<CoreRemoteConfigTable> {
+	let remote_config = CoreRemoteConfigTable::default();
+	remote_config.set_remote_values(&[CoreRemoteConfigRawValue::new(
+		CoreRemoteConfig::MaterialsEnabled,
+		"true",
+	)]);
+	Arc::new(remote_config)
 }
 
 fn host_info(name: &str) -> HostInfo {
@@ -1854,15 +1857,12 @@ fn build_signing_runtime(
 		approval,
 		ui,
 	);
-	let mut config = SigningHostConfig::new(
+	let config = SigningHostConfig::new(
 		host_info("Headless Signing Host"),
 		platform_info(),
 		network.core_stack(),
 	)
 	.context("invalid signing host config")?;
-	// It draws nothing, but with a Pocket host it resolves the materials of every face its Worker
-	// renders, as a phone does.
-	config.materials_enabled = pocket.is_some();
 	let status_host = platform.clone() as Arc<dyn PermissionStatusHost>;
 	let runtime = Arc::new(HostRuntime::<SigningHost>::with_chat_platform(
 		platform.clone(),
@@ -1872,6 +1872,9 @@ fn build_signing_runtime(
 	));
 	runtime.set_permission_status_host(status_host);
 	if let Some(pocket) = pocket {
+		// It draws nothing, but with a Pocket host it resolves the materials of every face its
+		// Worker renders, as a phone does.
+		runtime.set_remote_config(cli_remote_config());
 		runtime.set_pocket_platform(pocket);
 	}
 	#[cfg(feature = "test-host")]
@@ -1881,7 +1884,7 @@ fn build_signing_runtime(
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
-	runtime.start_core_services();
+	futures::executor::block_on(runtime.start_core_services());
 	runtime.start_statement_allowance_renewal();
 	Ok((runtime, platform))
 }

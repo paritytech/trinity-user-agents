@@ -1,23 +1,30 @@
-//! What a host's own features use from its stack, such as the DUB and the
-//! dotNS contracts.
+//! What a host's own features use from its stack, such as its chains, the
+//! DUB and the dotNS contracts.
 
-use trinity_stack::Descriptor;
+use trinity_stack::{Coinage, Descriptor};
 use truapi::Bytes20;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{StackError, held::HeldCopy};
+use super::{host_chain::HostChain, payment_asset::PaymentAsset};
 
-/// The services and contracts a host's own features use for one launch.
+/// The chains, payment asset, services and contracts a host's own features use
+/// for one launch.
 ///
 /// They come from the copy the host starts from, with gaps filled from the
 /// bundled copy: the DUB with its TURN issuer, the dotNS content resolver with
-/// its registry, and the IPFS gateway and Coinage instance on their own.
-/// `AccountDataStore` is never filled. A service is the base URL its descriptor
-/// prefers.
+/// its registry, and the IPFS gateway and Coinage instance on their own. The
+/// chains, the HOP nodes, the payment asset and `AccountDataStore` are never
+/// filled. A service is the base URL its descriptor prefers.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackServices {
+	/// The stack's chains, in the descriptor's order.
+	pub chains: Vec<HostChain>,
+	/// The URLs of the HOP nodes the stack lists, as its `hop` service writes
+	/// them. Empty when it lists none.
+	pub hop_nodes: Vec<String>,
 	/// The Device Uniqueness Backend, which usernames and sign-in go through.
 	pub dub: String,
 	/// The issuer of the TURN credentials calls use. It takes the DUB's tokens,
@@ -36,12 +43,29 @@ pub struct StackServices {
 	pub account_data_store: Option<Bytes20>,
 	/// The instance of the Coinage pallet.
 	pub coinage_instance: u32,
+	/// The asset the stack pays in, or `None` when [`PaymentAsset::of_stack`]
+	/// gives none.
+	pub payment_asset: Option<PaymentAsset>,
 }
 
-/// The [`StackServices`] one copy names, as they are or
-/// [filled](Self::filled_from) from the bundled copy, each `None` when not
-/// named. [`Stack`](super::Stack) holds the `AccountDataStore` contract
-/// instead.
+#[cfg(not(target_arch = "wasm32"))]
+impl StackServices {
+	/// Whether a host that launched with `launched` can keep those while the
+	/// core runs on the copy these come from.
+	///
+	/// It can when [`HostChain::still_serves`] holds for each chain it launched
+	/// with and nothing else differs. A chain it did not launch with changes
+	/// nothing for it.
+	pub fn still_serves(&self, launched: &Self) -> bool {
+		let serves =
+			|launched: &HostChain| self.chains.iter().any(|now| now.still_serves(launched));
+		launched.chains.iter().all(serves) &&
+			*self == Self { chains: self.chains.clone(), ..launched.clone() }
+	}
+}
+
+/// The parts of [`StackServices`] that can be [filled](Self::filled_from)
+/// from the bundled copy, as one copy names them, each `None` when not named.
 #[derive(Clone, PartialEq)]
 pub struct NamedServices {
 	dub: Option<String>,
@@ -49,7 +73,7 @@ pub struct NamedServices {
 	ipfs_gateway: Option<String>,
 	dotns_registry: Option<Bytes20>,
 	dotns_content_resolver: Option<Bytes20>,
-	coinage_instance: Option<u32>,
+	coinage: Option<Coinage>,
 }
 
 impl NamedServices {
@@ -63,7 +87,7 @@ impl NamedServices {
 			ipfs_gateway: self.ipfs_gateway.clone().or_else(|| bundled.ipfs_gateway.clone()),
 			dotns_registry: dotns.dotns_registry,
 			dotns_content_resolver: dotns.dotns_content_resolver,
-			coinage_instance: self.coinage_instance.or(bundled.coinage_instance),
+			coinage: self.coinage.clone().or_else(|| bundled.coinage.clone()),
 		}
 	}
 }
@@ -81,7 +105,17 @@ impl TryFrom<&HeldCopy> for StackServices {
 		let missing = |service| StackError::MissingService { service };
 		let (dub, turn) = (services.dub.clone().zip(services.turn.clone()))
 			.ok_or(missing("dub service together with a turn service"))?;
+		let coinage = services.coinage.as_ref().ok_or(missing("coinage instance"))?;
+		let chains = copy.host_chains();
+		let payment_asset = PaymentAsset::of_stack(
+			&copy.descriptor,
+			&chains,
+			&coinage.chain,
+			copy.app_ids.payment_asset(),
+		);
 		Ok(Self {
+			chains,
+			hop_nodes: copy.stack.hop_nodes().to_vec(),
 			dub,
 			turn,
 			ipfs_gateway: services.ipfs_gateway.clone().ok_or(missing("ipfs-gateway service"))?,
@@ -90,7 +124,8 @@ impl TryFrom<&HeldCopy> for StackServices {
 				.ok_or(missing("dotns contentResolver"))?,
 			dotns_registry: services.dotns_registry,
 			account_data_store: copy.stack.account_data_store(),
-			coinage_instance: services.coinage_instance.ok_or(missing("coinage instance"))?,
+			coinage_instance: coinage.instance,
+			payment_asset,
 		})
 	}
 }
@@ -104,7 +139,7 @@ impl From<&Descriptor> for NamedServices {
 			ipfs_gateway: preferred("ipfs-gateway"),
 			dotns_registry: descriptor.dotns_address("registry"),
 			dotns_content_resolver: descriptor.dotns_address("contentResolver"),
-			coinage_instance: descriptor.coinage.as_ref().map(|coinage| coinage.instance),
+			coinage: descriptor.coinage.clone(),
 		}
 	}
 }

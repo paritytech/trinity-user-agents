@@ -30,21 +30,22 @@ pub use bulletin_cid::{BulletinCid, BulletinCidError};
 pub use image_reference::{ImageFormat, ImageReference};
 pub use product_brand::ProductBrand;
 
-/// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
 pub mod mock;
 
 use crate::runtime::NamesProducts;
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::stack::{BundledChainFacts, ChainFacts, ChainFactsReadError, HeldAsset, Token};
 pub use crate::{
 	dotns_name::{MAX_DNS_LABEL_LEN, is_dns_label},
 	privileged_product::PrivilegedProduct,
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
-		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
-		ReservedValuesPolicy, Stack, StackAnswerError, StackChains, StackError, StackFetchAnswer,
-		StackFetchRequest, StackFetchResponse, StackFetcher, StackHost, StackIdentity,
-		StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices,
-		StackStatus, UnservedProduct,
+		AppIds, BuildConfig, BuildConfigError, CoreStorageRecords, HostChain, PaymentAsset, Pinned,
+		ReplaceCheck, ReservedValuesPolicy, Stack, StackAnswerError, StackChains, StackError,
+		StackFetchAnswer, StackFetchRequest, StackFetchResponse, StackFetcher, StackHost,
+		StackIdentity, StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome, StackRun,
+		StackServices, StackStatus, StaleChainCaches, UnservedProduct, stale_chain_caches,
 	},
 };
 
@@ -123,8 +124,6 @@ pub struct SigningHostConfig {
 	/// `NetworkSuffix.NetworkSuffix`. For a stack a [`StackRefresh`] handed out
 	/// the core reports a difference in [`StackStatus::mismatches`].
 	pub stack: Stack,
-	/// Whether the host draws materials. Off by default: `new` leaves it off.
-	pub materials_enabled: bool,
 }
 
 /// Product identity attached to one product-facing TrUAPI connection.
@@ -220,11 +219,7 @@ impl SigningHostConfig {
 		platform_info: PlatformInfo,
 		stack: Stack,
 	) -> Result<Self, RuntimeConfigValidationError> {
-		Ok(Self {
-			host: HostIdentity::new(host_info, platform_info)?,
-			stack,
-			materials_enabled: false,
-		})
+		Ok(Self { host: HostIdentity::new(host_info, platform_info)?, stack })
 	}
 }
 
@@ -1722,37 +1717,6 @@ pub trait Features: Send + Sync {
 	) -> Result<HostFeatureSupportedResponse, GenericError>;
 }
 
-/// A chain the host builds as V5 general transactions, and the transaction
-/// extension pipeline it uses there.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct ChainExtensionVersion {
-	/// Genesis hash of the chain.
-	pub genesis_hash: Bytes32,
-	/// The pipeline's number in the chain's metadata.
-	pub extension_version: u8,
-}
-
-/// The chains a host builds as V5 general transactions. A chain not listed is
-/// built as V4.
-#[derive(Debug, Clone, Default, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct ExtensionVersionMap {
-	/// One entry per V5 chain.
-	pub chains: Vec<ChainExtensionVersion>,
-}
-
-/// Which chains the host builds as V5 general transactions. The core builds
-/// its own extrinsics the same way, so both agree on every chain.
-#[async_trait::async_trait]
-pub trait ExtrinsicVersionHost: Send + Sync {
-	/// The chains the host builds as V5, each with its pipeline. A host that
-	/// never builds V5 lists none.
-	async fn transaction_extension_versions(&self) -> Result<ExtensionVersionMap, GenericError> {
-		Ok(ExtensionVersionMap::default())
-	}
-}
-
 /// Core-owned host-private storage slots. Products never address these slots;
 /// the host chooses the backing store for each slot.
 ///
@@ -1900,6 +1864,9 @@ pub enum CoreStorageKey {
 	/// user too.
 	#[codec(index = 21)]
 	UnscopedProductStorageOwner,
+	/// Device overrides set by a native debug menu, keyed by Remote Config name.
+	#[codec(index = 22)]
+	RemoteConfigOverrides,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -2023,6 +1990,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 		CoreStorageKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
+		CoreStorageKey::RemoteConfigOverrides => ("RemoteConfigOverrides", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
@@ -3678,7 +3646,6 @@ pub trait Platform:
 	+ Notifications
 	+ Permissions
 	+ Features
-	+ ExtrinsicVersionHost
 	+ ProductStorage
 	+ CoreStorage
 	+ ChainProvider
@@ -3695,7 +3662,6 @@ impl<T> Platform for T where
 		+ Notifications
 		+ Permissions
 		+ Features
-		+ ExtrinsicVersionHost
 		+ ProductStorage
 		+ CoreStorage
 		+ ChainProvider

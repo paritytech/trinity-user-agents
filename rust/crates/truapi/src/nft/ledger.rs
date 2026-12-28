@@ -1,10 +1,23 @@
 //! The ledger, Layer 1's entry point over purses and their items.
 
+mod readiness;
+mod transferred_state;
+
 use core::num::NonZeroU32;
 use std::sync::Arc;
 
-use futures::{StreamExt, stream::BoxStream};
+use futures::{
+	StreamExt, TryFutureExt, TryStreamExt,
+	stream::{self, BoxStream},
+};
 
+pub use self::{
+	readiness::{LedgerReadError, SessionEnded},
+	transferred_state::{
+		ApplyDeviceTransferError, HighestItemIndex, ReadDeviceTransferError, TransferredHandoff,
+		TransferredLedger, TransferredPurse,
+	},
+};
 use super::{
 	dao,
 	handoff::{HandedOffItem, HandoffError, HandoffRequest, record_handoff, validate_handoff},
@@ -36,7 +49,8 @@ use crate::{
 		DeferredSubmission, DurableRequest, DurableTxEngine, GroupId, PolicyParams,
 		RegistrationError,
 	},
-	installation::{InstallationId, InstallationIdProvider},
+	host_logic::session::SessionState,
+	installation::{InstallationId, InstallationProvider},
 	pgas_claims::PgasClaims,
 	store::{Db, DbError},
 };
@@ -45,8 +59,9 @@ use crate::{
 pub struct NftLedgerDeps {
 	/// The core database.
 	pub db: Db,
-	/// The installation items are allocated under.
-	pub installation: Arc<dyn InstallationIdProvider>,
+	/// The installation new items belong to. Products are served only while it
+	/// is the active one.
+	pub installation: Arc<dyn InstallationProvider>,
 	/// Derives the keys of new items.
 	pub keys: Arc<dyn ItemKeyDeriver>,
 	/// Registers and follows the transfers of items.
@@ -55,8 +70,10 @@ pub struct NftLedgerDeps {
 	pub secrets: Arc<dyn ItemSecrets>,
 	/// Keeps the secrets of imported keys.
 	pub imported: ImportedSecretStore,
-	/// Backup recovery, which new purse ids wait for.
+	/// Backup recovery, which every product call waits for.
 	pub recovery: Arc<NftRecovery>,
+	/// The session product calls run in. A waiting call fails when it ends.
+	pub session_state: Arc<SessionState>,
 	/// The fee-less move budget, which decides whether a move is paid.
 	pub budget: Arc<dyn MoveBudgetSource>,
 	/// Registers the PGAS claims paid moves wait for.
@@ -67,12 +84,13 @@ pub struct NftLedgerDeps {
 #[derive(Clone)]
 pub struct NftLedger {
 	db: Db,
-	installation: Arc<dyn InstallationIdProvider>,
+	installation: Arc<dyn InstallationProvider>,
 	keys: Arc<dyn ItemKeyDeriver>,
 	durable: Arc<DurableTxEngine>,
 	secrets: Arc<dyn ItemSecrets>,
 	imported: ImportedSecretStore,
 	recovery: Arc<NftRecovery>,
+	session_state: Arc<SessionState>,
 	budget: Arc<dyn MoveBudgetSource>,
 	claims: PgasClaims,
 }
@@ -88,33 +106,52 @@ impl NftLedger {
 			secrets,
 			imported,
 			recovery,
+			session_state,
 			budget,
 			claims,
 		} = deps;
-		Self { db, installation, keys, durable, secrets, imported, recovery, budget, claims }
+		Self {
+			db,
+			installation,
+			keys,
+			durable,
+			secrets,
+			imported,
+			recovery,
+			session_state,
+			budget,
+			claims,
+		}
 	}
 
 	/// Records a purse under the next free id, one past the largest below
-	/// [`PurseId::MAIN`], in one write. Waits first until backup recovery has
-	/// finished, so it can no longer recreate a purse at that id.
+	/// [`PurseId::MAIN`], in one write. Waits for recovery first, because
+	/// recovery could recreate an old purse at that id.
 	pub async fn create_purse(
 		&self,
 		name: String,
 		tag: PurseTag,
 	) -> Result<PurseId, CreatePurseError> {
-		self.recovery.wait_until_finished().await;
-		let created = self.db.write(move |tx| dao::insert_purse(tx, &name, &tag)).await?;
-		created.ok_or(CreatePurseError::IdsExhausted)
+		self.wait_until_purses_ready().await?;
+		let installation = self.installation.clone();
+		self.db
+			.write_interactive(move |tx| {
+				installation.require_active()?;
+				dao::insert_purse(tx, &name, &tag)?.ok_or(CreatePurseError::IdsExhausted)
+			})
+			.await
 	}
 
 	/// Every purse carrying `tag`, by id.
-	pub async fn purses_tagged(&self, tag: PurseTag) -> Result<Vec<PurseRecord>, DbError> {
-		self.db.read(move |conn| dao::purses_tagged(conn, &tag)).await
+	pub async fn purses_tagged(&self, tag: PurseTag) -> Result<Vec<PurseRecord>, LedgerReadError> {
+		self.wait_until_purses_ready().await?;
+		Ok(self.db.read(move |conn| dao::purses_tagged(conn, &tag)).await?)
 	}
 
 	/// The purse with `id`, if any.
-	pub async fn purse(&self, id: PurseId) -> Result<Option<PurseRecord>, DbError> {
-		self.db.read(move |conn| dao::purse(conn, id)).await
+	pub async fn purse(&self, id: PurseId) -> Result<Option<PurseRecord>, LedgerReadError> {
+		self.wait_until_purses_ready().await?;
+		Ok(self.db.read(move |conn| dao::purse(conn, id)).await?)
 	}
 
 	/// Derives and records `count` keys at the next indices of `purse` under
@@ -125,6 +162,7 @@ impl NftLedger {
 		purse: PurseId,
 		count: NonZeroU32,
 	) -> Result<Vec<ItemKey>, AllocateItemsError> {
+		self.wait_until_purses_ready().await?;
 		let installation = self
 			.installation
 			.current_installation()
@@ -132,9 +170,13 @@ impl NftLedger {
 			.map_err(AllocateItemsError::InstallationUnavailable)?;
 		let allocation = Allocation { purse, installation, count };
 		let keys = self.keys.clone();
+		let provider = self.installation.clone();
 		self.db
-			.write(move |tx| allocate_items_in(tx, allocation, keys.as_ref()))
-			.await?
+			.write_interactive(move |tx| {
+				provider.require_active()?;
+				allocate_items_in(tx, allocation, keys.as_ref())?
+			})
+			.await
 	}
 
 	/// One page of `purse`'s Available items, ordered by slot. An item is
@@ -144,7 +186,8 @@ impl NftLedger {
 		&self,
 		purse: PurseId,
 		page: PageRequest,
-	) -> Result<ItemPage, DbError> {
+	) -> Result<ItemPage, LedgerReadError> {
+		self.wait_until_purses_ready().await?;
 		let size = u64::from(page.size.get());
 		let offset = u64::from(page.index) * size;
 		let read_page =
@@ -154,7 +197,8 @@ impl NftLedger {
 		Ok(ItemPage::from_overread(overread, page_size))
 	}
 
-	/// Every item key, now and after each allocation.
+	/// Every item key, now and after each allocation. Does not wait for the
+	/// purses to be ready, because the tracker watches keys while they are not.
 	pub fn observe_item_keys(&self) -> BoxStream<'static, Result<Vec<ItemKey>, DbError>> {
 		dao::observe_item_keys(&self.db)
 	}
@@ -166,6 +210,7 @@ impl NftLedger {
 		&self,
 		request: TransferRequest,
 	) -> Result<(), RegistrationError<StartOperationError>> {
+		self.wait_until_moves_can_start().await?;
 		let items = request.transfer.inputs();
 		if items.is_empty() {
 			return Err(RegistrationError::Hook(StartOperationError::NoItems));
@@ -189,6 +234,7 @@ impl NftLedger {
 		&self,
 		request: &TransferRequest,
 	) -> Result<(), StartOperationError> {
+		self.wait_until_purses_ready().await?;
 		let request = request.clone();
 		self.db
 			.read(move |conn| Ok(validated_transfer_sources(conn, &request).map(|_| ())))
@@ -280,7 +326,9 @@ impl NftLedger {
 			+ 'static,
 	{
 		let deriver = self.keys.clone();
+		let provider = self.installation.clone();
 		DurableRequest::deferred_in(nft_domain(), Some(group), move |tx| {
+			provider.require_active()?;
 			plan(tx, DestinationKeys { installation, deriver: deriver.as_ref() })
 		})
 	}
@@ -291,6 +339,7 @@ impl NftLedger {
 	/// Each move waits for its key to hold an NFT for up to an hour from now.
 	/// Returns once the moves are registered.
 	pub async fn start_imports(&self, request: ImportRequest) -> Result<(), StartImportError> {
+		self.wait_until_moves_can_start().await?;
 		let plan = request.plan();
 		self.check_imports_can_start(&plan).await.map_err(RegistrationError::Hook)?;
 		self.imported
@@ -317,6 +366,7 @@ impl NftLedger {
 		&self,
 		request: ReclaimRequest,
 	) -> Result<(), RegistrationError<StartOperationError>> {
+		self.wait_until_moves_can_start().await?;
 		let installation = self.current_installation().await?;
 		let operation = request.operation.clone();
 		let group = operation.group().clone();
@@ -338,13 +388,16 @@ impl NftLedger {
 		&self,
 		request: ReturnRequest,
 	) -> Result<StartedReturn, RegistrationError<StartOperationError>> {
+		self.wait_until_moves_can_start().await?;
 		let payments = self
 			.prepare_return_fee_payment(&request)
 			.await
 			.map_err(RegistrationError::Hook)?;
 		let group = request.operation.group().clone();
 		let import = request.import.clone();
+		let provider = self.installation.clone();
 		let planned = DurableRequest::deferred_in(nft_domain(), Some(group), move |tx| {
+			provider.require_active()?;
 			plan_returns(tx, &request, &payments)
 		});
 		self.durable
@@ -365,6 +418,7 @@ impl NftLedger {
 		&self,
 		request: ReturnRequest,
 	) -> Result<Vec<ItemSlot>, StartOperationError> {
+		self.wait_until_purses_ready().await?;
 		let items = self.db.read(move |conn| Ok(validated_return_items(conn, &request))).await??;
 		Ok(items.available.into_iter().map(|item| item.slot).collect())
 	}
@@ -389,14 +443,21 @@ impl NftLedger {
 	}
 
 	/// The latest transfer of each key `operation` moves, in registration
-	/// order, now and after every change. Empty while no such operation exists.
+	/// order, once the purses are ready and after every change. Empty while no
+	/// such operation exists.
 	pub fn observe_operation(
 		&self,
 		operation: &OperationKey,
-	) -> BoxStream<'static, Result<Vec<TransferProgress>, DbError>> {
-		self.durable
+	) -> BoxStream<'static, Result<Vec<TransferProgress>, LedgerReadError>> {
+		let progress = self
+			.durable
 			.observe_group(&nft_domain(), operation.group())
-			.map(|transfers| transfers.and_then(progress_of).map(latest_per_source))
+			.map(|transfers| Ok(transfers.and_then(progress_of).map(latest_per_source)?));
+		let ledger = self.clone();
+		let progress_once_ready =
+			async move { ledger.wait_until_purses_ready().await.map(|()| progress) };
+		stream::once(progress_once_ready.map_err(LedgerReadError::from))
+			.try_flatten()
 			.boxed()
 	}
 
@@ -417,6 +478,7 @@ impl NftLedger {
 		T: Send + 'static,
 		E: Send + 'static,
 	{
+		self.wait_until_purses_ready().await?;
 		if request.keys.is_empty() {
 			return Err(HandoffError::NoItems);
 		}
@@ -425,8 +487,10 @@ impl NftLedger {
 		let secrets = self.handed_off_secrets(&items)?;
 		let sealed = seal(&secrets).map_err(HandoffError::Seal)?;
 		drop(secrets);
+		let installation = self.installation.clone();
 		self.db
 			.write_interactive(move |tx| {
+				installation.require_active()?;
 				record_handoff(tx, &request, &budget, &items)?;
 				record(tx, &sealed)?;
 				Ok(sealed)
@@ -441,6 +505,7 @@ impl NftLedger {
 		&self,
 		request: &HandoffRequest,
 	) -> Result<(), HandoffError<E>> {
+		self.wait_until_purses_ready().await?;
 		let budget = self.budget.current_budget().await.map_err(HandoffError::Budget)?;
 		self.validate_handoff_under_budget(request, budget).await?;
 		Ok(())
@@ -475,13 +540,15 @@ impl NftLedger {
 	}
 
 	/// The purse `item` belongs to, if it is one of ours.
-	pub async fn purse_of(&self, item: ItemKey) -> Result<Option<PurseId>, DbError> {
-		self.db.read(move |conn| dao::purse_of(conn, &item)).await
+	pub async fn purse_of(&self, item: ItemKey) -> Result<Option<PurseId>, LedgerReadError> {
+		self.wait_until_purses_ready().await?;
+		Ok(self.db.read(move |conn| dao::purse_of(conn, &item)).await?)
 	}
 
 	/// Stores what each key holds, in one write, then wakes the transfers
 	/// waiting for what one of those keys holds to change. The tracker
-	/// calls it.
+	/// calls it. Does not wait for the purses to be ready, because moves in
+	/// flight have to settle while they are not.
 	pub async fn record_holdings(
 		&self,
 		holdings: Vec<(ItemKey, Option<TrackedHolding>)>,

@@ -148,12 +148,12 @@ fn signer_failure(error: AuthorityError) -> NoAttempt {
 	}
 }
 
-/// A chain or host read may succeed later, so the engine asks again. Any
+/// A chain read may succeed later, so the engine asks again. Any
 /// other build error, such as a call the runtime at birth no longer has,
 /// gives the call up.
 fn build_failure(error: ExtrinsicBuildError) -> NoAttempt {
 	match error {
-		ExtrinsicBuildError::Chain(_) | ExtrinsicBuildError::HostVersions(_) => {
+		ExtrinsicBuildError::Chain(_) => {
 			debug!(%error, "a product call could not be built yet, asking later");
 			NoAttempt::AskLater
 		},
@@ -161,9 +161,8 @@ fn build_failure(error: ExtrinsicBuildError) -> NoAttempt {
 		ExtrinsicBuildError::Call { .. } |
 		ExtrinsicBuildError::Metadata(_) |
 		ExtrinsicBuildError::NoPipelineDeclares { .. } |
-		ExtrinsicBuildError::UnknownPipeline { .. } |
 		ExtrinsicBuildError::UnsupportedVersion { .. } |
-		ExtrinsicBuildError::UnsignedV4 |
+		ExtrinsicBuildError::Version(_) |
 		ExtrinsicBuildError::UndeclaredExtension { .. } |
 		ExtrinsicBuildError::DuplicateExtension { .. } |
 		ExtrinsicBuildError::SuppliedMortality |

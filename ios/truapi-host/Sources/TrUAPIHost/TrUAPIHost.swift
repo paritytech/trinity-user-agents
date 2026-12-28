@@ -44,15 +44,6 @@ public protocol HostStorageBackend: AnyObject, Sendable {
     func keys(prefix: String) throws -> [String]
 }
 
-/// Core-owned host-private storage backend. Keys are SCALE-encoded
-/// `truapi::platform::CoreStorageKey` values, so embedders can persist them
-/// opaquely or decode them to choose a secure backing store per slot.
-public protocol HostCoreStorageBackend: AnyObject, Sendable {
-    func read(key: Data) throws -> Data?
-    func write(key: Data, value: Data) throws
-    func clear(key: Data) throws
-}
-
 /// Host-side callback bundle that the Rust core invokes for capabilities the
 /// native shell owns. The permission split mirrors the Rust `Permissions`
 /// trait:
@@ -62,7 +53,7 @@ public protocol HostCoreStorageBackend: AnyObject, Sendable {
 ///   * ``remotePermission(product:request:)`` handles per-product capability
 ///     bundles.
 ///
-/// The Rust core invokes callbacks on its shared background bridge executor.
+/// Callbacks can run on the shared background bridge executor.
 /// Async callbacks must suspend while waiting for a decision; blocking their
 /// thread stalls other TrUAPI traffic. Synchronous callbacks must return promptly.
 /// Run UI work on the main actor, for example with `await MainActor.run { ... }`.
@@ -170,11 +161,6 @@ public protocol HostBridge: AnyObject, Sendable {
     /// return promptly.
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool
 
-    /// The chains this host builds as V5 general transactions, each with its
-    /// transaction extension pipeline; every other chain is built as V4. The
-    /// core builds its own extrinsics the same way. Defaults to none.
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap
-
     /// The product's worker crashed `crashes` times in a row while it was
     /// needed: tell the user that product is not working. The core keeps
     /// starting it again, waiting longer each time, so this needs no answer.
@@ -245,9 +231,9 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Scoped key-value storage for the Rust core.
     var storage: HostStorageBackend { get }
 
-    /// Core-owned host-private storage for auth session, pairing identity,
-    /// and persisted permission decisions.
-    var coreStorage: HostCoreStorageBackend { get }
+    /// Host-wide storage for sessions, pairing and permissions. Return an
+    /// existing backend without I/O. The caller may be on the main thread.
+    var coreStorage: HostCoreStorage { get }
 
 }
 
@@ -667,9 +653,6 @@ public extension HostBridge {
         HostLocaleSubscribeItem(
             languageTag: Locale.current.language.languageCode?.identifier ?? "en"
         )
-    }
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        ExtensionVersionMap(chains: [])
     }
     func workerCrashing(productId: ProductId, crashes: UInt32) {}
     func devicePaired(device: PairedSsoPeer) {}
@@ -1101,22 +1084,8 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.authStateChanged(state: state)
     }
 
-    func coreStorageRead(key: Data) throws -> Data? {
-        try withHostRejection {
-            try bridge.coreStorage.read(key: key)
-        }
-    }
-
-    func coreStorageWrite(key: Data, value: Data) throws {
-        try withHostRejection {
-            try bridge.coreStorage.write(key: key, value: value)
-        }
-    }
-
-    func coreStorageClear(key: Data) throws {
-        try withHostRejection {
-            try bridge.coreStorage.clear(key: key)
-        }
+    func coreStorage() -> HostCoreStorage {
+        bridge.coreStorage
     }
 
     func chainConnect(genesisHash: Data) throws -> UInt32? {
@@ -1170,12 +1139,6 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
         try await withHostRejection {
             try await bridge.featureSupported(request: request)
-        }
-    }
-
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        try await withHostRejection {
-            try await bridge.transactionExtensionVersions()
         }
     }
 
@@ -1242,6 +1205,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
 /// Process-owned Rust host runtime. Product executables open independent
 /// connections from this object and share its authentication and core services.
+/// It shares the host's in-memory Remote Config store and opens its database at runtime startup.
 public final class TrUAPIHostRuntime: @unchecked Sendable {
     private let inner: NativeTrUApiHostRuntime
     private let callbackRetainer: HostCallbacks
@@ -1257,23 +1221,29 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public convenience init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
+        remoteConfig: CoreRemoteConfigStore,
         workerEngine: WorkerEngine
     ) throws {
         try self.init(
-            bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default, workerEngine: workerEngine
+            bridge: bridge,
+            runtimeConfig: runtimeConfig,
+            remoteConfig: remoteConfig,
+            notificationCenter: .default,
+            workerEngine: workerEngine
         )
     }
 
     init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
+        remoteConfig: CoreRemoteConfigStore,
         notificationCenter: NotificationCenter,
         workerEngine: WorkerEngine
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
         let inner = try NativeTrUApiHostRuntime.withRuntimeConfig(
-            callbacks: adapter, runtimeConfig: runtimeConfig, workerEngine: workerEngine
+            callbacks: adapter, runtimeConfig: runtimeConfig, remoteConfig: remoteConfig, workerEngine: workerEngine
         )
         self.inner = inner
         self.notificationCenter = notificationCenter
@@ -1700,6 +1670,30 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.disconnectPairedHost(peer: peer)
     }
 
+    /// Reads the core data that `key` names, for the phone that replaces this
+    /// one. Throws unless this phone reported `.handingOver`.
+    ///
+    /// The app may split the batch into several messages. Each purse must
+    /// arrive before or together with its cheques.
+    public func exportDeviceTransferData(
+        key: CoreDeviceTransferEntityKey
+    ) async throws -> CoreDeviceTransferBatch {
+        try await inner.exportDeviceTransferData(key: key)
+    }
+
+    /// Stores core data that the phone this one replaces sent, and returns once
+    /// it is saved. Storing the same batch again changes nothing. Throws while
+    /// this phone is `.active` or `.handingOver`, and when no user is signed in.
+    public func applyDeviceTransferData(batch: CoreDeviceTransferBatch) async throws {
+        try await inner.applyDeviceTransferData(batch: batch)
+    }
+
+    /// How many NFT moves are not final yet, including those not sent yet. A
+    /// device transfer does not carry them, so warn the user before it starts.
+    public func nftMovesInFlight() async throws -> UInt32 {
+        try await inner.nftMovesInFlight()
+    }
+
     /// Reports the core database's SQLite version, schema version and file
     /// path.
     public func coreDatabaseStatus() async throws -> DbStatus {
@@ -1792,6 +1786,16 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// this call to return.
     public func runDurableRecovery() async throws {
         try await inner.runDurableRecovery()
+    }
+
+    /// Reports whether this phone is the user's active installation. Call it
+    /// each time the status differs from the last one reported, starting from
+    /// `HostRuntimeConfig.installationStatus`.
+    ///
+    /// NFT purses work only while this phone is active. When it becomes active
+    /// again, the core scans the user's other installations again.
+    public func notifyInstallationStatusChanged(status: InstallationStatus) {
+        inner.notifyInstallationStatusChanged(status: status)
     }
 
     public func activateLocalSession(secret: Data, liteUsername: String? = nil) throws {
