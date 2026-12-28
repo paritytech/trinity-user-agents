@@ -1501,6 +1501,46 @@ fn an_adopted_withdrawal_that_was_paid_is_released_and_awaits_its_payout() {
 	);
 }
 
+// A withdrawal adopted while its payment goes home through a top-up the host
+// already holds is owed that refund: the core follows the top-up under the
+// host's id, with nothing left for the provider to report or the user to
+// cancel. A refund of more than the withdrawal is not a session.
+#[test]
+fn an_adopted_withdrawal_going_home_is_refunded_through_the_hosts_top_up() {
+	let registry = registry_on(&open_memory_core_db());
+	let refunding = |intent: &str, amount| AdoptedFunding {
+		direction: FundingDirection::Out,
+		progress: AdoptedProgress::Refunding {
+			released_at_ms: NOW - DAY_MS,
+			reason: "rail-failed".to_string(),
+			top_up_id: [7; 32],
+			amount,
+		},
+		..adopted(intent, NOW - 2 * DAY_MS)
+	};
+
+	let taken =
+		block_on(registry.adopt(NOW, &ramp(), vec![refunding("job_1", 90), refunding("job_2", 101)]))
+			.expect("adopted");
+
+	let session = registry.get("job_1").expect("held");
+	let followed = match session.settlement_due() {
+		Some(Settlement::Refund(top_up)) => Some((top_up.host_id, top_up.amount)),
+		_ => None,
+	};
+	let cancel = block_on(registry.cancel(NOW, "job_1")).expect("answered");
+	assert_eq!(
+		(taken, followed, session.awaits_refund(), cancel, session.stage),
+		(
+			vec!["job_1".to_string()],
+			Some(([7; 32], 90)),
+			false,
+			CancelOutcome::Refused,
+			FundingStage::Released { debited: 100, settled_at_ms: NOW - DAY_MS },
+		)
+	);
+}
+
 // Progress only the other direction can have is not a session.
 #[test]
 fn funding_further_than_its_direction_goes_is_not_adopted() {

@@ -156,6 +156,75 @@ fn a_withdrawal_job_is_released_once_its_payment_was_seen() {
 	);
 }
 
+// A withdrawal whose whole payment goes home on a claim the host holds is
+// refunding through that top-up. A claim not registered yet, one for more
+// than the withdrawal, or a way home of what a sale left is not.
+#[test]
+fn a_withdrawal_going_home_on_a_registered_claim_is_refunding() {
+	let home = |session_id: &str, phase: &str, amount: &str| {
+		top_up_job(
+			session_id,
+			"claim",
+			json!({
+				"wayHome": true,
+				"claim": { "phase": phase, "id": "07".repeat(32), "amount": amount },
+			}),
+		)
+	};
+	let going_home = |n: u32, whole: bool| {
+		let mut fields = seen();
+		merge(
+			&mut fields,
+			json!({
+				"failure": "rail-failed",
+				"residue": {
+					"whole": whole,
+					"returning": true,
+					"sessionId": format!("usdt-assethub:{n}/residue"),
+				},
+			}),
+		);
+		withdrawal_job(&format!("usdt-assethub:{n}"), "failed", fields)
+	};
+	let top_ups = stored(vec![
+		home("usdt-assethub:1/residue", "claiming", "3900000"),
+		home("usdt-assethub:2/residue", "registering", "3900000"),
+		home("usdt-assethub:3/residue", "claiming", "4000001"),
+		home("usdt-assethub:4/residue", "claiming", "100"),
+	]);
+	let withdrawals = stored(vec![
+		going_home(1, true),
+		going_home(2, true),
+		going_home(3, true),
+		going_home(4, false),
+	]);
+
+	let funding = pending(Some(&top_ups), Some(&withdrawals)).expect("read");
+
+	let released = Some(AdoptedProgress::Released { at_ms: SEEN });
+	assert_eq!(
+		(
+			funding.len(),
+			progress_of(&funding, "usdt-assethub:1"),
+			progress_of(&funding, "usdt-assethub:2"),
+			progress_of(&funding, "usdt-assethub:3"),
+			progress_of(&funding, "usdt-assethub:4"),
+		),
+		(
+			4,
+			Some(AdoptedProgress::Refunding {
+				released_at_ms: SEEN,
+				reason: "rail-failed".to_string(),
+				top_up_id: [7; 32],
+				amount: 3_900_000
+			}),
+			released.clone(),
+			released.clone(),
+			released,
+		)
+	);
+}
+
 // A failed job is funding only while money sits on its key or the host holds
 // its claim: the user is still owed it, and getcash decides how to carry on.
 #[test]

@@ -18,11 +18,14 @@
 //! | Top-up, claimed | None |
 //! | Withdrawal, no payment seen | Not started |
 //! | Withdrawal, payment seen, also when it then failed | Released |
+//! | Withdrawal, whole payment going home on a claim registered with the host | Refunding through that top-up |
 //! | Withdrawal, done | None |
 //! | Any job that failed with nothing on its key | None |
 //!
 //! A withdrawal sends what a sale left on its key home through a top-up job
 //! of its own, which is part of that withdrawal and never funding.
+
+use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -64,6 +67,28 @@ struct Job {
 	state: JobState,
 	deposit_seen: Option<DepositSeen>,
 	claim: Option<Claim>,
+	/// Why the job failed, as the worker names it.
+	failure: Option<String>,
+	/// How a withdrawal's key goes home.
+	residue: Option<Residue>,
+}
+
+/// What a withdrawal's key still holds and the top-up job that returns it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Residue {
+	/// Whether the whole payment goes home, the payout having failed.
+	#[serde(default)]
+	whole: bool,
+	/// The session id of the top-up job that carries it home.
+	session_id: Option<String>,
+}
+
+impl Claim {
+	/// The id and amount of a claim registered with the host.
+	fn registered(&self) -> Option<([u8; 32], u128)> {
+		Some((id(self.id.as_deref()?)?, units(self.amount.as_deref())?))
+	}
 }
 
 /// What the worker saw on the job's key.
@@ -113,8 +138,20 @@ pub fn pending(
 ) -> Result<Vec<AdoptedFunding>, UnreadableJobs> {
 	let top_ups = jobs(top_ups, TOP_UPS_KEY, TOP_UP_RECORD)?;
 	let withdrawals = jobs(withdrawals, WITHDRAWALS_KEY, WITHDRAWAL_RECORD)?;
+	// The claims the host holds for withdrawals' ways home, by their job.
+	let homes: HashMap<String, ([u8; 32], u128)> = top_ups
+		.iter()
+		.filter(|job| job.way_home)
+		.filter_map(|job| {
+			let claim = job.claim.as_ref()?;
+			let held = matches!(claim.phase.as_str(), "claiming" | "claimed");
+			Some((job.session_id.clone(), claim.registered().filter(|_| held)?))
+		})
+		.collect();
 	let mut funding = within_limit(top_ups.into_iter().filter_map(top_up).collect());
-	funding.extend(within_limit(withdrawals.into_iter().filter_map(withdrawal).collect()));
+	funding.extend(within_limit(
+		withdrawals.into_iter().filter_map(|job| withdrawal(job, &homes)).collect(),
+	));
 	funding.sort_by_key(|funding| funding.opened_at_ms);
 	Ok(funding)
 }
@@ -167,7 +204,7 @@ fn top_up(job: Job) -> Option<AdoptedFunding> {
 		.claim
 		.as_ref()
 		.filter(|claim| claim.phase == "claiming")
-		.and_then(|claim| Some((id(claim.id.as_deref()?)?, units(claim.amount.as_deref())?)));
+		.and_then(Claim::registered);
 	let progress = match (registered, seen) {
 		(Some((top_up_id, amount)), _) => {
 			AdoptedProgress::Crediting { received_at_ms, top_up_id, amount }
@@ -192,20 +229,35 @@ fn top_up(job: Job) -> Option<AdoptedFunding> {
 	})
 }
 
-/// The funding a withdrawal job still owes, if any.
-fn withdrawal(job: Job) -> Option<AdoptedFunding> {
+/// The funding a withdrawal job still owes, if any. `homes` holds the claim
+/// the host has for each way home, by the session id of its top-up job.
+fn withdrawal(job: Job, homes: &HashMap<String, ([u8; 32], u128)>) -> Option<AdoptedFunding> {
 	if job.done {
 		return None;
 	}
-	let progress = match job.state.funds_seen_at {
-		Some(at_ms) => AdoptedProgress::Released { at_ms },
-		None if job.phase == "failed" => return None,
-		None => AdoptedProgress::NotStarted,
+	let amount = units(job.amount.as_deref())?;
+	// The whole payment going home through a claim the host holds.
+	let home = job
+		.residue
+		.as_ref()
+		.filter(|residue| residue.whole)
+		.and_then(|residue| homes.get(residue.session_id.as_deref()?))
+		.filter(|(_, refund)| *refund <= amount);
+	let progress = match (job.state.funds_seen_at, home) {
+		(Some(released_at_ms), Some(&(top_up_id, amount))) => AdoptedProgress::Refunding {
+			released_at_ms,
+			reason: job.failure.unwrap_or_default(),
+			top_up_id,
+			amount,
+		},
+		(Some(at_ms), None) => AdoptedProgress::Released { at_ms },
+		(None, _) if job.phase == "failed" => return None,
+		(None, _) => AdoptedProgress::NotStarted,
 	};
 	Some(AdoptedFunding {
 		intent: job.session_id,
 		direction: FundingDirection::Out,
-		amount: units(job.amount.as_deref())?,
+		amount,
 		opened_at_ms: job.created_at,
 		progress,
 	})

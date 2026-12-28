@@ -1063,9 +1063,12 @@ for raw bytes signed inside the `<Bytes>` watermark.
   nothing hashed in, so the core follows that one once the provider reports
   `Delivered`; `Released` is a withdrawal whose payment reached the provider,
   released for the amount it sought and kept with the provider until it
-  reports the payout, and a cancel of it is a request to the provider. Every
-  other step is the provider's to report. Progress the direction cannot have
-  is passed over.
+  reports the payout, and a cancel of it is a request to the provider;
+  `Refunding` is a released withdrawal whose payout failed and whose payment
+  already goes home through a top-up the host holds, for no more than the
+  withdrawal, so the core follows that top-up as the refund and the provider
+  has nothing left to report. Every other step is the provider's to report.
+  Progress the direction cannot have is passed over.
   `adopt_getcash_funding(provider_id, values)` takes over what getcash kept
   outside the core. `values` is everything its earlier product storage held,
   each a `ProductValue` of the key getcash named and the bytes under it. The
@@ -1079,7 +1082,9 @@ for raw bytes signed inside the `<Bytes>` watermark.
   each kind are read, those whose money moved before the newest of the rest.
   A top-up is read as not started, payment received once its deposit was
   seen, or crediting once its claim is registered with the host; a
-  withdrawal as not started, or released once its payment was seen. The call
+  withdrawal as not started, released once its payment was seen, or
+  refunding once its whole payment goes home on a claim registered with the
+  host. The call
   fails with nothing adopted when no wallet is signed in, when a value cannot
   be stored or read back, or when a job store is not a map of jobs, and it
   can be repeated: a host removes its own copy of the values only after it

@@ -223,6 +223,19 @@ pub enum AdoptedProgress {
 		/// When the provider saw the payment, in Unix milliseconds.
 		at_ms: u64,
 	},
+	/// A withdrawal whose payout failed and whose payment the provider
+	/// already returns through a top-up the host holds under `top_up_id` as
+	/// it stands, with nothing hashed in.
+	Refunding {
+		/// When the provider saw the payment, in Unix milliseconds.
+		released_at_ms: u64,
+		/// Why the payout failed, as the provider recorded it.
+		reason: String,
+		/// Id the host holds the top-up under.
+		top_up_id: [u8; 32],
+		/// Amount the top-up asks to credit, no more than the withdrawal's.
+		amount: u128,
+	},
 }
 
 /// What the core knows about one session, independent of any host surface.
@@ -948,6 +961,16 @@ impl FundingSession {
 			}),
 			at_ms: within(at_ms),
 		};
+		// A top-up the host already holds under `host_id`, named from the start.
+		let held = |host_id, amount| StartedFunds {
+			direction: FundingDirection::In,
+			host_id,
+			amount,
+			terms: [0; 32],
+			recorded_at_ms: now_ms,
+			accepted: true,
+			named_at_ms: Some(now_ms),
+		};
 		match (progress, direction) {
 			(AdoptedProgress::NotStarted, _) => {},
 			(AdoptedProgress::PaymentReceived { at_ms, finalized }, FundingDirection::In) => {
@@ -962,19 +985,31 @@ impl FundingSession {
 					update: FundingUpdate::In(FundingInboundUpdate::Crediting { top_up_id, amount }),
 					at_ms: now_ms,
 				});
-				session.started.push(StartedFunds {
-					direction: FundingDirection::In,
-					host_id: top_up_id,
-					amount,
-					terms: [0; 32],
-					recorded_at_ms: now_ms,
-					accepted: true,
-					named_at_ms: Some(now_ms),
-				});
+				session.started.push(held(top_up_id, amount));
 			},
 			(AdoptedProgress::Released { at_ms }, FundingDirection::Out) => {
 				session.stage =
 					FundingStage::Released { debited: amount, settled_at_ms: within(at_ms) };
+			},
+			(
+				AdoptedProgress::Refunding { released_at_ms, reason, top_up_id, amount: refund },
+				FundingDirection::Out,
+			) if refund <= amount => {
+				session.stage = FundingStage::Released {
+					debited: amount,
+					settled_at_ms: within(released_at_ms),
+				};
+				let reported = [
+					FundingOutboundUpdate::Payout { outcome: FundingPayout::Failed { reason } },
+					FundingOutboundUpdate::Refunding { top_up_id, amount: refund },
+				];
+				session.updates.extend(reported.map(|update| FundingUpdateRecord {
+					update: FundingUpdate::Out(update),
+					at_ms: now_ms,
+				}));
+				let top_up = held(top_up_id, refund);
+				session.started.push(top_up.clone());
+				session.refund = Some(FundingRefund { top_up, refunded: None });
 			},
 			_ => return None,
 		}
