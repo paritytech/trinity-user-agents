@@ -897,7 +897,8 @@ for raw bytes signed inside the `<Bytes>` watermark.
   Native hosts reach this through `NativeTrUApiHostRuntime`:
   `set_funding_callbacks` (the overlay), `open_funding`,
   `set_funding_providers`, `get_funding_quote`, `select_funding_options`, `select_funding_provider`, `cancel_funding`,
-  `confirm_funding_cancel` and `acknowledge_funding_session`. Each of these
+  `confirm_funding_cancel`, `acknowledge_funding_session` and
+  `adopt_funding_sessions`. Each of these
   reports something the user did or the host owns. The core tells the host
   what changed with `funding_changed(intent, kind)` (`Session`, `Options`,
   `Quotes` or `Providers`), and the host reads it back:
@@ -1044,6 +1045,14 @@ for raw bytes signed inside the `<Bytes>` watermark.
   receives it in `assign`, and the
   session keeps it with the rail and asset it priced. A session's offered
   quotes are dropped once it is assigned or ends.
+  `adopt_funding_sessions(provider_id, funding)` takes over funding a
+  provider began outside the core: each `AdoptedFunding` (the provider's own
+  id for it, its direction, its amount and when it began) becomes an open
+  session assigned to that provider with no quote and no owner product. The
+  provider need not be one the host offers, and receives each in `assign`
+  under the id it already knows. Its silence is counted from the adoption.
+  Funding whose id the core already holds, as a session or in history, is
+  left as it is, so the call can be repeated; it answers the ids it adopted.
   `funding_progress(intent)` gives the session's progress: the milestones it draws, each with when it was reached: in, `Started`, `Received` (the
   provider saw the payment) and `Added`; out, `Started`, `Received` (released
   to the provider) and `Sent` (paid out). A milestone the provider skipped

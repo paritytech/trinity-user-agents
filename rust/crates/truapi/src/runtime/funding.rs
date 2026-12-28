@@ -79,9 +79,9 @@ use super::{
 use crate::{
 	host_logic::{
 		funding::{
-			CancelCall, CancelConfirmation, CancelOutcome, CancelTerms, FundingChoice,
-			FundingSession, FundingSessionError, FundingSessionSummary, Settlement, StartRecord,
-			StartedFunds, UNACKNOWLEDGED_LIMIT, retained,
+			AdoptedFunding, CancelCall, CancelConfirmation, CancelOutcome, CancelTerms,
+			FundingChoice, FundingSession, FundingSessionError, FundingSessionSummary, Settlement,
+			StartRecord, StartedFunds, UNACKNOWLEDGED_LIMIT, retained,
 		},
 		funding_providers::FundingSelection,
 	},
@@ -568,6 +568,44 @@ impl FundingRegistry {
 		};
 		self.call(provider_id, vec![ProviderCall::Assign(Box::new(session))]);
 		Ok(true)
+	}
+
+	/// Take over `funding`, which `provider_id` began outside the core: each
+	/// becomes an open session assigned to that provider and is handed to it.
+	/// One whose intent the registry already holds, in full or compacted, is
+	/// left as it is, so adopting the same funding again changes nothing.
+	/// All of it is stored in one write. Returns the intents adopted.
+	pub async fn adopt(
+		&self,
+		now_ms: u64,
+		provider_id: &ProductId,
+		funding: Vec<AdoptedFunding>,
+	) -> Result<Vec<String>, FundingSessionError> {
+		let provider = provider_id.clone();
+		let adopted = self
+			.commit(now_ms, move |draft| {
+				let mut adopted = Vec::new();
+				for funding in funding {
+					let known = draft.sessions.contains_key(&funding.intent) ||
+						draft.packed(&funding.intent).is_some();
+					if known {
+						continue;
+					}
+					let session = FundingSession::adopted(funding, &provider, now_ms);
+					adopted.push(session.assignment());
+					draft.sessions.insert(session.intent.clone(), session);
+				}
+				let changed = adopted.iter().map(|session| session.intent.clone()).collect();
+				(adopted, changed)
+			})
+			.await?;
+		let intents = adopted.iter().map(|session| session.intent.clone()).collect();
+		let calls = adopted
+			.into_iter()
+			.map(|session| ProviderCall::Assign(Box::new(session)))
+			.collect();
+		self.call(provider_id, calls);
+		Ok(intents)
 	}
 
 	/// Take `link` as the way to call `provider_id`'s worker, in place of any
@@ -2572,6 +2610,18 @@ impl RuntimeServices {
 		terms: Option<CancelTerms>,
 	) -> Result<CancelConfirmation, FundingSessionError> {
 		self.funding().confirm_cancel(current_unix_millis(), intent, terms).await
+	}
+
+	/// Take over funding `provider_id` began outside the core, as sessions it
+	/// serves; see [`FundingRegistry::adopt`]. The provider need not be one
+	/// the host offers, as it is given nothing new. Returns the intents
+	/// adopted.
+	pub async fn adopt_funding_sessions(
+		&self,
+		provider_id: &ProductId,
+		funding: Vec<AdoptedFunding>,
+	) -> Result<Vec<String>, FundingSessionError> {
+		self.funding().adopt(current_unix_millis(), provider_id, funding).await
 	}
 
 	/// Hand open session `intent` to the provider the user chose, on the

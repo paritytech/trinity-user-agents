@@ -642,6 +642,17 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.select_funding_options(&intent, selection);
 	}
 
+	/// Take over `funding`, which `provider_id` began outside the core, as
+	/// open sessions that provider serves; see
+	/// [`HostRuntime::adopt_funding_sessions`]. Returns the intents adopted.
+	pub async fn adopt_funding_sessions(
+		&self,
+		provider_id: ProductId,
+		funding: Vec<crate::host_logic::funding::AdoptedFunding>,
+	) -> Result<Vec<String>, HostRejection> {
+		Ok(self.runtime.adopt_funding_sessions(&provider_id, funding).await?)
+	}
+
 	/// Hand open funding session `intent` to the provider the user chose, by
 	/// product id, on the quote it was chosen by.
 	pub async fn select_funding_provider(

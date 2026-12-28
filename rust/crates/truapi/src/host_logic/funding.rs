@@ -172,6 +172,21 @@ pub struct FundingBookEntry {
 	pub progress: FundingProgress,
 }
 
+/// Funding a provider began outside the core, for the core to take over as a
+/// session that provider serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct AdoptedFunding {
+	/// The id the provider knows the funding by, which becomes the session's.
+	pub intent: String,
+	/// Which way value crosses the boundary.
+	pub direction: FundingDirection,
+	/// Amount sought, in the user's payment balance units.
+	pub amount: u128,
+	/// When the provider began it, in Unix milliseconds.
+	pub opened_at_ms: u64,
+}
+
 /// What the core knows about one session, independent of any host surface.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -871,6 +886,18 @@ impl FundingSession {
 			choice: None,
 			refund: None,
 			detail: None,
+		}
+	}
+
+	/// A session for `funding`, open and assigned to `provider_id` at `now_ms`
+	/// with no quote and no owner product, so its provider's silence is
+	/// counted from `now_ms`.
+	pub fn adopted(funding: AdoptedFunding, provider_id: &ProductId, now_ms: u64) -> Self {
+		let AdoptedFunding { intent, direction, amount, opened_at_ms } = funding;
+		Self {
+			provider_id: Some(provider_id.clone()),
+			assigned_at_ms: Some(now_ms),
+			..Self::new(intent, None, direction, Some(amount), opened_at_ms.min(now_ms))
 		}
 	}
 

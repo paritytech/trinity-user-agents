@@ -1237,3 +1237,105 @@ fn a_session_assigned_under_its_overlay_is_announced() {
 
 	assert_eq!((assigned, feed.sessions("fs_1")), (true, 1));
 }
+
+fn adopted(intent: &str, opened_at_ms: u64) -> AdoptedFunding {
+	AdoptedFunding {
+		intent: intent.to_string(),
+		direction: FundingDirection::In,
+		amount: 100,
+		opened_at_ms,
+	}
+}
+
+// Funding a provider began outside the core becomes sessions that provider
+// is handed when its worker connects, with no quote to go by, though the
+// host does not offer the provider.
+#[test]
+fn adopted_funding_is_stored_and_handed_to_its_provider() {
+	let db = open_memory_core_db();
+	let registry = registry_on(&db);
+
+	let intents = block_on(registry.adopt(
+		NOW,
+		&ramp(),
+		vec![adopted("job_1", NOW - DAY_MS), adopted("job_2", NOW - 2 * DAY_MS)],
+	))
+	.expect("adopted");
+
+	let handed: Vec<_> = registry
+		.pending_calls(&ramp())
+		.into_iter()
+		.map(|call| match call {
+			ProviderCall::Assign(session) => (session.intent.clone(), session.quote.is_none()),
+			_ => panic!("only assignments are pending"),
+		})
+		.collect();
+	assert_eq!(
+		(intents, stored_intents(&db), handed),
+		(
+			vec!["job_1".to_string(), "job_2".to_string()],
+			vec!["job_1".to_string(), "job_2".to_string()],
+			vec![("job_2".to_string(), true), ("job_1".to_string(), true)],
+		)
+	);
+}
+
+// Adopting twice, as after a crash before the host recorded the first run,
+// leaves what the first run stored alone: a session its provider has since
+// reported on, and one that ended and was compacted.
+#[test]
+fn funding_already_held_is_not_adopted_again() {
+	let db = open_memory_core_db();
+	let registry = registry_on(&db);
+	block_on(registry.adopt(
+		NOW,
+		&ramp(),
+		vec![adopted("job_live", NOW), adopted("job_ended", NOW)],
+	))
+	.expect("adopted");
+	block_on(registry.commit(NOW, |draft| {
+		let ended = draft.sessions.get_mut("job_ended").expect("adopted");
+		ended.stage = FundingStage::Failed { reason: FundingFailure::Expired, settled_at_ms: NOW };
+		((), Vec::new())
+	}))
+	.expect("ended");
+	block_on(registry.sweep(NOW + 1)).expect("compacted");
+	let held = registry.get("job_live");
+
+	let again = block_on(registry.adopt(
+		NOW + 60_000,
+		&ramp(),
+		vec![adopted("job_live", NOW), adopted("job_ended", NOW), adopted("job_new", NOW)],
+	))
+	.expect("adopted");
+
+	assert_eq!(
+		(again, registry.get("job_live"), registry.get("job_ended"), registry.history().len()),
+		(vec!["job_new".to_string()], held, None, 1)
+	);
+}
+
+// An adopted session gives its provider the full silence allowance from the
+// moment it was adopted, however long ago the funding began.
+#[test]
+fn an_adopted_session_expires_a_week_after_it_was_adopted() {
+	const WEEK_MS: u64 = 7 * DAY_MS;
+	let registry = registry_on(&open_memory_core_db());
+	block_on(registry.adopt(NOW, &ramp(), vec![adopted("job_1", NOW - 30 * DAY_MS)]))
+		.expect("adopted");
+
+	block_on(registry.sweep(NOW + WEEK_MS - 1)).expect("swept");
+	let before = registry.get("job_1").map(|session| session.stage);
+	block_on(registry.sweep(NOW + WEEK_MS)).expect("swept");
+
+	assert_eq!(
+		(before, registry.summary("job_1").map(|summary| summary.stage)),
+		(
+			Some(FundingStage::Open),
+			Some(FundingStage::Failed {
+				reason: FundingFailure::Expired,
+				settled_at_ms: NOW + WEEK_MS
+			})
+		)
+	);
+}

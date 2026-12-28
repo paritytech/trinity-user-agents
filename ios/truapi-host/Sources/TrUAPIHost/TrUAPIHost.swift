@@ -1478,6 +1478,18 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.selectFundingProvider(intent: intent, providerId: providerId, quoteId: quoteId)
     }
 
+    /// Take over `funding`, which provider `providerId` began outside the
+    /// core, as open sessions that provider serves, whether or not the host
+    /// offers it. Funding the core already holds is left as it is. Answers
+    /// the intents adopted.
+    @discardableResult
+    public func adoptFundingSessions(
+        providerId: ProductId,
+        funding: [AdoptedFunding]
+    ) async throws -> [String] {
+        try await inner.adoptFundingSessions(providerId: providerId, funding: funding)
+    }
+
     /// Install the host's top-up engine. Set-once; answers whether this call
     /// installed it. Call it before opening any product execution.
     @discardableResult
