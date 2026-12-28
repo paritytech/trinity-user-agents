@@ -2,11 +2,16 @@
 //! spend.
 //!
 //! An unload costs one free token of the user's personhood credential. The chain
-//! says how many tokens a period has and which are used. What this layer used
-//! since the chain was read comes from the records that present a token.
+//! says how many tokens a period has and which are used, and the
+//! [`UnloadQuotaTracker`] keeps its last answer. What this layer used since then
+//! comes from the records that present a token.
 //!
 //! The start of an operation only counts tokens
 //! ([`count_tokens_for_new_operation`]). Each build of an unload picks its own.
+
+mod quota_tracker;
+
+pub use quota_tracker::{UnloadQuotaSource, UnloadQuotaTracker};
 
 use std::collections::BTreeSet;
 
