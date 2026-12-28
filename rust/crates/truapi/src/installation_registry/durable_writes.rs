@@ -1,7 +1,9 @@
 //! The writes of installations as durable transactions.
 //!
-//! [`store_write`] stores the write of one installation into one contract, and the engine
-//! sends it. All tries of one write are in the same group of transactions.
+//! A write is the contract call that adds one installation to the list of one contract.
+//! [`store_write`] stores it as a durable transaction, and the engine sends it. When that
+//! transaction has failed, the next app start stores the same write again as another
+//! transaction, which is a new try. All tries of one write are in the same group.
 
 mod oracle;
 mod policy;

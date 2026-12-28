@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use parity_scale_codec::{Compact, Encode};
+use parking_lot::Mutex;
 use serde_json::Value;
 use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
 
@@ -47,6 +48,13 @@ fn call_builder_with_balance(
 		},
 		_ => None,
 	});
+	call_builder_on(asset_hub, keys)
+}
+
+fn call_builder_on(
+	asset_hub: ChainAccess,
+	keys: &Arc<dyn DataStoreKeys>,
+) -> ContractRegistryCallBuilder {
 	let extrinsics = ExtrinsicService::over_chain(asset_hub.runtime.clone(), Arc::new(V4OnlyHost));
 	let caller = EvmContractCaller::new(asset_hub.runtime.clone(), extrinsics, asset_hub.genesis);
 	ContractRegistryCallBuilder::new(caller, asset_hub, Arc::downgrade(keys))
@@ -108,6 +116,26 @@ fn the_funds_name_the_best_block_of_the_node() {
 	let funds = block_on(call_builder.read_funds(CONTRACT, INSTALLATION)).unwrap();
 
 	assert_eq!(funds, PayerFunds { covers_write: false, block: BEST_BLOCK });
+}
+
+/// A claim can arrive between the two reads. If the balance came first, the balance from
+/// before the claim would count as the one of a later block, and the write would be given up.
+#[test]
+fn the_block_of_the_funds_is_read_before_the_balance() {
+	let asked_methods = Arc::new(Mutex::new(Vec::new()));
+	let methods = asked_methods.clone();
+	let asset_hub = scripted_asset_hub(move |method, _| {
+		methods.lock().push(method.to_owned());
+		None
+	});
+	let keys: Arc<dyn DataStoreKeys> = Arc::new(PlainRecords);
+
+	block_on(call_builder_on(asset_hub, &keys).read_funds(CONTRACT, INSTALLATION)).unwrap();
+
+	let asked_methods = asked_methods.lock();
+	let first_question =
+		|wanted: &str| asked_methods.iter().position(|method| method == wanted).unwrap();
+	assert!(first_question("chain_getHeader") < first_question("state_getStorage"));
 }
 
 /// Other accounts write to the contract between the simulation and the block. A

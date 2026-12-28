@@ -58,8 +58,17 @@ impl Setup {
 
 	/// Starts the registrar on a phone whose status `host` reports.
 	fn start_on(&self, host: Arc<dyn InstallationProvider>) -> InstallationIdRegistrar {
+		self.start_for_contract(CONTRACT, host)
+	}
+
+	/// Starts the registrar for `contract`, on a phone whose status `host` reports.
+	fn start_for_contract(
+		&self,
+		contract: [u8; 20],
+		host: Arc<dyn InstallationProvider>,
+	) -> InstallationIdRegistrar {
 		let deps = RegistrationDeps {
-			contract: CONTRACT,
+			contract,
 			engine: self.engine.clone(),
 			claims: self.claims(),
 			call_builder: self.call_builder.clone(),
@@ -273,6 +282,25 @@ fn a_write_that_ended_is_registered_again_at_the_next_start() {
 	let _next_start = setup.start();
 
 	wait_until(|| setup.writes().len() == 2, "the next start stores a new write");
+}
+
+/// The stack can name another contract after an update. Its list is empty, and a reinstall
+/// reads only that list.
+#[test]
+fn a_registered_installation_registers_again_in_a_new_contract() {
+	let setup = Setup::with_funds(Funds::Enough);
+	let _start_with_old_contract = setup.start();
+	setup.wait_for_ended_jobs(1);
+	set_status(&setup.db, setup.writes()[0].id, "FINALIZED_SUCCESS", None);
+	let new_contract = [0x59; 20];
+
+	let registrar = setup.start_for_contract(new_contract, setup.host.clone());
+	setup.wait_for_ended_jobs(2);
+
+	let write = RegistryWrite { installation: ID, contract: new_contract };
+	assert_eq!(stored_writes(&setup.db, write).len(), 1);
+	let state = block_on(registrar.observe_registration().next());
+	assert_eq!(state, Some(RegistrationState::Pending { since: FIRST_START }));
 }
 
 /// The core stopped, so nothing may go on in its store.

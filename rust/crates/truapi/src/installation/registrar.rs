@@ -179,18 +179,18 @@ impl RegistrationJob {
 
 	/// Waits until a user is signed in and this installation is the active one.
 	/// Returns false when the host reports no status any more.
-	///
-	/// A change of the session only says that it has to be looked at again. The session
-	/// itself is read at that moment, because the user can have signed out since the change.
 	async fn wait_until_active_and_signed_in(&self) -> bool {
 		let RegistrationDeps { host, session_state, .. } = &self.deps;
 		let statuses = host.active_installation_status();
-		let changes = statuses.combine_latest(session_state.subscribe());
-		let is_ready = |status: &InstallationStatus| {
-			*status == InstallationStatus::Active && session_state.current().is_some()
-		};
-		let mut ready = changes.filter(|(status, _)| future::ready(is_ready(status)));
-		ready.next().await.is_some()
+		let mut changes = statuses.combine_latest(session_state.subscribe());
+		while let Some((status, _)) = changes.next().await {
+			// The user can have signed out since the change, so the session is read now.
+			let is_signed_in = session_state.current().is_some();
+			if status == InstallationStatus::Active && is_signed_in {
+				return true;
+			}
+		}
+		false
 	}
 
 	/// Stores the write, and a claim that pays for it when the account cannot. Does
