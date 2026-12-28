@@ -8,7 +8,7 @@
 use parity_scale_codec::{Decode, Encode};
 
 use super::{operation::Retry, tokens::TokenId};
-use crate::{durable::PolicyParams, installation::InstallationId};
+use crate::durable::PolicyParams;
 
 /// The version of the policy-parameter layout this release writes.
 pub const PARAMS_VERSION: u8 = 1;
@@ -28,8 +28,6 @@ pub enum Call {
 	UnloadToExternal([u8; 32]),
 	/// Load entries from the external asset, paid by this account.
 	Load([u8; 32]),
-	/// Append the installation's record to the registry.
-	AppendRegistryRecord(InstallationId),
 }
 
 /// The free unload token of a record's last attempt.

@@ -89,8 +89,6 @@ pub enum OpKind {
 	Rescue,
 	/// Recycles a coin into entries.
 	Recycle,
-	/// Registers the current installation on chain.
-	RegisterInstallation,
 }
 
 /// How an offload or a reconstruction ended, which its records alone do not

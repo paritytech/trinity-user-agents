@@ -25,9 +25,7 @@ use super::{
 	},
 	operation::OpKey,
 	params::{InstanceRecord, validate},
-	registration::{
-		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
-	},
+	registration::{Admission, RecordAssets, RegisterError, coinage_domain, register},
 	tokens::{MemberTokens, UnloadQuota, UnloadQuotaSource},
 };
 pub use crate::durable::set_status;
@@ -149,17 +147,15 @@ pub fn store_with_policy(policy: PrivacyPolicy) -> Db {
 	db
 }
 
-/// A durability engine over `db` that serves both coinage domains and never
+/// A durability engine over `db` that serves the coinage domain and never
 /// builds or decides anything, so records keep the status a test writes.
 pub fn unbuilt_engine(db: Db) -> Arc<DurableTxEngine> {
-	let registry = DurableRegistry::new()
-		.with_domain(coinage_domain(), H256::zero(), Arc::new(Unobservable), Arc::new(NeverBuilds))
-		.with_domain(
-			registry_domain(),
-			H256::zero(),
-			Arc::new(Unobservable),
-			Arc::new(NeverBuilds),
-		);
+	let registry = DurableRegistry::new().with_domain(
+		coinage_domain(),
+		H256::zero(),
+		Arc::new(Unobservable),
+		Arc::new(NeverBuilds),
+	);
 	crate::durable::engine_on(db, registry)
 }
 

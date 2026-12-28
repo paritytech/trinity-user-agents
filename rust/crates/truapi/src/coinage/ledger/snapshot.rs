@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use parity_scale_codec::Encode;
 use rusqlite::Connection;
 
 use super::{
@@ -17,7 +16,7 @@ use super::{
 use crate::{
 	coinage::{
 		PrivacyPolicy, PurseId,
-		operation::{self, OpKey, OpKind, OperationRecord},
+		operation::{self, OpKey, OperationRecord},
 		registration::{self, Registrations},
 	},
 	installation::{InstallationId, stored_installation_id},
@@ -137,19 +136,6 @@ impl Snapshot {
 	/// The installation the layer allocates into.
 	pub fn current_installation(&self) -> Option<InstallationId> {
 		self.current_installation
-	}
-
-	/// Whether the current installation's registration has finally
-	/// succeeded: an operation registering it whose records all reached a
-	/// final success.
-	pub fn installation_registered(&self) -> bool {
-		let Some(installation) = self.current_installation else { return false };
-		let arguments = installation.encode();
-		self.operations
-			.values()
-			.filter(|operation| operation.kind == OpKind::RegisterInstallation)
-			.filter(|operation| operation.arguments == arguments)
-			.any(|operation| self.registrations.has_final_success(&operation.key))
 	}
 
 	/// Every installation of this seed that recovery scans, with its scan
