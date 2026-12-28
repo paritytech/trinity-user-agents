@@ -6,6 +6,7 @@ final class RecordingStackImportWireframe: StackImportWireframeProtocol {
     private var onConfirm: (() -> Void)?
     private var onCancel: (() -> Void)?
     private(set) var question: String?
+    private(set) var message: String?
 
     init(events: StackImportEvents) {
         self.events = events
@@ -19,7 +20,9 @@ final class RecordingStackImportWireframe: StackImportWireframeProtocol {
         onCancel?()
     }
 
-    func showProgress(onCancel _: @escaping () -> Void) {}
+    func showProgress(onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+    }
 
     func showQuestion(
         title _: String,
@@ -33,6 +36,9 @@ final class RecordingStackImportWireframe: StackImportWireframeProtocol {
         self.onCancel = onCancel
     }
 
-    func showMessage(title _: String, message _: String?) {}
+    func showMessage(title _: String, message: String?) {
+        self.message = message
+    }
+
     func closeApp() { events.record(.closedApp) }
 }

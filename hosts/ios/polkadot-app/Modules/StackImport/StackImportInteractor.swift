@@ -80,7 +80,11 @@ private extension StackImportInteractor {
             let running = try running.get()
             let storage = try running.importing(link).storage()
             if try storage == running.storage() {
-                try await report { presenter?.didFindRunningStack() }
+                try await report {
+                    // A picked stack that did not open would be tried again at the next launch.
+                    if storage == .bundled { settings.pickBundledStack() }
+                    presenter?.didFindRunningStack()
+                }
             } else {
                 try await importStack(from: link, in: running, into: storage)
             }

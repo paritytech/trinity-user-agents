@@ -20,7 +20,12 @@ enum TrUAPIBundledStack {
     /// The stack this process runs, picked on first use and fixed until the next launch, or why the app's own bundle
     /// cannot be read.
     static let loaded = Result {
-        try stackToRun(importedFrom: SettingsManager.shared.string(for: .importedStackLink), in: load())
+        #if TESTNET_FEATURE
+            return try stackToRun(importedFrom: SettingsManager.shared.string(for: .importedStackLink), in: load())
+        #else
+            // A Nightly build installed before this one may have left a picked stack.
+            return try load()
+        #endif
     }
 
     /// The stack the person picked, against the one this process runs. `.bundled` when the app's own bundle

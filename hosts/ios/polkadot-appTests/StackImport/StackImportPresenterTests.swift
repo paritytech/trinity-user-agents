@@ -29,6 +29,17 @@ struct StackImportPresenterTests {
         #expect(events.all == [.cancelled, .imported(link: link)])
     }
 
+    @Test("cancelling a running import stops it")
+    func cancellingTheImport() throws {
+        let link = makeStackLink()
+        try presenter.open(link: #require(URL(string: link)))
+        wireframe.simulateConfirm()
+
+        wireframe.simulateCancel()
+
+        #expect(events.all == [.cancelled, .imported(link: link), .cancelled])
+    }
+
     @Test("a declined stack is dropped")
     func declining() {
         presenter.didOffer(.bundled)
@@ -50,6 +61,20 @@ struct StackImportPresenterTests {
 
         let expected = ([.Stack.importPromptMessage] + risks).map { String(localized: $0) }
         #expect(wireframe.question == expected.joined(separator: "\n\n"))
+    }
+
+    @Test("each failed import has its own text, and a refused or unreachable stack the core's reason", arguments: [
+        (NativeRuntimeConfigError.Invalid(reason: "bad key"), String(localized: .Stack.importFailedLink)),
+        (StackImportError.ImportsNotAccepted, String(localized: .Stack.importFailedNotAccepted)),
+        (StackImportError.Expired, String(localized: .Stack.importFailedExpired)),
+        (StackImportError.Unreachable(reason: "no answer"), "no answer"),
+        (StackImportError.Refused(reason: "no Bulletin chain"), "no Bulletin chain"),
+        (CancellationError(), String(localized: .Stack.importFailedOther))
+    ] as [(any Error, String)])
+    func failing(error: any Error, message: String) {
+        presenter.didFail(with: error)
+
+        #expect(wireframe.message == message)
     }
 
     @Test("the app closes once the confirmed stack is picked")

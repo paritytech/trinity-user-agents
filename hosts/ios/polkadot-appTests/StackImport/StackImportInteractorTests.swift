@@ -122,15 +122,27 @@ final class StackImportInteractorTests {
         #expect(settings.string(for: .importedStackName) == nil)
     }
 
+    @Test("a link to the build's own stack drops a picked stack that did not open")
+    func returningFromAStackThatDidNotOpen() async throws {
+        settings.pickImportedStack(link: link, name: "Fork")
+        let interactor = makeInteractor()
+        try interactor.importStack(link: bundledLink)
+        await presenter.waitForEvent()
+
+        #expect(presenter.events == [.runningStack])
+        #expect(try settings.stackPick(running: bundled) == .bundled)
+    }
+
     @Test("a link to the stack the app runs changes nothing")
     func openingTheRunningStack() async {
+        settings.pickImportedStack(link: link, name: "Fork")
         let interactor = makeInteractor(running: bundled.importing(link))
         interactor.importStack(link: link)
         await presenter.waitForEvent()
 
         #expect(!interactor.confirm())
         #expect(presenter.events == [.runningStack])
-        #expect(settings.string(for: .importedStackLink) == nil)
+        #expect(settings.string(for: .importedStackLink) == link)
     }
 
     /// For instance after the app was restored to a new phone, whose backup leaves out the stack's stored copy.
