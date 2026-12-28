@@ -1053,6 +1053,7 @@ for raw bytes signed inside the `<Bytes>` watermark.
   under the id it already knows. Its silence is counted from the adoption.
   Funding whose id the core already holds, as a session or in history, is
   left as it is, so the call can be repeated; it answers the ids it adopted.
+  Funding with an empty id or a zero amount is passed over.
   `funding_progress(intent)` gives the session's progress: the milestones it draws, each with when it was reached: in, `Started`, `Received` (the
   provider saw the payment) and `Added`; out, `Started`, `Received` (released
   to the provider) and `Sent` (paid out). A milestone the provider skipped

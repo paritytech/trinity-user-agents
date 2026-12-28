@@ -573,7 +573,8 @@ impl FundingRegistry {
 	/// Take over `funding`, which `provider_id` began outside the core: each
 	/// becomes an open session assigned to that provider and is handed to it.
 	/// One whose intent the registry already holds, in full or compacted, is
-	/// left as it is, so adopting the same funding again changes nothing.
+	/// left as it is, so adopting the same funding again changes nothing, and
+	/// one with no intent or no amount is not a session and is passed over.
 	/// All of it is stored in one write. Returns the intents adopted.
 	pub async fn adopt(
 		&self,
@@ -586,6 +587,10 @@ impl FundingRegistry {
 			.commit(now_ms, move |draft| {
 				let mut adopted = Vec::new();
 				for funding in funding {
+					if funding.intent.is_empty() || funding.amount == 0 {
+						tracing::warn!(intent = %funding.intent, "funding to adopt names no session");
+						continue;
+					}
 					let known = draft.sessions.contains_key(&funding.intent) ||
 						draft.packed(&funding.intent).is_some();
 					if known {

@@ -1339,3 +1339,46 @@ fn an_adopted_session_expires_a_week_after_it_was_adopted() {
 		)
 	);
 }
+
+// Funding with no id or no amount cannot be a session, and is passed over
+// without holding back the rest.
+#[test]
+fn funding_naming_no_session_is_not_adopted() {
+	let registry = registry_on(&open_memory_core_db());
+
+	let intents = block_on(registry.adopt(
+		NOW,
+		&ramp(),
+		vec![
+			adopted("", NOW),
+			AdoptedFunding { amount: 0, ..adopted("job_empty", NOW) },
+			adopted("job_1", NOW),
+		],
+	))
+	.expect("adopted");
+
+	assert_eq!((intents, registry.get("job_empty")), (vec!["job_1".to_string()], None));
+}
+
+// The provider reports on an adopted session as on any it was handed, no
+// other product may, and once it saw the payment the session no longer
+// expires.
+#[test]
+fn an_adopted_session_takes_its_providers_reports() {
+	let registry = registry_on(&open_memory_core_db());
+	block_on(registry.adopt(NOW, &ramp(), vec![adopted("job_1", NOW)])).expect("adopted");
+	let received = || {
+		FundingUpdate::In(FundingInboundUpdate::PaymentReceived { finalized: true, mismatch: None })
+	};
+
+	let other = block_on(registry.report(NOW + 1, &worker("other.dot"), "job_1", received()))
+		.expect("stored");
+	let own = block_on(registry.report(NOW + 1, &worker("ramp.dot"), "job_1", received()))
+		.expect("stored");
+	block_on(registry.sweep(NOW + 30 * DAY_MS)).expect("swept");
+
+	assert_eq!(
+		(other.is_err(), own, registry.get("job_1").map(|session| session.stage)),
+		(true, Ok(()), Some(FundingStage::Open))
+	);
+}
