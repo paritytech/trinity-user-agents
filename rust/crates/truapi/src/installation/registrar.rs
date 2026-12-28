@@ -97,19 +97,19 @@ impl InstallationIdRegistrar {
 		let installation =
 			store.write(move |tx| load_or_create_installation(tx, fresh, now)).await?;
 		let registration =
-			registration.map(|deps| Registration::start(store, installation.id, deps));
+			registration.map(|deps| Registration::start(store, installation.id(), deps));
 		Ok(Self { installation, registration })
 	}
 
 	/// The id of this installation.
 	pub fn id(&self) -> InstallationId {
-		self.installation.id
+		self.installation.id()
 	}
 
 	/// Whether the id is registered, now and after every change. It never is when
 	/// the stack names no contract.
 	pub fn observe_registration(&self) -> BoxStream<'static, RegistrationState> {
-		let pending = RegistrationState::Pending { since: self.installation.created_at };
+		let pending = RegistrationState::Pending { since: self.installation.created_at() };
 		let Some(Registration { engine, write, .. }) = &self.registration else {
 			return stream::once(future::ready(pending)).boxed();
 		};

@@ -14,9 +14,7 @@ pub use coins::export_status;
 
 use std::collections::HashSet;
 
-use self::{
-	coins::coin_state_without_recycling, entries::entry_state, recycling::find_due_coins,
-};
+use self::{coins::coin_state_without_recycling, entries::entry_state, recycling::find_due_coins};
 use super::{
 	Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, operation::OpKey,
 	tokens::UnloadQuota,
@@ -92,8 +90,9 @@ pub enum AssetClass {
 /// Why the policy keeps an asset from being spent, to gain privacy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldBack {
-	/// No readiness rule holds yet, and one will once enough time has passed.
-	Dwell,
+	/// The policy wants an entry to wait in its ring for some time, and that time has not
+	/// passed yet.
+	MinimumWait,
 	/// No readiness rule holds, and none will by time alone.
 	RingBelowThreshold,
 	/// The recycling sweep takes it.
@@ -154,20 +153,33 @@ pub enum ExportStatus {
 
 /// The state of one asset.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssetState {
-	/// What became of it.
-	pub class: AssetClass,
-	/// Whether it may be selected now.
-	pub selectability: Selectability,
+struct AssetState {
+	class: AssetClass,
+	selectability: Selectability,
 }
 
-/// An asset of a purse and its state.
+/// An asset of a purse and its state. Only [`classify_purse`] makes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassifiedAsset {
+	record: AssetRecord,
+	state: AssetState,
+}
+
+impl ClassifiedAsset {
 	/// The coin or entry.
-	pub record: AssetRecord,
-	/// Its state.
-	pub state: AssetState,
+	pub fn record(&self) -> &AssetRecord {
+		&self.record
+	}
+
+	/// What became of it.
+	pub fn class(&self) -> &AssetClass {
+		&self.state.class
+	}
+
+	/// Whether it may be selected now.
+	pub fn selectability(&self) -> Selectability {
+		self.state.selectability
+	}
 }
 
 /// The state of every asset of `purse`.

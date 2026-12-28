@@ -64,15 +64,23 @@ pub trait RegistryCallBuilder: Send + Sync {
 /// [`RegistryCallBuilder`] over the contract on Asset Hub, paid in PGAS by the seed's
 /// `//datastore` account.
 pub struct ContractRegistryCallBuilder {
-	/// Simulates and signs the calls on Asset Hub.
-	pub caller: EvmContractCaller,
-	/// Asset Hub, where the payer's balance is read.
-	pub asset_hub: ChainAccess,
-	/// The seed's keys, for as long as the signing host lives.
-	pub keys: Weak<dyn DataStoreKeys>,
+	/// Simulates and signs the calls.
+	caller: EvmContractCaller,
+	asset_hub: ChainAccess,
+	keys: Weak<dyn DataStoreKeys>,
 }
 
 impl ContractRegistryCallBuilder {
+	/// A builder of calls through `caller` on `asset_hub`, where it also reads the payer's
+	/// balance. It works as long as the signing host keeps `keys` alive.
+	pub fn new(
+		caller: EvmContractCaller,
+		asset_hub: ChainAccess,
+		keys: Weak<dyn DataStoreKeys>,
+	) -> Self {
+		Self { caller, asset_hub, keys }
+	}
+
 	/// The number of the best block of Asset Hub.
 	async fn read_best_block(&self) -> anyhow::Result<u64> {
 		let connection = self.asset_hub.legacy_connection().await?;

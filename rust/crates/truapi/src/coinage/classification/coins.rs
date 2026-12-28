@@ -6,7 +6,7 @@ use super::{
 	usage::{Presence, Usage, presence, usage},
 };
 use crate::{
-	coinage::{Asset, Snapshot, operation::OpKind, registration::RecordFacts},
+	coinage::{Asset, Snapshot, registration::RecordFacts},
 	durable::DurableTxStatus,
 };
 
@@ -68,13 +68,13 @@ pub fn export_status(coin: &Asset, view: &Snapshot) -> Option<ExportStatus> {
 		return Some(ExportStatus::NotYetMinted);
 	}
 	let mut consumers = registrations.consumers(coin);
-	let own_move = consumers.find_map(|consumer| own_move_status(consumer, view));
-	Some(own_move.unwrap_or_else(|| observed_export_status(coin, view)))
+	let reclaimed = consumers.find_map(reclaim_status);
+	Some(reclaimed.unwrap_or_else(|| claim_status(coin, view)))
 }
 
-/// The status of an exported coin that no transaction of this layer moved, as the chain
-/// shows it.
-fn observed_export_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
+/// The status of an exported coin that this layer has not moved back. The payee's claim is
+/// no transaction of this layer, so only the chain shows it.
+fn claim_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	let observation = view.coin_observation(coin);
 	let was_seen = observation.is_some_and(|observation| observation.first_seen.is_some());
 	if was_seen && view.coin_on_chain(coin).is_none() {
@@ -84,19 +84,16 @@ fn observed_export_status(coin: &Asset, view: &Snapshot) -> ExportStatus {
 	}
 }
 
-/// The status that `consumer`, a transaction of this layer, gives the exported
-/// coin it moves; none before it succeeded.
-fn own_move_status(consumer: &RecordFacts, view: &Snapshot) -> Option<ExportStatus> {
-	let stable = match consumer.state.status {
-		DurableTxStatus::FinalizedSuccess { .. } => true,
-		DurableTxStatus::PendingSuccess { .. } => false,
+/// The status of an exported coin that `consumer` moves back; none before it succeeded.
+///
+/// A transaction of this layer that consumes an exported coin is always a reclaim. The
+/// registration refuses any other one, because the coin has a disclosure mark.
+fn reclaim_status(consumer: &RecordFacts) -> Option<ExportStatus> {
+	match consumer.state.status {
+		DurableTxStatus::FinalizedSuccess { .. } => Some(ExportStatus::Reclaimed { stable: true }),
+		DurableTxStatus::PendingSuccess { .. } => Some(ExportStatus::Reclaimed { stable: false }),
 		DurableTxStatus::PendingSubmission |
 		DurableTxStatus::Pending |
-		DurableTxStatus::Failure(_) => return None,
-	};
-	let kind = view.operation(&consumer.operation).map(|operation| operation.kind);
-	Some(match kind {
-		Some(OpKind::Reclaim) => ExportStatus::Reclaimed { stable },
-		_ => ExportStatus::Claimed { stable },
-	})
+		DurableTxStatus::Failure(_) => None,
+	}
 }

@@ -9,10 +9,20 @@ use crate::store::DbError;
 /// The current installation as the store keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredInstallation {
+	id: InstallationId,
+	created_at: u64,
+}
+
+impl StoredInstallation {
 	/// Its id.
-	pub id: InstallationId,
+	pub fn id(&self) -> InstallationId {
+		self.id
+	}
+
 	/// When the id was stored, in Unix seconds.
-	pub created_at: u64,
+	pub fn created_at(&self) -> u64 {
+		self.created_at
+	}
 }
 
 /// The id of the current installation, or none before one was created.

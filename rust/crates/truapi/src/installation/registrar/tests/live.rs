@@ -86,11 +86,7 @@ fn live_call_builder(
 	let extrinsics = ExtrinsicService::over_chain(runtime.clone(), Arc::new(versions));
 	let caller = EvmContractCaller::new(runtime, extrinsics, asset_hub.genesis);
 	let keys: Arc<dyn DataStoreKeys> = keys.clone();
-	ContractRegistryCallBuilder {
-		caller,
-		asset_hub: asset_hub.clone(),
-		keys: Arc::downgrade(&keys),
-	}
+	ContractRegistryCallBuilder::new(caller, asset_hub.clone(), Arc::downgrade(&keys))
 }
 
 fn live_asset_hub(stack: &Descriptor) -> ChainAccess {

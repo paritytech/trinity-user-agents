@@ -49,7 +49,7 @@ fn call_builder_with_balance(
 	});
 	let extrinsics = ExtrinsicService::over_chain(asset_hub.runtime.clone(), Arc::new(V4OnlyHost));
 	let caller = EvmContractCaller::new(asset_hub.runtime.clone(), extrinsics, asset_hub.genesis);
-	ContractRegistryCallBuilder { caller, asset_hub, keys: Arc::downgrade(keys) }
+	ContractRegistryCallBuilder::new(caller, asset_hub, Arc::downgrade(keys))
 }
 
 fn succeeds() -> Result<ExecReturnValue, RawDispatchError> {

@@ -301,6 +301,23 @@ fn the_largest_entries_deliver_first_and_the_smallest_one_gives_the_change() {
 	assert_eq!(payment.map(|payment| payment.inputs.len()), Ok(20));
 }
 
+/// A read of one voucher can fail while a new member changes the revision of the ring. The
+/// build proves both vouchers against the ring that it reads then, so a second token would
+/// be spent for nothing.
+#[test]
+fn entries_of_one_ring_that_were_read_at_different_revisions_need_one_token() {
+	let db = wallet();
+	let read_at_revision = |revision| {
+		let entry = EntryOnChain { revision, ..entry_in_ring(0) };
+		hold_entry(&db, 3, EntryRead::Included(entry), NOW - 100)
+	};
+	let vouchers = [read_at_revision(1), read_at_revision(2)];
+
+	let payment = select_with_tokens(&db, request(Want::Amount(16)), 1).unwrap();
+
+	assert_eq!(payment.inputs, vouchers);
+}
+
 /// The chain pays an external account one amount and creates no coin for it, so
 /// the cap on created coins does not add an unload.
 #[test]
