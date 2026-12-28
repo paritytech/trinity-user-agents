@@ -154,8 +154,13 @@ fn without_a_database_the_facts_are_the_bundled_ones_or_a_failure() {
 #[test]
 fn an_imports_facts_stand_in_as_a_shipped_file_does() {
 	let db = open_memory_core_db();
-	let imported = BundledChainFacts::parse(&bundled_file()).expect("a facts file");
-	block_on(imported.store(&db)).expect("the facts are kept");
+	for stack in ["0xanother", "0xkey"] {
+		let mut file: serde_json::Value =
+			serde_json::from_slice(&bundled_file()).expect("a JSON file");
+		file["stack"] = stack.into();
+		let imported: BundledChainFacts = serde_json::from_value(file).expect("a facts file");
+		block_on(imported.store(&db)).expect("the facts are kept");
+	}
 	let running = fixtures::nightly("0xkey:restarted");
 	let pas = serde_json::json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
 	let token_kept =

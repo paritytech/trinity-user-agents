@@ -8,7 +8,6 @@ use std::{
 	sync::Arc,
 };
 
-use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
 use subxt::utils::H256;
 
@@ -130,12 +129,12 @@ impl BundledChainFacts {
 	/// `stack_id`, and of its payment asset, over the RPC nodes `services`
 	/// lists, on `spawner`'s runtime.
 	///
-	/// Starts at a random node of each chain, so the hosts on a stack spread
-	/// over them. A chain whose node fails is read from its next one, while the
-	/// others keep what they have. When all of its nodes failed, they are asked
-	/// again after the next of `pauses`, up to three times in all. Dropping the
-	/// future stops the read, but a connection that is being opened can outlast
-	/// it.
+	/// Asks the nodes of each chain in a random order, so the hosts on a stack
+	/// spread over them. A chain whose node fails is read from its next one,
+	/// while the others keep what they have. When all of its nodes failed, they
+	/// are asked again after the next of `pauses`, up to three times in all.
+	/// Dropping the future stops the read, but a connection that is being opened
+	/// can outlast it.
 	///
 	/// Fails if a chain or the payment asset cannot be read, or not within
 	/// `limit`. The failure is permanent only when every node gave a permanent
@@ -149,30 +148,33 @@ impl BundledChainFacts {
 	/// read ends.
 	pub async fn read_from_nodes(
 		stack_id: String,
-		services: StackServices,
+		mut services: StackServices,
 		limit: Duration,
 		pauses: Backoff,
 		spawner: Spawner,
 	) -> Result<Self, ChainFactsReadError> {
-		let (answer, read) = oneshot::channel();
+		use futures::FutureExt;
+		use rand::seq::SliceRandom;
+
+		for chain in &mut services.chains {
+			chain.rpc.shuffle(&mut rand::thread_rng());
+		}
 		let connections = spawner.clone();
+		let connect = move |chain: &HostChain, node: usize| {
+			let url: Url = chain.rpc[node].parse().expect("a descriptor's URLs parse; qed");
+			let provider = EmbeddedChainProvider::builder()
+				.chain(chain.genesis_hash, ChainSource::rpc_node(url))
+				.build();
+			let provider = Arc::new(HostChainProvider::new(Arc::new(provider)));
+			ChainRuntime::new(provider, connections.clone())
+		};
+		let read = async move {
+			Self::read(stack_id, &services, limit, pauses, &RealTimer, connect).await
+		};
 		// Dialing needs a Tokio runtime, and a native host polls from outside one.
-		let _task = spawner.create_task(async move {
-			let first_node: usize = rand::random();
-			let connect = |chain: &HostChain, node| {
-				let node = &chain.rpc[first_node.wrapping_add(node) % chain.rpc.len()];
-				let node: Url = node.parse().expect("a descriptor's URLs parse; qed");
-				let provider = EmbeddedChainProvider::builder()
-					.chain(chain.genesis_hash, ChainSource::rpc_node(node))
-					.build();
-				let provider = Arc::new(HostChainProvider::new(Arc::new(provider)));
-				ChainRuntime::new(provider, connections.clone())
-			};
-			// The caller may have stopped waiting.
-			let read = Self::read(stack_id, &services, limit, pauses, &RealTimer, connect);
-			let _ = answer.send(read.await);
-		});
-		read.await.expect("the runtime outlives the read; qed")
+		let (task, facts) = read.remote_handle();
+		spawner.spawn(task);
+		facts.await
 	}
 
 	/// [`Self::read_from_nodes`], pausing on `timer`, with `connect` giving the

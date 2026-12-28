@@ -6,7 +6,6 @@
     import Keystore_iOS
     import Operation_iOS
     import AlarmKit
-    import Products
     import TrUAPIHost
 
     /// The scene restart that follows keeps the process, so in-memory state derived from the wiped data
@@ -57,7 +56,7 @@
             clearAllNotifications()
             deleteCloudBackup()
             deleteCoreDataDatabases()
-            await eraseStackData()
+            await StackDataEraser(logger: logger).erase()
             await clearSDKCaches()
             // Last: applying a config syncs the chain registry, which must not write into stores being deleted.
             await initializer.refetchConfig()
@@ -118,13 +117,6 @@
 
             // The process keeps running this stack, and the notification extension has to stay on it too.
             StackStorage.current.publishAsRunning()
-        }
-
-        func eraseStackData() async {
-            let eraser = StackDataEraser(logger: logger)
-            eraser.eraseContentHashes()
-            eraser.eraseFiles()
-            await eraser.eraseWebsiteData()
         }
 
         /// Both stores share one directory and drop() deletes the whole directory, so every store is closed

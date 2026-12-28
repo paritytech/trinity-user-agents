@@ -63,10 +63,6 @@ struct StackStorageTests {
         #expect(
             try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: .imported) == "\(support.path)/truapi"
         )
-        #expect(
-            AttachmentStore.attachmentsInDocument(directory: "ChatUploads", stack: .imported)
-                .fileURL(for: "photo").path == "\(support.path)/ChatUploads/photo"
-        )
     }
 
     @Test("history timestamps of the bundled stack keep the bundle identifiers, and another stack has its own")
@@ -215,13 +211,10 @@ struct StackStorageTests {
         #expect(StackStorage.otherImported.websiteDataStoreId != StackStorage.imported.websiteDataStoreId)
     }
 
-    @Test("a game reminder of one stack does not cancel another's")
+    @Test("the bundled stack's game reminders keep their identifier, so an updated app can cancel the ones it had set")
     func gameReminders() {
-        let identifiers = [StackStorage.bundled, .imported].map {
-            GameReminderStorageKeys.product(product, stack: $0).notificationIdentifier
-        }
+        let keys = GameReminderStorageKeys.product(product)
 
-        #expect(identifiers[0] == "product_game_start.product.dot")
-        #expect(identifiers[1] != identifiers[0])
+        #expect(keys.notificationIdentifier == "product_game_start.product.dot")
     }
 }

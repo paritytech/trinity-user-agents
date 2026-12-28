@@ -277,23 +277,15 @@ impl BuildConfig {
 		self.import_on(bundled, pointer, records, fetcher, &RealTimer).await
 	}
 
-	/// [`Self::import`] into a native host's core database, with what the chains
-	/// an app cannot run without say of themselves.
+	/// [`Self::import`] that also reads the chains an app needs into `db`.
 	///
-	/// Those are Asset Hub, People, Bulletin, and the chains that issue and hold
-	/// the payment asset. The import does not contact the others, so one that is
-	/// down does not stop it.
+	/// `StackServices::chain_facts` then has their facts before the core first
+	/// runs the stack. Also fails if one of these chains or the payment asset
+	/// cannot be read over the descriptor's RPC nodes within 60 seconds, and
+	/// then stores nothing.
 	///
-	/// No build ships those facts for an imported stack, and a host's own
-	/// features need them before the core first runs it. The import reads them
-	/// on `spawner`'s runtime, over the RPC nodes the descriptor lists, and `db`
-	/// keeps them for `StackServices::chain_facts`. It reads them when it fetched
-	/// the descriptor, and when `db` lacks those of one of these chains or of
-	/// the payment asset.
-	///
-	/// Also fails if one of them or the payment asset cannot be read, which
-	/// takes up to 60 seconds to find out. The descriptor is stored last, so an
-	/// import that is interrupted does not leave a new stack without its facts.
+	/// "Reading the chains during a native import" in `RUNTIME.md` says which
+	/// chains these are and when an import reads them again.
 	///
 	/// # Panics
 	///
@@ -325,7 +317,7 @@ impl BuildConfig {
 				spawner,
 			);
 			let facts = read.await?;
-			let write = facts.store(db).map_err(|error| GenericError { reason: error.to_string() });
+			let write = facts.store(db).map_err(|error| error.to_string().into());
 			store_in_time(write, timer).await?;
 		}
 		found.store(db, timer).await
