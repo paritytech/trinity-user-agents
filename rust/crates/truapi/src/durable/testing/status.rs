@@ -7,12 +7,7 @@ use crate::{durable::DurableTxId, store::Db};
 
 /// Writes the status of the transaction `id`, by its name in the database, and why it
 /// failed if it did. A success is recorded at block 1.
-pub fn set_status(
-	db: &Db,
-	id: DurableTxId,
-	status: &'static str,
-	failure: Option<&'static str>,
-) {
+pub fn set_status(db: &Db, id: DurableTxId, status: &'static str, failure: Option<&'static str>) {
 	let is_success = status.ends_with("SUCCESS");
 	let update = r#"
 		UPDATE durable_tx
