@@ -113,11 +113,10 @@ pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbE
 		FROM coinage_asset
 		WHERE exponent IS NOT NULL
 	"#;
-	let stored = rows(conn, query, |row| {
+	rows(conn, query, |row| {
 		let asset: Asset = decode(row, 0)?;
 		Ok((asset, AssetRecord { asset, exponent: row.get(1)? }))
-	})?;
-	Ok(stored.into_iter().collect())
+	})
 }
 
 /// Records the assets a scan found, under their own installations and with the

@@ -181,15 +181,7 @@ fn load(conn: &Connection) -> Result<Snapshot, DbError> {
 		policy: read_policy(conn)?,
 		known_installations: known_installations(conn)?,
 		current_installation: stored_installation_id(conn)?,
-		operations: operations_by_key(conn)?,
+		operations: operation::all(conn)?,
 		registrations: registration::load(conn)?,
 	})
-}
-
-fn operations_by_key(conn: &Connection) -> Result<BTreeMap<OpKey, OperationRecord>, DbError> {
-	let operations = operation::all(conn)?;
-	Ok(operations
-		.into_iter()
-		.map(|operation| (operation.key.clone(), operation))
-		.collect())
 }
