@@ -3,9 +3,10 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::*;
 use crate::{
-	PairedSsoPeer, PairingProposal,
+	PairingProposal,
 	host_logic::{root_entropy::RootEntropy, statement_store::statement_public_key_from_secret},
-	test_support,
+	stack::MAX_DISPLAY_NAME_CHARS,
+	test_support::{self, pairing_deeplink_on},
 };
 
 const SS_PUBLIC: [u8; 32] = [
@@ -101,21 +102,12 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 	);
 }
 
-fn deeplink_on(stack: Stack) -> String {
-	let config = test_support::pairing_config_on(stack);
-	build_pairing_deeplink("polkadotapp", SS_PUBLIC, x25519_keypair(1).1, &config)
-}
-
-/// The proposal [`deeplink_on`] carries, with an entry for each of `stacks`
-/// following the host's own metadata.
+/// The proposal [`pairing_deeplink_on`] carries, with an entry for each of
+/// `stacks` following the host's own metadata.
 fn proposal_naming(stacks: &[String]) -> VersionedHandshakeProposal {
 	let config = test_support::pairing_config_on(test_support::dot_test_stack());
-	let peer = PairedSsoPeer {
-		statement_account_id: SS_PUBLIC,
-		encryption_public_key: x25519_keypair(1).1,
-	};
 	let metadata = [handshake_metadata(&config), test_support::stack_entries(stacks)].concat();
-	test_support::pairing_proposal(peer, metadata)
+	test_support::pairing_proposal(test_support::paired_peer(), metadata)
 }
 
 /// The deeplink keeps the shape every deployed reader parses, hex after
@@ -124,7 +116,7 @@ fn proposal_naming(stacks: &[String]) -> VersionedHandshakeProposal {
 #[test]
 fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
 	let pointer = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
-	let deeplink = deeplink_on(test_support::test_stack_read_through(&pointer));
+	let deeplink = pairing_deeplink_on(test_support::signed_test_stack());
 	let proposal = proposal_naming(&[pointer.stack_id()]);
 
 	assert_eq!(
@@ -137,9 +129,8 @@ fn deeplink_names_the_pairing_host_stack_in_its_handshake() {
 /// A host's prompt shows the same metadata with or without a stack entry.
 #[test]
 fn the_stack_entry_leaves_the_prompt_metadata_unchanged() {
-	let pointer = test_support::test_stack_pointer(Some(&test_support::TEST_STACK_SECRET));
-	let named = deeplink_on(test_support::test_stack_read_through(&pointer));
-	let unnamed = deeplink_on(test_support::dot_test_stack());
+	let named = pairing_deeplink_on(test_support::signed_test_stack());
+	let unnamed = pairing_deeplink_on(test_support::dot_test_stack());
 
 	assert_eq!(
 		PairingProposal::from_deeplink(&named).unwrap(),
@@ -150,7 +141,7 @@ fn the_stack_entry_leaves_the_prompt_metadata_unchanged() {
 #[test]
 fn deeplink_of_a_stack_without_a_link_names_no_stack() {
 	let VersionedHandshakeProposal::V2(proposal) =
-		decode_pairing_deeplink(&deeplink_on(test_support::dot_test_stack())).unwrap();
+		decode_pairing_deeplink(&pairing_deeplink_on(test_support::dot_test_stack())).unwrap();
 	let is_custom = |entry: &v2::MetadataEntry| matches!(entry.0, v2::MetadataKey::Custom(_));
 
 	assert!(!proposal.metadata.iter().any(is_custom), "{:?}", proposal.metadata);
@@ -226,7 +217,7 @@ fn the_refusal_names_this_hosts_stack_by_what_is_safe_to_show() {
 
 	assert_eq!(
 		refused_name(format!("My\nStack\u{202e}\u{1b}[31m{}", "n".repeat(200))),
-		format!("MyStack[31m{}", "n".repeat(128 - "MyStack[31m".len()))
+		format!("MyStack[31m{}", "n".repeat(MAX_DISPLAY_NAME_CHARS - "MyStack[31m".len()))
 	);
 	assert_eq!(refused_name("\n\u{202e}\u{1b}".to_owned()), "");
 }
