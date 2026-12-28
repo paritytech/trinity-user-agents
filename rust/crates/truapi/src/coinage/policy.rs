@@ -1,11 +1,13 @@
-//! A4 · Privacy policy: how much availability the user gives up for privacy,
+//! The privacy policy: how much availability the user gives up for privacy,
 //! carried as data.
 //!
 //! Components read only the values, never a preset's name, and each applies
-//! its own logic to them (invariant 1). The age cutoff bounds the policy
-//! through [`PrivacyPolicy::recycle_age`]; the token reserve bounds it in D1.
+//! its own logic to them. The age cutoff bounds the policy through
+//! [`PrivacyPolicy::recycle_age`]. The reserve of unload tokens is no part of it.
 
 use core::time::Duration;
+
+use parity_scale_codec::{Decode, Encode, Error, Input};
 
 use super::ChainParams;
 
@@ -84,12 +86,22 @@ impl Default for PrivacyThresholds {
 /// The user's privacy choice, as the components read it.
 ///
 /// Every policy can be applied, because [`PrivacyPolicy::new`] refuses the values
-/// that no component could use.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// that no component could use. Decoding a stored policy goes through it too.
+#[derive(Clone, Debug, PartialEq, Eq, Encode)]
 pub struct PrivacyPolicy(PolicyValues);
 
+impl Decode for PrivacyPolicy {
+	fn decode<Source: Input>(input: &mut Source) -> Result<Self, Error> {
+		let values = PolicyValues::decode(input)?;
+		Self::new(values).map_err(|error| Error::from("invalid policy").chain(error.to_string()))
+	}
+}
+
 /// The values of a [`PrivacyPolicy`], not checked yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The core database stores their SCALE encoding, so the order of the fields and
+/// of the variants inside them must not change.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct PolicyValues {
 	/// When an entry counts as ready: when any of these rules holds.
 	pub ready_when: Vec<ReadyRule>,
@@ -108,7 +120,7 @@ pub struct PolicyValues {
 }
 
 /// One readiness rule for an entry whose key its ring's root includes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum ReadyRule {
 	/// Ready once the root includes this percentage of the ring size, rounded
 	/// up.
@@ -171,7 +183,7 @@ impl ReadyRule {
 }
 
 /// The coin age from which the recycling sweep takes a coin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum RecycleAge {
 	/// This age.
 	Age(u32),
@@ -181,7 +193,7 @@ pub enum RecycleAge {
 
 /// Whether a spend may take held-back value when the value that is not held
 /// back does not cover it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum HeldBackSpend {
 	/// It does not.
 	Never,
@@ -192,9 +204,7 @@ pub enum HeldBackSpend {
 }
 
 /// Who asked for a spend.
-#[derive(
-	Clone, Copy, Debug, PartialEq, Eq, parity_scale_codec::Encode, parity_scale_codec::Decode,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Initiator {
 	/// The user.
 	User,

@@ -42,3 +42,11 @@ fn each_collection_displays_as_its_variant_name() {
 	assert_eq!(PersonhoodCollection::People.to_string(), "People");
 	assert_eq!(PersonhoodCollection::LitePeople.to_string(), "LitePeople");
 }
+
+/// The core database names a used unload token by this encoding. With other
+/// indices, stored used tokens would look free.
+#[test]
+fn each_collection_is_stored_under_a_fixed_index() {
+	assert_eq!(PersonhoodCollection::People.encode(), [0]);
+	assert_eq!(PersonhoodCollection::LitePeople.encode(), [1]);
+}

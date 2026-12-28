@@ -1,17 +1,36 @@
 //! Fixtures shared by the coinage layer's tests.
 
+use std::{collections::HashMap, sync::Arc};
+
 use frame_metadata::{
 	RuntimeMetadata, RuntimeMetadataPrefixed,
 	v16::{PalletMetadata, RuntimeMetadataV16},
 };
+use futures::executor::block_on;
 use parity_scale_codec::{Decode, Encode};
 use scale_info::form::PortableForm;
 use subxt::{Metadata, constants::Address, utils::H256};
 
 use super::{
-	ChainConfig, ChainParams,
+	ChainConfig, ChainParams, CoinSecret, PeerCoin, PrivacyPolicy,
 	chain::PALLET,
+	ledger::set_policy,
+	operation::OpKey,
 	params::{InstanceRecord, validate},
+	registration::{
+		Admission, RecordAssets, RegisterError, coinage_domain, register, registry_domain,
+	},
+};
+use crate::{
+	durable::{
+		DeferredDurableTx, DeferredSubmission, DurableRegistry, DurableRequest, DurableTxEngine,
+		DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation, RegistrationError,
+		SubmissionPolicy, Unobservable, VerdictFailureKind, WaitCondition,
+	},
+	installation::{InstallationId, load_or_create_installation_id},
+	platform::StackRun,
+	store::{Db, open_memory_core_db},
+	test_support::test_run,
 };
 
 /// Metadata of the Paseo Next People chain, which runs the coinage pallet.
@@ -89,4 +108,120 @@ pub fn chain_params() -> ChainParams {
 		chain_config(),
 	)
 	.expect("the People fixture serves the layer")
+}
+
+/// The installation that [`store_with_policy`] allocates under.
+pub const INSTALLATION: InstallationId = InstallationId([9; 32]);
+
+/// The run of the stack that tests observe their chain in.
+pub fn stack_run() -> StackRun {
+	test_run([0xcc; 32])
+}
+
+/// A coin that a peer handed over, whose key comes from `seed`.
+pub fn peer_coin(seed: u8) -> PeerCoin {
+	let seed = schnorrkel::MiniSecretKey::from_bytes(&[seed; 32]).expect("32 bytes are a seed");
+	let key = seed.expand(schnorrkel::ExpansionMode::Ed25519);
+	PeerCoin::try_from(CoinSecret::from(key.to_bytes())).expect("an expanded key is canonical")
+}
+
+/// A new store that names [`INSTALLATION`] and in which the user has chosen
+/// `policy`.
+pub fn store_with_policy(policy: PrivacyPolicy) -> Db {
+	let db = open_memory_core_db();
+	let written = db.write(move |tx| {
+		load_or_create_installation_id(tx, INSTALLATION)?;
+		set_policy(tx, &policy)
+	});
+	block_on(written).expect("the store is writable");
+	db
+}
+
+/// A durability engine over `db` that serves both coinage domains and never
+/// builds or decides anything, so records keep the status a test writes.
+pub fn unbuilt_engine(db: Db) -> Arc<DurableTxEngine> {
+	let registry = DurableRegistry::new()
+		.with_domain(coinage_domain(), H256::zero(), Arc::new(Unobservable), Arc::new(NeverBuilds))
+		.with_domain(
+			registry_domain(),
+			H256::zero(),
+			Arc::new(Unobservable),
+			Arc::new(NeverBuilds),
+		);
+	crate::durable::engine_on(db, registry)
+}
+
+/// A policy that leaves every record waiting to be built.
+struct NeverBuilds;
+
+#[async_trait::async_trait]
+impl SubmissionPolicy for NeverBuilds {
+	fn can_retry(&self, _: &DurableTxEntry, _: &PolicyParams, _: VerdictFailureKind) -> bool {
+		false
+	}
+
+	async fn prepare(
+		&self,
+		batch: &[DeferredDurableTx],
+	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
+		let ask_again =
+			|waiting: &DeferredDurableTx| (waiting.id, Preparation::Wait(WaitCondition::AskAgain));
+		Ok(batch.iter().map(ask_again).collect())
+	}
+}
+
+/// Registers one record per entry of `rows` under `operation`, writing the rows
+/// in the registration callback, and returns their identities.
+pub fn register_rows(
+	engine: &Arc<DurableTxEngine>,
+	operation: &OpKey,
+	admission: Admission,
+	rows: Vec<RecordAssets>,
+) -> Result<Vec<DurableTxId>, RegisterError> {
+	let count = rows.len();
+	let request =
+		DurableRequest::deferred_in(coinage_domain(), Some(operation.group()), move |_| {
+			Ok(core::iter::repeat_with(|| {
+				DeferredSubmission::independent(PolicyParams(Vec::new()))
+			})
+			.take(count)
+			.collect())
+		});
+	let operation = operation.clone();
+	let registered = block_on(engine.execute_with(request, move |tx, ids| {
+		let records: Vec<_> = ids.iter().copied().zip(rows).collect();
+		register(tx, &coinage_domain(), &operation, admission, &records)
+	}));
+	match registered {
+		Ok((ids, ())) => Ok(ids),
+		Err(RegistrationError::Hook(error)) => Err(error),
+		Err(other) => panic!("the registration did not run: {other}"),
+	}
+}
+
+/// Writes the durability layer's status of `record`; a success is recorded
+/// at block 1.
+pub fn set_status(
+	db: &Db,
+	record: DurableTxId,
+	status: &'static str,
+	failure: Option<&'static str>,
+) {
+	let success = status.ends_with("SUCCESS");
+	block_on(db.write(move |tx| {
+		tx.execute(
+			"UPDATE durable_tx SET status = ?1, failure_kind = ?2, success_number = ?3, success_hash = ?4,
+			 tx_hash = ?5 WHERE id = ?6",
+			rusqlite::params![
+				status,
+				failure,
+				success.then_some(1),
+				success.then_some([1u8; 32].to_vec()),
+				[record.0 as u8; 32].to_vec(),
+				record.0,
+			],
+		)?;
+		Ok(())
+	}))
+	.expect("the status is written");
 }

@@ -1,4 +1,4 @@
-//! A2 · Namespace: the derivation paths of coin and entry keys, and the keys
+//! The derivation paths of coin and entry keys, and the keys
 //! computed from them.
 //!
 //! ```text
@@ -12,7 +12,7 @@
 
 use parity_scale_codec::{Decode, Encode, Error as CodecError, Input};
 use schnorrkel::{
-	ExpansionMode, Keypair,
+	ExpansionMode, Keypair, SecretKey,
 	derive::{ChainCode, Derivation},
 };
 
@@ -90,6 +90,41 @@ uniffi::custom_type!(CoinSecret, Vec<u8>, {
 	lower: |secret| secret.as_bytes().to_vec(),
 	try_lift: |bytes| Ok(CoinSecret::from(<[u8; 64]>::try_from(bytes.as_slice())?)),
 });
+
+/// The bytes are not a canonical sr25519 secret key.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[display("the coin secret is not a canonical sr25519 key")]
+pub struct InvalidCoinSecret;
+
+/// A coin that a peer handed over, with its secret and the account that the
+/// secret controls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerCoin {
+	account: [u8; 32],
+	secret: CoinSecret,
+}
+
+impl PeerCoin {
+	/// The account that holds the coin.
+	pub fn account(&self) -> [u8; 32] {
+		self.account
+	}
+
+	/// The secret that controls the account.
+	pub fn secret(&self) -> &CoinSecret {
+		&self.secret
+	}
+}
+
+impl TryFrom<CoinSecret> for PeerCoin {
+	type Error = InvalidCoinSecret;
+
+	fn try_from(secret: CoinSecret) -> Result<Self, InvalidCoinSecret> {
+		let key = SecretKey::from_bytes(secret.as_bytes()).map_err(|_| InvalidCoinSecret)?;
+		Ok(Self { account: key.to_public().to_bytes(), secret })
+	}
+}
 
 /// The seed of an entry's Bandersnatch secret. Wiped from memory when dropped.
 #[derive(Clone, PartialEq, Eq, derive_more::Debug)]

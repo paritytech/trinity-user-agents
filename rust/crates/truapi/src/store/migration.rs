@@ -23,6 +23,9 @@ mod v19_to_v20_nft_paid_moves;
 mod v20_to_v21_product_durable_tx;
 mod v21_to_v22_nft_handoff_revisions;
 mod v22_to_v23_durable_give_up_reason;
+mod v23_to_v24_coinage_ledger;
+mod v24_to_v25_coinage_operations;
+mod v25_to_v26_coinage_registration;
 
 use rusqlite_migration::Migrations;
 
@@ -53,5 +56,8 @@ pub fn core_migrations() -> Migrations<'static> {
 		v20_to_v21_product_durable_tx::create_product_durable_tx(),
 		v21_to_v22_nft_handoff_revisions::track_nft_revisions(),
 		v22_to_v23_durable_give_up_reason::add_durable_give_up_reason(),
+		v23_to_v24_coinage_ledger::create_coinage_ledger(),
+		v24_to_v25_coinage_operations::create_coinage_operations(),
+		v25_to_v26_coinage_registration::create_coinage_registration(),
 	])
 }
