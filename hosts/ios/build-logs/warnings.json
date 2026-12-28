@@ -1,5 +1,5 @@
 {
-  "count": 31,
+  "count": 36,
   "warnings": [
     {
       "path": "",
@@ -10,6 +10,31 @@
       "path": "",
       "line": null,
       "message": "sentry-cli not installed, download from https://github.com/getsentry/sentry-cli/releases"
+    },
+    {
+      "path": "Packages/CarParser/Sources/CarParser/Generated/merkledag.pb.swift",
+      "line": 23,
+      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
+    },
+    {
+      "path": "Packages/CarParser/Sources/CarParser/Generated/merkledag.pb.swift",
+      "line": 79,
+      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
+    },
+    {
+      "path": "Packages/CarParser/Sources/CarParser/Generated/unixfs.pb.swift",
+      "line": 65,
+      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
+    },
+    {
+      "path": "Packages/CarParser/Sources/CarParser/Generated/unixfs.pb.swift",
+      "line": 134,
+      "message": "'init(dictionaryLiteral:)' is deprecated: Please regenerate your .pb.swift files with the current version of the SwiftProtobuf protoc plugin."
+    },
+    {
+      "path": "Packages/ChainRegistry/Sources/ChainRegistry/Services/ChainRegistry+Combine.swift",
+      "line": 12,
+      "message": "'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope"
     },
     {
       "path": "Packages/PolkadotUI/Sources/Modules/Chat/FAQViewConfiguration.swift",

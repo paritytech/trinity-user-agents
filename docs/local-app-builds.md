@@ -43,7 +43,7 @@ Sign the emulator into a Google account before onboarding; claiming a username o
 
 ## iOS simulator, locally
 
-Prerequisites: Xcode 27.3, the version CI pins (`hosts/ios/.github/actions/install/action.yml`), and the Rust toolchain with `aarch64-apple-ios-sim`.
+Prerequisites: Xcode 27.2, the version CI pins (`hosts/ios/.github/actions/install/action.yml`), and the Rust toolchain with `aarch64-apple-ios-sim`.
 
 | File | Contents | Required |
 |---|---|---|
