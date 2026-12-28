@@ -244,8 +244,8 @@ impl StackServices {
 	/// from before a chain restarted from genesis or its stack started a new
 	/// generation count as not stored. A chain that none of these covers has no
 	/// entry.
-	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
-	/// result changes.
+	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when a
+	/// running core changes the result.
 	///
 	/// Blocks while it opens and reads the database. If it cannot, or there is
 	/// no `database_directory`, every fact comes from `bundled`. The call then

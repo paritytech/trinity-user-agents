@@ -385,22 +385,22 @@ The stack's RPC nodes see the device's address before the person confirms the
 prompt. A descriptor can name `ws` nodes on private addresses, and a node can
 redirect the device to any address.
 
-The core asks a chain's nodes in a random order until one answers. If all of
-them fail, it asks again after a second, up to three times in all. If a chain
-still cannot be read, the import stores nothing and fails with:
+The core tries a chain's nodes in a random order until it can read one. If it
+can read none, it tries them again after a second, up to three times in all. If
+a chain still cannot be read, the import stores nothing and fails with:
 
-- `Unreachable`, if none of its nodes can be read or 60 seconds pass. Trying
-  again later may work.
-- `Refused`, if every node of the chain that issues the payment asset answers
-  and none has one the core can use.
+- `Unreachable`, if no node could be read or 60 seconds passed. Trying again
+  later may work.
+- `Refused`, if every node of the chain that issues the payment asset answered
+  and none has one the core can use. The core does not try those nodes again.
 
 The descriptor is stored last, so an interrupted first import never leaves a
 stack without its facts.
 
-Importing a stack again reads its chains if the import fetched the descriptor or
-one of these facts is missing. A descriptor refresh does not read them. If it
-brings another payment asset, the app has no facts for that asset until a
-running core has read them.
+Importing a stack again reads its chains if the import fetched the descriptor,
+or if the database has no facts for one of these chains or for the payment
+asset. A descriptor refresh does not read them. If it brings another payment
+asset, the app has no facts for that asset until a running core has read them.
 
 A token or payment asset that a running core has read is used in place of the
 stored one. The address prefixes stay as the import read them.

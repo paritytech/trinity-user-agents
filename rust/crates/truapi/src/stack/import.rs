@@ -307,7 +307,7 @@ impl BuildConfig {
 			let read =
 				BundledChainFacts::read_from_nodes(stack_id, services, CHAIN_READ_TIMEOUT, spawner);
 			let facts = read.await?;
-			let write = facts.store(db).map_err(|error| GenericError { reason: error.to_string() });
+			let write = facts.store(db).map_err(|error| error.to_string().into());
 			store_in_time(write, timer).await?;
 		}
 		found.store(db, timer).await

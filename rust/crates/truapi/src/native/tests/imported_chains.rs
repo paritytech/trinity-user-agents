@@ -222,8 +222,10 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 fn an_import_moves_on_from_nodes_that_are_down() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let node = |role: &str| NODE_URLS[role].clone();
-	let bulletin = vec![refusing_url(), node("Bulletin")];
-	let people = vec![node("People"), refusing_url()];
+	let with_down =
+		|working: String| std::iter::repeat_with(refusing_url).take(7).chain([working]).collect();
+	let bulletin = with_down(node("Bulletin"));
+	let people = with_down(node("People"));
 	let descriptor =
 		with_nodes(with_nodes(paying_descriptor(), "Bulletin", bulletin), "People", people);
 
