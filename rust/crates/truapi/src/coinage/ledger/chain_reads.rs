@@ -3,7 +3,11 @@
 use std::collections::HashMap;
 
 use super::Asset;
-use crate::{chain::HashAndNumber, coinage::Exponent, platform::StackRun};
+use crate::{
+	chain::HashAndNumber,
+	coinage::{Exponent, policy::RingOccupancy},
+	platform::StackRun,
+};
 
 /// What the chain showed, all at one block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +132,11 @@ impl EntryOnChain {
 	/// can be unloaded together, because their proofs verify against one root.
 	pub fn ring_revision(&self) -> RingRevision {
 		RingRevision { ring: self.ring, revision: self.revision }
+	}
+
+	/// How full its ring is, when a full ring has `size` members.
+	pub fn occupancy(&self, size: u32) -> RingOccupancy {
+		RingOccupancy { size, included: self.included, unloaded: self.unloaded }
 	}
 
 	/// Whether the ring's root includes the entry's key: the included count

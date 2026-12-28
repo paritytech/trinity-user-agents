@@ -27,14 +27,14 @@ pub fn usage(asset: &Asset, view: &Snapshot) -> Usage {
 	if registrations.creator(asset).is_some_and(RecordFacts::has_failed) {
 		return Usage::Void;
 	}
-	let consumers: Vec<&RecordFacts> =
-		registrations.consumers(asset).filter(|facts| !facts.has_failed()).collect();
-	if consumers.iter().any(|facts| facts.has_finally_succeeded()) {
-		return Usage::Consumed;
+	// Registration refuses an input that is in use, so at most one consumer has not
+	// failed.
+	let consumer = registrations.consumers(asset).find(|facts| !facts.has_failed());
+	match consumer {
+		Some(facts) if facts.has_finally_succeeded() => Usage::Consumed,
+		Some(facts) => Usage::InUse(facts.operation.clone()),
+		None => Usage::Unused,
 	}
-	consumers
-		.first()
-		.map_or(Usage::Unused, |facts| Usage::InUse(facts.operation.clone()))
 }
 
 /// Whether the chain holds an asset.

@@ -3,96 +3,68 @@
 
 use core::cmp::Reverse;
 
-use super::{CoinClass, Selectability, coin_class, entry_state};
-use crate::coinage::{
-	Asset, ChainParams, PurseId, Snapshot,
-	ledger::AssetRecord,
-	tokens::{self, UnloadQuota},
-};
+use super::{AssetClass, AssetState, ClassifiedAsset, CoinClass, Selectability, WalletFacts};
+use crate::coinage::{Asset, Snapshot, ledger::AssetRecord};
 
-/// The coins of `purse` the recycling sweep takes now, in the order it takes
-/// them.
+/// The coins that the recycling sweep takes now, in the order it takes them.
+/// `assets` are all assets of one purse.
 ///
-/// None while the token supply runs low. Otherwise the available coins old
-/// enough to recycle, oldest first, admitted while the purse's unavailable value
-/// is below the policy's share of its total.
-pub fn coins_due_for_recycling(
-	view: &Snapshot,
-	purse: PurseId,
-	quota: Option<&UnloadQuota>,
-	now: u64,
-	params: &ChainParams,
-) -> Vec<Asset> {
-	if tokens::is_running_low(quota, view, params) {
+/// None while the unload quota runs low. A quota that is not known is no evidence of
+/// an exhausted one. Otherwise the available coins old enough to recycle, oldest
+/// first, admitted while the purse's unavailable value is below the policy's share of
+/// its total.
+pub fn find_due_coins(assets: &[ClassifiedAsset], facts: WalletFacts<'_>) -> Vec<Asset> {
+	let WalletFacts { view, quota, params, .. } = facts;
+	if quota.is_some_and(|quota| quota.is_running_low(view, params)) {
 		return Vec::new();
 	}
 	let policy = view.policy();
-	let value = purse_value(view, purse, now, params);
-	let coins = find_coins_from_age(view, purse, policy.recycle_age(params));
-	admit_coins(&coins, value, policy.values().max_unavailable_share)
+	let coins = find_coins_old_enough(assets, policy.recycle_age(params), view);
+	admit_coins(&coins, purse_value(assets), policy.values().max_unavailable_share)
 }
 
 /// What a purse holds, in cents.
 struct PurseValue {
 	/// Every coin and entry that counts in the balance.
 	total: u128,
-	/// The part of it that cannot be spent now. It leaves out coins at the age
-	/// cutoff or inside a chain lock.
+	/// The part of it that is not there yet or that the policy keeps back. It leaves out
+	/// coins at the age cutoff or inside a chain lock.
 	unavailable: u128,
 }
 
-/// How an asset counts for the recycling budget.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BudgetRole {
-	Available,
-	Unavailable,
-	/// It is in no bucket of the balance.
-	Uncounted,
-}
-
-fn purse_value(view: &Snapshot, purse: PurseId, now: u64, params: &ChainParams) -> PurseValue {
+fn purse_value(assets: &[ClassifiedAsset]) -> PurseValue {
 	let mut purse_value = PurseValue { total: 0, unavailable: 0 };
-	for record in view.assets(purse) {
+	let counted = assets.iter().filter(|asset| asset.state.selectability != Selectability::Never);
+	for ClassifiedAsset { record, state } in counted {
 		let value = u128::from(record.exponent.value());
-		let role = budget_role(&record.asset, view, now, params);
-		if role != BudgetRole::Uncounted {
-			purse_value.total += value;
-		}
-		if role == BudgetRole::Unavailable {
+		purse_value.total += value;
+		if is_unavailable(state) {
 			purse_value.unavailable += value;
 		}
 	}
 	purse_value
 }
 
-fn budget_role(asset: &Asset, view: &Snapshot, now: u64, params: &ChainParams) -> BudgetRole {
-	match asset {
-		Asset::Coin { .. } => match coin_class(asset, view) {
-			CoinClass::Available => BudgetRole::Available,
-			CoinClass::Minting => BudgetRole::Unavailable,
-			CoinClass::Exported |
-			CoinClass::Void |
-			CoinClass::Spent |
-			CoinClass::InUse(_) |
-			CoinClass::Gone => BudgetRole::Uncounted,
-		},
-		Asset::Entry { .. } => match entry_state(asset, view, now, params).selectability {
-			Selectability::Now => BudgetRole::Available,
-			Selectability::HeldBack(_) | Selectability::Arriving(_) => BudgetRole::Unavailable,
-			Selectability::Never => BudgetRole::Uncounted,
-		},
-		Asset::PeerCoin(_) => BudgetRole::Uncounted,
+/// Whether an asset that counts in the balance uses up the recycling budget.
+fn is_unavailable(state: &AssetState) -> bool {
+	match &state.class {
+		AssetClass::Coin(class) => *class == CoinClass::Minting,
+		AssetClass::Entry(_) => state.selectability != Selectability::Now,
 	}
 }
 
-/// The available coins of `purse` that are at least `recycle_at` old, the
-/// oldest first.
-fn find_coins_from_age(view: &Snapshot, purse: PurseId, recycle_at: u32) -> Vec<AssetRecord> {
-	let mut coins: Vec<(u32, AssetRecord)> = view
-		.assets(purse)
-		.filter_map(|record| Some((view.coin_on_chain(&record.asset)?.age, *record)))
+/// The available coins of `assets` that are at least `recycle_at` old, the oldest
+/// first. Of two coins with the same age, the lower asset comes first.
+fn find_coins_old_enough(
+	assets: &[ClassifiedAsset],
+	recycle_at: u32,
+	view: &Snapshot,
+) -> Vec<AssetRecord> {
+	let mut coins: Vec<(u32, AssetRecord)> = assets
+		.iter()
+		.filter(|asset| asset.state.class == AssetClass::Coin(CoinClass::Available))
+		.filter_map(|asset| Some((view.coin_on_chain(&asset.record.asset)?.age, asset.record)))
 		.filter(|(age, _)| *age >= recycle_at)
-		.filter(|(_, record)| coin_class(&record.asset, view) == CoinClass::Available)
 		.collect();
 	coins.sort_by_key(|(age, record)| (Reverse(*age), record.asset));
 	coins.into_iter().map(|(_, record)| record).collect()

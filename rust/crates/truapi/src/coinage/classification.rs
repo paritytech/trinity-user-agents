@@ -1,10 +1,9 @@
-//! What state each coin and entry of a purse is in, computed from one snapshot, the
-//! current time, the unload quota and the chain parameters.
+//! What state each coin and entry of a purse is in.
 //!
-//! No asset has a stored status. Its state is computed from facts that each
-//! have one owner: the records that create and consume it, its disclosure mark
-//! and observation, and the policy. [`classify_purse`] computes it at every read,
-//! because an entry can become selectable by the clock alone.
+//! No asset has a stored status. [`classify_purse`] computes it each time from the
+//! [`WalletFacts`]: the records that create and consume the asset, its disclosure
+//! mark and observation, the policy and the time. An entry can become selectable by
+//! the clock alone.
 
 mod coins;
 mod entries;
@@ -12,95 +11,83 @@ mod recycling;
 mod usage;
 
 pub use coins::export_status;
-pub use recycling::coins_due_for_recycling;
 
 use std::collections::HashSet;
 
-use self::{
-	coins::{coin_class, coin_selectability},
-	entries::{EntryState, entry_state},
-};
+use self::{coins::coin_state, entries::entry_state, recycling::find_due_coins};
 use super::{
 	Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, operation::OpKey,
 	tokens::UnloadQuota,
 };
 
-/// A coin's class: the first line that applies.
+/// What the state of a wallet's assets is computed from.
+#[derive(Clone, Copy)]
+pub struct WalletFacts<'a> {
+	/// The ledger, in one committed state.
+	pub view: &'a Snapshot,
+	/// The unload quota of the current period, or none while it is not known.
+	pub quota: Option<&'a UnloadQuota>,
+	/// The current time, in Unix seconds.
+	pub now: u64,
+	/// The limits of the chain and the configuration.
+	pub params: &'a ChainParams,
+}
+
+/// What became of a coin. Where several variants fit, the one listed first counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoinClass {
 	/// Its secret was handed out.
 	Exported,
-	/// Its creating transaction failed; the account was never funded.
+	/// The transaction that creates it failed, so its account was never funded.
 	Void,
-	/// Its consumer succeeded finally.
+	/// A transaction that consumes it succeeded finally.
 	Spent,
-	/// It is an input of a transaction, of this operation, that has not
-	/// failed.
+	/// It is an input of a transaction, of this operation, that has not failed.
 	InUse(OpKey),
-	/// The best block does not show it, and its creating transaction has not
+	/// The best block does not show it, and the transaction that creates it has not
 	/// failed.
 	Minting,
-	/// The best block shows it, and nothing consumes it. Its creating
-	/// transaction may not be final yet.
+	/// The best block shows it, and nothing consumes it. The transaction that creates
+	/// it may not be final yet.
 	Available,
-	/// The best block does not show it, and no transaction of this layer can
-	/// still bring it. Another device spent it, or it was imported or found and
-	/// is not on chain.
+	/// The best block does not show it, and no transaction of this layer can still
+	/// bring it. Another device spent it, or it was imported or found and is not on
+	/// chain.
 	Gone,
 }
 
-/// How far an entry is in its ring, as observed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RingAxis {
-	/// The key is in no ring yet.
-	Missing,
-	/// No readiness rule holds yet.
-	Waiting,
-	/// A readiness rule holds.
-	Ready,
-	/// The ring closed with this many members, and no rule will hold by time
-	/// alone.
-	Degraded(u32),
-	/// The ring was cleaned up while the entry was unconsumed. Also an entry
-	/// that was imported or found and is not on chain.
-	Expired,
-}
-
-/// An entry's local axis, computed like a coin's class.
+/// What became of an entry. Where several variants fit, the one listed first counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EntryLocal {
-	/// The best block does not show it, and its creating transaction has not
+pub enum EntryClass {
+	/// The transaction that creates it failed.
+	Void,
+	/// A transaction that consumes it succeeded finally.
+	Consumed,
+	/// It is an input of a transaction, of this operation, that has not failed.
+	InUse(OpKey),
+	/// The chain marks it as unloaded, and no transaction of this layer unloaded it.
+	/// Another device did.
+	UnloadedElsewhere,
+	/// Its ring reached its end while nothing had consumed the entry. Also an entry that
+	/// was imported or found and is not on chain.
+	Expired,
+	/// The best block does not show it, and the transaction that creates it has not
 	/// failed.
 	Minting,
 	/// The best block shows it, and nothing consumes it.
 	Available,
-	/// It is an input of a transaction, of this operation, that has not
-	/// failed.
-	InUse(OpKey),
-	/// Its consumer succeeded finally.
-	Consumed,
-	/// Its creating transaction failed.
-	Void,
-	/// The chain marks it as unloaded, and no transaction of this layer
-	/// unloaded it. Another device did.
-	UnloadedElsewhere,
 }
 
-/// A coin's class, or an entry's two axes.
+/// The class of a coin or an entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Class {
-	/// A coin.
+pub enum AssetClass {
+	/// Of a coin.
 	Coin(CoinClass),
-	/// A recycler entry.
-	Entry {
-		/// Its ring axis.
-		ring: RingAxis,
-		/// Its local axis.
-		local: EntryLocal,
-	},
+	/// Of a recycler entry.
+	Entry(EntryClass),
 }
 
-/// Why an asset is unavailable on purpose, to gain privacy.
+/// Why the policy keeps an asset from being spent, to gain privacy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldBack {
 	/// No readiness rule holds yet, and one will once enough time has passed.
@@ -111,12 +98,12 @@ pub enum HeldBack {
 	RecycleDue,
 }
 
-/// Why an asset is unavailable, by no one's choice.
+/// Why an asset cannot be spent yet, whatever the policy says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arriving {
-	/// The chain has never reported on it.
+	/// No read of it has returned.
 	NeverObserved,
-	/// It is still being minted, or its key is in no ring yet.
+	/// The best block does not show it yet, or its key is in no ring yet.
 	Minting,
 	/// A chain lock has not elapsed.
 	Locked,
@@ -128,48 +115,47 @@ pub enum Arriving {
 	AgeCutoff,
 }
 
-/// Whether, and why not, an asset may be selected now.
+/// Whether an asset may be selected now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selectability {
-	/// Selectable now.
+	/// It may.
 	Now,
-	/// Unavailable on purpose.
+	/// The policy keeps it back.
 	HeldBack(HeldBack),
-	/// Unavailable by no one's choice.
+	/// It cannot be spent yet.
 	Arriving(Arriving),
-	/// In no bucket: in use, spent, void, exported, expired, consumed, gone or
-	/// unloaded elsewhere.
+	/// Its class is neither `Minting` nor `Available`, so it counts in no balance.
 	Never,
 }
 
-/// What became of an exported coin.
+/// What became of a coin whose secret was handed out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ExportStatus {
-	/// The transaction creating it has not succeeded finally.
+	/// The transaction that creates it is not final yet, whether or not the best block
+	/// shows the coin.
 	NotYetMinted,
-	/// It is on chain, unclaimed.
+	/// Nobody has moved it.
 	AwaitingPayee,
 	/// The payee moved it.
 	Claimed {
-		/// The move is stable.
+		/// Whether that is final.
 		stable: bool,
 	},
-	/// This layer's reclaim moved it back.
+	/// A reclaim of this layer moved it back.
 	Reclaimed {
-		/// The reclaim is stable.
+		/// Whether that is final.
 		stable: bool,
 	},
-	/// Its creating transaction failed, or a reclaim cancelled it; the
-	/// secret controls nothing.
+	/// The transaction that creates it failed, so the secret controls nothing.
 	NeverMinted,
 }
 
-/// One asset's state.
+/// The state of one asset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetState {
-	/// Its class or axes.
-	pub class: Class,
-	/// Whether, and why not, it may be selected now.
+	/// What became of it.
+	pub class: AssetClass,
+	/// Whether it may be selected now.
 	pub selectability: Selectability,
 }
 
@@ -182,44 +168,38 @@ pub struct ClassifiedAsset {
 	pub state: AssetState,
 }
 
-/// The state of every asset of `purse` at `now`. `quota` is the quota of the
-/// current period, or none while it is not known.
+/// The state of every asset of `purse`.
 ///
 /// Which coins are due for recycling depends on the whole purse. So the states of
 /// a purse are computed together, and the due coins only once.
-pub fn classify_purse(
-	view: &Snapshot,
-	purse: PurseId,
-	quota: Option<&UnloadQuota>,
-	now: u64,
-	params: &ChainParams,
-) -> Vec<ClassifiedAsset> {
-	let due_coins = coins_due_for_recycling(view, purse, quota, now, params);
-	let due_coins: HashSet<Asset> = due_coins.into_iter().collect();
-	view.assets(purse)
-		.map(|record| ClassifiedAsset {
-			record: *record,
-			state: classify(&record.asset, view, &due_coins, now, params),
-		})
+pub fn classify_purse(facts: WalletFacts<'_>, purse: PurseId) -> Vec<ClassifiedAsset> {
+	let mut assets = classify_without_recycling(facts, purse);
+	let due_coins: HashSet<Asset> = find_due_coins(&assets, facts).into_iter().collect();
+	for ClassifiedAsset { record, state } in &mut assets {
+		if state.selectability == Selectability::Now && due_coins.contains(&record.asset) {
+			state.selectability = Selectability::HeldBack(HeldBack::RecycleDue);
+		}
+	}
+	assets
+}
+
+/// The coins of `purse` that the recycling sweep takes now, in the order it takes
+/// them. A coin inside a chain lock or at the age cutoff can be among them.
+pub fn coins_due_for_recycling(facts: WalletFacts<'_>, purse: PurseId) -> Vec<Asset> {
+	find_due_coins(&classify_without_recycling(facts, purse), facts)
+}
+
+/// The state that every asset of `purse` would have if no coin were due for
+/// recycling.
+fn classify_without_recycling(facts: WalletFacts<'_>, purse: PurseId) -> Vec<ClassifiedAsset> {
+	let assets = facts.view.assets(purse);
+	assets
+		.map(|record| ClassifiedAsset { record: *record, state: asset_state(&record.asset, facts) })
 		.collect()
 }
 
-/// The state of `asset`, when `due_coins` are the coins of its purse that are due
-/// for recycling.
-fn classify(
-	asset: &Asset,
-	view: &Snapshot,
-	due_coins: &HashSet<Asset>,
-	now: u64,
-	params: &ChainParams,
-) -> AssetState {
-	if asset.is_entry() {
-		let EntryState { ring, local, selectability } = entry_state(asset, view, now, params);
-		return AssetState { class: Class::Entry { ring, local }, selectability };
-	}
-	let class = coin_class(asset, view);
-	let selectability = coin_selectability(asset, &class, due_coins, view, now, params);
-	AssetState { class: Class::Coin(class), selectability }
+fn asset_state(asset: &Asset, facts: WalletFacts<'_>) -> AssetState {
+	if asset.is_entry() { entry_state(asset, facts) } else { coin_state(asset, facts) }
 }
 
 #[cfg(test)]

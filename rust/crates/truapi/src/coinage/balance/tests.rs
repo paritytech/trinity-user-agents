@@ -1,17 +1,16 @@
-use futures::executor::block_on;
-
 use super::*;
 use crate::{
 	coinage::{
-		PrivacyPolicy,
-		ledger::{CoinRead, EntryOnChain, EntryRead, snapshot},
+		PrivacyPolicy, PrivacyPreset, PrivacyThresholds,
+		ledger::{CoinRead, EntryOnChain, EntryRead},
 		operation::OpKey,
 		registration::{Admission, RecordAssets},
 		testing::{
-			chain_params, entry_in_ring, hold_coin, hold_entry, observe_coin, observe_entry,
+			chain_params, entry_in_ring, hold_coin, hold_entry, mint, observe_coin, observe_entry,
 			present_coin, register_rows, register_with_status, set_status, store_with_policy,
-			unbuilt_engine, unused_quota,
+			unbuilt_engine, unused_quota, view,
 		},
+		tokens::UnloadQuota,
 	},
 	store::Db,
 };
@@ -23,8 +22,9 @@ fn wallet() -> Db {
 }
 
 fn balance_with(db: &Db, quota: &UnloadQuota) -> Balance {
-	let view = block_on(db.read(snapshot)).unwrap();
-	balance(&view, PurseId::MAIN, Some(quota), NOW, &chain_params())
+	let (view, params) = (view(db), chain_params());
+	let facts = WalletFacts { view: &view, quota: Some(quota), now: NOW, params: &params };
+	balance(facts, PurseId::MAIN)
 }
 
 fn balance_of_main(db: &Db) -> Balance {
@@ -32,17 +32,19 @@ fn balance_of_main(db: &Db) -> Balance {
 }
 
 fn holdings_of_main(db: &Db) -> Holdings {
-	let view = block_on(db.read(snapshot)).unwrap();
-	holdings(&view, PurseId::MAIN, Some(&unused_quota(20)), NOW, &chain_params())
+	let (view, params, quota) = (view(db), chain_params(), unused_quota(20));
+	let facts = WalletFacts { view: &view, quota: Some(&quota), now: NOW, params: &params };
+	holdings(facts, PurseId::MAIN)
 }
 
 #[test]
 fn every_holding_falls_in_exactly_one_bucket() {
-	let db = wallet();
+	let db = store_with_policy(PrivacyPreset::Balanced.policy(&PrivacyThresholds::default()));
+	hold_entry(&db, 4, EntryRead::Included(entry_in_ring(0)), NOW - 100);
 	hold_coin(&db, 3, present_coin(3, 0, None), NOW - 100);
 	hold_coin(&db, 2, present_coin(2, 0, Some(NOW + 60)), NOW - 100);
 	hold_coin(&db, 1, present_coin(1, 14, None), NOW - 100);
-	let expected = Balance { spendable: 8, held_back: 0, arriving: 4 + 2 };
+	let expected = Balance { spendable: 8, held_back: 16, arriving: 4 + 2 };
 	assert_eq!(balance_of_main(&db), expected);
 }
 
@@ -64,8 +66,7 @@ fn a_ready_entry_counts_as_spendable_without_a_free_token() {
 fn a_coin_another_device_spent_leaves_the_balance() {
 	let db = wallet();
 	let change = hold_coin(&db, 3, present_coin(3, 0, None), NOW - 100);
-	let split = RecordAssets { outputs: vec![change], ..RecordAssets::default() };
-	let split = register_with_status(&db, 1, split, "PENDING_SUCCESS", None);
+	let split = register_with_status(&db, 1, mint(change), "PENDING_SUCCESS", None);
 	observe_coin(&db, change, CoinRead::Absent, NOW - 100);
 	let arriving = Balance { arriving: 8, ..Balance::default() };
 	assert_eq!(balance_of_main(&db), arriving, "a reorganisation can have dropped the split");
@@ -101,15 +102,19 @@ fn an_imported_coin_that_is_not_on_chain_counts_nowhere() {
 /// The score both shipped wallets draw for a ring.
 #[test]
 fn fungibility_is_the_share_of_a_ring_that_unloads_have_not_spent() {
-	let scores = [
-		fungibility(10, 10, 0),
-		fungibility(10, 10, 5),
-		fungibility(10, 5, 0),
-		fungibility(10, 5, 9),
-		fungibility(0, 5, 0),
-		fungibility(10, 0, 0),
-	];
-	assert_eq!(scores, [100, 75, 50, 0, 0, 0]);
+	let score = |included, unloaded| fungibility(RingOccupancy { size: 10, included, unloaded });
+	assert_eq!(score(10, Some(0)), Some(100));
+	assert_eq!(score(10, Some(5)), Some(75));
+	assert_eq!(score(5, Some(0)), Some(50));
+	assert_eq!(score(5, Some(9)), Some(0));
+	assert_eq!(score(0, Some(0)), Some(0));
+	assert_eq!(score(10, None), None);
+}
+
+/// The score of a ring that includes 10 members of which 5 are unloaded.
+fn half_unloaded_score() -> Option<u8> {
+	let size = chain_params().ring_size();
+	fungibility(RingOccupancy { size, included: 10, unloaded: Some(5) })
 }
 
 fn entry_unloaded(ring: u32, unloaded: Option<u32>) -> EntryRead {
@@ -122,7 +127,6 @@ fn entry_unloaded(ring: u32, unloaded: Option<u32>) -> EntryRead {
 #[test]
 fn holdings_carry_a_row_per_counted_holding_with_what_the_card_draws() {
 	let db = wallet();
-	let params = chain_params();
 	let spare = hold_coin(&db, 3, present_coin(3, 2, None), NOW - 100);
 	let locked = hold_coin(&db, 2, present_coin(2, 0, Some(NOW + 60)), NOW - 100);
 	let unknown = hold_entry(&db, 4, entry_unloaded(1, None), NOW - 100);
@@ -142,7 +146,6 @@ fn holdings_carry_a_row_per_counted_holding_with_what_the_card_draws() {
 		batch_unloaded,
 		fungibility,
 	};
-	let ring_left = Some(fungibility(params.ring_size(), 10, 5));
 	assert_eq!(
 		holdings_of_main(&db),
 		Holdings {
@@ -150,7 +153,7 @@ fn holdings_carry_a_row_per_counted_holding_with_what_the_card_draws() {
 			rows: vec![
 				row(spare, 3, true, Some(2), false, None),
 				row(locked, 2, false, Some(0), false, None),
-				row(unloaded, 5, true, Some(1), true, ring_left),
+				row(unloaded, 5, true, Some(1), true, half_unloaded_score()),
 				row(unknown, 4, true, None, false, None),
 			],
 		}

@@ -24,7 +24,7 @@ fn change_keeps_the_quality_of_its_coin() {
 		ready: true,
 		age: Some(1),
 		batch_unloaded: false,
-		fungibility: Some(fungibility(chain_params().ring_size(), 10, 5)),
+		fungibility: half_unloaded_score(),
 	};
 	assert_eq!(holdings_of_main(&db).rows, [expected]);
 }
