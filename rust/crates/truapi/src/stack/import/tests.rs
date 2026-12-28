@@ -6,7 +6,6 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
-	PairedSsoPeer,
 	host_logic::sso::pairing::{self, PairingStackRefusal},
 	stack::{
 		AppIds, POLKADOT_PEOPLE_GENESIS, ReservedValuesPolicy, StackFetchAnswer, StackFetchRequest,
@@ -367,9 +366,7 @@ fn hosts_on_an_imported_stack_pair_by_the_link_it_was_imported_by() {
 	let records = holding(&launchable([0xa1; 32]));
 	let opened = config.open_imported(pointer.clone(), Box::new(records));
 	let imported = futures::executor::block_on(opened).expect("the stored copy opens").stack();
-	let peer =
-		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-	let deeplink = crate::test_support::pairing_deeplink_on(imported.clone(), peer);
+	let deeplink = crate::test_support::pairing_deeplink_on(imported.clone());
 	let refusal_on = |running: &Stack| {
 		pairing::decode_pairing_deeplink(&deeplink)
 			.expect("a pairing host's own deeplink decodes")

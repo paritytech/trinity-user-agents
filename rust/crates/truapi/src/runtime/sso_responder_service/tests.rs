@@ -73,7 +73,7 @@ use crate::{
 		SigningHostConfig,
 	},
 	runtime::{HostSession, services::RuntimeServices},
-	test_support::{StubPlatform, recorded_rpc_method_count},
+	test_support::{StubPlatform, paired_peer, recorded_rpc_method_count},
 };
 use std::sync::Arc;
 use truapi::latest as api;
@@ -923,13 +923,6 @@ fn a_failing_subscription_lets_the_request_being_served_finish() {
 		(before_the_request_finished, once_it_finished),
 		(None, Some(Some(Err("subscription failed".to_string()))))
 	);
-}
-
-fn paired_peer() -> PairedSsoPeer {
-	PairedSsoPeer {
-		statement_account_id: [0x31; 32],
-		encryption_public_key: X25519PrivateKey::from([0x42; 32]).public_key().0,
-	}
 }
 
 fn subtree_request() -> IncomingSsoRequest {

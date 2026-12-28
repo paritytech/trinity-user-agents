@@ -29,7 +29,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	test_support::{AssetMetadata, asset_metadata_key},
+	test_support::{AssetMetadata, asset_metadata_key, paired_peer},
 };
 
 use super::{
@@ -910,9 +910,6 @@ pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
 	("polkadotapp://pair?handshake=ff", "invalid pairing handshake proposal"),
 ];
 
-const PEER: PairedSsoPeer =
-	PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-
 /// Reads the reason out of any refusal, so a test names the failure it
 /// expected rather than the enum shape.
 pub fn pairing_rejection(failure: PairingError) -> String {
@@ -934,7 +931,7 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 	};
 
 	let deeplink = crate::test_support::proposal_deeplink(
-		PEER,
+		paired_peer(),
 		vec![
 			MetadataEntry(MetadataKey::HostName, "Polkadot Desktop Host".to_string()),
 			MetadataEntry(MetadataKey::PlatformType, "macOS".to_string()),
@@ -945,7 +942,7 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 	assert_eq!(
 		parse_pairing_deeplink(deeplink).expect("a well-formed deeplink decodes"),
 		PairingProposal {
-			peer: PEER,
+			peer: paired_peer(),
 			metadata: PairingProposalMetadata {
 				host_name: Some("Polkadot Desktop Host".to_string()),
 				platform_type: Some("macOS".to_string()),
@@ -1000,7 +997,7 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 
 /// A deeplink whose handshake names each of `stack_ids` as its stack.
 fn deeplink_naming(stack_ids: &[String]) -> String {
-	crate::test_support::deeplink_naming(PEER, stack_ids)
+	crate::test_support::deeplink_naming(paired_peer(), stack_ids)
 }
 
 /// Answering a pairing host on another stack pairs two hosts that read
@@ -1040,11 +1037,7 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 /// runtime refuses.
 #[test]
 fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
-	let bundled = native_bundled_stack(
-		&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
-		serde_json::json!({ "allowed": true }),
-	);
-	let stack = Stack::open_bundled(bundled, None).unwrap();
+	let stack = Stack::open_bundled(native_host_runtime_config().stack, None).unwrap();
 	let own = stack.pointer().unwrap();
 	let other = crate::test_support::test_stack_pointer(None).stack_id();
 	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
@@ -1071,7 +1064,7 @@ fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
 #[test]
 fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 	let host = native_host_runtime_no_session();
-	let deeplink = crate::test_support::proposal_deeplink(PEER, Vec::new());
+	let deeplink = crate::test_support::proposal_deeplink(paired_peer(), Vec::new());
 
 	let answered = futures::executor::block_on(host.establish_pairing(deeplink.clone()))
 		.expect_err("no session means no handshake to answer");
@@ -1101,11 +1094,11 @@ fn the_peer_entry_points_need_the_core_signing_host() {
 
 	for failure in [
 		pairing_rejection(
-			futures::executor::block_on(host.resume_pairing(PEER))
+			futures::executor::block_on(host.resume_pairing(paired_peer()))
 				.expect_err("no session means no pairing to serve"),
 		),
 		pairing_rejection(
-			futures::executor::block_on(host.disconnect_paired_host(PEER))
+			futures::executor::block_on(host.disconnect_paired_host(paired_peer()))
 				.expect_err("no session means no disconnect to sign"),
 		),
 	] {
@@ -1122,9 +1115,12 @@ fn the_peer_entry_points_need_the_core_signing_host() {
 fn a_paired_device_reaches_the_host_callbacks() {
 	let (callbacks, _events, platform) = event_platform();
 
-	crate::DevicePairingObserver::device_paired(&platform, PEER);
+	crate::DevicePairingObserver::device_paired(&platform, paired_peer());
 
-	assert_eq!(*callbacks.paired_devices.lock().expect("paired device mutex poisoned"), vec![PEER]);
+	assert_eq!(
+		*callbacks.paired_devices.lock().expect("paired device mutex poisoned"),
+		vec![paired_peer()]
+	);
 }
 
 #[derive(Default)]

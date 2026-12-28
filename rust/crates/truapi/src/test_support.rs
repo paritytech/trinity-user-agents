@@ -1293,13 +1293,23 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
 }
 
-/// The deeplink the pairing host `peer` shows on `stack`.
-pub fn pairing_deeplink_on(stack: crate::platform::Stack, peer: PairedSsoPeer) -> String {
+/// A pairing host as a signing host knows it.
+pub fn paired_peer() -> PairedSsoPeer {
+	PairedSsoPeer {
+		statement_account_id: [0x31; 32],
+		encryption_public_key: X25519PublicKey::from(&X25519SecretKey::from([0x42; 32])).to_bytes(),
+	}
+}
+
+/// The deeplink the pairing host [`paired_peer`] shows on `stack`.
+pub fn pairing_deeplink_on(stack: crate::platform::Stack) -> String {
+	let config = pairing_config_on(stack);
+	let peer = paired_peer();
 	pairing::build_pairing_deeplink(
-		"polkadotapp",
+		&config.pairing_deeplink_scheme,
 		peer.statement_account_id,
 		peer.encryption_public_key,
-		&pairing_config_on(stack),
+		&config,
 	)
 }
 
