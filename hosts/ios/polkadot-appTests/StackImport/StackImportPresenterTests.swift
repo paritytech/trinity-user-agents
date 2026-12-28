@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TrUAPIHost
 
 @testable import polkadot_app
 
@@ -21,11 +22,34 @@ struct StackImportPresenterTests {
     func askingBeforeTheImport() throws {
         let link = makeStackLink()
         try presenter.open(link: #require(URL(string: link)))
-        #expect(events.all == [])
+        #expect(events.all == [.cancelled])
 
         wireframe.simulateConfirm()
 
-        #expect(events.all == [.imported(link: link)])
+        #expect(events.all == [.cancelled, .imported(link: link)])
+    }
+
+    @Test("a declined stack is dropped")
+    func declining() {
+        presenter.didOffer(.bundled)
+
+        wireframe.simulateCancel()
+
+        #expect(events.all == [.cancelled])
+    }
+
+    /// The person decides on these, and each names a different risk.
+    @Test("the question names each risk the core reports", arguments: [
+        (makePrompt(), []),
+        (makePrompt(unsigned: true), [LocalizedStringResource.Stack.importPromptUnsigned]),
+        (makePrompt(localUnencrypted: true), [.Stack.importPromptUnencrypted]),
+        (makePrompt(sharesBundledTld: true), [.Stack.importPromptSharedAccounts])
+    ])
+    func namingTheRisks(prompt: StackImportPrompt, risks: [LocalizedStringResource]) {
+        presenter.didOffer(.imported(prompt: prompt))
+
+        let expected = ([.Stack.importPromptMessage] + risks).map { String(localized: $0) }
+        #expect(wireframe.question == expected.joined(separator: "\n\n"))
     }
 
     @Test("the app closes once the confirmed stack is picked")
@@ -48,4 +72,17 @@ struct StackImportPresenterTests {
 
         #expect(events.all == [])
     }
+}
+
+private func makePrompt(
+    unsigned: Bool = false,
+    localUnencrypted: Bool = false,
+    sharesBundledTld: Bool = false
+) -> StackImportPrompt {
+    StackImportPrompt(
+        name: "Fork",
+        unsigned: unsigned,
+        localUnencrypted: localUnencrypted,
+        sharesBundledTld: sharesBundledTld
+    )
 }

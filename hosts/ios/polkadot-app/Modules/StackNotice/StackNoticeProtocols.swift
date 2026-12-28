@@ -1,8 +1,9 @@
+import Foundation
 import TrUAPIHost
 
 @MainActor
 protocol StackNoticeWireframeProtocol: AnyObject {
-    func show(_ notice: StackNotice, onClose: @escaping () -> Void)
+    func show(_ message: LocalizedStringResource, onClose: @escaping () -> Void)
     func hide()
 }
 

@@ -10,8 +10,8 @@ final class RecordingStackImportPresenter: StackImportInteractorOutputProtocol {
         case failure
     }
 
-    let changes = StateChangeSignal()
     private(set) var events: [Event] = []
+    private let changes = StateChangeSignal()
 
     func waitForEvent() async {
         await changes.wait { !events.isEmpty }

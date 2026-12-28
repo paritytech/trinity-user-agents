@@ -33,8 +33,8 @@ extension SettingsManagerProtocol {
             return .bundled
         }
 
+        guard let picked = try? running.importing(link).storage() else { return .notOpened(name: name) }
         // An update can make the picked stack the build's own.
-        let picked = try running.importing(link).storage()
         guard picked != .bundled else { return .bundled }
 
         return try picked == running.storage() ? .running(name: name) : .notOpened(name: name)

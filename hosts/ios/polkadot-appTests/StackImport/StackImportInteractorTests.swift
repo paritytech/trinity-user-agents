@@ -51,22 +51,26 @@ final class StackImportInteractorTests {
     }
 
     /// Its directory holds the chats and coins the person has there.
-    @Test("declining or failing to import a stack the person already used keeps its data")
-    func keepingAKnownStacksData() async throws {
-        try FileManager.default.createDirectory(
-            at: storage.applicationSupportDirectory,
-            withIntermediateDirectories: true
-        )
-
-        let declining = makeInteractor()
-        declining.importStack(link: link)
+    @Test("declining a stack the person already used keeps its data")
+    func decliningAKnownStack() async throws {
+        try makeFiles()
+        let interactor = makeInteractor()
+        interactor.importStack(link: link)
         await presenter.waitForEvent()
-        declining.cancel()
-        #expect(hasFiles)
 
+        interactor.cancel()
+
+        #expect(hasFiles)
+    }
+
+    @Test("failing to import a stack the person already used keeps its data")
+    func failingToImportAKnownStack() async throws {
+        try makeFiles()
         let failing = makeInteractor { throw StackImportError.Expired }
         failing.importStack(link: link)
-        await presenter.changes.wait { presenter.events.last == .failure }
+        await presenter.waitForEvent()
+
+        #expect(presenter.events == [.failure])
         #expect(hasFiles)
     }
 
@@ -82,7 +86,7 @@ final class StackImportInteractorTests {
 
     /// The core goes on with an import the person cancelled, so its answer must neither show a prompt nor leave files.
     @Test("a cancelled import offers nothing once the core returns")
-    func cancelling() async throws {
+    func cancelling() async {
         let started = AsyncStream<Void>.makeStream()
         let answer = AsyncStream<Void>.makeStream()
         let interactor = makeInteractor {
@@ -97,9 +101,12 @@ final class StackImportInteractorTests {
 
         interactor.cancel()
         answer.continuation.finish()
-        try await waitUntil { !hasFiles }
+        // The next import starts once the cancelled one has ended.
+        interactor.importStack(link: "not a stack link")
+        await presenter.waitForEvent()
 
-        #expect(presenter.events == [])
+        #expect(presenter.events == [.failure])
+        #expect(!hasFiles)
     }
 
     @Test("a link to the build's own stack returns an app that runs an imported one to it")
@@ -134,6 +141,14 @@ final class StackImportInteractorTests {
         #expect(try settings.stackPick(running: bundled) == .notOpened(name: "Fork"))
     }
 
+    /// The app runs its own stack then too, so it has to say so.
+    @Test("the app says so when the core no longer reads the picked link")
+    func pickThatNoLongerReads() throws {
+        settings.pickImportedStack(link: "not a stack link", name: "Fork")
+
+        #expect(try settings.stackPick(running: bundled) == .notOpened(name: "Fork"))
+    }
+
     /// The app then runs what the person picked, so it must not say that the stack did not open.
     @Test("a picked stack that an update made the build's own is no longer an imported one")
     func pickThatBecameTheBundledStack() throws {
@@ -146,6 +161,13 @@ final class StackImportInteractorTests {
 private extension StackImportInteractorTests {
     var hasFiles: Bool {
         FileManager.default.fileExists(atPath: storage.applicationSupportDirectory.path)
+    }
+
+    func makeFiles() throws {
+        try FileManager.default.createDirectory(
+            at: storage.applicationSupportDirectory,
+            withIntermediateDirectories: true
+        )
     }
 
     var bundledLink: String {

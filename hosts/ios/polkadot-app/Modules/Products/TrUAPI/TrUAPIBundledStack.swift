@@ -20,10 +20,11 @@ enum TrUAPIBundledStack {
     /// The stack this process runs, picked on first use and fixed until the next launch, or why the app's own bundle
     /// cannot be read.
     static let loaded = Result {
-        try stack(importedFrom: SettingsManager.shared.string(for: .importedStackLink), in: load())
+        try stackToRun(importedFrom: SettingsManager.shared.string(for: .importedStackLink), in: load())
     }
 
-    /// The stack the person picked, against the one this process runs. `.bundled` when the core cannot read either.
+    /// The stack the person picked, against the one this process runs. `.bundled` when the app's own bundle
+    /// cannot be read.
     static var pick: StackPick {
         (try? SettingsManager.shared.stackPick(running: loaded.get())) ?? .bundled
     }
@@ -72,7 +73,7 @@ enum TrUAPIBundledStack {
     ///
     /// Gives `bundled` when there is no link or the app cannot start on the imported stack, for instance after an
     /// update that needs a service its stored copy lacks. The person's pick stays, so the next launch tries it again.
-    static func stack(
+    static func stackToRun(
         importedFrom link: String?,
         in bundled: BundledStack,
         launchServices: (BundledStack, String) throws -> StackServices = {
@@ -85,6 +86,7 @@ enum TrUAPIBundledStack {
         let imported = bundled.importing(link)
         do {
             let directory = try TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: imported.storage())
+            // Fails for a service the app needs and cannot read, before anything starts on this stack.
             _ = try LaunchedServices(launchServices(imported, directory))
             return imported
         } catch {

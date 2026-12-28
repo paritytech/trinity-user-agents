@@ -13,7 +13,7 @@ final class StackOpenService: URLHandlingServiceProtocol {
             return false
         }
 
-        Task { @MainActor [openStack] in openStack(url) }
+        Task { [openStack] in await openStack(url) }
         return true
     }
 }

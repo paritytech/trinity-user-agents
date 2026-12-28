@@ -1,16 +1,16 @@
-import UIKit
+import Foundation
 
 /// Says at every launch that the app runs an imported stack, or that it runs its own because the imported one did not
-/// open. It has a window of its own, so the person sees it during onboarding too, before they claim a username.
+/// open. Its wireframe has a window of its own, so the person sees it during onboarding too, before they claim a
+/// username.
 @MainActor
 final class ImportedStackNoticePresenter {
     private let stackPick: StackPick
-    private let windowScene: UIWindowScene
-    private var window: TopNoticeWindow?
+    private let wireframe: StackNoticeWireframeProtocol
 
-    init(stackPick: StackPick, windowScene: UIWindowScene) {
+    init(stackPick: StackPick, wireframe: StackNoticeWireframeProtocol) {
         self.stackPick = stackPick
-        self.windowScene = windowScene
+        self.wireframe = wireframe
     }
 
     func setup() {
@@ -27,12 +27,6 @@ final class ImportedStackNoticePresenter {
 
 private extension ImportedStackNoticePresenter {
     func show(_ message: LocalizedStringResource) {
-        let notice = TopNoticeWindow(windowScene: windowScene)
-        // The app's other notices come up at launch too, in the same place, and would cover this one.
-        notice.windowLevel = .alert - 0.5
-        window = notice
-        notice.show(StackNoticeView(message: message) { [weak self] in
-            self?.window?.hide()
-        })
+        wireframe.show(message) { [weak wireframe] in wireframe?.hide() }
     }
 }

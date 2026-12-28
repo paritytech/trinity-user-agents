@@ -20,6 +20,7 @@
             )
 
             return AppFactoryResetChecker(
+                stack: .current,
                 storage: UsernameStorage(),
                 walletRepo: .shared,
                 identityService: identityService

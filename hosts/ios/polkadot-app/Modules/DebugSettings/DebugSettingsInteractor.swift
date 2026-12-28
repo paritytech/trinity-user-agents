@@ -141,8 +141,8 @@ private extension DebugSettingsInteractor {
     }
 
     func provideStack() {
-        Task { @MainActor [weak presenter] in
-            presenter?.didReceive(stackPick: TrUAPIBundledStack.pick)
+        Task { [weak presenter] in
+            await presenter?.didReceive(stackPick: TrUAPIBundledStack.pick)
         }
     }
 
