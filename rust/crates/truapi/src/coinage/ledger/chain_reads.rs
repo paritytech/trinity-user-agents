@@ -52,13 +52,6 @@ pub enum EntryRead {
 	Included(EntryOnChain),
 }
 
-impl EntryRead {
-	/// Whether this is an entry whose key its ring's root includes.
-	pub fn shows_included_key(&self, page_size: u32) -> bool {
-		matches!(self, Self::Included(entry) if entry.key_included(page_size))
-	}
-}
-
 /// A coin as the chain shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoinOnChain {
