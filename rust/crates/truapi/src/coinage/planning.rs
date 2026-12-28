@@ -202,8 +202,8 @@ fn find_records(assets: &[Asset], view: &Snapshot) -> Vec<AssetRecord> {
 
 /// The largest top-up, in cents. It is a million dollars.
 ///
-/// A load creates a fixed number of entries of the largest denomination, so the
-/// number of transactions grows with the amount. A product chooses the amount,
+/// One load creates a limited number of entries, so the number of transactions grows
+/// with the amount. A product chooses the amount,
 /// and an unlimited one would exhaust the memory of the device.
 pub const LARGEST_LOAD: u64 = 100_000_000;
 

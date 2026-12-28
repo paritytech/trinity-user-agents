@@ -79,9 +79,8 @@ pub fn plan_spend(
 	let whole_coins = find_whole_coins(selection, view);
 	let splits = plan_selected_splits(selection, &whole_coins, &route);
 
-	let requested: u64 = selection.outputs.iter().map(|exponent| exponent.value()).sum();
 	let delivered_by_coins = delivered_value(&splits) + total_value(&whole_coins);
-	let owed_by_entries = requested.saturating_sub(delivered_by_coins);
+	let owed_by_entries = requested_value(selection).saturating_sub(delivered_by_coins);
 	let mut entries = find_records(&selection.inputs, view);
 	entries.retain(|record| record.asset.is_entry());
 	let unloads = plan_unloads(&entries, owed_by_entries, &route, view, params);
@@ -102,6 +101,11 @@ fn find_whole_coins(selection: &Selection, view: &Snapshot) -> Vec<AssetRecord> 
 	let mut coins = find_records(&selection.inputs, view);
 	coins.retain(|record| !record.asset.is_entry() && !is_split(&record.asset));
 	coins
+}
+
+/// What `selection` has to deliver, in cents.
+fn requested_value(selection: &Selection) -> u64 {
+	selection.outputs.iter().map(|exponent| exponent.value()).sum()
 }
 
 /// What `transactions` deliver, in cents.

@@ -159,7 +159,7 @@ struct Step {
 
 impl Step {
 	/// Records a new operation, then prepares the step.
-	fn plan(
+	fn record_and_prepare(
 		&self,
 		tx: &Transaction<'_>,
 		quota: Option<&UnloadQuota>,
@@ -221,7 +221,7 @@ fn plan_in_registration(
 ) -> DurableRequest<Refusal> {
 	let group = step.key.group();
 	DurableRequest::deferred_in(coinage_domain(), Some(group), move |tx| {
-		let planned = step.plan(tx, quota.as_ref())?;
+		let planned = step.record_and_prepare(tx, quota.as_ref())?;
 		let submissions = planned.submissions(step.retry);
 		*prepared.lock().expect("no holder of the plan panics") = Some(planned);
 		Ok(submissions)
@@ -249,8 +249,10 @@ fn begin_operation(
 /// held-back value covers it, the policy allows that after a confirmation, and there is
 /// none yet.
 ///
-/// When the quota among `facts` shows too few free tokens, the answer is no, because
-/// the start is refused also after a confirmation.
+/// When the quota among `facts` shows too few free tokens, the answer is no, because a
+/// confirmation would not help. The kept quota can be out of date, and the start reads
+/// it again before it refuses. So the caller has to read it again too before it relies
+/// on that answer.
 pub fn needs_confirmation(facts: WalletFacts<'_>, request: &Request) -> bool {
 	let Request::Select(spend) = request else { return false };
 	let selection = select_for_spend(spend, facts);

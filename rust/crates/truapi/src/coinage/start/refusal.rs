@@ -13,7 +13,8 @@ use crate::{
 #[must_use]
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
 pub enum StartError {
-	/// The purse does not cover the request.
+	/// The purse does not cover the request, or covers it only with held-back value that
+	/// the spend may not take.
 	#[display("insufficient funds: {available} cents available")]
 	InsufficientFunds {
 		/// What the purse may take now or later.
