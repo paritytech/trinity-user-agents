@@ -81,7 +81,7 @@ use crate::{
 		funding::{
 			AdoptedFunding, CancelCall, CancelConfirmation, CancelOutcome, CancelTerms,
 			FundingChoice, FundingSession, FundingSessionError, FundingSessionSummary, Settlement,
-			StartRecord, StartedFunds, UNACKNOWLEDGED_LIMIT, retained,
+			StartRecord, StartedFunds, UNACKNOWLEDGED_LIMIT, getcash_jobs, retained,
 		},
 		funding_providers::FundingSelection,
 	},
@@ -574,7 +574,8 @@ impl FundingRegistry {
 	/// becomes an open session assigned to that provider and is handed to it.
 	/// One whose intent the registry already holds, in full or compacted, is
 	/// left as it is, so adopting the same funding again changes nothing, and
-	/// one with no intent or no amount is not a session and is passed over.
+	/// one with no intent, no amount or progress its direction cannot have is
+	/// not a session and is passed over.
 	/// All of it is stored in one write. Returns the intents adopted.
 	pub async fn adopt(
 		&self,
@@ -596,7 +597,11 @@ impl FundingRegistry {
 					if known {
 						continue;
 					}
-					let session = FundingSession::adopted(funding, &provider, now_ms);
+					let intent = funding.intent.clone();
+					let Some(session) = FundingSession::adopted(funding, &provider, now_ms) else {
+						tracing::warn!(%intent, "funding to adopt does not fit its direction");
+						continue;
+					};
 					adopted.push(session.assignment());
 					draft.sessions.insert(session.intent.clone(), session);
 				}
@@ -2627,6 +2632,21 @@ impl RuntimeServices {
 		funding: Vec<AdoptedFunding>,
 	) -> Result<Vec<String>, FundingSessionError> {
 		self.funding().adopt(current_unix_millis(), provider_id, funding).await
+	}
+
+	/// Take over the funding getcash's stored jobs still owe the user, as
+	/// sessions `provider_id` serves: `top_ups` and `withdrawals` are the
+	/// values its product storage held under
+	/// [`getcash_jobs::TOP_UPS_KEY`] and [`getcash_jobs::WITHDRAWALS_KEY`],
+	/// read as [`getcash_jobs::pending`] describes. Returns the intents
+	/// adopted.
+	pub async fn adopt_getcash_funding(
+		&self,
+		provider_id: &ProductId,
+		top_ups: Option<&[u8]>,
+		withdrawals: Option<&[u8]>,
+	) -> Result<Vec<String>, FundingSessionError> {
+		self.adopt_funding_sessions(provider_id, getcash_jobs::pending(top_ups, withdrawals)).await
 	}
 
 	/// Hand open session `intent` to the provider the user chose, on the

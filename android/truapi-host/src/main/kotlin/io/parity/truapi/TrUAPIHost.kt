@@ -1452,6 +1452,19 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     suspend fun adoptFundingSessions(providerId: ProductId, funding: List<AdoptedFunding>): List<String> =
         inner.adoptFundingSessions(providerId, funding)
 
+    /**
+     * Take over the funding getcash's stored jobs still owe the user, as
+     * sessions provider [providerId] serves. [topUps] and [withdrawals] are the
+     * bytes its product storage held under `getsome.funding.jobs` and
+     * `getsome.withdraw.jobs`. Answers the intents adopted.
+     */
+    @Throws(HostRejection::class)
+    suspend fun adoptGetcashFunding(
+        providerId: ProductId,
+        topUps: ByteArray?,
+        withdrawals: ByteArray?,
+    ): List<String> = inner.adoptGetcashFunding(providerId, topUps, withdrawals)
+
     // Co-own the payment adapters for as long as the runtime holds them.
     private var topUpRetainer: NativeTopUpCallbacks? = null
     private var paymentRetainer: NativePaymentCallbacks? = null

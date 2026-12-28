@@ -1490,6 +1490,23 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         try await inner.adoptFundingSessions(providerId: providerId, funding: funding)
     }
 
+    /// Take over the funding getcash's stored jobs still owe the user, as
+    /// sessions provider `providerId` serves. `topUps` and `withdrawals` are
+    /// the bytes its product storage held under `getsome.funding.jobs` and
+    /// `getsome.withdraw.jobs`. Answers the intents adopted.
+    @discardableResult
+    public func adoptGetcashFunding(
+        providerId: ProductId,
+        topUps: Data?,
+        withdrawals: Data?
+    ) async throws -> [String] {
+        try await inner.adoptGetcashFunding(
+            providerId: providerId,
+            topUps: topUps,
+            withdrawals: withdrawals
+        )
+    }
+
     /// Install the host's top-up engine. Set-once; answers whether this call
     /// installed it. Call it before opening any product execution.
     @discardableResult

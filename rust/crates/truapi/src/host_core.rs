@@ -1085,6 +1085,20 @@ impl HostRuntime<SigningHost> {
 		Ok(self.services.adopt_funding_sessions(provider_id, funding).await?)
 	}
 
+	/// Take over the funding getcash's stored jobs still owe the user, as
+	/// sessions `provider_id` serves. `top_ups` and `withdrawals` are the
+	/// values its product storage held under `getsome.funding.jobs` and
+	/// `getsome.withdraw.jobs`. Returns the intents adopted.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.adopt_getcash_funding"))]
+	pub async fn adopt_getcash_funding(
+		&self,
+		provider_id: &ProductId,
+		top_ups: Option<&[u8]>,
+		withdrawals: Option<&[u8]>,
+	) -> Result<Vec<String>, v01::GenericError> {
+		Ok(self.services.adopt_getcash_funding(provider_id, top_ups, withdrawals).await?)
+	}
+
 	/// Hand open funding session `intent` to the provider the user chose,
 	/// by product id, on the quote they chose it by. Returns whether it was
 	/// open and not yet assigned.

@@ -653,6 +653,23 @@ impl NativeTrUApiHostRuntime {
 		Ok(self.runtime.adopt_funding_sessions(&provider_id, funding).await?)
 	}
 
+	/// Take over the funding getcash's stored jobs still owe the user, as
+	/// sessions `provider_id` serves; see
+	/// [`HostRuntime::adopt_getcash_funding`]. `top_ups` and `withdrawals`
+	/// are the bytes its product storage held under `getsome.funding.jobs`
+	/// and `getsome.withdraw.jobs`. Returns the intents adopted.
+	pub async fn adopt_getcash_funding(
+		&self,
+		provider_id: ProductId,
+		top_ups: Option<Vec<u8>>,
+		withdrawals: Option<Vec<u8>>,
+	) -> Result<Vec<String>, HostRejection> {
+		Ok(self
+			.runtime
+			.adopt_getcash_funding(&provider_id, top_ups.as_deref(), withdrawals.as_deref())
+			.await?)
+	}
+
 	/// Hand open funding session `intent` to the provider the user chose, by
 	/// product id, on the quote it was chosen by.
 	pub async fn select_funding_provider(

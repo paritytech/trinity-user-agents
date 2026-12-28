@@ -28,6 +28,8 @@ use crate::{
 	platform::ProductId,
 };
 
+pub mod getcash_jobs;
+
 /// How long a session may stay open before it expires.
 const SESSION_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
 /// How many ended sessions the host has not acknowledged yet are handed to it
@@ -185,6 +187,42 @@ pub struct AdoptedFunding {
 	pub amount: u128,
 	/// When the provider began it, in Unix milliseconds.
 	pub opened_at_ms: u64,
+	/// How far it had come.
+	pub progress: AdoptedProgress,
+}
+
+/// How far funding had come when the core takes it over. The core holds only
+/// what decides its own rules: whether money moved, which top-up the host
+/// already follows, and whether the user's payment left their balance. Every
+/// other step is the provider's to report once it is handed the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum AdoptedProgress {
+	/// No money moved.
+	NotStarted,
+	/// A top-up whose payment from the user the provider saw.
+	PaymentReceived {
+		/// When the provider saw it, in Unix milliseconds.
+		at_ms: u64,
+		/// Whether the payment can no longer be reversed.
+		finalized: bool,
+	},
+	/// A top-up the provider already credits through a top-up the host holds
+	/// under `top_up_id` as it stands, with nothing hashed in.
+	Crediting {
+		/// When the provider saw the user's payment, in Unix milliseconds.
+		received_at_ms: u64,
+		/// Id the host holds the top-up under.
+		top_up_id: [u8; 32],
+		/// Amount the top-up asks to credit.
+		amount: u128,
+	},
+	/// A withdrawal whose payment from the user's balance reached the
+	/// provider, which still owes the payout.
+	Released {
+		/// When the provider saw the payment, in Unix milliseconds.
+		at_ms: u64,
+	},
 }
 
 /// What the core knows about one session, independent of any host surface.
@@ -891,14 +929,56 @@ impl FundingSession {
 
 	/// A session for `funding`, open and assigned to `provider_id` at `now_ms`
 	/// with no quote and no owner product, so its provider's silence is
-	/// counted from `now_ms`.
-	pub fn adopted(funding: AdoptedFunding, provider_id: &ProductId, now_ms: u64) -> Self {
-		let AdoptedFunding { intent, direction, amount, opened_at_ms } = funding;
-		Self {
+	/// counted from `now_ms`. It starts where `funding.progress` says, with
+	/// each time held between when it opened and `now_ms`. `None` when the
+	/// progress does not fit the direction.
+	pub fn adopted(funding: AdoptedFunding, provider_id: &ProductId, now_ms: u64) -> Option<Self> {
+		let AdoptedFunding { intent, direction, amount, opened_at_ms, progress } = funding;
+		let opened_at_ms = opened_at_ms.min(now_ms);
+		let mut session = Self {
 			provider_id: Some(provider_id.clone()),
 			assigned_at_ms: Some(now_ms),
-			..Self::new(intent, None, direction, Some(amount), opened_at_ms.min(now_ms))
+			..Self::new(intent, None, direction, Some(amount), opened_at_ms)
+		};
+		let within = |at_ms: u64| at_ms.clamp(opened_at_ms, now_ms);
+		let received = |finalized, at_ms| FundingUpdateRecord {
+			update: FundingUpdate::In(FundingInboundUpdate::PaymentReceived {
+				finalized,
+				mismatch: None,
+			}),
+			at_ms: within(at_ms),
+		};
+		match (progress, direction) {
+			(AdoptedProgress::NotStarted, _) => {},
+			(AdoptedProgress::PaymentReceived { at_ms, finalized }, FundingDirection::In) => {
+				session.updates.push(received(finalized, at_ms));
+			},
+			(
+				AdoptedProgress::Crediting { received_at_ms, top_up_id, amount },
+				FundingDirection::In,
+			) => {
+				session.updates.push(received(true, received_at_ms));
+				session.updates.push(FundingUpdateRecord {
+					update: FundingUpdate::In(FundingInboundUpdate::Crediting { top_up_id, amount }),
+					at_ms: now_ms,
+				});
+				session.started.push(StartedFunds {
+					direction: FundingDirection::In,
+					host_id: top_up_id,
+					amount,
+					terms: [0; 32],
+					recorded_at_ms: now_ms,
+					accepted: true,
+					named_at_ms: Some(now_ms),
+				});
+			},
+			(AdoptedProgress::Released { at_ms }, FundingDirection::Out) => {
+				session.stage =
+					FundingStage::Released { debited: amount, settled_at_ms: within(at_ms) };
+			},
+			_ => return None,
 		}
+		Some(session)
 	}
 
 	/// Assign the session to the provider the user chose, on the quote they

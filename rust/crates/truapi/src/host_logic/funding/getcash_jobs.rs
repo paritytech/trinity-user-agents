@@ -1,0 +1,199 @@
+//! getcash's stored job records, read as funding for the core to adopt.
+//!
+//! getcash's worker keeps one JSON object per kind of job in its product
+//! storage, each a map from session id to job record: top-ups under
+//! [`TOP_UPS_KEY`] and withdrawals under [`WITHDRAWALS_KEY`]. A record says
+//! which phase the job is in and what the worker saw on its disposable key.
+//!
+//! Only jobs that are still owed something become funding: one that finished,
+//! or failed before any money reached its key, is history. Each is read to
+//! the furthest point that changes how the core treats the session, and the
+//! rest of its progress is getcash's to report once it is handed the session:
+//!
+//! | Job | Funding |
+//! | --- | --- |
+//! | Top-up, no deposit seen | Not started |
+//! | Top-up, deposit seen, also when it then failed | Payment received |
+//! | Top-up, claim registered with the host | Crediting that top-up |
+//! | Top-up, claimed | None |
+//! | Withdrawal, no payment seen | Not started |
+//! | Withdrawal, payment seen, also when it then failed | Released |
+//! | Withdrawal, done | None |
+//! | Any job that failed with nothing on its key | None |
+//!
+//! A withdrawal sends what a sale left on its key home through a top-up job
+//! of its own, which is part of that withdrawal and never funding.
+
+use serde::Deserialize;
+use serde_json::Value;
+use truapi::latest::FundingDirection;
+
+use super::{AdoptedFunding, AdoptedProgress};
+
+/// The product storage key getcash keeps its top-up jobs under.
+pub const TOP_UPS_KEY: &str = "getsome.funding.jobs";
+/// The product storage key getcash keeps its withdrawal jobs under.
+pub const WITHDRAWALS_KEY: &str = "getsome.withdraw.jobs";
+/// Most jobs of one kind read as funding, the newest kept, so a store that
+/// grew without bound cannot open sessions without bound.
+pub const JOBS_LIMIT: usize = 64;
+
+/// The record version of a top-up job this reads.
+const TOP_UP_RECORD: u64 = 2;
+/// The record version of a withdrawal job this reads.
+const WITHDRAWAL_RECORD: u64 = 1;
+
+/// A job record, with the fields either kind carries that funding is read
+/// from. A record missing one that every job has is not read.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Job {
+	v: u64,
+	session_id: String,
+	phase: String,
+	created_at: u64,
+	#[serde(default)]
+	done: bool,
+	#[serde(default)]
+	way_home: bool,
+	/// A top-up's target, in payment balance units as a decimal string.
+	settle_amount: Option<String>,
+	/// A withdrawal's amount, in payment balance units as a decimal string.
+	amount: Option<String>,
+	#[serde(default)]
+	state: JobState,
+	deposit_seen: Option<DepositSeen>,
+	claim: Option<Claim>,
+}
+
+/// What the worker saw on the job's key.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct JobState {
+	/// When the money the job waits for was first on its key, in Unix
+	/// milliseconds. Cleared when the job fails with the key empty.
+	funds_seen_at: Option<u64>,
+}
+
+/// A top-up's deposit as the worker first saw it on chain.
+#[derive(Deserialize)]
+struct DepositSeen {
+	#[serde(default)]
+	finalized: bool,
+}
+
+/// A top-up's claim of the converted amount into the user's balance.
+#[derive(Deserialize)]
+struct Claim {
+	phase: String,
+	/// The id the top-up is registered with the host under, as hex.
+	id: Option<String>,
+	/// What it asks to credit, as a decimal string.
+	amount: Option<String>,
+}
+
+/// The funding getcash's stored jobs still owe the user, oldest first:
+/// `top_ups` and `withdrawals` are the values under [`TOP_UPS_KEY`] and
+/// [`WITHDRAWALS_KEY`], when the store holds them. A value that is not a map
+/// of jobs reads as none, and a record that does not read as a job of the
+/// version this knows is passed over.
+pub fn pending(top_ups: Option<&[u8]>, withdrawals: Option<&[u8]>) -> Vec<AdoptedFunding> {
+	let mut funding = newest(jobs(top_ups, TOP_UP_RECORD).filter_map(top_up).collect());
+	funding.extend(newest(jobs(withdrawals, WITHDRAWAL_RECORD).filter_map(withdrawal).collect()));
+	funding.sort_by_key(|funding| funding.opened_at_ms);
+	funding
+}
+
+/// The jobs of record version `version` in a stored map of them.
+fn jobs(stored: Option<&[u8]>, version: u64) -> impl Iterator<Item = Job> {
+	stored
+		.and_then(|stored| serde_json::from_slice::<serde_json::Map<String, Value>>(stored).ok())
+		.unwrap_or_default()
+		.into_iter()
+		.filter_map(|(_, record)| serde_json::from_value::<Job>(record).ok())
+		.filter(move |job| job.v == version)
+}
+
+/// The newest [`JOBS_LIMIT`] of `funding`.
+fn newest(mut funding: Vec<AdoptedFunding>) -> Vec<AdoptedFunding> {
+	funding.sort_by_key(|funding| core::cmp::Reverse(funding.opened_at_ms));
+	if funding.len() > JOBS_LIMIT {
+		tracing::warn!(jobs = funding.len(), "more getcash jobs than are read as funding");
+		funding.truncate(JOBS_LIMIT);
+	}
+	funding
+}
+
+/// The funding a top-up job still owes, if any.
+fn top_up(job: Job) -> Option<AdoptedFunding> {
+	let claim_phase = job.claim.as_ref().map(|claim| claim.phase.as_str());
+	if job.way_home || (job.done && claim_phase == Some("claimed")) {
+		return None;
+	}
+	let failed = job.phase == "failed";
+	// A failed job clears when it saw the funds once its key is empty, and
+	// may keep the deposit it first saw; a done one holds what it converted.
+	let seen = job.done ||
+		job.state.funds_seen_at.is_some() ||
+		(!failed && job.deposit_seen.is_some());
+	let received_at_ms = job.state.funds_seen_at.unwrap_or(job.created_at);
+	let registered = job
+		.claim
+		.as_ref()
+		.filter(|claim| claim.phase == "claiming" && !failed)
+		.and_then(|claim| Some((id(claim.id.as_deref()?)?, units(claim.amount.as_deref())?)));
+	let progress = match (registered, seen) {
+		(Some((top_up_id, amount)), _) => {
+			AdoptedProgress::Crediting { received_at_ms, top_up_id, amount }
+		},
+		(None, true) => AdoptedProgress::PaymentReceived {
+			at_ms: received_at_ms,
+			// A job waiting on its deposit holds how final it saw it; one
+			// past that step acted on a final one.
+			finalized: failed ||
+				job.phase != "await-native" ||
+				job.deposit_seen.as_ref().is_none_or(|deposit| deposit.finalized),
+		},
+		(None, false) if failed => return None,
+		(None, false) => AdoptedProgress::NotStarted,
+	};
+	Some(AdoptedFunding {
+		intent: job.session_id,
+		direction: FundingDirection::In,
+		amount: units(job.settle_amount.as_deref())?,
+		opened_at_ms: job.created_at,
+		progress,
+	})
+}
+
+/// The funding a withdrawal job still owes, if any.
+fn withdrawal(job: Job) -> Option<AdoptedFunding> {
+	if job.done {
+		return None;
+	}
+	let progress = match job.state.funds_seen_at {
+		Some(at_ms) => AdoptedProgress::Released { at_ms },
+		None if job.phase == "failed" => return None,
+		None => AdoptedProgress::NotStarted,
+	};
+	Some(AdoptedFunding {
+		intent: job.session_id,
+		direction: FundingDirection::Out,
+		amount: units(job.amount.as_deref())?,
+		opened_at_ms: job.created_at,
+		progress,
+	})
+}
+
+/// An amount getcash wrote as a decimal string, when it is one above zero.
+fn units(amount: Option<&str>) -> Option<u128> {
+	amount?.parse().ok().filter(|amount| *amount > 0)
+}
+
+/// A 32-byte id getcash wrote as hex, with or without `0x`.
+fn id(hex: &str) -> Option<[u8; 32]> {
+	hex::decode(hex.strip_prefix("0x").unwrap_or(hex)).ok()?.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests;
