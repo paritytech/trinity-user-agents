@@ -15,9 +15,7 @@ use trinity_stack::{Chain, Descriptor};
 use super::*;
 use crate::{
 	chain::Node,
-	native::config,
 	stack::{ChainFacts, HeldAsset},
-	store::CORE_DB_FILE,
 	test_support::{
 		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, local_node, test_chain, test_chains,
 		test_descriptor_chain,
@@ -152,18 +150,6 @@ fn import_paying(directory: &TempDir, descriptor: Value) -> Result<StackImport, 
 	import(importing_stack(true, Some(unsigned_link())), directory.path(), descriptor)
 }
 
-/// Runs `sql` on the core database in `directory`, outside the core, whose own
-/// connection drops nothing from the schema.
-pub fn alter_core_db(directory: &Path, sql: &str) {
-	drop(config::open_core_db(directory).expect("the core creates its database"));
-	let file = directory.join(CORE_DB_FILE);
-	let connection = rusqlite::Connection::open(file).expect("the core database opens");
-	connection
-		.busy_timeout(Duration::from_secs(5))
-		.expect("a wait for the core's connections");
-	connection.execute_batch(sql).expect("the statement runs");
-}
-
 /// Why the app cannot start the stack imported into `directory`, `None` when it
 /// can.
 fn start_failure(directory: &TempDir) -> Option<NativeRuntimeConfigError> {
@@ -232,8 +218,10 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 fn an_import_moves_on_from_nodes_that_are_down() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let node = |role: &str| NODE_URLS[role].clone();
-	let bulletin = vec![refusing_url(), node("Bulletin")];
-	let people = vec![node("People"), refusing_url()];
+	let with_down =
+		|working: String| std::iter::repeat_with(refusing_url).take(7).chain([working]).collect();
+	let bulletin = with_down(node("Bulletin"));
+	let people = with_down(node("People"));
 	let descriptor =
 		with_nodes(with_nodes(paying_descriptor(), "Bulletin", bulletin), "People", people);
 

@@ -13,7 +13,7 @@
             let container = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: container) }
             let eraser = StackDataEraser(
-                containers: [.init(url: container, directories: ["open", "closed"], openDirectories: ["open"])],
+                containers: [.init(url: container, closedDirectories: ["closed"], openDirectories: ["open"])],
                 running: running,
                 logger: StubLogger()
             )

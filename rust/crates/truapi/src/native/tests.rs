@@ -30,13 +30,14 @@ use crate::{
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
 	stack,
+	store::CORE_DB_FILE,
 	test_support::asset_metadata_key,
 };
 
 use super::{
 	callbacks::{HostCallbacks, NativeChatCallbacks, NativeGameCallbacks},
 	config::{
-		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
+		self, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig, native_host_platform,
 	},
 	core_remote_config_store::CoreRemoteConfigStore,
@@ -2800,6 +2801,18 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	);
 }
 
+/// Runs `sql` on the core database in `directory`, outside the core, whose own
+/// connection drops nothing from the schema.
+fn alter_core_db(directory: &Path, sql: &str) {
+	drop(config::open_core_db(directory).expect("the core creates its database"));
+	let file = directory.join(CORE_DB_FILE);
+	let connection = rusqlite::Connection::open(file).expect("the core database opens");
+	connection
+		.busy_timeout(std::time::Duration::from_secs(5))
+		.expect("a wait for the core's connections");
+	connection.execute_batch(sql).expect("the statement runs");
+}
+
 /// A record the database refuses must not send the host into a restart: the
 /// next runtime would read the old copy and be told to restart again. The
 /// status says why the copy waits instead.
@@ -2818,7 +2831,7 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 		statuses: told,
 	};
 	let runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
-	imported_chains::alter_core_db(
+	alter_core_db(
 		Path::new(&config.database_directory),
 		"CREATE TRIGGER disk_full BEFORE INSERT ON stack_record
 		 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",

@@ -8,19 +8,19 @@
     struct StackDataEraser {
         struct Container {
             let url: URL
-            /// What a stack keeps there. The bundled stack's are beside files of the app itself.
-            let directories: [String]
-            /// The ones the process still has open for the running stack.
-            let openDirectories: Set<String>
+            /// What a stack keeps there that the process does not hold open. The bundled stack's are beside files of
+            /// the app itself.
+            var closedDirectories: [String] = []
+            /// What the process holds open for the running stack, so the reset leaves it there.
+            let openDirectories: [String]
         }
 
-        /// The reset drops the running stack's Core Data stores itself. Its core keeps its database open until the
-        /// process ends, and its chain registry writes to the runtime cache, which holds nothing of the person's.
+        /// The reset drops the running stack's Core Data stores itself. Its core still has its database open, and its
+        /// chain registry writes to the runtime cache, which holds nothing of the person's.
         static let containers = [
             Container(
                 url: .applicationSupportDirectory,
-                directories: [
-                    TrUAPIHostRuntimeProvider.coreDatabaseDirectoryName,
+                closedDirectories: [
                     DotNsContentStorage.directoryName,
                     FileChatScriptStorage.directoryName,
                     AttachmentStore.uploadsDirectoryName,
@@ -30,12 +30,10 @@
             ),
             Container(
                 url: SharedContainerGroup.containerURL,
-                directories: [StackStorage.coreDataDirectoryName],
                 openDirectories: [StackStorage.coreDataDirectoryName]
             ),
             Container(
                 url: .cachesDirectory,
-                directories: [ChainRegistryFactory.runtimeDirectoryName],
                 openDirectories: [ChainRegistryFactory.runtimeDirectoryName]
             )
         ]
@@ -67,23 +65,30 @@
             return stacks
         }
 
-        /// Goes before ``eraseFiles()``, which deletes the directories that name the other stacks.
-        func eraseContentHashes() {
-            for stack in stacks() {
-                ContentHashCache(stack: stack).clearAll()
-            }
+        func erase() async {
+            // Before the files, whose directories name the other stacks.
+            eraseContentHashes()
+            eraseFiles()
+            await eraseWebsiteData()
         }
 
         func eraseFiles() {
-            for container in containers {
-                for directory in stacks(in: container.url).flatMap({ directories(of: $0, in: container) })
-                    where FileManager.default.fileExists(atPath: directory.path) {
-                    do {
-                        try FileManager.default.removeItem(at: directory)
-                    } catch {
-                        logger.error("Failed to delete a stack's files: \(error)")
-                    }
+            for directory in containers.flatMap(directories(in:)) {
+                do {
+                    try FileManager.default.removeItem(at: directory)
+                } catch CocoaError.fileNoSuchFile {
+                    // The stack has kept nothing there.
+                } catch {
+                    logger.error("Failed to delete a stack's files: \(error)")
                 }
+            }
+        }
+    }
+
+    private extension StackDataEraser {
+        func eraseContentHashes() {
+            for stack in stacks() {
+                ContentHashCache(stack: stack).clearAll()
             }
         }
 
@@ -102,17 +107,19 @@
                 }
             }
         }
-    }
 
-    private extension StackDataEraser {
-        /// A stack that is neither bundled nor running loses its whole directory.
-        func directories(of stack: StackStorage, in container: Container) -> [URL] {
-            let directory = stack.directory(in: container.url)
-            guard stack == .bundled || stack == running else { return [directory] }
-
-            return container.directories
-                .filter { stack != running || !container.openDirectories.contains($0) }
-                .map { directory.appendingPathComponent($0) }
+        /// What to delete in `container`. A stack that is neither bundled nor running loses its whole directory.
+        func directories(in container: Container) -> [URL] {
+            stacks(in: container.url).flatMap { stack in
+                let directory = stack.directory(in: container.url)
+                let names: [String]
+                switch stack {
+                case running: names = container.closedDirectories
+                case .bundled: names = container.closedDirectories + container.openDirectories
+                default: return [directory]
+                }
+                return names.map { directory.appendingPathComponent($0) }
+            }
         }
     }
 #endif

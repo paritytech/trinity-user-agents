@@ -160,10 +160,10 @@ impl BundledStack {
 	/// [`StackServices::chain_facts`], and returns what the host shows the
 	/// person. [`BuildConfig::import`] says when it fetches the descriptor
 	/// through `fetcher` and when it refuses the stack.
-	/// [`BuildConfig::import_with_chain_facts`] says which chains it reads and
-	/// when, and how long it waits for them. The core dials them itself. A link
-	/// to the build's own stack, or no link, returns [`StackImport::Bundled`]
-	/// and touches nothing.
+	/// "Reading the chains during a native import" in `RUNTIME.md` says which
+	/// chains it reads and when, and how long it waits for them. The core dials
+	/// them itself. A link to the build's own stack, or no link, returns
+	/// [`StackImport::Bundled`] and touches nothing.
 	///
 	/// The host creates `database_directory` first, under the name
 	/// [`Self::storage_name`] gives. A failed import can leave a database there.
@@ -223,8 +223,8 @@ impl StackServices {
 	/// from before a chain restarted from genesis or its stack started a new
 	/// generation count as not stored. A chain that none of these covers has no
 	/// entry.
-	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when the
-	/// result changes.
+	/// [`NativeStackCallbacks::chain_facts_changed`] tells the host when a
+	/// running core changes the result.
 	///
 	/// Blocks while it opens and reads the database. If it cannot, or there is
 	/// no `database_directory`, every fact comes from `bundled`. The call then
