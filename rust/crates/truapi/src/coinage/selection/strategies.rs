@@ -4,11 +4,12 @@
 use core::cmp::Reverse;
 
 use super::{
-	CoinSplit, Selection,
+	CoinSplit, Selection, SpendKind,
 	candidates::{Candidate, candidates_value},
 };
 use crate::coinage::{
-	Asset, ChainParams, Exponent, Initiator, PurseId, Snapshot,
+	Asset, Exponent, PurseId,
+	classification::WalletFacts,
 	denominations::denominations,
 	ledger::AssetRecord,
 	split::{Split, plan_splits},
@@ -28,17 +29,16 @@ enum Strategy {
 	CoinsAndEntries,
 }
 
-/// The strategies for a spend that `initiator` asked for, in order. None
-/// stands for a move between two purses.
+/// The strategies for a spend of this kind, in order.
 ///
 /// A spend of the user pays with coins as far as they go. Entries cover the
 /// whole amount only when there is no coin.
-fn ordered_strategies(initiator: Option<Initiator>) -> &'static [Strategy] {
+fn ordered_strategies(kind: SpendKind) -> &'static [Strategy] {
 	use Strategy::{CoinsAndEntries, Entries, ExactCoins, SplitCoins};
-	match initiator {
-		Some(Initiator::User) => &[ExactCoins, SplitCoins, CoinsAndEntries],
-		Some(Initiator::Product) => &[Entries, ExactCoins, SplitCoins, CoinsAndEntries],
-		None => &[ExactCoins, SplitCoins, Entries, CoinsAndEntries],
+	match kind {
+		SpendKind::User => &[ExactCoins, SplitCoins, CoinsAndEntries],
+		SpendKind::Product => &[Entries, ExactCoins, SplitCoins, CoinsAndEntries],
+		SpendKind::PurseMove => &[ExactCoins, SplitCoins, Entries, CoinsAndEntries],
 	}
 }
 
@@ -75,45 +75,38 @@ impl From<Option<Choice>> for Outcome {
 
 /// What limits the unloads of a selection.
 #[derive(Clone, Copy)]
-pub struct UnloadLimits<'a> {
-	/// How many unload tokens a new operation can count on.
-	pub free_tokens: usize,
+pub struct UnloadLimits {
+	/// How many unload tokens a new operation can count on, or none while that is not
+	/// known.
+	pub free_tokens: Option<usize>,
 	/// What the unloads turn the entries into.
 	pub target: UnloadTarget,
-	/// The state that names the ring of each entry.
-	pub view: &'a Snapshot,
-	/// The chain's caps on one unload.
-	pub params: &'a ChainParams,
-}
-
-impl UnloadLimits<'_> {
-	/// Whether the free tokens cover the unloads of `entries` that deliver
-	/// `owed` cents.
-	fn allow(&self, entries: &[AssetRecord], owed: u64) -> bool {
-		let unloads = divide_into_unloads(entries, owed, self.target, self.view, self.params);
-		unloads.len() <= self.free_tokens
-	}
 }
 
 /// The candidates to choose from, and what limits their unloads.
 pub struct Pool<'a> {
 	coins: Vec<Candidate>,
 	entries: Vec<Candidate>,
-	unload_limits: UnloadLimits<'a>,
+	unload_limits: UnloadLimits,
+	facts: WalletFacts<'a>,
 }
 
 impl<'a> Pool<'a> {
 	/// A pool of `candidates`, which are in selection's order.
-	pub fn new(candidates: Vec<Candidate>, unload_limits: UnloadLimits<'a>) -> Self {
+	pub fn new(
+		candidates: Vec<Candidate>,
+		unload_limits: UnloadLimits,
+		facts: WalletFacts<'a>,
+	) -> Self {
 		let (entries, coins) =
 			candidates.into_iter().partition(|candidate| candidate.record.asset.is_entry());
-		Self { coins, entries, unload_limits }
+		Self { coins, entries, unload_limits, facts }
 	}
 
 	/// What the first strategy that covers `amount` chooses.
-	pub fn cover(&self, amount: u64, initiator: Option<Initiator>) -> Outcome {
+	pub fn cover(&self, amount: u64, kind: SpendKind) -> Outcome {
 		let mut failure = Outcome::Uncovered;
-		for strategy in ordered_strategies(initiator) {
+		for strategy in ordered_strategies(kind) {
 			match self.apply(*strategy, amount) {
 				Outcome::Selected(choice) => return Outcome::Selected(choice),
 				Outcome::ShortOfTokens => failure = Outcome::ShortOfTokens,
@@ -124,9 +117,6 @@ impl<'a> Pool<'a> {
 	}
 
 	fn apply(&self, strategy: Strategy, amount: u64) -> Outcome {
-		if amount == 0 {
-			return Outcome::Uncovered;
-		}
 		match strategy {
 			Strategy::ExactCoins => self.exact_coins(amount).into(),
 			Strategy::SplitCoins => self.split_coins(amount).into(),
@@ -159,8 +149,8 @@ impl<'a> Pool<'a> {
 		}
 		let counts: Vec<(Exponent, u32)> =
 			self.coins.iter().map(|coin| (coin.record.exponent, 1)).collect();
-		let plan = plan_splits(amount, &counts, self.unload_limits.params)?;
-		let (splits, whole) = assign_splits(&self.coins, plan)?;
+		let plan = plan_splits(amount, &counts, self.facts.params)?;
+		let (splits, whole) = assign_splits(&self.coins, plan);
 		let payment = pay_from_pieces(&splits, &whole, amount)?;
 		let inputs = splits.iter().map(|split| split.coin).chain(payment.whole_coins).collect();
 		Some(Choice { inputs, splits, outputs: payment.outputs })
@@ -181,12 +171,21 @@ impl<'a> Pool<'a> {
 		if sum < amount {
 			return Outcome::Uncovered;
 		}
-		if !self.unload_limits.allow(&chosen, amount) {
+		if !self.has_tokens_to_unload(&chosen, amount) {
 			return Outcome::ShortOfTokens;
 		}
 		let inputs = chosen.iter().map(|entry| entry.asset).collect();
-		let outputs = denominations(amount, self.unload_limits.params);
+		let outputs = denominations(amount, self.facts.params);
 		Outcome::Selected(Choice { inputs, splits: Vec::new(), outputs })
+	}
+
+	/// Whether the free tokens cover the unloads of `entries` that deliver `owed`
+	/// cents. As long as nobody knows how many are free, the answer is yes.
+	fn has_tokens_to_unload(&self, entries: &[AssetRecord], owed: u64) -> bool {
+		let UnloadLimits { free_tokens, target } = self.unload_limits;
+		let unloads =
+			divide_into_unloads(entries, owed, target, self.facts.view, self.facts.params);
+		free_tokens.is_none_or(|free_tokens| unloads.len() <= free_tokens)
 	}
 
 	/// Every coin spent whole, which together fall short of the amount, and
@@ -217,20 +216,20 @@ fn spend_whole(coins: &[Candidate]) -> Choice {
 	}
 }
 
-/// Gives each split of `plan` its coin, and returns the coins left whole; none
-/// when no coin has the exponent a split consumes.
-fn assign_splits(
-	coins: &[Candidate],
-	plan: Vec<Split>,
-) -> Option<(Vec<CoinSplit>, Vec<Candidate>)> {
+/// Gives each split of `plan`, which was made for `coins`, its coin. Returns the
+/// splits and the coins left whole.
+fn assign_splits(coins: &[Candidate], plan: Vec<Split>) -> (Vec<CoinSplit>, Vec<Candidate>) {
 	let mut whole = coins.to_vec();
 	let mut splits = Vec::new();
 	for split in plan {
-		let position = whole.iter().position(|coin| coin.record.exponent == split.consume)?;
+		let position = whole
+			.iter()
+			.position(|coin| coin.record.exponent == split.consume)
+			.expect("a plan splits only coins that it was made for");
 		splits
 			.push(CoinSplit { coin: whole.remove(position).record.asset, produce: split.produce });
 	}
-	Some((splits, whole))
+	(splits, whole)
 }
 
 /// A coin that can pay after the splits: an output of one, or a whole coin.

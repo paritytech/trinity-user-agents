@@ -4,10 +4,9 @@ use core::cmp::{Ordering, Reverse};
 
 use super::{Forms, SelectRequest};
 use crate::coinage::{
-	Asset, ChainParams, Snapshot,
-	classification::{Arriving, ClassifiedAsset, Selectability, classify_purse},
+	Asset, Snapshot,
+	classification::{Arriving, ClassifiedAsset, Selectability, WalletFacts, classify_purse},
 	ledger::{AssetRecord, total_value},
-	tokens::UnloadQuota,
 };
 
 /// One asset selection may take.
@@ -43,18 +42,12 @@ enum SpendTiming {
 }
 
 /// The assets of the purse that `request` may take.
-pub fn find_candidates(
-	view: &Snapshot,
-	request: &SelectRequest,
-	quota: Option<&UnloadQuota>,
-	now: u64,
-	params: &ChainParams,
-) -> Candidates {
+pub fn find_candidates(facts: WalletFacts<'_>, request: &SelectRequest) -> Candidates {
 	let (mut usable_now, mut usable_later) = (Vec::new(), Vec::new());
-	let assets = classify_purse(view, request.purse, quota, now, params);
+	let assets = classify_purse(facts, request.purse);
 	for ClassifiedAsset { record, state } in assets {
 		let selectability = state.selectability;
-		let candidate = build_candidate(record, selectability, view);
+		let candidate = build_candidate(record, selectability, facts.view);
 		match spend_timing(&record.asset, selectability, request) {
 			Some(SpendTiming::Now) => usable_now.push(candidate),
 			Some(SpendTiming::Later) => usable_later.push(candidate),
@@ -90,7 +83,7 @@ fn spend_timing(
 	}
 	match selectability {
 		Selectability::Now => Some(SpendTiming::Now),
-		Selectability::HeldBack(_) => request.held_back.then_some(SpendTiming::Now),
+		Selectability::HeldBack(_) => request.may_take_held_back.then_some(SpendTiming::Now),
 		Selectability::Arriving(Arriving::Locked) if !asset.is_entry() => Some(SpendTiming::Later),
 		Selectability::Arriving(_) | Selectability::Never => None,
 	}

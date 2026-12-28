@@ -1,15 +1,13 @@
-use futures::executor::block_on;
-
 use super::*;
 use crate::{
 	coinage::{
 		PrivacyPolicy, PrivacyPreset, PrivacyThresholds,
-		ledger::{CoinRead, EntryOnChain, EntryRead, snapshot},
-		registration::RecordAssets,
+		ledger::{CoinRead, EntryOnChain, EntryRead},
 		testing::{
-			chain_params, entry_in_ring, hold_coin, hold_entry, present_coin, register_with_status,
-			set_status, store_with_policy, unused_quota,
+			chain_params, entry_in_ring, hold_coin, hold_entry, mint, present_coin,
+			register_with_status, set_status, store_with_policy, unused_quota, view,
 		},
+		tokens::UnloadQuota,
 	},
 	store::Db,
 };
@@ -37,8 +35,8 @@ fn request(want: Want) -> SelectRequest {
 		purse: PurseId::MAIN,
 		want,
 		forms: Forms::Any,
-		initiator: Some(Initiator::User),
-		held_back: false,
+		kind: SpendKind::User,
+		may_take_held_back: false,
 	}
 }
 
@@ -47,13 +45,21 @@ fn select_on(db: &Db, request: SelectRequest) -> Result<Selection, SelectError> 
 	select_with_tokens(db, request, 20)
 }
 
+fn select_with_quota(
+	db: &Db,
+	request: SelectRequest,
+	quota: Option<&UnloadQuota>,
+) -> Result<Selection, SelectError> {
+	let (view, params) = (view(db), chain_params());
+	select(WalletFacts { view: &view, quota, now: NOW, params: &params }, request)
+}
+
 fn select_with_tokens(
 	db: &Db,
 	request: SelectRequest,
 	free_tokens: u32,
 ) -> Result<Selection, SelectError> {
-	let view = block_on(db.read(snapshot)).unwrap();
-	select(&view, request, Some(&unused_quota(free_tokens)), NOW, &chain_params())
+	select_with_quota(db, request, Some(&unused_quota(free_tokens)))
 }
 
 fn raw(exponents: &[Exponent]) -> Vec<u8> {
@@ -90,8 +96,7 @@ fn a_spend_for_a_product_takes_entries_first() {
 	let db = wallet();
 	coin(&db, 4);
 	let held = entry(&db, 4, 0);
-	let product =
-		SelectRequest { initiator: Some(Initiator::Product), ..request(Want::Amount(16)) };
+	let product = SelectRequest { kind: SpendKind::Product, ..request(Want::Amount(16)) };
 	assert_eq!(select_on(&db, product).unwrap().inputs, [held]);
 	let user = select_on(&db, request(Want::Amount(16))).unwrap();
 	assert!(matches!(user.inputs[..], [Asset::Coin { .. }]));
@@ -127,6 +132,23 @@ fn selection_fails_only_for_lack_of_value_or_tokens() {
 	assert!(select_with_tokens(&db, only_entries, 1).is_ok());
 }
 
+/// The tokens could not be read, for example after a restart without a connection. A
+/// thousand of them may be free, so the payment starts, and its build reads them.
+#[test]
+fn a_payment_from_entries_starts_while_nobody_knows_how_many_tokens_are_free() {
+	let db = wallet();
+	let voucher = entry(&db, 3, 0);
+	let selection = select_with_quota(&db, request(Want::Amount(8)), None).unwrap();
+	assert_eq!(selection.inputs, [voucher]);
+}
+
+#[test]
+fn an_amount_of_zero_is_refused() {
+	let db = wallet();
+	coin(&db, 1);
+	assert_eq!(select_on(&db, request(Want::Amount(0))), Err(SelectError::ZeroAmount));
+}
+
 /// Taking a voucher before its time is up gives up some of the privacy it was
 /// loaded for. Only the user can decide that, and `held_back` carries the
 /// decision.
@@ -140,7 +162,7 @@ fn an_entry_that_is_not_ready_is_taken_only_with_held_back_value() {
 	let refused = Err(SelectError::InsufficientFunds { available: 0 });
 	assert_eq!(select_on(&db, unconfirmed), refused);
 
-	let confirmed = SelectRequest { held_back: true, ..unconfirmed };
+	let confirmed = SelectRequest { may_take_held_back: true, ..unconfirmed };
 	assert_eq!(select_on(&db, confirmed).unwrap().inputs, [waiting]);
 }
 
@@ -151,7 +173,7 @@ fn an_entry_that_is_not_ready_is_taken_only_with_held_back_value() {
 fn a_coin_in_a_best_block_can_be_spent() {
 	let db = wallet();
 	let received = coin(&db, 3);
-	register_with_status(&db, 1, minting_rows(received), "PENDING_SUCCESS", None);
+	register_with_status(&db, 1, mint(received), "PENDING_SUCCESS", None);
 	let payment = select_on(&db, request(Want::Amount(8))).unwrap();
 	assert_eq!(payment.inputs, [received]);
 }
@@ -163,16 +185,12 @@ fn a_coin_in_a_best_block_can_be_spent() {
 fn a_coin_still_being_minted_is_not_spent() {
 	let db = wallet();
 	let change = hold_coin(&db, 3, CoinRead::Absent, NOW - 100);
-	let split = register_with_status(&db, 1, minting_rows(change), "PENDING", None);
+	let split = register_with_status(&db, 1, mint(change), "PENDING", None);
 	let refused = Err(SelectError::InsufficientFunds { available: 0 });
 	assert_eq!(select_on(&db, request(Want::Amount(8))), refused);
 
 	set_status(&db, split, "FINALIZED_SUCCESS", None);
 	assert_eq!(select_on(&db, request(Want::Amount(8))), refused);
-}
-
-fn minting_rows(output: Asset) -> RecordAssets {
-	RecordAssets { outputs: vec![output], ..RecordAssets::default() }
 }
 
 #[test]
@@ -210,7 +228,7 @@ fn a_move_between_purses_takes_entries_alone_before_it_mixes() {
 	let db = wallet();
 	coin(&db, 2);
 	let voucher = entry(&db, 4, 0);
-	let between_purses = SelectRequest { initiator: None, ..request(Want::Amount(16)) };
+	let between_purses = SelectRequest { kind: SpendKind::PurseMove, ..request(Want::Amount(16)) };
 	assert_eq!(select_on(&db, between_purses).unwrap().inputs, [voucher]);
 }
 
@@ -223,7 +241,7 @@ fn a_drain_takes_every_asset_the_request_may_take() {
 	let voucher = entry(&db, 2, 0);
 	let locked = locked_coin(&db, 3);
 	let change = hold_coin(&db, 4, CoinRead::Absent, NOW - 100);
-	register_with_status(&db, 1, minting_rows(change), "PENDING", None);
+	register_with_status(&db, 1, mint(change), "PENDING", None);
 
 	let selection = select_on(&db, request(Want::Everything)).unwrap();
 
@@ -248,8 +266,7 @@ fn a_product_payment_uses_coins_when_the_change_of_its_unload_needs_another_toke
 	let mut coins = hold_many(18, || coin(&db, LARGEST));
 	coins.push(coin(&db, 0));
 	let amount = 18 * (1 << LARGEST) + 1;
-	let payment =
-		SelectRequest { initiator: Some(Initiator::Product), ..request(Want::Amount(amount)) };
+	let payment = SelectRequest { kind: SpendKind::Product, ..request(Want::Amount(amount)) };
 
 	assert_eq!(select_with_tokens(&db, payment, 1).unwrap().inputs, coins);
 
