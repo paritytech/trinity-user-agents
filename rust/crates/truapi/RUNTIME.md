@@ -357,8 +357,8 @@ person would look signed out.
 
 A refused import stores no record. `StackImportError` says why the import
 failed, and in the browser the error's `kind` does. Any text it quotes from the
-link, the descriptor or the server is filtered like the prompt's `name`, so a
-host can show it.
+link, the descriptor, the server or a chain's node is filtered like the prompt's
+`name`, so a host can show it.
 
 The host keeps the prompt's `name` with the link so it can show the stack later.
 A native or browser host reads a running stack's name from

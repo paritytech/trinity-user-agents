@@ -12,6 +12,14 @@ fn read_pusd() -> PaymentAssetFacts {
 	PaymentAssetFacts { pallet_index: 50, token: fixtures::token("pUSD", 6) }
 }
 
+/// Keeps `symbol` in `db` as the token the core read from the Asset Hub of
+/// `services`.
+fn keep_token(db: &Db, services: &StackServices, symbol: &str) {
+	let properties = serde_json::json!({ "tokenSymbol": symbol, "tokenDecimals": 10 });
+	let token = NativeToken::from_properties(&properties);
+	block_on(NativeToken::store(db, &services.chains[0], token)).expect("the token is kept");
+}
+
 /// The facts file of a build on Paseo Next, older than what the chains say.
 fn bundled_file() -> Vec<u8> {
 	let facts = serde_json::json!({
@@ -47,11 +55,8 @@ fn the_chains_are_described_once_the_running_chains_were_read() {
 		block_on(services.stored_chain_facts(&db)).expect("the database reads")
 	};
 	let before_any_read = facts(&services);
-	let dot = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let issued = IssuedPaymentAsset::of(&services).expect("the services name a payment asset");
-	let token_kept =
-		NativeToken::store(&db, &services.chains[0], NativeToken::from_properties(&dot));
-	block_on(token_kept).expect("the token is kept");
+	keep_token(&db, &services, "DOT");
 	block_on(issued.store_facts(&db, Some(read_pusd()))).expect("the facts are kept");
 
 	let asset_hub = ChainFacts {
@@ -84,10 +89,7 @@ fn bundled_facts_stand_in_only_for_what_was_not_read() {
 	let db = open_memory_core_db();
 	let services = fixtures::nightly("0xkey:first");
 	let bundled = BundledChainFacts::parse(&bundled_file()).expect("a facts file");
-	let pas = serde_json::json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
-	let token_kept =
-		NativeToken::store(&db, &services.chains[0], NativeToken::from_properties(&pas));
-	block_on(token_kept).expect("the token is kept");
+	keep_token(&db, &services, "PAS");
 	let issued = IssuedPaymentAsset::of(&services).expect("the services name a payment asset");
 	block_on(issued.store_facts(&db, Some(read_pusd()))).expect("the facts are kept");
 
@@ -171,10 +173,7 @@ fn an_imports_facts_stand_in_as_a_shipped_file_does() {
 		block_on(imported.store(&db)).expect("the facts are kept");
 	}
 	let running = fixtures::nightly("0xkey:restarted");
-	let pas = serde_json::json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
-	let token_kept =
-		NativeToken::store(&db, &running.chains[0], NativeToken::from_properties(&pas));
-	block_on(token_kept).expect("the token is kept");
+	keep_token(&db, &running, "PAS");
 	let facts = |services: StackServices| {
 		block_on(services.known_chain_facts(&db, None)).expect("the database reads")
 	};

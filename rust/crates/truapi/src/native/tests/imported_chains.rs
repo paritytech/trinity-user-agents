@@ -3,7 +3,7 @@
 //! The import dials the stack's own RPC nodes, so these serve them on this
 //! machine.
 
-use std::{net::TcpListener, sync::LazyLock, time::Duration};
+use std::{net::TcpListener, sync::LazyLock};
 
 use futures::future::Either;
 use serde_json::Value;
@@ -16,10 +16,7 @@ use super::*;
 use crate::{
 	chain::Node,
 	stack::{ChainFacts, HeldAsset},
-	test_support::{
-		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, local_node, test_chain, test_chains,
-		test_descriptor_chain,
-	},
+	test_support::{PEOPLE_METADATA, local_node, test_chain, test_chains, test_descriptor_chain},
 };
 
 /// The asset the importable stack's Asset Hub issues.
@@ -71,13 +68,7 @@ fn node(chain: &Chain) -> Node {
 	node.genesis_hash = chain.genesis();
 	node.spec_properties = serde_json::json!({ "tokenSymbol": "TST", "tokenDecimals": 10 });
 	match chain.role.as_str() {
-		"AssetHub" => {
-			node.metadata = ASSET_HUB_METADATA_BYTES;
-			node.store_at_every_block(
-				asset_metadata_key(ISSUED_ASSET),
-				stack::pusd_metadata().encode(),
-			);
-		},
+		"AssetHub" => stack::issue_pusd(&mut node, ISSUED_ASSET),
 		"People" => node.metadata = PEOPLE_METADATA,
 		_ => {},
 	}
@@ -222,8 +213,9 @@ fn a_stack_whose_chains_cannot_be_read_is_not_imported() {
 fn an_import_moves_on_from_nodes_that_are_down() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let node = |role: &str| NODE_URLS[role].clone();
-	let with_down =
-		|working: String| std::iter::repeat_with(refusing_url).take(7).chain([working]).collect();
+	let with_down = |working: String| -> Vec<String> {
+		std::iter::repeat_with(refusing_url).take(7).chain([working]).collect()
+	};
 	let bulletin = with_down(node("Bulletin"));
 	let people = with_down(node("People"));
 	let descriptor =
@@ -310,17 +302,13 @@ fn an_interrupted_import_leaves_no_stack_to_start() {
 		Arc::new(ImportHost { served: serde_json::to_vec(&waiting).expect("a JSON value") });
 	let stack = importing_stack(true, Some(unsigned_link()));
 	let import = stack.import_stack(directory.path().to_string_lossy().into_owned(), fetcher);
-	let connected = std::thread::spawn(move || silent.accept().map(|(stream, _)| stream));
+	let (told, connected) = futures::channel::oneshot::channel();
+	std::thread::spawn(move || told.send(silent.accept()));
 
-	let given_up = futures::executor::block_on(async {
-		let import = std::pin::pin!(import);
-		let connected = std::pin::pin!(async {
-			while !connected.is_finished() {
-				futures_timer::Delay::new(Duration::from_millis(5)).await;
-			}
-		});
-		matches!(futures::future::select(import, connected).await, Either::Right(_))
-	});
+	let given_up = matches!(
+		futures::executor::block_on(futures::future::select(Box::pin(import), connected)),
+		Either::Right(_)
+	);
 
 	assert!(given_up, "the import waits for the People chain until the person gives up");
 	assert_eq!(start_failure(&directory), Some(NativeRuntimeConfigError::NotImported));
