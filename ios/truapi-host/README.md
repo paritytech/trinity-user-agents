@@ -116,8 +116,8 @@ chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:remoteConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`. With `imported` set it throws
-`NotImported` when no copy of that stack is stored, and `ImportsNotAccepted`
-when the build does not accept imports.
+`NotImported` when there is no stored copy of that stack the core can run, and
+`ImportsNotAccepted` when the build does not accept imports.
 
 The app calls `BundledStack.importStack(databaseDirectory:fetcher:)` before an
 imported stack's first run. The call fetches the stack's descriptor through a
