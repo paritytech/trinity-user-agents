@@ -4,8 +4,11 @@ use super::*;
 use crate::{
 	coinage::{
 		Exponent, PrivacyPolicy, PurseId,
-		ledger::{AssetKind, Disclosure, MarkError, allocate, mark_disclosed, snapshot},
-		testing::{register_rows, set_status, store_with_policy, unbuilt_engine},
+		ledger::{
+			AssetKind, Disclosure, MarkError, allocate, commit_marks, mark_disclosed, snapshot,
+		},
+		namespace::coin_key,
+		testing::{INSTALLATION, register_rows, set_status, store_with_policy, unbuilt_engine},
 	},
 	durable::DurableTxStatus,
 	store::Db,
@@ -139,15 +142,18 @@ fn a_payee_in_the_same_wallet_claims_a_coin_that_was_handed_out() {
 	let db = ledger();
 	let engine = unbuilt_engine(db.clone());
 	let assets = coins(&db, 2);
-	let (handed_out, claimed) = (assets[0], Asset::PeerCoin([7; 32]));
+	let handed_out = assets[0];
 	mark(&db, handed_out).unwrap();
+	block_on(db.write(move |tx| commit_marks(tx, &[handed_out]))).unwrap();
+	let (_, account) = coin_key(&[1; 32], PurseId::MAIN, INSTALLATION, 0).unwrap();
+	let claimed = Asset::PeerCoin(account);
 
 	let import =
 		register_rows(&engine, &op(1), Admission::Ordinary, vec![spend(&[claimed], &assets[1..])]);
 
 	assert!(import.is_ok(), "the payee claims it like any peer's coin: {import:?}");
 	let view = block_on(db.read(snapshot)).unwrap();
-	assert_eq!(view.disclosure(&handed_out), Some(Disclosure::Uncommitted));
+	assert_eq!(view.disclosure(&handed_out), Some(Disclosure::Committed { claimed_at: None }));
 }
 
 #[test]

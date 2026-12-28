@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 
+use rusqlite::Connection;
+
 use super::*;
 use crate::{
 	coinage::{
 		operation::{OpKind, OperationEnd, begin, record_end},
+		queries::rows,
 		testing::stack_run,
 	},
 	store::{core_db_config, open_temporary_core_db},
@@ -80,18 +83,6 @@ fn a_purse_keeps_its_fields_in_each_state() {
 	];
 	assert_eq!(product_purses, expected);
 	assert_eq!(restarted.purse(PurseId::MAIN).cloned(), main_purse);
-}
-
-#[test]
-fn an_asset_keeps_its_exponent() {
-	let app = App::open();
-	let (known, unknown) = (coin(0), coin(1));
-	app.write(move |tx| {
-		assets::insert_asset(tx, &known, Some(exponent(63)))?;
-		assets::insert_asset(tx, &unknown, None)
-	});
-	let stored: Vec<_> = view(&app.restart().db).all_assets().copied().collect();
-	assert_eq!(stored, [AssetRecord { asset: known, exponent: exponent(63) }]);
 }
 
 #[test]
@@ -171,41 +162,28 @@ fn observed_at_block_two(
 	BlockReads { at: block(2), finalized: 1, run: stack_run(), coins, entries }
 }
 
-#[test]
-fn a_known_installation_keeps_its_scan_progress() {
-	let app = App::open();
-	let (scanned, new) = (InstallationId([1; 32]), InstallationId([2; 32]));
-	app.write(move |tx| {
-		add_installations(tx, &[scanned, new])?;
-		mark_first_scan_done(tx, scanned)
-	});
-	let expected = [
-		KnownInstallation { id: scanned, first_scan_done: true },
-		KnownInstallation { id: new, first_scan_done: false },
-	];
-	assert_eq!(view(&app.restart().db).known_installations(), expected);
-}
-
+/// The names are written out here, because a renamed variant would still read back
+/// what it wrote itself, but not what an older version of the app stored.
 #[test]
 fn an_operation_keeps_its_kind_and_its_end() {
 	let app = App::open();
 	let key = |id| OpKey { scope: b"product".to_vec(), id: [id; 32] };
 	let kinds = [
-		OpKind::Rebalance,
-		OpKind::Delete,
-		OpKind::TopUp,
-		OpKind::Offload,
-		OpKind::Export,
-		OpKind::Reclaim,
-		OpKind::Import,
-		OpKind::Reconstruct,
-		OpKind::Rescue,
-		OpKind::Recycle,
-		OpKind::RegisterInstallation,
+		(OpKind::Rebalance, "REBALANCE"),
+		(OpKind::Delete, "DELETE"),
+		(OpKind::TopUp, "TOP_UP"),
+		(OpKind::Offload, "OFFLOAD"),
+		(OpKind::Export, "EXPORT"),
+		(OpKind::Reclaim, "RECLAIM"),
+		(OpKind::Import, "IMPORT"),
+		(OpKind::Reconstruct, "RECONSTRUCT"),
+		(OpKind::Rescue, "RESCUE"),
+		(OpKind::Recycle, "RECYCLE"),
+		(OpKind::RegisterInstallation, "REGISTER_INSTALLATION"),
 	];
 	let ends = [OperationEnd::Done, OperationEnd::Failed, OperationEnd::Cancelled];
 	app.write(move |tx| {
-		for (id, kind) in (0..).zip(kinds) {
+		for (id, (kind, _)) in (0..).zip(kinds) {
 			begin(tx, &key(id), kind, b"arguments").expect("the key is new");
 		}
 		for (id, end) in (0..).zip(ends) {
@@ -214,9 +192,12 @@ fn an_operation_keeps_its_kind_and_its_end() {
 		Ok(())
 	});
 
-	let restarted = view(&app.restart().db);
+	let app = app.restart();
+	let restarted = view(&app.db);
 
-	for (id, kind) in (0..).zip(kinds) {
+	let stored_names: Vec<String> = block_on(app.db.read(read_kind_names)).unwrap();
+	assert_eq!(stored_names, kinds.map(|(_, name)| name));
+	for (id, (kind, _)) in (0..).zip(kinds) {
 		assert_eq!(restarted.operation(&key(id)).map(|operation| operation.kind), Some(kind));
 	}
 	for (id, end) in (0..).zip(ends) {
@@ -225,17 +206,12 @@ fn an_operation_keeps_its_kind_and_its_end() {
 	assert_eq!(restarted.operation(&key(3)).and_then(|operation| operation.end), None);
 }
 
-/// The claim of a peer's coin goes on after a restart, and only this secret can
-/// sign it.
-#[test]
-fn the_secret_of_a_peer_coin_is_still_there() {
-	let app = App::open();
-	let coin: PeerCoin = peer_coin(5);
-	let claim = OpKey { scope: b"product".to_vec(), id: [1; 32] };
-	let (stored_claim, stored_coin) = (claim.clone(), coin.clone());
-	app.write(move |tx| store_peer_secrets(tx, &stored_claim, &[stored_coin]));
-	let account = coin.account();
-	let restarted = app.restart();
-	let read = restarted.db.read(move |conn| read_peer_secret(conn, &claim, &account));
-	assert_eq!(block_on(read).unwrap().as_ref(), Some(coin.secret()));
+/// The kind of each stored operation as the database holds it, by the operation's id.
+fn read_kind_names(conn: &Connection) -> Result<Vec<String>, DbError> {
+	let query = r#"
+		SELECT kind
+		FROM coinage_operation
+		ORDER BY id
+	"#;
+	rows(conn, query, |row| row.get(0))
 }

@@ -171,6 +171,12 @@ fn only_a_block_below_the_finalized_one_is_ignored() {
 
 	let finalized_block = observe(9, 5, 500, CoinRead::Absent);
 	assert_eq!(finalized_block.value, CoinRead::Absent);
+
+	let entry = allocate_entry(&db);
+	observe_entry(&db, block(12), 600, entry, entry_in_ring(300));
+	let node_behind = observe_entry(&db, block(8), 700, entry, EntryRead::Absent).observation;
+	assert_eq!(node_behind.observed, Observed::Stale);
+	assert_eq!(node_behind.value, entry_in_ring(300));
 }
 
 /// The operator of a test network can restart its chains, which then count from
