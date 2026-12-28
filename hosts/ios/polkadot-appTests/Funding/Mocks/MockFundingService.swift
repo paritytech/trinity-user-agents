@@ -160,13 +160,13 @@ final class MockFundingService: FundingServiceProtocol, @unchecked Sendable {
         record(.acknowledge(entryId))
     }
 
-    func openProviderFrame(_: FundingFrameRequest) {}
+    func allowProviderScreen(_: FundingProviderScreenRequest) {}
 
-    func waitingFrames() async -> [FundingFrameRequest] {
+    func pendingScreenRequests() async -> [FundingProviderScreenRequest] {
         []
     }
 
-    func answer(frame _: FundingFrame.ID, with _: FundingFrameOutcome) {}
+    func answer(screen _: FundingProviderScreen.ID, with _: FundingFrameOutcome) {}
 
     func dismissPendingRequests() {}
 

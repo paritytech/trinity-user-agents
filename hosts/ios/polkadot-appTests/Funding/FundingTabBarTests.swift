@@ -14,7 +14,7 @@ struct FundingTabBarTests {
     func anAskForTheSessionOnScreenOpensAtOnce() {
         let (presenter, wireframe, interactor) = makePresenter(showing: ["intent"])
 
-        presenter.didReceive(fundingEvent: .frameRequested(request("intent")))
+        presenter.didReceive(fundingEvent: .providerScreenRequested(request("intent")))
 
         #expect(interactor.opened == [request("intent")])
         #expect(wireframe.notices.isEmpty)
@@ -24,7 +24,7 @@ struct FundingTabBarTests {
     func anAskForASessionOffScreenOpensFromTheNotice() throws {
         let (presenter, wireframe, interactor) = makePresenter(showing: [])
 
-        presenter.didReceive(fundingEvent: .frameRequested(request("intent")))
+        presenter.didReceive(fundingEvent: .providerScreenRequested(request("intent")))
         #expect(interactor.opened.isEmpty)
 
         let show = try #require(wireframe.notices.first)
@@ -36,9 +36,9 @@ struct FundingTabBarTests {
     func anOpenedScreenIsShown() {
         let (presenter, wireframe, _) = makePresenter(showing: [])
 
-        presenter.didReceive(fundingEvent: .presentFrame(frame("intent")))
+        presenter.didReceive(fundingEvent: .presentProviderScreen(screen("intent")))
 
-        #expect(wireframe.presentedFrames == ["intent"])
+        #expect(wireframe.presentedScreens == ["intent"])
         #expect(wireframe.notices.isEmpty)
     }
 
@@ -58,12 +58,12 @@ struct FundingTabBarTests {
         return (presenter, wireframe, interactor)
     }
 
-    private func request(_ entryId: String) -> FundingFrameRequest {
-        FundingFrameRequest(entryId: entryId, providerId: provider)
+    private func request(_ entryId: String) -> FundingProviderScreenRequest {
+        FundingProviderScreenRequest(entryId: entryId, providerId: provider)
     }
 
-    private func frame(_ entryId: String) -> FundingFrame {
-        FundingFrame(
+    private func screen(_ entryId: String) -> FundingProviderScreen {
+        FundingProviderScreen(
             id: UUID(),
             entryId: entryId,
             providerId: provider,
@@ -74,26 +74,26 @@ struct FundingTabBarTests {
 }
 
 private final class FundingInteractorSpy: MainTabBarInteractorInputProtocol {
-    private(set) var opened: [FundingFrameRequest] = []
+    private(set) var opened: [FundingProviderScreenRequest] = []
 
     func setup() {}
 
-    func openProviderFrame(_ request: FundingFrameRequest) {
+    func allowProviderScreen(_ request: FundingProviderScreenRequest) {
         opened.append(request)
     }
 }
 
 @MainActor
 private final class FundingWireframeSpy: MainTabBarWireframeProtocol {
-    private(set) var presentedFrames: [String] = []
+    private(set) var presentedScreens: [String] = []
     /// What each notice's Show does.
     private(set) var notices: [() -> Void] = []
 
-    func presentProviderFrame(_ frame: FundingFrame) {
-        presentedFrames.append(frame.entryId)
+    func presentProviderScreen(_ screen: FundingProviderScreen) {
+        presentedScreens.append(screen.entryId)
     }
 
-    func showProviderFrameNotice(for _: FundingFrameRequest, onShow: @escaping () -> Void) {
+    func showProviderScreenNotice(for _: FundingProviderScreenRequest, onShow: @escaping () -> Void) {
         notices.append(onShow)
     }
 
@@ -105,7 +105,7 @@ private final class FundingWireframeSpy: MainTabBarWireframeProtocol {
     func showSettings(from _: MainTabBarViewProtocol?) {}
     func attachFunding(view _: MainTabBarViewProtocol?) {}
     func presentFunding(_: FundingEntry) {}
-    func closeProviderFrames(entryId _: String) {}
+    func closeProviderScreens(entryId _: String) {}
     func showProviderNotWorking(_: ProductId) {}
     func showBackupSettings(from _: MainTabBarViewProtocol?) {}
     func showDeviceTransferRequest(_: DeviceTransferRequest, from _: MainTabBarViewProtocol?) {}

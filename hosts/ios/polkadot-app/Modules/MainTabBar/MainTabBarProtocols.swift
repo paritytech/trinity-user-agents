@@ -29,7 +29,7 @@ protocol MainTabBarPresenterProtocol: AnyObject {
 protocol MainTabBarInteractorInputProtocol: AnyObject {
     func setup()
     /// Lets the core present the provider's screen `request` asked for.
-    func openProviderFrame(_ request: FundingFrameRequest)
+    func allowProviderScreen(_ request: FundingProviderScreenRequest)
 }
 
 @MainActor
@@ -65,9 +65,9 @@ protocol MainTabBarWireframeProtocol: AnyObject {
 
     func attachFunding(view: MainTabBarViewProtocol?)
     func presentFunding(_ entry: FundingEntry)
-    func presentProviderFrame(_ frame: FundingFrame)
-    func closeProviderFrames(entryId: String)
-    func showProviderFrameNotice(for request: FundingFrameRequest, onShow: @escaping () -> Void)
+    func presentProviderScreen(_ screen: FundingProviderScreen)
+    func closeProviderScreens(entryId: String)
+    func showProviderScreenNotice(for request: FundingProviderScreenRequest, onShow: @escaping () -> Void)
     func showProviderNotWorking(_ providerId: ProductId)
     func showBackupSettings(from view: MainTabBarViewProtocol?)
 }

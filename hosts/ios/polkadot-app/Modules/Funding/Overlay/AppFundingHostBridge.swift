@@ -2,7 +2,7 @@ import Foundation
 import TrUAPIHost
 
 /// What the core asks of the app's funding side: the flow a session is
-/// started from, the frame a provider's own screens are shown in, and the
+/// started from, a provider's own screens, and the
 /// notices that something a session draws changed.
 protocol FundingCoreEventHandling: AnyObject, Sendable {
     /// The core is built and signed in. Until then the funding side waits for it.
@@ -22,7 +22,7 @@ protocol FundingCoreEventHandling: AnyObject, Sendable {
         target: FundingFrameTarget
     ) async -> FundingFrameOutcome
 
-    /// The provider closed its frame for session `intent`.
+    /// The provider closed its screen for session `intent`.
     func closeProviderFrame(providerId: ProductId, intent: String)
 
     /// Something session `intent` draws changed in the core.

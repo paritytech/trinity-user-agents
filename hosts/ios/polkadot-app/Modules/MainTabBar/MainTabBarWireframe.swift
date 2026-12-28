@@ -135,16 +135,16 @@ extension MainTabBarWireframe {
         funding?.present(entry)
     }
 
-    func presentProviderFrame(_ frame: FundingFrame) {
-        funding?.present(frame)
+    func presentProviderScreen(_ screen: FundingProviderScreen) {
+        funding?.present(screen)
     }
 
-    func closeProviderFrames(entryId: String) {
-        funding?.closeFrames(entryId: entryId)
+    func closeProviderScreens(entryId: String) {
+        funding?.closeProviderScreens(entryId: entryId)
     }
 
-    func showProviderFrameNotice(for request: FundingFrameRequest, onShow: @escaping () -> Void) {
-        funding?.showFrameNotice(for: request, onShow: onShow)
+    func showProviderScreenNotice(for request: FundingProviderScreenRequest, onShow: @escaping () -> Void) {
+        funding?.showProviderScreenNotice(for: request, onShow: onShow)
     }
 
     func showProviderNotWorking(_ providerId: ProductId) {

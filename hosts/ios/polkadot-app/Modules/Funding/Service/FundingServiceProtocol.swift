@@ -71,16 +71,16 @@ protocol FundingServiceProtocol: AnyObject, Sendable {
 
     /// Lets the core present the screen `request` asked for, once the user
     /// is looking at its session or tapped the notice about it.
-    func openProviderFrame(_ request: FundingFrameRequest)
+    func allowProviderScreen(_ request: FundingProviderScreenRequest)
 
     /// The screens providers asked for that the app has not opened, so their
     /// notices can be shown again after the screens were drawn anew. Leaves
     /// out those ``subscribeEvents()`` has yet to deliver.
     /// Waits for the runtime to be built.
-    func waitingFrames() async -> [FundingFrameRequest]
+    func pendingScreenRequests() async -> [FundingProviderScreenRequest]
 
-    /// Answers the provider's screen `frame`, once it is gone.
-    func answer(frame: FundingFrame.ID, with outcome: FundingFrameOutcome)
+    /// Answers the provider's screen `screen`, once it is gone.
+    func answer(screen: FundingProviderScreen.ID, with outcome: FundingFrameOutcome)
 
     /// Answers everything the core still waits on: leaves every session still
     /// being presented, as ``leave(_:)`` does, and answers every provider's
@@ -93,28 +93,28 @@ enum FundingEvent: Sendable {
     /// Show the funding flow for this new session.
     case presentationRequested(FundingEntry)
     /// A provider wants to show one of its screens for a session. The app
-    /// answers with ``FundingServiceProtocol/openProviderFrame(_:)`` at once
+    /// answers with ``FundingServiceProtocol/allowProviderScreen(_:)`` at once
     /// when that session is on screen, or after the user tapped a notice.
-    case frameRequested(FundingFrameRequest)
+    case providerScreenRequested(FundingProviderScreenRequest)
     /// Show the provider's screen the app opened; answered with
-    /// ``FundingServiceProtocol/answer(frame:with:)``.
-    case presentFrame(FundingFrame)
+    /// ``FundingServiceProtocol/answer(screen:with:)``.
+    case presentProviderScreen(FundingProviderScreen)
     /// The provider's screen for a session is done, or the core dropped the
     /// one it asked for: take it down, or its notice, and show the session in
     /// its place.
-    case frameClosed(entryId: String)
+    case providerScreenClosed(entryId: String)
     /// A provider's worker keeps crashing while the core restarts it.
     case providerNotWorking(ProductId)
 }
 
 /// A provider's ask to show one of its screens for session `entryId`.
-struct FundingFrameRequest: Equatable, Sendable {
+struct FundingProviderScreenRequest: Equatable, Sendable {
     let entryId: String
     let providerId: ProductId
 }
 
 /// A provider's screen the core is presenting.
-struct FundingFrame: Equatable, Sendable, Identifiable {
+struct FundingProviderScreen: Equatable, Sendable, Identifiable {
     let id: UUID
     let entryId: String
     let providerId: ProductId

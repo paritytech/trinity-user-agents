@@ -23,7 +23,7 @@ struct FundingServiceEventsTests {
         let events = service.subscribeEvents()
 
         #expect(try await nextEvent(events) == .providerNotWorking(ramp))
-        #expect(try await nextEvent(events) == .frameClosed(intent))
+        #expect(try await nextEvent(events) == .providerScreenClosed(intent))
     }
 
     @Test
@@ -36,7 +36,7 @@ struct FundingServiceEventsTests {
 
         service.closeProviderFrame(providerId: ramp, intent: intent)
 
-        #expect(try await nextEvent(service.subscribeEvents()) == .frameClosed(intent))
+        #expect(try await nextEvent(service.subscribeEvents()) == .providerScreenClosed(intent))
     }
 
     @available(iOS 18.0, *)
@@ -47,7 +47,7 @@ struct FundingServiceEventsTests {
         let presentation = Task(executorPreference: executor) {
             await service.presentFunding(intent: intent, direction: .in, amount: nil)
         }
-        let frame = Task(executorPreference: executor) {
+        let screen = Task(executorPreference: executor) {
             await service.presentProviderFrame(providerId: ramp, intent: intent, target: .app(route: "/kyc"))
         }
         // Runs after both asks reached the service and left their events unread.
@@ -57,7 +57,7 @@ struct FundingServiceEventsTests {
         service.workerCrashing(productId: ramp)
 
         #expect(try await nextEvent(service.subscribeEvents()) == .providerNotWorking(ramp))
-        _ = await (presentation.value, frame.value)
+        _ = await (presentation.value, screen.value)
     }
 
     @Test
@@ -66,12 +66,12 @@ struct FundingServiceEventsTests {
         var events = service.subscribeEvents().makeAsyncIterator()
         let presentation = Task { await service.presentFunding(intent: intent, direction: .in, amount: nil) }
         _ = try await events.next()
-        let frame = presentFrame(on: service)
+        let screen = presentProviderScreen(on: service)
         _ = try await events.next()
 
         service.dismissPendingRequests()
 
-        let outcomes = try await withTimeout(.hangGuard) { await (presentation.value, frame.value) }
+        let outcomes = try await withTimeout(.hangGuard) { await (presentation.value, screen.value) }
         #expect(outcomes.0 == .dismissed)
         #expect(outcomes.1 == .dismissed)
     }
@@ -100,32 +100,32 @@ struct FundingServiceEventsTests {
         let service = makeService(runtime)
         let started = FundingFixtures.started()
         try runtime.hold(#require(started.session), progress: started.progress)
-        runtime.holdFrame(intent)
+        runtime.holdScreen(intent)
 
         service.providerFrameRequested(intent: intent, providerId: ramp)
-        #expect(await service.waitingFrames().isEmpty)
-        #expect(try await nextEvent(service.subscribeEvents()) == .frameRequested(intent))
+        #expect(await service.pendingScreenRequests().isEmpty)
+        #expect(try await nextEvent(service.subscribeEvents()) == .providerScreenRequested(intent))
 
         service.dismissPendingRequests()
-        #expect(await service.waitingFrames().map(\.entryId) == [intent])
+        #expect(await service.pendingScreenRequests().map(\.entryId) == [intent])
     }
 }
 
 /// An event by the session or provider it is about.
 private enum ReceivedEvent: Equatable {
     case presentationRequested(String)
-    case frameRequested(String)
-    case presentFrame(String)
-    case frameClosed(String)
+    case providerScreenRequested(String)
+    case presentProviderScreen(String)
+    case providerScreenClosed(String)
     case providerNotWorking(ProductId)
 
     init(_ event: FundingEvent) {
         self =
             switch event {
             case let .presentationRequested(entry): .presentationRequested(entry.id)
-            case let .frameRequested(request): .frameRequested(request.entryId)
-            case let .presentFrame(frame): .presentFrame(frame.entryId)
-            case let .frameClosed(entryId): .frameClosed(entryId)
+            case let .providerScreenRequested(request): .providerScreenRequested(request.entryId)
+            case let .presentProviderScreen(screen): .presentProviderScreen(screen.entryId)
+            case let .providerScreenClosed(entryId): .providerScreenClosed(entryId)
             case let .providerNotWorking(providerId): .providerNotWorking(providerId)
             }
     }
@@ -138,7 +138,7 @@ private extension FundingServiceEventsTests {
         return service
     }
 
-    func presentFrame(on service: FundingService) -> Task<FundingFrameOutcome, Never> {
+    func presentProviderScreen(on service: FundingService) -> Task<FundingFrameOutcome, Never> {
         Task { await service.presentProviderFrame(providerId: ramp, intent: intent, target: .app(route: "/kyc")) }
     }
 

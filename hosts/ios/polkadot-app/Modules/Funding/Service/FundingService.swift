@@ -170,8 +170,8 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
         publishEntries()
     }
 
-    func openProviderFrame(_ request: FundingFrameRequest) {
-        state.withLock { _ = $0.requestedFrames.remove(request.entryId) }
+    func allowProviderScreen(_ request: FundingProviderScreenRequest) {
+        state.withLock { _ = $0.requestedScreens.remove(request.entryId) }
         calls.async { [weak self, logger] in
             guard self?.runtime?.openProviderFrame(intent: request.entryId) != true else { return }
 
@@ -179,35 +179,35 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
         }
     }
 
-    func waitingFrames() async -> [FundingFrameRequest] {
+    func pendingScreenRequests() async -> [FundingProviderScreenRequest] {
         guard let runtime = try? await runtimeSlot.built() else { return [] }
 
-        let waiting = runtime.fundingEntries().compactMap { item -> FundingFrameRequest? in
+        let waiting = runtime.fundingEntries().compactMap { item -> FundingProviderScreenRequest? in
             guard let providerId = item.session.providerId,
                   runtime.fundingFrameWaiting(intent: item.session.intent)
             else { return nil }
 
-            return FundingFrameRequest(entryId: item.session.intent, providerId: providerId)
+            return FundingProviderScreenRequest(entryId: item.session.intent, providerId: providerId)
         }
         return state.withLock { state in
-            state.requestedFrames.formUnion(waiting.map(\.entryId))
-            return waiting.filter { !state.undeliveredFrameRequests.contains($0.entryId) }
+            state.requestedScreens.formUnion(waiting.map(\.entryId))
+            return waiting.filter { !state.undeliveredScreenRequests.contains($0.entryId) }
         }
     }
 
-    func answer(frame: FundingFrame.ID, with outcome: FundingFrameOutcome) {
-        let waiting = state.withLock { $0.frames.removeValue(forKey: frame) }
+    func answer(screen: FundingProviderScreen.ID, with outcome: FundingFrameOutcome) {
+        let waiting = state.withLock { $0.screens.removeValue(forKey: screen) }
         waiting?.answer.resume(returning: outcome)
     }
 
     func dismissPendingRequests() {
-        let (presented, frames) = state.withLock { state in
-            defer { state.frames.removeAll() }
-            return (Array(state.presentations.keys), Array(state.frames.values))
+        let (presented, screens) = state.withLock { state in
+            defer { state.screens.removeAll() }
+            return (Array(state.presentations.keys), Array(state.screens.values))
         }
         presented.forEach(leave)
-        for frame in frames {
-            frame.answer.resume(returning: .dismissed)
+        for screen in screens {
+            screen.answer.resume(returning: .dismissed)
         }
     }
 }
@@ -248,7 +248,7 @@ extension FundingService: FundingCoreEventHandling {
         intent: String,
         target: FundingFrameTarget
     ) async -> FundingFrameOutcome {
-        let frame = FundingFrame(
+        let screen = FundingProviderScreen(
             id: UUID(),
             entryId: intent,
             providerId: providerId,
@@ -260,39 +260,39 @@ extension FundingService: FundingCoreEventHandling {
                 let isHeld = state.withLock { state in
                     guard !Task.isCancelled else { return false }
 
-                    state.frames[frame.id] = FundingServiceState.PendingFrame(entryId: intent, answer: continuation)
-                    state.send(.presentFrame(frame))
+                    state.screens[screen.id] = FundingServiceState.PendingScreen(entryId: intent, answer: continuation)
+                    state.send(.presentProviderScreen(screen))
                     return true
                 }
                 if !isHeld { continuation.resume(returning: .dismissed) }
             }
         } onCancel: {
-            answer(frame: frame.id, with: .dismissed)
-            state.withLock { $0.send(.frameClosed(entryId: intent)) }
+            answer(screen: screen.id, with: .dismissed)
+            state.withLock { $0.send(.providerScreenClosed(entryId: intent)) }
         }
     }
 
     /// The provider is done with its screens for session `intent`: each one
     /// still open answers `.closed`.
     func closeProviderFrame(providerId _: ProductId, intent: String) {
-        let closed = state.withLock { $0.takeFrames(of: intent) }
-        for frame in closed {
-            frame.answer.resume(returning: .closed)
+        let closed = state.withLock { $0.takeScreens(of: intent) }
+        for screen in closed {
+            screen.answer.resume(returning: .closed)
         }
-        state.withLock { $0.send(.frameClosed(entryId: intent)) }
+        state.withLock { $0.send(.providerScreenClosed(entryId: intent)) }
     }
 
     /// A provider asks to show a screen; the app opens it when the user is
     /// looking at the session, or after a tap on a notice.
     func providerFrameRequested(intent: String, providerId: ProductId) {
-        let request = FundingFrameRequest(entryId: intent, providerId: providerId)
-        state.withLock { $0.announceFrame(request) }
+        let request = FundingProviderScreenRequest(entryId: intent, providerId: providerId)
+        state.withLock { $0.announceScreenRequest(request) }
     }
 
     func fundingChanged(intent: String, kind: FundingChangeKind) {
         switch kind {
         case .session:
-            withdrawFrameRequest(intent)
+            withdrawScreenRequest(intent)
             startedWhenQuoted(intent)
             publish(intent)
             publishEntries()
@@ -319,12 +319,12 @@ private extension FundingService {
 
     /// The core dropped the screen session `entryId`'s provider asked for, as
     /// its payment moved or it ended: the notice about it goes.
-    func withdrawFrameRequest(_ entryId: String) {
-        let requested = state.withLock { $0.requestedFrames.contains(entryId) }
+    func withdrawScreenRequest(_ entryId: String) {
+        let requested = state.withLock { $0.requestedScreens.contains(entryId) }
         guard requested, let runtime, !runtime.fundingFrameWaiting(intent: entryId) else { return }
 
-        state.withLock { _ = $0.requestedFrames.remove(entryId) }
-        state.withLock { $0.send(.frameClosed(entryId: entryId)) }
+        state.withLock { _ = $0.requestedScreens.remove(entryId) }
+        state.withLock { $0.send(.providerScreenClosed(entryId: entryId)) }
     }
 
     /// Clears the session's start on its best quote on the host's side, and

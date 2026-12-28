@@ -93,8 +93,8 @@ extension MainTabBarInteractor: MainTabBarInteractorInputProtocol {
         subscribeToRestoredBalance()
     }
 
-    func openProviderFrame(_ request: FundingFrameRequest) {
-        servicesLease.coordinator.fundingService.openProviderFrame(request)
+    func allowProviderScreen(_ request: FundingProviderScreenRequest) {
+        servicesLease.coordinator.fundingService.allowProviderScreen(request)
     }
 }
 
@@ -134,8 +134,8 @@ private extension MainTabBarInteractor {
         fundingSubscription = Task { [weak self, fundingService, logger] in
             // Screens providers asked for before the tab bar was drawn get
             // their notice again.
-            for request in await fundingService.waitingFrames() {
-                await self?.presenter?.didReceive(fundingEvent: .frameRequested(request))
+            for request in await fundingService.pendingScreenRequests() {
+                await self?.presenter?.didReceive(fundingEvent: .providerScreenRequested(request))
             }
             do {
                 for try await event in events {
