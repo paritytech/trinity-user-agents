@@ -3,7 +3,10 @@ import TrUAPIHost
 
 @testable import polkadot_app
 
+/// Leaves a file where the core would leave its database.
 final class StubStackImporter: StackImporting {
+    static let fileName = "import"
+
     private(set) var databaseDirectories: [String] = []
     private let answer: () async throws -> StackImport
 
@@ -12,11 +15,16 @@ final class StubStackImporter: StackImporting {
     }
 
     func hasFiles(ofImport index: Int) -> Bool {
-        FileManager.default.fileExists(atPath: databaseDirectories[index])
+        databaseDirectories.indices.contains(index) && Self.hasFile(in: databaseDirectories[index])
+    }
+
+    static func hasFile(in databaseDirectory: String) -> Bool {
+        FileManager.default.fileExists(atPath: "\(databaseDirectory)/\(fileName)")
     }
 
     func importStack(_: BundledStack, databaseDirectory: String) async throws -> StackImport {
         databaseDirectories.append(databaseDirectory)
+        try Data().write(to: URL(fileURLWithPath: "\(databaseDirectory)/\(Self.fileName)"))
         return try await answer()
     }
 }

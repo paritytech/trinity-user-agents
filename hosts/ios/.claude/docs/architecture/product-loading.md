@@ -125,6 +125,6 @@ flowchart TD
   held in memory and delivered once the worker runs again. It is lost if the app is killed first,
   because Chat has already recorded it as processed. A press on a chat card or a Pocket card sent
   meanwhile is dropped.
-- The privileged refresh reads its list from the bundled stack. A build whose stack does not open
+- The privileged refresh reads its list from the stack the app runs. A build whose stack does not open
   refreshes no privileged product ahead of its first open.
 - Uninstalled products keep their manifest and pointers.

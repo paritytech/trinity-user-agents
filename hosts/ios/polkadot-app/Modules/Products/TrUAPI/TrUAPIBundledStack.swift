@@ -44,9 +44,10 @@ enum TrUAPIBundledStack {
     /// `nil`. An imported stack was already opened once by ``loaded``.
     static let opened: Stack? = {
         do {
+            let running = try loaded.get()
             // Only an imported stack needs the directory, and ``loaded`` has already opened it there.
-            let directory = try? TrUAPIHostRuntimeProvider.coreDatabaseDirectory()
-            return try Stack.openBundled(stack: loaded.get(), databaseDirectory: directory)
+            let directory = try? TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: running.storage())
+            return try Stack.openBundled(stack: running, databaseDirectory: directory)
         } catch {
             // A tagged line leaves the device, and an imported stack's error can name its servers.
             let tag = (try? loaded.get().imported) == nil ? "[truapi.stack] " : ""

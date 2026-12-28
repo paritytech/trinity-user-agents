@@ -98,8 +98,8 @@ private extension StackImportInteractor {
 
     func importStack(from link: String, in build: BundledStack, into storage: StackStorage) async throws {
         let directory = storage.applicationSupportDirectory
-        // The core goes on with a cancelled import, so each import gets its own directory. If the app is killed first,
-        // iOS clears it.
+        // The core goes on with a cancelled import, so each import of a new stack gets its own directory. If the app is
+        // killed first, iOS clears it.
         let staging = FileManager.default.fileExists(atPath: directory.path)
             ? nil
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -127,11 +127,16 @@ private extension StackImportInteractor {
     }
 
     func move(_ staging: URL, to directory: URL) throws {
-        try FileManager.default.createDirectory(
-            at: directory.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try FileManager.default.moveItem(at: staging, to: directory)
+        do {
+            try FileManager.default.createDirectory(
+                at: directory.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.moveItem(at: staging, to: directory)
+        } catch {
+            logger.error("Failed to keep a confirmed stack: \(error)")
+            throw error
+        }
     }
 
     func remove(_ directory: URL?) {

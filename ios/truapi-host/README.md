@@ -128,8 +128,10 @@ not answer. If the import fails, the `StackImportError` says why.
 
 `BundledStack.storageName()` gives the directory's name. The app creates it
 before the import, and deletes it when the person declines a stack they never
-confirmed. [RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has
-the import rules.
+confirmed. It can also import a new stack into a temporary directory, and move
+that directory into place when the person confirms.
+[RUNTIME.md](../../rust/crates/truapi/RUNTIME.md#imported-stacks) has the import
+rules.
 
 `HostRuntimeConfig.installationStatus` is required. It says whether this phone is the user's active installation. Only the
 active phone can use NFT purses. Pass the status the app last saved, or `.unknown` if it saved none. Report each change with

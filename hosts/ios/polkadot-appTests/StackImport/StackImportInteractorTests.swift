@@ -36,7 +36,8 @@ final class StackImportInteractorTests {
         #expect(try interactor.confirm())
         #expect(settings.string(for: .importedStackLink) == link)
         #expect(try settings.stackPick(running: bundled.importing(link)) == .running(name: "Fork"))
-        #expect(hasFiles)
+        // Where the next launch opens the stack's stored copy.
+        #expect(try StubStackImporter.hasFile(in: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: storage)))
     }
 
     @Test("declining a stack imported for the first time deletes what the import stored")
@@ -96,7 +97,8 @@ final class StackImportInteractorTests {
     @Test("a failed first import leaves nothing behind")
     func failingToImportANewStack() async {
         let importer = StubStackImporter { throw StackImportError.Expired }
-        makeInteractor(importer: importer).importStack(link: link)
+        let failing = makeInteractor(importer: importer)
+        failing.importStack(link: link)
         await presenter.waitForEvent()
 
         #expect(presenter.events == [.failure])
@@ -106,7 +108,7 @@ final class StackImportInteractorTests {
 
     /// The core goes on with an import the person cancelled, for over a minute when the stack's servers don't answer.
     @Test("a cancelled import neither holds up the next one of the same stack nor touches its files")
-    func cancelling() async {
+    func cancelling() async throws {
         let started = AsyncStream<Void>.makeStream()
         let answer = AsyncStream<Void>.makeStream()
         var isFirst = true
@@ -126,7 +128,10 @@ final class StackImportInteractorTests {
         interactor.importStack(link: link)
         await presenter.waitForEvent()
         answer.continuation.finish()
-        while importer.hasFiles(ofImport: 0) { await Task.yield() }
+        while importer.hasFiles(ofImport: 0) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
 
         #expect(presenter.events == [.offer(.fork)])
         #expect(importer.hasFiles(ofImport: 1))
