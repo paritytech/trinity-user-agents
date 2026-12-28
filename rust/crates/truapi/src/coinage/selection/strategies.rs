@@ -143,6 +143,10 @@ impl<'a> Pool<'a> {
 	///
 	/// The plan names exponents, and the first coin of each in selection's
 	/// order is split.
+	///
+	/// For example, coins of 32 and 4 cents pay 27 cents. The plan splits both, the 4
+	/// into 1, 1 and 2, and the 32 into 8, 8 and 16. Paid from the largest piece down,
+	/// 16 + 8 + 2 + 1 is the amount. The other 8 and 1 are change.
 	fn split_coins(&self, amount: u64) -> Option<Choice> {
 		if candidates_value(&self.coins) < amount {
 			return None;
@@ -216,8 +220,8 @@ fn spend_whole(coins: &[Candidate]) -> Choice {
 	}
 }
 
-/// Gives each split of `plan`, which was made for `coins`, its coin. Returns the
-/// splits and the coins left whole.
+/// Chooses the coin for each split of `plan`, which was made for `coins` and names only
+/// exponents. Returns the splits and the coins that no split consumes.
 fn assign_splits(coins: &[Candidate], plan: Vec<Split>) -> (Vec<CoinSplit>, Vec<Candidate>) {
 	let mut whole = coins.to_vec();
 	let mut splits = Vec::new();

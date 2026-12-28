@@ -10,8 +10,12 @@ use crate::{
 	durable::DurableTxStatus,
 };
 
-/// The state of `coin` if it is not due for recycling.
-pub fn coin_state(coin: &Asset, facts: WalletFacts<'_>) -> AssetState {
+/// The state that `coin` would have if no coin were due for recycling.
+///
+/// A coin that may be selected by this can still be held back.
+/// [`classify_purse`](super::classify_purse) marks the due coins afterwards, because
+/// which ones are due depends on the whole purse.
+pub fn coin_state_without_recycling(coin: &Asset, facts: WalletFacts<'_>) -> AssetState {
 	let class = coin_class(coin, facts.view);
 	let selectability = if matches!(class, CoinClass::Minting | CoinClass::Available) {
 		arriving_coin(coin, facts).map_or(Selectability::Now, Selectability::Arriving)

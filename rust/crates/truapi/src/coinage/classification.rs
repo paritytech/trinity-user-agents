@@ -14,7 +14,9 @@ pub use coins::export_status;
 
 use std::collections::HashSet;
 
-use self::{coins::coin_state, entries::entry_state, recycling::find_due_coins};
+use self::{
+	coins::coin_state_without_recycling, entries::entry_state, recycling::find_due_coins,
+};
 use super::{
 	Asset, ChainParams, PurseId, Snapshot, ledger::AssetRecord, operation::OpKey,
 	tokens::UnloadQuota,
@@ -192,14 +194,16 @@ pub fn coins_due_for_recycling(facts: WalletFacts<'_>, purse: PurseId) -> Vec<As
 /// The state that every asset of `purse` would have if no coin were due for
 /// recycling.
 fn classify_without_recycling(facts: WalletFacts<'_>, purse: PurseId) -> Vec<ClassifiedAsset> {
-	let assets = facts.view.assets(purse);
-	assets
-		.map(|record| ClassifiedAsset { record: *record, state: asset_state(&record.asset, facts) })
-		.collect()
-}
-
-fn asset_state(asset: &Asset, facts: WalletFacts<'_>) -> AssetState {
-	if asset.is_entry() { entry_state(asset, facts) } else { coin_state(asset, facts) }
+	let classify = |record: &AssetRecord| {
+		let asset = &record.asset;
+		let state = if asset.is_entry() {
+			entry_state(asset, facts)
+		} else {
+			coin_state_without_recycling(asset, facts)
+		};
+		ClassifiedAsset { record: *record, state }
+	};
+	facts.view.assets(purse).map(classify).collect()
 }
 
 #[cfg(test)]

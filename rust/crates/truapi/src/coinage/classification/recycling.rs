@@ -27,8 +27,11 @@ pub fn find_due_coins(assets: &[ClassifiedAsset], facts: WalletFacts<'_>) -> Vec
 struct PurseValue {
 	/// Every coin and entry that counts in the balance.
 	total: u128,
-	/// The part of it that is not there yet or that the policy keeps back. It leaves out
-	/// coins at the age cutoff or inside a chain lock.
+	/// The part of it that is not there yet or that the policy keeps back.
+	///
+	/// It leaves out coins at the age cutoff or inside a chain lock, although they cannot
+	/// be spent either. They can be due for recycling themselves, and [`admit_coins`]
+	/// adds the value of each coin it takes. They would count twice.
 	unavailable: u128,
 }
 

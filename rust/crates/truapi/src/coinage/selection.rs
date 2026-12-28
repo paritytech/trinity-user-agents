@@ -152,8 +152,12 @@ fn select_amount(
 		free_tokens: facts.quota.map(|quota| quota.count_tokens_for_new_operation(facts.view)),
 		target: request.forms.unload_target(),
 	};
-	for candidates in [candidates.usable_now, all] {
-		match Pool::new(candidates, unload_limits, facts).cover(amount, request.kind) {
+	// A spend that takes a locked coin has to wait, so it takes one only when the assets
+	// usable now do not cover the amount.
+	let usable_now = Pool::new(candidates.usable_now, unload_limits, facts);
+	let with_locked_coins = Pool::new(all, unload_limits, facts);
+	for pool in [usable_now, with_locked_coins] {
+		match pool.cover(amount, request.kind) {
 			Outcome::Selected(choice) => return Ok(choice.into_selection(request.purse)),
 			Outcome::ShortOfTokens => refusal = SelectError::NoUnloadToken,
 			Outcome::Uncovered => {},
