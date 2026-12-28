@@ -69,8 +69,8 @@ callbacks it takes.
 - `name`: the stack's name from the descriptor, without characters that could change how the prompt reads. It can be
   empty.
 - `unsigned`: true when the link carries no key, so whoever serves the descriptor decides what it says.
-- `localUnencrypted`: true when the link or a URL in the descriptor does not use TLS, so someone on the same network can
-  change what it serves.
+- `localUnencrypted`: true when the link, or a chain or service URL in the descriptor, is `http` or `ws`, so someone on
+  the same network can read and change what it serves.
 - `sharesBundledTld`: true when the stack has the bundled stack's TLD. Accounts derive from the seed and the TLD, so the
   person then has the same accounts on both. Other stacks the host ships are not compared.
 

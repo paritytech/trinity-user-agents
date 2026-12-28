@@ -27,6 +27,14 @@ pub struct MemoryStackRecords {
 	pub read_fails: AtomicBool,
 }
 
+impl MemoryStackRecords {
+	/// A store that holds `record` for `stack_id`.
+	pub fn holding(stack_id: String, record: Vec<u8>) -> Arc<Self> {
+		let records = Mutex::new(HashMap::from([(stack_id, record)]));
+		Arc::new(Self { records, ..Self::default() })
+	}
+}
+
 #[async_trait::async_trait]
 impl StackRecords for Arc<MemoryStackRecords> {
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {

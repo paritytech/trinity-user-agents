@@ -1069,12 +1069,12 @@ stack, one whose `tld` or `id` differs from the copy at `--out`, also when that
 copy was signed with another key (every derived account, or the name the CLI
 knows the network by, would change; remove the copy to bundle it on purpose),
 and a built-in network's copy the CLI cannot run on over either chain backend.
-With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a fetched
-copy that differs from the one at `--out` only in `sequence`, the display `name`,
-`network`, a chain's `paraId` or fields neither truapi-host nor the core reads,
-and names the same light specs, leaves it in place and reports it as current. A
-change to a field the core pins for a build that allows reserved values is
-written too, whichever stack it is.
+With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a
+fetched copy that differs from the one at `--out` only in `sequence`, the
+display `name`, `network`, a chain's `paraId`, the `web-gateway` service or
+fields neither truapi-host nor the core reads, and names the same light specs,
+leaves it in place and reports it as current. A change to a field the core pins
+for a build that allows reserved values is written too, whichever stack it is.
 `--light-specs <file>` also fetches the light specs of the relay, People, Asset
 Hub and Bulletin, checks them against the descriptor and writes them to `<file>`
 by `sha256`; the script passes it for each stack with a

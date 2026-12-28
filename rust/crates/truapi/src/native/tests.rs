@@ -31,6 +31,7 @@ use crate::{
 	},
 	stack,
 	store::CORE_DB_FILE,
+	test_support::paired_peer,
 };
 
 use super::{
@@ -913,9 +914,6 @@ pub const UNDECODABLE_DEEPLINKS: [(&str, &str); 2] = [
 	("polkadotapp://pair?handshake=ff", "invalid pairing handshake proposal"),
 ];
 
-const PEER: PairedSsoPeer =
-	PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
-
 /// Reads the reason out of any refusal, so a test names the failure it
 /// expected rather than the enum shape.
 pub fn pairing_rejection(failure: PairingError) -> String {
@@ -937,7 +935,7 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 	};
 
 	let deeplink = crate::test_support::proposal_deeplink(
-		PEER,
+		paired_peer(),
 		vec![
 			MetadataEntry(MetadataKey::HostName, "Polkadot Desktop Host".to_string()),
 			MetadataEntry(MetadataKey::PlatformType, "macOS".to_string()),
@@ -948,7 +946,7 @@ fn a_pairing_deeplink_yields_the_proposal_it_carries() {
 	assert_eq!(
 		parse_pairing_deeplink(deeplink).expect("a well-formed deeplink decodes"),
 		PairingProposal {
-			peer: PEER,
+			peer: paired_peer(),
 			metadata: PairingProposalMetadata {
 				host_name: Some("Polkadot Desktop Host".to_string()),
 				platform_type: Some("macOS".to_string()),
@@ -1003,7 +1001,7 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 
 /// A deeplink whose handshake names each of `stack_ids` as its stack.
 fn deeplink_naming(stack_ids: &[String]) -> String {
-	crate::test_support::deeplink_naming(PEER, stack_ids)
+	crate::test_support::deeplink_naming(paired_peer(), stack_ids)
 }
 
 /// Answering a pairing host on another stack pairs two hosts that read
@@ -1043,11 +1041,7 @@ fn the_deeplink_entry_points_refuse_a_pairing_host_on_another_stack() {
 /// runtime refuses.
 #[test]
 fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
-	let bundled = native_bundled_stack(
-		&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
-		serde_json::json!({ "allowed": true }),
-	);
-	let stack = Stack::open_bundled(bundled, None).unwrap();
+	let stack = Stack::open_bundled(native_host_runtime_config().stack, None).unwrap();
 	let own = stack.pointer().unwrap();
 	let other = crate::test_support::test_stack_pointer(None).stack_id();
 	let check = |stack_ids: &[String]| stack.check_pairing_deeplink(deeplink_naming(stack_ids));
@@ -1074,7 +1068,7 @@ fn a_bundled_stack_checks_a_pairing_deeplink_as_the_runtime_does() {
 #[test]
 fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 	let host = native_host_runtime_no_session();
-	let deeplink = crate::test_support::proposal_deeplink(PEER, Vec::new());
+	let deeplink = crate::test_support::proposal_deeplink(paired_peer(), Vec::new());
 
 	let answered = futures::executor::block_on(host.establish_pairing(deeplink.clone()))
 		.expect_err("no session means no handshake to answer");
@@ -1104,11 +1098,11 @@ fn the_peer_entry_points_need_the_core_signing_host() {
 
 	for failure in [
 		pairing_rejection(
-			futures::executor::block_on(host.resume_pairing(PEER))
+			futures::executor::block_on(host.resume_pairing(paired_peer()))
 				.expect_err("no session means no pairing to serve"),
 		),
 		pairing_rejection(
-			futures::executor::block_on(host.disconnect_paired_host(PEER))
+			futures::executor::block_on(host.disconnect_paired_host(paired_peer()))
 				.expect_err("no session means no disconnect to sign"),
 		),
 	] {
@@ -1125,9 +1119,12 @@ fn the_peer_entry_points_need_the_core_signing_host() {
 fn a_paired_device_reaches_the_host_callbacks() {
 	let (callbacks, _events, platform) = event_platform();
 
-	crate::DevicePairingObserver::device_paired(&platform, PEER);
+	crate::DevicePairingObserver::device_paired(&platform, paired_peer());
 
-	assert_eq!(*callbacks.paired_devices.lock().expect("paired device mutex poisoned"), vec![PEER]);
+	assert_eq!(
+		*callbacks.paired_devices.lock().expect("paired device mutex poisoned"),
+		vec![paired_peer()]
+	);
 }
 
 #[derive(Default)]
@@ -2908,16 +2905,9 @@ fn serve_chains(
 /// again, and they describe the asset and the token as the chains do.
 #[test]
 fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
-	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
-	let mut bundled =
-		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	bundled["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-	]);
-	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
-	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let mut bundled = crate::test_support::with_host_services(
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+	);
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
@@ -5438,7 +5428,7 @@ fn unserved_descriptor(tld: &str) -> serde_json::Value {
 /// unsigned descriptor.
 fn import(
 	stack: BundledStack,
-	directory: &std::path::Path,
+	directory: &Path,
 	served: serde_json::Value,
 ) -> Result<StackImport, StackImportError> {
 	import_served(stack, directory, serde_json::to_vec(&served).expect("a JSON value serialises"))
@@ -5447,7 +5437,7 @@ fn import(
 /// Imports `stack` into `directory`, its stack server serving `served`.
 fn import_served(
 	stack: BundledStack,
-	directory: &std::path::Path,
+	directory: &Path,
 	served: Vec<u8>,
 ) -> Result<StackImport, StackImportError> {
 	let directory = directory.to_string_lossy().into_owned();
@@ -5467,8 +5457,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	let runnable = importable_descriptor("paseo");
 	let mut without_services = runnable.clone();
 	without_services["services"] = serde_json::json!([]);
-	let mut expired = runnable.clone();
-	expired["expiresAt"] = 1.into();
+	let expired = crate::test_support::expired(runnable.clone());
 	let (signed_link, signed) = crate::test_support::sign_test_descriptor_with(
 		&runnable,
 		&crate::test_support::IMPORTED_STACK_SECRET,
@@ -5546,7 +5535,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let database_directory = directory.path().to_string_lossy().into_owned();
 	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
-	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
+	let stack_id = crate::test_support::test_stack_pointer(None).stack_id();
 
 	let runtime = build_runtime(HostRuntimeConfig {
 		stack: stack.clone(),
@@ -5571,6 +5560,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			runtime.stack_status().generation,
 			launched_from,
 			opened.tld().to_owned(),
+			crate::stack::checks(&opened).is_none(),
 			without_a_directory,
 			services_without_a_directory,
 			stack.storage_name().expect("the config parses"),
@@ -5582,6 +5572,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			"imported".to_owned(),
 			true,
 			"testnet".to_owned(),
+			true,
 			Some(NativeRuntimeConfigError::no_database_directory()),
 			Some(NativeRuntimeConfigError::no_database_directory()),
 			Some(crate::platform::stack_storage_name(&stack_id)),
@@ -5590,6 +5581,17 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			None,
 		)
 	);
+}
+
+/// A signed stack is its key, not its URL. Its data stays under the key, so the
+/// host still finds it once the publisher moves the stack to another URL.
+#[test]
+fn a_signed_stack_keeps_its_data_under_its_key() {
+	let secret = Some(&crate::test_support::IMPORTED_STACK_SECRET);
+	let stack = importing_stack(true, Some(crate::test_support::test_stack_link(secret)));
+	let stack_id = crate::test_support::test_stack_pointer(secret).stack_id();
+
+	assert_eq!(stack.storage_name(), Ok(Some(crate::platform::stack_storage_name(&stack_id))));
 }
 
 /// An app opens its wallet and pays only with the stack's payment asset. An
