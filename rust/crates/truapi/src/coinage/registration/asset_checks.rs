@@ -3,73 +3,68 @@
 use itertools::Itertools;
 use rusqlite::Connection;
 
-use super::{Admission, RecordAssets, RegisterError, creator, is_held};
+use super::{
+	Admission, RecordAssets, RegisterError,
+	record_queries::{creator, is_held},
+};
 use crate::{
 	coinage::{Asset, ledger},
 	durable::DurableTxId,
-	store::DbError,
 };
 
-/// Why the assets of `records` may not be written; none when they may.
-pub fn find_refusal(
+/// Checks that the assets of `records` may be written.
+pub fn check_assets(
 	conn: &Connection,
 	admission: Admission,
 	records: &[(DurableTxId, RecordAssets)],
-) -> Result<Option<RegisterError>, DbError> {
-	if let Some(repeated) = find_repeated_asset(records) {
-		return Ok(Some(repeated));
-	}
+) -> Result<(), RegisterError> {
+	check_repeated_assets(records)?;
 	for (_, assets) in records {
-		if let Some(refusal) = find_refused_asset(conn, admission, assets)? {
-			return Ok(Some(refusal));
+		for input in &assets.inputs {
+			check_input(conn, admission, input)?;
+		}
+		for output in &assets.outputs {
+			check_output(conn, output)?;
 		}
 	}
-	Ok(None)
+	Ok(())
 }
 
-/// The refusal of the first asset that `records` consume twice, or else create
-/// twice.
-fn find_repeated_asset(records: &[(DurableTxId, RecordAssets)]) -> Option<RegisterError> {
+/// Refuses `records` that consume one asset twice, or else create one twice.
+fn check_repeated_assets(records: &[(DurableTxId, RecordAssets)]) -> Result<(), RegisterError> {
 	let mut inputs = records.iter().flat_map(|(_, assets)| &assets.inputs).duplicates();
+	if let Some(input) = inputs.next() {
+		return Err(RegisterError::InputTaken(*input));
+	}
 	let mut outputs = records.iter().flat_map(|(_, assets)| &assets.outputs).duplicates();
-	let repeated_input = inputs.next().map(|input| RegisterError::InputTaken(*input));
-	repeated_input.or_else(|| outputs.next().map(|output| RegisterError::OutputNotFresh(*output)))
+	if let Some(output) = outputs.next() {
+		return Err(RegisterError::OutputNotFresh(*output));
+	}
+	Ok(())
 }
 
-/// The refusal of the first of `assets` that conflicts with what is stored.
-fn find_refused_asset(
-	conn: &Connection,
-	admission: Admission,
-	assets: &RecordAssets,
-) -> Result<Option<RegisterError>, DbError> {
-	for input in &assets.inputs {
-		if let Some(refusal) = find_input_refusal(conn, admission, input)? {
-			return Ok(Some(refusal));
-		}
-	}
-	for output in &assets.outputs {
-		if !can_be_created(conn, output)? {
-			return Ok(Some(RegisterError::OutputNotFresh(*output)));
-		}
-	}
-	Ok(None)
-}
-
-fn find_input_refusal(
+/// Refuses an input that another transaction holds, or whose secret was handed
+/// out and `admission` does not allow that.
+fn check_input(
 	conn: &Connection,
 	admission: Admission,
 	input: &Asset,
-) -> Result<Option<RegisterError>, DbError> {
+) -> Result<(), RegisterError> {
 	if is_held(conn, input)? {
-		return Ok(Some(RegisterError::InputTaken(*input)));
+		return Err(RegisterError::InputTaken(*input));
 	}
-	let is_marked = ledger::read_mark(conn, input)?.is_some();
-	let is_refused = is_marked && admission == Admission::Ordinary;
-	Ok(is_refused.then_some(RegisterError::Disclosed(*input)))
+	let is_marked = ledger::read_disclosure(conn, input)?.is_some();
+	if is_marked && admission == Admission::Ordinary {
+		return Err(RegisterError::Disclosed(*input));
+	}
+	Ok(())
 }
 
-/// Whether `output` is an asset of this layer that no record creates yet.
-fn can_be_created(conn: &Connection, output: &Asset) -> Result<bool, DbError> {
+/// Refuses an output that a record creates already, and a peer's coin.
+fn check_output(conn: &Connection, output: &Asset) -> Result<(), RegisterError> {
 	let is_peer_coin = matches!(output, Asset::PeerCoin(_));
-	Ok(!is_peer_coin && creator(conn, output)?.is_none())
+	if is_peer_coin || creator(conn, output)?.is_some() {
+		return Err(RegisterError::OutputNotFresh(*output));
+	}
+	Ok(())
 }

@@ -39,8 +39,8 @@ impl RecordFacts {
 	}
 }
 
-/// Every record of this layer, with the indexes B1 reads: who consumes an
-/// asset, and who creates it.
+/// Every record of this layer, with an index of who consumes an asset and an
+/// index of who creates it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registrations {
 	records: BTreeMap<DurableTxId, RecordFacts>,
