@@ -196,11 +196,12 @@ pub fn classify_purse(
 ) -> Vec<ClassifiedAsset> {
 	let due_coins = coins_due_for_recycling(view, purse, quota, now, params);
 	let due_coins: HashSet<Asset> = due_coins.into_iter().collect();
-	let classify = |record: &AssetRecord| ClassifiedAsset {
-		record: *record,
-		state: classify(&record.asset, view, &due_coins, now, params),
-	};
-	view.assets(purse).map(classify).collect()
+	view.assets(purse)
+		.map(|record| ClassifiedAsset {
+			record: *record,
+			state: classify(&record.asset, view, &due_coins, now, params),
+		})
+		.collect()
 }
 
 /// The state of `asset`, when `due_coins` are the coins of its purse that are due
