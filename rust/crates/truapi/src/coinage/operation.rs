@@ -1,4 +1,4 @@
-//! B4 · Operation model: each operation's identity and kind, the arguments
+//! The operation model: each operation's identity and kind, the arguments
 //! it was started with, a requested cancellation, an export's coins and
 //! release, an offload's stored wait, and the stored end of an operation
 //! that has no transactions to read it from.
@@ -9,13 +9,13 @@
 
 use const_format::concatcp;
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, named_params};
 use sp_crypto_hashing::blake2_256;
 
 use super::{
 	PurseId,
 	ledger::AssetRecord,
-	queries::{decode, decode_optional, rows},
+	queries::{decode_optional, read_name, read_optional_name, rows},
 };
 use crate::{durable::GroupId, store::DbError};
 
@@ -48,7 +48,7 @@ impl OpKey {
 	}
 }
 
-/// When a failed attempt of an operation's transaction is built again (E3).
+/// When a failed attempt of an operation's transaction is built again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum Retry {
 	/// Until this time, in Unix seconds.
@@ -61,7 +61,11 @@ pub enum Retry {
 }
 
 /// What an operation does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+///
+/// The core database stores the name of the variant, so a variant must not be
+/// renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum OpKind {
 	/// Moves value between two purses.
 	Rebalance,
@@ -89,7 +93,11 @@ pub enum OpKind {
 
 /// How an offload or a reconstruction ended, which its records alone do not
 /// say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+///
+/// The core database stores the name of the variant, so a variant must not be
+/// renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum OperationEnd {
 	/// An offload's plan reached the amount, or a reconstruction's scan
 	/// finished.
@@ -119,20 +127,24 @@ pub enum Begun {
 }
 
 /// Why an operation request was refused. Nothing was written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[must_use]
+#[derive(Debug, thiserror::Error)]
 pub enum OperationError {
 	/// The key names an operation with a different kind or arguments.
-	#[display("the key names an operation with different arguments")]
+	#[error("the key names an operation with different arguments")]
 	KeyReused,
 	/// An export, or one of the layer's own operations, cannot be cancelled.
-	#[display("the operation cannot be cancelled")]
+	#[error("the operation cannot be cancelled")]
 	NotCancellable,
 	/// No operation has this key.
-	#[display("no operation has this key")]
+	#[error("no operation has this key")]
 	UnknownOperation,
+	/// The store failed.
+	#[error(transparent)]
+	Db(#[from] DbError),
 }
 
-/// One operation as B4 stores it.
+/// One operation as it is stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationRecord {
 	/// Its key.
@@ -163,8 +175,8 @@ pub struct DeleteArguments {
 	pub drain_into: PurseId,
 }
 
-/// What an import is started with: never the coins' secrets, which B2
-/// keeps apart until each claim is final.
+/// What an import is started with: never the coins' secrets, which the
+/// ledger keeps apart until each claim is final.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct ImportArguments {
 	/// The purse that receives the coins.
@@ -191,18 +203,30 @@ impl OperationRecord {
 }
 
 /// Records a new operation, or finds the one `key` already names. The first
-/// step of every primitive that starts an operation, so a repeated call
-/// joins it instead of starting a second one (invariant 5).
+/// step of every call that starts an operation, so a repeated call joins the
+/// operation instead of starting a second one.
 pub fn begin(
 	tx: &Transaction<'_>,
 	key: &OpKey,
 	kind: OpKind,
 	arguments: &[u8],
-) -> Result<Result<Begun, OperationError>, DbError> {
-	if let Some(existing) = read(tx, key)? {
-		let same = existing.kind == kind && existing.arguments == arguments;
-		return Ok(if same { Ok(Begun::Existing) } else { Err(OperationError::KeyReused) });
+) -> Result<Begun, OperationError> {
+	let Some(existing) = read(tx, key)? else {
+		insert_operation(tx, key, kind, arguments)?;
+		return Ok(Begun::New);
+	};
+	if existing.kind != kind || existing.arguments != arguments {
+		return Err(OperationError::KeyReused);
 	}
+	Ok(Begun::Existing)
+}
+
+fn insert_operation(
+	tx: &Transaction<'_>,
+	key: &OpKey,
+	kind: OpKind,
+	arguments: &[u8],
+) -> Result<(), DbError> {
 	tx.execute(
 		r#"
 			INSERT INTO coinage_operation (scope, id, kind, arguments)
@@ -210,28 +234,23 @@ pub fn begin(
 		"#,
 		named_params! {
 			":scope": key.scope,
-			":id": key.id.as_slice(),
-			":kind": kind.encode(),
+			":id": key.id,
+			":kind": <&str>::from(kind),
 			":arguments": arguments,
 		},
 	)?;
-	Ok(Ok(Begun::New))
+	Ok(())
 }
 
-/// Records a cancellation request (invariant 1). A request for an operation
-/// that has already ended changes nothing that matters and succeeds.
-pub fn request_cancel(
-	tx: &Transaction<'_>,
-	key: &OpKey,
-) -> Result<Result<(), OperationError>, DbError> {
-	let Some(existing) = read(tx, key)? else {
-		return Ok(Err(OperationError::UnknownOperation));
-	};
+/// Records that the caller asked to cancel the operation. A request for an
+/// operation that has already ended changes nothing that matters and succeeds.
+pub fn request_cancel(tx: &Transaction<'_>, key: &OpKey) -> Result<(), OperationError> {
+	let existing = read(tx, key)?.ok_or(OperationError::UnknownOperation)?;
 	if existing.kind == OpKind::Export || key.is_own() {
-		return Ok(Err(OperationError::NotCancellable));
+		return Err(OperationError::NotCancellable);
 	}
 	update(tx, key, "cancel_requested = 1", None)?;
-	Ok(Ok(()))
+	Ok(())
 }
 
 /// Records that an export was released, or given up at start.
@@ -239,13 +258,13 @@ pub fn record_release(tx: &Transaction<'_>, export: &OpKey) -> Result<(), DbErro
 	update(tx, export, "released = 1", None)
 }
 
-/// Stores the wait F3's plan decided.
+/// Stores what an offload waits for before its next plan runs.
 pub fn record_offload_wait(
 	tx: &Transaction<'_>,
 	offload: &OpKey,
 	wait: OffloadWait,
 ) -> Result<(), DbError> {
-	update(tx, offload, "offload_wait = :value", Some(wait.encode()))
+	update(tx, offload, "offload_wait = :value", Some(&wait.encode()))
 }
 
 /// Clears an offload's stored wait, when its next plan runs.
@@ -256,7 +275,7 @@ pub fn clear_offload_wait(tx: &Transaction<'_>, offload: &OpKey) -> Result<(), D
 /// Stores an offload's or a reconstruction's end. An offload's plan never
 /// runs after it.
 pub fn record_end(tx: &Transaction<'_>, key: &OpKey, end: OperationEnd) -> Result<(), DbError> {
-	update(tx, key, "ended = :value", Some(end.encode()))
+	update(tx, key, "ended = :value", Some(&<&str>::from(end)))
 }
 
 /// Stores the coins an export hands to its payee.
@@ -265,7 +284,7 @@ pub fn record_exported(
 	export: &OpKey,
 	coins: &[AssetRecord],
 ) -> Result<(), DbError> {
-	update(tx, export, "exported = :value", Some(coins.encode()))
+	update(tx, export, "exported = :value", Some(&coins.encode()))
 }
 
 /// Every operation, for a snapshot.
@@ -291,7 +310,7 @@ pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, D
 	let found = conn
 		.query_row(
 			SELECT_OPERATION,
-			named_params! { ":scope": key.scope, ":id": key.id.as_slice() },
+			named_params! { ":scope": key.scope, ":id": key.id },
 			operation_record,
 		)
 		.optional()?;
@@ -302,7 +321,7 @@ fn update(
 	tx: &Transaction<'_>,
 	key: &OpKey,
 	assignment: &str,
-	value: Option<Vec<u8>>,
+	value: Option<&dyn ToSql>,
 ) -> Result<(), DbError> {
 	let sql = format!(
 		r#"
@@ -313,27 +332,24 @@ fn update(
 		"#
 	);
 	match value {
-		Some(value) => tx.execute(
-			&sql,
-			named_params! { ":scope": key.scope, ":id": key.id.as_slice(), ":value": value },
-		)?,
-		None => {
-			tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id.as_slice() })?
+		Some(value) => {
+			tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id, ":value": value })?
 		},
+		None => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id })?,
 	};
 	Ok(())
 }
 
 /// The operation in the columns of [`SELECT_OPERATIONS`].
-fn operation_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
+fn operation_record(row: &Row<'_>) -> rusqlite::Result<OperationRecord> {
 	Ok(OperationRecord {
 		key: OpKey { scope: row.get(0)?, id: row.get(1)? },
-		kind: decode(row, 2)?,
+		kind: read_name::<OpKind>(row, "kind")?,
 		arguments: row.get(3)?,
 		cancel_requested: row.get(4)?,
 		released: row.get(5)?,
 		offload_wait: decode_optional(row, 6)?,
-		end: decode_optional(row, 7)?,
+		end: read_optional_name::<OperationEnd>(row, "ended")?,
 		exported: decode_optional(row, 8)?.unwrap_or_default(),
 	})
 }
