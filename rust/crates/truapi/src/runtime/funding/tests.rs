@@ -1465,7 +1465,8 @@ fn an_adopted_top_up_being_credited_names_the_hosts_top_up() {
 
 // A withdrawal adopted after the user's payment reached its provider is
 // released for the amount it sought and stays with the provider, which
-// reports the payout.
+// reports the payout. Its money moved, so a cancel is a request to the
+// provider however often it is made.
 #[test]
 fn an_adopted_withdrawal_that_was_paid_is_released_and_awaits_its_payout() {
 	let registry = registry_on(&open_memory_core_db());
@@ -1477,6 +1478,8 @@ fn an_adopted_withdrawal_that_was_paid_is_released_and_awaits_its_payout() {
 	block_on(registry.adopt(NOW, &ramp(), vec![funding])).expect("adopted");
 	let released = registry.get("job_1").map(|session| session.stage);
 	let handed = registry.pending_calls(&ramp()).len();
+	let first = block_on(registry.cancel(NOW, "job_1")).expect("cancelled");
+	let second = block_on(registry.cancel(NOW + 1, "job_1")).expect("cancelled");
 
 	let paid_out = block_on(registry.report(
 		NOW + 1,
@@ -1487,8 +1490,14 @@ fn an_adopted_withdrawal_that_was_paid_is_released_and_awaits_its_payout() {
 	.expect("stored");
 
 	assert_eq!(
-		(released, handed, paid_out),
-		(Some(FundingStage::Released { debited: 100, settled_at_ms: NOW - DAY_MS }), 1, Ok(()))
+		(released, handed, first, second, paid_out),
+		(
+			Some(FundingStage::Released { debited: 100, settled_at_ms: NOW - DAY_MS }),
+			1,
+			CancelOutcome::Requested,
+			CancelOutcome::Pending,
+			Ok(())
+		)
 	);
 }
 

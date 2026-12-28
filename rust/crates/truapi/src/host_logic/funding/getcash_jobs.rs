@@ -14,7 +14,7 @@
 //! | --- | --- |
 //! | Top-up, no deposit seen | Not started |
 //! | Top-up, deposit seen, also when it then failed | Payment received |
-//! | Top-up, claim registered with the host | Crediting that top-up |
+//! | Top-up, claim registered with the host, also when it then failed | Crediting that top-up |
 //! | Top-up, claimed | None |
 //! | Withdrawal, no payment seen | Not started |
 //! | Withdrawal, payment seen, also when it then failed | Released |
@@ -92,31 +92,56 @@ struct Claim {
 	amount: Option<String>,
 }
 
+/// A stored value that is not a map of getcash jobs, so what it owes the
+/// user cannot be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("getcash's stored jobs under {key} are not a map of jobs")]
+pub struct UnreadableJobs {
+	/// The product storage key the value is kept under.
+	pub key: &'static str,
+}
+
 /// The funding getcash's stored jobs still owe the user, oldest first:
 /// `top_ups` and `withdrawals` are the values under [`TOP_UPS_KEY`] and
 /// [`WITHDRAWALS_KEY`], when the store holds them. A value that is not a map
-/// of jobs reads as none, and a record that does not read as a job of the
-/// version this knows is passed over.
-pub fn pending(top_ups: Option<&[u8]>, withdrawals: Option<&[u8]>) -> Vec<AdoptedFunding> {
-	let mut funding = newest(jobs(top_ups, TOP_UP_RECORD).filter_map(top_up).collect());
-	funding.extend(newest(jobs(withdrawals, WITHDRAWAL_RECORD).filter_map(withdrawal).collect()));
+/// of jobs is an error, as reading it as none would drop what it owes. A
+/// record in the map that does not read as a job of the version this knows
+/// is passed over and logged.
+pub fn pending(
+	top_ups: Option<&[u8]>,
+	withdrawals: Option<&[u8]>,
+) -> Result<Vec<AdoptedFunding>, UnreadableJobs> {
+	let top_ups = jobs(top_ups, TOP_UPS_KEY, TOP_UP_RECORD)?;
+	let withdrawals = jobs(withdrawals, WITHDRAWALS_KEY, WITHDRAWAL_RECORD)?;
+	let mut funding = within_limit(top_ups.into_iter().filter_map(top_up).collect());
+	funding.extend(within_limit(withdrawals.into_iter().filter_map(withdrawal).collect()));
 	funding.sort_by_key(|funding| funding.opened_at_ms);
-	funding
+	Ok(funding)
 }
 
-/// The jobs of record version `version` in a stored map of them.
-fn jobs(stored: Option<&[u8]>, version: u64) -> impl Iterator<Item = Job> {
-	stored
-		.and_then(|stored| serde_json::from_slice::<serde_json::Map<String, Value>>(stored).ok())
-		.unwrap_or_default()
+/// The jobs of record version `version` in the map stored under `key`.
+fn jobs(stored: Option<&[u8]>, key: &'static str, version: u64) -> Result<Vec<Job>, UnreadableJobs> {
+	let Some(stored) = stored else { return Ok(Vec::new()) };
+	let records = serde_json::from_slice::<serde_json::Map<String, Value>>(stored)
+		.map_err(|_| UnreadableJobs { key })?;
+	Ok(records
 		.into_iter()
-		.filter_map(|(_, record)| serde_json::from_value::<Job>(record).ok())
-		.filter(move |job| job.v == version)
+		.filter_map(|(session_id, record)| {
+			let job = serde_json::from_value::<Job>(record).ok().filter(|job| job.v == version);
+			if job.is_none() {
+				tracing::warn!(key, %session_id, "a getcash record does not read as a job");
+			}
+			job
+		})
+		.collect())
 }
 
-/// The newest [`JOBS_LIMIT`] of `funding`.
-fn newest(mut funding: Vec<AdoptedFunding>) -> Vec<AdoptedFunding> {
-	funding.sort_by_key(|funding| core::cmp::Reverse(funding.opened_at_ms));
+/// At most [`JOBS_LIMIT`] of `funding`: every job whose money moved before
+/// any that has not started, and within each the newest.
+fn within_limit(mut funding: Vec<AdoptedFunding>) -> Vec<AdoptedFunding> {
+	funding.sort_by_key(|funding| {
+		(funding.progress == AdoptedProgress::NotStarted, core::cmp::Reverse(funding.opened_at_ms))
+	});
 	if funding.len() > JOBS_LIMIT {
 		tracing::warn!(jobs = funding.len(), "more getcash jobs than are read as funding");
 		funding.truncate(JOBS_LIMIT);
@@ -127,7 +152,7 @@ fn newest(mut funding: Vec<AdoptedFunding>) -> Vec<AdoptedFunding> {
 /// The funding a top-up job still owes, if any.
 fn top_up(job: Job) -> Option<AdoptedFunding> {
 	let claim_phase = job.claim.as_ref().map(|claim| claim.phase.as_str());
-	if job.way_home || (job.done && claim_phase == Some("claimed")) {
+	if job.way_home || claim_phase == Some("claimed") {
 		return None;
 	}
 	let failed = job.phase == "failed";
@@ -137,10 +162,11 @@ fn top_up(job: Job) -> Option<AdoptedFunding> {
 		job.state.funds_seen_at.is_some() ||
 		(!failed && job.deposit_seen.is_some());
 	let received_at_ms = job.state.funds_seen_at.unwrap_or(job.created_at);
+	// The host holds a registered claim whether or not the job then failed.
 	let registered = job
 		.claim
 		.as_ref()
-		.filter(|claim| claim.phase == "claiming" && !failed)
+		.filter(|claim| claim.phase == "claiming")
 		.and_then(|claim| Some((id(claim.id.as_deref()?)?, units(claim.amount.as_deref())?)));
 	let progress = match (registered, seen) {
 		(Some((top_up_id, amount)), _) => {

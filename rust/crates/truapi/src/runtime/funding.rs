@@ -2638,15 +2638,17 @@ impl RuntimeServices {
 	/// sessions `provider_id` serves: `top_ups` and `withdrawals` are the
 	/// values its product storage held under
 	/// [`getcash_jobs::TOP_UPS_KEY`] and [`getcash_jobs::WITHDRAWALS_KEY`],
-	/// read as [`getcash_jobs::pending`] describes. Returns the intents
-	/// adopted.
+	/// read as [`getcash_jobs::pending`] describes. Nothing is adopted when
+	/// either value is not a map of jobs. Returns the intents adopted.
 	pub async fn adopt_getcash_funding(
 		&self,
 		provider_id: &ProductId,
 		top_ups: Option<&[u8]>,
 		withdrawals: Option<&[u8]>,
-	) -> Result<Vec<String>, FundingSessionError> {
-		self.adopt_funding_sessions(provider_id, getcash_jobs::pending(top_ups, withdrawals)).await
+	) -> Result<Vec<String>, GenericError> {
+		let funding = getcash_jobs::pending(top_ups, withdrawals)
+			.map_err(|error| GenericError { reason: error.to_string() })?;
+		Ok(self.adopt_funding_sessions(provider_id, funding).await?)
 	}
 
 	/// Hand open session `intent` to the provider the user chose, on the

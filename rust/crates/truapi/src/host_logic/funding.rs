@@ -1765,11 +1765,12 @@ impl FundingSession {
 	}
 
 	/// Whether money moved for the session: the provider started funds for
-	/// it or saw the user's payment. From then on nothing but the provider
-	/// ends the session: a cancel is a request it answers, and no deadline
-	/// expires it.
+	/// it or saw the user's payment, or it was released. From then on nothing
+	/// but the provider ends the session: a cancel is a request it answers,
+	/// and no deadline expires it.
 	pub fn money_moved(&self) -> bool {
 		self.funds_started() ||
+			matches!(self.stage, FundingStage::Released { .. }) ||
 			self.updates.iter().any(|record| {
 				matches!(
 					record.update,
