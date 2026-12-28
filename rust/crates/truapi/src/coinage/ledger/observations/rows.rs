@@ -67,18 +67,14 @@ const WRITE_ENTRY: &str = r#"
 pub fn all_coin_observations(
 	conn: &Connection,
 ) -> Result<HashMap<Asset, Observation<CoinRead>>, DbError> {
-	let stored =
-		rows(conn, SELECT_COINS, |row| Ok((decode::<Asset>(row, 0)?, coin_observation(row)?)))?;
-	Ok(stored.into_iter().collect())
+	rows(conn, SELECT_COINS, |row| Ok((decode(row, 0)?, coin_observation(row)?)))
 }
 
 /// The stored observation of every entry that was read, by entry.
 pub fn all_entry_observations(
 	conn: &Connection,
 ) -> Result<HashMap<Asset, EntryObservation>, DbError> {
-	let stored =
-		rows(conn, SELECT_ENTRIES, |row| Ok((decode::<Asset>(row, 0)?, entry_observation(row)?)))?;
-	Ok(stored.into_iter().collect())
+	rows(conn, SELECT_ENTRIES, |row| Ok((decode(row, 0)?, entry_observation(row)?)))
 }
 
 /// The stored observation of `coin`, or none when no read of it has returned.

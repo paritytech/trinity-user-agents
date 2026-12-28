@@ -6,10 +6,9 @@
 //! end of an old claim never deletes the secret a new one needs.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
-use zeroize::Zeroizing;
 
 use crate::{
-	coinage::{CoinSecret, PeerCoin, operation::OpKey, queries::conversion_error},
+	coinage::{CoinSecret, PeerCoin, operation::OpKey},
 	store::DbError,
 };
 
@@ -44,7 +43,7 @@ pub fn read_peer_secret(
 	claim: &OpKey,
 	account: &[u8; 32],
 ) -> Result<Option<CoinSecret>, DbError> {
-	let secret = conn
+	let secret: Option<[u8; 64]> = conn
 		.query_row(
 			r#"
 				SELECT secret
@@ -54,10 +53,10 @@ pub fn read_peer_secret(
 					AND operation_id = :id
 			"#,
 			named_params! { ":account": account, ":scope": claim.scope, ":id": claim.id },
-			coin_secret,
+			|row| row.get(0),
 		)
 		.optional()?;
-	Ok(secret)
+	Ok(secret.map(CoinSecret::from))
 }
 
 /// Deletes the secrets of the claims in `ended`, each given with the account of
@@ -78,11 +77,4 @@ pub fn delete_peer_secrets(
 		)?;
 	}
 	Ok(())
-}
-
-fn coin_secret(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoinSecret> {
-	let bytes: Zeroizing<Vec<u8>> = Zeroizing::new(row.get(0)?);
-	<[u8; 64]>::try_from(bytes.as_slice())
-		.map(CoinSecret::from)
-		.map_err(|_| conversion_error(0, "a coin secret is 64 bytes"))
 }

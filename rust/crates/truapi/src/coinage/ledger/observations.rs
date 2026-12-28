@@ -9,7 +9,7 @@ mod rows;
 pub use rows::{all_coin_observations, all_entry_observations};
 
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 
 use self::rows::{
 	read_coin_observation, read_entry_observation, write_coin_observation, write_entry_observation,
@@ -90,7 +90,13 @@ pub fn record_observations(
 	now: u64,
 	page_size: u32,
 ) -> Result<(), DbError> {
-	let highest_finalized = raise_highest_finalized(tx, &reads.run, reads.finalized)?;
+	let stored_highest = read_highest_finalized(tx, &reads.run)?;
+	let highest_finalized =
+		stored_highest.map_or(reads.finalized, |stored| stored.max(reads.finalized));
+	if stored_highest != Some(highest_finalized) {
+		let raised = FinalizedBlock { run: reads.run.clone(), number: highest_finalized };
+		write_setting(tx, HIGHEST_FINALIZED, &raised)?;
+	}
 	let is_node_behind = reads.at.number < highest_finalized;
 	let node = if is_node_behind { Err(ReadFailed) } else { Ok(()) };
 	let at = FirstSeen { block: reads.at.number, at: now };
@@ -103,25 +109,14 @@ pub fn record_observations(
 	Ok(())
 }
 
-/// Stores `finalized` as the highest finalized block of `run` unless one at
-/// least as high is stored, and returns the highest one.
+/// The highest finalized block seen so far in `run`.
 ///
 /// A block of another run does not count. After a wipe a chain starts again at
 /// block zero, and its reads would count as failed until it passes the old
 /// height.
-fn raise_highest_finalized(
-	tx: &Transaction<'_>,
-	run: &StackRun,
-	finalized: u64,
-) -> Result<u64, DbError> {
-	let stored: Option<FinalizedBlock> = read_setting(tx, HIGHEST_FINALIZED)?;
-	let highest = stored.filter(|stored| stored.run == *run).map(|stored| stored.number);
-	if let Some(highest) = highest.filter(|highest| *highest >= finalized) {
-		return Ok(highest);
-	}
-	let raised = FinalizedBlock { run: run.clone(), number: finalized };
-	write_setting(tx, HIGHEST_FINALIZED, &raised)?;
-	Ok(finalized)
+fn read_highest_finalized(conn: &Connection, run: &StackRun) -> Result<Option<u64>, DbError> {
+	let stored: Option<FinalizedBlock> = read_setting(conn, HIGHEST_FINALIZED)?;
+	Ok(stored.filter(|stored| stored.run == *run).map(|stored| stored.number))
 }
 
 /// Stores the observation of `coin` after `read` was made at `at`, if it

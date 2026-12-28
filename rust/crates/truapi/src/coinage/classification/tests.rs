@@ -5,10 +5,10 @@ use super::*;
 use crate::{
 	chain::HashAndNumber,
 	coinage::{
-		Exponent, PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId,
+		PolicyValues, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId,
 		RecycleAge,
 		ledger::{
-			AssetKind, AssetRecord, CoinRead, EntryOnChain, EntryRead, FoundAssets, commit_marks,
+			AssetKind, CoinRead, EntryOnChain, EntryRead, FoundAssets, commit_marks,
 			mark_disclosed, record_final_claims, record_found_assets, snapshot,
 		},
 		registration::{Admission, RecordAssets},
@@ -243,10 +243,10 @@ fn a_recovered_coin_is_judged_by_the_purse_that_holds_it() {
 	let wallet = Wallet::new(balanced());
 	let recovered =
 		Asset::Coin { purse: PurseId(4), installation: InstallationId([1; 32]), index: 0 };
-	let record = AssetRecord { asset: recovered, exponent: Exponent::new(3).unwrap() };
+	let CoinRead::Present(coin) = present_coin(3, 5, None) else { unreachable!() };
 	let found = FoundAssets {
 		at: HashAndNumber { number: 1, hash: H256::repeat_byte(1) },
-		coins: vec![(record, present_coin(3, 5, None))],
+		coins: vec![(recovered, coin)],
 		entries: Vec::new(),
 	};
 	block_on(wallet.db.write(move |tx| record_found_assets(tx, &found, NOW, 255))).unwrap();

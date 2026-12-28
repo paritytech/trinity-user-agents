@@ -62,7 +62,7 @@ impl AssetCounter {
 				named_params! {
 					":purse": self.purse.0,
 					":installation": self.installation.encode(),
-					":kind": self.kind as i64,
+					":kind": <&str>::from(self.kind),
 				},
 				|row| row.get(0),
 			)
@@ -81,7 +81,7 @@ impl AssetCounter {
 			named_params! {
 				":purse": self.purse.0,
 				":installation": self.installation.encode(),
-				":kind": self.kind as i64,
+				":kind": <&str>::from(self.kind),
 				":next": next,
 			},
 		)?;

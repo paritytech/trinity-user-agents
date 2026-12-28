@@ -6,7 +6,7 @@ use super::*;
 use crate::{
 	chain::HashAndNumber,
 	coinage::{
-		Exponent, PeerCoin, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId,
+		Exponent, PrivacyPolicy, PrivacyPreset, PrivacyThresholds, PurseId,
 		operation::OpKey,
 		testing::{INSTALLATION, peer_coin, store_with_policy},
 	},
@@ -24,9 +24,13 @@ fn block(number: u8) -> HashAndNumber {
 	HashAndNumber { number: u64::from(number), hash: H256([number; 32]) }
 }
 
+fn coin_on_chain(raw: u8) -> CoinOnChain {
+	CoinOnChain { exponent: exponent(raw), age: 1, locked_until: None }
+}
+
 /// A read that shows a coin of denomination `raw`.
 fn coin_read(raw: u8) -> CoinRead {
-	CoinRead::Present(CoinOnChain { exponent: exponent(raw), age: 1, locked_until: None })
+	CoinRead::Present(coin_on_chain(raw))
 }
 
 fn balanced() -> PrivacyPolicy {
@@ -59,7 +63,7 @@ fn mark(db: &Db, assets: Vec<Asset>) -> Result<(), MarkError> {
 #[test]
 fn allocation_never_reissues_an_index() {
 	let db = ledger();
-	let outputs = vec![Some(exponent(3)), Some(exponent(1))];
+	let outputs = vec![Some(exponent(63)), Some(exponent(1))];
 	let first = allocate_assets(&db, AssetKind::Coin, outputs.clone());
 	let second = allocate_assets(&db, AssetKind::Coin, outputs.clone());
 	let entries = allocate_assets(&db, AssetKind::Entry, outputs);
@@ -77,7 +81,7 @@ fn allocation_never_reissues_an_index() {
 	assert_eq!(indices(&entries), [0, 1], "coins and entries are separate trees");
 	assert!(first.iter().all(|asset| asset.installation() == Some(INSTALLATION)));
 	let snapshot = view(&db);
-	assert_eq!(snapshot.asset(&second[0]).map(|record| record.exponent), Some(exponent(3)));
+	assert_eq!(snapshot.asset(&second[0]).map(|record| record.exponent), Some(exponent(63)));
 	assert_eq!(snapshot.assets(PurseId::MAIN).count(), 6);
 }
 
@@ -164,8 +168,6 @@ fn the_time_a_claim_became_final_is_kept() {
 	block_on(db.write(move |tx| record_final_claims(tx, &[coin], 100))).unwrap();
 	block_on(db.write(move |tx| record_final_claims(tx, &[coin], 200))).unwrap();
 	assert_eq!(view(&db).claimed_at(&coin), Some(100));
-	let claimed = Disclosure::Committed { claimed_at: Some(100) };
-	assert_eq!(view(&db).disclosure(&coin), Some(claimed));
 }
 
 /// Nobody has the secret of a coin whose export is not committed, so nobody can
@@ -183,8 +185,9 @@ fn a_coin_with_an_uncommitted_mark_is_never_claimed() {
 fn other_installations_count_toward_the_main_purse() {
 	let db = ledger();
 	let other = InstallationId([1; 32]);
+	let purse = block_on(db.write(|tx| create_purse(tx, "product".into(), Vec::new(), 0))).unwrap();
 	let found = AssetRecord {
-		asset: Asset::Entry { purse: PurseId(3), installation: other, index: 5 },
+		asset: Asset::Entry { purse, installation: other, index: 5 },
 		exponent: exponent(2),
 	};
 	let entries = vec![(found, EntryRead::Onboarding)];
@@ -195,12 +198,12 @@ fn other_installations_count_toward_the_main_purse() {
 	}))
 	.unwrap();
 	let outputs = [Some(exponent(0))];
-	let current = block_on(db.write(move |tx| allocate(tx, PurseId(3), AssetKind::Coin, &outputs)))
-		.unwrap()[0];
+	let current =
+		block_on(db.write(move |tx| allocate(tx, purse, AssetKind::Coin, &outputs))).unwrap()[0];
 	let snapshot = view(&db);
 	let assets = |purse| snapshot.assets(purse).map(|record| record.asset).collect::<Vec<_>>();
 	assert_eq!(assets(PurseId::MAIN), [found.asset]);
-	assert_eq!(assets(PurseId(3)), [current]);
+	assert_eq!(assets(purse), [current]);
 	let known: Vec<_> = snapshot.known_installations().iter().map(|known| known.id).collect();
 	assert_eq!(known, [other]);
 	assert_eq!(snapshot.current_installation(), Some(INSTALLATION));

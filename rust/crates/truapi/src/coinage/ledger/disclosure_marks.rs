@@ -56,9 +56,7 @@ const SELECT_DISCLOSURE: &str = concatcp!(
 
 /// Every stored disclosure mark, by asset.
 pub fn all_disclosures(conn: &Connection) -> Result<HashMap<Asset, Disclosure>, DbError> {
-	let stored =
-		rows(conn, SELECT_DISCLOSURES, |row| Ok((decode::<Asset>(row, 0)?, disclosure(row)?)))?;
-	Ok(stored.into_iter().collect())
+	rows(conn, SELECT_DISCLOSURES, |row| Ok((decode(row, 0)?, disclosure(row)?)))
 }
 
 /// The asset's disclosure mark, as committed now.

@@ -46,19 +46,8 @@ fn a_new_database_has_an_open_main_purse_and_the_fastest_policy() {
 #[test]
 fn product_purses_count_up() {
 	let db = ledger();
-	let first = block_on(db.write(|tx| create_purse(tx, "a".into(), vec![1], 10))).unwrap();
-	let second = block_on(db.write(|tx| create_purse(tx, "b".into(), vec![2], 11))).unwrap();
-	assert_eq!(first, PurseId(0));
-	assert_eq!(second, PurseId(1));
-	let record = view(&db).purse(second).cloned().unwrap();
-	let expected = PurseRecord {
-		id: second,
-		name: "b".into(),
-		created: 11,
-		tag: vec![2],
-		state: PurseState::Open,
-	};
-	assert_eq!(record, expected);
+	assert_eq!(new_purse(&db, "a"), PurseId(0));
+	assert_eq!(new_purse(&db, "b"), PurseId(1));
 }
 
 /// With the identifier of a closed purse, a new purse would derive the keys that

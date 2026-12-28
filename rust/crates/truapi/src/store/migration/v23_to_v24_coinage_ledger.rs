@@ -11,6 +11,7 @@ use rusqlite_migration::M;
 ///
 /// * `coinage_purse` has a row for each purse that was ever created. It holds the main purse, id
 ///   `u32::MAX`, from the start. A purse has a `drain_target` from the start of its deletion on.
+///   The target is checked only at the commit, so that purses can be inserted in any order.
 /// * `coinage_asset` has a row for each coin and entry of this layer. Its `exponent` is null while
 ///   the value of the asset is not known.
 /// * `coinage_counter` holds the next derivation index of each kind of asset.
@@ -34,7 +35,7 @@ pub fn create_coinage_ledger() -> M<'static> {
 			created_at INTEGER NOT NULL,
 			tag BLOB NOT NULL,
 			state TEXT NOT NULL CHECK (state IN ('OPEN', 'DELETING', 'CLOSED')),
-			drain_target INTEGER REFERENCES coinage_purse(id),
+			drain_target INTEGER REFERENCES coinage_purse(id) DEFERRABLE INITIALLY DEFERRED,
 			CHECK ((state = 'OPEN') = (drain_target IS NULL)),
 			CHECK (drain_target != id),
 			CHECK (id != 4294967295 OR state = 'OPEN')
@@ -48,7 +49,7 @@ pub fn create_coinage_ledger() -> M<'static> {
 		CREATE TABLE coinage_counter (
 			purse INTEGER NOT NULL,
 			installation BLOB NOT NULL,
-			kind INTEGER NOT NULL,
+			kind TEXT NOT NULL CHECK (kind IN ('COIN', 'ENTRY')),
 			next INTEGER NOT NULL,
 			PRIMARY KEY (purse, installation, kind)
 		) STRICT;

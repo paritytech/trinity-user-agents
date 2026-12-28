@@ -7,9 +7,11 @@
 //! records. An operation is a group of the durability layer's records,
 //! registered under [`OpKey::group`].
 
+use std::collections::BTreeMap;
+
 use const_format::concatcp;
 use parity_scale_codec::{Decode, Encode};
-use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, named_params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, named_params, types::Null};
 use sp_crypto_hashing::blake2_256;
 
 use super::{
@@ -81,7 +83,7 @@ pub enum OpKind {
 	Reclaim,
 	/// Claims coins a peer handed over.
 	Import,
-	/// Finds the assets of earlier installations.
+	/// Finds the assets of other installations.
 	Reconstruct,
 	/// Unloads entries whose ring is about to expire.
 	Rescue,
@@ -249,13 +251,13 @@ pub fn request_cancel(tx: &Transaction<'_>, key: &OpKey) -> Result<(), Operation
 	if existing.kind == OpKind::Export || key.is_own() {
 		return Err(OperationError::NotCancellable);
 	}
-	update(tx, key, "cancel_requested = 1", None)?;
+	update(tx, key, "cancel_requested", &true)?;
 	Ok(())
 }
 
 /// Records that an export was released, or given up at start.
 pub fn record_release(tx: &Transaction<'_>, export: &OpKey) -> Result<(), DbError> {
-	update(tx, export, "released = 1", None)
+	update(tx, export, "released", &true)
 }
 
 /// Stores what an offload waits for before its next plan runs.
@@ -264,18 +266,18 @@ pub fn record_offload_wait(
 	offload: &OpKey,
 	wait: OffloadWait,
 ) -> Result<(), DbError> {
-	update(tx, offload, "offload_wait = :value", Some(&wait.encode()))
+	update(tx, offload, "offload_wait", &wait.encode())
 }
 
 /// Clears an offload's stored wait, when its next plan runs.
 pub fn clear_offload_wait(tx: &Transaction<'_>, offload: &OpKey) -> Result<(), DbError> {
-	update(tx, offload, "offload_wait = NULL", None)
+	update(tx, offload, "offload_wait", &Null)
 }
 
 /// Stores an offload's or a reconstruction's end. An offload's plan never
 /// runs after it.
 pub fn record_end(tx: &Transaction<'_>, key: &OpKey, end: OperationEnd) -> Result<(), DbError> {
-	update(tx, key, "ended = :value", Some(&<&str>::from(end)))
+	update(tx, key, "ended", &<&str>::from(end))
 }
 
 /// Stores the coins an export hands to its payee.
@@ -284,12 +286,15 @@ pub fn record_exported(
 	export: &OpKey,
 	coins: &[AssetRecord],
 ) -> Result<(), DbError> {
-	update(tx, export, "exported = :value", Some(&coins.encode()))
+	update(tx, export, "exported", &coins.encode())
 }
 
-/// Every operation, for a snapshot.
-pub fn all(conn: &Connection) -> Result<Vec<OperationRecord>, DbError> {
-	rows(conn, SELECT_OPERATIONS, operation_record)
+/// Every operation, by key.
+pub fn all(conn: &Connection) -> Result<BTreeMap<OpKey, OperationRecord>, DbError> {
+	rows(conn, SELECT_OPERATIONS, |row| {
+		let operation = operation_record(row)?;
+		Ok((operation.key.clone(), operation))
+	})
 }
 
 const SELECT_OPERATIONS: &str = r#"
@@ -317,26 +322,22 @@ pub fn read(conn: &Connection, key: &OpKey) -> Result<Option<OperationRecord>, D
 	Ok(found)
 }
 
+/// Sets `column` of the operation `key` to `value`.
 fn update(
 	tx: &Transaction<'_>,
 	key: &OpKey,
-	assignment: &str,
-	value: Option<&dyn ToSql>,
+	column: &str,
+	value: &dyn ToSql,
 ) -> Result<(), DbError> {
 	let sql = format!(
 		r#"
 			UPDATE coinage_operation
-			SET {assignment}
+			SET {column} = :value
 			WHERE scope = :scope
 				AND id = :id
 		"#
 	);
-	match value {
-		Some(value) => {
-			tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id, ":value": value })?
-		},
-		None => tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id })?,
-	};
+	tx.execute(&sql, named_params! { ":scope": key.scope, ":id": key.id, ":value": value })?;
 	Ok(())
 }
 

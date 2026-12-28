@@ -6,7 +6,7 @@ use parity_scale_codec::{Decode, Encode};
 use rusqlite::{Connection, Transaction, named_params};
 
 use super::{
-	chain_reads::{CoinRead, EntryRead},
+	chain_reads::{CoinOnChain, CoinRead, EntryRead},
 	observations::{FirstSeen, record_coin_read, record_entry_read},
 };
 use crate::{
@@ -20,8 +20,9 @@ use crate::{
 };
 
 /// One holding the layer tracks, named by its derivation indices, never by
-/// its account or member key. The indices do not tell which account belongs to
-/// which transaction.
+/// its account or member key. The database does not hold the account of an asset
+/// that this layer derived, so a copy of it does not link the account to
+/// transactions.
 #[derive(
 	Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, uniffi::Enum,
 )]
@@ -76,7 +77,11 @@ impl Asset {
 }
 
 /// Which tree an allocated asset comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+///
+/// The core database stores the name of the variant, so a variant must not be
+/// renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum AssetKind {
 	/// A coin.
 	Coin,
@@ -99,12 +104,11 @@ pub fn total_value<'a>(records: impl IntoIterator<Item = &'a AssetRecord>) -> u6
 }
 
 /// The assets that a scan found at one block, each with the value it read.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundAssets {
 	/// The block the scan read.
 	pub at: HashAndNumber,
 	/// The coins.
-	pub coins: Vec<(AssetRecord, CoinRead)>,
+	pub coins: Vec<(Asset, CoinOnChain)>,
 	/// The entries.
 	pub entries: Vec<(AssetRecord, EntryRead)>,
 }
@@ -119,18 +123,17 @@ pub fn all_assets(conn: &Connection) -> Result<BTreeMap<Asset, AssetRecord>, DbE
 		FROM coinage_asset
 		WHERE exponent IS NOT NULL
 	"#;
-	let stored = rows(conn, query, |row| {
+	rows(conn, query, |row| {
 		let asset: Asset = decode(row, 0)?;
 		Ok((asset, AssetRecord { asset, exponent: row.get(1)? }))
-	})?;
-	Ok(stored.into_iter().collect())
+	})
 }
 
 /// Records the assets a scan found, under their own installations and with the
 /// values it read, so that they count before the next block is observed.
 ///
-/// An asset the ledger already holds keeps what is stored for it. No counter
-/// advances. The caller creates each purse that has no row yet in the same
+/// An asset whose exponent the ledger already knows keeps what is stored for it.
+/// No counter advances. The caller creates each purse that has no row yet in the same
 /// transaction, so that [`create_purse`](super::create_purse) does not give its
 /// identifier to a new purse.
 pub fn record_found_assets(
@@ -140,13 +143,13 @@ pub fn record_found_assets(
 	page_size: u32,
 ) -> Result<(), DbError> {
 	let at = FirstSeen { block: found.at.number, at: now };
-	for (record, read) in &found.coins {
-		if insert_if_unknown(tx, record)? {
-			record_coin_read(tx, &record.asset, Ok(*read), at)?;
+	for (asset, coin) in &found.coins {
+		if insert_unless_known(tx, asset, coin.exponent)? {
+			record_coin_read(tx, asset, Ok(CoinRead::Present(*coin)), at)?;
 		}
 	}
 	for (record, read) in &found.entries {
-		if insert_if_unknown(tx, record)? {
+		if insert_unless_known(tx, &record.asset, record.exponent)? {
 			record_entry_read(tx, &record.asset, Ok(*read), at, page_size)?;
 		}
 	}
@@ -189,16 +192,22 @@ pub fn insert_asset(
 	Ok(())
 }
 
-/// Records `record` if the ledger does not hold its asset yet, and returns
-/// whether it recorded it.
-fn insert_if_unknown(tx: &Transaction<'_>, record: &AssetRecord) -> Result<bool, DbError> {
-	let inserted = tx.execute(
+/// Records `asset` with `exponent` unless the ledger already knows its exponent.
+/// Returns whether it recorded anything.
+fn insert_unless_known(
+	tx: &Transaction<'_>,
+	asset: &Asset,
+	exponent: Exponent,
+) -> Result<bool, DbError> {
+	let changed = tx.execute(
 		r#"
 			INSERT INTO coinage_asset (asset, exponent)
 			VALUES (:asset, :exponent)
-			ON CONFLICT (asset) DO NOTHING
+			ON CONFLICT (asset) DO UPDATE
+			SET exponent = excluded.exponent
+			WHERE coinage_asset.exponent IS NULL
 		"#,
-		named_params! { ":asset": record.asset.encode(), ":exponent": record.exponent },
+		named_params! { ":asset": asset.encode(), ":exponent": exponent },
 	)?;
-	Ok(inserted > 0)
+	Ok(changed > 0)
 }

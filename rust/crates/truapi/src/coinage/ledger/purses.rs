@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use const_format::concatcp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params};
 
 use crate::{
@@ -64,22 +63,16 @@ pub enum PurseDeletionError {
 	Db(#[from] DbError),
 }
 
-const SELECT_PURSES: &str = r#"
-	SELECT id, name, created_at, tag, state, drain_target
-	FROM coinage_purse
-"#;
-
-const SELECT_PURSE: &str = concatcp!(
-	SELECT_PURSES,
-	r#"
-	WHERE id = :id
-	"#
-);
-
 /// Every purse ever created, closed ones included, by identifier.
 pub fn all_purses(conn: &Connection) -> Result<BTreeMap<PurseId, PurseRecord>, DbError> {
-	let stored = rows(conn, SELECT_PURSES, purse_record)?;
-	Ok(stored.into_iter().map(|purse| (purse.id, purse)).collect())
+	let query = r#"
+		SELECT id, name, created_at, tag, state, drain_target
+		FROM coinage_purse
+	"#;
+	rows(conn, query, |row| {
+		let purse = purse_record(row)?;
+		Ok((purse.id, purse))
+	})
 }
 
 /// Creates an open product purse and returns its identifier, which no purse of
@@ -179,12 +172,15 @@ pub fn close_purse(tx: &Transaction<'_>, purse: PurseId) -> Result<(), DbError> 
 
 /// The state of the purse with the identifier `id`.
 fn read_purse_state(conn: &Connection, id: PurseId) -> Result<Option<PurseState>, DbError> {
-	let mut statement = conn.prepare_cached(SELECT_PURSE)?;
-	let purse = statement.query_row(named_params! { ":id": id.0 }, purse_record).optional()?;
-	Ok(purse.map(|purse| purse.state))
+	let query = r#"
+		SELECT state, drain_target
+		FROM coinage_purse
+		WHERE id = :id
+	"#;
+	let mut statement = conn.prepare_cached(query)?;
+	Ok(statement.query_row(named_params! { ":id": id.0 }, purse_state).optional()?)
 }
 
-/// The purse in the columns of [`SELECT_PURSES`].
 fn purse_record(row: &Row<'_>) -> rusqlite::Result<PurseRecord> {
 	Ok(PurseRecord {
 		id: PurseId(row.get("id")?),
