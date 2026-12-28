@@ -848,7 +848,7 @@ pub fn checks(stack: &Stack) -> Option<&StackChecks> {
 }
 
 /// Longest stack name a host shows; the rest is dropped.
-const MAX_DISPLAY_NAME_CHARS: usize = 128;
+pub const MAX_DISPLAY_NAME_CHARS: usize = 128;
 
 /// `name` as a host shows it to a person: safe to render, and empty when
 /// nothing visible remains.

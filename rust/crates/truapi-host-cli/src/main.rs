@@ -64,7 +64,7 @@ use std::{
 };
 use truapi::personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
@@ -1583,7 +1583,7 @@ enum SessionOperationError {
 	#[display("failed to activate imported session {session_name:?}")]
 	ImportedActivation { session_name: String, source: GenericError },
 	#[display("pairing failed")]
-	Pairing(GenericError),
+	Pairing(PairingError),
 	#[display("failed to record pairing allowances")]
 	RecordPairingAllowances(GenericError),
 	#[display("allowance renewal failed")]
@@ -2002,9 +2002,9 @@ where
 fn proposed_paired_host(running: &truapi::platform::Stack, deeplink: &str) -> Result<PairedHost> {
 	let proposal = PairingProposal::answerable_on(deeplink, running).map_err(|error| {
 		if matches!(error, PairingError::StackRefused { refusal: PairingStackRefusal::NoLink }) {
-			anyhow!("{error}; run it with --stack <link>")
+			anyhow::anyhow!("{error}; run it with --stack <link>")
 		} else {
-			anyhow!(error)
+			anyhow::anyhow!(error)
 		}
 	})?;
 	Ok(PairedHost::new(
@@ -2637,9 +2637,11 @@ async fn establish_paired_host(
 	}
 
 	let result = async {
-		session.runtime.establish_pairing(deeplink).await.map_err(|error| {
-			SessionOperationError::Pairing(GenericError { reason: error.to_string() })
-		})?;
+		session
+			.runtime
+			.establish_pairing(deeplink)
+			.await
+			.map_err(SessionOperationError::Pairing)?;
 		persist_paired_host(session, &candidate)
 	}
 	.await;
@@ -2853,7 +2855,7 @@ async fn respond_to_deeplink(session: &mut SigningHostSession, deeplink: String)
 	supervise_responder(session.runtime.clone(), host, paired_host_catalog(session))
 		.await
 		.map_err(|error| {
-			SessionOperationError::Pairing(GenericError { reason: error.to_string() })
+			SessionOperationError::Pairing(PairingError::Rejected { reason: error.to_string() })
 		})?;
 	Ok(())
 }

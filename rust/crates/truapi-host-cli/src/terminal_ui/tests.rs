@@ -878,21 +878,8 @@ fn a_built_in_network_pairing_qr_is_drawn_whole_at_eighty_by_forty() -> Result<(
 
 	let mut terminal = Terminal::new(TestBackend::new(80, 40))?;
 	terminal.draw(|frame| render(frame, &mut app))?;
-	let drawn: Vec<String> = terminal
-		.backend()
-		.buffer()
-		.content()
-		.chunks(80)
-		.map(|row| {
-			row.iter()
-				.filter(|cell| cell.style().bg == Some(Color::White))
-				.map(|cell| cell.symbol())
-				.collect::<String>()
-		})
-		.filter(|row| !row.is_empty())
-		.collect();
 
-	assert_eq!(drawn, expected);
+	assert_eq!(drawn_qr_rows(&terminal), expected);
 	Ok(())
 }
 
@@ -950,27 +937,13 @@ fn pairing_qr_is_focused_completely_and_stays_anchored() -> Result<()> {
 	let backend = TestBackend::new(120, 43);
 	let mut terminal = Terminal::new(backend)?;
 	terminal.draw(|frame| render(frame, &mut app))?;
-	let visible_qr_rows = terminal
-		.backend()
-		.buffer()
-		.content()
-		.chunks(120)
-		.filter(|row| row.iter().any(|cell| cell.style().bg == Some(Color::White)))
-		.count();
-	assert_eq!(visible_qr_rows, expected_qr_rows);
+	assert_eq!(drawn_qr_rows(&terminal).len(), expected_qr_rows);
 	let transcript_top = app.max_scroll_from_bottom - app.scroll_from_bottom;
 
 	app.stream(StreamKind::Stdout, "new output while reading the QR".to_string());
 	terminal.draw(|frame| render(frame, &mut app))?;
 	assert_eq!(app.max_scroll_from_bottom - app.scroll_from_bottom, transcript_top);
-	let visible_qr_rows = terminal
-		.backend()
-		.buffer()
-		.content()
-		.chunks(120)
-		.filter(|row| row.iter().any(|cell| cell.style().bg == Some(Color::White)))
-		.count();
-	assert_eq!(visible_qr_rows, expected_qr_rows);
+	assert_eq!(drawn_qr_rows(&terminal).len(), expected_qr_rows);
 	Ok(())
 }
 
@@ -1307,6 +1280,22 @@ fn forced_color_styles_redirected_output_but_never_overrides_no_color() {
 	assert!(should_style_output(false, false, true));
 	assert!(!should_style_output(false, false, false));
 	assert!(!should_style_output(true, true, true));
+}
+
+/// The rows of the QR code on screen, whose cells alone have a white background.
+fn drawn_qr_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
+	let screen = terminal.backend().buffer();
+	screen
+		.content()
+		.chunks(usize::from(screen.area.width))
+		.map(|row| {
+			row.iter()
+				.filter(|cell| cell.style().bg == Some(Color::White))
+				.map(|cell| cell.symbol())
+				.collect::<String>()
+		})
+		.filter(|row| !row.is_empty())
+		.collect()
 }
 
 fn render_app(app: &mut App, width: u16, height: u16) -> Result<(String, Position)> {
