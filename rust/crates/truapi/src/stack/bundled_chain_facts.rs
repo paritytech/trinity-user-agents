@@ -140,9 +140,8 @@ impl BundledChainFacts {
 	/// it.
 	///
 	/// Fails if a chain or the payment asset cannot be read, or not within
-	/// `limit`. The failure is permanent only when every node gave a permanent
-	/// one, and then none is asked again. Leaves out a token the chain's spec
-	/// does not name and an address prefix its runtime does not declare.
+	/// `limit`. Leaves out a token the chain's spec does not name and an address
+	/// prefix its runtime does not declare.
 	///
 	/// # Panics
 	///

@@ -370,53 +370,40 @@ A host pairs on an imported stack under the link it was imported by, as
 
 ##### Reading the chains during a native import
 
-An app needs its chains' tokens and address prefixes and the payment asset's
-details when it first starts on a stack. For its own stack a build can ship them
-in a file. For an imported stack the import reads them from the chains and stores
-them in the stack's core database, where `StackServices::chain_facts` finds them
-before a core has run. The browser import does not, because `chain_facts` is
-native only.
+An app needs its chains' tokens and address prefixes, and the payment asset's
+details, the first time it starts on a stack. No build ships them for an
+imported stack, so a native import reads them from the chains and stores them
+for `StackServices::chain_facts`.
 
-The import reads only the chains an app cannot run without: Asset Hub, People,
-Bulletin, and the chains that issue and hold the payment asset. It does not
-contact the relay or a chain that serves tools, such as `Web3Storage`, so one
-that is down does not stop the import. The app gets the native token of such a
-chain once a running core has read it, and never its address prefix.
+It reads only the chains an app cannot run without: Asset Hub, People, Bulletin,
+and those that issue and hold the payment asset, if
+[`PaymentAsset::of_stack`](src/stack/payment_asset.rs) finds one. The others,
+such as the relay, can be down. A running core reads their tokens later, but not
+their address prefixes.
 
-No runtime exists yet, so the core dials the RPC nodes the descriptor lists
-itself. This happens before the person confirms the prompt. The stack's nodes
-see the device's address, as the descriptor's server does. A descriptor can
-have the device dial `ws` nodes on private addresses, and a node can redirect it
-to any address.
+The stack's RPC nodes see the device's address before the person confirms the
+prompt. A descriptor can name `ws` nodes on private addresses, and a node can
+redirect the device to any address.
 
-Each chain's nodes are asked in a random order. When a node fails, that chain is
-read from its next one, and the others keep what they have read. A node also
-fails when it sends nothing for 30 seconds. When all nodes of a chain failed,
-they are asked again after a second, up to three times in all. If none of them
-can be read by then, or within 60 seconds, the import fails with `Unreachable`,
-whose `reason` says what went wrong, and trying again later may work. If every
-node of the chain that issues the payment asset answers and none has one the
-core can use, the import fails with `Refused` without asking again. It does not
-finish without the missing facts: without the payment asset, for example, the
-app would start without a wallet and nothing would say why. A stack whose
-descriptor and build config give no payment asset, as
-[`PaymentAsset::of_stack`](src/stack/payment_asset.rs) says, is imported without
-one.
+The core asks a chain's nodes in a random order until one answers. If all of
+them fail, it asks again after a second, up to three times in all. If a chain
+still cannot be read, the import stores nothing and fails with:
 
-The facts are stored before the descriptor, so a first import that fails or is
-interrupted leaves no stack that starts without them.
+- `Unreachable`, if none of its nodes can be read or 60 seconds pass. Trying
+  again later may work.
+- `Refused`, if every node of the chain that issues the payment asset answers
+  and none has one the core can use.
 
-An import that fetched the descriptor reads the chains again. One that uses the
-stored copy reads them only if the database lacks the facts of one of these
-chains or of the payment asset. A descriptor refresh does not read them. If it
-brings another payment asset, or one on another chain, the app has no facts for
-it until a running core has read them, and no address prefix for that chain until
-the next import.
+The descriptor is stored last, so an interrupted first import never leaves a
+stack without its facts.
 
-The stored facts are used as a build's file is. They stay valid when the stack
-restarts its chains, and a token or payment asset that a running core has read
-is used in their place. A running core does not read address prefixes, so those
-stay as the import read them.
+Importing a stack again reads its chains if the import fetched the descriptor or
+one of these facts is missing. A descriptor refresh does not read them. If it
+brings another payment asset, the app has no facts for that asset until a
+running core has read them.
+
+A token or payment asset that a running core has read is used in place of the
+stored one. The address prefixes stay as the import read them.
 
 ##### Importing a stack again
 
