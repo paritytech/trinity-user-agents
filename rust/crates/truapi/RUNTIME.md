@@ -376,8 +376,10 @@ Otherwise the stored copy stays and the import fails.
 
 If the newer copy is also expired or lacks a service, the error is about that
 copy. If the core got no newer copy it accepts, the error is about the stored
-one. Each try fetches again, so a host that shows `Expired` can offer to try
-again.
+one, even when the server could not be reached. An expired copy, or one that
+lacks a service, is fetched again on each try, so a host that shows `Expired`
+can offer to try again. `Refused` is worth another try only over a missing
+service.
 
 Trying again does not help when the publisher moved the stack to another TLD.
 Accounts derive under the TLD, so the stored copy pins it and the core refuses a

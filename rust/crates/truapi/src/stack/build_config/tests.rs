@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::test_support::{test_stack_link, test_stack_pointer_at};
+use crate::test_support::{test_stack_link, test_stack_pointer, test_stack_pointer_at};
 
 fn config() -> Value {
 	json!({
@@ -234,11 +234,11 @@ fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 	let key = [0x11; 32];
 	let elsewhere = |secret: Option<&[u8; 32]>| {
 		test_stack_pointer_at("https://mirror.test.invalid/stack.json", secret)
-			.to_link(trinity_stack::DEFAULT_LINK_BASE)
 	};
-	let signed_elsewhere = elsewhere(Some(&key));
-	let other = test_stack_link(Some(&[0x22; 32]));
-	let unsigned_elsewhere = elsewhere(None);
+	let signed_elsewhere = elsewhere(Some(&key)).to_link(trinity_stack::DEFAULT_LINK_BASE);
+	let other_key = [0x22; 32];
+	let other = test_stack_link(Some(&other_key));
+	let unsigned_elsewhere = elsewhere(None).to_link(trinity_stack::DEFAULT_LINK_BASE);
 	let stack_id = |imported: Result<Option<Pointer>, StackError>| {
 		imported.map(|pointer| pointer.map(|pointer| pointer.stack_id()))
 	};
@@ -265,13 +265,9 @@ fn imported_pointer_reads_a_link_to_the_builds_own_stack_as_none() {
 			Ok(None),
 			Ok(None),
 			Err(StackError::ImportsNotAccepted),
-			Ok(Some(
-				Pointer::from_link(&unsigned_elsewhere)
-					.expect("test link is a stack link")
-					.stack_id()
-			)),
+			Ok(Some(elsewhere(None).stack_id())),
 			Err(StackError::ImportsNotAccepted),
-			Ok(Some(Pointer::from_link(&other).expect("test link is a stack link").stack_id())),
+			Ok(Some(test_stack_pointer(Some(&other_key)).stack_id())),
 			Err(StackError::Pointer(trinity_stack::Error::InvalidLink(
 				"relative URL without a base".to_owned()
 			))),

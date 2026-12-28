@@ -2976,16 +2976,9 @@ fn serve_chains(
 /// again, and they describe the asset and the token as the chains do.
 #[test]
 fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_tells_the_host() {
-	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
-	let mut bundled =
-		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	bundled["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-	]);
-	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
-	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let mut bundled = crate::test_support::with_host_services(
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+	);
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
@@ -5513,7 +5506,7 @@ fn importable_descriptor(tld: &str) -> serde_json::Value {
 /// unsigned descriptor.
 fn import(
 	stack: BundledStack,
-	directory: &std::path::Path,
+	directory: &Path,
 	served: serde_json::Value,
 ) -> Result<StackImport, StackImportError> {
 	import_served(stack, directory, serde_json::to_vec(&served).expect("a JSON value serialises"))
@@ -5522,7 +5515,7 @@ fn import(
 /// Imports `stack` into `directory`, its stack server serving `served`.
 fn import_served(
 	stack: BundledStack,
-	directory: &std::path::Path,
+	directory: &Path,
 	served: Vec<u8>,
 ) -> Result<StackImport, StackImportError> {
 	let directory = directory.to_string_lossy().into_owned();
@@ -5542,8 +5535,7 @@ fn a_host_imports_a_stack_only_where_the_build_and_the_app_can_run_it() {
 	let runnable = importable_descriptor("paseo");
 	let mut without_services = runnable.clone();
 	without_services["services"] = serde_json::json!([]);
-	let mut expired = runnable.clone();
-	expired["expiresAt"] = 1.into();
+	let expired = crate::test_support::expired(runnable.clone());
 	let (signed_link, signed) = crate::test_support::sign_test_descriptor_with(
 		&runnable,
 		&crate::test_support::IMPORTED_STACK_SECRET,
@@ -5623,7 +5615,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let database_directory = directory.path().to_string_lossy().into_owned();
 	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
-	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
+	let stack_id = crate::test_support::test_stack_pointer(None).stack_id();
 	let people_chain_id = crate::platform::stack_storage_name(&format!("{stack_id}\0People"));
 
 	let runtime = build_runtime(HostRuntimeConfig {
@@ -5653,6 +5645,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 				.expect("the config parses"),
 			launched_people,
 			opened.tld().to_owned(),
+			crate::stack::checks(&opened).is_none(),
 			without_a_directory,
 			services_without_a_directory,
 			stack.storage_name().expect("the config parses"),
@@ -5668,6 +5661,7 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			people_chain_id.clone(),
 			Some(people_chain_id),
 			"testnet".to_owned(),
+			true,
 			Some(NativeRuntimeConfigError::no_database_directory()),
 			Some(NativeRuntimeConfigError::no_database_directory()),
 			Some(crate::platform::stack_storage_name(&stack_id)),
@@ -5677,6 +5671,17 @@ fn an_imported_stack_is_what_every_entry_point_runs() {
 			"nightly-people".to_owned(),
 		)
 	);
+}
+
+/// A signed stack is its key, not its URL. Its data stays under the key, so the
+/// host still finds it once the publisher moves the stack to another URL.
+#[test]
+fn a_signed_stack_keeps_its_data_under_its_key() {
+	let secret = Some(&crate::test_support::IMPORTED_STACK_SECRET);
+	let stack = importing_stack(true, Some(crate::test_support::test_stack_link(secret)));
+	let stack_id = crate::test_support::test_stack_pointer(secret).stack_id();
+
+	assert_eq!(stack.storage_name(), Ok(Some(crate::platform::stack_storage_name(&stack_id))));
 }
 
 /// An app opens its wallet and pays only with the stack's payment asset. An
@@ -5693,7 +5698,7 @@ fn an_imported_stack_pays_in_its_own_asset() {
 	let stack = importing_stack(true, Some(unsigned_link()));
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	import(stack.clone(), directory.path(), descriptor).expect("the stack imports");
-	let stack_id = Pointer::from_link(&unsigned_link()).expect("a stack link").stack_id();
+	let stack_id = crate::test_support::test_stack_pointer(None).stack_id();
 
 	let services = stack
 		.launch_services(Some(directory.path().to_string_lossy().into_owned()))

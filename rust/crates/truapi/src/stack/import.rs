@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use trinity_stack::{Descriptor, Pointer};
+use url::Url;
 
 use super::{
 	BuildConfig, Stack, StackError, StackFetcher, StackRecords, StackRefresh, refresh,
@@ -53,11 +54,7 @@ impl StackImportPrompt {
 	/// The prompt for the stack at `pointer` whose descriptor is `descriptor`,
 	/// in a build whose own stack has the TLD `bundled_tld`.
 	fn new(pointer: &Pointer, descriptor: &Descriptor, bundled_tld: &str) -> Self {
-		let unencrypted = |url: &str| {
-			url.split_once("://").is_some_and(|(scheme, _)| {
-				scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws")
-			})
-		};
+		let unencrypted = |url: &Url| matches!(url.scheme(), "http" | "ws");
 		let chain_urls = descriptor.chains.iter().flat_map(|chain| {
 			let specs = [&chain.light_spec, &chain.full_spec];
 			chain.rpc.iter().chain(specs.into_iter().flatten().map(|spec| &spec.url))
@@ -67,8 +64,8 @@ impl StackImportPrompt {
 		Self {
 			name: super::display_name(&descriptor.name),
 			unsigned: pointer.key().is_none(),
-			local_unencrypted: unencrypted(pointer.url().as_str()) ||
-				descriptor_urls.any(|url| unencrypted(url)),
+			local_unencrypted: unencrypted(pointer.url()) ||
+				descriptor_urls.any(|url| Url::parse(url).is_ok_and(|url| unencrypted(&url))),
 			shares_bundled_tld: descriptor.tld == bundled_tld,
 		}
 	}
@@ -109,7 +106,9 @@ pub enum StackImportError {
 	},
 	/// The core or the app cannot run the stack. Its descriptor breaks a rule,
 	/// does not verify under the link's key, names a reserved value or, on
-	/// native, lacks a service the host's own features need.
+	/// native, lacks a service the host's own features need. If a stored copy
+	/// lacks that service and the server could not be reached, trying again
+	/// later may work.
 	#[display("{reason}")]
 	Refused {
 		/// The rule the stack breaks.
@@ -192,9 +191,9 @@ impl BuildConfig {
 	/// host's own features need, the import fetches the descriptor through
 	/// `fetcher` and stores it.
 	///
-	/// The first stored copy pins the stack. If that copy names a reserved
-	/// value, or `records` cannot be read and may hold a pin, the import fails
-	/// without a fetch.
+	/// The first stored copy pins the stack for as long as the core can run it.
+	/// If that copy names a reserved value, or `records` cannot be read and may
+	/// hold a pin, the import fails without a fetch.
 	///
 	/// A refused import stores no record. [`StackImportError`] lists the
 	/// reasons, and "Imported stacks" in `RUNTIME.md` has the full rules.
