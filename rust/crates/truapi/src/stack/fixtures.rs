@@ -1,6 +1,8 @@
 //! Chains the stack module's tests build.
 
-use super::{HeldAsset, HostChain, PaymentAsset, StackServices, Token};
+use std::collections::BTreeMap;
+
+use super::{AppIds, HeldAsset, HostChain, PaymentAsset, StackServices, Token};
 use crate::test_support::AssetMetadata;
 
 /// The genesis hash of [`nightly`]'s Asset Hub.
@@ -55,6 +57,12 @@ pub fn nightly_pusd() -> PaymentAsset {
 		pallet: "Assets".to_owned(),
 		id: 50_000_413,
 	}
+}
+
+/// The ids the nightly build's config gives, with [`nightly_pusd`]'s on People.
+pub fn nightly_app_ids() -> AppIds {
+	AppIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
+		.expect("1 is not the native token's id")
 }
 
 /// What Asset Hub holds for [`nightly_pusd`] in `Assets.Metadata`.

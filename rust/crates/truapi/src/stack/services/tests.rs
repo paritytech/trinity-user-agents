@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{AppIds, ReservedValuesPolicy, Stack, StackError},
+	stack::{AppIds, ReservedValuesPolicy, Stack, StackError, fixtures},
 	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
 };
 
@@ -160,20 +158,12 @@ fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 		},
 		&bundled(),
 	);
-	stored.app_ids = AppIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
-		.expect("1 is not the native token's id");
+	stored.app_ids = fixtures::nightly_app_ids();
 
 	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
 	assert_eq!(
 		services.payment_asset,
-		Some(PaymentAsset {
-			chain: "People".to_owned(),
-			asset_id: 1,
-			issuer_chain: "AssetHub".to_owned(),
-			issuer_para_id: 1000,
-			pallet: "Assets".to_owned(),
-			id: 7,
-		})
+		Some(PaymentAsset { issuer_para_id: 1000, id: 7, ..fixtures::nightly_pusd() })
 	);
 }
 

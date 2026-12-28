@@ -10,6 +10,7 @@ use trinity_stack::{DEFAULT_LINK_BASE, Pointer, known_stack};
 use truapi::platform::BundledChainFacts;
 
 use super::*;
+use crate::stack_descriptor::light_client_chains;
 
 const PASEO_NEXT_V2: &[u8] = include_bytes!("../../../../../stacks/paseo-next-v2.json");
 const PREVIEWNET: &[u8] = include_bytes!("../../../../../stacks/previewnet.json");
@@ -21,6 +22,13 @@ const PREVIEWNET_FACTS: &[u8] = include_bytes!("../../../../../stacks/chain-fact
 fn config_of(name: &str, reserved_values: Value) -> Value {
 	let link = known_stack(name).expect("known stack").to_link(DEFAULT_LINK_BASE);
 	json!({ "$v": 1, "name": name, "link": link, "reservedValues": reserved_values })
+}
+
+/// The nightly build's config, giving the payment asset `ids`.
+fn nightly_with_payment_asset_ids(ids: Value) -> Value {
+	let mut config = config_of("paseo-next-v2", json!({ "allowed": false }));
+	config["paymentAssetIds"] = ids;
+	config
 }
 
 fn parse(config: &Value) -> Result<BuildConfig> {
@@ -116,11 +124,13 @@ fn test_stacks_chain_facts() {
 			)
 		});
 		let bundled = BundledChainFacts::parse(&file).expect("the facts file parses");
-		check_chain_facts(&config, &copy, &bundled).expect("a build can ship the file");
+		check_chain_facts(&services, &bundled).expect("a build can ship the file");
 		let facts = bundled.facts_of(&services);
 
-		let undescribed: Vec<&str> = ["Relay", "AssetHub", "People", "Bulletin"]
-			.into_iter()
+		let descriptor =
+			trinity_stack::open(&copy, config.pointer()).expect("it verifies").descriptor;
+		let undescribed: Vec<&str> = light_client_chains(&descriptor)
+			.map(|chain| chain.role.as_str())
 			.filter(|role| {
 				facts.get(*role).is_none_or(|chain| {
 					chain.native_token.is_none() || chain.address_prefix.is_none()
@@ -133,14 +143,14 @@ fn test_stacks_chain_facts() {
 }
 
 /// A new install takes its payment asset from the facts file until the core has
-/// read the chains, and the core ignores a file of another stack or another
-/// asset. The app would then open without its chats and wallet, so the check has
-/// to refuse such a file.
+/// read the chains. The core takes nothing from another stack's file, and no
+/// payment asset from a file that describes another one. The app would then open
+/// without its chats and wallet, so the check has to refuse such a file.
 #[test]
 fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
-	let mut config = config_of("paseo-next-v2", json!({ "allowed": false }));
-	config["paymentAssetIds"] = json!({ "People": 1 });
-	let config = parse(&config).expect("the config parses");
+	let config =
+		parse(&nightly_with_payment_asset_ids(json!({ "People": 1 }))).expect("the config parses");
+	let services = launch_services(&config, PASEO_NEXT_V2).expect("an app launches with the copy");
 	let own: Value = serde_json::from_slice(PASEO_NEXT_V2_FACTS).expect("the facts are JSON");
 	let mut without_people = own.clone();
 	without_people["chains"].as_object_mut().expect("an object").remove("People");
@@ -153,7 +163,7 @@ fn check_chain_facts_refuses_a_file_that_does_not_describe_the_copy() {
 	let files = [own, previewnet, without_people, of_another_asset, without_asset];
 	let is_accepted = files.map(|file| {
 		let bundled = BundledChainFacts::parse(file.to_string().as_bytes()).expect("they parse");
-		check_chain_facts(&config, PASEO_NEXT_V2, &bundled).is_ok()
+		check_chain_facts(&services, &bundled).is_ok()
 	});
 
 	assert_eq!(is_accepted, [true, false, false, false, false]);
@@ -175,11 +185,6 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 	let paseo_pointer = known_stack("paseo-next-v2").expect("known stack");
 	let paseo = trinity_stack::open(PASEO_NEXT_V2, &paseo_pointer).expect("copy verifies");
 	let asset_hub = paseo.descriptor.chain("AssetHub").expect("paseo has Asset Hub").genesis();
-	let with_payment_asset_ids = |ids: Value| {
-		let mut config = config_of("paseo-next-v2", json!({ "allowed": false }));
-		config["paymentAssetIds"] = ids;
-		config
-	};
 	let reserving_asset_hub = json!({ "allowed": false, "extraGenesisHashes": [format!("0x{}", hex::encode(asset_hub))] });
 	let checked = [
 		("nightly", starts(config_of("paseo-next-v2", json!({ "allowed": false })), PASEO_NEXT_V2)),
@@ -216,15 +221,15 @@ fn check_refuses_a_config_a_build_should_not_ship() {
 		),
 		(
 			"nightly with payment asset ids",
-			starts(with_payment_asset_ids(json!({ "People": 1 })), PASEO_NEXT_V2),
+			starts(nightly_with_payment_asset_ids(json!({ "People": 1 })), PASEO_NEXT_V2),
 		),
 		(
 			"nightly with a misspelt payment asset role",
-			starts(with_payment_asset_ids(json!({ "people": 1 })), PASEO_NEXT_V2),
+			starts(nightly_with_payment_asset_ids(json!({ "people": 1 })), PASEO_NEXT_V2),
 		),
 		(
 			"nightly with a payment asset id only where it is issued",
-			starts(with_payment_asset_ids(json!({ "AssetHub": 3 })), PASEO_NEXT_V2),
+			starts(nightly_with_payment_asset_ids(json!({ "AssetHub": 3 })), PASEO_NEXT_V2),
 		),
 	];
 
@@ -270,7 +275,7 @@ fn check_refuses_a_copy_an_app_cannot_launch_with() {
 	.expect("the config parses");
 	let checked = |copy: &Value| {
 		let bytes = serde_json::to_vec(copy).expect("JSON serialises");
-		check(&config, &bytes).map_err(|error| format!("{error:#}"))
+		check(&config, &bytes).map(|_| ()).map_err(|error| format!("{error:#}"))
 	};
 
 	assert_eq!(

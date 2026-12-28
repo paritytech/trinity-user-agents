@@ -271,14 +271,14 @@ async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
 fn verify_config(path: &Path, chain_facts: Option<&Path>) -> Result<()> {
 	let config = build_config::read(path)?;
 	let (copy_path, copy) = read_copy(path, &config)?;
-	build_config::check(&config, &copy)?;
+	let services = build_config::check(&config, &copy)?;
 	if let Some(facts_path) = chain_facts {
 		let file =
 			fs::read(facts_path).with_context(|| format!("read {}", facts_path.display()))?;
 		let facts = BundledChainFacts::parse(&file).with_context(|| {
 			format!("{} is not a file `stack chain-facts` writes", facts_path.display())
 		})?;
-		build_config::check_chain_facts(&config, &copy, &facts)
+		build_config::check_chain_facts(&services, &facts)
 			.with_context(|| format!("check {}", facts_path.display()))?;
 	}
 	print_report(&copy_path.display().to_string(), config.pointer(), &copy)

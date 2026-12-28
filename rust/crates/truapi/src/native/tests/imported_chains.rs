@@ -110,13 +110,12 @@ pub fn paying_descriptor() -> Value {
 
 /// What the app gets of the stack imported into `directory`, by role, when no
 /// core ever ran it.
-fn facts_before_the_first_start(directory: &Path) -> BTreeMap<String, ChainFacts> {
+fn facts_before_the_first_start(directory: &Path) -> HashMap<String, ChainFacts> {
 	let directory = directory.to_string_lossy().into_owned();
 	let services = importing_stack(true, Some(unsigned_link()))
 		.launch_services(Some(directory.clone()))
 		.expect("the imported stack gives launch services");
-	let facts = services.chain_facts(Some(directory), None).expect("the database reads");
-	facts.into_iter().collect()
+	services.chain_facts(Some(directory), None).expect("the database reads")
 }
 
 /// An app builds its wallet, chats and payments once, at launch, from what the
@@ -137,7 +136,7 @@ fn an_imported_stack_is_described_before_its_first_start() {
 		HeldAsset { asset_id: 65, key: "0x010300a10f043205011f".to_owned(), ..stack::held_pusd() };
 	assert_eq!(
 		facts_before_the_first_start(directory.path()),
-		BTreeMap::from([
+		HashMap::from([
 			("AssetHub".to_owned(), chain(0)),
 			("Bulletin".to_owned(), chain(0)),
 			("People".to_owned(), ChainFacts { payment_asset: Some(paid_in), ..chain(42) }),

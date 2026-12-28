@@ -241,7 +241,8 @@ next to it and checks them together, without using the network:
 - The descriptor names every service a native app launches with: the DUB with a TURN service, an IPFS gateway, the
   dotNS content resolver and the Coinage instance. The command asks the core for the services a fresh install would
   launch with, and an app missing one of them stops at launch.
-- With `--chain-facts <file>`, the file the build ships describes every chain of the descriptor and its payment asset.
+- With `--chain-facts <file>`, the file the build ships is this stack's and has an entry for every chain of the
+  descriptor. If the config has `paymentAssetIds`, the file also describes the payment asset.
   The refresh leaves the flag out, because it writes that file only after the descriptor passes.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
