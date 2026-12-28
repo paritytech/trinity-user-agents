@@ -272,12 +272,12 @@ pub fn quota_with_used(
 	used_slots: impl IntoIterator<Item = u32>,
 ) -> UnloadQuota {
 	let used_slots = used_slots.into_iter().collect();
-	UnloadQuota { period: 3, member_tokens: Some(MemberTokens { collection, allowance, used_slots }) }
+	UnloadQuota::of_member(3, MemberTokens::new(collection, allowance, used_slots))
 }
 
 /// The quota in period 3 of a user that no personhood ring holds.
 pub fn quota_without_membership() -> UnloadQuota {
-	UnloadQuota { period: 3, member_tokens: None }
+	UnloadQuota::without_membership(3)
 }
 
 /// The committed state of `db`.
