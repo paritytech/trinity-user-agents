@@ -1,6 +1,6 @@
-use core::iter;
+use core::{iter, pin::pin};
 
-use futures::{executor::block_on, future::pending, join};
+use futures::{FutureExt, executor::block_on, future::pending, join};
 
 use super::*;
 use crate::{
@@ -87,6 +87,21 @@ fn a_failed_read_leaves_no_answer_and_the_next_question_reads_again() {
 	assert_eq!(ask(&tracker, 4 * DAY), None);
 	assert_eq!(ask(&tracker, 4 * DAY), Some(next_period_quota()));
 	assert_eq!(chain.reads(), [3, 4, 4]);
+}
+
+/// A payment starts with what is known. If it waited for a read without a connection, it
+/// would be lost when the user closes the app meanwhile.
+#[test]
+fn the_known_quota_is_answered_without_a_read_also_while_one_runs() {
+	let tracker = UnloadQuotaTracker::new(Arc::new(SilentChain));
+	let params = chain_params();
+	assert_eq!(tracker.known_quota(NOW, &params), None);
+	block_on(tracker.record_build(unused_quota(20), &[]));
+	let mut running_read = pin!(tracker.read_again(NOW, &params));
+	assert_eq!(running_read.as_mut().now_or_never(), None, "the chain does not answer");
+
+	assert_eq!(tracker.known_quota(NOW, &params), Some(unused_quota(20)));
+	assert_eq!(tracker.known_quota(4 * DAY, &params), None);
 }
 
 /// Without a connection each read can take ten seconds. Five questions at once would

@@ -6,7 +6,8 @@ use core::{
 };
 use std::sync::Arc;
 
-use futures::lock::Mutex;
+use futures::lock::Mutex as AsyncMutex;
+use parking_lot::Mutex;
 
 use super::{TokenId, UnloadQuota, token_period_number};
 use crate::{
@@ -34,12 +35,15 @@ pub trait UnloadQuotaSource: Send + Sync {
 /// [`record_build`](Self::record_build).
 ///
 /// It answers none while the quota is not known, because no read of the period has
-/// succeeded yet. That does not mean that no token is free.
+/// succeeded yet. That does not mean that no token is free. A caller that must not wait
+/// for the chain asks [`known_quota`](Self::known_quota).
 pub struct UnloadQuotaTracker {
 	source: Arc<dyn UnloadQuotaSource>,
 	read_time_limit: Duration,
-	/// Locked during a read, so that an older answer never replaces the one of a build.
 	kept: Mutex<Option<UnloadQuota>>,
+	/// Held during a read, and while the answer of a build replaces the kept one. So an
+	/// older answer never replaces the one of a build.
+	reading: AsyncMutex<()>,
 	/// How many reads have ended. A question that had to wait for the lock sees by it
 	/// that a read has ended meanwhile, and shares its result.
 	ended_reads: AtomicU64,
@@ -52,8 +56,19 @@ impl UnloadQuotaTracker {
 			source,
 			read_time_limit: READ_TIME_LIMIT,
 			kept: Mutex::new(None),
+			reading: AsyncMutex::new(()),
 			ended_reads: AtomicU64::new(0),
 		}
+	}
+
+	/// The kept quota, if it is of the period that contains `now`, in Unix seconds. Never
+	/// reads the chain, and does not wait for a read that runs.
+	pub fn known_quota(&self, now: u64, params: &ChainParams) -> Option<UnloadQuota> {
+		self.kept_quota_of(token_period_number(now, params))
+	}
+
+	fn kept_quota_of(&self, period: u32) -> Option<UnloadQuota> {
+		self.kept.lock().clone().filter(|quota| quota.period == period)
 	}
 
 	/// The quota of the period that contains `now`, in Unix seconds. Reads the chain when
@@ -61,11 +76,11 @@ impl UnloadQuotaTracker {
 	pub async fn current_quota(&self, now: u64, params: &ChainParams) -> Option<UnloadQuota> {
 		let period = token_period_number(now, params);
 		let ended_reads = self.ended_reads.load(Ordering::Relaxed);
-		let mut kept = self.kept.lock().await;
-		if kept.as_ref().is_none_or(|quota| quota.period != period) {
-			self.read_unless_shared(&mut kept, period, ended_reads).await;
+		let _reading = self.reading.lock().await;
+		if self.kept_quota_of(period).is_none() {
+			self.read_unless_shared(period, ended_reads).await;
 		}
-		kept.clone()
+		self.kept_quota_of(period)
 	}
 
 	/// The same, but reads the chain also when a quota is kept. When the read fails, the
@@ -77,13 +92,13 @@ impl UnloadQuotaTracker {
 	pub async fn read_again(&self, now: u64, params: &ChainParams) -> Option<UnloadQuota> {
 		let period = token_period_number(now, params);
 		let ended_reads = self.ended_reads.load(Ordering::Relaxed);
-		let mut kept = self.kept.lock().await;
-		self.read_unless_shared(&mut kept, period, ended_reads).await;
-		kept.clone()
+		let _reading = self.reading.lock().await;
+		self.read_unless_shared(period, ended_reads).await;
+		self.kept_quota_of(period)
 	}
 
-	/// Reads the quota of `period` into `kept`, unless the question shares the read of
-	/// another one.
+	/// Reads the quota of `period` and keeps it, unless the question shares the read of
+	/// another one. The caller holds `reading`.
 	///
 	/// For example, five payments start at once without a connection. The first question
 	/// reads, and the other four wait for the lock. When the read has failed after ten
@@ -91,18 +106,16 @@ impl UnloadQuotaTracker {
 	///
 	/// `ended_reads_when_asked` is how many reads had ended when the question came. A
 	/// higher number now means that it waited for a read.
-	async fn read_unless_shared(
-		&self,
-		kept: &mut Option<UnloadQuota>,
-		period: u32,
-		ended_reads_when_asked: u64,
-	) {
-		let has_waited_for_read = self.ended_reads.load(Ordering::Relaxed) != ended_reads_when_asked;
+	async fn read_unless_shared(&self, period: u32, ended_reads_when_asked: u64) {
+		let has_waited_for_read =
+			self.ended_reads.load(Ordering::Relaxed) != ended_reads_when_asked;
 		let is_of_period = |quota: &UnloadQuota| quota.period == period;
-		if has_waited_for_read && kept.as_ref().is_none_or(is_of_period) {
+		if has_waited_for_read && self.kept.lock().as_ref().is_none_or(is_of_period) {
 			return;
 		}
-		match self.read_within_time_limit(period).await {
+		let read = self.read_within_time_limit(period).await;
+		let mut kept = self.kept.lock();
+		match read {
 			Ok(quota) => *kept = Some(quota),
 			// The last answer is still the best one, unless it is about another period.
 			Err(ReadFailed) => *kept = kept.take().filter(is_of_period),
@@ -128,7 +141,8 @@ impl UnloadQuotaTracker {
 		if let Some(tokens) = &mut quota.member_tokens {
 			tokens.used_slots.extend(picked.iter().map(|token| token.slot));
 		}
-		let mut kept = self.kept.lock().await;
+		let _reading = self.reading.lock().await;
+		let mut kept = self.kept.lock();
 		if kept.as_ref().is_none_or(|kept| kept.period <= quota.period) {
 			*kept = Some(quota);
 		}
