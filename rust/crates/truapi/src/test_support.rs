@@ -1293,6 +1293,16 @@ pub fn pairing_device_from_deeplink(deeplink: &str) -> ([u8; 32], [u8; 32]) {
 	(proposal.device.statement_account_id, proposal.device.encryption_public_key)
 }
 
+/// The deeplink the pairing host `peer` shows on `stack`.
+pub fn pairing_deeplink_on(stack: crate::platform::Stack, peer: PairedSsoPeer) -> String {
+	pairing::build_pairing_deeplink(
+		"polkadotapp",
+		peer.statement_account_id,
+		peer.encryption_public_key,
+		&pairing_config_on(stack),
+	)
+}
+
 /// The handshake proposal that offers `peer` with `metadata`.
 pub fn pairing_proposal(
 	peer: PairedSsoPeer,

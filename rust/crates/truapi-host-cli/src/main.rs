@@ -64,7 +64,7 @@ use std::{
 };
 use truapi::personhood::{PersonhoodCollection, PersonhoodMembership, PersonhoodProver};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
@@ -2002,9 +2002,9 @@ where
 fn proposed_paired_host(running: &truapi::platform::Stack, deeplink: &str) -> Result<PairedHost> {
 	let proposal = PairingProposal::answerable_on(deeplink, running).map_err(|error| {
 		if matches!(error, PairingError::StackRefused { refusal: PairingStackRefusal::NoLink }) {
-			anyhow!("{error}; run it with --stack <link>")
+			anyhow::anyhow!("{error}; run it with --stack <link>")
 		} else {
-			anyhow!(error)
+			anyhow::anyhow!(error)
 		}
 	})?;
 	Ok(PairedHost::new(

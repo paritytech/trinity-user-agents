@@ -101,21 +101,20 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 	);
 }
 
+fn peer() -> PairedSsoPeer {
+	PairedSsoPeer { statement_account_id: SS_PUBLIC, encryption_public_key: x25519_keypair(1).1 }
+}
+
 fn deeplink_on(stack: Stack) -> String {
-	let config = test_support::pairing_config_on(stack);
-	build_pairing_deeplink("polkadotapp", SS_PUBLIC, x25519_keypair(1).1, &config)
+	test_support::pairing_deeplink_on(stack, peer())
 }
 
 /// The proposal [`deeplink_on`] carries, with an entry for each of `stacks`
 /// following the host's own metadata.
 fn proposal_naming(stacks: &[String]) -> VersionedHandshakeProposal {
 	let config = test_support::pairing_config_on(test_support::dot_test_stack());
-	let peer = PairedSsoPeer {
-		statement_account_id: SS_PUBLIC,
-		encryption_public_key: x25519_keypair(1).1,
-	};
 	let metadata = [handshake_metadata(&config), test_support::stack_entries(stacks)].concat();
-	test_support::pairing_proposal(peer, metadata)
+	test_support::pairing_proposal(peer(), metadata)
 }
 
 /// The deeplink keeps the shape every deployed reader parses, hex after

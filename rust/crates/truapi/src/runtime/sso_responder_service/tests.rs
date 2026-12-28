@@ -233,6 +233,16 @@ impl DevicePairingObserver for RecordingPairingObserver {
 	}
 }
 
+/// An observer that records every device `services` pairs from now on.
+fn observe_pairings(services: &RuntimeServices) -> Arc<RecordingPairingObserver> {
+	let observer = Arc::new(RecordingPairingObserver::default());
+	assert!(
+		services.install_device_pairing_observer(observer.clone()),
+		"an observer already installed would take this one's reports"
+	);
+	observer
+}
+
 fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	signing_fixture(Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers(submit_status, 1),
@@ -246,8 +256,7 @@ fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<Si
 fn a_paired_device_is_reported_to_the_host() {
 	let peer = paired_peer();
 	let (services, signing_host) = pairing_fixture("new");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	let observer = observe_pairings(&services);
 
 	futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
@@ -264,8 +273,7 @@ fn a_handshake_that_never_landed_reports_no_device() {
 	let peer = paired_peer();
 	// Neither "new" nor "known", so the submit is rejected.
 	let (services, signing_host) = pairing_fixture("ignored");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	let observer = observe_pairings(&services);
 
 	let failure = futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
@@ -290,11 +298,7 @@ fn signed_stack_fixture() -> (Arc<SigningHost>, Arc<StubPlatform>, Arc<Recording
 	});
 	let (services, signing_host) =
 		signing_fixture_on(platform.clone(), crate::test_support::signed_test_stack());
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(
-		services.install_device_pairing_observer(observer.clone()),
-		"the fixture installs no observer, so this one records every device that pairs"
-	);
+	let observer = observe_pairings(&services);
 	(signing_host, platform, observer)
 }
 
