@@ -500,7 +500,15 @@ pub fn insert_with_plan(
 /// An engine over `db` serving the domains of `registry`, on a chain that
 /// never moves and with time that only the test moves.
 pub fn engine_on(db: Db, registry: DurableRegistry) -> Arc<DurableTxEngine> {
-	let chain = FakeChain::new(130, 140);
+	engine_on_chain(FakeChain::new(130, 140), db, registry)
+}
+
+/// [`engine_on`], over the chain that the test scripts.
+pub fn engine_on_chain(
+	chain: Arc<FakeChain>,
+	db: Db,
+	registry: DurableRegistry,
+) -> Arc<DurableTxEngine> {
 	DurableTxEngine::new(DurableDeps {
 		db,
 		registry,

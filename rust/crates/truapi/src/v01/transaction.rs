@@ -277,11 +277,12 @@ pub enum DurableTransactionStatus {
 /// Why a durable transaction can no longer take effect.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum DurableTransactionFailure {
-	/// The era ended and no block included the latest attempt.
+	/// The era ended and no block included the latest attempt. This is also the
+	/// failure when the node refused the attempt after the era had ended.
 	Expired,
 	/// A block included the latest attempt and its call failed.
 	DispatchFailed,
-	/// The node refused the latest attempt.
+	/// The node refused the latest attempt while its era was open.
 	Rejected,
 	/// The host built no further attempt of a call: the attempts or the
 	/// deadline ran out, the origin's account is no longer available, or the
