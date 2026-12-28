@@ -106,6 +106,10 @@ fn find_whole_coins(selection: &Selection, view: &Snapshot) -> Vec<AssetRecord> 
 }
 
 /// What `selection` has to deliver, in cents.
+///
+/// For the part that the entries pay, only this sum counts. An unload does not create the
+/// outputs that the selection lists. [`plan_unloads`] divides the sum among the unloads,
+/// and each one creates the fewest coins for its share.
 fn requested_value(selection: &Selection) -> u64 {
 	selection.outputs.iter().map(|exponent| exponent.value()).sum()
 }
