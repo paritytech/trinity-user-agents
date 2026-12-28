@@ -739,6 +739,28 @@ fn text_round_trips_through_the_encoder_and_decoder() {
 	);
 }
 
+/// A string cut in the middle of a surrogate pair is logged and encoded in a browser,
+/// with U+FFFD for the half, so a worker passes on text it was sent without checking it.
+#[test]
+fn half_a_surrogate_pair_is_logged_and_encoded_as_the_replacement_character() {
+	let (host, _guest) = start(&[
+		REPORT,
+		(
+			"worker.js",
+			r#"
+			import { report } from "./report.js";
+			console.log("x\ud800y");
+			report(new TextEncoder().encode("x\ud800y").join(" "));
+			"#,
+		),
+	]);
+
+	assert_eq!(
+		(host.logs.take(), host.take_reports()),
+		(vec![(LogLevel::Info, "x\u{fffd}y".to_string())], vec!["120 239 191 189 121".to_string()])
+	);
+}
+
 /// A handler that never returns must return control to the host once the host says to
 /// stop. The script cannot catch that and carry on.
 #[test]

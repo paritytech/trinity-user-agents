@@ -3,10 +3,6 @@
 use super::move_budget::{MoveBudget, MoveBudgetSource};
 use crate::chain::StorageWatchError;
 
-/// The extension pipeline the native hosts map Asset Hub to, which carries
-/// `AsScarcity` and is signed by `VerifyMultiSignature`.
-pub const ASSET_HUB_PIPELINE: u8 = 1;
-
 /// A move budget that never reads the chain.
 pub struct FixedMoveBudget(pub MoveBudget);
 

@@ -16,6 +16,7 @@ final class RootInteractor {
         case deadlineExpired
         case chainsIncomplete
         case configurationBroken
+        case stackServicesUnavailable
 
         /// The failure to report for this outcome, or nil when setup may continue.
         var failureFallback: RootSetupFailureKind? {
@@ -24,6 +25,7 @@ final class RootInteractor {
             case .deadlineExpired: .unknown
             case .chainsIncomplete: .configuration(.chains)
             case .configurationBroken: .configuration(.config)
+            case .stackServicesUnavailable: .configuration(.services)
             }
         }
     }
@@ -50,12 +52,12 @@ final class RootInteractor {
     let initializer: AppSharedInitializing
     let logger: LoggerProtocol
     let resolver: any DecisionResolver<RootDestination>
+    let launchReadiness: any DecisionResolver<LaunchReadiness>
     let tokenManager: JWTTokenManaging
 
     let remoteConfigManager: RemoteConfigManaging
     let productPrewarmer: ProductContentPrewarming
     let observer: RootSetupObserver
-    let appliedConfigReader: () -> RemoteAppConfig?
     let paymentAssetBranding: PaymentAssetBranding
     let coinagePrivacyConfigStore: CoinagePrivacyConfigStore
     let clock: any Clock<Duration>
@@ -75,11 +77,11 @@ final class RootInteractor {
         initializer: AppSharedInitializing,
         logger: LoggerProtocol,
         resolver: any DecisionResolver<RootDestination>,
+        launchReadiness: any DecisionResolver<LaunchReadiness>,
         tokenManager: JWTTokenManaging,
         remoteConfigManager: RemoteConfigManaging,
         productPrewarmer: ProductContentPrewarming,
         observer: RootSetupObserver,
-        appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         paymentAssetBranding: PaymentAssetBranding = .shared,
         coinagePrivacyConfigStore: CoinagePrivacyConfigStore = .shared,
         clock: any Clock<Duration> = ContinuousClock()
@@ -89,11 +91,11 @@ final class RootInteractor {
         self.initializer = initializer
         self.logger = logger
         self.resolver = resolver
+        self.launchReadiness = launchReadiness
         self.tokenManager = tokenManager
         self.remoteConfigManager = remoteConfigManager
         self.productPrewarmer = productPrewarmer
         self.observer = observer
-        self.appliedConfigReader = appliedConfigReader
         self.paymentAssetBranding = paymentAssetBranding
         self.coinagePrivacyConfigStore = coinagePrivacyConfigStore
         self.clock = clock
@@ -155,18 +157,20 @@ final class RootInteractor {
 
     /// Waits for remote config first, bounded only by the offline deadline, so a fetch still retrying never
     /// times out and an invalid config fails at once; then waits for the required chains under the full deadline.
+    /// The chains come from the stack's services, so a launch without them fails before that wait.
     private func waitForSetupInputs(for chainRegistry: ChainRegistryProtocol) async -> SetupWaitOutcome {
         do {
             try await waitForRemoteConfig()
-            try await waitForChains(chainRegistry)
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
-            // prove a config was applied. If no valid config landed, the force-unwrapping accessors
-            // would trap, so verify the invariant here before setup continues.
-            guard appliedConfigReader()?.isValid == true else {
-                return .configurationBroken
+            // prove a config was applied.
+            switch try launchReadiness.resolve() {
+            case .missingRemoteConfig: return .configurationBroken
+            case .missingStackServices: return .stackServicesUnavailable
+            case .ready: break
             }
 
+            try await waitForChains(chainRegistry)
             return .ready
         } catch RemoteConfigError.invalidConfig {
             return .configurationBroken

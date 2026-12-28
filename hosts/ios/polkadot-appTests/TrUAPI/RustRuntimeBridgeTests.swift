@@ -57,6 +57,10 @@ private struct StubHostProvider: ProductHostProviding {
     func host(label _: String) -> ProductHost? {
         nil
     }
+
+    func shareURL(for _: ProductHost) -> URL? {
+        nil
+    }
 }
 
 // MARK: - Bridge factory

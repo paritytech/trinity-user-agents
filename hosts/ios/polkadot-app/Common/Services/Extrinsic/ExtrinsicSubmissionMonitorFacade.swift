@@ -4,25 +4,25 @@ import SubstrateSdk
 import SubstrateStorageQuery
 import Operation_iOS
 import ChainRegistry
-
-protocol ExtrinsicSubmissionMonitorFacadeProtocol {
-    func createMonitorFactory(chain: ChainProtocol) throws -> ExtrinsicSubmitMonitorFactoryProtocol
-}
+import TrUAPIHost
 
 final class ExtrinsicSubmissionMonitorFacade {
     let chainRegistry: ChainRegistryProtocol
     let operationQueue: OperationQueue
     let extrinsicServiceFactory: ExtrinsicServiceCreating
+    let versionProvider: ExtrinsicVersionProviding
     let logger: LoggerProtocol
 
     init(
         extrinsicServiceFactory: ExtrinsicServiceCreating,
+        versionProvider: ExtrinsicVersionProviding,
         chainRegistry: ChainRegistryProtocol,
         operationQueue: OperationQueue,
         logger: LoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
         self.extrinsicServiceFactory = extrinsicServiceFactory
+        self.versionProvider = versionProvider
         self.operationQueue = operationQueue
         self.logger = logger
     }
@@ -31,7 +31,6 @@ final class ExtrinsicSubmissionMonitorFacade {
         chainRegistry: ChainRegistryProtocol,
         substrateStorageFacade: StorageFacadeProtocol,
         operationQueue: OperationQueue,
-        extrinsicVersion: Extrinsic.FormatVersion = .V5,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.init(
@@ -40,9 +39,12 @@ final class ExtrinsicSubmissionMonitorFacade {
                 substrateStorageFacade: substrateStorageFacade,
                 customFeeEstimator: NoCustomFeeEstimatorFactory(),
                 transactionExtensionFactory: CompoundTxExtensionFactory(),
-                extrinsicVersion: extrinsicVersion,
                 operationQueue: operationQueue,
                 logger: logger
+            ),
+            versionProvider: ExtrinsicVersionProvider(
+                chainRegistry: chainRegistry,
+                substrateStorageFacade: substrateStorageFacade
             ),
             chainRegistry: chainRegistry,
             operationQueue: operationQueue,
@@ -51,18 +53,44 @@ final class ExtrinsicSubmissionMonitorFacade {
     }
 }
 
-extension ExtrinsicSubmissionMonitorFacade: ExtrinsicSubmissionMonitorFacadeProtocol {
-    func createMonitorFactory(chain: ChainProtocol) throws -> ExtrinsicSubmitMonitorFactoryProtocol {
-        try createMonitorFactory(chain: chain, submitter: nil)
+extension ExtrinsicSubmissionMonitorFacade {
+    func createMonitorFactory(
+        chain: ChainProtocol,
+        building transaction: HostTransaction
+    ) throws -> ExtrinsicSubmitMonitorFactoryProtocol {
+        let factories = try ExtrinsicToolsByVersion(
+            chainId: chain.chainId,
+            transaction: transaction,
+            versionProvider: versionProvider,
+            toolsMaker: monitorFactoryMaker(chain: chain)
+        )
+
+        return VersionResolvingMonitorFactory(factories: factories)
     }
 
-    /// The operation factory that builds (and signs) extrinsics up-front — used where the caller
-    /// needs the built model before submission, e.g. Coinage's durability tracker.
-    func createOperationFactory(chain: ChainProtocol) throws -> ExtrinsicOperationFactoryProtocol {
-        try extrinsicServiceFactory.createOperationFactory(chain: chain)
+    func monitorFactoryMaker(chain: ChainProtocol) throws -> ExtrinsicMonitorFactoryMaker {
+        try ExtrinsicMonitorFactoryMaker(
+            chain: chain,
+            extrinsicServiceFactory: extrinsicServiceFactory,
+            statusService: createStatusService(chain: chain),
+            operationQueue: operationQueue,
+            logger: logger
+        )
     }
 
-    /// Same, pinned to a format the caller resolved from the runtime (see `ExtrinsicVersionProvider`).
+    /// The factory keeps the version the runtime takes now. A runtime upgrade can change that version, so ask
+    /// for a new factory for every build.
+    func createOperationFactory(
+        chain: ChainProtocol,
+        building transaction: HostTransaction
+    ) async throws -> ExtrinsicOperationFactoryProtocol {
+        let extrinsicVersion = try await versionProvider.getExtrinsicVersion(
+            for: chain.chainId,
+            building: transaction
+        )
+        return try createOperationFactory(chain: chain, extrinsicVersion: extrinsicVersion)
+    }
+
     func createOperationFactory(
         chain: ChainProtocol,
         extrinsicVersion: Extrinsic.Version
@@ -73,13 +101,6 @@ extension ExtrinsicSubmissionMonitorFacade: ExtrinsicSubmissionMonitorFacadeProt
     /// The fork-protected submitter (pre-submission validation + resubmit-on-fork). `trackingTill`
     /// controls how far the watch follows: `.inBlock` completes on inclusion, `.finalized` keeps
     /// tracking until the block is finalized (used by Coinage's durability tracker).
-    func makeForkProtectedSubmitter(
-        chain: ChainProtocol,
-        trackingTill: ExtrinsicTrackingTill = .inBlock
-    ) throws -> ExtrinsicSubmitting {
-        try extrinsicServiceFactory.makeForkProtectedSubmitter(chain: chain, trackingTill: trackingTill)
-    }
-
     func makeForkProtectedSubmitter(
         chain: ChainProtocol,
         trackingTill: ExtrinsicTrackingTill,
@@ -93,20 +114,12 @@ extension ExtrinsicSubmissionMonitorFacade: ExtrinsicSubmissionMonitorFacadeProt
     }
 }
 
-extension ExtrinsicSubmissionMonitorFacade {
-    func createMonitorFactory(
-        chain: ChainProtocol,
-        submitter: ExtrinsicSubmitting?
-    ) throws -> ExtrinsicSubmitMonitorFactoryProtocol {
+private extension ExtrinsicSubmissionMonitorFacade {
+    func createStatusService(chain: ChainProtocol) throws -> ExtrinsicStatusServiceProtocol {
         let connection = try chainRegistry.getConnectionOrError(for: chain.chainId)
         let runtimeProvider = try chainRegistry.getRuntimeProviderOrError(for: chain.chainId)
 
-        let extrinsicService = try extrinsicServiceFactory.createExtrinsicService(
-            chain: chain,
-            submitter: submitter
-        )
-
-        let statusService = ExtrinsicStatusService(
+        return ExtrinsicStatusService(
             connection: connection,
             runtimeProvider: runtimeProvider,
             eventsQueryFactory: BlockEventsQueryFactory(
@@ -118,13 +131,6 @@ extension ExtrinsicSubmissionMonitorFacade {
                 ),
                 logger: logger
             )
-        )
-
-        return ExtrinsicSubmissionMonitorFactory(
-            submissionService: extrinsicService,
-            statusService: statusService,
-            operationQueue: operationQueue,
-            logger: logger
         )
     }
 }

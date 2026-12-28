@@ -21,7 +21,7 @@
       return String(value);
     }
   };
-  const line = (log) => (...values) => log(values.map(describe).join(" "));
+  const line = (log) => (...values) => log(values.map(describe).join(" ").toWellFormed());
   globalThis.console = Object.freeze({
     debug: line(host.logDebug),
     log: line(host.logInfo),
@@ -72,7 +72,7 @@
       return "utf-8";
     }
     encode(text = "") {
-      return host.utf8Encode(String(text));
+      return host.utf8Encode(String(text).toWellFormed());
     }
   };
   globalThis.TextDecoder = class TextDecoder {

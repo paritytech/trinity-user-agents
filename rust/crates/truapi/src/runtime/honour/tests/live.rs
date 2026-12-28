@@ -7,14 +7,14 @@
 use crate::runtime::personhood::{
 	CollectionCandidate, FixedPersonhoodKeys, PersonhoodCollection, PersonhoodProver,
 };
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use subxt::utils::H256;
 use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem};
 
 use crate::{
 	ProductId,
-	chain::{ExtrinsicService, FixedExtensionVersions, live_chain},
+	chain::{ExtrinsicService, live_chain},
 	durable::{DurableRegistry, live_engine},
 	platform::HonourNotice,
 	runtime::{
@@ -91,8 +91,7 @@ async fn live_vote_finality_and_point_record() {
 	println!("{name}: {choice:?}, {:?}", chain.pallet);
 
 	let call_valid_from = chain.read_now().await.unwrap();
-	let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, 1));
-	let extrinsics = ExtrinsicService::over_chain(people.clone(), versions);
+	let extrinsics = ExtrinsicService::over_chain(people.clone());
 	let contexts = [subject_context(&subject_id), point_context(point)];
 	let extrinsic = extrinsics
 		.build_mortal_extrinsic(genesis)

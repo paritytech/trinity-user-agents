@@ -66,6 +66,28 @@ pub trait StreamExtensions: Stream + Sized + Send + 'static {
 		.boxed()
 	}
 
+	/// The latest item of `self` paired with the latest item of `other`, each
+	/// time either yields one.
+	///
+	/// The first pair comes once both have yielded. Ends when both have ended.
+	#[cfg(not(target_arch = "wasm32"))]
+	fn combine_latest<Other>(self, other: Other) -> BoxStream<'static, (Self::Item, Other::Item)>
+	where
+		Self::Item: Clone + Send,
+		Other: Stream + Send + 'static,
+		Other::Item: Clone + Send,
+	{
+		let changes = stream::select(self.map(Either::Left), other.map(Either::Right));
+		let pairs = changes.scan((None, None), |(own_latest, other_latest), change| {
+			match change {
+				Either::Left(item) => *own_latest = Some(item),
+				Either::Right(item) => *other_latest = Some(item),
+			}
+			future::ready(Some(own_latest.clone().zip(other_latest.clone())))
+		});
+		pairs.filter_map(future::ready).boxed()
+	}
+
 	/// The items without each `Ok` value equal to the last `Ok` value passed
 	/// on. Every `Err` passes on, and does not count as a value.
 	fn distinct_until_changed<T, E>(self) -> BoxStream<'static, Result<T, E>>

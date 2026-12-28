@@ -29,7 +29,7 @@ enum SettingsKey: String {
     case tabBarAlwaysShownEnabled
     case debugPocketCards
     case issueReportGitHubUsername
-    case remoteConfigFlagOverrides
+    case stackChainCacheKeys
     #if TESTNET_FEATURE
         case tipsResetPending
     #endif
