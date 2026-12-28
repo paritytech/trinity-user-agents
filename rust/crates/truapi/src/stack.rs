@@ -56,7 +56,7 @@ pub use bundled_chain_facts::{BundledChainFacts, ChainFactsReadError};
 pub use chain_facts::{ChainFacts, HeldAsset, Token};
 pub use fetcher::StackFetcher;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub use fixtures::{held_pusd, nightly_app_ids, nightly_pusd, pusd_metadata, token};
+pub use fixtures::{held_pusd, issue_pusd, nightly_app_ids, nightly_pusd, token};
 pub use host_chain::{HostChain, StaleChainCaches, stale_chain_caches};
 pub use import::{StackImport, StackImportError, StackImportPrompt};
 #[cfg(not(target_arch = "wasm32"))]

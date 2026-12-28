@@ -2,8 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use parity_scale_codec::Encode;
+
 use super::{AppIds, HeldAsset, HostChain, PaymentAsset, StackServices, Token};
-use crate::test_support::AssetMetadata;
+use crate::{
+	chain::Node,
+	test_support::{ASSET_HUB_METADATA_BYTES, AssetMetadata, asset_metadata_key},
+};
 
 /// The genesis hash of [`nightly`]'s Asset Hub.
 pub const ASSET_HUB: [u8; 32] = [0xcc; 32];
@@ -74,6 +79,13 @@ pub fn pusd_metadata() -> AssetMetadata {
 		decimals: 6,
 		is_frozen: false,
 	}
+}
+
+/// Makes `node` an Asset Hub that issues pUSD as asset `id` of its `Assets`
+/// pallet, which has index 50.
+pub fn issue_pusd(node: &mut Node, id: u32) {
+	node.metadata = ASSET_HUB_METADATA_BYTES;
+	node.store_at_every_block(asset_metadata_key(id), pusd_metadata().encode());
 }
 
 /// [`nightly_pusd`] as the host pays in it on People.

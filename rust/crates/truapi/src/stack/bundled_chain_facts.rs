@@ -29,8 +29,8 @@ use crate::{
 	time::{self, Backoff, RealTimer, Timer},
 };
 
-/// How often [`BundledChainFacts::read_from_nodes`] asks the nodes of a chain
-/// that does not answer.
+/// How many times [`BundledChainFacts::read_from_nodes`] asks the nodes of a
+/// chain that does not answer.
 const ROUNDS: usize = 3;
 
 /// What a stack's chains say of themselves, as a host build ships it for its

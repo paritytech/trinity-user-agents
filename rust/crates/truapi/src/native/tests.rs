@@ -31,7 +31,6 @@ use crate::{
 	},
 	stack,
 	store::CORE_DB_FILE,
-	test_support::asset_metadata_key,
 };
 
 use super::{
@@ -2854,10 +2853,6 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 	);
 }
 
-/// Metadata of Paseo Asset Hub Next, whose `Assets` pallet has index 50.
-const ASSET_HUB_METADATA: &[u8] =
-	include_bytes!("../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
-
 /// Stack callbacks that pass on each call to take the chain facts again.
 struct ChainFactsWatcher {
 	changes: mpsc::Sender<()>,
@@ -2955,8 +2950,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	let callbacks = Arc::new(EventCallbacks::new());
 	let mut asset_hub = crate::chain::Node::new(3, 5);
 	asset_hub.genesis_hash = issuer.genesis_hash;
-	asset_hub.metadata = ASSET_HUB_METADATA;
-	asset_hub.store_at_every_block(asset_metadata_key(asset.id), stack::pusd_metadata().encode());
+	stack::issue_pusd(&mut asset_hub, asset.id);
 	asset_hub.spec_properties = serde_json::json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
 	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),

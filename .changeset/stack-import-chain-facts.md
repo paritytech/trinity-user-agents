@@ -15,3 +15,5 @@ The import connects to the stack's RPC nodes before the person confirms, so thos
 waits up to 60 seconds for the chains. If a chain cannot be read, the import fails with `Unreachable`, and trying again
 later may work. If the chain that issues the payment asset does not have it, or has it without a symbol or decimals the
 core can use, the import fails with `Refused`. A first import that fails in either way saves no stack.
+
+When a node fails, `truapi-host stack chain-facts` asks that chain's next node. It used to read every chain again.

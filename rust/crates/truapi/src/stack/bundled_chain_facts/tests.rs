@@ -1,17 +1,13 @@
 use std::sync::Mutex;
 
 use futures::executor::block_on;
-use parity_scale_codec::Encode;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::{
 	chain::Node,
 	stack::{HeldAsset, PaymentAsset, fixtures},
-	test_support::{
-		ASSET_HUB_METADATA_BYTES, PEOPLE_METADATA, ScriptedProvider, asset_metadata_key,
-		extract_id, local_node,
-	},
+	test_support::{PEOPLE_METADATA, ScriptedProvider, extract_id, local_node},
 	time::RecordingTimer,
 };
 
@@ -129,10 +125,8 @@ fn read_pausing_on(
 fn scripted(people: Option<Value>, people_genesis: [u8; 32]) -> ScriptedProvider {
 	let mut asset_hub = Node::new(3, 5);
 	asset_hub.genesis_hash = fixtures::ASSET_HUB;
-	asset_hub.metadata = ASSET_HUB_METADATA_BYTES;
 	asset_hub.spec_properties = json!({ "tokenSymbol": "PAS", "tokenDecimals": 10 });
-	let pusd = asset_metadata_key(fixtures::nightly_pusd().id);
-	asset_hub.store_at_every_block(pusd, fixtures::pusd_metadata().encode());
+	fixtures::issue_pusd(&mut asset_hub, fixtures::nightly_pusd().id);
 	let mut people_node = Node::new(3, 5);
 	people_node.genesis_hash = people_genesis;
 	people_node.metadata = PEOPLE_METADATA;
@@ -163,7 +157,7 @@ fn only_a_chain_whose_node_failed_is_read_again() {
 	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
 	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
 
-	let read = read_over(&with_node_count(2), |chain, node| {
+	let read = read_over(&with_nodes(&["wss://node.example"; 2]), |chain, node| {
 		asked.lock().unwrap().push((chain.role.clone(), node));
 		if node == 0 { people_down.clone() } else { up.clone() }
 	})
@@ -181,11 +175,11 @@ fn only_a_chain_whose_node_failed_is_read_again() {
 	);
 }
 
-/// `nightly` with `count` nodes listed for each chain.
-fn with_node_count(count: usize) -> StackServices {
+/// `nightly` with `rpc` as the nodes of each chain.
+fn with_nodes(rpc: &[&str]) -> StackServices {
 	let mut services = fixtures::nightly("0xkey:first");
 	for chain in &mut services.chains {
-		chain.rpc = vec!["wss://node.example".to_owned(); count];
+		chain.rpc = rpc.iter().map(ToString::to_string).collect();
 	}
 	services
 }
@@ -199,7 +193,7 @@ fn a_chain_with_one_node_is_asked_again_after_a_pause() {
 	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
 	let read_with_people_down_for = |failures: usize| {
 		let (timer, asked) = (RecordingTimer::default(), Mutex::new(0));
-		let read = read_pausing_on(&timer, &with_node_count(1), |chain, _| {
+		let read = read_pausing_on(&timer, &with_nodes(&["wss://node.example"]), |chain, _| {
 			let mut asked = asked.lock().unwrap();
 			*asked += usize::from(chain.role == "People");
 			if *asked <= failures { people_down.clone() } else { up.clone() }
@@ -221,13 +215,9 @@ fn every_node_of_a_chain_is_tried() {
 	let up = Arc::new(scripted(Some(json!({})), fixtures::PEOPLE));
 	let people_down = Arc::new(scripted(None, fixtures::PEOPLE));
 
-	let read =
-		read_over(
-			&with_node_count(5),
-			|_, node| {
-				if node < 4 { people_down.clone() } else { up.clone() }
-			},
-		);
+	let read = read_over(&with_nodes(&["wss://node.example"; 5]), |_, node| {
+		if node < 4 { people_down.clone() } else { up.clone() }
+	});
 
 	assert!(read.is_ok(), "the fifth node answers: {read:?}");
 }
@@ -245,7 +235,7 @@ fn an_asset_is_missing_only_when_every_node_lacks_it() {
 		vec![json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()]
 	}));
 	let read_missing = |is_down_at: fn(usize) -> bool| {
-		let mut services = with_node_count(2);
+		let mut services = with_nodes(&["wss://node.example"; 2]);
 		services.payment_asset.as_mut().expect("nightly pays in pUSD").id += 1;
 		let asked = Mutex::new(0);
 		let read = read_pausing_on(&RecordingTimer::default(), &services, |chain, _| {
@@ -325,29 +315,50 @@ fn a_node_of_another_chain_fails_the_read() {
 	);
 }
 
-/// A person waits on an import, and a node can take a connection and then say
-/// nothing, so the read has to end by itself.
-#[test]
-fn a_chain_that_never_answers_ends_the_read() {
-	let (_silent, url) = local_node();
-	let mut services = fixtures::nightly("0xkey:first");
-	for chain in &mut services.chains {
-		chain.rpc = vec![url.clone()];
-	}
+/// Reads `services` over their own nodes, waiting for at most `limit`.
+fn read_within(
+	limit: Duration,
+	services: StackServices,
+) -> Result<BundledChainFacts, ChainFactsReadError> {
 	let runtime = tokio::runtime::Builder::new_multi_thread()
 		.worker_threads(1)
 		.enable_all()
 		.build()
 		.expect("a Tokio runtime");
+	let spawner = Spawner::new(runtime.handle().clone());
+	let key = "0xkey".to_owned();
+	block_on(BundledChainFacts::read_from_nodes(key, services, limit, PAUSES, spawner))
+}
+
+/// A person waits on an import, and a node can take a connection and then say
+/// nothing, so the read has to end by itself.
+#[test]
+fn a_chain_that_never_answers_ends_the_read() {
+	let (_silent, url) = local_node();
 	let waited = Duration::from_millis(20);
 
-	let read = block_on(BundledChainFacts::read_from_nodes(
-		"0xkey".to_owned(),
-		services,
-		waited,
-		PAUSES,
-		Spawner::new(runtime.handle().clone()),
-	));
+	let read = read_within(waited, with_nodes(&[&url]));
 
 	std::assert_matches!(read, Err(ChainFactsReadError::TimedOut { waited: limit, .. }) if limit == waited);
+}
+
+/// If every host started at a chain's first node, that node would serve all the
+/// stack's users. So each read starts at a random one.
+#[test]
+fn a_read_can_start_at_any_node_of_a_chain() {
+	let (_first, first_url) = local_node();
+	let (second, second_url) = local_node();
+	second.set_nonblocking(true).expect("the listener turns nonblocking");
+	let services = with_nodes(&[&first_url, &second_url]);
+
+	let starts_at_the_second = (0..64).any(|_| {
+		let read = read_within(Duration::from_millis(20), services.clone());
+		assert!(read.is_err(), "a node that never answers cannot be read");
+		second.accept().is_ok()
+	});
+
+	assert!(
+		starts_at_the_second,
+		"neither node answers, so a read dials only the one it starts at"
+	);
 }
