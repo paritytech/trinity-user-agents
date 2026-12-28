@@ -1,13 +1,14 @@
 import Foundation
 import Individuality
+import SubstrateSdk
 import Testing
 @testable import polkadot_app
 
 struct AllowanceCleanupServiceTests {
     @Test func failingTargetDoesNotStopTheOthers() async {
-        let failing = MockAllowanceManager()
+        let failing = MockAllowanceManager<AccountId>()
         failing.releaseError = CleanupTestError()
-        let healthy = MockAllowanceManager()
+        let healthy = MockAllowanceManager<AccountId>()
 
         await AllowanceCleanupService(
             targets: [

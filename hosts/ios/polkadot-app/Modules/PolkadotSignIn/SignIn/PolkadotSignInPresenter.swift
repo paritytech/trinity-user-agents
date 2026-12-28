@@ -1,6 +1,7 @@
 import UIKit
 import PolkadotUI
 import Individuality
+import TrUAPIHost
 
 @MainActor
 final class PolkadotSignInPresenter {
@@ -60,7 +61,12 @@ extension PolkadotSignInPresenter: PolkadotSignInInteractorOutputProtocol {
         provideViewModel()
     }
 
-    func didFailToFetchInput(with _: Error) {
+    func didFailToFetchInput(with error: Error) {
+        if case let PairingError.StackRefused(.otherStack(name, link)) = error {
+            wireframe.hide(view: view, with: .otherStack(name: name, link: link))
+            return
+        }
+
         wireframe.hide(view: view, with: .failed)
     }
 

@@ -31,6 +31,8 @@ protocol PolkadotSignInInteractorOutputProtocol: AnyObject {
 enum PolkadotSignInResult {
     case success(Chat.LocalDevice)
     case noFreeSlots(message: String)
+    /// The other device runs another Trinity stack. `name` and `link` are this app's own.
+    case otherStack(name: String, link: String)
     case failed
 }
 

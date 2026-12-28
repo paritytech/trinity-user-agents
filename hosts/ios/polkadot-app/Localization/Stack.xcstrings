@@ -61,6 +61,42 @@
         }
       }
     },
+    "pairing.otherStackCopyLink" : {
+      "comment" : "Button in the alert about a pairing code from a device on another network. It copies the link of the network this phone runs on, to open on the other device",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy network link"
+          }
+        }
+      }
+    },
+    "pairing.otherStackMessage" : {
+      "comment" : "Text of the alert about a pairing code from a device on another network. The argument is the name of the network this phone runs on, or its link when it has no name",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This phone runs on %1$(name)@. Open that network on the other device, then scan its new code."
+          }
+        }
+      }
+    },
+    "pairing.otherStackTitle" : {
+      "comment" : "Title of the alert shown when the scanned pairing code comes from a device on another network than this phone",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other device is on another network"
+          }
+        }
+      }
+    },
     "servicesFailure.subtitle" : {
       "extractionState" : "manual",
       "localizations" : {

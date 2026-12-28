@@ -1,17 +1,14 @@
 import Foundation
 import Individuality
-import SubstrateSdk
 
-final class MockAllowanceManager: AllowanceManaging {
-    typealias Holder = AccountId
-
+final class MockAllowanceManager<Holder>: AllowanceManaging {
     var allocateCallCount = 0
     var allocateError: Error?
     var releaseCallCount = 0
     var releaseError: Error?
 
     func allocate(
-        holder _: AccountId,
+        holder _: Holder,
         policy _: OnExistingAllowancePolicy,
         priority _: AllowanceRecord.Priority,
         domain _: AllowanceRecord.Domain

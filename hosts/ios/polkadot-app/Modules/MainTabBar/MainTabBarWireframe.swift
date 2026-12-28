@@ -164,12 +164,30 @@ private extension MainTabBarWireframe {
         case let .noFreeSlots(message):
             let controller = NoSlotsAvailableViewFactory.createView(message: message)
             view?.controller.topmostPresented.present(controller, animated: true)
+        case let .otherStack(name, link):
+            showOtherStack(name: name, link: link, view: view)
         case .failed:
             view?.controller.showToast(
                 message: String(localized: .linkedDevicesSignInError),
                 type: .error
             )
         }
+    }
+
+    func showOtherStack(name: String, link: String, view: MainTabBarViewProtocol?) {
+        let alert = UIAlertController(
+            title: String(localized: .Stack.pairingOtherStackTitle),
+            message: String(localized: .Stack.pairingOtherStackMessage(name: name.isEmpty ? link : name)),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: String(localized: .Common.close), style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: String(localized: .Stack.pairingOtherStackCopyLink),
+            style: .default
+        ) { _ in
+            UIPasteboard.general.string = link
+        })
+        view?.controller.topmostPresented.present(alert, animated: true)
     }
 
     func showDeviceDetails(_ device: Chat.LocalDevice, view: MainTabBarViewProtocol?) {

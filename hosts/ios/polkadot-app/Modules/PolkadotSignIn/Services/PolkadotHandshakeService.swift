@@ -9,8 +9,10 @@ import SubstrateSdk
 import AsyncExtensions
 import KeyDerivation
 import ChainRegistry
+import TrUAPIHost
 
 protocol PolkadotHandshakeServicing: AnyObject {
+    /// Throws `PairingError.StackRefused` for a code whose host runs another Trinity stack than this app.
     func prepareInput(for url: URL) async throws -> HandshakeInput?
     func sendHandshake(with input: HandshakeInput) async throws -> Chat.LocalDevice
 }
@@ -36,6 +38,7 @@ final class PolkadotHandshakeService {
     private let sender: PolkadotHandshakeSending
     private let metadataFactory: PolkadotHandshakeMetadataMaking
     private let persistence: PolkadotHandshakePersisting
+    private let stack: Stack
     private let logger: LoggerProtocol
 
     init(
@@ -53,12 +56,14 @@ final class PolkadotHandshakeService {
         priorityProvider: HostHandshakePriorityProviding = HostHandshakePriorityProvider(),
         metadataFactory: PolkadotHandshakeMetadataMaking = PolkadotHandshakeMetadataFactory(),
         persistence: PolkadotHandshakePersisting = PolkadotHandshakePersistence(),
+        stack: Stack = TrUAPIBundledStack.stack,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.rootWallet = rootWallet
         self.identityWallet = identityWallet
         self.metadataFactory = metadataFactory
         self.persistence = persistence
+        self.stack = stack
         self.logger = logger
 
         sender = PolkadotHandshakeSender(
@@ -82,6 +87,7 @@ extension PolkadotHandshakeService: PolkadotHandshakeServicing {
         guard let hostData = HandshakeProposal(url: url) else {
             return nil
         }
+        try refuseOtherStack(url)
         return await makeHandshakeInput(hostData: hostData)
     }
 
@@ -92,6 +98,15 @@ extension PolkadotHandshakeService: PolkadotHandshakeServicing {
 }
 
 private extension PolkadotHandshakeService {
+    func refuseOtherStack(_ url: URL) throws {
+        do {
+            try stack.checkPairingDeeplink(deeplink: url.absoluteString)
+        } catch PairingError.UndecodableDeeplink {
+            // `HandshakeProposal` accepts older codes that the core cannot read, such as version 1.
+            // Hosts that name their stack send a code the core reads.
+        }
+    }
+
     // MARK: - Input Assembly
 
     func makeHandshakeInput(hostData: HandshakeProposal) async -> HandshakeInput? {
