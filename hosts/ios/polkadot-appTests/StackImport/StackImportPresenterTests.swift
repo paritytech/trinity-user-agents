@@ -87,6 +87,17 @@ struct StackImportPresenterTests {
         #expect(events.all == [.picked, .closedApp])
     }
 
+    @Test("the app stays open and says so when the stack cannot be picked")
+    func failingToConfirm() {
+        interactor.confirmError = CocoaError(.fileWriteOutOfSpace)
+        presenter.didOffer(.bundled)
+
+        wireframe.simulateConfirm()
+
+        #expect(events.all == [])
+        #expect(wireframe.message == String(localized: .Stack.importFailedOther))
+    }
+
     /// Closing would look like a switch, and the next launch would open the old stack.
     @Test("the app stays open when the offer is gone")
     func confirmingAfterTheOfferIsGone() {

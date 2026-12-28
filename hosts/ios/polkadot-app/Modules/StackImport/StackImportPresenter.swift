@@ -43,8 +43,12 @@ extension StackImportPresenter: StackImportInteractorOutputProtocol {
             title: String(localized: title),
             message: message,
             confirmTitle: String(localized: .Stack.importConfirm),
-            onConfirm: { [interactor, wireframe] in
-                if interactor.confirm() { wireframe.closeApp() }
+            onConfirm: { [weak self, interactor, wireframe] in
+                do {
+                    if try interactor.confirm() { wireframe.closeApp() }
+                } catch {
+                    self?.didFail(with: error)
+                }
             },
             onCancel: { [interactor] in interactor.cancel() }
         )

@@ -30,11 +30,7 @@ extension StackImportInteractor: StackImportInteractorInputProtocol {
     func importStack(link: String) {
         cancel()
         state.withLock { state in
-            state.importing = Task { [weak self, previous = state.importing] in
-                // The core cannot stop an import, and a cancelled one deletes what it stored once the core returns.
-                await previous?.value
-                await self?.offerStack(at: link)
-            }
+            state.importing = Task { [weak self] in await self?.offerStack(at: link) }
         }
     }
 
@@ -44,13 +40,14 @@ extension StackImportInteractor: StackImportInteractorInputProtocol {
             defer { state.offered = nil }
             return state.offered
         }
-        remove(offered?.createdDirectory)
+        remove(offered?.staging)
     }
 
-    func confirm() -> Bool {
+    func confirm() throws -> Bool {
         guard let offered = state.withLock({ $0.offered }) else { return false }
 
         if let name = offered.name {
+            if let staging = offered.staging { try move(staging, to: offered.storage.applicationSupportDirectory) }
             settings.pickImportedStack(link: offered.link, name: name)
         } else {
             settings.pickBundledStack()
@@ -64,8 +61,10 @@ private extension StackImportInteractor {
         let link: String
         /// `nil` for the bundled stack.
         let name: String?
-        /// The stack's directory when this import created it, so it holds nothing of the person's.
-        let createdDirectory: URL?
+        let storage: StackStorage
+        /// Where a stack that is new to this app waits for the person's answer. `nil` for a stack that already has
+        /// its own directory, which may hold the person's data.
+        let staging: URL?
     }
 
     struct State {
@@ -99,20 +98,23 @@ private extension StackImportInteractor {
 
     func importStack(from link: String, in build: BundledStack, into storage: StackStorage) async throws {
         let directory = storage.applicationSupportDirectory
-        let isNew = storage != .bundled && !FileManager.default.fileExists(atPath: directory.path)
-        let createdDirectory = isNew ? directory : nil
+        // The core goes on with a cancelled import, so each import gets its own directory. If the app is killed first,
+        // iOS clears it.
+        let staging = FileManager.default.fileExists(atPath: directory.path)
+            ? nil
+            : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             let imported = try await importer.importStack(
                 build.importing(link),
-                databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(stack: storage)
+                databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory(in: staging ?? directory)
             )
-            let offer = Offer(link: link, name: imported.pickedName, createdDirectory: createdDirectory)
+            let offer = Offer(link: link, name: imported.pickedName, storage: storage, staging: staging)
             try await report {
                 state.withLock { $0.offered = offer }
                 presenter?.didOffer(imported)
             }
         } catch {
-            remove(createdDirectory)
+            remove(staging)
             throw error
         }
     }
@@ -122,6 +124,14 @@ private extension StackImportInteractor {
     func report(_ outcome: @MainActor () -> Void) throws {
         try Task.checkCancellation()
         outcome()
+    }
+
+    func move(_ staging: URL, to directory: URL) throws {
+        try FileManager.default.createDirectory(
+            at: directory.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.moveItem(at: staging, to: directory)
     }
 
     func remove(_ directory: URL?) {

@@ -7,6 +7,7 @@ import TrUAPIHost
 
 /// The build's own config with imports on, over the real core, so links and storage names are the core's.
 @MainActor
+@Suite(.timeLimit(.minutes(1)))
 final class StackImportInteractorTests {
     private let link = makeStackLink()
     private let settings = InMemorySettingsManager()
@@ -30,24 +31,42 @@ final class StackImportInteractorTests {
         await presenter.waitForEvent()
         #expect(presenter.events == [.offer(.fork)])
         #expect(try settings.stackPick(running: bundled) == .bundled)
+        #expect(!hasFiles)
 
-        #expect(interactor.confirm())
+        #expect(try interactor.confirm())
         #expect(settings.string(for: .importedStackLink) == link)
         #expect(try settings.stackPick(running: bundled.importing(link)) == .running(name: "Fork"))
         #expect(hasFiles)
     }
 
     @Test("declining a stack imported for the first time deletes what the import stored")
-    func decliningANewStack() async {
-        let interactor = makeInteractor()
+    func decliningANewStack() async throws {
+        let importer = StubStackImporter { .fork }
+        let interactor = makeInteractor(importer: importer)
         interactor.importStack(link: link)
         await presenter.waitForEvent()
+        #expect(importer.hasFiles(ofImport: 0))
 
         interactor.cancel()
 
-        #expect(!interactor.confirm())
+        #expect(try !interactor.confirm())
+        #expect(!importer.hasFiles(ofImport: 0))
         #expect(!hasFiles)
         #expect(settings.string(for: .importedStackLink) == nil)
+    }
+
+    /// The next launch would find nothing at the link, so the app must not pick it.
+    @Test("a stack whose files cannot be moved into place is not picked")
+    func failingToKeepTheFiles() async throws {
+        let interactor = makeInteractor()
+        interactor.importStack(link: link)
+        await presenter.waitForEvent()
+        try makeFiles()
+
+        #expect(throws: CocoaError.self) { try interactor.confirm() }
+        #expect(settings.string(for: .importedStackLink) == nil)
+
+        interactor.cancel()
     }
 
     /// Its directory holds the chats and coins the person has there.
@@ -66,7 +85,7 @@ final class StackImportInteractorTests {
     @Test("failing to import a stack the person already used keeps its data")
     func failingToImportAKnownStack() async throws {
         try makeFiles()
-        let failing = makeInteractor { throw StackImportError.Expired }
+        let failing = makeInteractor(importer: StubStackImporter { throw StackImportError.Expired })
         failing.importStack(link: link)
         await presenter.waitForEvent()
 
@@ -76,48 +95,54 @@ final class StackImportInteractorTests {
 
     @Test("a failed first import leaves nothing behind")
     func failingToImportANewStack() async {
-        let failing = makeInteractor { throw StackImportError.Expired }
-        failing.importStack(link: link)
+        let importer = StubStackImporter { throw StackImportError.Expired }
+        makeInteractor(importer: importer).importStack(link: link)
         await presenter.waitForEvent()
 
         #expect(presenter.events == [.failure])
+        #expect(!importer.hasFiles(ofImport: 0))
         #expect(!hasFiles)
     }
 
-    /// The core goes on with an import the person cancelled, so its answer must neither show a prompt nor leave files.
-    @Test("a cancelled import offers nothing once the core returns")
+    /// The core goes on with an import the person cancelled, for over a minute when the stack's servers don't answer.
+    @Test("a cancelled import neither holds up the next one of the same stack nor touches its files")
     func cancelling() async {
         let started = AsyncStream<Void>.makeStream()
         let answer = AsyncStream<Void>.makeStream()
-        let interactor = makeInteractor {
+        var isFirst = true
+        let importer = StubStackImporter {
+            guard isFirst else { return .fork }
+            isFirst = false
             started.continuation.finish()
             // Unlike a `for await` here, a task of its own does not end when the import is cancelled.
             await Task { for await _ in answer.stream {} }.value
-            return .fork
+            return .bundled
         }
+        let interactor = makeInteractor(importer: importer)
         interactor.importStack(link: link)
         for await _ in started.stream {}
-        #expect(hasFiles)
+        #expect(importer.hasFiles(ofImport: 0))
+
+        interactor.importStack(link: link)
+        await presenter.waitForEvent()
+        answer.continuation.finish()
+        while importer.hasFiles(ofImport: 0) { await Task.yield() }
+
+        #expect(presenter.events == [.offer(.fork)])
+        #expect(importer.hasFiles(ofImport: 1))
 
         interactor.cancel()
-        answer.continuation.finish()
-        // The next import starts once the cancelled one has ended.
-        interactor.importStack(link: "not a stack link")
-        await presenter.waitForEvent()
-
-        #expect(presenter.events == [.failure])
-        #expect(!hasFiles)
     }
 
     @Test("a link to the build's own stack returns an app that runs an imported one to it")
     func returningToTheBundledStack() async throws {
         settings.pickImportedStack(link: link, name: "Fork")
-        let interactor = makeInteractor(running: bundled.importing(link)) { .bundled }
+        let interactor = makeInteractor(running: bundled.importing(link), importer: StubStackImporter { .bundled })
         try interactor.importStack(link: bundledLink)
         await presenter.waitForEvent()
         #expect(presenter.events == [.offer(.bundled)])
 
-        #expect(interactor.confirm())
+        #expect(try interactor.confirm())
         #expect(settings.string(for: .importedStackLink) == nil)
         #expect(settings.string(for: .importedStackName) == nil)
     }
@@ -134,13 +159,13 @@ final class StackImportInteractorTests {
     }
 
     @Test("a link to the stack the app runs changes nothing")
-    func openingTheRunningStack() async {
+    func openingTheRunningStack() async throws {
         settings.pickImportedStack(link: link, name: "Fork")
         let interactor = makeInteractor(running: bundled.importing(link))
         interactor.importStack(link: link)
         await presenter.waitForEvent()
 
-        #expect(!interactor.confirm())
+        #expect(try !interactor.confirm())
         #expect(presenter.events == [.runningStack])
         #expect(settings.string(for: .importedStackLink) == link)
     }
@@ -191,11 +216,11 @@ private extension StackImportInteractorTests {
 
     func makeInteractor(
         running: BundledStack? = nil,
-        importStack: @escaping () async throws -> StackImport = { .fork }
+        importer: StubStackImporter = StubStackImporter { .fork }
     ) -> StackImportInteractor {
         let interactor = StackImportInteractor(
             running: .success(running ?? bundled),
-            importer: StubStackImporter(answer: importStack),
+            importer: importer,
             settings: settings,
             logger: StubLogger()
         )

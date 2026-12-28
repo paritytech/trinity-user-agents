@@ -6,7 +6,7 @@ protocol StackImportInteractorInputProtocol: AnyObject {
     /// Stops the import, or declines the stack it offered.
     func cancel()
     /// Picks the stack the output last offered for the next launch. `false` when that offer is gone.
-    func confirm() -> Bool
+    func confirm() throws -> Bool
 }
 
 @MainActor

@@ -282,8 +282,15 @@ extension TrUAPIHostRuntimeProvider {
         stack: StackStorage = .current,
         fileManager: FileManager = .default
     ) throws -> String {
-        var directory = stack.applicationSupportDirectory
-            .appendingPathComponent(coreDatabaseDirectoryName, isDirectory: true)
+        try coreDatabaseDirectory(in: stack.applicationSupportDirectory, fileManager: fileManager)
+    }
+
+    /// The same for a stack whose files are in `stackDirectory`.
+    static func coreDatabaseDirectory(
+        in stackDirectory: URL,
+        fileManager: FileManager = .default
+    ) throws -> String {
+        var directory = stackDirectory.appendingPathComponent(coreDatabaseDirectoryName, isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
