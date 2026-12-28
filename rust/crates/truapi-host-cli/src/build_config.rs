@@ -2,7 +2,7 @@
 //! [`read`] reads a `*.build.json` file with the core's reader,
 //! [`launch_services`] gives what an app built with it launches with,
 //! [`check`] checks it against its descriptor copy, and [`check_chain_facts`]
-//! checks the chain facts a build ships beside that copy.
+//! checks the chain facts a build can ship beside that copy.
 
 use std::path::Path;
 
@@ -44,7 +44,7 @@ pub fn launch_services(config: &BuildConfig, copy: &[u8]) -> Result<StackService
 }
 
 /// Checks that a build can ship `config` with `copy`, the bytes of its
-/// descriptor copy.
+/// descriptor copy, and gives the [`launch_services`] of the two.
 ///
 /// Fails when the core would refuse the two together: the copy does not
 /// verify under the link's key when it carries one, or the policy or the
@@ -59,7 +59,7 @@ pub fn launch_services(config: &BuildConfig, copy: &[u8]) -> Result<StackService
 /// as the DUB or the Coinage instance, since a fresh install of that app
 /// would stop at launch.
 /// `validUntil` and `expiresAt` are not checked.
-pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
+pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<StackServices> {
 	let copy_name = config.descriptor_file_name();
 	Stack::bundled(config.pointer(), copy, config.reserved_values())
 		.with_context(|| format!("the core refuses this config with {copy_name}"))?;
@@ -85,28 +85,21 @@ pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 			 running Coinage, and an id for the chain running Coinage"
 		);
 	}
-	Ok(())
+	Ok(services)
 }
 
-/// Checks that a build can ship `bundled` beside `copy`, the bytes of
-/// `config`'s descriptor copy.
+/// Checks that a build whose app launches with `services` can ship `bundled`.
 ///
-/// Fails when the core refuses the config and copy together, or when the facts
-/// say nothing of one of the copy's chains or of the asset the stack pays in,
-/// as another stack's facts do. A new install would then lack a token or the
-/// payment asset until the core has read the chains, and never get that chain's
-/// address prefix.
-pub fn check_chain_facts(
-	config: &BuildConfig,
-	copy: &[u8],
-	bundled: &BundledChainFacts,
-) -> Result<()> {
-	let copy_name = config.descriptor_file_name();
-	let services = launch_services(config, copy)?;
-	if !bundled.cover(&services) {
+/// Fails when the facts are another stack's, have no entry for one of the
+/// chains, or do not describe the payment asset `services` names. A new install
+/// would then lack a token or the payment asset until the core has read the
+/// chains, and never get that chain's address prefix. An entry without a token
+/// or a prefix passes, since not every chain names them.
+pub fn check_chain_facts(services: &StackServices, bundled: &BundledChainFacts) -> Result<()> {
+	if !bundled.cover(services) {
 		bail!(
-			"the chain facts lack one of the chains of {copy_name} or the asset it pays in; write \
-			 them again with `stack chain-facts`"
+			"the chain facts are another stack's, or lack one of the stack's chains or the asset it \
+			 pays in; write them again with `stack chain-facts`"
 		);
 	}
 	Ok(())

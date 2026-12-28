@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use trinity_stack::Asset;
 
 use super::*;
-use crate::test_support::{TEST_STACK_PEOPLE, published_test_descriptor};
+use crate::{
+	stack::fixtures,
+	test_support::{TEST_STACK_PEOPLE, published_test_descriptor},
+};
 
 /// The test stack's descriptor, paying in asset 50000413 of Asset Hub's
 /// `Assets` pallet once `edit` has changed it.
@@ -37,14 +40,7 @@ fn asset_ids(people: u32) -> BTreeMap<String, u32> {
 
 /// The asset of the test descriptor, kept as `asset_id` on People.
 fn asset(asset_id: u32) -> PaymentAsset {
-	PaymentAsset {
-		chain: "People".to_owned(),
-		asset_id,
-		issuer_chain: "AssetHub".to_owned(),
-		issuer_para_id: 1000,
-		pallet: "Assets".to_owned(),
-		id: 50_000_413,
-	}
+	PaymentAsset { asset_id, issuer_para_id: 1000, ..fixtures::nightly_pusd() }
 }
 
 /// The apps store payments and balances under the asset's id on People, so the

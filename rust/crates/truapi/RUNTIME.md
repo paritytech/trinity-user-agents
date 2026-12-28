@@ -445,7 +445,7 @@ start fails, the error tells the host what to do:
 
 An imported stack may not name a reserved value, even in a build whose own stack
 may. Its payment asset keeps the `assetId` the config's `paymentAssetIds` gives.
-Its chains have the same roles as the bundled stack's, so a host that stores
+Its chains can have the same roles as the bundled stack's, so a host that stores
 data by role keeps each stack's data apart under `BundledStack::storage_name`.
 
 #### Descriptor refresh

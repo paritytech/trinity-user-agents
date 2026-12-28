@@ -21,8 +21,10 @@ struct StackChainsSourceTests {
 
         let people = Self.remoteChain(
             Self.stackPeople,
-            options: ["fullSyncByDefault"],
-            additional: .dictionaryValue(["defaultBlockTime": .unsignedIntValue(2_000)])
+            options: [RemoteOnlyChainOptions.fullSyncByDefault.rawValue],
+            additional: .dictionaryValue([
+                RemoteChainAdditionalKey.defaultBlockTime.rawValue: .unsignedIntValue(2_000)
+            ])
         )
         #expect(chains == [
             StackChain(hostChain: Self.stackPeople, model: people),
@@ -44,14 +46,13 @@ struct StackChainsSourceTests {
 
         let chains = try source.chains(installed: [])
 
-        let native = Self.asset(id: 0, symbol: "PAS", precision: 10)
-        let payment = Self.asset(
+        let native = ChainMock.makeRemoteAsset(symbol: "PAS")
+        let payment = ChainMock.makeRemoteAsset(
             id: 1,
             symbol: "pUSD",
             precision: 6,
             priceId: "tether",
-            type: "statemine",
-            typeExtras: .dictionaryValue([
+            statemineExtras: .dictionaryValue([
                 "assetId": .stringValue("0x010300711704320576c8eb0b"),
                 "palletName": .stringValue("Assets")
             ])
@@ -143,28 +144,6 @@ private extension StackChainsSourceTests {
         pallet: "Assets",
         key: "0x010300711704320576c8eb0b"
     )
-
-    static func asset(
-        id: RemoteAssetModel.Id,
-        symbol: String,
-        precision: UInt16,
-        priceId: String? = nil,
-        type: String? = nil,
-        typeExtras: JSON? = nil
-    ) -> RemoteAssetModel {
-        RemoteAssetModel(
-            assetId: id,
-            icon: nil,
-            name: nil,
-            symbol: symbol,
-            precision: precision,
-            priceId: priceId,
-            staking: nil,
-            type: type,
-            typeExtras: typeExtras,
-            buyProviders: nil
-        )
-    }
 
     /// The parachain `chain` as the registry takes it, when nothing is known of it and it has no HOP nodes.
     static func remoteChain(

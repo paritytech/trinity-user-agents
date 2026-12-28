@@ -1,13 +1,14 @@
-use std::collections::BTreeMap;
-
 use trinity_stack::{FetchRequest, Served};
 
 use super::*;
-use crate::test_support::{
-	TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
-	redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
-	sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
-	with_host_services, without_bulletin,
+use crate::{
+	stack::fixtures,
+	test_support::{
+		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
+		redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
+		sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
+		with_host_services, without_bulletin,
+	},
 };
 
 const START: i64 = 1_800_000_000;
@@ -1195,8 +1196,7 @@ fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_resta
 	let load_paying = || {
 		let (link, bytes) = sign_test_descriptor(&bundled);
 		let pointer = Pointer::from_link(&link).expect("test link reads");
-		let app_ids = AppIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
-			.expect("1 is not the native token's id");
+		let app_ids = fixtures::nightly_app_ids();
 		StackSource::load(pointer, &bytes, None, ReservedValuesPolicy::default(), app_ids, START)
 			.expect("bundled copy is valid")
 	};

@@ -271,7 +271,7 @@ public struct ChainModel: Equatable, Hashable {
     }
 
     public var defaultBlockTimeMillis: BlockTime? {
-        additional?.defaultBlockTime?.unsignedIntValue
+        additional?[RemoteChainAdditionalKey.defaultBlockTime.rawValue]?.unsignedIntValue
     }
 
     public var isUtilityTokenOnRelaychain: Bool {

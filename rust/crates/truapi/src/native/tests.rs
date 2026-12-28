@@ -1,7 +1,7 @@
 use super::*;
 use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
-	collections::{BTreeMap, HashMap},
+	collections::HashMap,
 	path::Path,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
@@ -2691,17 +2691,8 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
-		stack: BundledStack {
-			config: crate::test_support::test_build_config(
-				&link,
-				serde_json::json!({ "allowed": false }),
-				&crate::stack::AppIds::default(),
-			),
-			descriptor: signed_bundled,
-			imported: None,
-		},
+		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -2935,8 +2926,7 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_native_tokens_and_
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
-	let app_ids = crate::stack::AppIds::try_new(BTreeMap::from([("People".to_owned(), 1)]))
-		.expect("1 is not the native token's id");
+	let app_ids = crate::stack::nightly_app_ids();
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
@@ -5627,12 +5617,10 @@ fn an_imported_stack_pays_in_its_own_asset() {
 	assert_eq!(
 		services.payment_asset,
 		Some(PaymentAsset {
-			chain: "People".to_owned(),
 			asset_id: 65,
-			issuer_chain: "AssetHub".to_owned(),
 			issuer_para_id: 1000,
-			pallet: "Assets".to_owned(),
 			id: imported_chains::ISSUED_ASSET,
+			..crate::stack::nightly_pusd()
 		})
 	);
 }
