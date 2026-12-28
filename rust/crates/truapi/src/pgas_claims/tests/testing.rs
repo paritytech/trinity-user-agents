@@ -15,13 +15,14 @@ use crate::{
 		Unobservable, block, block_hash, engine_with, extrinsic,
 	},
 	pgas_claims::{
-		PgasClaims,
+		PgasClaimRetryTimeout, PgasClaims,
 		builder::{ClaimBuildError, PgasClaimBuilder},
 		claim_extrinsic::{BuiltClaim, ClaimSlot},
 		pgas_domain,
 		policy::PgasClaimPolicy,
 	},
 	test_support::wait_until,
+	unix_time::current_unix_secs,
 };
 
 /// The day every fake claim is built for.
@@ -30,6 +31,11 @@ pub const TEST_DAY: u32 = 20_412;
 /// A build failure the policy asks about again later.
 pub fn transient() -> ClaimBuildError {
 	ClaimBuildError::Transient(anyhow::anyhow!("the ring revision has not arrived"))
+}
+
+/// The timeout of an NFT transfer's claim that is registered now.
+pub fn in_ten_minutes() -> PgasClaimRetryTimeout {
+	PgasClaimRetryTimeout::Until(current_unix_secs() + 600)
 }
 
 /// A destination with a distinct byte.
@@ -79,9 +85,7 @@ impl PgasClaimBuilder for FakeClaimBuilder {
 		excluded: &BTreeSet<ClaimSlot>,
 	) -> Result<BuiltClaim, ClaimBuildError> {
 		let excluded = excluded.clone();
-		self.calls
-			.lock()
-			.push(BuildCall { target, excluded: excluded.clone() });
+		self.calls.lock().push(BuildCall { target, excluded: excluded.clone() });
 		if let Some(failure) = self.failure {
 			return Err(failure());
 		}
@@ -138,7 +142,7 @@ impl ClaimsHarness {
 
 	/// Registers a claim into `dest`, which must be accepted.
 	pub fn claim_into(&self, dest: AccountId32) -> DurableTxId {
-		futures::executor::block_on(self.claims.claim(dest)).unwrap()
+		futures::executor::block_on(self.claims.claim(dest, in_ten_minutes())).unwrap()
 	}
 
 	/// Where `id` stands.
