@@ -515,10 +515,7 @@ impl Shared {
 			fetcher::ask(fetcher, descriptor_request(request), self.timer.as_ref()).await;
 		let (stack_id, write) = {
 			let mut source = self.source();
-			let write = source.fetched(served(&response), self.now()).map(|record| {
-				let check = source.replace_check(&record);
-				(record, check)
-			});
+			let write = take_answer(&mut source, &response, self.now());
 			(source.stack_id(), write)
 		};
 		let Some((record, check)) = write else { return };
@@ -656,7 +653,17 @@ pub async fn fetch_newer_copy(
 	let FetchRequest { url, .. } = source.forced_fetch(unix_now(clock))?;
 	let request = FetchRequest { url, if_none_match: None };
 	let response = fetcher::ask(fetcher, descriptor_request(request), timer).await;
-	let record = source.fetched(served(&response), unix_now(clock))?;
+	take_answer(source, &response, unix_now(clock))
+}
+
+/// Gives `source` the answer to its fetch, and returns the record to store with
+/// the check for storing it, if [`StackSource::fetched`] returned one.
+fn take_answer(
+	source: &mut StackSource,
+	response: &Result<StackFetchResponse, String>,
+	now_unix_seconds: i64,
+) -> Option<(Vec<u8>, ReplaceCheck)> {
+	let record = source.fetched(served(response), now_unix_seconds)?;
 	let check = source.replace_check(&record);
 	Some((record, check))
 }
